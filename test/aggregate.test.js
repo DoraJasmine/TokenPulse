@@ -58,6 +58,33 @@ describe("aggregate", () => {
     assert.equal(s.totals.requests, 1);
   });
 
+  it("7d uses local calendar days (not rolling 7×24h)", () => {
+    const now = new Date(2026, 10, 27, 0, 15, 0).getTime();
+    const dayOut = new Date(2026, 10, 20, 12, 0, 0).getTime();
+    const dayIn = new Date(2026, 10, 21, 12, 0, 0).getTime();
+    const s = aggregate(
+      [rec({ time: dayIn, model: "in" }), rec({ time: dayOut, model: "out" })],
+      "7d",
+      now
+    );
+    assert.equal(s.totals.requests, 1);
+    assert.equal(s.models[0].model, "in");
+  });
+
+  it("24h is a rolling window", () => {
+    const now = Date.parse("2026-07-26T15:00:00+08:00");
+    const s = aggregate(
+      [
+        rec({ time: now - 2 * 3600_000, model: "near" }),
+        rec({ time: now - 30 * 3600_000, model: "far" }),
+      ],
+      "24h",
+      now
+    );
+    assert.equal(s.totals.requests, 1);
+    assert.equal(s.models[0].model, "near");
+  });
+
   it("dayKey formats local date", () => {
     const k = dayKey(Date.parse("2026-07-26T01:00:00Z"));
     assert.match(k, /^\d{4}-\d{2}-\d{2}$/);

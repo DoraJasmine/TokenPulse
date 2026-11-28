@@ -509,9 +509,10 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   // Usage insights (FR-10/11/12) — SQLite row store backed queries.
   // ---------------------------------------------------------------------------
 
-  /** Calendar start day for the usage-query ranges (day-granular windows). */
+  /** Calendar start day for usage-query ranges (day-granular). `24h` uses the day of sinceMs. */
   function usageStartDay(range, nowMs) {
     if (range === "all") return null;
+    if (range === "24h") return dayKey(nowMs - 24 * 3600_000);
     if (range === "today") return dayKey(nowMs);
     const days = { "7d": 7, "30d": 30, "90d": 90 }[range];
     return days ? dayKey(nowMs - (days - 1) * 24 * 3600_000) : null;

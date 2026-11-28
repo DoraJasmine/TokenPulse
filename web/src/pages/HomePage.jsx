@@ -26,6 +26,7 @@ import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "@/format";
 import { TOKEN_TYPE_COLORS } from "@/lib/palette";
 import { fill } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { RANGE_PRESETS, normalizeRange } from "@/lib/time-range";
 
 /**
  * T3Code 风格的用量统计首页(学习 pingdotgg/t3code UsagePage 布局):
@@ -36,12 +37,7 @@ import { cn } from "@/lib/utils";
 
 const PREFS_KEY = "kcd_usagehome_prefs";
 const DEFAULT_PREFS = { metric: "tokens", range: "7d", device: "all", tool: "all" };
-const RANGES = [
-  { value: "24h", labelKey: "homeRange24h" },
-  { value: "7d", labelKey: "range7d" },
-  { value: "30d", labelKey: "range30d" },
-  { value: "90d", labelKey: "homeRange90d" },
-];
+const RANGES = RANGE_PRESETS;
 const METRICS = [
   { value: "cost", labelKey: "homeMetricCost" },
   { value: "tokens", labelKey: "homeMetricTokens" },
@@ -102,7 +98,7 @@ function readPrefs() {
   try {
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
     const next = { ...DEFAULT_PREFS };
-    if (RANGES.some((r) => r.value === raw.range)) next.range = raw.range;
+    if (raw.range) next.range = normalizeRange(raw.range, next.range);
     if (METRICS.some((m) => m.value === raw.metric)) next.metric = raw.metric;
     if (typeof raw.device === "string") next.device = raw.device;
     if (typeof raw.tool === "string") next.tool = raw.tool;

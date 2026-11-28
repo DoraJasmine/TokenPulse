@@ -54,22 +54,17 @@ import { MODEL_FALLBACK } from "@/lib/palette";
 import { heatmapFromDaily } from "@/lib/heatmap-from-daily";
 import { WorkspacePanel } from "@/components/insights/WorkspacePanel";
 import { InsightTables } from "@/components/insights/InsightTables";
-import { DayDetailDialog } from "@/components/insights/DayDetailDialog";
 import { ModelDetailDialog } from "@/components/insights/ModelDetailDialog";
 import { downloadCsv } from "@/components/insights/csv";
 import { UpdateDialog } from "@/components/insights/UpdateDialog";
 import { toast } from "sonner";
+import { RANGE_PRESETS, chartDaysForRange, normalizeRange } from "@/lib/time-range";
 
 const GITHUB_URL = "https://github.com/DoraJasmine/DoraMonitor";
-/** 热力与趋势共用 dailyRange（7d|30d）；heatmapRange 仅作旧配置兼容，写入时同步。 */
+/** 热力与趋势跟随顶栏 range；dailyRange 仅作旧配置兼容。 */
 const DEFAULT_DASHBOARD = { hiddenQuotaCards: [], heatmapRange: "30d", dailyRange: "30d" };
 
-const RANGE_KEYS = [
-  { value: "today", labelKey: "rangeToday" },
-  { value: "7d", labelKey: "range7d" },
-  { value: "30d", labelKey: "range30d" },
-  { value: "all", labelKey: "rangeAll" },
-];
+const RANGE_KEYS = RANGE_PRESETS;
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
 
@@ -160,7 +155,7 @@ export default function App() {
   const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
   const [home, setHome] = useState(() => localStorage.getItem("kcd_home") || "");
   const [range, setRange] = useState(
-    () => localStorage.getItem("kcd_range") || "all"
+    () => normalizeRange(localStorage.getItem("kcd_range") || "all", "all")
   );
   const [tool, setTool] = useState(
     () => localStorage.getItem("aum_tool") || "all"
@@ -189,7 +184,8 @@ export default function App() {
   const [aliases, setAliases] = useState({});
   const [usageData, setUsageData] = useState(null);
   const [usageLoading, setUsageLoading] = useState(false);
-  const [dayDetail, setDayDetail] = useState(null); // "YYYY-MM-DD"
+  const [dayFilter, setDayFilter] = useState(null); // "YYYY-MM-DD" — filters tables, no modal
+  const [dayUsageData, setDayUsageData] = useState(null);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateDialog, setUpdateDialog] = useState(false);
   const [modelDetail, setModelDetail] = useState(null); // { model, modelDisplay, ... }
@@ -365,11 +361,11 @@ export default function App() {
   const dashboard = settings.dashboard || DEFAULT_DASHBOARD;
   // Peer API 按日切片：覆盖当前洞察 range，并至少覆盖日趋势窗口（7d/30d）。
   const peerFetchRange = useMemo(() => {
-    const trendDays = dashboard.dailyRange === "7d" ? 7 : 30;
-    const rangeDays = range === "today" ? 1 : range === "7d" ? 7 : range === "30d" ? 30 : Infinity;
-    if (range === "all" || rangeDays >= trendDays) return range;
-    return dashboard.dailyRange === "7d" ? "7d" : "30d";
-  }, [range, dashboard.dailyRange]);
+    const trendDays = chartDaysForRange(range);
+    if (range === "all") return "30d";
+    if (range === "24h" || range === "today") return trendDays <= 7 ? "7d" : "30d";
+    return range;
+  }, [range]);
 
   // Workspace aliases are display-only and never synced; load once when the
   // store is confirmed available (FR-10).
@@ -405,6 +401,34 @@ export default function App() {
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [insightsActive, peerSelected, range, tool, device, wsFilter, modelFilter, data?.scannedAt]);
+
+  // 日 Chip 只收窄下方三表；热力/趋势仍用上方 range 口径。
+  const dayUsageSeq = useRef(0);
+  useEffect(() => {
+    if (!insightsActive || peerSelected || !dayFilter) {
+      setDayUsageData(null);
+      return undefined;
+    }
+    const seq = ++dayUsageSeq.current;
+    fetchUsageQuery({
+      day: dayFilter,
+      tool,
+      workspace: wsFilter,
+      model: modelFilter,
+      device,
+    })
+      .then((d) => {
+        if (seq === dayUsageSeq.current) setDayUsageData(d);
+      })
+      .catch(() => {
+        if (seq === dayUsageSeq.current) setDayUsageData(null);
+      });
+    return undefined;
+  }, [insightsActive, peerSelected, dayFilter, tool, device, wsFilter, modelFilter, data?.scannedAt]);
+
+  useEffect(() => {
+    setDayFilter(null);
+  }, [range]);
 
   // FP-06:对端工作区日汇总由服务端按 range 切片（不再客户端全量再聚合）。
   const [wsRangeData, setWsRangeData] = useState(null);
@@ -518,14 +542,14 @@ export default function App() {
 
   const stats = data?.stats || { daily: [], models: [], recent: [] };
   const meta = data?.meta || {};
-  const insightRange = dashboard.dailyRange === "7d" ? "7d" : "30d";
-  const insightHeatDays = insightRange === "7d" ? 7 : 30;
+  const insightHeatDays = chartDaysForRange(range);
+  const insightRange = insightHeatDays <= 7 ? "7d" : "30d";
   // 对端日趋势：服务端已按 peerFetchRange 裁切，前端只整形为图表序列。
   const peerDailyTrend = useMemo(() => {
     if (!peerSelected) return null;
     const row = (peerWs || []).find((r) => r.key === wsFilter);
     if (!row) return null;
-    const days = dashboard.dailyRange === "7d" ? 7 : 30;
+    const days = insightHeatDays;
     const nowMs = Date.now();
     const byDate = row.daily || {};
     const daily = [];
@@ -552,11 +576,11 @@ export default function App() {
       });
     }
     return { daily, dailyByModel: null };
-  }, [peerSelected, peerWs, wsFilter, dashboard.dailyRange, settings.currency, settings.fxRate]);
+  }, [peerSelected, peerWs, wsFilter, insightHeatDays, settings.currency, settings.fxRate]);
 
-  // 工作区/对端筛选时用已过滤 daily 建热力；否则用 summary 的 7d/30d heatmap
+  // 优先 usageQuery.daily（与顶栏 range 对齐）；否则回退 summary 7d/30d 热力
   const heatmap = useMemo(() => {
-    const dailySrc = peerDailyTrend?.daily || ((wsActive || peerSelected) ? usageData?.daily : null);
+    const dailySrc = peerDailyTrend?.daily || usageData?.daily || null;
     if (dailySrc?.length) {
       const built = heatmapFromDaily(dailySrc, insightHeatDays);
       built.cells = built.cells.map((c) => ({
@@ -1042,7 +1066,20 @@ export default function App() {
           </>
         ) : null}
 
-        {wsFilter !== "all" || modelFilter !== "all" ? (
+        {dayFilter ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="gap-1.5"
+            onClick={() => setDayFilter(null)}
+            title={t("clearDayFilter")}
+          >
+            {fill(t("dayFilterChip"), { d: String(dayFilter).slice(5) })}
+            <span aria-hidden>×</span>
+          </Button>
+        ) : null}
+
+        {wsFilter !== "all" || modelFilter !== "all" || dayFilter ? (
           <Button
             variant="ghost"
             size="sm"
@@ -1050,6 +1087,7 @@ export default function App() {
             onClick={() => {
               setWsFilter("all");
               setModelFilter("all");
+              setDayFilter(null);
             }}
           >
             {t("clearFilters")}
@@ -1144,24 +1182,15 @@ export default function App() {
         </details>
       ) : null}
 
-      {/* 热力 + 趋势并排，共用近 7/30 天 */}
+      {/* 热力 + 趋势：跟随顶栏时间范围；单击日期筛选下方三表 */}
       <div className="mb-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold tracking-tight">{t("insightChartsTitle")}</h3>
             <p className="t-caption mt-0.5">{t("insightChartsHint")}</p>
           </div>
-          <Tabs
-            value={insightRange}
-            onValueChange={(range) => handleDashboardChange({ dailyRange: range, heatmapRange: range })}
-          >
-            <TabsList aria-label={t("insightChartsRange")}>
-              <TabsTrigger value="7d">{t("range7d")}</TabsTrigger>
-              <TabsTrigger value="30d">{t("range30d")}</TabsTrigger>
-            </TabsList>
-          </Tabs>
+          <span className="t-caption">{t(rangeLabelKey)}</span>
         </div>
-        {/* 单卡上下：短周期用满宽日历格；趋势独占整行，避免半宽 GitHub 周列留白 */}
         <Card>
           <CardContent className="space-y-5 pt-5">
             <div>
@@ -1175,7 +1204,12 @@ export default function App() {
                 t={t}
                 moneyCfg={moneyCfg}
                 dense
-                onDayClick={storeEnabled ? (cell) => setDayDetail(cell.date) : undefined}
+                selectedDate={dayFilter}
+                onDayClick={
+                  storeEnabled
+                    ? (cell) => setDayFilter((prev) => (prev === cell.date ? null : cell.date))
+                    : undefined
+                }
               />
             </div>
             <div className="border-t border-border/60 pt-4">
@@ -1195,7 +1229,8 @@ export default function App() {
                   storeEnabled
                     ? (i) => {
                         const date = insightTrendChart.dates[i];
-                        if (date) setDayDetail(date);
+                        if (!date) return;
+                        setDayFilter((prev) => (prev === date ? null : date));
                       }
                     : undefined
                 }
@@ -1353,8 +1388,15 @@ export default function App() {
           device={device}
           workspace={wsFilter}
           modelFilter={modelFilter}
-          tools={usageData?.tools || data?.byTool || []}
-          models={visibleModels}
+          dayFilter={dayFilter}
+          tools={
+            dayFilter
+              ? dayUsageData?.tools || []
+              : wsActive || peerSelected
+                ? usageData?.tools || []
+                : usageData?.tools || data?.byTool || []
+          }
+          models={dayFilter ? dayUsageData?.models || [] : visibleModels}
           toolById={toolById}
           loading={usageLoading}
           peerWorkspaceNoDetail={peerSelected}
@@ -1653,18 +1695,6 @@ export default function App() {
         mode={updateInfo?.mode}
         t={t}
         locale={locale}
-      />
-      <DayDetailDialog
-        day={dayDetail}
-        open={!!dayDetail}
-        onOpenChange={(v) => !v && setDayDetail(null)}
-        device={device}
-        tool={tool}
-        workspace={wsFilter}
-        model={modelFilter}
-        t={t}
-        locale={locale}
-        moneyCfg={moneyCfg}
       />
       <ModelDetailDialog
         model={modelDetail?.model || null}

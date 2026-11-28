@@ -1,4 +1,5 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { fmtPct, fmtTokens, fmtMoney } from "@/format";
 import { cn } from "@/lib/utils";
 
@@ -13,39 +14,38 @@ const LEVEL_CLASS = {
 const DOW_LABELS_ZH = ["日", "一", "二", "三", "四", "五", "六"];
 const DOW_LABELS_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-function cellTitle(cell, t, moneyCfg) {
-  return `${cell.date} · ${fmtTokens(cell.totalTokens)} · ${cell.requests} ${t("requests")} · ${fmtMoney(cell.cost, moneyCfg)} · ${t("cacheHitRate")} ${fmtPct(cell.cacheHitRate)}`;
-}
-
-function HeatCell({ cell, t, moneyCfg, onDayClick, className, style }) {
+function HeatCell({ cell, selected, interactive, onDayClick, onHover, onLeave, className, style }) {
   if (!cell) {
     return <div className={cn("rounded-[3px] bg-transparent", className)} style={style} aria-hidden />;
   }
   const level = cell.level ?? 0;
-  const title = cellTitle(cell, t, moneyCfg);
-  const interactive = typeof onDayClick === "function";
   return (
     <div
-      title={title}
       role={interactive ? "button" : undefined}
       tabIndex={interactive ? 0 : undefined}
-      aria-label={interactive ? title : undefined}
+      aria-label={cell.date}
+      aria-pressed={interactive && selected ? true : undefined}
       onKeyDown={
         interactive
           ? (e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
-                onDayClick(cell);
+                onDayClick?.(cell);
               }
             }
           : undefined
       }
-      onClick={interactive ? () => onDayClick(cell) : undefined}
+      onClick={interactive ? () => onDayClick?.(cell) : undefined}
+      onMouseEnter={(e) => onHover?.(e, cell)}
+      onMouseLeave={() => onLeave?.()}
+      onFocus={(e) => onHover?.(e, cell)}
+      onBlur={() => onLeave?.()}
       style={style}
       className={cn(
         "rounded-[3px] ring-1 ring-inset ring-black/5 dark:ring-white/5",
         "transition-transform duration-100 hover:scale-125",
         interactive && "cursor-pointer focus-visible:outline focus-visible:outline-1 focus-visible:outline-primary",
+        selected && "ring-2 ring-primary ring-offset-1 ring-offset-background",
         LEVEL_CLASS[level] || LEVEL_CLASS[0],
         className
       )}
@@ -76,12 +76,53 @@ function Legend({ heatmap, t }) {
   );
 }
 
+function HeatTooltip({ tip, t, moneyCfg }) {
+  if (!tip?.cell) return null;
+  const { cell, x, y } = tip;
+  const flip = typeof window !== "undefined" && x > window.innerWidth - 200;
+  return createPortal(
+    <div
+      role="tooltip"
+      className="pointer-events-none fixed z-[80] min-w-[160px] rounded-md border border-border bg-card px-3 py-2 text-xs shadow-panel"
+      style={{
+        left: x,
+        top: y,
+        transform: flip ? "translate(-100%, calc(-100% - 8px))" : "translate(0, calc(-100% - 8px))",
+      }}
+    >
+      <div className="mb-1.5 font-medium text-foreground tabular-nums">{cell.date}</div>
+      <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-muted-foreground">
+        <span>{t("totalTokens")}</span>
+        <span className="text-right tabular-nums text-foreground">{fmtTokens(cell.totalTokens)}</span>
+        <span>{t("requests")}</span>
+        <span className="text-right tabular-nums text-foreground">{cell.requests}</span>
+        <span>{t("estCost")}</span>
+        <span className="text-right tabular-nums text-foreground">{fmtMoney(cell.cost, moneyCfg)}</span>
+        <span>{t("cacheHitRate")}</span>
+        <span className="text-right tabular-nums text-foreground">{fmtPct(cell.cacheHitRate)}</span>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 /**
- * GitHub-style heatmap. `dense` enlarges cells for 7d/30d and caps width —
- * no per-cell date labels (details live in the native title tooltip).
+ * GitHub-style heatmap. `dense` enlarges cells for short ranges.
+ * Hover uses a controlled portal tooltip (native title is unreliable with scale).
  */
-export function Heatmap({ heatmap, locale = "zh", t, moneyCfg, onDayClick, dense = false }) {
+export function Heatmap({
+  heatmap,
+  locale = "zh",
+  t,
+  moneyCfg,
+  onDayClick,
+  dense = false,
+  selectedDate = null,
+}) {
   const cells = heatmap?.cells || [];
+  const [tip, setTip] = useState(null);
+  const leaveTimer = useRef(null);
+
   const weekCount = useMemo(() => {
     if (!cells.length) return 0;
     return Math.max(...cells.map((c) => c.weekIndex)) + 1;
@@ -102,6 +143,27 @@ export function Heatmap({ heatmap, locale = "zh", t, moneyCfg, onDayClick, dense
 
   const monthLabels = heatmap?.monthLabels || [];
   const dowLabels = locale === "zh" ? DOW_LABELS_ZH : DOW_LABELS_EN;
+  const interactive = typeof onDayClick === "function";
+
+  const clearLeaveTimer = () => {
+    if (leaveTimer.current) {
+      clearTimeout(leaveTimer.current);
+      leaveTimer.current = null;
+    }
+  };
+
+  const onHover = (e, cell) => {
+    clearLeaveTimer();
+    const r = e.currentTarget.getBoundingClientRect();
+    setTip({ cell, x: r.left + r.width / 2, y: r.top });
+  };
+
+  const onLeave = () => {
+    clearLeaveTimer();
+    leaveTimer.current = setTimeout(() => setTip(null), 120);
+  };
+
+  useEffect(() => () => clearLeaveTimer(), []);
 
   if (!cells.length) {
     return (
@@ -112,9 +174,9 @@ export function Heatmap({ heatmap, locale = "zh", t, moneyCfg, onDayClick, dense
   }
 
   return (
-    <div className={cn("space-y-3", dense && (weekCount <= 2 ? "max-w-xs" : weekCount <= 6 ? "max-w-md" : "max-w-xl"))}>
+    <div className={cn("space-y-3", dense && "w-full max-w-none")}>
       <div className="overflow-x-auto thin-scroll pb-1">
-        <div className={cn("inline-block", !dense && "min-w-full")}>
+        <div className={cn("inline-block", dense && "min-w-0")}>
           <div
             className="mb-1 grid"
             style={{
@@ -159,9 +221,11 @@ export function Heatmap({ heatmap, locale = "zh", t, moneyCfg, onDayClick, dense
                     <HeatCell
                       key={cell?.date || `${wi}-${di}`}
                       cell={cell}
-                      t={t}
-                      moneyCfg={moneyCfg}
+                      selected={Boolean(cell && selectedDate && cell.date === selectedDate)}
+                      interactive={interactive}
                       onDayClick={onDayClick}
+                      onHover={onHover}
+                      onLeave={onLeave}
                       style={{ width: cellPx, height: cellPx }}
                     />
                   ))}
@@ -173,6 +237,7 @@ export function Heatmap({ heatmap, locale = "zh", t, moneyCfg, onDayClick, dense
       </div>
 
       <Legend heatmap={heatmap} t={t} />
+      <HeatTooltip tip={tip} t={t} moneyCfg={moneyCfg} />
     </div>
   );
 }

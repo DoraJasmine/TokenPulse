@@ -71,7 +71,7 @@
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `range` | `30d` | `today` / `7d` / `30d` / `all`；非法值回落逐次计算 |
+| `range` | `30d` | `today` / `24h` / `7d` / `30d` / `all`（`7d`/`30d` 为本地日历日含今天；`24h` 滚动；`90d` 仍可读但 UI 已去掉）；非法值回落逐次计算 |
 | `tool` | `all` | provider id；不在列表内强制 `all` |
 | `refresh` | — | `refresh=1` 强制重扫（绕过 15s 采集缓存与聚合缓存） |
 | `device` | `all` | `all`=本机+全部 peer；`local`=仅本机；其他值须为 peer 设备名 |
@@ -338,7 +338,7 @@ body：`{ "providerId", "apiKey", "baseUrl", "defaultModel }`。
 
 ## 24. GET /api/usage/query（v1.1.0 新增）
 
-行存与同步对端的多维聚合。参数（均可选）：`range`（today/7d/30d/90d/**24h**/all，默认 30d；`24h` 为滚动最近 24 小时窗口，按记录时间过滤并填充小时序列）、`start`/`end`（`YYYY-MM-DD` 自定义区间，优先于 range）、`day`（单日下钻，等价 start=end 并填充 hourly）、`device`（`local` 默认 / `all` / 具体对端设备名；为单个对端名时仅返回该对端日汇总，不混入本机行存）、`tool`、`workspace`（workspace_key 或 `peer:<hash>`）、`model`（原始模型名精确匹配）、`resolved`（计价身份匹配，同样过滤对端记录）、`perRange=1`（同时返回 today/7d/30d/all 四组 totals）。
+行存与同步对端的多维聚合。参数（均可选）：`range`（today/**24h**/7d/30d/90d/all，默认 30d；`today`/`7d`/`30d` 为**本地日历日**窗口（含今天共 N 日）；`24h` 为滚动最近 24 小时，按记录时间过滤并填充小时序列）、`start`/`end`（`YYYY-MM-DD` 自定义区间，优先于 range）、`day`（单日，等价 start=end 并填充 hourly；洞察页用其筛选下方三表而不再弹当日明细层）、`device`（`local` 默认 / `all` / 具体对端设备名；为单个对端名时仅返回该对端日汇总，不混入本机行存）、`tool`、`workspace`（workspace_key 或 `peer:<hash>`）、`model`（原始模型名精确匹配）、`resolved`（计价身份匹配，同样过滤对端记录）、`perRange=1`（同时返回 today/7d/30d/all 四组 totals）。
 
 响应：`totals`、`perRange?`、`daily[]`、`hourly[]`（本机单日下钻，或 24h 滚动窗口；行含 `hour`/`day?`/`label`）、`dailyByTool`（`{ dates[], totals[], series[] }`——连续日期零填充，`series[].values` 为每工具 token 序列、`valuesCost` 为费用序列）、`hourlyByTool?`（仅 24h 窗口，`{ labels[], series[] }`，与 `hourly` 的 `label` 轴对齐）、`tools[]`（每工具聚合：`tool`/`label`/`color`、token 四分、`cost`、`cacheHitRate`、`cacheSaved`）、`sessions`（`{ total, byTool }`，按工具去重 session id；对端仅请求窗口内有 session 明细）、`models[]`（含 `cacheHitRate`、`cost`、`cacheSaved`）、`workspaces[]`（含 `tools[]` 贡献工具拆分）、`peerMerged?`。金额字段同时提供内部 `costCny` 与展示币种 `cost`；`totals.cacheSaved` 与 `tools[].cacheSaved` 为**缓存节省**（缓存读取 × (输入价 − 缓存价)，查询时按 resolved 计价身份计算，对端请求级记录按 std 档估算）。
 

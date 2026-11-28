@@ -130,14 +130,16 @@ function filterByRange(records, range, nowMs) {
   return records.filter((r) => r.time >= start);
 }
 
+/** Inclusive local-calendar window start (ms). `24h` is rolling; `all` unused. */
 function rangeStart(range, nowMs) {
+  if (range === "24h") return nowMs - 24 * 3600_000;
   const d = new Date(nowMs);
-  if (range === "today") {
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
-  }
-  const days = range === "7d" ? 7 : range === "30d" ? 30 : 0;
-  return nowMs - days * 24 * 60 * 60 * 1000;
+  d.setHours(0, 0, 0, 0);
+  if (range === "today") return d.getTime();
+  const days = range === "7d" ? 7 : range === "30d" ? 30 : range === "90d" ? 90 : 0;
+  if (!days) return d.getTime();
+  d.setDate(d.getDate() - (days - 1));
+  return d.getTime();
 }
 
 function emptyTotals() {
@@ -508,8 +510,9 @@ function aggregateToolEvents(events, range, nowMs = Date.now(), tool = "all") {
 /** First local day of a calendar range; null for "all" (no filtering). */
 function calendarStartDay(range, nowMs) {
   if (range === "all") return null;
+  if (range === "24h") return dayKey(nowMs - 24 * 3600_000);
   if (range === "today") return dayKey(nowMs);
-  const days = range === "7d" ? 7 : range === "30d" ? 30 : 0;
+  const days = range === "7d" ? 7 : range === "30d" ? 30 : range === "90d" ? 90 : 0;
   if (!days) return null;
   return dayKey(nowMs - (days - 1) * 24 * 3600_000);
 }

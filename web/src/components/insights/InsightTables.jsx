@@ -7,24 +7,12 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { fetchUsageRecords } from "@/lib/backend";
+import { rangeBounds } from "@/lib/time-range";
 import { fmtCredits, fmtInt, fmtMoney, fmtPct, fmtSpeed, fmtTime, fmtTokens, fmtTtft } from "@/format";
 import { fill } from "@/i18n";
 import { modelLabel } from "@/lib/labels";
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
-
-function rangeBounds(range) {
-  const now = Date.now();
-  const end = now + 1;
-  if (range === "today") {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return { from: d.getTime(), to: end };
-  }
-  if (range === "7d") return { from: now - 7 * 86400_000, to: end };
-  if (range === "30d") return { from: now - 30 * 86400_000, to: end };
-  return { from: 0, to: end };
-}
 
 function deviceLabel(row, t) {
   if (!row) return t("deviceLocal");
@@ -44,6 +32,7 @@ export function InsightTables({
   device,
   workspace,
   modelFilter,
+  dayFilter = null,
   tools = [],
   models = [],
   toolById,
@@ -60,12 +49,12 @@ export function InsightTables({
 
   useEffect(() => {
     setPage(1);
-  }, [range, tool, device, workspace, modelFilter, pageSize]);
+  }, [range, tool, device, workspace, modelFilter, dayFilter, pageSize]);
 
   useEffect(() => {
     if (tab !== "logs") return undefined;
     let alive = true;
-    const { from, to } = rangeBounds(range);
+    const { from, to } = rangeBounds(range, Date.now(), dayFilter);
     const offset = (page - 1) * pageSize;
     setLogState((s) => ({ ...s, loading: true }));
     fetchUsageRecords({
@@ -98,7 +87,7 @@ export function InsightTables({
     return () => {
       alive = false;
     };
-  }, [tab, page, pageSize, range, tool, device, workspace, modelFilter, t]);
+  }, [tab, page, pageSize, range, tool, device, workspace, modelFilter, dayFilter, t]);
 
   const logPages = Math.max(1, Math.ceil((logState.total || 0) / pageSize));
   const safePage = Math.min(page, logPages);

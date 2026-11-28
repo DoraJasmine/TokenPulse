@@ -1,7 +1,7 @@
 # 洞察筛选 / 图表 / 对端同步 — 需求整理与实施方案
 
-> 版本: v1.1（2026-11-29）  
-> 状态: **口径已拍板 · 待按 Phase 实施**  
+> 版本: v1.2（2026-11-29）  
+> 状态: **Phase A 实施中/已落地前端主路径** · Phase B–D 待做  
 > 关联: [usage-insights-requirements.md](./usage-insights-requirements.md)（R1–R4 已落地基线）· [architecture.md](./architecture.md) · [sync.md](./sync.md) · [api.md](./api.md) · [features.md](./features.md) · [future-roadmap.md](./future-roadmap.md)
 
 本文档整理洞察 / 总览相关 **15 项需求**（原 14 项 + 总览多选与筛选同步），对照当前代码给出根因与可行性，并给出可分阶段交付的详细方案。采集层、行存、`usage-merge`、同步 codec **允许按架构边界扩展**以满足对端工作区与请求级属性。
@@ -442,6 +442,15 @@ usage-merge.js（本机+对端整理）→ /api/usage/* → web
 
 ---
 
-## 12. 下一步
+## 12. 实施进度
 
-口径已锁定。实施从 **Phase A** 开始（时间五档对齐、热力 tooltip、日点击改筛选、本机工作区回归），随后 Phase B 落地总览多选与 `filter-prefs` 跨页同步。
+| Phase | 状态 | 备注 |
+| --- | --- | --- |
+| A | **已落地主路径** | 五档时间、热力受控 tooltip、日 Chip 筛三表、去掉当日弹层主路径、本机 ws 不回退全局 byTool、`aggregate` 日历日 |
+| B | 待做 | 多选 + Token 下拉 + `filter-prefs` 跨页 |
+| C | 待做 | 趋势按工具/模型多序列 + 布局 |
+| D | 待做 | 协议 v7 `w` + 对端工作区明细 |
+
+## 13. 下一步
+
+继续 **Phase B**（总览/洞察多选、图标 Token、跨页筛选同步）。
