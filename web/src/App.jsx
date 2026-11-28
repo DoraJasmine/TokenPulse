@@ -233,7 +233,6 @@ export default function App() {
   const rangeReady = useRef(false);
   const loadingRef = useRef(false);
   const loadSeq = useRef(0);
-  const dashboardSettingsSeq = useRef(0);
   const flashTimer = useRef(null);
 
   useEffect(() => {
@@ -526,10 +525,6 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storeEnabled, device, range, tool, modelFilter, wsActive, data?.scannedAt]);
 
-  const switchTool = (next) => {
-    setTool(next);
-  };
-
   const applySavedSettings = useCallback((saved) => {
     setSettings({ ...saved, dashboard: { ...DEFAULT_DASHBOARD, ...saved.dashboard } });
   }, []);
@@ -538,22 +533,6 @@ export default function App() {
     applySavedSettings(await fetchSettings());
     await loadSummary({ refresh: true });
   }, [applySavedSettings, loadSummary]);
-
-  const handleDashboardChange = useCallback(async (patch) => {
-    const seq = ++dashboardSettingsSeq.current;
-    const previous = settings;
-    setSettings({ ...settings, dashboard: { ...settings.dashboard, ...patch } });
-    setError(null);
-    try {
-      const saved = await saveSettings({ dashboard: patch });
-      if (seq === dashboardSettingsSeq.current) applySavedSettings(saved);
-    } catch (e) {
-      if (seq === dashboardSettingsSeq.current) {
-        setSettings(previous);
-        setError(e.message || t("settingsSaveFailed"));
-      }
-    }
-  }, [settings, applySavedSettings, t]);
 
   const handleSyncSaved = useCallback((saved) => {
     applySavedSettings(saved);
@@ -1301,7 +1280,7 @@ export default function App() {
         </Card>
       </div>
 
-      {/* 无行存时的旧模型表（有行存时改用下方 ModelInsights） */}
+      {/* 无行存时的旧模型表（有行存时改用下方 InsightTables） */}
       {!storeEnabled ? (
       <div className="mb-5">
         <Card>

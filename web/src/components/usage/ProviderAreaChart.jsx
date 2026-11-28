@@ -66,7 +66,7 @@ function fritschCarlsonTangents(points) {
   return tangents;
 }
 
-/** Monotone cubic path (Fritsch–Carlson). Exported for DailyBars. */
+/** Monotone cubic path (Fritsch–Carlson). */
 export function monotonePath(points) {
   const n = points.length;
   if (!n) return "";
