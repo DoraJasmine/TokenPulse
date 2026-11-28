@@ -32,6 +32,7 @@ const { dayKey, timingAverages } = require("./aggregate");
 const { normalizeWorkspace } = require("./workspaces");
 const { validateRecord } = require("./record-schema");
 const { loadSettings } = require("./settings");
+const { assumedCacheModelKeys, rewriteCellAssumedCache } = require("./assumed-cache");
 
 function tryRequireSqlite() {
   try {
@@ -592,7 +593,15 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     return row;
   };
 
-  const cells = groupedCells(filters, { byHour: Boolean(sinceMs) });
+  const cellsRaw = groupedCells(filters, { byHour: Boolean(sinceMs) });
+  // 零命中且总量 >2M 的 (tool,model)：按假定 90% 命中改写 cell 后再计价，保证总览/明细/图表一致。
+  const assumeKeys = assumedCacheModelKeys(cellsRaw);
+  const cells = assumeKeys.size
+    ? cellsRaw.map((cell) => {
+        const mk = `${cell.tool}\u0000${cell.model}`;
+        return assumeKeys.has(mk) ? rewriteCellAssumedCache(cell) : cell;
+      })
+    : cellsRaw;
   for (const cell of cells) {
     const price = priceFor(cell.model_resolved || cell.model, cell.rate_key);
     const priced = cellTotals(cell);
@@ -614,6 +623,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
         tool: cell.tool,
         priceId: null,
         costEstimated: false,
+        cacheAssumed: false,
         estReq: 0,
         credits: 0,
         requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0, costCny: 0, totalTokens: 0, cacheSavedCny: 0,
@@ -629,6 +639,10 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     const p = priceFor(cell.model_resolved || cell.model, cell.rate_key);
     if (!m.priceId && p.id) m.priceId = p.id;
     if (p.estimated || (cell.est_req || 0) > 0) m.costEstimated = true;
+    if (cell.cacheAssumed || assumeKeys.has(mk)) {
+      m.cacheAssumed = true;
+      m.costEstimated = true;
+    }
   }
 
   // Hourly for a single day (no rolling window): per-hour rows — separate

@@ -29,18 +29,12 @@ const { listTools } = require("./tools");
 const { cursorHome, isCursorInstalled, wakeCursorRefresh } = require("./cursor-usage");
 const {
   aggregate,
-  summaryAllRanges,
   aggregateByTool,
   aggregateToolEvents,
-  buildHeatmap,
-  sliceHeatmap,
-  aggregateFromBuckets,
-  buildHeatmapFromDaily,
   toolEventsFromBuckets,
   byToolFromBuckets,
-  recentFromRecords,
 } = require("./aggregate");
-const { mergeBuckets } = require("./buckets");
+const { ensureAggregates, BUCKETS_DISABLED } = require("./summary-service");
 const store = require("./store");
 const updateCheck = require("./update-check");
 const selfUpdate = require("./self-update");
@@ -144,83 +138,10 @@ Prompts, replies, code, API keys, and provider credentials are never shown.
 `);
 }
 
-// Aggregation cache — keyed by scan generation | device set | tool filter.
-// Reused while the collected records are unchanged, so repeat requests cost
-// no recomputation even with peer/device filtering in play.
-const aggCache = new Map();
-
-/** Phase-3 bucket path toggle: set to 1 to fall back to the raw-records
- *  aggregation (both paths produce equivalent numbers; the bucket path is
- *  O(days) instead of O(records) and survives cold starts). */
-const BUCKETS_DISABLED = process.env.DORAMONITOR_DISABLE_BUCKETS === "1";
-
 function getHome(queryHome, cliHome) {
   if (queryHome) return resolveKimiHome(queryHome);
   if (cliHome) return resolveKimiHome(cliHome);
   return resolveKimiHome(null);
-}
-
-/**
- * Aggregated dashboard data for all ranges + heatmap, cached per scan
- * generation. Bucket path (default): aggregates from day-buckets with
- * query-time pricing; recent rows are injected from the raw-record window.
- * Fallback path (DORAMONITOR_DISABLE_BUCKETS=1): the original per-record
- * aggregation over the full record list.
- */
-function pricingCacheKey(settings) {
-  const fx = Number(settings?.fxRate) > 0 ? Number(settings.fxRate) : 0;
-  const custom = settings?.customPrices && typeof settings.customPrices === "object"
-    ? JSON.stringify(settings.customPrices)
-    : "";
-  return `${fx}|${custom}`;
-}
-
-function ensureAggregates(collected, key, records, tool, buckets, settings) {
-  const cacheKey = `${collected.scannedAt}|${key}|${tool}|${pricingCacheKey(settings)}`;
-  const hit = aggCache.get(cacheKey);
-  if (hit) return hit;
-  let data;
-  if (BUCKETS_DISABLED || !Array.isArray(buckets) || buckets.length === 0) {
-    data = {
-      perRange: summaryAllRanges(records, Date.now(), tool),
-      heatmap: buildHeatmap(records, Date.now(), 53, tool),
-      toolEvents: null,
-    };
-    for (const r of Object.values(data.perRange)) {
-      Object.assign(r, recentFromRecords(records, r.range, Date.now(), tool));
-    }
-  } else {
-    const now = Date.now();
-    const perRange = {};
-    for (const range of ["today", "7d", "30d", "all"]) {
-      const agg = aggregateFromBuckets(buckets, {
-        range,
-        nowMs: now,
-        tool,
-        fxRate: settings?.fxRate,
-        customPrices: settings?.customPrices,
-      });
-      Object.assign(agg, recentFromRecords(records, range, now, tool, undefined, { calendar: true }));
-      perRange[range] = agg;
-    }
-    // Heatmap spans all history: reuse the "all" aggregation's daily rows.
-    const allDayMap = new Map(perRange.all.daily.map((d) => [d.date, d]));
-    const mergedEvents = mergeBuckets(buckets).eventDays;
-    data = {
-      perRange,
-      heatmap: buildHeatmapFromDaily(allDayMap, now, 53),
-      toolEvents: mergedEvents,
-    };
-  }
-  data.heatmaps = {
-    "7d": sliceHeatmap(data.heatmap, 7),
-    "30d": sliceHeatmap(data.heatmap, 30),
-    "1y": data.heatmap,
-  };
-  // Bounded: a handful of device/tool combinations at most.
-  if (aggCache.size > 32) aggCache.clear();
-  aggCache.set(cacheKey, data);
-  return data;
 }
 
 /** Range filter keys allowed on /api/summary. */
@@ -1310,7 +1231,8 @@ function createServer(cliHome, bindHost = DEFAULT_HOST) {
       // SPA fallback for client routes
       if (
         !rel.includes(".") &&
-        (rel === "/quota" ||
+        (rel === "/usage" ||
+          rel === "/quota" ||
           rel === "/sessions" ||
           rel.startsWith("/sessions/") ||
           rel === "/models" ||

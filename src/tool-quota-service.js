@@ -39,6 +39,18 @@ async function loadToolQuota(tool, cliHome, force = false, requestedAccountKey) 
     const accountKey = quota.accountKey || (entry && entry.home ? codexAccountKey(entry.home) : "openai:default");
     return { quota, accountKey, collected, peers };
   }
+  if (quotaProvider === "antigravity") {
+    const { getAntigravityQuota } = require("./antigravity-quota");
+    const settings = loadSettings();
+    const quota = await getAntigravityQuota({ force });
+    if (force) persistQuota(quota, quotaProvider, "hub-rpc");
+    return {
+      quota,
+      accountKey: quota.accountKey || "antigravity:default",
+      collected: force ? collect({ force }) : null,
+      peers: syncEnabled(settings) ? loadCachedPeers() : [],
+    };
+  }
   const account = resolveKimiQuotaAccount(cliHome, requestedAccountKey);
   // Per-account key wins; falls back to the global Kimi OpenPlatform key.
   const settings = loadSettings();
@@ -61,13 +73,16 @@ async function getToolQuota({ tool, cliHome, force = false, scope, root, account
     return { ...quota, accountKey, tool, capacity: null };
   }
   const settings = loadSettings();
-  const usageScope = quotaProvider === "openai"
-    ? ["all-clients", "codex-only"].includes(scope)
+  let usageScope = "all-clients";
+  if (quotaProvider === "openai") {
+    usageScope = ["all-clients", "codex-only"].includes(scope)
       ? scope
-      : settings.quotaEstimation.codexOnly ? "codex-only" : "all-clients"
-    : ["all-clients", "kimi-code-only"].includes(scope)
+      : settings.quotaEstimation.codexOnly ? "codex-only" : "all-clients";
+  } else if (quotaProvider === "kimi") {
+    usageScope = ["all-clients", "kimi-code-only"].includes(scope)
       ? scope
       : settings.quotaEstimation.kimiCodeOnly ? "kimi-code-only" : "all-clients";
+  }
   const capacity = getCapacityForProvider({ provider: quotaProvider, accountKey, usageScope, force, collected, root });
   return { ...quota, accountKey, tool, capacity: withCalibrations(capacity, quotaProvider, accountKey, usageScope, tool, root) };
 }

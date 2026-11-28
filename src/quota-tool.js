@@ -21,6 +21,8 @@ function createQuotaIntegrationRegistry(initial = []) {
 const defaultRegistry = createQuotaIntegrationRegistry([
   { tool: "kimi-code", quotaProvider: "kimi", capabilities: { windows: ["session", "weekly"], estimation: true } },
   { tool: "codex", quotaProvider: "openai", capabilities: { windows: ["session", "weekly"], estimation: true } },
+  // Gemini 5h/weekly feed estimation; other AG buckets (Claude/Argon/…) are display-only.
+  { tool: "antigravity", quotaProvider: "antigravity", capabilities: { windows: ["session", "weekly"], estimation: true } },
 ]);
 
 function getQuotaIntegration(tool) {

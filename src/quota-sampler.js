@@ -3,6 +3,7 @@
 const { collect } = require("./collect");
 const { getTool } = require("./tools");
 const { getCodexQuota } = require("./codex-quota");
+const { getAntigravityQuota } = require("./antigravity-quota");
 const { fetchQuota } = require("./quota");
 const { getQuotaIntegration, toolForQuotaProvider } = require("./quota-tool");
 const { listKimiQuotaAccounts } = require("./quota-accounts");
@@ -20,6 +21,7 @@ const SCHEDULED_MIN_GAP_MS = 5 * 60_000;
 function estimateScopeFor(provider, settings) {
   const quota = settings?.quotaEstimation || {};
   if (provider === "openai") return quota.codexOnly ? "codex-only" : "all-clients";
+  if (provider === "antigravity") return "all-clients";
   return quota.kimiCodeOnly ? "kimi-code-only" : "all-clients";
 }
 
@@ -151,6 +153,11 @@ function startQuotaSampler(cliHome, { intervalMs = 60_000, root, deferToDaemon =
         } catch {
           // One account failure must not block sampling for the others.
         }
+      }
+      try {
+        persistQuota(await getAntigravityQuota(), "antigravity", "hub-rpc", root);
+      } catch {
+        // Hub absent or unreachable — next tick retries.
       }
       // Scheduled estimation: usage-duration and usage-amount triggers (OR).
       try {

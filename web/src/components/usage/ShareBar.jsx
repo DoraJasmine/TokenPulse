@@ -2,8 +2,8 @@ import React from "react";
 import { fmtPct } from "@/format";
 
 /**
- * T3Code 式分段条(学习 UsageShareBar):纯 flexbox,`flex: value 1 0`
- * 按值占比分宽,条本体 aria-hidden,图例在下方承载全部数字。
+ * T3Code 式分段条(学习 UsageShareBar):按占比设 width%,
+ * 条本体 aria-hidden,图例在下方承载全部数字。
  */
 
 export function ShareBar({ label, segments, format, aside }) {
@@ -17,22 +17,29 @@ export function ShareBar({ label, segments, format, aside }) {
         <span className="t-label">{label}</span>
         {aside}
       </div>
-      <div aria-hidden className="flex h-2 gap-px overflow-hidden rounded-full">
-        {visible.map((s) => (
+      <div
+        aria-hidden
+        className="flex h-2.5 w-full overflow-hidden rounded-full bg-secondary/60"
+      >
+        {visible.map((s, i) => (
           <div
             key={s.label}
-            className="first:rounded-l-full last:rounded-r-full"
-            style={{ flex: `${s.value} 1 0`, backgroundColor: s.color }}
+            className={i === 0 ? "rounded-l-full" : i === visible.length - 1 ? "rounded-r-full" : undefined}
+            style={{
+              width: `${(s.value / total) * 100}%`,
+              backgroundColor: s.color,
+              minWidth: s.value / total > 0 ? 2 : 0,
+            }}
             title={`${s.label} · ${format(s.value)} · ${fmtPct(s.value / total)}`}
           />
         ))}
       </div>
-      <ul aria-label={label} className="flex flex-wrap gap-x-4 gap-y-1">
+      <ul aria-label={label} className="flex flex-wrap justify-end gap-x-5 gap-y-1 sm:gap-x-6">
         {visible.map((s) => (
           <li key={s.label} className="flex items-center gap-1.5">
-            <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: s.color }} />
-            <span className="t-body">{s.label}</span>
-            <span className="num t-body text-foreground/70">{format(s.value)}</span>
+            <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: s.color }} />
+            <span className="t-body text-muted-foreground">{s.label}</span>
+            <span className="num t-body tabular-nums">{format(s.value)}</span>
           </li>
         ))}
       </ul>

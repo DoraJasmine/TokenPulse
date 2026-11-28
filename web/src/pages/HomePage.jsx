@@ -23,6 +23,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fetchTools, fetchUsageQuery } from "@/lib/backend";
 import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "@/format";
+import { TOKEN_TYPE_COLORS } from "@/lib/palette";
 import { fill } from "@/i18n";
 import { cn } from "@/lib/utils";
 
@@ -119,11 +120,6 @@ function savePrefs(prefs) {
   }
 }
 
-/** t3code 的 ink 强度色:前景色按比例混入背景,分段条用单色深浅。 */
-function ink(percent) {
-  return `color-mix(in oklab, var(--foreground) ${percent}%, var(--background))`;
-}
-
 export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
   const [prefs, setPrefs] = useState(readPrefs);
   const [toolsMeta, setToolsMeta] = useState(null);
@@ -200,7 +196,13 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
     return undefined;
   }, [prefs.range, prefs.tool, prefs.device, isLimits, quotaRefreshSignal]);
 
-  const money = useMemo(() => ({ currency: moneyCfg?.currency, symbol: moneyCfg?.currencySymbol }), [moneyCfg]);
+  const money = useMemo(
+    () => ({
+      currency: moneyCfg?.currency || "CNY",
+      symbol: moneyCfg?.symbol || moneyCfg?.currencySymbol || (moneyCfg?.currency === "USD" ? "$" : "¥"),
+    }),
+    [moneyCfg]
+  );
   const fmtMoneyCfg = (v) => fmtMoney(v, money);
 
   const totals = data?.totals || null;
@@ -252,10 +254,10 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
   const tokenTypeSegments = useMemo(() => {
     if (!totals) return [];
     return [
-      { label: t("homeTokenTypeInput"), value: totals.inputOther || 0, color: ink(32) },
-      { label: t("homeTokenTypeCacheRead"), value: totals.inputCacheRead || 0, color: ink(52) },
-      { label: t("homeTokenTypeCacheWrite"), value: totals.inputCacheCreation || 0, color: ink(70) },
-      { label: t("homeTokenTypeOutput"), value: totals.output || 0, color: ink(100) },
+      { label: t("homeTokenTypeInput"), value: totals.inputOther || 0, color: TOKEN_TYPE_COLORS.input },
+      { label: t("homeTokenTypeCacheRead"), value: totals.inputCacheRead || 0, color: TOKEN_TYPE_COLORS.cacheRead },
+      { label: t("homeTokenTypeCacheWrite"), value: totals.inputCacheCreation || 0, color: TOKEN_TYPE_COLORS.cacheWrite },
+      { label: t("homeTokenTypeOutput"), value: totals.output || 0, color: TOKEN_TYPE_COLORS.output },
     ];
   }, [totals, t]);
 
@@ -352,9 +354,9 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
         <LimitsSection t={t} toolsMeta={toolsMeta} quotaRefreshSignal={quotaRefreshSignal} />
       ) : (
         <div className={cn("space-y-5 transition-opacity duration-200", loading && "pointer-events-none opacity-40")}>
-          {/* 大数字 + 提供方排行 */}
-          <div className="grid gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-            <div className="space-y-4">
+          {/* 排行 + 面积图：窄屏上下堆叠，宽屏左右；图随容器伸缩 */}
+          <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(220px,32%)_minmax(0,1fr)] lg:items-start lg:gap-6">
+            <div className="min-w-0 space-y-4">
               <div>
                 <div className="num bg-gradient-to-b from-foreground to-foreground/60 bg-clip-text text-4xl font-bold tracking-tight text-transparent">
                   {heroText}
@@ -416,9 +418,9 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
               </div>
             </div>
 
-            {/* 叠加面积图 — 卡片随左栏等高,图表弹性填充 */}
-            <Card className="flex flex-col">
-              <CardContent className="flex flex-1 flex-col pt-4">
+            {/* 弱化卡片：仅轻微底色，避免与页面割裂 */}
+            <div className="min-w-0 w-full overflow-hidden rounded-lg border border-border/40 bg-muted/25 lg:mt-12">
+              <div className="px-4 pt-4 pb-3">
                 <div className="mb-2 t-label">{resolution === "hour"
                   ? prefs.metric === "cost" ? t("homeHourlyCostTitle") : t("homeHourlyTokensTitle")
                   : prefs.metric === "cost" ? t("homeDailyCostTitle") : t("homeDailyTokensTitle")}</div>
@@ -429,9 +431,10 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
                   resolution={resolution}
                   t={t}
                   loading={loading}
+                  moneyCfg={money}
                 />
-              </CardContent>
-            </Card>
+              </div>
+            </div>
           </div>
 
           {/* 总计行 */}
@@ -468,15 +471,16 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
               </div>
 
               {detailMode === "model" ? (
-                <Table>
+                <Table className="w-full table-fixed">
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-10">#</TableHead>
-                      <TableHead>{t("homeDetailModel")}</TableHead>
-                      <TableHead className="text-right">{t("homeColCost")}</TableHead>
-                      <TableHead className="text-right">{t("homeColShare")}</TableHead>
-                      <TableHead className="text-right">{t("homeColCacheHit")}</TableHead>
-                      <TableHead className="text-right">{t("homeColTokens")}</TableHead>
+                      <TableHead className="w-9">#</TableHead>
+                      <TableHead className="w-[34%]">{t("homeDetailModel")}</TableHead>
+                      <TableHead className="w-16 text-center">{t("homeDetailViaTool")}</TableHead>
+                      <TableHead className="w-[14%] text-right">{t("homeColCost")}</TableHead>
+                      <TableHead className="w-[12%] text-right">{t("homeColShare")}</TableHead>
+                      <TableHead className="w-[14%] text-right">{t("homeColCacheHit")}</TableHead>
+                      <TableHead className="w-[14%] text-right">{t("homeColTokens")}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -486,63 +490,77 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
                         ? modelRows.reduce((a, r) => a + (r.cost || 0), 0)
                         : tokenTotal;
                       const share = totalValue > 0 ? metricValue / totalValue : 0;
+                      const toolLabel = providerMeta.get(m.tool)?.label || m.tool;
+                      const toolColor = providerMeta.get(m.tool)?.color;
+                      const cacheAssumed = Boolean(m.cacheAssumed) || m.tool === "cursor";
                       return (
                         <TableRow key={`${m.tool}\u0000${m.model}`}>
                           <TableCell className="t-caption">{i + 1}</TableCell>
                           <TableCell>
-                            <div className="flex items-center gap-2">
+                            <div className="flex min-w-0 items-center gap-2">
                               <ProviderMark
                                 tool={m.tool}
-                                label={providerMeta.get(m.tool)?.label}
-                                color={providerMeta.get(m.tool)?.color}
+                                label={toolLabel}
+                                color={toolColor}
                                 size={14}
-                                title={providerMeta.get(m.tool)?.label || m.tool}
+                                title={toolLabel}
                               />
-                              <span className="t-body">{m.modelDisplay || m.model}</span>
+                              <span className="t-body truncate">{m.modelDisplay || m.model}</span>
                             </div>
-                            <div className="mt-1 h-0.5 w-full max-w-[220px] overflow-hidden rounded-full bg-secondary/50">
+                            <div className="mt-1 h-0.5 w-full overflow-hidden rounded-full bg-secondary/50">
                               <div
                                 className="h-full rounded-full"
                                 style={{
                                   width: `${modelPeak > 0 ? Math.max(2, (metricValue / modelPeak) * 100) : 0}%`,
-                                  background: providerMeta.get(m.tool)?.color || "#94a3b8",
+                                  background: toolColor || "#94a3b8",
                                 }}
                               />
                             </div>
                           </TableCell>
-                          <TableCell className="num text-right">{fmtMoneyCfg(m.cost || 0)}</TableCell>
-                          <TableCell className="num text-right">{fmtPct(share)}</TableCell>
-                          <TableCell className="num text-right">
+                          <TableCell className="text-center">
+                            <span className="inline-flex justify-center">
+                              <ProviderMark
+                                tool={m.tool}
+                                label={toolLabel}
+                                color={toolColor}
+                                size={16}
+                                title={toolLabel}
+                              />
+                            </span>
+                          </TableCell>
+                          <TableCell className="num text-right tabular-nums">{fmtMoneyCfg(m.cost || 0)}</TableCell>
+                          <TableCell className="num text-right tabular-nums">{fmtPct(share)}</TableCell>
+                          <TableCell className="num text-right tabular-nums">
                             {fmtPct(m.cacheHitRate || 0)}
-                            {m.tool === "cursor" ? (
+                            {cacheAssumed ? (
                               <span className="ml-1 text-[10px] text-muted-foreground">{t("homeCursorCacheAssumed")}</span>
                             ) : null}
                           </TableCell>
-                          <TableCell className="num text-right">{fmtTokensCompact(m.totalTokens || 0)}</TableCell>
+                          <TableCell className="num text-right tabular-nums">{fmtTokensCompact(m.totalTokens || 0)}</TableCell>
                         </TableRow>
                       );
                     })}
                   </TableBody>
                 </Table>
               ) : (
-                <Table>
+                <Table className="w-full table-fixed">
                   <TableHeader>
                     <TableRow>
-                      <TableHead>{t("homeDetailDay")}</TableHead>
-                      <TableHead className="text-right">{t("homeColRequests")}</TableHead>
-                      <TableHead className="text-right">{t("homeColTokens")}</TableHead>
-                      <TableHead className="text-right">{t("homeColCost")}</TableHead>
-                      <TableHead className="text-right">{t("homeColCacheHit")}</TableHead>
+                      <TableHead className="w-[28%]">{t("homeDetailDay")}</TableHead>
+                      <TableHead className="w-[18%] text-right">{t("homeColRequests")}</TableHead>
+                      <TableHead className="w-[18%] text-right">{t("homeColTokens")}</TableHead>
+                      <TableHead className="w-[18%] text-right">{t("homeColCost")}</TableHead>
+                      <TableHead className="w-[18%] text-right">{t("homeColCacheHit")}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {dayRows.map((d) => (
                       <TableRow key={d.date}>
                         <TableCell className="t-body">{d.date}</TableCell>
-                        <TableCell className="num text-right">{fmtInt(d.requests || 0, locale)}</TableCell>
-                        <TableCell className="num text-right">{fmtTokensCompact(d.totalTokens || 0)}</TableCell>
-                        <TableCell className="num text-right">{fmtMoneyCfg(d.cost || 0)}</TableCell>
-                        <TableCell className="num text-right">
+                        <TableCell className="num text-right tabular-nums">{fmtInt(d.requests || 0, locale)}</TableCell>
+                        <TableCell className="num text-right tabular-nums">{fmtTokensCompact(d.totalTokens || 0)}</TableCell>
+                        <TableCell className="num text-right tabular-nums">{fmtMoneyCfg(d.cost || 0)}</TableCell>
+                        <TableCell className="num text-right tabular-nums">
                           {fmtPct(d.cacheHitRate || 0)}
                           {prefs.tool === "cursor" ? (
                             <span className="ml-1 text-[10px] text-muted-foreground">{t("homeCursorCacheAssumed")}</span>
@@ -584,12 +602,30 @@ function Metric({ label, value }) {
 const LIMIT_TOOLS = [
   { tool: "kimi-code", titleKey: "quotaTitle", hintKey: "quotaHint" },
   { tool: "codex", titleKey: "codexQuotaTitle", hintKey: "codexQuotaHint" },
+  { tool: "antigravity", titleKey: "antigravityQuotaTitle", hintKey: "antigravityQuotaHint" },
 ];
 
 const LIMIT_REASON_KEY = {
   token_expired: "quotaTokenExpired",
   no_credentials: "quotaTokenExpired",
+  hub_not_running: "antigravityQuotaHubDown",
+  hub_not_found: "antigravityQuotaHubDown",
+  service_unavailable: "antigravityQuotaHubDown",
 };
+
+function limitWindowLabel(w, t) {
+  if (w?.label) return w.label;
+  return w?.kind === "session" ? t("quota5h") : t("quotaWeekly");
+}
+
+function limitWindowKey(w, index = 0) {
+  return w?.bucketId || `${w?.kind || "w"}:${w?.label || index}`;
+}
+
+function sortLimitWindows(windows) {
+  const rank = (w) => (w?.kind === "session" ? 0 : w?.kind === "weekly" ? 1 : 2);
+  return [...(windows || [])].sort((a, b) => rank(a) - rank(b) || String(a?.label || "").localeCompare(String(b?.label || "")));
+}
 
 function limitCountdown(targetIso, nowMs) {
   const target = Date.parse(targetIso);
@@ -604,13 +640,13 @@ function limitCountdown(targetIso, nowMs) {
 }
 
 /** t3code 式限额行:3 列网格 [标签+剩余% | 胶囊条(工具色剩余量) | 重置倒计时] */
-function LimitRow({ w, color, t }) {
+function LimitRow({ w, color, t, rowKey }) {
   const used = Math.round(w.usedPercent);
   const remainingPercent = Math.max(0, Math.min(100, 100 - used));
   const remaining = limitCountdown(w.resetsAt, Date.now());
-  const label = w.kind === "session" ? t("quota5h") : w.label || t("quotaWeekly");
+  const label = limitWindowLabel(w, t);
   return (
-    <Fragment key={w.kind}>
+    <Fragment key={rowKey}>
       <span className="flex min-w-0 items-center gap-2 text-xs">
         <span className="truncate text-muted-foreground">{label}</span>
         <span className="num ms-auto shrink-0 font-medium text-foreground">
@@ -712,11 +748,9 @@ function LimitsSection({ t, toolsMeta, quotaRefreshSignal }) {
                             </div>
                           ) : windows.length ? (
                             <div className="grid grid-cols-[10rem_minmax(0,1fr)_auto] gap-x-4 gap-y-1.5">
-                              {[...windows]
-                                .sort((a, b) => (a.kind === "session" ? 0 : 1) - (b.kind === "session" ? 0 : 1))
-                                .map((w) => (
-                                  <LimitRow key={w.kind} w={w} color={color} t={t} />
-                                ))}
+                              {sortLimitWindows(windows).map((w, index) => (
+                                <LimitRow key={limitWindowKey(w, index)} rowKey={limitWindowKey(w, index)} w={w} color={color} t={t} />
+                              ))}
                             </div>
                           ) : null}
                         </div>

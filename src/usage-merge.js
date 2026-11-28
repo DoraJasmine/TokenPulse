@@ -9,6 +9,8 @@
 
 const { dayKey } = require("./aggregate");
 const { newBucket, foldRecordInto } = require("./buckets");
+const { applyAssumedCacheToAggregate } = require("./assumed-cache");
+const { costForUsage } = require("./pricing");
 
 /** Fold peer summary records into per-device day-buckets for /api/summary. */
 function peerBucketsFromRecords(peerRecords) {
@@ -275,6 +277,23 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
     if (!row.priceId && t.priceId) row.priceId = t.priceId;
   }
   result.models = [...modelMap.values()].sort((a, b) => b.totalTokens - a.totalTokens);
+
+  // 合并后再次套用：对端摘要可能把「本机未达 2M」的零命中模型抬过阈值。
+  const toolById = new Map((result.tools || []).map((row) => [row.tool, row]));
+  applyAssumedCacheToAggregate({
+    models: result.models,
+    totals: result.totals,
+    byTool: toolById,
+    reprice: (m) =>
+      costForUsage(m.modelResolved || m.model, m, {
+        settings: { fxRate, customPrices },
+      }),
+  });
+  for (const m of result.models) {
+    if (m.cacheAssumed) m.cacheHitRate = hitRate(m);
+  }
+  result.tools = [...toolById.values()].sort((a, b) => b.totalTokens - a.totalTokens);
+  result.models.sort((a, b) => b.totalTokens - a.totalTokens);
 
   return { devices: [...devices].sort(), totals: acc };
 }

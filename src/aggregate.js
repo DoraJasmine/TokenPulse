@@ -1,5 +1,8 @@
 "use strict";
 
+const { costForUsage } = require("./pricing");
+const { applyAssumedCacheToAggregate } = require("./assumed-cache");
+
 /**
  * Build dashboard stats for a period.
  * ranges: today | 7d | 30d | all
@@ -53,9 +56,6 @@ function aggregate(records, range = "30d", nowMs = Date.now(), tool = "all") {
     );
   }
 
-  const totalInput = totals.inputOther + totals.inputCacheRead + totals.inputCacheCreation;
-  const cacheHitRate = totalInput > 0 ? totals.inputCacheRead / totalInput : 0;
-
   const daily = [...byDay.entries()]
     .sort((a, b) => (a[0] < b[0] ? -1 : 1))
     .map(([date, t]) => ({ date, ...t, cacheHitRate: hitRate(t), ...timingAverages(t) }));
@@ -63,6 +63,19 @@ function aggregate(records, range = "30d", nowMs = Date.now(), tool = "all") {
   const models = [...byModel.values()]
     .map((m) => ({ ...m, cacheHitRate: hitRate(m), ...timingAverages(m) }))
     .sort((a, b) => b.totalTokens - a.totalTokens);
+
+  // 零命中且总量 >2M：假定 90% 缓存命中并重计价（与 /api/usage/query 一致）。
+  applyAssumedCacheToAggregate({
+    models,
+    totals,
+    reprice: (m) => costForUsage(m.modelResolved || m.model, m, { skipSettings: true }),
+  });
+  for (const m of models) {
+    if (m.cacheAssumed) m.cacheHitRate = hitRate(m);
+  }
+
+  const totalInput = totals.inputOther + totals.inputCacheRead + totals.inputCacheCreation;
+  const cacheHitRate = totalInput > 0 ? totals.inputCacheRead / totalInput : 0;
 
   const dailyByModel = buildDailyByModel(daily, models, byDayModel);
 
@@ -634,6 +647,15 @@ function aggregateFromBuckets(buckets, options = {}) {
   const models = [...byModel.values()]
     .map((m) => ({ ...m, cacheHitRate: hitRate(m), ...timingAverages(m) }))
     .sort((a, b) => b.totalTokens - a.totalTokens);
+
+  applyAssumedCacheToAggregate({
+    models,
+    totals,
+    reprice: (m) => costForUsage(m.modelResolved || m.model, m, { skipSettings: true }),
+  });
+  for (const m of models) {
+    if (m.cacheAssumed) m.cacheHitRate = hitRate(m);
+  }
 
   const dailyByModel = buildDailyByModel(daily, models, byDayModel);
 

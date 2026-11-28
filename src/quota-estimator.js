@@ -71,7 +71,11 @@ function buildIntervals({ samples, records, provider, window, usageScope = "all-
     if (!record || !time || record.kind === "event") continue;
     const identity = classifyQuotaModel(record);
     const eligible = belongsToQuota(record, provider, usageScope);
-    const sameTool = provider === "openai" ? record.tool === "codex" : record.tool === "kimi-code";
+    const sameTool = provider === "openai"
+      ? record.tool === "codex"
+      : provider === "antigravity"
+        ? record.tool === "antigravity"
+        : record.tool === "kimi-code";
     const unknown = !eligible && identity.reason === "unknown_model" && sameTool;
     if (!eligible && !unknown) continue;
     usage.push({ record, time, eligible, unknown, modelKey: identity.modelKey });

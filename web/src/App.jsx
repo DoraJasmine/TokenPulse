@@ -44,23 +44,24 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { DailyBars } from "@/components/DailyBars";
+import { ProviderAreaChart } from "@/components/usage/ProviderAreaChart";
 import { Heatmap } from "@/components/Heatmap";
-import { QuotaToolCards } from "@/components/QuotaCard";
 import { fmtInt, fmtPct, fmtTime, fmtTokens, fmtMoney, fmtCredits, fmtSpeed, fmtTtft } from "@/format";
 import { detectBrowserLocale, fill, messages } from "@/i18n";
 import { fetchPaths, fetchPeerWorkspaces, fetchSummary, fetchSettings, fetchUsageQuery, fetchVersionCheck, fetchWorkspaceAliases, openExternal, saveSettings, syncNow } from "@/lib/backend";
 import { cn } from "@/lib/utils";
-import { HeroCard } from "@/components/insights/HeroCard";
+import { MODEL_FALLBACK } from "@/lib/palette";
 import { WorkspacePanel } from "@/components/insights/WorkspacePanel";
 import { ModelInsights } from "@/components/insights/ModelInsights";
 import { DayDetailDialog } from "@/components/insights/DayDetailDialog";
 import { ModelDetailDialog } from "@/components/insights/ModelDetailDialog";
 import { downloadCsv } from "@/components/insights/csv";
 import { UpdateDialog } from "@/components/insights/UpdateDialog";
+import { toast } from "sonner";
 
 const GITHUB_URL = "https://github.com/DoraJasmine/DoraMonitor";
-const DEFAULT_DASHBOARD = { hiddenQuotaCards: [], heatmapRange: "1y", dailyRange: "30d" };
+/** 热力与趋势共用 dailyRange（7d|30d）；heatmapRange 仅作旧配置兼容，写入时同步。 */
+const DEFAULT_DASHBOARD = { hiddenQuotaCards: [], heatmapRange: "30d", dailyRange: "30d" };
 
 const RANGE_KEYS = [
   { value: "today", labelKey: "rangeToday" },
@@ -360,7 +361,14 @@ export default function App() {
   const modelActive = modelFilter !== "all";
   const insightsActive = storeEnabled && (device === "all" || device === "local");
   const hasPeers = (data?.sync?.peers || 0) > 0;
-  const heroFromUsage = insightsActive && (wsActive || modelActive);
+  const dashboard = settings.dashboard || DEFAULT_DASHBOARD;
+  // Peer API 按日切片：覆盖当前洞察 range，并至少覆盖日趋势窗口（7d/30d）。
+  const peerFetchRange = useMemo(() => {
+    const trendDays = dashboard.dailyRange === "7d" ? 7 : 30;
+    const rangeDays = range === "today" ? 1 : range === "7d" ? 7 : range === "30d" ? 30 : Infinity;
+    if (range === "all" || rangeDays >= trendDays) return range;
+    return dashboard.dailyRange === "7d" ? "7d" : "30d";
+  }, [range, dashboard.dailyRange]);
 
   // Workspace aliases are display-only and never synced; load once when the
   // store is confirmed available (FR-10).
@@ -397,7 +405,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [insightsActive, peerSelected, range, tool, device, wsFilter, modelFilter, data?.scannedAt]);
 
-  // FP-06:对端工作区日汇总(全历史随设备/工具拉取,再按 range 切片供面板与 4 卡片共用)。
+  // FP-06:对端工作区日汇总由服务端按 range 切片（不再客户端全量再聚合）。
   const [wsRangeData, setWsRangeData] = useState(null);
   const [peerWs, setPeerWs] = useState(null);
   useEffect(() => {
@@ -406,91 +414,28 @@ export default function App() {
       return undefined;
     }
     let alive = true;
-    fetchPeerWorkspaces(device, tool, "all")
+    fetchPeerWorkspaces(device, tool, peerFetchRange)
       .then((d) => alive && setPeerWs(d.rows || []))
       .catch(() => {});
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storeEnabled, device, tool, data?.scannedAt]);
+  }, [storeEnabled, device, tool, peerFetchRange, data?.scannedAt]);
 
   const fmtDay = (ms) => {
     const d = new Date(ms);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   };
-  const rangeStartDay = (rangeKey, nowMs = Date.now()) => {
-    if (!rangeKey || rangeKey === "all") return null;
-    if (rangeKey === "today") return fmtDay(nowMs);
-    const days = rangeKey === "7d" ? 7 : rangeKey === "30d" ? 30 : 0;
-    return days ? fmtDay(nowMs - (days - 1) * 86400000) : null;
-  };
-  const toDisplayCost = (cny) => (settings.currency === "USD" ? cny / (Number(settings.fxRate) || 6.67) : cny);
-  const sumAcc = () => ({ requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0, costCny: 0, cost: 0, credits: 0, totalTokens: 0 });
-  const addCell = (acc, i, o, cr, cc, req, credits, costCny, displayCost) => {
-    acc.requests += req || 0;
-    acc.inputOther += i || 0;
-    acc.output += o || 0;
-    acc.inputCacheRead += cr || 0;
-    acc.inputCacheCreation += cc || 0;
-    acc.credits += credits || 0;
-    acc.costCny += costCny || 0;
-    acc.cost += displayCost != null ? displayCost : toDisplayCost(costCny || 0);
-    acc.totalTokens += (i || 0) + (o || 0) + (cr || 0) + (cc || 0);
-  };
-  const finishAcc = (acc) => {
-    const denom = acc.inputOther + acc.inputCacheRead + acc.inputCacheCreation;
-    acc.cacheHitRate = denom > 0 ? acc.inputCacheRead / denom : 0;
-    return acc;
-  };
 
-  // 选中对端工作区 → 该工作区的 perRange 口径(全部来自对端 wsDaily)
-  const peerPer = useMemo(() => {
-    if (!peerSelected) return null;
-    const row = (peerWs || []).find((r) => r.key === wsFilter);
-    const nowMs = Date.now();
-    const sum = (startDay) => {
-      const acc = sumAcc();
-      for (const [day, c] of Object.entries(row?.daily || {})) {
-        if (startDay && day < startDay) continue;
-        addCell(acc, c.i, c.o, c.cr, c.cc, c.req, c.credits, c.c);
-      }
-      return finishAcc(acc);
-    };
-    return {
-      today: sum(rangeStartDay("today", nowMs)),
-      "7d": sum(rangeStartDay("7d", nowMs)),
-      "30d": sum(rangeStartDay("30d", nowMs)),
-      all: sum(null),
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [peerSelected, peerWs, wsFilter, settings.currency, settings.fxRate]);
-
-  // 合并/对端设备 + 仅模型筛选 → summary 的 rangeModels(已按显示币种换算)客户端求和
-  const modelMerged = useMemo(() => {
-    if (!modelActive) return null;
-    const out = {};
-    for (const [key, rows] of Object.entries(data?.rangeModels || {})) {
-      const acc = sumAcc();
-      for (const m of rows.filter((x) => x.model === modelFilter)) {
-        addCell(acc, m.inputOther, m.output, m.inputCacheRead, m.inputCacheCreation, m.requests, m.credits, m.costCny ?? 0, m.cost);
-      }
-      out[key] = finishAcc(acc);
-    }
-    return out;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modelActive, modelFilter, data?.rangeModels, settings.currency, settings.fxRate]);
-
-  // 对端工作区行(按当前 range 过滤 wsDaily,驱动各工作区用量面板)
+  // 对端工作区行：服务端已按 peerFetchRange 裁切 daily，此处只做展示汇总。
   const peerRows = useMemo(() => {
-    const startDay = rangeStartDay(range);
     const out = [];
     for (const r of peerWs || []) {
       let totalTokens = 0;
       let requests = 0;
       let credits = 0;
-      for (const [day, c] of Object.entries(r.daily || {})) {
-        if (startDay && day < startDay) continue;
+      for (const c of Object.values(r.daily || {})) {
         totalTokens += (c.i || 0) + (c.o || 0) + (c.cr || 0) + (c.cc || 0);
         requests += c.req || 0;
         credits += c.credits || 0;
@@ -509,7 +454,7 @@ export default function App() {
       });
     }
     return out.sort((a, b) => b.totalTokens - a.totalTokens);
-  }, [peerWs, range, t]);
+  }, [peerWs, t]);
   const panelWorkspaces = useMemo(() => {
     const localSrc = wsActive ? wsRangeData?.workspaces : (usageData?.workspaces || wsRangeData?.workspaces);
     const local = (localSrc || []).map((w) => ({ ...w, scope: "local" }));
@@ -570,26 +515,11 @@ export default function App() {
     loadSummary({ refresh: false });
   }, [applySavedSettings, loadSummary]);
 
-  const totals = data?.stats?.totals || {};
   const stats = data?.stats || { daily: [], models: [], recent: [] };
-  const rangeTotals = data?.rangeTotals || {};
-  // 筛选激活时的口径优先级:对端工作区 → 本机 usage-query → 合并模型求和 → summary。
-  const viewTotals = (() => {
-    if (peerSelected) return peerPer?.[range] || totals;
-    if (wsActive && insightsActive) return usageData?.totals || totals;
-    if (modelActive && modelMerged) return modelMerged[range] || totals;
-    return totals;
-  })();
-  const viewRangeTotals = (() => {
-    if (peerSelected && peerPer) return peerPer;
-    if (wsActive && insightsActive && usageData?.perRange) return usageData.perRange;
-    if (modelActive && modelMerged) return modelMerged;
-    return rangeTotals;
-  })();
-
   const meta = data?.meta || {};
-  const dashboard = settings.dashboard || DEFAULT_DASHBOARD;
-  const heatmap = data?.heatmaps?.[dashboard.heatmapRange] || data?.heatmap || null;
+  const insightRange = dashboard.dailyRange === "7d" ? "7d" : "30d";
+  const heatmap = data?.heatmaps?.[insightRange] || data?.heatmap || null;
+  // 对端日趋势：服务端已按 peerFetchRange 裁切，前端只整形为图表序列。
   const peerDailyTrend = useMemo(() => {
     if (!peerSelected) return null;
     const row = (peerWs || []).find((r) => r.key === wsFilter);
@@ -601,17 +531,61 @@ export default function App() {
     for (let offset = days - 1; offset >= 0; offset--) {
       const date = fmtDay(nowMs - offset * 86400000);
       const c = byDate[date];
-      const acc = sumAcc();
-      if (c) addCell(acc, c.i, c.o, c.cr, c.cc, c.req, c.credits, c.c);
-      daily.push({ date, ...acc, cacheHitRate: finishAcc(acc).cacheHitRate });
+      const inputOther = c?.i || 0;
+      const output = c?.o || 0;
+      const inputCacheRead = c?.cr || 0;
+      const inputCacheCreation = c?.cc || 0;
+      const denom = inputOther + inputCacheRead + inputCacheCreation;
+      daily.push({
+        date,
+        requests: c?.req || 0,
+        inputOther,
+        output,
+        inputCacheRead,
+        inputCacheCreation,
+        credits: c?.credits || 0,
+        costCny: c?.c || 0,
+        cost: settings.currency === "USD" ? (c?.c || 0) / (Number(settings.fxRate) || 6.67) : (c?.c || 0),
+        totalTokens: inputOther + output + inputCacheRead + inputCacheCreation,
+        cacheHitRate: denom > 0 ? inputCacheRead / denom : 0,
+      });
     }
     return { daily, dailyByModel: null };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [peerSelected, peerWs, wsFilter, dashboard.dailyRange, settings.currency, settings.fxRate]);
   const dailyTrend = peerDailyTrend
     || (wsActive && usageData?.daily
       ? { daily: usageData.daily, dailyByModel: null } // 本机筛选模式无按模型序列,用总量曲线
-      : data?.dailyTrends?.[dashboard.dailyRange] || stats);
+      : data?.dailyTrends?.[insightRange] || stats);
+
+  const insightTrendChart = useMemo(() => {
+    const dbm = dailyTrend?.dailyByModel;
+    if (dbm?.dates?.length) {
+      return {
+        labels: dbm.dates.map((d) => String(d).slice(5)),
+        dates: dbm.dates,
+        series: (dbm.series || []).map((s, i) => ({
+          key: s.key,
+          label: s.isOthers ? t("dailyOthers") : (s.label || s.modelDisplay || s.key),
+          color: s.color || MODEL_FALLBACK[i % MODEL_FALLBACK.length],
+          values: s.values || [],
+        })),
+      };
+    }
+    const daily = dailyTrend?.daily || [];
+    if (!daily.length) return { labels: [], dates: [], series: [] };
+    return {
+      labels: daily.map((d) => String(d.date).slice(5)),
+      dates: daily.map((d) => d.date),
+      series: [
+        {
+          key: "total",
+          label: t("dailyTotal"),
+          color: MODEL_FALLBACK[0],
+          values: daily.map((d) => d.totalTokens || 0),
+        },
+      ],
+    };
+  }, [dailyTrend, t]);
   const allModels = data?.allModels || [];
   const allModelCount = data?.allModelCount ?? allModels.length;
   const rangeModelCount = (stats.models || []).length;
@@ -621,7 +595,6 @@ export default function App() {
   const byTool = data?.byTool || [];
   const devices = data?.devices || [];
   const syncInfo = data?.sync || { enabled: false };
-  const toolEvents = data?.toolEvents || null;
   const byToolMap = useMemo(() => {
     const m = new Map();
     for (const b of byTool) m.set(b.id, b);
@@ -641,14 +614,14 @@ export default function App() {
     : activeTool?.noteKey
       ? t(activeTool.noteKey)
       : null;
-  const moneyCfg = useMemo(
-    () => ({
-      currency: settings.currency,
-      symbol: settings.currencySymbol,
+  const moneyCfg = useMemo(() => {
+    const currency = settings.currency === "USD" ? "USD" : "CNY";
+    return {
+      currency,
+      symbol: settings.currencySymbol || (currency === "USD" ? "$" : "¥"),
       fxRate: settings.fxRate,
-    }),
-    [settings.currency, settings.currencySymbol, settings.fxRate]
-  );
+    };
+  }, [settings.currency, settings.currencySymbol, settings.fxRate]);
   const rangeLabelKey =
     RANGE_KEYS.find((r) => r.value === range)?.labelKey || "rangeAll";
 
@@ -780,51 +753,8 @@ export default function App() {
     if (recentPage > recentPages) setRecentPage(recentPages);
   }, [recentPage, recentPages]);
 
-  const kpiItems = useMemo(() => {
-    const items = [
-      {
-        title: t("inputOther"),
-        value: fmtTokens(viewTotals.inputOther),
-        sub: fmtInt(viewTotals.inputOther, locale),
-      },
-      {
-        title: t("output"),
-        value: fmtTokens(viewTotals.output),
-        sub: fmtInt(viewTotals.output, locale),
-      },
-      {
-        title: t("cacheRead"),
-        value: fmtTokens(viewTotals.inputCacheRead),
-        sub: fmtInt(viewTotals.inputCacheRead, locale),
-      },
-      {
-        title: t("cacheCreate"),
-        value: fmtTokens(viewTotals.inputCacheCreation),
-        sub: fmtInt(viewTotals.inputCacheCreation, locale),
-      },
-    ];
-    if ((viewTotals.credits || 0) > 0) {
-      items.push({
-        title: t("credits"),
-        value: fmtCredits(viewTotals.credits),
-      });
-    }
-    const byName = (toolEvents && toolEvents.byName) || {};
-    if ((byName.WebSearch || 0) > 0 || (byName.FetchURL || 0) > 0) {
-      items.push({
-        title: t("webSearchCount"),
-        value: fmtInt(byName.WebSearch || 0, locale),
-      });
-      items.push({
-        title: t("fetchUrlCount"),
-        value: fmtInt(byName.FetchURL || 0, locale),
-      });
-    }
-    return items;
-  }, [viewTotals, toolEvents, t, locale]);
-
   return (
-    <div className="mx-auto max-w-[1240px] px-4 py-6 pb-16 sm:px-6">
+    <div className="mx-auto max-w-[1600px] px-4 py-6 pb-16 sm:px-6 xl:px-8 2xl:max-w-[1760px]">
       {/* Header */}
       <header className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex items-center gap-3">
@@ -1068,12 +998,20 @@ export default function App() {
               try {
                 const result = await syncNow();
                 const problem = result.uploadError || result.error;
-                setSyncMessage(problem
-                  ? { kind: "error", text: fill(t("syncFailed"), { reason: problem }) }
-                  : { kind: "success", text: fill(t("syncComplete"), { n: (result.peers || []).length }) });
+                if (problem) {
+                  const text = fill(t("syncFailed"), { reason: problem });
+                  setSyncMessage({ kind: "error", text });
+                  toast.error(text);
+                } else {
+                  const text = fill(t("syncComplete"), { n: (result.peers || []).length });
+                  setSyncMessage({ kind: "success", text });
+                  toast.success(text);
+                }
                 await loadSummary({ refresh: true });
               } catch (e) {
-                setSyncMessage({ kind: "error", text: fill(t("syncFailed"), { reason: e.message || String(e) }) });
+                const text = fill(t("syncFailed"), { reason: e.message || String(e) });
+                setSyncMessage({ kind: "error", text });
+                toast.error(text);
               } finally {
                 setSyncing(false);
               }
@@ -1178,79 +1116,6 @@ export default function App() {
         ) : null}
       </div>
 
-      {/* Range overview cards */}
-      <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {RANGE_KEYS.map((r) => {
-          const tot = viewRangeTotals[r.value] || {};
-          const active = range === r.value;
-          return (
-            <button
-              key={r.value}
-              type="button"
-              onClick={() => setRange(r.value)}
-              className={cn(
-                "rounded-lg border bg-card p-4 text-left shadow-panel transition-colors",
-                active
-                  ? "border-primary/50 ring-1 ring-primary/30"
-                  : "border-border hover:border-border/80 hover:bg-secondary/30"
-              )}
-            >
-              <div className="text-xs text-muted-foreground">{t(r.labelKey)}</div>
-              <div className="mt-1 text-lg font-semibold num tracking-tight">
-                {fmtTokens(tot.totalTokens || 0)}
-              </div>
-              <div className="mt-1 text-[11px] text-muted-foreground num">
-                {fmtInt(tot.requests || 0, locale)} · {fmtMoney(tot.cost || 0, moneyCfg)} ·{" "}
-                {fmtPct(tot.cacheHitRate || 0)}
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Hero summary (R1) + token breakdown KPI strip */}
-      <HeroCard totals={viewTotals} moneyCfg={moneyCfg} locale={locale} t={t} loading={loading} />
-      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {kpiItems.map((item) => (
-          <div key={item.title}>
-            <Card className="h-full">
-              <CardContent className="p-3.5">
-                <div className="text-[11px] text-muted-foreground">{item.title}</div>
-                <div
-                  className={cn(
-                    "mt-1 text-lg font-semibold num tracking-tight transition-opacity",
-                    loading && data ? "opacity-70" : "opacity-100"
-                  )}
-                >
-                  {loading && !data ? "…" : item.value}
-                </div>
-                {item.sub ? (
-                  <div className="mt-0.5 text-[11px] text-muted-foreground num">
-                    {item.sub}
-                  </div>
-                ) : null}
-              </CardContent>
-            </Card>
-          </div>
-        ))}
-      </div>
-
-      {/* Kimi quota (5-hour + weekly windows) */}
-      {(tool === "all" || tool === "kimi-code") &&
-      availableTools.some((x) => x.id === "kimi-code") ? (
-        <div className="mb-5">
-          <QuotaToolCards t={t} locale={locale} refreshSignal={quotaRefreshSignal} hiddenQuotaCards={dashboard.hiddenQuotaCards} />
-        </div>
-      ) : null}
-
-      {/* Codex quota (rate_limits from rollout files: 5h + weekly) */}
-      {(tool === "all" || tool === "codex") &&
-      availableTools.some((x) => x.id === "codex") ? (
-        <div className="mb-5">
-          <QuotaToolCards t={t} locale={locale} refreshSignal={quotaRefreshSignal} tool="codex" hiddenQuotaCards={dashboard.hiddenQuotaCards} />
-        </div>
-      ) : null}
-
       {/* Workspace usage (FR-10, store + peer sync) */}
       {storeEnabled ? (
         <WorkspacePanel
@@ -1267,61 +1132,70 @@ export default function App() {
         />
       ) : null}
 
-      {/* Heatmap — click a cell for the day detail (FR-11) */}
+      {/* 热力 + 趋势并排，共用近 7/30 天 */}
       <div className="mb-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold tracking-tight">{t("insightChartsTitle")}</h3>
+            <p className="t-caption mt-0.5">{t("insightChartsHint")}</p>
+          </div>
+          <Tabs
+            value={insightRange}
+            onValueChange={(range) => handleDashboardChange({ dailyRange: range, heatmapRange: range })}
+          >
+            <TabsList aria-label={t("insightChartsRange")}>
+              <TabsTrigger value="7d">{t("range7d")}</TabsTrigger>
+              <TabsTrigger value="30d">{t("range30d")}</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </div>
+        {/* 单卡上下：短周期用满宽日历格；趋势独占整行，避免半宽 GitHub 周列留白 */}
         <Card>
-          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <CardContent className="space-y-5 pt-5">
             <div>
-              <CardTitle>{t("heatmap")}</CardTitle>
-              <CardDescription className="mt-1">{t("heatmapHint")}</CardDescription>
+              <div className="mb-2.5 flex items-baseline justify-between gap-2">
+                <h4 className="text-sm font-medium tracking-tight">{t("heatmap")}</h4>
+                <p className="t-caption">{t("heatmapHint")}</p>
+              </div>
+              <Heatmap
+                heatmap={heatmap}
+                locale={locale}
+                t={t}
+                moneyCfg={moneyCfg}
+                dense
+                onDayClick={storeEnabled ? (cell) => setDayDetail(cell.date) : undefined}
+              />
             </div>
-            <Tabs value={dashboard.heatmapRange} onValueChange={(heatmapRange) => handleDashboardChange({ heatmapRange })}>
-              <TabsList aria-label={t("heatmapRange")}>
-                <TabsTrigger value="7d">{t("range7d")}</TabsTrigger>
-                <TabsTrigger value="30d">{t("range30d")}</TabsTrigger>
-                <TabsTrigger value="1y">{t("range1y")}</TabsTrigger>
-              </TabsList>
-            </Tabs>
-          </CardHeader>
-          <CardContent>
-            <Heatmap
-              heatmap={heatmap}
-              locale={locale}
-              t={t}
-              moneyCfg={moneyCfg}
-              onDayClick={storeEnabled ? (cell) => setDayDetail(cell.date) : undefined}
-            />
+            <div className="border-t border-border/60 pt-4">
+              <div className="mb-2.5 flex items-baseline justify-between gap-2">
+                <h4 className="text-sm font-medium tracking-tight">{t("dailyTrend")}</h4>
+                <p className="t-caption">{t("dailyTrendHint")}</p>
+              </div>
+              <ProviderAreaChart
+                labels={insightTrendChart.labels}
+                series={insightTrendChart.series}
+                metric="tokens"
+                resolution="day"
+                t={t}
+                moneyCfg={moneyCfg}
+                legendMark="swatch"
+                onPointClick={
+                  storeEnabled
+                    ? (i) => {
+                        const date = insightTrendChart.dates[i];
+                        if (date) setDayDetail(date);
+                      }
+                    : undefined
+                }
+              />
+            </div>
           </CardContent>
         </Card>
       </div>
 
-      {/* Charts + models (model card is replaced by ModelInsights when the row store is on) */}
-      <div className={storeEnabled ? "mb-5" : "mb-5 grid gap-4 lg:grid-cols-[1.2fr_1fr]"}>
-        <Card>
-          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <CardTitle>{t("dailyTrend")}</CardTitle>
-              <CardDescription className="mt-1">{t("dailyTrendHint")}</CardDescription>
-            </div>
-            <Tabs value={dashboard.dailyRange} onValueChange={(dailyRange) => handleDashboardChange({ dailyRange })}>
-              <TabsList aria-label={t("dailyTrendRange")}>
-                <TabsTrigger value="7d">{t("range7d")}</TabsTrigger>
-                <TabsTrigger value="30d">{t("range30d")}</TabsTrigger>
-              </TabsList>
-            </Tabs>
-          </CardHeader>
-          <CardContent>
-            <DailyBars
-              daily={dailyTrend.daily}
-              dailyByModel={dailyTrend.dailyByModel}
-              t={t}
-              moneyCfg={moneyCfg}
-              onDayClick={storeEnabled ? (d) => setDayDetail(d.date) : undefined}
-            />
-          </CardContent>
-        </Card>
-
-        {!storeEnabled ? (
+      {/* 无行存时的旧模型表（有行存时改用下方 ModelInsights） */}
+      {!storeEnabled ? (
+      <div className="mb-5">
         <Card>
           <CardHeader className="space-y-2">
             <div className="flex flex-row items-start justify-between gap-2">
@@ -1453,8 +1327,8 @@ export default function App() {
             </div>
           </CardContent>
         </Card>
-        ) : null}
       </div>
+      ) : null}
 
       {/* Model usage detail (FR-12, store-backed) */}
       {storeEnabled ? (

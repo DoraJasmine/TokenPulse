@@ -1,21 +1,23 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fmtPct, fmtTokens, fmtMoney } from "@/format";
 import { cn } from "@/lib/utils";
 import { nearestIndex } from "@/components/chart-geometry.mjs";
+import { monotonePath } from "@/components/usage/ProviderAreaChart";
 
-/** Distinct series colors for dark UI */
+/** Theme-aligned fallback palette (no hard-coded neon). */
 const SERIES_COLORS = [
-  "#2dd4bf",
-  "#60a5fa",
-  "#a78bfa",
-  "#f472b6",
-  "#fbbf24",
-  "#34d399",
-  "#fb923c",
-  "#94a3b8",
+  "hsl(var(--primary))",
+  "hsl(210 70% 55%)",
+  "hsl(280 55% 58%)",
+  "hsl(330 65% 55%)",
+  "hsl(38 90% 50%)",
+  "hsl(150 50% 42%)",
+  "hsl(25 85% 52%)",
+  "hsl(var(--muted-foreground))",
 ];
 
-const TOTAL_COLOR = "rgba(45, 212, 191, 0.35)";
+const TOTAL_FILL = "hsl(var(--primary) / 0.18)";
+const TOTAL_STROKE = "hsl(var(--primary))";
 
 function shortModel(name) {
   if (!name) return "—";
@@ -25,43 +27,43 @@ function shortModel(name) {
   return bare.length <= 22 ? bare : bare.slice(0, 20) + "…";
 }
 
-/** Monotone-ish cubic path through points [{x,y}] */
-function smoothPath(points) {
-  if (!points.length) return "";
-  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
-  let d = `M ${points[0].x} ${points[0].y}`;
-  for (let i = 0; i < points.length - 1; i++) {
-    const p0 = points[i === 0 ? 0 : i - 1];
-    const p1 = points[i];
-    const p2 = points[i + 1];
-    const p3 = points[i + 2] || p2;
-    const cp1x = p1.x + (p2.x - p0.x) / 6;
-    const cp1y = p1.y + (p2.y - p0.y) / 6;
-    const cp2x = p2.x - (p3.x - p1.x) / 6;
-    const cp2y = p2.y - (p3.y - p1.y) / 6;
-    d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
-  }
-  return d;
+function seriesColor(s, index) {
+  if (s.color) return s.color;
+  if (s.isOthers) return SERIES_COLORS[SERIES_COLORS.length - 1];
+  return SERIES_COLORS[index % SERIES_COLORS.length];
 }
 
 function areaPath(points, baselineY) {
   if (!points.length) return "";
-  const line = smoothPath(points);
+  const line = monotonePath(points);
   const first = points[0];
   const last = points[points.length - 1];
   return `${line} L ${last.x} ${baselineY} L ${first.x} ${baselineY} Z`;
 }
 
 /**
- * Daily multi-series line chart.
- * Prefers stats.dailyByModel (continuous days + per-model series);
- * falls back to stats.daily totals only.
+ * Daily multi-series line chart — ResizeObserver 1:1 pixels + monotone cubic.
  */
 export function DailyBars({ daily, dailyByModel, t, moneyCfg, onDayClick }) {
-  const wrapRef = useRef(null);
-  const svgRef = useRef(null);
-  const [hover, setHover] = useState(null); // index
+  const plotRef = useRef(null);
+  const [size, setSize] = useState(null);
+  const [hover, setHover] = useState(null);
   const [hidden, setHidden] = useState(() => new Set());
+
+  useLayoutEffect(() => {
+    const el = plotRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0].contentRect;
+      setSize((prev) =>
+        prev && prev.w === rect.width && prev.h === rect.height
+          ? prev
+          : { w: rect.width, h: rect.height }
+      );
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const chart = useMemo(() => {
     if (dailyByModel?.dates?.length) {
@@ -71,7 +73,6 @@ export function DailyBars({ daily, dailyByModel, t, moneyCfg, onDayClick }) {
         series: dailyByModel.series || [],
       };
     }
-    // Fallback: sparse daily totals only
     if (!daily?.length) return null;
     return {
       dates: daily.map((d) => d.date),
@@ -86,17 +87,15 @@ export function DailyBars({ daily, dailyByModel, t, moneyCfg, onDayClick }) {
     };
   }, [daily, dailyByModel]);
 
-  // All hooks must run unconditionally — do NOT early-return before them.
   const { dates = [], totals = [], series = [] } = chart || {};
   const n = dates.length;
-  const W = 640;
-  const H = 200;
-  const pad = { top: 12, right: 12, bottom: 28, left: 44 };
-  const innerW = W - pad.left - pad.right;
-  const innerH = H - pad.top - pad.bottom;
+  const pad = { top: 12, right: 12, bottom: 28, left: 48 };
 
-  // Geometry is memoized so hover updates (setHover per mousemove) do not
-  // recompute path curves for hundreds of days × series.
+  const W = size ? Math.max(80, Math.round(size.w)) : 0;
+  const H = size ? Math.max(160, Math.round(size.h)) : 0;
+  const innerW = Math.max(1, W - pad.left - pad.right);
+  const innerH = Math.max(1, H - pad.top - pad.bottom);
+
   const visibleSeries = useMemo(
     () => series.filter((s) => !hidden.has(s.key)),
     [series, hidden]
@@ -106,13 +105,14 @@ export function DailyBars({ daily, dailyByModel, t, moneyCfg, onDayClick }) {
     () =>
       Math.max(
         1,
-        ...totals.map((t) => t.totalTokens || 0),
+        ...totals.map((row) => row.totalTokens || 0),
         ...visibleSeries.flatMap((s) => s.values || [])
       ),
     [totals, visibleSeries]
   );
 
   const geometry = useMemo(() => {
+    if (!W || !H || !n) return null;
     const xAt = (i) =>
       pad.left + (n <= 1 ? innerW / 2 : (i / (n - 1)) * innerW);
     const yAt = (v) => pad.top + innerH - (v / maxVal) * innerH;
@@ -126,12 +126,20 @@ export function DailyBars({ daily, dailyByModel, t, moneyCfg, onDayClick }) {
         x: xAt(i),
         y: yAt(v || 0),
       }));
-      return smoothPath(pts);
+      return monotonePath(pts);
     });
     return { xAt, yAt, xs, totalPoints, modelPaths };
-  }, [n, maxVal, totals, visibleSeries, dates]);
+  }, [W, H, n, maxVal, totals, visibleSeries, dates, innerW, innerH, pad.left, pad.top]);
 
-  const { xAt, yAt, xs, totalPoints, modelPaths } = geometry;
+  const pointerIndex = (e) => {
+    if (!geometry || !n) return null;
+    const el = plotRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    if (x < pad.left - 8 || x > W - pad.right + 8) return null;
+    return nearestIndex(x, geometry.xs);
+  };
 
   if (!chart) {
     return (
@@ -141,28 +149,11 @@ export function DailyBars({ daily, dailyByModel, t, moneyCfg, onDayClick }) {
     );
   }
 
+  const { xAt, yAt, xs, totalPoints, modelPaths } = geometry || {};
   const labelStep = Math.max(1, Math.ceil(n / 8));
+  const hi = hover != null ? hover : null;
+  const tip = hi != null ? totals[hi] : null;
 
-  // 指针 → SVG 用户坐标 → 最近刻度。容器宽高比与 viewBox 不一致时
-  // 浏览器会按 preserveAspectRatio 居中留黑边,按容器宽度线性映射索引
-  // 会整体偏移(点 11-04 落到 11-03 即此因),必须用 CTM 反算。
-  const pointerIndex = (e) => {
-    const svg = svgRef.current;
-    if (!svg || n === 0) return null;
-    const ctm = svg.getScreenCTM();
-    if (!ctm) return null;
-    const pt = svg.createSVGPoint();
-    pt.x = e.clientX;
-    pt.y = e.clientY;
-    const p = pt.matrixTransform(ctm.inverse());
-    // 绘图区左右留白不响应
-    if (p.x < pad.left || p.x > W - pad.right) return null;
-    return nearestIndex(p.x, xs);
-  };
-
-  const onMove = (e) => setHover(pointerIndex(e));
-
-  // Keyboard navigation: ←/→ move the readout, Enter/Home/Escape reset.
   const onKeyDown = (e) => {
     if (n === 0) return;
     if (e.key === "ArrowLeft") {
@@ -178,28 +169,16 @@ export function DailyBars({ daily, dailyByModel, t, moneyCfg, onDayClick }) {
       e.preventDefault();
       setHover(n - 1);
     } else if (e.key === "Enter") {
-      // Enter opens the day detail when a drill-down handler is wired (FR-11).
       if (typeof onDayClick === "function" && hi != null && totals[hi]) {
         e.preventDefault();
         onDayClick(totals[hi]);
-        return;
       }
-      setHover(null);
     } else if (e.key === "Escape") {
       setHover(null);
     }
   };
 
-  // Click (after the pointer settled on a day) opens the day detail too.
-  // 直接用本次事件的坐标换算,不依赖 hover——触屏或从外部点入时 hover
-  // 可能是 null 或旧值。
   const onClick = (e) => {
-    if (typeof onDayClick !== "function") return;
-    const idx = pointerIndex(e);
-    if (idx != null && totals[idx]) onDayClick(totals[idx]);
-  };
-
-  const onDoubleClick = (e) => {
     if (typeof onDayClick !== "function") return;
     const idx = pointerIndex(e);
     if (idx != null && totals[idx]) onDayClick(totals[idx]);
@@ -210,25 +189,9 @@ export function DailyBars({ daily, dailyByModel, t, moneyCfg, onDayClick }) {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
-      // keep at least one series or total visible — allow all model lines off
       return next;
     });
   };
-
-  const hi = hover != null ? hover : null;
-  const tip = hi != null ? totals[hi] : null;
-
-  // tooltip 用 SVG 用户坐标换算成元素内像素,与虚线指示线同一坐标系;
-  // 百分比定位在留黑边时会与数据点错位。
-  const tooltipLeft = (() => {
-    if (hi == null) return null;
-    const svg = svgRef.current;
-    if (!svg) return null;
-    const ctm = svg.getScreenCTM();
-    const rect = svg.getBoundingClientRect();
-    if (!ctm || !rect.width) return null;
-    return ctm.a * xs[hi] + ctm.e - rect.left;
-  })();
 
   return (
     <div className="space-y-3">
@@ -238,28 +201,19 @@ export function DailyBars({ daily, dailyByModel, t, moneyCfg, onDayClick }) {
             type="button"
             onClick={() => setHidden(new Set())}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+              "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors",
               hidden.size === 0
                 ? "border-primary/40 bg-primary/10 text-foreground"
                 : "border-border/60 text-muted-foreground hover:border-border"
             )}
           >
-            <span
-              className="inline-block h-1.5 w-3 rounded-full"
-              style={{ background: "#2dd4bf" }}
-            />
+            <span className="inline-block h-1.5 w-3 rounded-full" style={{ background: TOTAL_STROKE }} />
             {t("dailyTotal") || "Total"}
           </button>
           {series.map((s, i) => {
-            const color =
-              s.isOthers
-                ? SERIES_COLORS[SERIES_COLORS.length - 1]
-                : SERIES_COLORS[i % SERIES_COLORS.length];
+            const color = seriesColor(s, i);
             const off = hidden.has(s.key);
-            const label =
-              s.isOthers
-                ? t("dailyOthers") || "Others"
-                : shortModel(s.label || s.modelDisplay);
+            const label = s.isOthers ? t("dailyOthers") || "Others" : shortModel(s.label || s.modelDisplay);
             return (
               <button
                 key={s.key}
@@ -267,7 +221,7 @@ export function DailyBars({ daily, dailyByModel, t, moneyCfg, onDayClick }) {
                 title={s.label || s.modelDisplay}
                 onClick={() => toggle(s.key)}
                 className={cn(
-                  "inline-flex max-w-[160px] items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+                  "inline-flex max-w-[160px] items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors",
                   off
                     ? "border-border/40 text-muted-foreground/50 line-through"
                     : "border-border/60 text-foreground/90 hover:border-border"
@@ -285,151 +239,129 @@ export function DailyBars({ daily, dailyByModel, t, moneyCfg, onDayClick }) {
       )}
 
       <div
-        ref={wrapRef}
         className="relative w-full select-none"
         tabIndex={0}
         role="group"
         aria-label={`${t("dailyTrend")}${tip ? ` — ${tip.date}` : ""}`}
-        onPointerMove={onMove}
+        onPointerMove={(e) => setHover(pointerIndex(e))}
         onPointerLeave={() => setHover(null)}
         onKeyDown={onKeyDown}
         onClick={typeof onDayClick === "function" ? onClick : undefined}
-        onDoubleClick={typeof onDayClick === "function" ? onDoubleClick : undefined}
       >
-        <svg
-          ref={svgRef}
-          viewBox={`0 0 ${W} ${H}`}
-          className="h-52 w-full overflow-visible"
-          role="img"
-          aria-label={t("dailyTrend")}
-        >
-          {/* grid */}
-          {[0, 0.25, 0.5, 0.75, 1].map((r) => {
-            const y = pad.top + innerH * (1 - r);
-            return (
-              <g key={r}>
-                <line
-                  x1={pad.left}
-                  x2={W - pad.right}
-                  y1={y}
-                  y2={y}
-                  stroke="currentColor"
-                  className="text-border/40"
-                  strokeWidth={1}
-                />
-                {r > 0 && (
-                  <text
-                    x={pad.left - 6}
-                    y={y + 3}
-                    textAnchor="end"
-                    className="fill-muted-foreground"
-                    style={{ fontSize: 9 }}
-                  >
-                    {fmtTokens(maxVal * r)}
-                  </text>
-                )}
-              </g>
-            );
-          })}
+        <div ref={plotRef} className="relative h-52 w-full">
+          {geometry ? (
+            <svg width={W} height={H} className="absolute inset-0" role="img" aria-label={t("dailyTrend")}>
+              {[0, 0.25, 0.5, 0.75, 1].map((r) => {
+                const y = pad.top + innerH * (1 - r);
+                return (
+                  <g key={r}>
+                    <line
+                      x1={pad.left}
+                      x2={W - pad.right}
+                      y1={y}
+                      y2={y}
+                      stroke="currentColor"
+                      className="text-border/40"
+                      strokeWidth={1}
+                    />
+                    {r > 0 && (
+                      <text
+                        x={pad.left - 6}
+                        y={y + 3}
+                        textAnchor="end"
+                        className="fill-muted-foreground"
+                        style={{ fontSize: 10 }}
+                      >
+                        {fmtTokens(maxVal * r)}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
 
-          {/* total soft area */}
-          <path
-            d={areaPath(totalPoints, pad.top + innerH)}
-            fill={TOTAL_COLOR}
-            opacity={0.55}
-          />
-          <path
-            d={smoothPath(totalPoints)}
-            fill="none"
-            stroke="#2dd4bf"
-            strokeWidth={2.25}
-            strokeLinejoin="round"
-            strokeLinecap="round"
-            opacity={0.9}
-          />
-
-          {/* model series */}
-          {series.map((s, si) => {
-            if (hidden.has(s.key)) return null;
-            const color =
-              s.isOthers
-                ? SERIES_COLORS[SERIES_COLORS.length - 1]
-                : SERIES_COLORS[si % SERIES_COLORS.length];
-            const pathIdx = visibleSeries.findIndex((v) => v.key === s.key);
-            return (
+              <path d={areaPath(totalPoints, pad.top + innerH)} fill={TOTAL_FILL} />
               <path
-                key={s.key}
-                d={modelPaths[pathIdx] || ""}
+                d={monotonePath(totalPoints)}
                 fill="none"
-                stroke={color}
-                strokeWidth={1.75}
+                stroke={TOTAL_STROKE}
+                strokeWidth={2}
                 strokeLinejoin="round"
                 strokeLinecap="round"
-                opacity={0.95}
               />
-            );
-          })}
 
-          {/* hover guide */}
-          {hi != null && (
-            <g>
-              <line
-                x1={xAt(hi)}
-                x2={xAt(hi)}
-                y1={pad.top}
-                y2={pad.top + innerH}
-                stroke="currentColor"
-                className="text-foreground/30"
-                strokeWidth={1}
-                strokeDasharray="3 3"
-              />
-              <circle
-                cx={xAt(hi)}
-                cy={yAt(tip?.totalTokens || 0)}
-                r={3.5}
-                fill="#2dd4bf"
-                stroke="hsl(var(--background))"
-                strokeWidth={1.5}
-              />
-            </g>
-          )}
+              {series.map((s, si) => {
+                if (hidden.has(s.key)) return null;
+                const color = seriesColor(s, si);
+                const pathIdx = visibleSeries.findIndex((v) => v.key === s.key);
+                return (
+                  <path
+                    key={s.key}
+                    d={modelPaths[pathIdx] || ""}
+                    fill="none"
+                    stroke={color}
+                    strokeWidth={1.75}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                    opacity={0.95}
+                  />
+                );
+              })}
 
-          {/* x labels */}
-          {dates.map((date, i) => {
-            const isLast = i === n - 1;
-            if (i % labelStep !== 0 && !isLast) return null;
-            // The always-rendered last label overlaps the previous grid label
-            // when it lands less than half a step past it — drop it instead.
-            if (isLast && i % labelStep !== 0) {
-              const prevIdx = Math.floor(i / labelStep) * labelStep;
-              if (i - prevIdx < Math.ceil(labelStep / 2)) return null;
-            }
-            return (
-              <text
-                key={date}
-                x={xAt(i)}
-                y={H - 8}
-                textAnchor="middle"
-                className="fill-muted-foreground"
-                style={{ fontSize: 9 }}
-              >
-                {date.slice(5)}
-              </text>
-            );
-          })}
-        </svg>
+              {hi != null && (
+                <g>
+                  <line
+                    x1={xAt(hi)}
+                    x2={xAt(hi)}
+                    y1={pad.top}
+                    y2={pad.top + innerH}
+                    stroke="currentColor"
+                    className="text-foreground/30"
+                    strokeWidth={1}
+                    strokeDasharray="3 3"
+                  />
+                  <circle
+                    cx={xAt(hi)}
+                    cy={yAt(tip?.totalTokens || 0)}
+                    r={3.5}
+                    fill={TOTAL_STROKE}
+                    stroke="hsl(var(--background))"
+                    strokeWidth={1.5}
+                  />
+                </g>
+              )}
 
-        {tip && hi != null && (
+              {dates.map((date, i) => {
+                const isLast = i === n - 1;
+                if (i % labelStep !== 0 && !isLast) return null;
+                if (isLast && i % labelStep !== 0) {
+                  const prevIdx = Math.floor(i / labelStep) * labelStep;
+                  if (i - prevIdx < Math.ceil(labelStep / 2)) return null;
+                }
+                return (
+                  <text
+                    key={date}
+                    x={xAt(i)}
+                    y={H - 8}
+                    textAnchor="middle"
+                    className="fill-muted-foreground"
+                    style={{ fontSize: 10 }}
+                  >
+                    {date.slice(5)}
+                  </text>
+                );
+              })}
+            </svg>
+          ) : null}
+        </div>
+
+        {tip && hi != null && geometry && (
           <div
-            className="pointer-events-none absolute z-20 min-w-[168px] max-w-[260px] rounded-lg border border-border px-2.5 py-2 text-xs text-foreground shadow-xl"
+            className="pointer-events-none absolute z-20 min-w-[168px] max-w-[260px] rounded-lg border border-border bg-popover px-2.5 py-2 text-xs text-popover-foreground shadow-panel"
             role="status"
             aria-live="polite"
             style={{
-              left: tooltipLeft != null ? `${tooltipLeft}px` : `${(xAt(hi) / W) * 100}%`,
+              left: xs[hi],
               top: 8,
-              // Solid card surface — avoid see-through over chart lines
-              backgroundColor: "hsl(var(--card))",
-              boxShadow: "var(--shadow-panel)",
               transform:
                 hi > n * 0.65
                   ? "translateX(-100%)"
@@ -438,13 +370,11 @@ export function DailyBars({ daily, dailyByModel, t, moneyCfg, onDayClick }) {
                     : "translateX(-50%)",
             }}
           >
-            <div className="mb-1 font-medium text-foreground">{tip.date}</div>
+            <div className="mb-1 font-medium">{tip.date}</div>
             <div className="text-muted-foreground">
               {t("dailyTotal") || "Total"} · {fmtTokens(tip.totalTokens)} ·{" "}
               {fmtMoney(tip.cost, moneyCfg)}
-              {tip.cacheHitRate != null
-                ? ` · hit ${fmtPct(tip.cacheHitRate)}`
-                : ""}
+              {tip.cacheHitRate != null ? ` · hit ${fmtPct(tip.cacheHitRate)}` : ""}
             </div>
             {series.length > 0 && (
               <ul className="mt-1.5 space-y-0.5 border-t border-border pt-1.5">
@@ -452,29 +382,16 @@ export function DailyBars({ daily, dailyByModel, t, moneyCfg, onDayClick }) {
                   if (hidden.has(s.key)) return null;
                   const v = s.values?.[hi] || 0;
                   if (!v) return null;
-                  const color =
-                    s.isOthers
-                      ? SERIES_COLORS[SERIES_COLORS.length - 1]
-                      : SERIES_COLORS[si % SERIES_COLORS.length];
+                  const color = seriesColor(s, si);
                   return (
-                    <li
-                      key={s.key}
-                      className="flex items-center justify-between gap-3"
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5 truncate text-foreground/90">
-                        <span
-                          className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
-                          style={{ background: color }}
-                        />
+                    <li key={s.key} className="flex items-center justify-between gap-3">
+                      <span className="flex min-w-0 items-center gap-1.5 truncate">
+                        <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: color }} />
                         <span className="truncate">
-                          {s.isOthers
-                            ? t("dailyOthers") || "Others"
-                            : shortModel(s.label)}
+                          {s.isOthers ? t("dailyOthers") || "Others" : shortModel(s.label)}
                         </span>
                       </span>
-                      <span className="shrink-0 tabular-nums text-foreground">
-                        {fmtTokens(v)}
-                      </span>
+                      <span className="shrink-0 tabular-nums">{fmtTokens(v)}</span>
                     </li>
                   );
                 })}

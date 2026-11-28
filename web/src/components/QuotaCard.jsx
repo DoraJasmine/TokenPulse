@@ -3,12 +3,12 @@ import { ChevronDown, ChevronRight, Gauge, Play, RefreshCw, Square, X } from "lu
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { fetchQuota, fetchQuotaAccounts, fetchQuotaCapacityHistory, fetchQuotaSampleHistory, fetchSettings, runQuotaCalibration, saveSettings } from "@/lib/backend";
+import { getCachedAccounts, getCachedQuota, setCachedAccounts, setCachedQuota } from "@/lib/quota-cache";
 import { fill } from "@/i18n";
 import { fmtTokens } from "@/format";
 import { cn } from "@/lib/utils";
@@ -28,7 +28,24 @@ function countdown(targetIso, nowMs) {
 const REASON_KEY = {
   token_expired: "quotaTokenExpired",
   no_credentials: "quotaTokenExpired",
+  hub_not_running: "antigravityQuotaHubDown",
+  hub_not_found: "antigravityQuotaHubDown",
+  service_unavailable: "antigravityQuotaHubDown",
 };
+
+function windowLabel(w, t) {
+  if (w?.label) return w.label;
+  return w?.kind === "session" ? t("quota5h") : t("quotaWeekly");
+}
+
+function windowKey(w, index = 0) {
+  return w?.bucketId || `${w?.kind || "w"}:${w?.label || index}`;
+}
+
+function sortWindows(windows) {
+  const rank = (w) => (w?.kind === "session" ? 0 : w?.kind === "weekly" ? 1 : 2);
+  return [...(windows || [])].sort((a, b) => rank(a) - rank(b) || String(a?.label || "").localeCompare(String(b?.label || "")));
+}
 
 const CALIBRATION_ERROR_KEY = {
   calibration_exists: "calibrationErrorExists",
@@ -45,6 +62,7 @@ const CALIBRATION_ERROR_KEY = {
 const TOOL_I18N = {
   "kimi-code": { title: "quotaTitle", hint: "quotaHint" },
   codex: { title: "codexQuotaTitle", hint: "codexQuotaHint" },
+  antigravity: { title: "antigravityQuotaTitle", hint: "antigravityQuotaHint" },
 };
 
 function formatDate(value, locale) {
@@ -202,12 +220,6 @@ function HistoryList({ window, estimateKind = "standard", capacity, locale, t })
                 </span>
                 <span className="t-caption">{trigger} · {fill(t("capacityScore"), { score: batch.targets[0]?.confidenceScore ?? 0 })}</span>
               </div>
-              <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 sm:grid-cols-4">
-                {[0.85, 0.9, 0.95, 0.98].map((rate) => {
-                  const target = batch.targets.find((item) => item.cacheHitRate === rate);
-                  return <div key={rate} className="num whitespace-nowrap text-foreground/85"><span className="text-muted-foreground">{Math.round(rate * 100)}% </span><strong>{Number.isFinite(target?.fullWindowTokens) ? fmtTokens(target.fullWindowTokens) : "—"}</strong></div>;
-                })}
-              </div>
               <div className="t-caption">
                 {t("capacityInterval")}: {formatRange(batch.calculationStartAt || batch.dataRange?.start, batch.calculationEndAt || batch.dataRange?.end, locale)}
               </div>
@@ -242,15 +254,6 @@ function HistoryList({ window, estimateKind = "standard", capacity, locale, t })
   );
 }
 
-function RateBasis({ rate, t }) {
-  const parts = t("capacityBasis").split("{rate}");
-  return (
-    <span className="t-caption whitespace-nowrap">
-      {parts[0]}<strong className="font-bold text-foreground">{rate}</strong>{parts[1] ?? ""}
-    </span>
-  );
-}
-
 function estimateModelLabel(target) {
   const entries = Object.entries(target?.modelMix || {}).sort((a, b) => b[1].mix - a[1].mix);
   if (!entries.length) return null;
@@ -259,30 +262,6 @@ function estimateModelLabel(target) {
   if (list.length === 1) return list[0][0];
   const total = list.reduce((sum, [, shape]) => sum + shape.mix, 0);
   return list.map(([name, shape]) => `${name} ${Math.round((shape.mix / total) * 100)}%`).join(" + ");
-}
-
-function CapacityRateLine({ target, locale, t }) {
-  const insufficient = !Number.isFinite(target?.fullWindowTokens);
-  return (
-    <div className="flex flex-wrap items-baseline gap-x-5 gap-y-0.5 py-1.5">
-      <RateBasis rate={`${Math.round((target?.cacheHitRate || 0) * 100)}%`} t={t} />
-      <span className="t-caption">
-        {t("capacityFull")}{" "}
-        <strong className={cn("num", insufficient ? "font-normal" : "t-strong")}>
-          {insufficient ? t("capacityInsufficient") : fmtTokens(target.fullWindowTokens)}
-        </strong>
-        {!insufficient && estimateModelLabel(target) && <span className="ml-1 whitespace-nowrap">· {estimateModelLabel(target)}</span>}
-      </span>
-      <span className="t-caption">
-        {t("capacityCost")}{" "}
-        <span className="num t-body font-medium">{Number.isFinite(target?.fullWindowCostCny) ? formatCny(target.fullWindowCostCny, locale) : "—"}</span>
-      </span>
-      <span className="t-caption">
-        {t("capacityQuality")}{" "}
-        <span className="num t-body font-medium">{Number.isFinite(target?.confidenceScore) ? fill(t("capacityScore"), { score: target.confidenceScore }) : "—"}</span>
-      </span>
-    </div>
-  );
 }
 
 function CalibrationControls({ window, capacity, locale, t, onChanged }) {
@@ -406,172 +385,83 @@ function QuotaSampleHistory({ quota, locale, t }) {
   );
 }
 
-function CapacitySection({ capacity, locale, t, onChanged }) {
-  const storageKey = `dora-capacity-expanded:${capacity?.tool || "default"}`;
-  const [expanded, setExpanded] = useState(() => {
-    try {
-      return localStorage.getItem(storageKey) === "1";
-    } catch {
-      return false;
-    }
-  });
-  const [detailKey, setDetailKey] = useState(null);
+function CapacitySection({ capacity, quota, locale, t, onChanged }) {
+  const [expanded, setExpanded] = useState(false);
   if (!capacity || !Array.isArray(capacity.targets)) return null;
-  const visibleRates = expanded ? [0.85, 0.9, 0.95, 0.98] : [0.9, 0.95];
-
-  const toggle = () => {
-    const next = !expanded;
-    setExpanded(next);
-    try {
-      localStorage.setItem(storageKey, next ? "1" : "0");
-    } catch {}
-  };
 
   return (
-    <section className="mt-3 border-t border-border/60 pt-2">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-semibold">{t("capacityTitle")}</h3>
-          <p className="t-caption mt-1 max-w-3xl">{t("capacityHint")}</p>
-        </div>
-        <Button variant="ghost" size="sm" className="h-7 shrink-0 gap-1 px-2 text-[11px] text-muted-foreground" onClick={toggle} aria-expanded={expanded}>
+    <section className="mt-3 border-t border-border/60 pt-3">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-sm font-semibold">{t("capacityTitle")}</h3>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 shrink-0 gap-1 px-2.5 text-[11px]"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+        >
           {expanded ? <ChevronDown className="h-3.5 w-3.5" aria-hidden /> : <ChevronRight className="h-3.5 w-3.5" aria-hidden />}
-          {expanded ? t("capacityCollapse") : t("capacityExpand")}
+          {expanded ? t("capacityCollapse") : t("capacityDetails")}
         </Button>
       </div>
-      <div className="mt-2 grid gap-x-8 gap-y-3 lg:grid-cols-2">
+      <div className="mt-2 grid gap-2 sm:grid-cols-2">
         {["session", "weekly"].map((window) => {
-          const targets = capacity.targets.filter((target) => target.window === window && visibleRates.includes(target.cacheHitRate));
-          const costTarget = targets.find((target) => Number.isFinite(target.fullWindowCostCny));
-          const best = targets.reduce((current, target) => (target.confidenceScore || 0) > (current?.confidenceScore || 0) ? target : current, null);
-          const detailTarget = targets.find((target) => `${window}:${target.cacheHitRate}` === detailKey);
-          const detailMaximum = detailTarget
-            ? (capacity.maxima || []).find((item) => item.window === detailTarget.window && item.cacheHitRate === detailTarget.cacheHitRate && (item.estimateKind || "standard") === "standard")
+          const windowTargets = capacity.targets.filter((target) => target.window === window);
+          const preferred = windowTargets.find((target) => target.cacheHitRate === 0.95 && Number.isFinite(target.fullWindowCostCny))
+            || windowTargets.find((target) => Number.isFinite(target.fullWindowCostCny));
+          const best = windowTargets.reduce((current, target) => ((target.confidenceScore || 0) > (current?.confidenceScore || 0) ? target : current), null);
+          const detailMaximum = preferred
+            ? (capacity.maxima || []).find((item) => item.window === preferred.window && item.cacheHitRate === preferred.cacheHitRate && (item.estimateKind || "standard") === "standard")
             : null;
           return (
-            <div key={window}>
-              <div className="t-label text-sm">{window === "session" ? t("quota5h") : t("quotaWeekly")}</div>
-              {(costTarget || (best && Number.isFinite(best.confidenceScore))) && (
-                <div className="num mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-0.5 text-sm font-semibold text-foreground">
-                  {costTarget && <span>{t("capacityCost")} {formatCny(costTarget.fullWindowCostCny, locale)}</span>}
-                  {best && Number.isFinite(best.confidenceScore) && <span>{t("capacityQuality")} {fill(t("capacityScore"), { score: best.confidenceScore })}</span>}
-                  {(costTarget || best) && estimateModelLabel(costTarget || best) && <span className="font-medium">{t("capacityEstimateModel")} {estimateModelLabel(costTarget || best)}</span>}
-                </div>
-              )}
-              <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-4">
-                {targets.map((target) => {
-                  const rate = Math.round(target.cacheHitRate * 100);
-                  const key = `${window}:${target.cacheHitRate}`;
-                  const insufficient = !Number.isFinite(target.fullWindowTokens);
-                  const open = detailKey === key;
-                  return (
-                    <button key={key} type="button" disabled={insufficient} aria-expanded={open}
-                      className="rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
-                      onClick={() => setDetailKey(open ? null : key)}>
-                      <div className="t-caption"><RateBasis rate={`${rate}%`} t={t} /></div>
-                      <div className={cn("num mt-0.5", insufficient ? "t-caption" : "t-strong")}>
-                        {insufficient ? t("capacityInsufficient") : fmtTokens(target.fullWindowTokens)}
-                      </div>
-                    </button>
-                  );
-                })}
+            <div key={window} className="rounded-lg border border-border/60 bg-secondary/10 px-3 py-2.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="t-label text-xs">{window === "session" ? t("quota5h") : t("quotaWeekly")}</span>
+                <span className="num text-xl font-semibold tracking-tight text-foreground">
+                  {preferred ? formatCny(preferred.fullWindowCostCny, locale) : t("capacityInsufficient")}
+                </span>
               </div>
-              {detailTarget && (
-                <div className="t-caption ml-1 mt-2 space-y-1 border-l border-border/60 pl-3">
-                  <div>{t(methodKey(detailTarget.method))} · {fill(t("capacitySamples"), { n: detailTarget.sampleCount })} · {t(`capacityConfidence${detailTarget.confidence.charAt(0).toUpperCase()}${detailTarget.confidence.slice(1)}`)}</div>
-                  {detailTarget.outlierCount > 0 && <div>{fill(t("capacityOutliers"), { n: detailTarget.outlierCount })}</div>}
-                  {Number.isFinite(detailTarget.low) && Number.isFinite(detailTarget.high) && <div>{t("capacityRange")}: {fmtTokens(detailTarget.low)} – {fmtTokens(detailTarget.high)}</div>}
-                  {detailMaximum && <div>{t("capacityMax")}: {fmtTokens(detailMaximum.fullWindowTokens)} · {formatCny(detailMaximum.fullWindowCostCny, locale)} · {formatDate(detailMaximum.createdAt, locale)}</div>}
-                  <div>{t("capacityInterval")}: {formatDate(detailTarget.dataRange?.start, locale)} → {formatDate(detailTarget.dataRange?.end, locale)}</div>
+              {expanded && (
+                <div className="t-caption mt-2 space-y-1.5 border-t border-border/50 pt-2">
+                  {preferred && <div>{Math.round((preferred.cacheHitRate || 0) * 100)}% cache{estimateModelLabel(preferred) ? ` · ${estimateModelLabel(preferred)}` : ""}</div>}
+                  {best && Number.isFinite(best.confidenceScore) && (
+                    <div>{t("capacityQuality")} {fill(t("capacityScore"), { score: best.confidenceScore })}</div>
+                  )}
+                  {preferred && (
+                    <>
+                      <div>
+                        {t(methodKey(preferred.method))} · {fill(t("capacitySamples"), { n: preferred.sampleCount })}
+                        {preferred.confidence ? (
+                          <> · {t(`capacityConfidence${preferred.confidence.charAt(0).toUpperCase()}${preferred.confidence.slice(1)}`)}</>
+                        ) : null}
+                      </div>
+                      {preferred.outlierCount > 0 && <div>{fill(t("capacityOutliers"), { n: preferred.outlierCount })}</div>}
+                      {detailMaximum && Number.isFinite(detailMaximum.fullWindowCostCny) && (
+                        <div>{t("capacityMax")}: {formatCny(detailMaximum.fullWindowCostCny, locale)} · {formatDate(detailMaximum.createdAt, locale)}</div>
+                      )}
+                      <div>{t("capacityInterval")}: {formatDate(preferred.dataRange?.start, locale)} → {formatDate(preferred.dataRange?.end, locale)}</div>
+                    </>
+                  )}
+                  <HistoryList window={window} estimateKind="standard" capacity={capacity} locale={locale} t={t} />
+                  <CalibrationControls window={window} capacity={capacity} locale={locale} t={t} onChanged={onChanged} />
                 </div>
               )}
-              {expanded && <HistoryList window={window} estimateKind="standard" capacity={capacity} locale={locale} t={t} />}
-              {expanded && <CalibrationControls window={window} capacity={capacity} locale={locale} t={t} onChanged={onChanged} />}
             </div>
           );
         })}
       </div>
-      {capacity.usageScope === "kimi-code-only" && <div className="mt-3 text-[11px] text-warning">{t("capacityScopeWarning")}</div>}
-    </section>
-  );
-}
-
-function HomeCapacityGroup({ title, targets, locale, t }) {
-  return (
-    <div>
-      <div className="t-label">{title}</div>
-      {[0.95].map((rate) => {
-        const target = targets.find((item) => item.cacheHitRate === rate);
-        return target ? <div key={rate}>
-          <CapacityRateLine target={target} locale={locale} t={t} />
-          <div className="t-caption">{t("capacityLatestHigh")}: {formatDate(target.createdAt, locale)}</div>
-        </div> : null;
-      })}
-    </div>
-  );
-}
-
-function HomeCapacity({ capacity, locale, t }) {
-  const [highConfidenceTargets, setHighConfidenceTargets] = useState(null);
-  const minConfidenceScore = capacity?.tool === "codex" ? 80 : 95;
-
-  useEffect(() => {
-    let active = true;
-    if (!capacity) {
-      setHighConfidenceTargets([]);
-      return () => { active = false; };
-    }
-    setHighConfidenceTargets(null);
-    Promise.all(["session", "weekly"].map(async (window) => {
-      const data = await fetchQuotaCapacityHistory({
-        tool: capacity.tool,
-        accountKey: capacity.accountKey,
-        scope: capacity.usageScope,
-        window,
-        cacheHitRate: 0.95,
-        estimateKind: "standard",
-        minConfidenceScore,
-        limit: 1,
-        offset: 0,
-      });
-      return (data.history || []).find((target) => Number(target.confidenceScore) >= minConfidenceScore && Number.isFinite(target.fullWindowTokens)) || null;
-    })).then((targets) => {
-      if (active) setHighConfidenceTargets(targets.filter(Boolean));
-    }).catch(() => {
-      if (active) setHighConfidenceTargets([]);
-    });
-    return () => { active = false; };
-  }, [capacity?.tool, capacity?.accountKey, capacity?.usageScope, capacity?.generatedAt]);
-
-  if (!capacity) return null;
-  return (
-    <section className="mt-4 space-y-3 border-t border-border/60 pt-3">
-      <div className="flex items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold">{t("capacityTitle")}</h3>
-        <a href="/quota" className="rounded-sm text-[11px] text-muted-foreground underline-offset-4 outline-none hover:text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring">{t("capacityDetails")}</a>
-      </div>
-      {highConfidenceTargets === null ? <p className="text-xs text-muted-foreground">{t("loading")}</p> : highConfidenceTargets.length ? (
-        <div className="grid gap-x-8 gap-y-4 sm:grid-cols-2">
-          {["session", "weekly"].map((window) => {
-            const targets = highConfidenceTargets.filter((target) => target.window === window);
-            return targets.length ? (
-              <HomeCapacityGroup key={window} title={window === "session" ? t("quota5h") : t("quotaWeekly")} targets={targets} locale={locale} t={t} />
-            ) : (
-              <div key={window} className="text-[11px] text-muted-foreground">
-                <div className="mb-1 text-xs font-medium">{window === "session" ? t("quota5h") : t("quotaWeekly")}</div>
-                {fill(t("capacityHighInsufficient"), { score: minConfidenceScore })}
-              </div>
-            );
-          })}
-        </div>
-      ) : <p className="text-xs text-muted-foreground">{fill(t("capacityHighInsufficient"), { score: minConfidenceScore })}</p>}
+      {expanded && <p className="t-caption mt-2">{t("capacityHint")}</p>}
+      {expanded && capacity.usageScope === "kimi-code-only" && <div className="mt-2 text-[11px] text-warning">{t("capacityScopeWarning")}</div>}
+      {expanded && quota?.available ? <QuotaSampleHistory quota={quota} locale={locale} t={t} /> : null}
     </section>
   );
 }
 
 export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail = false, accountKey = null, accountLabel = null, onSettingsChanged }) {
-  const [quota, setQuota] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const cachedLite = getCachedQuota(tool, accountKey, true);
+  const cachedFull = detail ? getCachedQuota(tool, accountKey, false) : null;
+  const [quota, setQuota] = useState(() => cachedFull || cachedLite || null);
+  const [loading, setLoading] = useState(() => !(cachedFull || cachedLite));
   const [error, setError] = useState(null);
   const [scope, setScope] = useState("all-clients");
   const [hiddenQuotaCards, setHiddenQuotaCards] = useState([]);
@@ -600,17 +490,37 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
 
   const load = useCallback(async (refresh = false) => {
     const seq = ++requestSeq.current;
-    setLoading(true);
+    const seed = !refresh && (getCachedQuota(tool, accountKey, detail ? false : true) || getCachedQuota(tool, accountKey, true));
+    if (seed) {
+      setQuota(seed);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
-      const d = await fetchQuota(refresh, tool, scope, accountKey);
-      if (seq === requestSeq.current) setQuota(d);
+      // 先 lite 快显官方窗口（与首页「限制」同路径），再异步补测算。
+      const lite = await fetchQuota(refresh, tool, scope, accountKey, { lite: true });
+      if (seq !== requestSeq.current) return;
+      setCachedQuota(tool, accountKey, true, lite);
+      setQuota((prev) => (prev?.capacity && !lite.capacity ? { ...lite, capacity: prev.capacity } : lite));
+      setLoading(false);
+      if (!detail) return;
+      try {
+        const full = await fetchQuota(false, tool, scope, accountKey, { lite: false });
+        if (seq !== requestSeq.current) return;
+        setCachedQuota(tool, accountKey, false, full);
+        setQuota(full);
+      } catch {
+        // 窗口已展示；测算失败不盖掉主数据。
+      }
     } catch (e) {
-      if (seq === requestSeq.current) setError(e.message || t("quotaLoadFailed"));
-    } finally {
-      if (seq === requestSeq.current) setLoading(false);
+      if (seq === requestSeq.current) {
+        if (!seed) setError(e.message || t("quotaLoadFailed"));
+        setLoading(false);
+      }
     }
-  }, [tool, scope, accountKey, t]);
+  }, [tool, scope, accountKey, t, detail]);
 
   const previousRefreshSignal = useRef(refreshSignal);
   useEffect(() => {
@@ -720,9 +630,8 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
             </Button>
           </div>
         </div>
-        <div className="flex items-start justify-between gap-3">
-          <CardDescription>{t(i18n.hint)}</CardDescription>
-          {detail && (
+        {detail && (
+          <div className="flex items-center justify-end">
             <label className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
               <input
                 type="checkbox"
@@ -733,8 +642,8 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
               />
               {t("quotaShowOnHome")}
             </label>
-          )}
-        </div>
+          </div>
+        )}
       </CardHeader>
       <CardContent>
         {error && <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">
@@ -750,22 +659,36 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
         ) : !quota.available ? (
           <div className="py-2 text-sm text-muted-foreground">{fill(t("quotaUnavailable"), { reason: reasonText })}</div>
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {[...windows].sort((a, b) => (a.kind === "session" ? 0 : 1) - (b.kind === "session" ? 0 : 1)).map((w) => {
+          <div className="grid gap-2 sm:grid-cols-2">
+            {sortWindows(windows).map((w, index) => {
               const used = Math.round(w.usedPercent);
               const remainingPercent = Math.max(0, Math.min(100, 100 - used));
               const remaining = countdown(w.resetsAt, Date.now());
-              const barColor = remainingPercent <= 20 ? "bg-destructive" : remainingPercent <= 50 ? "bg-amber-500" : "bg-emerald-500";
+              const label = windowLabel(w, t);
+              const barColor =
+                remainingPercent <= 20 ? "bg-destructive" : remainingPercent <= 50 ? "bg-warning" : "bg-success";
               return (
-                <div key={w.kind} className="space-y-2 rounded-lg border border-border/60 bg-secondary/20 p-3">
+                <div key={windowKey(w, index)} className="space-y-1.5 rounded-lg border border-border/60 bg-card/60 px-3 py-2.5">
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-sm font-medium">{w.kind === "session" ? t("quota5h") : w.label || t("quotaWeekly")}</span>
-                    <span className="text-sm font-semibold num">{remainingPercent}% {t("quotaRemaining")}</span>
+                    <span className="truncate text-sm font-medium">{label}</span>
+                    <span className="num text-lg font-semibold tracking-tight">
+                      {remainingPercent}%
+                      <span className="ml-1 text-xs font-normal text-muted-foreground">{t("quotaRemaining")}</span>
+                    </span>
                   </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-secondary" role="progressbar" aria-label={w.kind === "session" ? t("quota5h") : w.label || t("quotaWeekly")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={remainingPercent}>
-                    <div className={cn("h-full rounded-full transition-[width] duration-200", barColor)} style={{ width: `${remainingPercent}%` }} />
+                  <div
+                    className="h-2 overflow-hidden rounded-full bg-secondary"
+                    role="progressbar"
+                    aria-label={label}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={remainingPercent}
+                  >
+                    <div className={cn("h-full rounded-full transition-[width] duration-300", barColor)} style={{ width: `${remainingPercent}%` }} />
                   </div>
-                  <div className="text-[11px] text-muted-foreground">{w.resetsAt ? fill(t("quotaResetsIn"), { t: remaining || "—" }) : "\u00a0"}</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {w.resetsAt ? fill(t("quotaResetsIn"), { t: remaining || "—" }) : "\u00a0"}
+                  </div>
                 </div>
               );
             })}
@@ -799,9 +722,13 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
             {!saveMsg && <div className="text-[11px] text-muted-foreground">{hasKey ? t("kimiApiKeyActive") : t("kimiApiKeyHint")}</div>}
           </div>
         )}
-        {!detail && quota && <HomeCapacity capacity={quota.capacity} locale={locale} t={t} />}
-        {detail && quota?.available && <QuotaSampleHistory quota={quota} locale={locale} t={t} />}
-        {detail && quota && <CapacitySection capacity={quota.capacity} locale={locale} t={t} onChanged={() => load(false)} />}
+        {detail && quota && (
+          quota.capacity
+            ? <CapacitySection capacity={quota.capacity} quota={quota} locale={locale} t={t} onChanged={() => load(false)} />
+            : quota.available
+              ? <div className="mt-3 border-t border-border/60 pt-3 text-[11px] text-muted-foreground">{t("capacityLoading")}</div>
+              : null
+        )}
       </CardContent>
     </Card>
   );
@@ -809,25 +736,42 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
 
 export function QuotaToolCards(props) {
   const { tool = "kimi-code", hiddenQuotaCards = [] } = props;
-  const [accounts, setAccounts] = useState(null);
+  const cached = getCachedAccounts(tool);
+  // 有缓存立刻渲染；无缓存先用空账号列表秒开默认卡，后台再补多账号。
+  const [accounts, setAccounts] = useState(() => (cached != null ? cached : []));
+  const [resolved, setResolved] = useState(() => cached != null);
   useEffect(() => {
     let active = true;
-    setAccounts(null);
+    const seed = getCachedAccounts(tool);
+    if (seed != null) {
+      setAccounts(seed);
+      setResolved(true);
+    } else {
+      setAccounts([]);
+      setResolved(false);
+    }
     fetchQuotaAccounts(tool).then((data) => {
-      if (active) setAccounts(data.accounts || []);
+      if (!active) return;
+      const next = data.accounts || [];
+      setCachedAccounts(tool, next);
+      setAccounts(next);
+      setResolved(true);
     }).catch(() => {
-      if (active) setAccounts([]);
+      if (!active) return;
+      setCachedAccounts(tool, []);
+      setAccounts([]);
+      setResolved(true);
     });
     return () => { active = false; };
   }, [tool]);
-  if (accounts === null) return <Card aria-busy="true"><CardContent className="p-5"><div className="h-24 animate-pulse rounded-lg bg-secondary/30" /></CardContent></Card>;
   if (!accounts.length) {
     if (!props.detail && hiddenQuotaCards.includes(`${tool}:default`)) return null;
+    // 未解析完也先画默认卡（多数工具只有一个账号），避免整页 skeleton。
     return <QuotaCard {...props} accountKey={null} />;
   }
   const visibleAccounts = props.detail ? accounts : accounts.filter((account) => !hiddenQuotaCards.includes(`${tool}:${account.accountKey || "default"}`));
-  if (!visibleAccounts.length) return null;
-  if (visibleAccounts.length <= 1) return <QuotaCard {...props} accountKey={visibleAccounts[0]?.accountKey || null} />;
+  if (!visibleAccounts.length) return resolved ? null : <QuotaCard {...props} accountKey={null} />;
+  if (visibleAccounts.length <= 1) return <QuotaCard {...props} accountKey={visibleAccounts[0]?.accountKey || null} accountLabel={visibleAccounts[0]?.label || null} />;
   return (
     <div className="space-y-5">
       {visibleAccounts.map((account) => (

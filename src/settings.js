@@ -33,7 +33,8 @@ const DEFAULTS = {
   },
   dashboard: {
     hiddenQuotaCards: [],
-    heatmapRange: "1y", // "7d" | "30d" | "1y"
+    // 洞察页热力与趋势共用 dailyRange；heatmapRange 写入时与其同步（仍接受 1y 兼容旧配置）
+    heatmapRange: "30d", // "7d" | "30d" | "1y"
     dailyRange: "30d", // "7d" | "30d"
   },
   workspaceAliases: {}, // workspaceKey -> display alias (local only, never synced)
@@ -128,8 +129,8 @@ function sanitizeSettings(raw) {
   if (raw.dashboard && typeof raw.dashboard === "object") {
     const hidden = Array.isArray(raw.dashboard.hiddenQuotaCards) ? raw.dashboard.hiddenQuotaCards : [];
     out.dashboard = {
-      hiddenQuotaCards: [...new Set(hidden.filter((id) => typeof id === "string" && /^(kimi-code|codex):[a-z0-9][a-z0-9:._-]{0,99}$/.test(id)))].slice(0, 100),
-      heatmapRange: ["7d", "30d", "1y"].includes(raw.dashboard.heatmapRange) ? raw.dashboard.heatmapRange : "1y",
+      hiddenQuotaCards: [...new Set(hidden.filter((id) => typeof id === "string" && /^(kimi-code|codex|antigravity):[a-z0-9][a-z0-9:._-]{0,99}$/.test(id)))].slice(0, 100),
+      heatmapRange: ["7d", "30d", "1y"].includes(raw.dashboard.heatmapRange) ? raw.dashboard.heatmapRange : "30d",
       dailyRange: ["7d", "30d"].includes(raw.dashboard.dailyRange) ? raw.dashboard.dailyRange : "30d",
     };
   }

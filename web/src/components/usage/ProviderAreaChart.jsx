@@ -3,42 +3,51 @@ import { fmtTokensCompact, fmtMoney } from "@/format";
 import { cn } from "@/lib/utils";
 import { nearestIndex } from "@/components/chart-geometry.mjs";
 import { ProviderMark } from "@/components/usage/ProviderMark";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { TOOL_COLORS, chartColor as paletteChartColor } from "@/lib/palette";
 
 /**
- * T3Code 风格的按提供方叠加面积图(学习 pingdotgg/t3code UsageProviderChart):
- * - 各系列从 0 起叠加渲染(非堆叠),半透明填充 + 2px 描边,按总量降序 z-order;
- * - Fritsch–Carlson 单调三次插值,控制点取水平跨度 1/3;
- * - y 轴 nice 刻度(1/2/5×10^n),x 轴只标首/中/尾;
- * - ResizeObserver 量取绘图区实际像素后按真实尺寸绘制(Linear/Vercel 系
- *   dashboard 的标准做法):线条、圆点、虚线全部 1:1,无 viewBox 拉伸形变;
- *   刻度文字保持在 HTML 层;
- * - hover 竖向参考线 + 翻面 tooltip + 数据点标记。
+ * 按工具面积/折线图：
+ * - 堆叠：相邻层共用边界 + 单调三次曲线；
+ * - 非堆叠：各工具从 0 起独立绘制，便于对比；
+ * - 可点选/悬停某条曲线高亮。
  */
 
-const GUTTER_W = 52; // y 刻度槽宽(px)
-const X_STRIP_H = 22; // x 标签条高(px)
-const TOP_HEADROOM = 12; // 顶部留白(px)
-const EDGE_INSET = 2; // 左右出血内缩(px)
+const GUTTER_W = 48;
+const X_STRIP_H = 20;
+const TOP_HEADROOM = 10;
+const EDGE_INSET = 2;
+const SEAM_OVERLAP = 0.75;
+const OVERLAY_HIT_PX = 28;
+const CHART_MODE_KEY = "dora-home-chart-mode";
 
-/** Monotone cubic path (Fritsch–Carlson tangents, sign-change zeroing). */
-function monotonePath(points) {
+/** @deprecated 使用 `@/lib/palette` TOOL_COLORS；保留导出以免旧引用断裂。 */
+export const CHART_COLORS = TOOL_COLORS;
+
+function chartColor(key, fallback, index = 0) {
+  return paletteChartColor(key, fallback, index);
+}
+
+function readChartMode() {
+  try {
+    const v = localStorage.getItem(CHART_MODE_KEY);
+    if (v === "overlay" || v === "stack") return v;
+  } catch { /* ignore */ }
+  return "overlay";
+}
+
+function fritschCarlsonTangents(points) {
   const n = points.length;
-  if (!n) return "";
-  if (n === 1) return `M ${points[0].x} ${points[0].y}`;
-  const dx = n > 1 ? points[1].x - points[0].x : 1;
+  if (n < 2) return [0];
+  const dx = points[1].x - points[0].x || 1;
   const slopes = [];
-  for (let i = 0; i < n - 1; i++) {
-    // 均匀 x 间距:斜率 = 像素增量 / dx,供 c = p ± (m·dx)/3 使用
-    slopes.push((points[i + 1].y - points[i].y) / dx);
-  }
+  for (let i = 0; i < n - 1; i++) slopes.push((points[i + 1].y - points[i].y) / dx);
   const tangents = new Array(n);
   tangents[0] = slopes[0];
   tangents[n - 1] = slopes[n - 2];
   for (let i = 1; i < n - 1; i++) {
-    if (slopes[i - 1] * slopes[i] <= 0) {
-      tangents[i] = 0;
-    } else {
-      // Fritsch–Carlson: 谐波均值并限制幅值,防过冲
+    if (slopes[i - 1] * slopes[i] <= 0) tangents[i] = 0;
+    else {
       const w1 = 2 * dx + dx;
       const w2 = dx + 2 * dx;
       tangents[i] = (w1 + w2) / (w1 / slopes[i - 1] + w2 / slopes[i]);
@@ -48,26 +57,53 @@ function monotonePath(points) {
   }
   if (Math.abs(tangents[0]) > Math.abs(slopes[0]) * 3) tangents[0] = slopes[0] * 3;
   if (Math.abs(tangents[n - 1]) > Math.abs(slopes[n - 2]) * 3) tangents[n - 1] = slopes[n - 2] * 3;
+  return tangents;
+}
 
+/** Monotone cubic path (Fritsch–Carlson). Exported for DailyBars. */
+export function monotonePath(points) {
+  const n = points.length;
+  if (!n) return "";
+  if (n === 1) return `M ${points[0].x} ${points[0].y}`;
+  const dx = points[1].x - points[0].x || 1;
+  const tangents = fritschCarlsonTangents(points);
   let d = `M ${points[0].x} ${points[0].y}`;
   for (let i = 0; i < n - 1; i++) {
     const p1 = points[i];
     const p2 = points[i + 1];
-    const c1x = p1.x + dx / 3;
-    const c1y = p1.y + (tangents[i] * dx) / 3;
-    const c2x = p2.x - dx / 3;
-    const c2y = p2.y - (tangents[i + 1] * dx) / 3;
-    d += ` C ${c1x.toFixed(2)} ${c1y.toFixed(2)}, ${c2x.toFixed(2)} ${c2y.toFixed(2)}, ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
+    d += ` C ${(p1.x + dx / 3).toFixed(2)} ${(p1.y + (tangents[i] * dx) / 3).toFixed(2)}, ${(p2.x - dx / 3).toFixed(2)} ${(p2.y - (tangents[i + 1] * dx) / 3).toFixed(2)}, ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
   }
   return d;
 }
 
-function monotoneArea(points, baselineY) {
-  if (!points.length) return "";
-  return `${monotonePath(points)} L ${points[points.length - 1].x} ${baselineY} L ${points[0].x} ${baselineY} Z`;
+function monotonePathReversed(points) {
+  const n = points.length;
+  if (!n) return "";
+  if (n === 1) return `M ${points[0].x} ${points[0].y}`;
+  const dx = points[1].x - points[0].x || 1;
+  const tangents = fritschCarlsonTangents(points);
+  let d = `M ${points[n - 1].x.toFixed(2)} ${points[n - 1].y.toFixed(2)}`;
+  for (let i = n - 2; i >= 0; i--) {
+    const p2 = points[i + 1];
+    const p1 = points[i];
+    const c2x = p2.x - dx / 3;
+    const c2y = p2.y - (tangents[i + 1] * dx) / 3;
+    const c1x = p1.x + dx / 3;
+    const c1y = p1.y + (tangents[i] * dx) / 3;
+    d += ` C ${c2x.toFixed(2)} ${c2y.toFixed(2)}, ${c1x.toFixed(2)} ${c1y.toFixed(2)}, ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`;
+  }
+  return d;
 }
 
-/** y 轴 nice 刻度:步长取 1/2/5×10^n,覆盖 max 且刻度数 ≤ 5。 */
+function stackedSmoothBand(topPts, bottomPts) {
+  if (!topPts.length) return "";
+  const top = monotonePath(topPts);
+  const bottom = monotonePathReversed(bottomPts);
+  const bottomBody = bottom.replace(/^M\s+[-\d.]+(?:e[+-]?\d+)?\s+[-\d.]+\s*/i, "");
+  const lastTop = topPts[topPts.length - 1];
+  return `${top} L ${lastTop.x.toFixed(2)} ${bottomPts[bottomPts.length - 1].y.toFixed(2)} ${bottomBody} Z`;
+}
+
 function niceTicks(maxVal) {
   if (!(maxVal > 0)) return [0, 1];
   const raw = maxVal / 4;
@@ -75,18 +111,41 @@ function niceTicks(maxVal) {
   const norm = raw / mag;
   const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
   const ticks = [];
-  for (let v = 0; v <= maxVal * 1.0001 + step * 0.001; v += step) {
-    ticks.push(v);
-  }
+  for (let v = 0; v <= maxVal * 1.0001 + step * 0.001; v += step) ticks.push(v);
   return ticks;
 }
 
-export function ProviderAreaChart({ labels, series, metric = "tokens", t, resolution = "day", loading }) {
+function areaPathFromZero(topPts, yZero) {
+  if (!topPts.length) return "";
+  const bottom = topPts.map((p) => ({ x: p.x, y: yZero }));
+  return stackedSmoothBand(topPts, bottom);
+}
+
+/**
+ * @param {"tool"|"swatch"} [legendMark] tool=ProviderMark；swatch=色点（模型趋势等）
+ * @param {(index: number, label: string) => void} [onPointClick] 单击时间点回调（洞察日明细）
+ */
+export function ProviderAreaChart({
+  labels,
+  series,
+  metric = "tokens",
+  t,
+  resolution = "day",
+  loading,
+  moneyCfg,
+  legendMark = "tool",
+  onPointClick,
+}) {
   const plotRef = useRef(null);
   const [size, setSize] = useState(null);
   const [hover, setHover] = useState(null);
+  const [hoverSeries, setHoverSeries] = useState(null);
+  const [focusKey, setFocusKey] = useState(null);
+  const [hidden, setHidden] = useState(() => new Set());
+  const [mode, setMode] = useState(readChartMode); // stack | overlay
+  const stacked = mode === "stack";
+  const money = moneyCfg || { currency: "CNY", symbol: "¥" };
 
-  // 绘图区实际像素:ResizeObserver 量多大画多大(1:1,无线条/圆点形变)
   useLayoutEffect(() => {
     const el = plotRef.current;
     if (!el || typeof ResizeObserver === "undefined") return undefined;
@@ -103,41 +162,100 @@ export function ProviderAreaChart({ labels, series, metric = "tokens", t, resolu
   }, []);
 
   const n = (labels || []).length;
-  const fmtValue = metric === "cost" ? (v) => fmtMoney(v, {}) : fmtTokensCompact;
+  const fmtValue = metric === "cost" ? (v) => fmtMoney(v, money) : fmtTokensCompact;
 
-  const visibleSeries = useMemo(() => series || [], [series]);
-
-  // 按总量降序 → z-order(总量大的垫底,小的画在上面)
-  const ordered = useMemo(
+  const allSeries = useMemo(
     () =>
-      visibleSeries
-        .map((s) => ({ ...s, total: (s.values || []).reduce((a, b) => a + (b || 0), 0) }))
+      (series || [])
+        .map((s, index) => ({
+          ...s,
+          color: chartColor(s.key, s.color, index),
+          total: (s.values || []).reduce((a, b) => a + (b || 0), 0),
+        }))
         .sort((a, b) => b.total - a.total),
-    [visibleSeries]
+    [series]
+  );
+
+  const visibleSeries = useMemo(() => allSeries.filter((s) => !hidden.has(s.key)), [allSeries, hidden]);
+  // 堆叠：小总量在下；非堆叠：大总量先画（垫底），小的后画（置顶便于点选）
+  const drawOrder = useMemo(
+    () => (stacked ? [...visibleSeries].sort((a, b) => a.total - b.total) : [...visibleSeries].sort((a, b) => b.total - a.total)),
+    [visibleSeries, stacked]
   );
 
   const maxVal = useMemo(() => {
+    if (!n) return 0;
     let m = 0;
-    for (const s of visibleSeries) {
-      for (const v of s.values || []) m = Math.max(m, v || 0);
+    if (stacked) {
+      for (let i = 0; i < n; i++) {
+        let sum = 0;
+        for (const s of visibleSeries) sum += (s.values || [])[i] || 0;
+        m = Math.max(m, sum);
+      }
+    } else {
+      for (const s of visibleSeries) {
+        for (const v of s.values || []) m = Math.max(m, v || 0);
+      }
     }
     return m;
-  }, [visibleSeries]);
+  }, [visibleSeries, n, stacked]);
 
   const W = size ? Math.max(80, Math.round(size.w)) : 0;
   const H = size ? Math.max(60, Math.round(size.h)) : 0;
 
   const geometry = useMemo(() => {
-    if (!W || !H) return null;
+    if (!W || !H || !n) return null;
     const xAt = (i) => (n <= 1 ? W / 2 : EDGE_INSET + (i / (n - 1)) * (W - 2 * EDGE_INSET));
-    const yAt = (v) => H - (v / maxVal) * (H - TOP_HEADROOM);
-    const xs = (labels || []).map((_, i) => xAt(i));
-    const paths = ordered.map((s) => {
-      const pts = (s.values || []).map((v, i) => ({ x: xAt(i), y: yAt(v || 0) }));
-      return { line: monotonePath(pts), area: monotoneArea(pts, H) };
-    });
-    return { xAt, yAt, xs, paths };
-  }, [W, H, n, maxVal, labels, ordered]);
+    const yAt = (v) => H - ((maxVal > 0 ? v / maxVal : 0) * (H - TOP_HEADROOM));
+    const yZero = yAt(0);
+
+    let bands;
+    if (stacked) {
+      const boundaries = [Array.from({ length: n }, (_, i) => ({ x: xAt(i), y: yZero }))];
+      const cum = new Array(n).fill(0);
+      for (const s of drawOrder) {
+        const top = [];
+        for (let i = 0; i < n; i++) {
+          cum[i] += (s.values || [])[i] || 0;
+          top.push({ x: xAt(i), y: yAt(cum[i]) });
+        }
+        boundaries.push(top);
+      }
+      bands = drawOrder.map((s, bandIndex) => {
+        const topPts = boundaries[bandIndex + 1];
+        const bottomPts = boundaries[bandIndex].map((p) => ({
+          x: p.x,
+          y: bandIndex === 0 ? p.y : Math.min(H, p.y + SEAM_OVERLAP),
+        }));
+        const values = s.values || [];
+        return {
+          key: s.key,
+          label: s.label,
+          color: s.color,
+          area: stackedSmoothBand(topPts, bottomPts),
+          line: monotonePath(topPts),
+          topYs: topPts.map((p, i) => ({ x: p.x, y: p.y, value: values[i] || 0 })),
+          botYs: bottomPts.map((p) => p.y),
+        };
+      });
+    } else {
+      bands = drawOrder.map((s) => {
+        const values = s.values || [];
+        const topPts = values.map((v, i) => ({ x: xAt(i), y: yAt(v || 0) }));
+        return {
+          key: s.key,
+          label: s.label,
+          color: s.color,
+          area: areaPathFromZero(topPts, yZero),
+          line: monotonePath(topPts),
+          topYs: topPts.map((p, i) => ({ x: p.x, y: p.y, value: values[i] || 0 })),
+          botYs: topPts.map(() => yZero),
+        };
+      });
+    }
+
+    return { xAt, yAt, yZero, xs: (labels || []).map((_, i) => xAt(i)), bands };
+  }, [W, H, n, maxVal, labels, drawOrder, stacked]);
 
   const ticks = useMemo(() => niceTicks(maxVal), [maxVal]);
 
@@ -151,16 +269,98 @@ export function ProviderAreaChart({ labels, series, metric = "tokens", t, resolu
     return nearestIndex(x, geometry.xs);
   };
 
+  const seriesAtPointer = (e, index) => {
+    if (!geometry || index == null) return null;
+    const el = plotRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    const y = e.clientY - rect.top;
+    const bands = geometry.bands;
+    if (!bands.length) return null;
+
+    if (stacked) {
+      // 从上到下命中（视觉最上层优先）
+      for (let b = bands.length - 1; b >= 0; b--) {
+        const topY = bands[b].topYs[index]?.y;
+        const botY = bands[b].botYs?.[index] ?? H;
+        if (!Number.isFinite(topY)) continue;
+        if (y >= topY - 3 && y <= botY + 3) return bands[b].key;
+      }
+      return null;
+    }
+
+    let best = null;
+    let bestD = Infinity;
+    for (const band of bands) {
+      const pt = band.topYs[index];
+      if (!pt) continue;
+      const d = Math.abs(y - pt.y);
+      if (d < bestD) {
+        bestD = d;
+        best = band.key;
+      }
+    }
+    return bestD <= OVERLAY_HIT_PX ? best : null;
+  };
+
   const hi = hover != null ? hover : null;
+  const activeKey = focusKey || hoverSeries;
   const tooltipLeftPx = hi != null && geometry ? geometry.xs[hi] : null;
   const flip = tooltipLeftPx != null && tooltipLeftPx > 260;
   const tipRows = hi != null
-    ? ordered
+    ? visibleSeries
         .filter((s) => (s.values || [])[hi])
         .map((s) => ({ key: s.key, label: s.label, color: s.color, value: s.values[hi] }))
         .sort((a, b) => b.value - a.value)
     : [];
   const tipTotal = tipRows.reduce((a, r) => a + r.value, 0);
+  const focusedMeta = activeKey ? allSeries.find((s) => s.key === activeKey) : null;
+
+  const toggleSeries = (key) => {
+    setHidden((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else {
+        if (allSeries.length - next.size <= 1) return prev;
+        next.add(key);
+      }
+      return next;
+    });
+    if (focusKey === key) setFocusKey(null);
+  };
+
+  const changeMode = (next) => {
+    setMode(next);
+    setFocusKey(null);
+    try {
+      localStorage.setItem(CHART_MODE_KEY, next);
+    } catch { /* ignore */ }
+  };
+
+  const onPointerMove = (e) => {
+    const i = pointerIndex(e);
+    setHover(i);
+    setHoverSeries(seriesAtPointer(e, i));
+  };
+
+  const onPointerLeave = () => {
+    setHover(null);
+    setHoverSeries(null);
+  };
+
+  const onClick = (e) => {
+    const i = pointerIndex(e);
+    if (typeof onPointClick === "function" && i != null) {
+      onPointClick(i, (labels || [])[i]);
+      return;
+    }
+    const key = seriesAtPointer(e, i);
+    if (!key) {
+      setFocusKey(null);
+      return;
+    }
+    setFocusKey((prev) => (prev === key ? null : key));
+  };
 
   const onKeyDown = (e) => {
     if (!n) return;
@@ -176,8 +376,14 @@ export function ProviderAreaChart({ labels, series, metric = "tokens", t, resolu
     } else if (e.key === "End") {
       e.preventDefault();
       setHover(n - 1);
+    } else if (e.key === "Enter") {
+      if (typeof onPointClick === "function" && hover != null) {
+        e.preventDefault();
+        onPointClick(hover, (labels || [])[hover]);
+      }
     } else if (e.key === "Escape") {
       setHover(null);
+      setFocusKey(null);
     }
   };
 
@@ -185,179 +391,210 @@ export function ProviderAreaChart({ labels, series, metric = "tokens", t, resolu
     ? resolution === "hour" ? t("homeHourlyCostTitle") : t("homeDailyCostTitle")
     : resolution === "hour" ? t("homeHourlyTokensTitle") : t("homeDailyTokensTitle");
 
-  const empty = !n || !visibleSeries.length;
+  const empty = !n || !allSeries.length;
   const xLabelIndexes = empty ? [] : [0, Math.floor((n - 1) / 2), n - 1].filter((v, i, a) => a.indexOf(v) === i);
 
+  const bandStyle = (key) => {
+    if (!activeKey) return { fillOp: hi != null ? 0.28 : stacked ? 0.18 : 0.12, lineOp: hi != null ? 0.7 : 1, strokeW: 1.75 };
+    if (key === activeKey) return { fillOp: stacked ? 0.42 : 0.22, lineOp: 1, strokeW: 2.6 };
+    return { fillOp: 0.05, lineOp: 0.22, strokeW: 1.2 };
+  };
+
   return (
-    <div
-      className={cn(
-        "relative flex min-h-[280px] w-full flex-1 select-none transition-opacity duration-200",
-        loading && "pointer-events-none opacity-40"
-      )}
-      tabIndex={0}
-      role="group"
-      aria-label={metricLabel}
-      onPointerMove={(e) => setHover(pointerIndex(e))}
-      onPointerLeave={() => setHover(null)}
-      onKeyDown={onKeyDown}
-    >
-      {/* y 刻度槽(HTML 文字) */}
-      <div className="pointer-events-none relative shrink-0" style={{ width: GUTTER_W }}>
-        {geometry
-          ? ticks.map((v) => (
-              <span
-                key={v}
-                className="t-caption absolute right-2 -translate-y-1/2 whitespace-nowrap tabular-nums"
-                style={{ top: geometry.yAt(v) }}
-              >
-                {metric === "cost" ? fmtMoney(v, {}) : fmtTokensCompact(v)}
-              </span>
-            ))
-          : null}
+    <div className="flex w-full min-w-0 flex-col gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {!empty ? (
+          <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+            {allSeries.map((s) => {
+              const off = hidden.has(s.key);
+              const focused = focusKey === s.key;
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={() => toggleSeries(s.key)}
+                  onDoubleClick={(e) => {
+                    e.preventDefault();
+                    if (off) return;
+                    setFocusKey((prev) => (prev === s.key ? null : s.key));
+                  }}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-md border py-1 pl-1.5 pr-2 text-xs transition-opacity",
+                    off ? "border-border/50 opacity-40" : "border-border/70 bg-background hover:bg-secondary/50",
+                    focused && !off && "ring-1 ring-foreground/40"
+                  )}
+                  aria-pressed={!off}
+                  title={`${s.label} · ${t("homeChartLegendHint")}`}
+                >
+                  <span className="inline-block h-3.5 w-1.5 shrink-0 rounded-sm" style={{ background: s.color }} aria-hidden />
+                  {legendMark === "tool" ? (
+                    <ProviderMark tool={s.key} label={s.label} color={s.color} size={12} />
+                  ) : null}
+                  <span className="max-w-[110px] truncate">{s.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div />
+        )}
+        <Tabs value={mode} onValueChange={changeMode}>
+          <TabsList className="h-7" aria-label={t("homeChartMode")}>
+            <TabsTrigger value="stack" className="px-2.5 text-xs">{t("homeChartStack")}</TabsTrigger>
+            <TabsTrigger value="overlay" className="px-2.5 text-xs">{t("homeChartOverlay")}</TabsTrigger>
+          </TabsList>
+        </Tabs>
       </div>
 
-      {/* 绘图区 + x 标签条 + tooltip — 空态也保留骨架,plotRef 必须始终挂载,
-          否则数据晚到时 ResizeObserver 永远绑不上 */}
-      <div className="relative flex min-w-0 flex-1 flex-col">
-        <div ref={plotRef} className="relative min-h-0 flex-1">
-          {empty ? (
-            <div className="absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">
-              {t("noData")}
-            </div>
-          ) : geometry ? (
-            <svg width={W} height={H} className="absolute inset-0" role="img" aria-label={metricLabel}>
-              {/* y grid */}
-              {ticks.map((v) => (
-                <line
-                  key={v}
-                  x1={0}
-                  x2={W}
-                  y1={geometry.yAt(v)}
-                  y2={geometry.yAt(v)}
-                  stroke="currentColor"
-                  className="text-border/40"
-                  strokeWidth={1}
-                />
-              ))}
-
-              {/* hovered vertical guideline (under curves) */}
-              {hi != null && (
-                <line
-                  x1={geometry.xs[hi]}
-                  x2={geometry.xs[hi]}
-                  y1={TOP_HEADROOM}
-                  y2={H}
-                  stroke="currentColor"
-                  className="text-muted-foreground/40"
-                  strokeWidth={1}
-                  strokeDasharray="3 3"
-                />
-              )}
-
-              {/* overlaid provider areas — z-ordered by total desc */}
-              {ordered.map((s, i) => (
-                <g key={s.key} opacity={s.total > 0 ? 1 : 0.25}>
-                  <path d={geometry.paths[i].area} fill={s.color} fillOpacity={0.12} />
-                  <path
-                    d={geometry.paths[i].line}
-                    fill="none"
-                    stroke={s.color}
-                    strokeWidth={2}
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
-                  />
-                </g>
-              ))}
-
-              {/* hover point markers */}
-              {hi != null &&
-                ordered.map((s) => {
-                  const v = (s.values || [])[hi] || 0;
-                  if (!v) return null;
-                  return (
-                    <circle
-                      key={s.key}
-                      cx={geometry.xs[hi]}
-                      cy={geometry.yAt(v)}
-                      r={4}
-                      fill={s.color}
-                      stroke="var(--background)"
-                      strokeWidth={1.5}
-                    />
-                  );
-                })}
-            </svg>
-          ) : null}
+      {focusKey && focusedMeta ? (
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-2 w-2 rounded-full" style={{ background: focusedMeta.color }} />
+            {t("homeChartFocusing")} <span className="text-foreground">{focusedMeta.label}</span>
+          </span>
+          <button type="button" className="underline-offset-2 hover:underline" onClick={() => setFocusKey(null)}>
+            {t("homeChartClearFocus")}
+          </button>
         </div>
+      ) : null}
 
-        {/* x 标签条 */}
-        <div className="pointer-events-none relative shrink-0" style={{ height: X_STRIP_H }}>
+      <div
+        className={cn("relative flex w-full min-w-0 select-none transition-opacity duration-200", loading && "pointer-events-none opacity-40")}
+        tabIndex={0}
+        role="group"
+        aria-label={metricLabel}
+        onPointerMove={onPointerMove}
+        onPointerLeave={onPointerLeave}
+        onClick={onClick}
+        onKeyDown={onKeyDown}
+      >
+        <div className="pointer-events-none relative shrink-0 self-stretch" style={{ width: GUTTER_W }}>
           {geometry
-            ? xLabelIndexes.map((i) => (
+            ? ticks.map((v) => (
                 <span
-                  key={i}
-                  className="t-caption absolute whitespace-nowrap tabular-nums"
-                  style={{
-                    left: `${(geometry.xAt(i) / W) * 100}%`,
-                    top: 4,
-                    transform: i === 0 ? "translateX(2px)" : i === n - 1 ? "translateX(calc(-100% - 2px))" : "translateX(-50%)",
-                  }}
+                  key={v}
+                  className="t-caption absolute right-1.5 -translate-y-1/2 whitespace-nowrap tabular-nums text-[10px]"
+                  style={{ top: geometry.yAt(v) }}
                 >
-                  {(labels || [])[i]}
+                  {metric === "cost" ? fmtMoney(v, money) : fmtTokensCompact(v)}
                 </span>
               ))
             : null}
         </div>
 
-        {/* tooltip */}
-        {hi != null && geometry && tooltipLeftPx != null && (
-          <div
-            className="pointer-events-none absolute top-2 z-10 min-w-[180px] rounded-lg border border-border bg-popover/95 px-3 py-2 shadow-panel backdrop-blur"
-            style={{ left: tooltipLeftPx, transform: flip ? "translateX(calc(-100% - 14px))" : "translateX(14px)" }}
-          >
-            <div className="t-caption mb-1">{(labels || [])[hi]}</div>
-            {tipRows.map((r) => (
-              <div key={r.key} className="flex items-center justify-between gap-3 py-0.5">
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <ProviderMark tool={r.key} label={r.label} color={r.color} size={14} />
-                  <span className="t-body truncate">{r.label}</span>
-                </span>
-                <span className="num t-label">{fmtValue(r.value)}</span>
-              </div>
-            ))}
-            {tipRows.length > 1 && (
-              <div className="mt-1 flex items-center justify-between gap-3 border-t border-border/60 pt-1">
-                <span className="t-caption">{t("homeTotal")}</span>
-                <span className="num t-label">{fmtValue(tipTotal)}</span>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* sr-only data table mirror — div 裁剪,防止 table 最小宽度撑破横向布局 */}
-      <div className="sr-only">
-        <table>
-          <caption>{metricLabel}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{t("homeProvider")}</th>
-              {(labels || []).map((l) => (
-                <th key={l} scope="col">{l}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {visibleSeries.map((s) => (
-              <tr key={s.key}>
-                <th scope="row">{s.label}</th>
-                {(s.values || []).map((v, i) => (
-                  <td key={i}>{fmtValue(v)}</td>
+        <div className="relative flex min-w-0 flex-1 flex-col">
+          <div ref={plotRef} className="relative w-full min-w-0 cursor-crosshair" style={{ height: "clamp(220px, 30vw, 340px)" }}>
+            {empty || !visibleSeries.length ? (
+              <div className="absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">{t("noData")}</div>
+            ) : geometry ? (
+              <svg width={W} height={H} className="absolute inset-0" role="img" aria-label={metricLabel}>
+                {ticks.map((v) => (
+                  <line key={v} x1={0} x2={W} y1={geometry.yAt(v)} y2={geometry.yAt(v)} stroke="currentColor" className="text-border/35" strokeWidth={1} />
                 ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                {hi != null && (
+                  <line x1={geometry.xs[hi]} x2={geometry.xs[hi]} y1={TOP_HEADROOM} y2={H} stroke="currentColor" className="text-muted-foreground/35" strokeWidth={1} strokeDasharray="3 3" />
+                )}
+                {geometry.bands.map((band) => {
+                  const st = bandStyle(band.key);
+                  return (
+                    <path
+                      key={`${band.key}-fill`}
+                      d={band.area}
+                      fill={band.color}
+                      fillOpacity={st.fillOp}
+                      stroke="none"
+                      className="transition-[fill-opacity] duration-150"
+                    />
+                  );
+                })}
+                {geometry.bands.map((band) => {
+                  const st = bandStyle(band.key);
+                  return (
+                    <path
+                      key={`${band.key}-line`}
+                      d={band.line}
+                      fill="none"
+                      stroke={band.color}
+                      strokeWidth={st.strokeW}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      opacity={st.lineOp}
+                      className="transition-opacity duration-150"
+                    />
+                  );
+                })}
+                {hi != null &&
+                  geometry.bands.map((band) => {
+                    if (activeKey && band.key !== activeKey) return null;
+                    const pt = band.topYs[hi];
+                    if (!pt || !pt.value) return null;
+                    return (
+                      <circle
+                        key={band.key}
+                        cx={pt.x}
+                        cy={pt.y}
+                        r={activeKey === band.key ? 4 : 3.25}
+                        fill={band.color}
+                        stroke="hsl(var(--background))"
+                        strokeWidth={1.5}
+                      />
+                    );
+                  })}
+              </svg>
+            ) : null}
+          </div>
+
+          <div className="pointer-events-none relative shrink-0" style={{ height: X_STRIP_H }}>
+            {geometry
+              ? xLabelIndexes.map((i) => (
+                  <span
+                    key={i}
+                    className="t-caption absolute whitespace-nowrap tabular-nums text-[10px]"
+                    style={{
+                      left: `${(geometry.xAt(i) / W) * 100}%`,
+                      top: 2,
+                      transform: i === 0 ? "translateX(2px)" : i === n - 1 ? "translateX(calc(-100% - 2px))" : "translateX(-50%)",
+                    }}
+                  >
+                    {(labels || [])[i]}
+                  </span>
+                ))
+              : null}
+          </div>
+
+          {hi != null && geometry && tooltipLeftPx != null && (
+            <div
+              className="pointer-events-none absolute top-1 z-10 min-w-[170px] rounded-lg border border-border bg-popover/95 px-2.5 py-1.5 text-popover-foreground shadow-panel backdrop-blur"
+              style={{ left: tooltipLeftPx, transform: flip ? "translateX(calc(-100% - 12px))" : "translateX(12px)" }}
+            >
+              <div className="t-caption mb-1">{(labels || [])[hi]}</div>
+              {tipRows.map((r) => (
+                <div
+                  key={r.key}
+                  className={cn(
+                    "flex items-center justify-between gap-3 py-0.5",
+                    activeKey && r.key !== activeKey && "opacity-40"
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="inline-block h-2.5 w-1.5 shrink-0 rounded-sm" style={{ background: r.color }} aria-hidden />
+                    {legendMark === "tool" ? (
+                      <ProviderMark tool={r.key} label={r.label} color={r.color} size={12} />
+                    ) : null}
+                    <span className={cn("t-body truncate text-xs", activeKey === r.key && "font-medium")}>{r.label}</span>
+                  </span>
+                  <span className="num t-label text-xs">{fmtValue(r.value)}</span>
+                </div>
+              ))}
+              {tipRows.length > 1 && !activeKey && (
+                <div className="mt-1 flex items-center justify-between gap-3 border-t border-border/60 pt-1">
+                  <span className="t-caption">{t("homeTotal")}</span>
+                  <span className="num t-label text-xs">{fmtValue(tipTotal)}</span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

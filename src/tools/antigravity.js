@@ -61,8 +61,9 @@ const { protoFields, varintField, dataField, timestampMs, durationMs } = require
  *   label.
  *
  * Only metadata is ever read — never step payloads, prompts, code or
- * thinking. No quota windows: Antigravity plan quota is account-side and
- * not visible in local files.
+ * thinking. Account quota windows come from the local hub RPC
+ * (`antigravity-quota.js`), not from these databases: no `agy -p` and no
+ * Antigravity OAuth against remote internal endpoints (see docs/tools.md).
  */
 
 const FLAVORS = ["antigravity", "antigravity-cli"];

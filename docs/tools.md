@@ -405,7 +405,16 @@ AntigravityUsage 公开）：
 - **WSL 对端自动去重**：若 Windows 已启用同步且某 WSL 发行版自身的 DoraMonitor 对端（`remote-cache/<设备名>.json`）已上报 `antigravity` 用量，Windows 采集器会自动跳过该 WSL 发行版的 `\\wsl.localhost` 扫描，避免「合并」视图双算或把 WSL 用量归到「本机」；设置 `ANTIGRAVITY_INCLUDE_WSL=1` 可强制保留。
 - **增量探测**：`sourceFiles()` 同时探测 `conversations/*.db`、活动中的 `*-wal` 与 `conversation_summaries.db`（含 `-wal`），确保运行中会话的新增量即时失效重扫。
 - **工作区与模型归并**：`workspaces.js` 统一规范化 Windows 盘符路径（`d:/proj` → `D:\proj`），使 Antigravity 解码出的 `file://` URI 与其他工具的 cwd 工作区自动合并；模型统计按基础模型归并，不分思考或编排档位（`(XHigh)` / `(High)` / `(Medium)` / `(Low)` / `(Thinking)` / `(Orchestrator)` 统一并入同一基础模型）。
-- **无配额**：套餐额度在账号侧，本地文件不可见。
+- **本机 hub 配额（BrimDeck 同构）**：`antigravity-quota.js` 读取
+  `~/.gemini/antigravity/daemon/hub_*.json`，对仍存活的 language server / `agy --hub`
+  进程在 `127.0.0.1` 上调用 Connect-RPC `GetUserStatus` /
+  `RetrieveUserQuotaSummary`（CSRF：`x-codeium-csrf-token`）。**不**跑 `agy -p`，
+  **不**复用 Antigravity OAuth 打远端内部接口。
+  - `quota-tool.js` 注册 `antigravity`（`quotaProvider: antigravity`，`estimation: true`）。
+  - UI 展示全部 bucket（Gemini / Claude / Argon …）；仅 **Gemini 5h → session**、
+    **Gemini weekly → weekly** 写入采样并参与等效额度估算（用量只计
+    `tool=antigravity` 的 Gemini 系模型）。
+  - Antigravity / IDE 未运行时返回 `hub_not_running` / `hub_not_found`，首页与额度页提示打开应用。
 
 **两个环境变量**：`ANTIGRAVITY_HOME` / `ANTIGRAVITY_CLI_HOME` 可把采集钉在
 某一（两）个显式目录（测试与排查用）；不设时自动聚合上述全部根。

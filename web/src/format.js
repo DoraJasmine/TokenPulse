@@ -93,10 +93,11 @@ export function fmtTtft(ms) {
   return `${Math.round(v / 60000)}m`;
 }
 
-/** Format a value already converted by the API into the display currency. */
-export function fmtMoney(value, { currency = "USD", symbol = "$" } = {}) {
+/** Format a value already converted by the API into the display currency.
+ *  DoraMonitor ledger is CNY-first; default symbol is ¥ (not $). */
+export function fmtMoney(value, { currency = "CNY", symbol = "¥" } = {}) {
   const v = Number(value) || 0;
-  const sym = symbol || (currency === "CNY" ? "¥" : "$");
+  const sym = symbol || (currency === "USD" ? "$" : "¥");
   if (v === 0) return `${sym}0.00`;
   if (v < 0.01) return sym + v.toFixed(4);
   if (v < 1) return sym + v.toFixed(3);

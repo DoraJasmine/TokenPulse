@@ -90,8 +90,10 @@
 | `tools/qoder-cn-cli.js` | ~180 | QoderCN CLI：credits-only，两层目录遍历 |
 | `tools/cursor.js` / `cursor-usage.js` | ~460 | Cursor：DPAPI 解密登录态、`cursor.com` 每日账号用量接口、异步缓存刷新 |
 | `tools/antigravity.js` / `protobuf-lite.js` | ~630 | Antigravity：SQLite 只读/锁库副本、protobuf 解码、App/CLI/WSL 聚合与对端去重 |
+| `antigravity-quota.js` | ~280 | Antigravity 本机 hub RPC 额度（CSRF + GetUserStatus / RetrieveUserQuotaSummary）；Gemini 窗供估算 |
 | `aggregate.js` | ~420 | 范围过滤、模型分组、每日趋势（top6+others）、热力图、工具聚合 |
-| `store.js` | ~880 | SQLite 行存端口（`node:sqlite`）：入库、bucketView 适配、usage 查询（含按工具聚合 / 每工具日序列 / 会话去重 / 缓存节省 / 24h 滚动窗口）、逐请求分页、legacy 导入、版本化迁移 |
+| `summary-service.js` | ~90 | `/api/summary` 聚合服务（整理层）：`ensureAggregates` + 价目指纹缓存；`server.js` 只编排 |
+| `store.js` | ~880 | SQLite 行存端口（`node:sqlite`）：入库、bucketView 适配、usage 查询（含按工具聚合 / 每工具日序列 / 会话去重 / 缓存节省 / 24h 滚动窗口）、逐请求分页、legacy 导入、版本化迁移。**费用在查询时按 `pricing.cellCostCny` 计算**；采集器写入的 `costCny` 仅兼容旧 summary/peer 路径 |
 | `usage-merge.js` | ~290 | 对端用量合并（数据整理层）：`mergePeerUsage`/`mergePeerWorkspaces` 把同步摘要的对端数据并入 store 查询骨架（totals/daily/tools/dailyByTool/models/sessions；24h 滚动窗口内请求级记录按本地小时分桶并入 hourly/hourlyByTool，保证排行与折线图同口径）。`server.js` 只做路由编排与显示货币转换，不掺数据整理 |
 | `workspaces.js` | ~150 | 工作区归一化：cwd / kimi `wd_*` → workDir / 未知时回退，别名展示 |
 | `pricing.js` | ~790 | 八张价目表、匹配、峰谷/节假日、长上下文、自定义价、CNY 账本、`cellCostCny` 单一费用计算 |
