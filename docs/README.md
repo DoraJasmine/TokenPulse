@@ -13,6 +13,7 @@
 | [未来功能计划](./future-roadmap.md) | 多 Kimi 账号、其他额度集成与同步增强 | 了解后续需求与优先级的人 |
 | [用量洞察需求](./usage-insights-requirements.md) | 工作区维度、图表下钻明细与模型明细的需求定义 | 评审用量看板增强的人 |
 | [用量洞察实施方案](./usage-insights-improvement-plan.md) | SQLite 行存存储演进与 R1-R4 前端实施计划 | 实施用量看板增强的人 |
+| [洞察筛选/图表/对端同步方案](./insights-filter-chart-sync-plan.md) | 多选筛选、时间口径、图表联动、协议 v7 与对端工作区明细 | 评审下一轮洞察改造的人 |
 | [综合改进方案](./comprehensive-improvement-plan.md) | 全项目改进总纲：基线、架构、数据、功能、工程、隐私与路线图 | 项目所有者与维护者 |
 | [功能与计算方式](./features.md) | 各页面、设置、CLI 与实现链路总览 | 想快速了解全部功能的人 |
 | [配色方案](./design-colors.md) | 主题语义色、工具色、图表与 Token 类型色约定 | 改 UI / 图表时对照 |

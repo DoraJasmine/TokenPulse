@@ -191,7 +191,7 @@
 
 - `/api/summary` 的聚合缓存 key 为 `scannedAt|deviceKey|tool`，一次算齐 4 个
   范围 + 热力图；同时返回 7d/30d/1y 热力图与 7d/30d 趋势数据，超过 32 条整体清空。
-- **总览首页**（`/pages/HomePage.jsx`）单次拉取 `/api/usage/query`（后端一次算齐 tools/dailyByTool/hourlyByTool/sessions/缓存节省，多设备经 `usage-merge.js` 合并），图表用 ResizeObserver 按绘图区实际像素 1:1 绘制，偏好存 localStorage。
+- **总览首页**（`/pages/HomePage.jsx`）单次拉取 `/api/usage/query`（后端一次算齐 tools/dailyByTool/hourlyByTool/sessions/缓存节省，多设备经 `usage-merge.js` 合并），图表用 ResizeObserver 按绘图区实际像素 1:1 绘制。筛选偏好规划收敛为 `web/src/lib/filter-prefs.js`（`doramonitor_filters_v1`），与洞察共享 range/tools/devices；多值筛选经 `store.js` / `usage-merge.js` 的 `IN` 查询扩展，同步摘要以版本化可选字段演进（见 [insights-filter-chart-sync-plan.md](./insights-filter-chart-sync-plan.md)）。
 - 前端**不做 summary 轮询**：挂载、切换范围/工具/设备、手动刷新时各拉一次；
   页脚显示"上次扫描 N 前"。额度卡内部有 60s 的本地倒计时 tick。图表范围与首页卡片显示
   偏好持久化在 `settings.dashboard`，切换图表不触发重扫。
