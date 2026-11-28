@@ -43,7 +43,8 @@ T3 Code 风格的用量统计页（布局学习 pingdotgg/t3code）：
 
 - 用量记录同时持久化到本地 SQLite（`~/.doramonitor/doramonitor.db`），支持任意时间范围按工作区、模型切片；
 - 「各工作区用量」面板随顶部的**时间范围、设备与工具**联动过滤，并按来源机器（本机 / 对端设备）与贡献工具标注用量，行内可设置仅本机生效的别名；
-- 下方「请求日志 / 工具 / 模型」Tab 必须跟随工作区与日筛选变化；对端工作区逐请求依赖同步协议 v7 `requests[].w`（见方案 Phase D）；
+- 下方「请求日志 / 工具 / 模型」Tab 必须跟随工作区与日筛选变化；对端工作区逐请求依赖同步协议 v7 `requests[].w`（见 [archive/insights-filter-chart-sync-plan.md](./archive/insights-filter-chart-sync-plan.md)）；
+- 模型 Tab 行点击打开 `ModelDetailDialog`（与无行存旧路径一致）；
 - 「模型用量明细」按计价身份合并跨工具同名模型（Antigravity 等工具的思考与编排档位亦并入同一基础模型统计，不按思考强度拆分），点击行可查看该模型汇总、趋势与本机逐请求分页明细；
 - 当前视图下的模型明细可直接导出 CSV。
 
