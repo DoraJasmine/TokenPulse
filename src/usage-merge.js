@@ -89,6 +89,7 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
   const sessionsByTool = new Map();
   const byDay = new Map();
   const byModel = new Map();
+  const byModelDay = new Map();
   const byTool = new Map();
   const byToolDay = new Map();
   const byHourPeer = new Map();
@@ -137,20 +138,31 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
       add(byToolHourPeer.get(thk));
     }
 
-    const mk = `${r.tool}\u0000${r.model}`;
+    const mk = r.modelResolved || r.model;
     if (!byModel.has(mk)) {
       byModel.set(mk, {
         model: r.model,
         modelDisplay: r.modelDisplay || r.model,
         modelResolved: r.modelResolved || r.model,
         tool: r.tool,
+        tools: [r.tool],
+        _toolTokens: Object.create(null),
         priceId: r.priceId || null,
         costEstimated: Boolean(r.costEstimated),
         estReq: 0,
         ...zero(),
       });
     }
-    add(byModel.get(mk));
+    const mrow = byModel.get(mk);
+    add(mrow);
+    const tok = (r.inputOther || 0) + (r.output || 0) + (r.inputCacheRead || 0) + (r.inputCacheCreation || 0);
+    mrow._toolTokens[r.tool] = (mrow._toolTokens[r.tool] || 0) + tok;
+    if (!mrow.tools.includes(r.tool)) mrow.tools.push(r.tool);
+    if (r.costEstimated) mrow.costEstimated = true;
+    if (!mrow.priceId && r.priceId) mrow.priceId = r.priceId;
+    const md = `${mk}\u0000${day}`;
+    if (!byModelDay.has(md)) byModelDay.set(md, zero());
+    add(byModelDay.get(md));
   }
 
   for (const key of Object.keys(acc)) result.totals[key] = (result.totals[key] || 0) + acc[key];
@@ -273,13 +285,29 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
     }
   }
 
-  const modelMap = new Map((result.models || []).map((row) => [`${row.tool}\u0000${row.model}`, row]));
+  const modelMap = new Map(
+    (result.models || []).map((row) => [row.modelResolved || row.model, row])
+  );
   for (const [mk, t] of byModel) {
     const row = modelMap.get(mk);
     if (!row) {
+      const rankedPeer = Object.entries(t._toolTokens || {}).sort((a, b) => b[1] - a[1]);
+      t.tools = rankedPeer.length ? rankedPeer.map(([id]) => id) : t.tools || [t.tool];
+      t.tool = t.tools[0] || t.tool;
+      delete t._toolTokens;
       t.cacheHitRate = hitRate(t);
       modelMap.set(mk, t);
       continue;
+    }
+    const combinedTokens = Object.create(null);
+    const localTok = row.totalTokens || 0;
+    const primary = row.tool || (row.tools && row.tools[0]);
+    if (primary && localTok > 0) combinedTokens[primary] = localTok;
+    for (const id of row.tools || (row.tool ? [row.tool] : [])) {
+      if (combinedTokens[id] == null) combinedTokens[id] = 0;
+    }
+    for (const [id, n] of Object.entries(t._toolTokens || {})) {
+      combinedTokens[id] = (combinedTokens[id] || 0) + n;
     }
     for (const key of ["requests", "inputOther", "output", "inputCacheRead", "inputCacheCreation", "costCny", "credits", "totalTokens", "estReq", "cacheSavedCny"]) {
       row[key] = (row[key] || 0) + (t[key] || 0);
@@ -287,8 +315,78 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
     row.cacheHitRate = hitRate(row);
     if (t.costEstimated) row.costEstimated = true;
     if (!row.priceId && t.priceId) row.priceId = t.priceId;
+    const ranked = Object.entries(combinedTokens).sort((a, b) => b[1] - a[1]);
+    row.tools = ranked.length ? ranked.map(([id]) => id) : row.tools || (row.tool ? [row.tool] : []);
+    row.tool = row.tools[0] || row.tool || t.tool;
+    delete t._toolTokens;
+  }
+  for (const row of modelMap.values()) {
+    if (!row.tools || !row.tools.length) row.tools = row.tool ? [row.tool] : [];
   }
   result.models = [...modelMap.values()].sort((a, b) => b.totalTokens - a.totalTokens);
+
+  // Merge peer model×day into dailyByModel (same axis as local store path).
+  if (byModelDay.size) {
+    const dbm = result.dailyByModel || { dates: [], totals: [], series: [] };
+    const dates = mergedDates.length ? mergedDates : (dbm.dates || []);
+    const seriesMap = new Map(
+      (dbm.series || [])
+        .filter((s) => !s.isOthers)
+        .map((s) => [s.key, { ...s, values: new Map((dbm.dates || []).map((d, i) => [d, s.values[i] || 0])) }])
+    );
+    for (const [md, t] of byModelDay) {
+      const [mk, date] = md.split("\u0000");
+      if (!seriesMap.has(mk)) {
+        const mrow = modelMap.get(mk);
+        seriesMap.set(mk, {
+          key: mk,
+          label: mrow?.modelDisplay || mrow?.model || mk,
+          modelDisplay: mrow?.modelDisplay || mrow?.model || mk,
+          values: new Map(),
+        });
+      }
+      const s = seriesMap.get(mk);
+      s.values.set(date, (s.values.get(date) || 0) + t.totalTokens);
+    }
+    const rankedKeys = [...seriesMap.keys()].sort((a, b) => {
+      const sum = (key) => dates.reduce((n, d) => n + (seriesMap.get(key).values.get(d) || 0), 0);
+      return sum(b) - sum(a);
+    });
+    const TOP = 8;
+    const topKeys = rankedKeys.slice(0, TOP);
+    const topSet = new Set(topKeys);
+    result.dailyByModel = {
+      dates,
+      totals: result.dailyByTool?.totals || dbm.totals || dates.map((date) => ({ date, totalTokens: 0, costCny: 0, requests: 0 })),
+      series: [
+        ...topKeys.map((key) => {
+          const s = seriesMap.get(key);
+          return {
+            key,
+            label: s.label,
+            modelDisplay: s.modelDisplay,
+            values: dates.map((date) => s.values.get(date) || 0),
+          };
+        }),
+        ...(rankedKeys.length > TOP
+          ? [{
+              key: "__others__",
+              label: "others",
+              modelDisplay: "others",
+              isOthers: true,
+              values: dates.map((date) => {
+                let sum = 0;
+                for (const key of rankedKeys) {
+                  if (topSet.has(key)) continue;
+                  sum += seriesMap.get(key).values.get(date) || 0;
+                }
+                return sum;
+              }),
+            }]
+          : []),
+      ],
+    };
+  }
 
   // 合并后再次套用：对端摘要可能把「本机未达 2M」的零命中模型抬过阈值。
   const toolById = new Map((result.tools || []).map((row) => [row.tool, row]));
@@ -489,18 +587,23 @@ function mergePeerRequestDetail(result, peerRecords, opts = {}) {
     const td = `${r.tool}\u0000${day}`;
     if (!byToolDay.has(td)) byToolDay.set(td, zero());
     add(byToolDay.get(td));
-    const mk = `${r.tool}\u0000${r.model}`;
+    const mk = r.modelResolved || r.model;
     if (!byModel.has(mk)) {
       byModel.set(mk, {
         model: r.model,
         modelDisplay: r.modelDisplay || r.model,
         modelResolved: r.modelResolved || r.model,
         tool: r.tool,
+        tools: [],
+        _toolTokens: Object.create(null),
         ...zero(),
       });
     }
-    add(byModel.get(mk));
-    const md = `${r.model}\u0000${day}`;
+    const mrow = byModel.get(mk);
+    add(mrow);
+    mrow._toolTokens[r.tool] = (mrow._toolTokens[r.tool] || 0) + tokens;
+    if (!mrow.tools.includes(r.tool)) mrow.tools.push(r.tool);
+    const md = `${mk}\u0000${day}`;
     if (!byModelDay.has(md)) byModelDay.set(md, zero());
     add(byModelDay.get(md));
   }
@@ -514,6 +617,12 @@ function mergePeerRequestDetail(result, peerRecords, opts = {}) {
     .map(([id, row]) => ({ tool: id, ...row, cacheHitRate: hit(row) }))
     .sort((a, b) => b.totalTokens - a.totalTokens);
   result.tools = tools;
+  for (const m of byModel.values()) {
+    const ranked = Object.entries(m._toolTokens || {}).sort((a, b) => b[1] - a[1]);
+    m.tools = ranked.map(([id]) => id);
+    m.tool = m.tools[0] || m.tool;
+    delete m._toolTokens;
+  }
   const dates = result.daily.map((d) => d.date);
   result.dailyByTool = {
     dates,
@@ -531,17 +640,20 @@ function mergePeerRequestDetail(result, peerRecords, opts = {}) {
   const models = [...byModel.values()].sort((a, b) => b.totalTokens - a.totalTokens);
   result.models = models.map((m) => ({ ...m, cacheHitRate: hit(m) }));
   const top = models.slice(0, 8);
-  const topKeys = new Set(top.map((m) => m.model));
+  const topKeys = new Set(top.map((m) => m.modelResolved || m.model));
   result.dailyByModel = {
     dates,
     totals: result.dailyByTool.totals,
     series: [
-      ...top.map((m) => ({
-        key: m.model,
-        label: m.modelDisplay || m.model,
-        modelDisplay: m.modelDisplay || m.model,
-        values: dates.map((date) => (byModelDay.get(`${m.model}\u0000${date}`) || zero()).totalTokens),
-      })),
+      ...top.map((m) => {
+        const mk = m.modelResolved || m.model;
+        return {
+          key: mk,
+          label: m.modelDisplay || m.model,
+          modelDisplay: m.modelDisplay || m.model,
+          values: dates.map((date) => (byModelDay.get(`${mk}\u0000${date}`) || zero()).totalTokens),
+        };
+      }),
       ...(models.length > top.length
         ? [{
             key: "__others__",
@@ -550,8 +662,9 @@ function mergePeerRequestDetail(result, peerRecords, opts = {}) {
             values: dates.map((date) => {
               let sum = 0;
               for (const m of models) {
-                if (topKeys.has(m.model)) continue;
-                sum += (byModelDay.get(`${m.model}\u0000${date}`) || zero()).totalTokens;
+                const mk = m.modelResolved || m.model;
+                if (topKeys.has(mk)) continue;
+                sum += (byModelDay.get(`${mk}\u0000${date}`) || zero()).totalTokens;
               }
               return sum;
             }),

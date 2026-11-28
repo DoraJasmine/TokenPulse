@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-11-29
+
+### 变更
+
+- **模型×多工具**：总览 / 洞察 / `usageQuery` / summary 按 `modelResolved` 合并跨工具同名模型，行内 `tools[]` 列出全部使用工具（按 token 降序，`tool` 为用量最高者）；趋势 `dailyByModel` 同口径；对端 `mergePeerUsage` 同步合并模型日序列。
+- **文档精简**：仓库 `docs/` 只保留对外/贡献者文档；PRD、改进方案、已交付实施记录等私人开发文档移出仓库。
+
+### 修复
+
+- 洞察 `visibleModels` 在行存开启时优先用 `usageData.models`，与工具表/图表一致。
+- 模型筛选匹配 `model` 或 `model_resolved`；下钻弹层传 `resolved`。
+- 无行存请求日志翻页在范围/工具/设备/模型变更时重置；多模型筛选用逗号拆分匹配。
+- `kcd_page` / `kcd_trend_dim` 读写白名单；筛选 prefs 的 `homeMetric`/`day` 写入校验；同页 prefs 订阅重读消毒。
+
 ## [2.0.0] - 2026-11-29
 
 ### 变更
@@ -11,7 +25,7 @@
 - **前端壳拆分**：洞察整页抽为 `UsageInsightsPage`，仅在 `/usage` 挂载时请求 usageQuery / 对端工作区，避免总览等页重复拉数。
 - **配额 UI 复用**：`quota-shared` + `QuotaWindowBar` 统一首页限制条、额度概览与 QuotaCard 进度条；首页「限制」尊重 `hiddenQuotaCards`。
 - **筛选条组件**：`UsageFilterBar`；InsightTables 模型行可下钻 `ModelDetailDialog`；Home / 请求日志失败时显示错误提示。
-- **死码归档**：`DayDetailDialog` / `DailyBars` / `HeroCard` / `ModelInsights` → `web/src/_archive/`；已交付方案 → `docs/archive/`。
+- **死码归档**：`DayDetailDialog` / `DailyBars` / `HeroCard` / `ModelInsights` → `web/src/_archive/`。
 - 文档与 README 截图对齐五档时间、图窗 90 天上限与 v7 同步说明。
 
 ### 说明
@@ -22,7 +36,7 @@
 
 ### 新增
 
-- **洞察 / 总览筛选**（方案 [insights-filter-chart-sync-plan.md](./docs/archive/insights-filter-chart-sync-plan.md)）：时间五档（今天 / 24h / 7d / 30d / 全部，日历日口径）；工具·设备·工作区·模型多选（图标 + Token，跨页 `doramonitor_filters_v1`）；热力受控 tooltip；点趋势/热力日期筛选下方三表（主路径去掉 DayDetail）；趋势可切换按模型 / 按工具；宽屏热力|趋势左右分栏。
+- **洞察 / 总览筛选**：时间五档（今天 / 24h / 7d / 30d / 全部，日历日口径）；工具·设备·工作区·模型多选（图标 + Token，跨页 `doramonitor_filters_v1`）；热力受控 tooltip；点趋势/热力日期筛选下方三表（主路径去掉 DayDetail）；趋势可切换按模型 / 按工具；宽屏热力|趋势左右分栏。
 - **同步协议 v7**：`requests[].w` 与 `wsDaily` 同槽哈希；对端工作区请求明细经 `mergePeerRequestDetail` 进入 `/api/usage/query` 与 records。
 
 ### 变更

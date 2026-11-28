@@ -23,24 +23,33 @@ function aggregate(records, range = "30d", nowMs = Date.now(), tool = "all") {
     if (!byDay.has(day)) byDay.set(day, emptyTotals());
     addTo(byDay.get(day), r);
 
-    // A model id can exist under more than one tool.  Keeping the model's
-    // vendor in the grouping key prevents their requests and costs from
-    // being merged while the UI shows only whichever tool appeared first.
+    // Merge across tools by pricing identity; UI shows tools[] for multi-client use.
     const mk = modelKey(r);
     if (!byModel.has(mk)) {
       byModel.set(mk, {
         model: r.model,
         modelDisplay: r.modelDisplay || r.model,
-        modelResolved: r.modelResolved,
+        modelResolved: r.modelResolved || r.model,
         priceId: r.priceId,
         costEstimated: r.costEstimated,
         tool: r.tool,
+        tools: [],
+        _toolTokens: Object.create(null),
         credits: 0,
         ...emptyTotals(),
       });
     }
     const m = byModel.get(mk);
     addTo(m, r);
+    const tok =
+      (r.inputOther || 0) +
+      (r.output || 0) +
+      (r.inputCacheRead || 0) +
+      (r.inputCacheCreation || 0);
+    if (r.tool) {
+      m._toolTokens[r.tool] = (m._toolTokens[r.tool] || 0) + tok;
+      if (!m.tools.includes(r.tool)) m.tools.push(r.tool);
+    }
     if (r.costEstimated) m.costEstimated = true;
 
     if (!byDayModel.has(day)) byDayModel.set(day, new Map());
@@ -59,6 +68,13 @@ function aggregate(records, range = "30d", nowMs = Date.now(), tool = "all") {
   const daily = [...byDay.entries()]
     .sort((a, b) => (a[0] < b[0] ? -1 : 1))
     .map(([date, t]) => ({ date, ...t, cacheHitRate: hitRate(t), ...timingAverages(t) }));
+
+  for (const m of byModel.values()) {
+    const ranked = Object.entries(m._toolTokens || {}).sort((a, b) => b[1] - a[1]);
+    m.tools = ranked.map(([id]) => id);
+    m.tool = m.tools[0] || m.tool;
+    delete m._toolTokens;
+  }
 
   const models = [...byModel.values()]
     .map((m) => ({ ...m, cacheHitRate: hitRate(m), ...timingAverages(m) }))
@@ -294,9 +310,13 @@ function buildDailyByModel(daily, models, byDayModel) {
 }
 
 function modelKey(record) {
-  const tool = record && record.tool ? record.tool : "";
-  const model = record && (record.model || record.modelDisplay) ? record.model || record.modelDisplay : "unknown";
-  return tool ? `${tool}\u0000${model}` : model;
+  if (!record) return "unknown";
+  return (
+    record.modelResolved ||
+    record.model ||
+    record.modelDisplay ||
+    "unknown"
+  );
 }
 
 function parseDay(yyyyMmDd) {
@@ -546,7 +566,7 @@ function aggregateFromBuckets(buckets, options = {}) {
   const totals = emptyTotals();
   const byDay = new Map();
   const byModel = new Map();
-  /** day -> (tool\0model) -> tokens */
+  /** day -> modelResolved -> tokens */
   const byDayModel = new Map();
 
   const dayIn = (day) => startDay === null || day >= startDay;
@@ -558,7 +578,7 @@ function aggregateFromBuckets(buckets, options = {}) {
       for (const [toolId, models] of Object.entries(tools || {})) {
         if (tool !== "all" && toolId !== tool) continue;
         for (const [model, entry] of Object.entries(models || {})) {
-          const mk = `${toolId}\u0000${model}`;
+          const mk = entry.pricingKey || model;
           if (!byModel.has(mk)) {
             byModel.set(mk, {
               model,
@@ -567,11 +587,16 @@ function aggregateFromBuckets(buckets, options = {}) {
               priceId: null,
               costEstimated: false,
               tool: toolId,
+              tools: [],
+              _toolTokens: Object.create(null),
               credits: 0,
               ...emptyTotals(),
             });
           }
           const m = byModel.get(mk);
+          if (toolId) {
+            if (!m.tools.includes(toolId)) m.tools.push(toolId);
+          }
           if (!byDay.has(day)) byDay.set(day, emptyTotals());
           if (!byDayModel.has(day)) byDayModel.set(day, new Map());
           const dayModels = byDayModel.get(day);
@@ -579,6 +604,7 @@ function aggregateFromBuckets(buckets, options = {}) {
 
           let modelEstReq = 0;
           let modelPriceEstimated = false;
+          let cellTokens = 0;
           for (const rateKey of RATE_KEYS) {
             const cell = entry[rateKey];
             if (!cell) continue;
@@ -587,6 +613,8 @@ function aggregateFromBuckets(buckets, options = {}) {
             const price = priceFor(entry.pricingKey || model, rateKey);
             const cost = cellCost(cell, price);
             if (price.estimated) modelPriceEstimated = true;
+            const tok = (cell.i || 0) + (cell.o || 0) + (cell.cr || 0) + (cell.cc || 0);
+            cellTokens += tok;
 
             totals.requests += cell.req || 0;
             totals.inputOther += cell.i || 0;
@@ -626,13 +654,16 @@ function aggregateFromBuckets(buckets, options = {}) {
 
             dayModels.set(
               mk,
-              (dayModels.get(mk) || 0) + (cell.i || 0) + (cell.o || 0) + (cell.cr || 0) + (cell.cc || 0)
+              (dayModels.get(mk) || 0) + tok
             );
           }
           // totalTokens are derived sums; keep every row consistent.
           for (const t of [totals, m, byDay.get(day)]) {
             t.totalTokens =
               t.inputOther + t.output + t.inputCacheRead + t.inputCacheCreation;
+          }
+          if (toolId) {
+            m._toolTokens[toolId] = (m._toolTokens[toolId] || 0) + cellTokens;
           }
           if (modelEstReq > 0 || modelPriceEstimated) m.costEstimated = true;
         }
@@ -642,6 +673,13 @@ function aggregateFromBuckets(buckets, options = {}) {
 
   totals.totalTokens =
     totals.inputOther + totals.output + totals.inputCacheRead + totals.inputCacheCreation;
+
+  for (const m of byModel.values()) {
+    const ranked = Object.entries(m._toolTokens || {}).sort((a, b) => b[1] - a[1]);
+    m.tools = ranked.length ? ranked.map(([id]) => id) : m.tools || (m.tool ? [m.tool] : []);
+    m.tool = m.tools[0] || m.tool;
+    delete m._toolTokens;
+  }
 
   const daily = [...byDay.entries()]
     .sort((a, b) => (a[0] < b[0] ? -1 : 1))

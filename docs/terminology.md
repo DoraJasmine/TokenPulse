@@ -46,5 +46,5 @@
 
 ## 3. 相关文档
 
-- 领域术语与分类约束的规范性定义见[项目需求（PRD）§4](./product-requirements.md)。
+- 分类约束：用户视角主分类为 `tool`；额度账户族用 `quotaProvider`；模型厂商用 `modelProvider`（勿混用）。
 - 各术语的实现位置见[架构总览](./architecture.md)与[开发指南 §3](./development.md)。

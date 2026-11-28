@@ -6,8 +6,7 @@ const path = require("path");
 const crypto = require("crypto");
 
 /**
- * Local SQLite row store (node:sqlite) — see
- * docs/usage-insights-improvement-plan.md §1.2.
+ * Local SQLite row store (node:sqlite) — see docs/architecture.md.
  *
  * One row per usage request (append-only, replaced per tool on rescan), plus
  * event counters and a one-time import of day-bucket cells for history whose
@@ -513,7 +512,14 @@ function filterSql({ tool, workspace, model, resolved, startDay, endDay, sinceMs
     params.push(sinceMs);
   }
   sqlIn("workspace_key", parseListParam(workspace), where, params);
-  sqlIn("model", parseListParam(model), where, params);
+  // Model filter matches routing name OR pricing identity so merged multi-tool
+  // rows stay complete when the UI stores either model or modelResolved.
+  const modelList = parseListParam(model);
+  if (modelList && modelList.length) {
+    const ph = modelList.map(() => "?").join(", ");
+    where.push(`(model IN (${ph}) OR ${resolvedColumn} IN (${ph}))`);
+    params.push(...modelList, ...modelList);
+  }
   sqlIn(resolvedColumn, parseListParam(resolved), where, params);
   return { where, params };
 }
@@ -602,17 +608,22 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     accCell(byDay, cell.day, cell, price);
     accCell(byTool, cell.tool, cell, price);
     accCell(byToolDay, `${cell.tool}\u0000${cell.day}`, cell, price);
-    accCell(byModelDay, `${cell.model}\u0000${cell.day}`, cell, price);
+    accCell(byModelDay, `${cell.model_resolved || cell.model}\u0000${cell.day}`, cell, price);
     if (sinceMs && byHour) accCell(byHour, `${cell.day}\u0000${String(cell.hour).padStart(2, "0")}`, cell, price);
     if (sinceMs) accCell(byToolHour, `${cell.tool}\u0000${cell.day}\u0000${String(cell.hour).padStart(2, "0")}`, cell, price);
 
-    const mk = `${cell.tool}\u0000${cell.model}`;
+    // Merge across tools by pricing identity so overview/insights show one row
+    // with tools[] when the same model is used via multiple clients.
+    const mk = cell.model_resolved || cell.model;
+    const cellToolKey = `${cell.tool}\u0000${cell.model}`;
     if (!byModel.has(mk)) {
       byModel.set(mk, {
         model: cell.model,
         modelDisplay: cell.model_display || cell.model,
         modelResolved: cell.model_resolved || cell.model,
         tool: cell.tool,
+        tools: [],
+        _toolTokens: Object.create(null),
         priceId: null,
         costEstimated: false,
         cacheAssumed: false,
@@ -628,13 +639,25 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     addTotals(m, mp);
     m.credits += cell.credits || 0;
     m.estReq += cell.est_req || 0;
+    m._toolTokens[cell.tool] = (m._toolTokens[cell.tool] || 0) + (mp.totalTokens || 0);
+    if ((cell.model_display || cell.model) && (!m.modelDisplay || m.modelDisplay === m.model)) {
+      m.modelDisplay = cell.model_display || cell.model;
+      m.model = cell.model;
+    }
     const p = priceFor(cell.model_resolved || cell.model, cell.rate_key);
     if (!m.priceId && p.id) m.priceId = p.id;
     if (p.estimated || (cell.est_req || 0) > 0) m.costEstimated = true;
-    if (cell.cacheAssumed || assumeKeys.has(mk)) {
+    if (cell.cacheAssumed || assumeKeys.has(cellToolKey)) {
       m.cacheAssumed = true;
       m.costEstimated = true;
     }
+  }
+
+  for (const m of byModel.values()) {
+    const ranked = Object.entries(m._toolTokens).sort((a, b) => b[1] - a[1]);
+    m.tools = ranked.map(([id]) => id);
+    m.tool = m.tools[0] || m.tool;
+    delete m._toolTokens;
   }
 
   // Hourly for a single day (no rolling window): per-hour rows — separate
@@ -778,24 +801,27 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
   const modelRows = [...byModel.values()].sort((a, b) => b.totalTokens - a.totalTokens);
   const TOP_MODELS = 8;
   const topModels = modelRows.slice(0, TOP_MODELS);
-  const topModelKeys = new Set(topModels.map((m) => m.model));
+  const topModelKeys = new Set(topModels.map((m) => m.modelResolved || m.model));
   const dailyByModel = {
     dates,
     totals: dailyByTool.totals,
     series: [
-      ...topModels.map((m) => ({
-        key: m.model,
-        label: m.modelDisplay || m.model,
-        modelDisplay: m.modelDisplay || m.model,
-        values: dates.map((date) => {
-          const row = byModelDay.get(`${m.model}\u0000${date}`);
-          return row ? row.totalTokens : 0;
-        }),
-        valuesCost: dates.map((date) => {
-          const row = byModelDay.get(`${m.model}\u0000${date}`);
-          return row ? row.costCny : 0;
-        }),
-      })),
+      ...topModels.map((m) => {
+        const mk = m.modelResolved || m.model;
+        return {
+          key: mk,
+          label: m.modelDisplay || m.model,
+          modelDisplay: m.modelDisplay || m.model,
+          values: dates.map((date) => {
+            const row = byModelDay.get(`${mk}\u0000${date}`);
+            return row ? row.totalTokens : 0;
+          }),
+          valuesCost: dates.map((date) => {
+            const row = byModelDay.get(`${mk}\u0000${date}`);
+            return row ? row.costCny : 0;
+          }),
+        };
+      }),
       ...(modelRows.length > TOP_MODELS
         ? [
             {
@@ -806,8 +832,9 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
               values: dates.map((date) => {
                 let sum = 0;
                 for (const m of modelRows) {
-                  if (topModelKeys.has(m.model)) continue;
-                  const row = byModelDay.get(`${m.model}\u0000${date}`);
+                  const mk = m.modelResolved || m.model;
+                  if (topModelKeys.has(mk)) continue;
+                  const row = byModelDay.get(`${mk}\u0000${date}`);
                   if (row) sum += row.totalTokens;
                 }
                 return sum;

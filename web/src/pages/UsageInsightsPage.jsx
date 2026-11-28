@@ -95,7 +95,10 @@ export function UsageInsightsPage({
   const [syncMessage, setSyncMessage] = useState(null);
   const [wsRangeData, setWsRangeData] = useState(null);
   const [peerWs, setPeerWs] = useState(null);
-  const [trendDim, setTrendDim] = useState(() => localStorage.getItem("kcd_trend_dim") || "model");
+  const [trendDim, setTrendDim] = useState(() => {
+    const raw = localStorage.getItem("kcd_trend_dim");
+    return raw === "tool" || raw === "model" ? raw : "model";
+  });
 
   const storeEnabled = !!data?.storeEnabled;
   const wsActive = workspacesSel.length > 0;
@@ -177,7 +180,8 @@ export function UsageInsightsPage({
 
   useEffect(() => {
     setDayFilter(null);
-  }, [range]);
+    setRecentPage(1);
+  }, [range, tool, device, modelFilter]);
 
   useEffect(() => {
     if (!storeEnabled || device === "local") {
@@ -404,26 +408,39 @@ export function UsageInsightsPage({
   }, [data?.scannedAt, t]);
 
   const modelOptions = useMemo(() => {
-    if (allModels.length) {
-      return allModels.map((m) => m.model).filter(Boolean);
-    }
     const set = new Set();
-    for (const m of stats.models || []) {
-      if (m.model) set.add(m.model);
+    const add = (m) => {
+      const id = m?.modelResolved || m?.model;
+      if (id) set.add(id);
+    };
+    if (allModels.length) {
+      for (const m of allModels) add(m);
+    } else {
+      for (const m of stats.models || []) add(m);
+      for (const r of stats.recent || []) add(r);
     }
-    for (const r of stats.recent || []) {
-      if (r.model) set.add(r.model);
+    if (usageData?.models) {
+      for (const m of usageData.models) add(m);
     }
     return [...set].sort((a, b) => a.localeCompare(b));
-  }, [allModels, stats.models, stats.recent]);
+  }, [allModels, stats.models, stats.recent, usageData?.models]);
 
-  const openModelHistory = (modelId) => {
-    if (storeEnabled && modelId) {
-      setModelDetail({ model: modelId });
+  const openModelHistory = (rowOrId) => {
+    const row = typeof rowOrId === "object" && rowOrId ? rowOrId : null;
+    const modelId = row ? row.modelDisplay || row.model : rowOrId;
+    const resolved = row?.modelResolved || null;
+    const queryModel = row?.model || null;
+    if (storeEnabled && (modelId || resolved)) {
+      // Prefer resolved so multi-tool merged rows load the full pricing identity.
+      setModelDetail({
+        model: modelId || resolved,
+        queryModel: queryModel || null,
+        resolved: resolved || null,
+      });
       return;
     }
     setRange("all");
-    setModelFilter(modelId || "all");
+    setModelFilter(resolved || modelId || "all");
     setRecentPage(1);
   };
 
@@ -461,9 +478,16 @@ export function UsageInsightsPage({
 
   const wsName = (key) => aliases[key] || wsOptions.find((w) => w.workspaceKey === key)?.workspaceName || key;
 
-  const visibleModels = wsActive || peerSelected
-    ? usageData?.models || []
-    : (stats.models || []).filter((m) => !modelActive || modelsSel.includes(m.model));
+  const visibleModels = useMemo(() => {
+    // Prefer usageQuery models whenever the store path has loaded — keeps tools/charts/CSV aligned.
+    if (storeEnabled && usageData?.models) return usageData.models;
+    if (wsActive || peerSelected) return usageData?.models || [];
+    const rows = stats.models || [];
+    if (!modelActive) return rows;
+    return rows.filter(
+      (m) => modelsSel.includes(m.model) || modelsSel.includes(m.modelResolved)
+    );
+  }, [storeEnabled, usageData, wsActive, peerSelected, stats.models, modelActive, modelsSel]);
 
   const exportModelsCsv = () => {
     const rows = visibleModels;
@@ -476,6 +500,7 @@ export function UsageInsightsPage({
         resolved: m.modelResolved || "",
         provider: m.modelProvider || "",
         tool: m.tool,
+        tools: (m.tools || (m.tool ? [m.tool] : [])).join("|"),
         requests: m.requests || 0,
         totalTokens: m.totalTokens || 0,
         inputOther: m.inputOther || 0,
@@ -490,6 +515,7 @@ export function UsageInsightsPage({
         { key: "resolved", label: "resolved" },
         { key: "provider", label: "provider" },
         { key: "tool", label: "tool" },
+        { key: "tools", label: "tools" },
         { key: "requests", label: "requests" },
         { key: "totalTokens", label: "total_tokens" },
         { key: "inputOther", label: "input" },
@@ -504,7 +530,11 @@ export function UsageInsightsPage({
   const filteredRecent = useMemo(() => {
     const list = stats.recent || [];
     if (modelFilter === "all") return list;
-    return list.filter((r) => r.model === modelFilter);
+    const selected = new Set(String(modelFilter).split(",").map((s) => s.trim()).filter(Boolean));
+    if (!selected.size) return list;
+    return list.filter(
+      (r) => selected.has(r.model) || selected.has(r.modelResolved) || selected.has(r.modelDisplay)
+    );
   }, [stats.recent, modelFilter]);
 
   const recentPages = Math.max(1, Math.ceil(filteredRecent.length / pageSize));
@@ -741,9 +771,11 @@ export function UsageInsightsPage({
                       </TableCell>
                     </TableRow>
                   ) : (
-                    (stats.models || []).map((m) => (
+                    (stats.models || []).map((m) => {
+                      const viaTools = m.tools?.length ? m.tools : m.tool ? [m.tool] : [];
+                      return (
                       <TableRow
-                        key={`${m.tool}-${m.model}`}
+                        key={m.modelResolved || `${m.tool}-${m.model}`}
                         className="cursor-pointer"
                         tabIndex={0}
                         role="button"
@@ -751,10 +783,10 @@ export function UsageInsightsPage({
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
-                            openModelHistory(m.model);
+                            openModelHistory(m);
                           }
                         }}
-                        onClick={() => openModelHistory(m.model)}
+                        onClick={() => openModelHistory(m)}
                       >
                         <TableCell className="max-w-[240px]">
                           <div className="flex min-w-0 flex-col gap-1">
@@ -780,16 +812,24 @@ export function UsageInsightsPage({
                         </TableCell>
                         {showToolColumn ? (
                           <TableCell>
-                            <span
-                              className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground"
-                              title={toolById.get(m.tool)?.label || m.tool}
-                            >
-                              <span
-                                className="inline-block h-1.5 w-1.5 rounded-full"
-                                style={{ backgroundColor: toolById.get(m.tool)?.color }}
-                                aria-hidden
-                              />
-                              {toolById.get(m.tool)?.label || m.tool}
+                            <span className="inline-flex flex-wrap items-center gap-2">
+                              {viaTools.map((tid) => {
+                                const meta = toolById.get(tid);
+                                return (
+                                  <span
+                                    key={tid}
+                                    className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground"
+                                    title={meta?.label || tid}
+                                  >
+                                    <span
+                                      className="inline-block h-1.5 w-1.5 rounded-full"
+                                      style={{ backgroundColor: meta?.color }}
+                                      aria-hidden
+                                    />
+                                    {meta?.label || tid}
+                                  </span>
+                                );
+                              })}
                             </span>
                           </TableCell>
                         ) : null}
@@ -814,7 +854,8 @@ export function UsageInsightsPage({
                             : fmtMoney(m.cost, moneyCfg)}
                         </TableCell>
                       </TableRow>
-                    ))
+                      );
+                    })
                   )}
                 </TableBody>
               </Table>
@@ -874,7 +915,7 @@ export function UsageInsightsPage({
                 <TableBody>
                   {allModels.map((m) => (
                     <TableRow
-                      key={`all-${m.model}`}
+                      key={`all-${m.modelResolved || m.model}`}
                       className="cursor-pointer"
                       tabIndex={0}
                       role="button"
@@ -882,10 +923,10 @@ export function UsageInsightsPage({
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          openModelHistory(m.model);
+                          openModelHistory(m);
                         }
                       }}
-                      onClick={() => openModelHistory(m.model)}
+                      onClick={() => openModelHistory(m)}
                     >
                       <TableCell className="max-w-[280px]">
                         <div className="flex min-w-0 flex-col gap-0.5">

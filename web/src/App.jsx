@@ -146,7 +146,9 @@ export default function App() {
       if (p.startsWith("/sync")) return "sync";
       if (p.startsWith("/usage")) return "usage";
     }
-    const stored = localStorage.getItem("kcd_page");
+    const PAGE_IDS = new Set(["home", "usage", "quota", "prices", "sync"]);
+    const storedRaw = localStorage.getItem("kcd_page");
+    const stored = PAGE_IDS.has(storedRaw) ? storedRaw : null;
     const migrated = localStorage.getItem("kcd_page_migrated") === "1";
     if (!migrated) {
       try {
@@ -170,6 +172,8 @@ export default function App() {
   }, []);
 
   const goPage = (next) => {
+    const PAGE_IDS = new Set(["home", "usage", "quota", "prices", "sync"]);
+    if (!PAGE_IDS.has(next)) return;
     setPage(next);
     localStorage.setItem("kcd_page", next);
     if (typeof window !== "undefined") {

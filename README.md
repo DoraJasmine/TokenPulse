@@ -118,8 +118,6 @@ doramonitor --help                查看全部参数
 
 - [文档中心](./docs/README.md)
 - [功能与计算方式](./docs/features.md)
-- [项目需求（PRD）](./docs/product-requirements.md)
-- [架构重构方案](./docs/architecture-refactor-plan.md)与[数据迁移方案](./docs/data-migration-plan.md)
 - [当前架构](./docs/architecture.md)
 - [用量统计与工具数据源](./docs/tools.md)
 - [配置](./docs/configuration.md)

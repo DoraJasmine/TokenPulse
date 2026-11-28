@@ -467,16 +467,19 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
                         ? modelRows.reduce((a, r) => a + (r.cost || 0), 0)
                         : tokenTotal;
                       const share = totalValue > 0 ? metricValue / totalValue : 0;
-                      const toolLabel = providerMeta.get(m.tool)?.label || m.tool;
-                      const toolColor = providerMeta.get(m.tool)?.color;
-                      const cacheAssumed = Boolean(m.cacheAssumed) || m.tool === "cursor";
+                      const viaTools = (m.tools && m.tools.length ? m.tools : m.tool ? [m.tool] : []);
+                      const primaryTool = viaTools[0] || m.tool;
+                      const toolLabel = providerMeta.get(primaryTool)?.label || primaryTool;
+                      const toolColor = providerMeta.get(primaryTool)?.color;
+                      const cacheAssumed =
+                        Boolean(m.cacheAssumed) || viaTools.includes("cursor");
                       return (
-                        <TableRow key={`${m.tool}\u0000${m.model}`}>
+                        <TableRow key={m.modelResolved || m.model}>
                           <TableCell className="t-caption">{i + 1}</TableCell>
                           <TableCell>
                             <div className="flex min-w-0 items-center gap-2">
                               <ProviderMark
-                                tool={m.tool}
+                                tool={primaryTool}
                                 label={toolLabel}
                                 color={toolColor}
                                 size={14}
@@ -495,14 +498,20 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
                             </div>
                           </TableCell>
                           <TableCell className="text-center">
-                            <span className="inline-flex justify-center">
-                              <ProviderMark
-                                tool={m.tool}
-                                label={toolLabel}
-                                color={toolColor}
-                                size={16}
-                                title={toolLabel}
-                              />
+                            <span className="inline-flex flex-wrap items-center justify-center gap-1">
+                              {viaTools.map((tid) => {
+                                const meta = providerMeta.get(tid);
+                                return (
+                                  <ProviderMark
+                                    key={tid}
+                                    tool={tid}
+                                    label={meta?.label || tid}
+                                    color={meta?.color}
+                                    size={16}
+                                    title={meta?.label || tid}
+                                  />
+                                );
+                              })}
                             </span>
                           </TableCell>
                           <TableCell className="num text-right tabular-nums">{fmtMoneyCfg(m.cost || 0)}</TableCell>

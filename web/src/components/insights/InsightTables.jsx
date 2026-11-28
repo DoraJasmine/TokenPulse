@@ -359,9 +359,15 @@ export function InsightTables({
                     </TableCell>
                   </TableRow>
                 ) : (
-                  sortedModels.map((row, i) => (
+                  sortedModels.map((row, i) => {
+                    const viaTools = row.tools?.length
+                      ? row.tools
+                      : row.tool
+                        ? [row.tool]
+                        : [];
+                    return (
                     <TableRow
-                      key={`${row.model}-${row.tool || ""}-${i}`}
+                      key={`${row.modelResolved || row.model}-${i}`}
                       className={onSelectModel ? "cursor-pointer" : undefined}
                       tabIndex={onSelectModel ? 0 : undefined}
                       role={onSelectModel ? "button" : undefined}
@@ -375,19 +381,33 @@ export function InsightTables({
                           ? (e) => {
                               if (e.key === "Enter" || e.key === " ") {
                                 e.preventDefault();
-                                onSelectModel(row.model);
+                                onSelectModel(row);
                               }
                             }
                           : undefined
                       }
-                      onClick={onSelectModel ? () => onSelectModel(row.model) : undefined}
+                      onClick={onSelectModel ? () => onSelectModel(row) : undefined}
                     >
                       <TableCell className="max-w-[280px]">
                         <div className="flex min-w-0 flex-col gap-0.5">
                           <span className="truncate font-medium">{modelLabel(row)}</span>
-                          {row.tool ? (
-                            <span className="text-[11px] text-muted-foreground">
-                              {toolById?.get?.(row.tool)?.label || row.tool}
+                          {viaTools.length ? (
+                            <span className="inline-flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+                              {viaTools.map((tid) => {
+                                const meta = toolById?.get?.(tid);
+                                return (
+                                  <span key={tid} className="inline-flex items-center gap-1">
+                                    <ProviderMark
+                                      tool={tid}
+                                      label={meta?.label || tid}
+                                      color={meta?.color}
+                                      size={12}
+                                      title={meta?.label || tid}
+                                    />
+                                    <span>{meta?.label || tid}</span>
+                                  </span>
+                                );
+                              })}
                             </span>
                           ) : null}
                         </div>
@@ -401,7 +421,8 @@ export function InsightTables({
                       <TableCell className="text-right num">{fmtTokens(row.totalTokens)}</TableCell>
                       <TableCell className="text-right num">{fmtPct(row.cacheHitRate)}</TableCell>
                     </TableRow>
-                  ))
+                    );
+                  })
                 )}
               </TableBody>
             </Table>

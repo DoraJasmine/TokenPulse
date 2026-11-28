@@ -98,6 +98,7 @@ describe("aggregate", () => {
         time: day1,
         model: "a/model-1",
         modelDisplay: "a/model-1",
+        modelResolved: "a/model-1",
         inputOther: 1000,
         output: 0,
         inputCacheRead: 0,
@@ -106,6 +107,7 @@ describe("aggregate", () => {
         time: day2,
         model: "b/model-2",
         modelDisplay: "b/model-2",
+        modelResolved: "b/model-2",
         inputOther: 500,
         output: 0,
         inputCacheRead: 0,
@@ -114,6 +116,7 @@ describe("aggregate", () => {
         time: day2,
         model: "a/model-1",
         modelDisplay: "a/model-1",
+        modelResolved: "a/model-1",
         inputOther: 200,
         output: 0,
         inputCacheRead: 0,
@@ -133,17 +136,16 @@ describe("aggregate", () => {
     assert.ok(keys.includes("b/model-2"));
   });
 
-  it("keeps requests separate when the same model is used by different tools", () => {
+  it("merges the same pricing identity across tools into one row with tools[]", () => {
     const now = Date.parse("2026-07-26T12:00:00Z");
     const s = aggregate([
-      rec({ time: now, tool: "kimi-code", model: "deepseek-flash" }),
-      rec({ time: now, tool: "codex", model: "deepseek-flash" }),
+      rec({ time: now, tool: "kimi-code", model: "deepseek-flash", modelResolved: "deepseek-flash" }),
+      rec({ time: now, tool: "codex", model: "deepseek-flash", modelResolved: "deepseek-flash" }),
     ], "all", now);
-    assert.equal(s.models.length, 2);
-    assert.deepEqual(s.models.map((m) => [m.tool, m.requests]).sort(), [
-      ["codex", 1],
-      ["kimi-code", 1],
-    ]);
+    assert.equal(s.models.length, 1);
+    assert.equal(s.models[0].requests, 2);
+    assert.deepEqual([...s.models[0].tools].sort(), ["codex", "kimi-code"]);
+    assert.ok(["codex", "kimi-code"].includes(s.models[0].tool));
   });
 
   it("uses the preserved request count in a synced daily record", () => {

@@ -297,6 +297,74 @@ test("mergePeerUsage: 滚动窗口下对端请求记录按本地小时并入 hou
   assert.ok(daySeries.get("codex").valuesCost.some((v) => v > 0), "daily valuesCost has peer cost");
 });
 
+test("mergePeerUsage: dailyByModel includes peer model×day tokens", () => {
+  const result = localResult();
+  result.dailyByModel = {
+    dates: ["2026-11-04"],
+    totals: [{ date: "2026-11-04", totalTokens: 100, costCny: 0, requests: 1 }],
+    series: [{ key: "local-only", label: "local-only", modelDisplay: "local-only", values: [100] }],
+  };
+  const t = new Date(2026, 10, 4, 10).getTime();
+  mergePeerUsage(result, [
+    peerRecord({
+      tool: "codex",
+      model: "peer-model",
+      modelResolved: "peer-model",
+      time: t,
+      requests: 1,
+      inputOther: 40,
+      output: 10,
+      inputCacheRead: 0,
+      inputCacheCreation: 0,
+      costCny: 0.05,
+      session: "pd1",
+    }),
+  ], { device: "all", tool: "all", workspace: "all", model: "all", resolved: "all" });
+  const series = new Map((result.dailyByModel.series || []).map((s) => [s.key, s]));
+  assert.ok(series.has("peer-model"), "peer model series present");
+  const idx = result.dailyByModel.dates.indexOf("2026-11-04");
+  assert.ok(idx >= 0);
+  assert.strictEqual(series.get("peer-model").values[idx], 50);
+});
+
+test("mergePeerUsage: same modelResolved from two peer tools merges tools[]", () => {
+  const result = localResult();
+  const t = new Date(2026, 10, 4, 10).getTime();
+  mergePeerUsage(result, [
+    peerRecord({
+      tool: "claude",
+      model: "shared-y",
+      modelResolved: "shared-y",
+      time: t,
+      requests: 1,
+      inputOther: 100,
+      output: 50,
+      inputCacheRead: 0,
+      inputCacheCreation: 0,
+      costCny: 0.1,
+      session: "p1",
+    }),
+    peerRecord({
+      tool: "codex",
+      model: "shared-y",
+      modelResolved: "shared-y",
+      time: t,
+      requests: 1,
+      inputOther: 200,
+      output: 100,
+      inputCacheRead: 0,
+      inputCacheCreation: 0,
+      costCny: 0.2,
+      session: "p2",
+    }),
+  ], { device: "all", tool: "all", workspace: "all", model: "all", resolved: "all" });
+  const row = (result.models || []).find((m) => m.modelResolved === "shared-y" || m.model === "shared-y");
+  assert.ok(row, "merged peer model");
+  assert.deepStrictEqual([...row.tools].sort(), ["claude", "codex"]);
+  assert.strictEqual(row.tool, "codex", "primary is highest-token tool");
+  assert.strictEqual(row.requests, 2);
+});
+
 test("mergePeerRequestDetail: peer workspace filter aggregates tools/models from v7 rows", () => {
   const empty = {
     totals: {

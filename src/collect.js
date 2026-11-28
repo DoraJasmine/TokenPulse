@@ -28,7 +28,7 @@ const RECORD_CAP = 20_000;
 /** Heavy tools whose scan() accepts the incremental-bucket opts. */
 const BUCKET_TOOLS = new Set(["kimi-code", "codex", "dsh"]);
 
-/** SQLite row store (docs/usage-insights-improvement-plan.md): when enabled,
+/** SQLite row store (docs/architecture.md): when enabled,
  *  heavy tools scan their FULL history once per generation so the store sees
  *  complete records; the in-memory snapshot then trims to the recent window
  *  exactly as before. Any store failure silently degrades to bucket-only. */

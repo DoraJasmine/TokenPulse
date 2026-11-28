@@ -430,7 +430,9 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const allModels = (allForTool.models || []).map((m) => ({
       model: m.model,
       modelDisplay: m.modelDisplay,
+      modelResolved: m.modelResolved,
       tool: m.tool,
+      tools: m.tools || (m.tool ? [m.tool] : []),
       requests: m.requests,
       totalTokens: m.totalTokens,
       cost: toDisplay(m.costCny, settingsNow),

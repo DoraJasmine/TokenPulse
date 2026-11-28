@@ -117,3 +117,27 @@ test("usage-home: tool filter narrows tools/sessions/dailyByTool consistently", 
   const sumSeries = q.dailyByTool.series.reduce((a, s) => a + s.values.reduce((x, y) => x + y, 0), 0);
   assert.strictEqual(sumSeries, q.totals.totalTokens, "filtered series sum equals totals");
 });
+
+test("usage-home: same modelResolved across tools merges into one models[] row with tools[]", () => {
+  const shared = "shared-model-x";
+  store.ingestTool({
+    tool: "kimi-code",
+    home: path.join(tmp, "kimi-shared"),
+    records: [rec("kimi-code", { model: shared, modelResolved: shared, modelDisplay: "Shared X", session: "ms1", time: NOW - 1000 })],
+    events: [],
+    force: true,
+  });
+  store.ingestTool({
+    tool: "codex",
+    home: path.join(tmp, "codex-shared"),
+    records: [rec("codex", { model: shared, modelResolved: shared, modelDisplay: "Shared X", session: "ms2", time: NOW - 2000, inputOther: 10, output: 5, inputCacheRead: 0, inputCacheCreation: 0 })],
+    events: [],
+    force: true,
+  });
+  const q = store.usageQuery({ startDay: null, endDay: null, tool: "all", workspace: "all", model: "all" });
+  const row = (q.models || []).find((m) => m.modelResolved === shared || m.model === shared);
+  assert.ok(row, "merged model row present");
+  assert.deepStrictEqual([...row.tools].sort(), ["codex", "kimi-code"]);
+  assert.ok(row.tools.includes(row.tool), "primary tool is one of tools[]");
+  assert.ok(row.requests >= 2, "requests summed across tools");
+});

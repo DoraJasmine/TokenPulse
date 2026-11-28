@@ -116,6 +116,14 @@ export function patchFilterPrefs(partial) {
   if (partial.devices != null) next.devices = asStringArray(partial.devices);
   if (partial.workspaces != null) next.workspaces = asStringArray(partial.workspaces);
   if (partial.models != null) next.models = asStringArray(partial.models);
+  if (partial.homeMetric != null) {
+    next.homeMetric = ["cost", "tokens", "limits"].includes(partial.homeMetric)
+      ? partial.homeMetric
+      : DEFAULTS.homeMetric;
+  }
+  if (partial.day !== undefined) {
+    next.day = typeof partial.day === "string" ? partial.day : null;
+  }
   try {
     localStorage.setItem(FILTER_PREFS_KEY, JSON.stringify(next));
   } catch {
@@ -131,7 +139,7 @@ export function patchFilterPrefs(partial) {
 
 /** Subscribe to same-tab + cross-tab filter changes. */
 export function subscribeFilterPrefs(onChange) {
-  const onCustom = (e) => onChange(e.detail || loadFilterPrefs());
+  const onCustom = () => onChange(loadFilterPrefs());
   const onStorage = (e) => {
     if (e.key === FILTER_PREFS_KEY) onChange(loadFilterPrefs());
   };
