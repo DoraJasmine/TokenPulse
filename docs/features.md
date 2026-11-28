@@ -16,9 +16,10 @@ T3 Code 风格的用量统计页（布局学习 pingdotgg/t3code）：
 - **明细表**：列顺序为模型（含工具图标）| 使用工具（仅图标）| 费用 | 占比 | 缓存命中 | token；零命中且总量 >2M 的模型按假定 90% 命中重计价并标注。
 - **数据口径**：单一 `/api/usage/query` 请求返回 `tools[]`（排行）、`dailyByTool`/`hourlyByTool`（折线图）与 `totals`（总计行），多设备合并后三者严格一致（`totals = Σtools = Σ序列`）；对端数据由 `src/usage-merge.js` 并入（24h 窗口内对端请求级记录按本地小时分桶）。
 - **偏好与跨页筛选**：指标仍属总览；**范围 / 设备 / 工具**与洞察页共享（`web/src/lib/filter-prefs.js` → `doramonitor_filters_v1`，迁移旧键）。设备与工具为多选，下拉行显示图标与 Token。
-- 旧用量仪表盘保留为「用量」页（`/usage`），首次升级自动把旧默认页迁移到新首页。
+- 旧用量仪表盘保留为「洞察」页（`/usage`，`UsageInsightsPage`），首次升级自动把旧默认页迁移到新首页。
+- 「限制」tab 尊重额度页「在首页显示」开关（`dashboard.hiddenQuotaCards`）。
 
-## 1. 用量页（`/usage`）
+## 1. 洞察页（`/usage`）
 
 ### 工具、设备与时间范围
 
