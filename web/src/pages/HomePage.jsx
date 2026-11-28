@@ -28,9 +28,9 @@ import { cn } from "@/lib/utils";
 
 /**
  * T3Code 风格的用量统计首页(学习 pingdotgg/t3code UsagePage 布局):
- * 顶部筛选条(设备/提供方/范围/指标) → 大数字 + 会话数 + 提供方排行 →
+ * 顶部筛选条(设备/工具/范围/指标) → 大数字 + 会话数 + 工具排行 →
  * 叠加面积图 → 总计行 → 按类型分段条 → 明细表(模型/天切换)。
- * 指标"限制"只显示各工具的剩余额度窗口(完整管理功能留在「额度」页)。
+ * 指标「额度」只显示各工具的剩余额度窗口(完整管理功能留在「额度」页)。
  */
 
 const PREFS_KEY = "kcd_usagehome_prefs";
@@ -441,7 +441,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
               <Metric label={t("homeCachedInput")} value={fmtTokensCompact(totals.inputCacheRead || 0)} />
               <Metric label={t("homeUncachedInput")} value={fmtTokensCompact(totals.inputOther || 0)} />
               <Metric label={t("homeOutput")} value={fmtTokensCompact(totals.output || 0)} />
-              <Metric label={t("homeCacheSaved")} value={fmtMoneyCfg(totals.cacheSaved || 0)} />
+              <Metric label={t("homeCacheSaved")} value={fmtPct(totals.cacheHitRate || 0)} />
             </div>
           ) : null}
 
