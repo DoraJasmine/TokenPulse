@@ -4,11 +4,25 @@
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-29
+
+### 变更
+
+- **前端壳拆分**：洞察整页抽为 `UsageInsightsPage`，仅在 `/usage` 挂载时请求 usageQuery / 对端工作区，避免总览等页重复拉数。
+- **配额 UI 复用**：`quota-shared` + `QuotaWindowBar` 统一首页限制条、额度概览与 QuotaCard 进度条；首页「限制」尊重 `hiddenQuotaCards`。
+- **筛选条组件**：`UsageFilterBar`；InsightTables 模型行可下钻 `ModelDetailDialog`；Home / 请求日志失败时显示错误提示。
+- **死码归档**：`DayDetailDialog` / `DailyBars` / `HeroCard` / `ModelInsights` → `web/src/_archive/`；已交付方案 → `docs/archive/`。
+- 文档与 README 截图对齐五档时间、图窗 90 天上限与 v7 同步说明。
+
+### 说明
+
+2.0 以工程与 UX 整理为主；图窗 90 天与筛选体系已在 1.5.0 对用户生效。API 仍兼容 query `90d`。
+
 ## [1.5.0] - 2026-11-29
 
 ### 新增
 
-- **洞察 / 总览筛选**（方案 [insights-filter-chart-sync-plan.md](./docs/insights-filter-chart-sync-plan.md)）：时间五档（今天 / 24h / 7d / 30d / 全部，日历日口径）；工具·设备·工作区·模型多选（图标 + Token，跨页 `doramonitor_filters_v1`）；热力受控 tooltip；点趋势/热力日期筛选下方三表（主路径去掉 DayDetail）；趋势可切换按模型 / 按工具；宽屏热力|趋势左右分栏。
+- **洞察 / 总览筛选**（方案 [insights-filter-chart-sync-plan.md](./docs/archive/insights-filter-chart-sync-plan.md)）：时间五档（今天 / 24h / 7d / 30d / 全部，日历日口径）；工具·设备·工作区·模型多选（图标 + Token，跨页 `doramonitor_filters_v1`）；热力受控 tooltip；点趋势/热力日期筛选下方三表（主路径去掉 DayDetail）；趋势可切换按模型 / 按工具；宽屏热力|趋势左右分栏。
 - **同步协议 v7**：`requests[].w` 与 `wsDaily` 同槽哈希；对端工作区请求明细经 `mergePeerRequestDetail` 进入 `/api/usage/query` 与 records。
 
 ### 变更
