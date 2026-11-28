@@ -494,13 +494,12 @@ function hitRateOf(t) {
  *  column the resolved filter matches — "pricing_key" for the legacy table.
  *  `sinceMs` filters record time (epoch ms) for rolling windows (e.g. 24h);
  *  only valid against usage_records — legacy rows must be skipped. */
+const { parseListParam, sqlIn } = require("./list-filter");
+
 function filterSql({ tool, workspace, model, resolved, startDay, endDay, sinceMs, resolvedColumn = "model_resolved" }) {
   const where = [];
   const params = [];
-  if (tool && tool !== "all") {
-    where.push("tool = ?");
-    params.push(tool);
-  }
+  sqlIn("tool", parseListParam(tool), where, params);
   if (startDay) {
     where.push("day >= ?");
     params.push(startDay);
@@ -513,18 +512,9 @@ function filterSql({ tool, workspace, model, resolved, startDay, endDay, sinceMs
     where.push("time >= ?");
     params.push(sinceMs);
   }
-  if (workspace && workspace !== "all") {
-    where.push("workspace_key = ?");
-    params.push(workspace);
-  }
-  if (model && model !== "all") {
-    where.push("model = ?");
-    params.push(model);
-  }
-  if (resolved && resolved !== "all") {
-    where.push(`${resolvedColumn} = ?`);
-    params.push(resolved);
-  }
+  sqlIn("workspace_key", parseListParam(workspace), where, params);
+  sqlIn("model", parseListParam(model), where, params);
+  sqlIn(resolvedColumn, parseListParam(resolved), where, params);
   return { where, params };
 }
 
@@ -840,10 +830,7 @@ function recordsPage({
   if (!open()) return null;
   const where = [];
   const params = [];
-  if (tool && tool !== "all") {
-    where.push("tool = ?");
-    params.push(tool);
-  }
+  sqlIn("tool", parseListParam(tool), where, params);
   if (fromMs) {
     where.push("time >= ?");
     params.push(fromMs);
@@ -852,18 +839,9 @@ function recordsPage({
     where.push("time < ?");
     params.push(toMs);
   }
-  if (workspace && workspace !== "all") {
-    where.push("workspace_key = ?");
-    params.push(workspace);
-  }
-  if (model && model !== "all") {
-    where.push("model = ?");
-    params.push(model);
-  }
-  if (resolved && resolved !== "all") {
-    where.push("model_resolved = ?");
-    params.push(resolved);
-  }
+  sqlIn("workspace_key", parseListParam(workspace), where, params);
+  sqlIn("model", parseListParam(model), where, params);
+  sqlIn("model_resolved", parseListParam(resolved), where, params);
   const whereSql = where.length ? "WHERE " + where.join(" AND ") : "";
   const total = db.prepare(`SELECT COUNT(*) AS n FROM usage_records ${whereSql}`).get(...params).n;
   const rows = db

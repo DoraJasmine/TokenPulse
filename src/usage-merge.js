@@ -46,17 +46,28 @@ function peerMatchesResolved(record, resolved) {
  * 小时分桶并入 hourly/hourlyByTool,保证排行榜与折线图同口径。
  * sinceMs 也用于按记录时间过滤;对端按 std 档估算缓存节省。
  */
+const { parseListParam, matchesList } = require("./list-filter");
+
 function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, tool, workspace, model, resolved, fxRate, customPrices }) {
+  // Concrete workspace (single or multi) skips peer merge until Phase D requests[].w.
   if (!result || (workspace && workspace !== "all")) return null;
+  const toolList = parseListParam(tool);
+  const modelList = parseListParam(model);
+  const resolvedList = parseListParam(resolved);
+  const deviceList = Array.isArray(device) ? device : parseListParam(device);
   const rows = records.filter((r) => {
-    if (device !== "all" && r.device !== device) return false;
+    if (deviceList) {
+      if (!deviceList.includes(r.device)) return false;
+    } else if (device !== "all" && r.device !== device) {
+      return false;
+    }
     if (sinceMs && Number(r.time || 0) < sinceMs) return false;
     const day = dayKey(r.time);
     if (startDay && day < startDay) return false;
     if (endDay && day > endDay) return false;
-    if (tool !== "all" && r.tool !== tool) return false;
-    if (model !== "all" && r.model !== model && r.modelResolved !== model) return false;
-    if (resolved && resolved !== "all" && !peerMatchesResolved(r, resolved)) return false;
+    if (!matchesList(toolList, r.tool)) return false;
+    if (modelList && !modelList.includes(r.model) && !modelList.includes(r.modelResolved)) return false;
+    if (resolvedList && !resolvedList.some((id) => peerMatchesResolved(r, id))) return false;
     return true;
   });
   if (!rows.length) return null;

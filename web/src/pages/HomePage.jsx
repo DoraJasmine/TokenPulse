@@ -26,7 +26,9 @@ import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "@/format";
 import { TOKEN_TYPE_COLORS } from "@/lib/palette";
 import { fill } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { RANGE_PRESETS, normalizeRange } from "@/lib/time-range";
+import { RANGE_PRESETS } from "@/lib/time-range";
+import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs, toApiList } from "@/lib/filter-prefs";
+import { FilterMultiSelect } from "@/components/FilterMultiSelect";
 
 /**
  * T3Code 风格的用量统计首页(学习 pingdotgg/t3code UsagePage 布局):
@@ -35,8 +37,6 @@ import { RANGE_PRESETS, normalizeRange } from "@/lib/time-range";
  * 指标「额度」只显示各工具的剩余额度窗口(完整管理功能留在「额度」页)。
  */
 
-const PREFS_KEY = "kcd_usagehome_prefs";
-const DEFAULT_PREFS = { metric: "tokens", range: "7d", device: "all", tool: "all" };
 const RANGES = RANGE_PRESETS;
 const METRICS = [
   { value: "cost", labelKey: "homeMetricCost" },
@@ -94,41 +94,33 @@ async function loadLimitsEntries() {
   return limitsCache.inflight;
 }
 
-function readPrefs() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
-    const next = { ...DEFAULT_PREFS };
-    if (raw.range) next.range = normalizeRange(raw.range, next.range);
-    if (METRICS.some((m) => m.value === raw.metric)) next.metric = raw.metric;
-    if (typeof raw.device === "string") next.device = raw.device;
-    if (typeof raw.tool === "string") next.tool = raw.tool;
-    return next;
-  } catch {
-    return { ...DEFAULT_PREFS };
-  }
-}
-
-function savePrefs(prefs) {
-  try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-  } catch {
-    /* private mode — prefs just don't persist */
-  }
+function prefsFromShared(shared) {
+  return {
+    metric: shared.homeMetric || "tokens",
+    range: shared.range || "7d",
+    devices: shared.devices || [],
+    tools: shared.tools || [],
+  };
 }
 
 export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
-  const [prefs, setPrefs] = useState(readPrefs);
+  const [prefs, setPrefs] = useState(() => prefsFromShared(loadFilterPrefs()));
   const [toolsMeta, setToolsMeta] = useState(null);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const seq = useRef(0);
 
-  const setPref = (patch) =>
-    setPrefs((p) => {
-      const next = { ...p, ...patch };
-      savePrefs(next);
-      return next;
-    });
+  useEffect(() => subscribeFilterPrefs((shared) => setPrefs(prefsFromShared(shared))), []);
+
+  const setPref = (patch) => {
+    const mapped = {};
+    if (patch.metric != null) mapped.homeMetric = patch.metric;
+    if (patch.range != null) mapped.range = patch.range;
+    if (patch.devices != null) mapped.devices = patch.devices;
+    if (patch.tools != null) mapped.tools = patch.tools;
+    const shared = patchFilterPrefs(mapped);
+    setPrefs(prefsFromShared(shared));
+  };
 
   // 轻量元数据:工具列表(含官方色) + 设备列表(本机 + 同步对端)
   useEffect(() => {
@@ -157,13 +149,16 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
     loadLimitsEntries().catch(() => {});
   }, [quotaRefreshSignal]);
 
+  const toolParam = toApiList(prefs.tools);
+  const deviceParam = toApiList(prefs.devices);
+
   // cost ↔ token is display-only; only range/tool/device hits the API.
   useEffect(() => {
     if (isLimits) return undefined;
     const params = {
       range: prefs.range,
-      tool: prefs.tool,
-      device: prefs.device,
+      tool: toolParam,
+      device: deviceParam,
       workspace: "all",
       model: "all",
     };
@@ -190,7 +185,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
         setLoading(false);
       });
     return undefined;
-  }, [prefs.range, prefs.tool, prefs.device, isLimits, quotaRefreshSignal]);
+  }, [prefs.range, toolParam, deviceParam, isLimits, quotaRefreshSignal]);
 
   const money = useMemo(
     () => ({
@@ -283,39 +278,33 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
       {/* 顶部筛选条 */}
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="mr-1 text-sm font-semibold tracking-tight">{t("navHome")}</h2>
-        <Select
-          value={prefs.device}
-          onValueChange={(v) => setPref({ device: v })}
-        >
-          <SelectTrigger className="h-8 w-[190px] text-xs" aria-label={t("homeDevice")}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{t("homeDeviceAll")}</SelectItem>
-            {(toolsMeta?.devices || []).map((d) => (
-              <SelectItem key={d.id} value={d.id}>
-                {d.label}
-                {d.peer ? " ·" + t("homePeer") : ""}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select value={prefs.tool} onValueChange={(v) => setPref({ tool: v })}>
-          <SelectTrigger className="h-8 w-[170px] text-xs" aria-label={t("homeProvider")}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{t("homeProviderAll")}</SelectItem>
-            {(toolsMeta?.tools || []).map((x) => (
-              <SelectItem key={x.id} value={x.id}>
-                <span className="flex items-center gap-2">
-                  <ProviderMark tool={x.id} label={x.label} color={x.color} size={14} />
-                  {x.label}
-                </span>
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <FilterMultiSelect
+          allLabel={t("homeDeviceAll")}
+          ariaLabel={t("homeDevice")}
+          triggerClassName="w-[190px]"
+          value={prefs.devices}
+          onChange={(devices) => setPref({ devices })}
+          options={(toolsMeta?.devices || []).map((d) => ({
+            value: d.id,
+            label: d.label + (d.peer ? ` ·${t("homePeer")}` : ""),
+          }))}
+        />
+        <FilterMultiSelect
+          allLabel={t("homeProviderAll")}
+          ariaLabel={t("homeProvider")}
+          triggerClassName="w-[200px]"
+          value={prefs.tools}
+          onChange={(tools) => setPref({ tools })}
+          options={(toolsMeta?.tools || []).map((x) => {
+            const row = (data?.tools || []).find((r) => r.tool === x.id || r.id === x.id);
+            return {
+              value: x.id,
+              label: x.label,
+              icon: <ProviderMark tool={x.id} label={x.label} color={x.color} size={14} />,
+              tokens: row?.totalTokens,
+            };
+          })}
+        />
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {!isLimits && (
             <Tabs value={prefs.range} onValueChange={(v) => setPref({ range: v })}>
@@ -340,7 +329,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
         </div>
       </div>
 
-      {prefs.tool === "cursor" ? (
+      {prefs.tools?.length === 1 && prefs.tools[0] === "cursor" ? (
         <div className="rounded-lg border border-border/60 bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
           {t("toolCursorNote")}
         </div>
@@ -558,7 +547,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
                         <TableCell className="num text-right tabular-nums">{fmtMoneyCfg(d.cost || 0)}</TableCell>
                         <TableCell className="num text-right tabular-nums">
                           {fmtPct(d.cacheHitRate || 0)}
-                          {prefs.tool === "cursor" ? (
+                          {prefs.tools?.length === 1 && prefs.tools[0] === "cursor" ? (
                             <span className="ml-1 text-[10px] text-muted-foreground">{t("homeCursorCacheAssumed")}</span>
                           ) : null}
                         </TableCell>

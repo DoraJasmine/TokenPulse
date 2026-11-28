@@ -446,11 +446,11 @@ usage-merge.js（本机+对端整理）→ /api/usage/* → web
 
 | Phase | 状态 | 备注 |
 | --- | --- | --- |
-| A | **已落地主路径** | 五档时间、热力受控 tooltip、日 Chip 筛三表、去掉当日弹层主路径、本机 ws 不回退全局 byTool、`aggregate` 日历日 |
-| B | 待做 | 多选 + Token 下拉 + `filter-prefs` 跨页 |
+| A | **已落地** | 五档时间、热力受控 tooltip、日 Chip 筛三表、去掉当日弹层主路径、本机 ws 不回退全局 byTool、`aggregate` 日历日 |
+| B | **已落地主路径** | `FilterMultiSelect`、下拉图标/Token、`doramonitor_filters_v1` 跨页同步、query/records 逗号多值 + `list-filter.js` |
 | C | 待做 | 趋势按工具/模型多序列 + 布局 |
 | D | 待做 | 协议 v7 `w` + 对端工作区明细 |
 
 ## 13. 下一步
 
-继续 **Phase B**（总览/洞察多选、图标 Token、跨页筛选同步）。
+继续 **Phase C**（每日趋势按工具/模型多序列与排版），再 **Phase D**（同步 v7）。

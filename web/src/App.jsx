@@ -59,6 +59,10 @@ import { downloadCsv } from "@/components/insights/csv";
 import { UpdateDialog } from "@/components/insights/UpdateDialog";
 import { toast } from "sonner";
 import { RANGE_PRESETS, chartDaysForRange, normalizeRange } from "@/lib/time-range";
+import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs, toApiList } from "@/lib/filter-prefs";
+import { FilterMultiSelect } from "@/components/FilterMultiSelect";
+import { ProviderMark } from "@/components/usage/ProviderMark";
+import { ModelMark } from "@/components/usage/ModelMark";
 
 const GITHUB_URL = "https://github.com/DoraJasmine/DoraMonitor";
 /** 热力与趋势跟随顶栏 range；dailyRange 仅作旧配置兼容。 */
@@ -154,15 +158,25 @@ export default function App() {
   const { theme, changeTheme } = useTheme();
   const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
   const [home, setHome] = useState(() => localStorage.getItem("kcd_home") || "");
-  const [range, setRange] = useState(
-    () => normalizeRange(localStorage.getItem("kcd_range") || "all", "all")
-  );
-  const [tool, setTool] = useState(
-    () => localStorage.getItem("aum_tool") || "all"
-  );
-  const [device, setDevice] = useState(
-    () => localStorage.getItem("aum_device") || "all"
-  );
+  const [filterPrefs, setFilterPrefs] = useState(() => loadFilterPrefs());
+  const range = filterPrefs.range || "all";
+  const toolsSel = filterPrefs.tools || [];
+  const devicesSel = filterPrefs.devices || [];
+  const workspacesSel = filterPrefs.workspaces || [];
+  const modelsSel = filterPrefs.models || [];
+  const tool = toApiList(toolsSel);
+  const device = toApiList(devicesSel);
+  const wsFilter = toApiList(workspacesSel);
+  const modelFilter = toApiList(modelsSel);
+  const setRange = (v) => setFilterPrefs(patchFilterPrefs({ range: normalizeRange(v, range) }));
+  const setTool = (v) =>
+    setFilterPrefs(patchFilterPrefs({ tools: v === "all" || !v ? [] : Array.isArray(v) ? v : [v] }));
+  const setDevice = (v) =>
+    setFilterPrefs(patchFilterPrefs({ devices: v === "all" || !v ? [] : Array.isArray(v) ? v : [v] }));
+  const setWsFilter = (v) =>
+    setFilterPrefs(patchFilterPrefs({ workspaces: v === "all" || !v ? [] : Array.isArray(v) ? v : [v] }));
+  const setModelFilter = (v) =>
+    setFilterPrefs(patchFilterPrefs({ models: v === "all" || !v ? [] : Array.isArray(v) ? v : [v] }));
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState(null);
   const [settings, setSettings] = useState({
@@ -179,8 +193,6 @@ export default function App() {
   const [error, setError] = useState(null);
   const [recentPage, setRecentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [modelFilter, setModelFilter] = useState("all");
-  const [wsFilter, setWsFilter] = useState(() => localStorage.getItem("kcd_ws") || "all");
   const [aliases, setAliases] = useState({});
   const [usageData, setUsageData] = useState(null);
   const [usageLoading, setUsageLoading] = useState(false);
@@ -303,41 +315,40 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => subscribeFilterPrefs(setFilterPrefs), []);
+
   useEffect(() => {
-    localStorage.setItem("kcd_range", range);
     if (!rangeReady.current) return;
     setRecentPage(1);
-    // Keep modelFilter if user intentionally jumped via openModelHistory;
-    // only reset when range changes from the tabs themselves would be ideal,
-    // but we preserve filter across range changes for discoverability.
     loadSummary({ refresh: false, nextRange: range });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [range]);
 
   useEffect(() => {
-    localStorage.setItem("aum_tool", tool);
     if (!rangeReady.current) return;
     setRecentPage(1);
-    loadSummary({ refresh: false, nextTool: tool });
+    // Summary still single-tool; multi → all then client/usageQuery scopes.
+    loadSummary({ refresh: false, nextTool: toolsSel.length === 1 ? toolsSel[0] : "all" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tool]);
 
   useEffect(() => {
-    localStorage.setItem("aum_device", device);
-    if (device === "local" && wsFilter.startsWith("peer:")) {
+    if (devicesSel.length === 1 && devicesSel[0] === "local" && workspacesSel.some((w) => w.startsWith("peer:"))) {
       setWsFilter("all");
-    } else if (device !== "all" && device !== "local" && wsFilter !== "all" && !wsFilter.startsWith("peer:")) {
+    } else if (
+      devicesSel.length === 1 &&
+      devicesSel[0] !== "local" &&
+      workspacesSel.some((w) => !w.startsWith("peer:"))
+    ) {
       setWsFilter("all");
     }
     if (!rangeReady.current) return;
     setRecentPage(1);
-    loadSummary({ refresh: false, nextDevice: device });
+    const summaryDevice =
+      devicesSel.length === 0 ? "all" : devicesSel.length === 1 ? devicesSel[0] : "all";
+    loadSummary({ refresh: false, nextDevice: summaryDevice });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [device]);
-
-  useEffect(() => {
-    localStorage.setItem("kcd_ws", wsFilter);
-  }, [wsFilter]);
 
   // 版本探测:服务端缓存 6 小时,浏览器仅挂出结果;失败静默。
   useEffect(() => {
@@ -353,10 +364,11 @@ export default function App() {
   const storeEnabled = !!data?.storeEnabled;
   // 洞察数据只覆盖本机(store 行存);对端设备没有工作区/模型明细,
   // 选择 peer 设备时全部保持 summary 口径,避免数字错配。
-  const wsActive = wsFilter !== "all";
-  const peerSelected = wsFilter.startsWith("peer:");
-  const modelActive = modelFilter !== "all";
-  const insightsActive = storeEnabled && (device === "all" || device === "local");
+  const wsActive = workspacesSel.length > 0;
+  const peerSelected = workspacesSel.length > 0 && workspacesSel.every((w) => w.startsWith("peer:"));
+  const modelActive = modelsSel.length > 0;
+  const insightsActive =
+    storeEnabled && (device === "all" || device.split(",").includes("local"));
   const hasPeers = (data?.sync?.peers || 0) > 0;
   const dashboard = settings.dashboard || DEFAULT_DASHBOARD;
   // Peer API 按日切片：覆盖当前洞察 range，并至少覆盖日趋势窗口（7d/30d）。
@@ -547,7 +559,7 @@ export default function App() {
   // 对端日趋势：服务端已按 peerFetchRange 裁切，前端只整形为图表序列。
   const peerDailyTrend = useMemo(() => {
     if (!peerSelected) return null;
-    const row = (peerWs || []).find((r) => r.key === wsFilter);
+    const row = (peerWs || []).find((r) => workspacesSel.includes(r.key) || r.key === wsFilter);
     if (!row) return null;
     const days = insightHeatDays;
     const nowMs = Date.now();
@@ -576,7 +588,7 @@ export default function App() {
       });
     }
     return { daily, dailyByModel: null };
-  }, [peerSelected, peerWs, wsFilter, insightHeatDays, settings.currency, settings.fxRate]);
+  }, [peerSelected, peerWs, wsFilter, workspacesSel, insightHeatDays, settings.currency, settings.fxRate]);
 
   // 优先 usageQuery.daily（与顶栏 range 对齐）；否则回退 summary 7d/30d 热力
   const heatmap = useMemo(() => {
@@ -656,14 +668,14 @@ export default function App() {
     for (const b of byTool) m.set(b.id, b);
     return m;
   }, [byTool]);
-  const showToolColumn = tool === "all" && availableTools.length > 1;
+  const showToolColumn = toolsSel.length !== 1 && availableTools.length > 1;
   const toolById = useMemo(() => {
     const m = new Map();
     for (const x of toolsList) m.set(x.id, x);
     return m;
   }, [toolsList]);
   // Tools that bill in credits only (no token detail in their logs).
-  const activeTool = tool === "all" ? null : toolById.get(tool);
+  const activeTool = toolsSel.length === 1 ? toolById.get(toolsSel[0]) : null;
   // Per-tool caveat banner (creditsOnly tools, or an explicit noteKey).
   const toolNote = activeTool?.creditsOnly
     ? t("toolNoTokenNote")
@@ -733,34 +745,37 @@ export default function App() {
           }
           return out;
         })();
-    if (wsFilter !== "all" && !base.some((w) => w.workspaceKey === wsFilter)) {
-      const peerMatch = (peerWs || []).find((r) => r.key === wsFilter);
-      const fallback = peerMatch
-        ? {
-            workspaceKey: peerMatch.key,
-            workspaceName: peerMatch.key === "peer:unknown"
-              ? t("peerUnknownWs")
-              : peerMatch.workspaceName || peerMatch.key.slice(5, 13),
-          }
-        : (data?.storeWorkspaces || []).find((w) => w.workspaceKey === wsFilter)
-          || { workspaceKey: wsFilter, workspaceName: wsFilter };
-      return [fallback, ...base];
+    const out = [...base];
+    for (const key of workspacesSel) {
+      if (out.some((w) => w.workspaceKey === key)) continue;
+      const peerMatch = (peerWs || []).find((r) => r.key === key);
+      out.push(
+        peerMatch
+          ? {
+              workspaceKey: peerMatch.key,
+              workspaceName: peerMatch.key === "peer:unknown"
+                ? t("peerUnknownWs")
+                : peerMatch.workspaceName || peerMatch.key.slice(5, 13),
+            }
+          : (data?.storeWorkspaces || []).find((w) => w.workspaceKey === key)
+            || { workspaceKey: key, workspaceName: key }
+      );
     }
-    return base;
-  }, [device, peerRows, panelWorkspaces, peerWs, data?.storeWorkspaces, wsFilter, t]);
+    return out;
+  }, [device, peerRows, panelWorkspaces, peerWs, data?.storeWorkspaces, workspacesSel, t]);
   const wsName = (key) => aliases[key] || wsOptions.find((w) => w.workspaceKey === key)?.workspaceName || key;
 
   const visibleModels = peerSelected
     ? []
     : wsActive
       ? usageData?.models || []
-      : (stats.models || []).filter((m) => !modelActive || m.model === modelFilter);
+      : (stats.models || []).filter((m) => !modelActive || modelsSel.includes(m.model));
 
   const exportModelsCsv = () => {
     const rows = visibleModels;
     if (!rows.length) return;
     downloadCsv(
-      `doramonitor-models-${range}${wsFilter !== "all" ? "-ws" : ""}.csv`,
+      `doramonitor-models-${range}${wsActive ? "-ws" : ""}.csv`,
       rows.map((m) => ({
         model: m.model,
         display: m.modelDisplay || m.model,
@@ -986,40 +1001,38 @@ export default function App() {
       {/* Compact filter menus (tool / device / range / workspace / model) */}
       <div className="mb-4 flex flex-wrap items-center gap-2">
         {availableTools.length > 0 ? (
-          <Select value={tool} onValueChange={switchTool}>
-            <SelectTrigger className="w-[160px]" aria-label={t("tool")}>
-              <SelectValue placeholder={t("toolAll")} />
-            </SelectTrigger>
-            <SelectContent>
-              {availableTools.length > 1 ? (
-                <SelectItem value="all">{t("toolAll")}</SelectItem>
-              ) : null}
-              {availableTools.map((x) => (
-                <SelectItem key={x.id} value={x.id}>
-                  {x.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <FilterMultiSelect
+            allLabel={t("toolAll")}
+            ariaLabel={t("tool")}
+            triggerClassName="w-[180px]"
+            value={toolsSel}
+            onChange={(tools) => setFilterPrefs(patchFilterPrefs({ tools }))}
+            options={availableTools.map((x) => {
+              const row = (usageData?.tools || byTool || []).find((r) => (r.id || r.tool) === x.id);
+              return {
+                value: x.id,
+                label: x.label,
+                icon: <ProviderMark tool={x.id} label={x.label} color={x.color} size={14} />,
+                tokens: row?.totalTokens,
+              };
+            })}
+          />
         ) : null}
 
         {syncInfo.enabled && devices.length > 0 ? (
-          <Select value={device} onValueChange={setDevice}>
-            <SelectTrigger className="w-[120px]" aria-label={t("device")}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t("deviceMerged")}</SelectItem>
-              <SelectItem value="local">{t("deviceLocal")}</SelectItem>
-              {devices
+          <FilterMultiSelect
+            allLabel={t("deviceMerged")}
+            ariaLabel={t("device")}
+            triggerClassName="w-[160px]"
+            value={devicesSel}
+            onChange={(devices) => setFilterPrefs(patchFilterPrefs({ devices }))}
+            options={[
+              { value: "local", label: t("deviceLocal") },
+              ...devices
                 .filter((d) => d.peer)
-                .map((d) => (
-                  <SelectItem key={d.id} value={d.id}>
-                    {d.label}
-                  </SelectItem>
-                ))}
-            </SelectContent>
-          </Select>
+                .map((d) => ({ value: d.id, label: d.label })),
+            ]}
+          />
         ) : null}
 
         <Select value={range} onValueChange={setRange}>
@@ -1037,32 +1050,39 @@ export default function App() {
 
         {storeEnabled ? (
           <>
-            <Select value={wsFilter} onValueChange={setWsFilter}>
-              <SelectTrigger className="w-[180px]" aria-label={t("filterWorkspace")}>
-                <SelectValue placeholder={t("filterWorkspace")} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{t("wsAll")}</SelectItem>
-                {wsOptions.map((w) => (
-                  <SelectItem key={w.workspaceKey} value={w.workspaceKey}>
-                    {wsName(w.workspaceKey)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select value={modelFilter} onValueChange={setModelFilter}>
-              <SelectTrigger className="w-[180px]" aria-label={t("filterModel")}>
-                <SelectValue placeholder={t("filterModel")} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{t("allModels")}</SelectItem>
-                {modelOptions.map((m) => (
-                  <SelectItem key={m} value={m}>
-                    {m}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <FilterMultiSelect
+              allLabel={t("wsAll")}
+              ariaLabel={t("filterWorkspace")}
+              triggerClassName="w-[200px]"
+              searchable
+              value={workspacesSel}
+              onChange={(workspaces) => setFilterPrefs(patchFilterPrefs({ workspaces }))}
+              options={wsOptions.map((w) => ({
+                value: w.workspaceKey,
+                label: wsName(w.workspaceKey),
+                meta: w.workspaceKey.startsWith("peer:")
+                  ? w.device || t("devicePeer")
+                  : t("deviceLocal"),
+                tokens: w.totalTokens,
+              }))}
+            />
+            <FilterMultiSelect
+              allLabel={t("allModels")}
+              ariaLabel={t("filterModel")}
+              triggerClassName="w-[200px]"
+              searchable
+              value={modelsSel}
+              onChange={(models) => setFilterPrefs(patchFilterPrefs({ models }))}
+              options={modelOptions.map((m) => {
+                const row = (usageData?.models || stats.models || []).find((r) => r.model === m);
+                return {
+                  value: m,
+                  label: m,
+                  icon: <ModelMark model={m} size={14} />,
+                  tokens: row?.totalTokens,
+                };
+              })}
+            />
           </>
         ) : null}
 
@@ -1079,14 +1099,13 @@ export default function App() {
           </Button>
         ) : null}
 
-        {wsFilter !== "all" || modelFilter !== "all" || dayFilter ? (
+        {wsActive || modelActive || dayFilter || toolsSel.length || devicesSel.length ? (
           <Button
             variant="ghost"
             size="sm"
             className="text-muted-foreground"
             onClick={() => {
-              setWsFilter("all");
-              setModelFilter("all");
+              setFilterPrefs(patchFilterPrefs({ tools: [], devices: [], workspaces: [], models: [] }));
               setDayFilter(null);
             }}
           >
@@ -1168,7 +1187,7 @@ export default function App() {
           <div className="mt-2">
             <WorkspacePanel
               workspaces={panelWorkspaces}
-              activeKey={wsFilter}
+              activeKey={workspacesSel[0] || "all"}
               onSelect={setWsFilter}
               t={t}
               locale={locale}

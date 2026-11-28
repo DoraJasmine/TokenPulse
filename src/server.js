@@ -596,7 +596,9 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       }
     }
     const deviceParam = url.searchParams.get("device") || "local";
-    const includeLocal = deviceParam === "all" || deviceParam === "local";
+    const { resolveDeviceScope } = require("./list-filter");
+    const deviceScope = resolveDeviceScope(deviceParam);
+    const includeLocal = deviceScope.includeLocal;
     const result = includeLocal
       ? store.usageQuery({
           startDay,
@@ -638,10 +640,11 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         };
     if (!result) return json(res, 503, { error: "store_unavailable" });
     // 多设备口径:合并视图与指定对端设备都需并入对端的日汇总;
-    // 指定单个对端时仅聚合该对端数据,不混入本机行存。
-    if (deviceParam !== "local" && syncEnabled(settings)) {
+    // 指定单个/多个对端时仅聚合对应数据,不混入本机行存（除非 scope 含 local）。
+    if (deviceScope.peerDevice != null && syncEnabled(settings)) {
+      const peerDeviceArg = deviceScope.peerDevice;
       const merged = mergePeerUsage(result, peerRecordsCached(), {
-        device: deviceParam,
+        device: peerDeviceArg,
         startDay,
         endDay,
         sinceMs,
@@ -652,9 +655,11 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         fxRate: settings.fxRate,
         customPrices: settings.customPrices,
       });
+      const peerWsDevice =
+        typeof peerDeviceArg === "string" ? peerDeviceArg : Array.isArray(peerDeviceArg) ? peerDeviceArg[0] || "all" : "all";
       const wsDevices =
         model === "all" && workspace === "all" && resolved === "all"
-          ? mergePeerWorkspaces(result, peerWorkspaceSummaries(deviceParam, { startDay, endDay, tool }))
+          ? mergePeerWorkspaces(result, peerWorkspaceSummaries(peerWsDevice, { startDay, endDay, tool }))
           : null;
       if (merged || wsDevices) {
         result.peerMerged = {
