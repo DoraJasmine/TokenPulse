@@ -1156,7 +1156,6 @@ export const messages = {
     wsScopeLocal: "Local",
     peerScope: "Peer",
     detailLocalNote: "Per-request rows are local data; a peer device's detail lives on its own dashboard.",
-    dayDetailPeerNote: "Totals, model stats and workspaces include peer devices ({devices}); hourly distribution is local only.",
     peerWs: "Peer workspace",
     peerUnknownWs: "Unknown workspace",
     peerWsNoModels: "Peer workspace detail carries no model dimension; showing local models under this filter.",
