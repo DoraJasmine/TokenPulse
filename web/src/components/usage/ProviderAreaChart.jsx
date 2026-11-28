@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fmtTokensCompact, fmtMoney } from "@/format";
 import { cn } from "@/lib/utils";
-import { nearestIndex } from "@/components/chart-geometry.mjs";
+import { nearestIndex, nearestOnPolylines } from "@/components/chart-geometry.mjs";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TOOL_COLORS, chartColor as paletteChartColor } from "@/lib/palette";
@@ -18,7 +18,13 @@ const X_STRIP_H = 20;
 const TOP_HEADROOM = 10;
 const EDGE_INSET = 2;
 const SEAM_OVERLAP = 0.75;
-const OVERLAY_HIT_PX = 28;
+/**
+ * 折线命中半径（px）：到折线段的欧氏距离。
+ * 对齐 Chart.js nearest + 宽命中靶；过大易误吸，过小难选。
+ */
+const LINE_HIT_PX = 18;
+/** 透明加宽描边，便于沿曲线命中（visx 惯用手法） */
+const LINE_HIT_STROKE = 22;
 const CHART_MODE_KEY = "dora-home-chart-mode";
 
 /** @deprecated 使用 `@/lib/palette` TOOL_COLORS；保留导出以免旧引用断裂。 */
@@ -259,48 +265,51 @@ export function ProviderAreaChart({
 
   const ticks = useMemo(() => niceTicks(maxVal), [maxVal]);
 
-  const pointerIndex = (e) => {
-    if (!geometry) return null;
+  /**
+   * Chart.js / Graphy 口径：
+   * - index + intersect:false → 图内按 X 吸附，出 tooltip / 日筛选
+   * - 系列高亮 → 到折线段最近距离（含顶点），限 LINE_HIT_PX
+   */
+  const pointerHit = (e) => {
+    if (!geometry) return { index: null, seriesKey: null };
     const el = plotRef.current;
-    if (!el) return null;
+    if (!el) return { index: null, seriesKey: null };
     const rect = el.getBoundingClientRect();
     const x = e.clientX - rect.left;
-    if (x < -12 || x > rect.width + 12) return null;
-    return nearestIndex(x, geometry.xs);
-  };
-
-  const seriesAtPointer = (e, index) => {
-    if (!geometry || index == null) return null;
-    const el = plotRef.current;
-    if (!el) return null;
-    const rect = el.getBoundingClientRect();
     const y = e.clientY - rect.top;
+    if (x < 0 || x > rect.width || y < 0 || y > rect.height) {
+      return { index: null, seriesKey: null };
+    }
+
+    const index = nearestIndex(x, geometry.xs);
     const bands = geometry.bands;
-    if (!bands.length) return null;
+    if (!bands.length) return { index, seriesKey: null };
 
     if (stacked) {
-      // 从上到下命中（视觉最上层优先）
+      if (index == null) return { index: null, seriesKey: null };
+      // 只命中各层上沿附近，避免「整层面积占满高度 → 无法只选时间」
       for (let b = bands.length - 1; b >= 0; b--) {
         const topY = bands[b].topYs[index]?.y;
-        const botY = bands[b].botYs?.[index] ?? H;
         if (!Number.isFinite(topY)) continue;
-        if (y >= topY - 3 && y <= botY + 3) return bands[b].key;
+        if (Math.abs(y - topY) <= LINE_HIT_PX) {
+          return { index, seriesKey: bands[b].key, lineIndex: index };
+        }
       }
-      return null;
+      return { index, seriesKey: null };
     }
 
-    let best = null;
-    let bestD = Infinity;
-    for (const band of bands) {
-      const pt = band.topYs[index];
-      if (!pt) continue;
-      const d = Math.abs(y - pt.y);
-      if (d < bestD) {
-        bestD = d;
-        best = band.key;
-      }
-    }
-    return bestD <= OVERLAY_HIT_PX ? best : null;
+    const polylines = bands.map((band) => ({
+      key: band.key,
+      points: (band.topYs || [])
+        .map((pt, i) => (pt ? { x: pt.x, y: pt.y, index: i } : null))
+        .filter(Boolean),
+    }));
+    const near = nearestOnPolylines(x, y, polylines, LINE_HIT_PX);
+    return {
+      index,
+      seriesKey: near?.key || null,
+      lineIndex: near?.index ?? null,
+    };
   };
 
   const hi = hover != null ? hover : null;
@@ -337,10 +346,13 @@ export function ProviderAreaChart({
     } catch { /* ignore */ }
   };
 
+  const dayPickMode = typeof onPointClick === "function";
+
   const onPointerMove = (e) => {
-    const i = pointerIndex(e);
-    setHover(i);
-    setHoverSeries(seriesAtPointer(e, i));
+    const hit = pointerHit(e);
+    // 图内始终按 X 出十字线；贴线才高亮系列（空白处不高亮，便于只看时间）
+    setHover(hit.index);
+    setHoverSeries(hit.seriesKey);
   };
 
   const onPointerLeave = () => {
@@ -349,17 +361,22 @@ export function ProviderAreaChart({
   };
 
   const onClick = (e) => {
-    const i = pointerIndex(e);
-    if (typeof onPointClick === "function" && i != null) {
-      onPointClick(i, (labels || [])[i]);
-      return;
-    }
-    const key = seriesAtPointer(e, i);
-    if (!key) {
+    const hit = pointerHit(e);
+    if (dayPickMode) {
+      // 贴线 → 选曲线；点空白 → 只选日期（互不抢）
+      if (hit.seriesKey) {
+        setFocusKey((prev) => (prev === hit.seriesKey ? null : hit.seriesKey));
+        return;
+      }
       setFocusKey(null);
+      if (hit.index != null) onPointClick(hit.index, (labels || [])[hit.index]);
       return;
     }
-    setFocusKey((prev) => (prev === key ? null : key));
+    if (hit.seriesKey) {
+      setFocusKey((prev) => (prev === hit.seriesKey ? null : hit.seriesKey));
+      return;
+    }
+    setFocusKey(null);
   };
 
   const onKeyDown = (e) => {
@@ -520,9 +537,23 @@ export function ProviderAreaChart({
                       strokeLinecap="round"
                       opacity={st.lineOp}
                       className="transition-opacity duration-150"
+                      style={{ pointerEvents: "none" }}
                     />
                   );
                 })}
+                {/* visx 式透明加宽描边：扩大沿曲线的可点区域（实际命中仍由 pointerHit 计算） */}
+                {geometry.bands.map((band) => (
+                  <path
+                    key={`${band.key}-hit`}
+                    d={band.line}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={LINE_HIT_STROKE}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                    style={{ pointerEvents: "none" }}
+                  />
+                ))}
                 {hi != null &&
                   geometry.bands.map((band) => {
                     if (activeKey && band.key !== activeKey) return null;
@@ -537,6 +568,7 @@ export function ProviderAreaChart({
                         fill={band.color}
                         stroke="hsl(var(--background))"
                         strokeWidth={1.5}
+                        style={{ pointerEvents: "none" }}
                       />
                     );
                   })}

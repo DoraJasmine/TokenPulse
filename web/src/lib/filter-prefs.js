@@ -3,21 +3,38 @@ import { normalizeRange } from "@/lib/time-range";
 export const FILTER_PREFS_KEY = "doramonitor_filters_v1";
 export const FILTER_PREFS_EVENT = "doramonitor:filters";
 
+/** Bump when a one-shot prefs reset is required. */
+const PREFS_VERSION = 2;
+
 const DEFAULTS = {
-  version: 1,
+  version: PREFS_VERSION,
   range: "7d",
   tools: [],
   devices: [],
-  workspaces: [],
+  workspaces: [], // 空 = 全部工作区
   models: [],
   day: null,
   homeMetric: "tokens",
 };
 
 function asStringArray(v) {
-  if (Array.isArray(v)) return [...new Set(v.map(String).filter(Boolean))];
+  if (Array.isArray(v)) {
+    return [...new Set(v.map(String).filter((x) => x && x !== "all"))];
+  }
   if (typeof v === "string" && v && v !== "all") return [v];
   return [];
+}
+
+function clearLegacyFilterKeys() {
+  try {
+    localStorage.removeItem("kcd_ws");
+    localStorage.removeItem("kcd_range");
+    localStorage.removeItem("aum_tool");
+    localStorage.removeItem("aum_device");
+    localStorage.removeItem("kcd_usagehome_prefs");
+  } catch {
+    /* ignore */
+  }
 }
 
 /** Join for API query params; empty → omit / "all". */
@@ -34,7 +51,7 @@ export function loadFilterPrefs() {
     raw = {};
   }
 
-  // One-shot migrate from legacy keys.
+  // One-shot migrate from legacy keys (only when prefs file absent).
   let home = {};
   try {
     home = JSON.parse(localStorage.getItem("kcd_usagehome_prefs") || "{}");
@@ -44,35 +61,56 @@ export function loadFilterPrefs() {
   const legacyTool = localStorage.getItem("aum_tool");
   const legacyDevice = localStorage.getItem("aum_device");
   const legacyRange = localStorage.getItem("kcd_range");
-  const legacyWs = localStorage.getItem("kcd_ws");
+  // 刻意不再迁移 kcd_ws：默认必须是「全部工作区」；旧键曾把 compare 写死成默认。
+
+  const rawVersion = Number(raw.version) || 0;
+  const tools = Array.isArray(raw.tools)
+    ? raw.tools
+    : rawVersion
+      ? []
+      : home.tool || legacyTool;
+  const devices = Array.isArray(raw.devices)
+    ? raw.devices
+    : rawVersion
+      ? []
+      : home.device || legacyDevice;
+  const models = Array.isArray(raw.models) ? raw.models : [];
+
+  // v2：强制工作区回到「全部」（修复 v1 把 legacy/误选 compare 持久化的问题）
+  const workspaces = rawVersion >= PREFS_VERSION && Array.isArray(raw.workspaces)
+    ? raw.workspaces
+    : [];
 
   const merged = {
     ...DEFAULTS,
     ...raw,
     range: normalizeRange(raw.range || home.range || legacyRange || DEFAULTS.range, DEFAULTS.range),
-    tools: asStringArray(raw.tools?.length ? raw.tools : home.tool || legacyTool),
-    devices: asStringArray(raw.devices?.length ? raw.devices : home.device || legacyDevice),
-    workspaces: asStringArray(raw.workspaces?.length ? raw.workspaces : legacyWs),
-    models: asStringArray(raw.models),
+    tools: asStringArray(tools),
+    devices: asStringArray(devices),
+    workspaces: asStringArray(workspaces),
+    models: asStringArray(models),
     day: typeof raw.day === "string" ? raw.day : null,
     homeMetric: ["cost", "tokens", "limits"].includes(raw.homeMetric || home.metric)
       ? raw.homeMetric || home.metric
       : DEFAULTS.homeMetric,
-    version: 1,
+    version: PREFS_VERSION,
   };
 
-  if (!raw.version) {
+  if (rawVersion < PREFS_VERSION) {
     try {
       localStorage.setItem(FILTER_PREFS_KEY, JSON.stringify(merged));
+      clearLegacyFilterKeys();
     } catch {
       /* ignore */
     }
+  } else {
+    clearLegacyFilterKeys();
   }
   return merged;
 }
 
 export function patchFilterPrefs(partial) {
-  const next = { ...loadFilterPrefs(), ...partial, version: 1 };
+  const next = { ...loadFilterPrefs(), ...partial, version: PREFS_VERSION };
   if (partial.range != null) next.range = normalizeRange(partial.range, next.range);
   if (partial.tools != null) next.tools = asStringArray(partial.tools);
   if (partial.devices != null) next.devices = asStringArray(partial.devices);

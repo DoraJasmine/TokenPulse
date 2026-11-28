@@ -1,7 +1,7 @@
 # 洞察筛选 / 图表 / 对端同步 — 需求整理与实施方案
 
-> 版本: v1.3（2026-11-29）  
-> 状态: **Phase A–D 已落地**（日历日五档、多选+prefs、趋势维切换+宽屏布局、同步 v7 `requests[].w` + 对端工作区请求明细）  
+> 版本: v1.4（2026-11-29）  
+> 状态: **Phase A–D 已落地**；图窗规范：**热力/趋势 ≤90 本地日历日**（「全部」亦封顶），KPI/三表/总览合计仍支持全历史  
 > 关联: [usage-insights-requirements.md](./usage-insights-requirements.md)（R1–R4 已落地基线）· [architecture.md](./architecture.md) · [sync.md](./sync.md) · [api.md](./api.md) · [features.md](./features.md) · [future-roadmap.md](./future-roadmap.md)
 
 本文档整理洞察 / 总览相关 **15 项需求**（原 14 项 + 总览多选与筛选同步），对照当前代码给出根因与可行性，并给出可分阶段交付的详细方案。采集层、行存、`usage-merge`、同步 codec **允许按架构边界扩展**以满足对端工作区与请求级属性。

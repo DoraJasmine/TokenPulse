@@ -58,7 +58,14 @@ import { ModelDetailDialog } from "@/components/insights/ModelDetailDialog";
 import { downloadCsv } from "@/components/insights/csv";
 import { UpdateDialog } from "@/components/insights/UpdateDialog";
 import { toast } from "sonner";
-import { RANGE_PRESETS, chartDaysForRange, normalizeRange } from "@/lib/time-range";
+import {
+  RANGE_PRESETS,
+  CHART_MAX_DAYS,
+  chartDaysForRange,
+  normalizeRange,
+  sliceChartBundle,
+  sliceDailyRows,
+} from "@/lib/time-range";
 import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs, toApiList } from "@/lib/filter-prefs";
 import { FilterMultiSelect } from "@/components/FilterMultiSelect";
 import { ProviderMark } from "@/components/usage/ProviderMark";
@@ -369,11 +376,10 @@ export default function App() {
   const insightsActive = !!storeEnabled;
   const hasPeers = (data?.sync?.peers || 0) > 0;
   const dashboard = settings.dashboard || DEFAULT_DASHBOARD;
-  // Peer API 按日切片：覆盖当前洞察 range，并至少覆盖日趋势窗口（7d/30d）。
+  // Peer 工作区日汇总：图最多 90 天；「全部」用 API 仍认的 90d 窗。
   const peerFetchRange = useMemo(() => {
-    const trendDays = chartDaysForRange(range);
-    if (range === "all") return "30d";
-    if (range === "24h" || range === "today") return trendDays <= 7 ? "7d" : "30d";
+    if (range === "all") return "90d";
+    if (range === "24h" || range === "today") return "7d";
     return range;
   }, [range]);
 
@@ -556,7 +562,7 @@ export default function App() {
 
   const stats = data?.stats || { daily: [], models: [], recent: [] };
   const meta = data?.meta || {};
-  const insightHeatDays = chartDaysForRange(range);
+  const insightHeatDays = Math.min(chartDaysForRange(range), CHART_MAX_DAYS);
   const insightRange = insightHeatDays <= 7 ? "7d" : "30d";
   // 对端日趋势：服务端已按 peerFetchRange 裁切，前端只整形为图表序列。
   const peerDailyTrend = useMemo(() => {
@@ -592,9 +598,10 @@ export default function App() {
     return { daily, dailyByModel: null };
   }, [peerSelected, peerWs, wsFilter, workspacesSel, insightHeatDays, settings.currency, settings.fxRate]);
 
-  // 优先 usageQuery.daily（含对端 v7 工作区聚合）；否则 peer 日汇总 / summary 热力
+  // 优先 usageQuery.daily（含对端 v7 工作区聚合）；图窗 ≤90 天，避免「全部」全历史卡死
   const heatmap = useMemo(() => {
-    const dailySrc = usageData?.daily?.length ? usageData.daily : peerDailyTrend?.daily || null;
+    const rawDaily = usageData?.daily?.length ? usageData.daily : peerDailyTrend?.daily || null;
+    const dailySrc = rawDaily ? sliceDailyRows(rawDaily, insightHeatDays) : null;
     if (dailySrc?.length) {
       const built = heatmapFromDaily(dailySrc, insightHeatDays);
       built.cells = built.cells.map((c) => ({
@@ -632,7 +639,10 @@ export default function App() {
   }, [trendDim]);
 
   const dailyTrend = (usageData?.daily?.length
-    ? { daily: usageData.daily, dailyByModel: usageData.dailyByModel }
+    ? {
+        daily: sliceDailyRows(usageData.daily, insightHeatDays),
+        dailyByModel: sliceChartBundle(usageData.dailyByModel, insightHeatDays),
+      }
     : null)
     || peerDailyTrend
     || data?.dailyTrends?.[insightRange]
@@ -640,11 +650,12 @@ export default function App() {
 
   const insightTrendChart = useMemo(() => {
     const paint = (bundle, colorFor) => {
-      if (!bundle?.dates?.length) return null;
+      const sliced = sliceChartBundle(bundle, insightHeatDays);
+      if (!sliced?.dates?.length) return null;
       return {
-        labels: bundle.dates.map((d) => String(d).slice(5)),
-        dates: bundle.dates,
-        series: (bundle.series || []).slice(0, 9).map((s, i) => ({
+        labels: sliced.dates.map((d) => String(d).slice(5)),
+        dates: sliced.dates,
+        series: (sliced.series || []).slice(0, 9).map((s, i) => ({
           key: s.key,
           label: s.isOthers ? t("dailyOthers") : (s.label || s.modelDisplay || s.key),
           color: colorFor(s, i),
@@ -664,7 +675,7 @@ export default function App() {
     if (dbm?.dates?.length && trendDim === "model") {
       return paint(dbm, (s, i) => s.color || MODEL_FALLBACK[i % MODEL_FALLBACK.length]);
     }
-    const daily = dailyTrend?.daily || usageData?.daily || [];
+    const daily = sliceDailyRows(dailyTrend?.daily || usageData?.daily || [], insightHeatDays);
     if (!daily.length) return { labels: [], dates: [], series: [] };
     return {
       labels: daily.map((d) => String(d.date).slice(5)),
@@ -678,7 +689,7 @@ export default function App() {
         },
       ],
     };
-  }, [dailyTrend, usageData, trendDim, t]);
+  }, [dailyTrend, usageData, trendDim, insightHeatDays, t]);
   const allModels = data?.allModels || [];
   const allModelCount = data?.allModelCount ?? allModels.length;
   const rangeModelCount = (stats.models || []).length;

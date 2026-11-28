@@ -4,7 +4,25 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-11-29
+
 ### 新增
+
+- **洞察 / 总览筛选**（方案 [insights-filter-chart-sync-plan.md](./docs/insights-filter-chart-sync-plan.md)）：时间五档（今天 / 24h / 7d / 30d / 全部，日历日口径）；工具·设备·工作区·模型多选（图标 + Token，跨页 `doramonitor_filters_v1`）；热力受控 tooltip；点趋势/热力日期筛选下方三表（主路径去掉 DayDetail）；趋势可切换按模型 / 按工具；宽屏热力|趋势左右分栏。
+- **同步协议 v7**：`requests[].w` 与 `wsDaily` 同槽哈希；对端工作区请求明细经 `mergePeerRequestDetail` 进入 `/api/usage/query` 与 records。
+
+### 变更
+
+- **图窗上限 90 本地日历日**（`CHART_MAX_DAYS`）：选「全部」时热力与每日趋势只画最近 90 天；总览合计、洞察 KPI、请求日志 / 工具 / 模型表仍为全历史。
+- 筛选偏好升至 prefs v2：默认工作区为「全部」；不再把旧 `kcd_ws` 迁成默认。
+
+### 修复
+
+- 折线交互：按折线段距离命中；贴线选曲线、点空白选日期；堆叠只命中层上沿。
+- 改模型等筛选时工作区被 legacy 键复活为 compare 的问题。
+- 「全部」下热力全历史铺格导致空白 / 卡死。
+
+### 新增（既有 Unreleased 摘录，随本版一并发布）
 
 工具图标由 `ProviderMark` 按**工具 id**绘制（非模型供应商：明细表/排行一律显示所属工具标，不按 `gpt-*`/`claude-*` 换成 OpenAI/Anthropic），接入排行榜、明细表、工具下拉与图表 tooltip。
 - **按提供方聚合与滚动 24h 窗口 API**（`src/store.js` `usageQuery` 扩展 + `docs/api.md` §24）：新增 `tools[]`（每工具 token 四分 + 费用 + 缓存命中率 + 缓存节省）、`dailyByTool`（连续日期、零填充、含 `valuesCost`）、`sessions`（按工具 `COUNT(DISTINCT session)`）、`totals.cacheSavedCny`（缓存读取 × (输入价 − 缓存价)，查询时计价，随显示币种换算为 `cacheSaved`）；`range=24h` 滚动窗口——`groupedCells` 新增 `byHour` 模式（GROUP BY day, hour, tool, model, rate_key）并按记录时间 `time >= sinceMs` 过滤，`hourly`/`hourlyByTool` 常填。`GET /api/tools` 响应新增 `devices[]`（本机 + 同步对端，供首页筛选条轻量取元数据）。

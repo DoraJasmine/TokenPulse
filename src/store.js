@@ -745,17 +745,17 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     }
   }
 
-  // Per-provider breakdown + continuous-date per-provider daily series for the
-  // usage-homepage chart (zero-filled so day spacing stays linear). Legacy
-  // imports can carry bogus day keys ("1970-01-01") — filter them out and cap
-  // the displayed window at a year so the chart stays renderable.
-  const dayKeys = [...byDay.keys()].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+  // Per-provider / per-model daily series for charts only.
+  // 热力/趋势最多 90 个本地日历日；`daily`/totals/三表在 range=all 时仍是全历史。
+  const CHART_MAX_DAYS = 90;
+  const dayKeys = [...byDay.keys()].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= "2000-01-01").sort();
   const tools = [...byTool.entries()]
     .map(([id, row]) => ({ tool: id, ...row }))
     .sort((a, b) => b.totalTokens - a.totalTokens);
   const lastDay = endDay || dayKey(Date.now());
-  let dates = continuousDays(startDay || dayKeys[0] || null, lastDay);
-  if (dates.length > 366) dates = dates.slice(-366);
+  const firstDay = startDay || dayKeys[0] || null;
+  let dates = continuousDays(firstDay, lastDay);
+  if (dates.length > CHART_MAX_DAYS) dates = dates.slice(-CHART_MAX_DAYS);
   const dailyByTool = {
     dates,
     totals: dates.map((date) => {
