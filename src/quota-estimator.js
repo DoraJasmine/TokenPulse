@@ -2,6 +2,7 @@
 
 const { classifyQuotaModel, belongsToQuota } = require("./quota-models");
 const { costForUsage } = require("./pricing");
+const { quotaProviderOf } = require("./quota-schema");
 
 const CACHE_TARGETS = [0.85, 0.9, 0.95, 0.98];
 // Bump whenever estimation logic changes: cache validation rejects results
@@ -59,7 +60,7 @@ function usageBetween(records, start, end, provider) {
 
 function buildIntervals({ samples, records, provider, window, usageScope = "all-clients", accountKey = null, isComplete }) {
   const sortedSamples = (samples || [])
-    .filter((s) => s && s.provider === provider && s.window === window && (!accountKey || s.accountKey === accountKey))
+    .filter((s) => s && quotaProviderOf(s) === provider && s.window === window && (!accountKey || s.accountKey === accountKey))
     .map((s) => ({ ...s, time: timeOf(s.sampledAt), usedPercent: Number(s.usedPercent) }))
     .filter((s) => s.time > 0 && Number.isFinite(s.usedPercent) && s.usedPercent >= 0 && s.usedPercent <= 100)
     .sort((a, b) => a.time - b.time || a.usedPercent - b.usedPercent);
@@ -554,7 +555,7 @@ function estimateCapacity({ samples, records, provider, usageScope = "all-client
   const targets = [];
   const longTermTargets = [];
   for (const window of ["session", "weekly"]) {
-    const windowSamples = (samples || []).filter((s) => s.provider === provider && s.window === window && (!accountKey || s.accountKey === accountKey));
+    const windowSamples = (samples || []).filter((s) => quotaProviderOf(s) === provider && s.window === window && (!accountKey || s.accountKey === accountKey));
     const intervals = buildIntervals({ samples: windowSamples, records, provider, window, usageScope, accountKey, isComplete });
     const estimated = estimateWindow(intervals, { now, settings });
     for (const target of estimated.targets) targets.push({ window, ...target, estimateKind: "standard" });

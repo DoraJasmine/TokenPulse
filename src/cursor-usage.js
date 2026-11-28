@@ -35,8 +35,8 @@ const { expandHome } = require("./tools/base");
  * synchronous while this fetch is not — see tools/cursor.js.
  *
  * KNOWN LIMITS (source-inherent):
- *   - daily × model totals only — no input/output/cache split, no per-request
- *     rows, no project/session dimension;
+ *   - daily × model totals only — no input/output/cache split (adapter assumes
+ *     90% cache hit for pricing), no per-request rows, no project/session;
  *   - the API rejects windows longer than 31 days, so history is bounded;
  *   - the numbers are account-level: two devices signed into the same Cursor
  *     account see identical data and would double count when synced.

@@ -376,13 +376,14 @@ export default function App() {
   // both refresh together; failures degrade to "sections hidden".
   const usageSeq = useRef(0);
   useEffect(() => {
+    // Peer-only device uses the peer workspace path below; local + all use usageQuery.
     if (!insightsActive || peerSelected) {
       setUsageData(null);
       return undefined;
     }
     const seq = ++usageSeq.current;
     setUsageLoading(true);
-    fetchUsageQuery({ range, tool, workspace: wsFilter, model: modelFilter, perRange: 1 })
+    fetchUsageQuery({ range, tool, workspace: wsFilter, model: modelFilter, device, perRange: 1 })
       .then((d) => {
         if (seq === usageSeq.current) setUsageData(d);
       })
@@ -394,7 +395,7 @@ export default function App() {
       });
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [insightsActive, peerSelected, range, tool, wsFilter, modelFilter, data?.scannedAt]);
+  }, [insightsActive, peerSelected, range, tool, device, wsFilter, modelFilter, data?.scannedAt]);
 
   // FP-06:对端工作区日汇总(全历史随设备/工具拉取,再按 range 切片供面板与 4 卡片共用)。
   const [wsRangeData, setWsRangeData] = useState(null);
@@ -526,7 +527,7 @@ export default function App() {
       return undefined;
     }
     let alive = true;
-    fetchUsageQuery({ range, tool, workspace: "all", model: modelFilter })
+    fetchUsageQuery({ range, tool, workspace: "all", model: modelFilter, device })
       .then((d) => alive && setWsRangeData(d))
       .catch(() => {});
     return () => {

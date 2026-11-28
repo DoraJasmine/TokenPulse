@@ -58,16 +58,24 @@ test("cursor: cellsFromResponse flattens series and drops zero-token days", () =
   assert.deepStrictEqual(cells[1], { day: "2026-11-09", model: "grok-4.7", tokens: 42, includedTokens: 40, costUsd: 0 });
 });
 
-test("cursor: recordsFromCells puts the whole total in inputOther", () => {
-  const [rec] = cursor.recordsFromCells([
-    { day: "2026-11-09", model: "grok-4.7", tokens: 41530832, includedTokens: 41530832, costUsd: 0 },
-  ]);
+test("cursor: recordsFromCells assumes 90% cache hit and prices in CNY", () => {
+  const tokens = 41530832;
+  const [rec] = cursor.recordsFromCells(
+    [{ day: "2026-11-09", model: "grok-4.7", tokens, includedTokens: tokens, costUsd: 99 }],
+    { fxRate: 7, customPrices: [] }
+  );
+  const split = cursor.splitAssumedCache(tokens);
   assert.strictEqual(rec.tool, "cursor");
   assert.strictEqual(rec.model, "grok-4.7");
-  assert.strictEqual(rec.inputOther, 41530832);
+  assert.strictEqual(rec.inputOther, split.inputOther);
+  assert.strictEqual(rec.inputCacheRead, split.inputCacheRead);
+  assert.strictEqual(rec.inputOther + rec.inputCacheRead, tokens);
   assert.strictEqual(rec.output, 0);
-  assert.strictEqual(rec.inputCacheRead, 0);
   assert.strictEqual(rec.inputCacheCreation, 0);
+  assert.ok(Math.abs(rec.inputCacheRead / tokens - cursor.ASSUMED_CACHE_HIT) < 1e-6);
+  // Never treat API contractedCost (USD) as costCny.
+  assert.notStrictEqual(rec.costCny, 99);
+  assert.strictEqual(rec.costEstimated, true);
   // No request count exists in the source — never invent one.
   assert.strictEqual(rec.requests, 0);
   // Day labels are UTC in the API; records land on local noon of that date.
@@ -104,7 +112,9 @@ test("cursor: scan serves the persisted daily cells", () => {
   // A fresh cache makes wakeCursorRefresh a no-op, so scan never hits the network.
   const out = cursor.scan(tmpFile("unused"), { cacheFile });
   assert.strictEqual(out.records.length, 2);
-  assert.strictEqual(out.records[0].inputOther, 100);
+  assert.strictEqual(out.records[0].inputOther + out.records[0].inputCacheRead, 100);
+  assert.strictEqual(out.records[0].inputCacheRead, 90);
+  assert.strictEqual(out.meta.assumedCacheHit, 0.9);
   assert.strictEqual(out.meta.recordCount, 2);
   assert.ok(out.meta.fetchedAt);
   assert.deepStrictEqual(out.meta.errors, []);

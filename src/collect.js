@@ -148,10 +148,13 @@ function collect({ force = false } = {}) {
     try {
       const out = scanTool(definition, tool.home, scanSince);
       if (storeOn) {
+        // Only wipe peer-covered WSL leftovers after a clean empty scan.
+        // Transient DB/WAL failures (errors[]) must not bypass emptyGuard.
         const forceClearCovered = Boolean(
           out.meta?.peerCoveredWsl &&
           !(out.records || []).length &&
-          store.toolRowCount(tool.id) > 0
+          store.toolRowCount(tool.id) > 0 &&
+          !(out.meta?.errors || []).length
         );
         const ingested = store.ingestTool({
           tool: tool.id,

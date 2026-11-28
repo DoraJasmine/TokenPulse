@@ -20,17 +20,17 @@ const path = require("path");
  */
 
 const TOOL_META = {
-  "kimi-code": { label: "Kimi Code", color: "#22c55e" },
-  zcode: { label: "ZCode", color: "#3b82f6" },
-  "qoder-cn": { label: "QoderCN", color: "#f59e0b" },
-  "qoder-cn-cli": { label: "QoderCN CLI", color: "#eab308" },
-  codex: { label: "Codex", color: "#10a37f" },
-  "claude-code": { label: "Claude Code", color: "#d97757" },
+  "kimi-code": { label: "Kimi Code", color: "#00A0E9" },
+  zcode: { label: "ZCode", color: "#3B82F6" },
+  "qoder-cn": { label: "QoderCN", color: "#F59E0B" },
+  "qoder-cn-cli": { label: "QoderCN CLI", color: "#EAB308" },
+  codex: { label: "Codex", color: "#10A37F" },
+  "claude-code": { label: "Claude Code", color: "#D97757" },
   dsh: { label: "dsh", color: "#4D6BFE" },
-  gemini: { label: "Gemini CLI", color: "#1a73e8" },
-  antigravity: { label: "Antigravity", color: "#4285f4" },
-  omp: { label: "Oh My Pi", color: "#d946ef" },
-  cursor: { label: "Cursor", color: "#6b7280" },
+  gemini: { label: "Gemini CLI", color: "#8E75B2" },
+  antigravity: { label: "Antigravity", color: "#1A73E8" },
+  omp: { label: "Oh My Pi", color: "#D946EF" },
+  cursor: { label: "Cursor", color: "#E8710A" },
 };
 
 function toolMeta(id) {

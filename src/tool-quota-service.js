@@ -12,9 +12,10 @@ const { quotaProviderForTool, resolveQuotaAccount, getQuotaIntegration } = requi
 const { listToolQuotaAccounts, resolveKimiQuotaAccount } = require("./quota-accounts");
 
 function withCalibrations(capacity, quotaProvider, accountKey, usageScope, tool, root) {
+  // Public DTO is tool-oriented; quotaProvider stays inside the quota domain.
+  const { provider: _legacyProvider, ...rest } = capacity || {};
   return {
-    ...capacity,
-    provider: quotaProvider,
+    ...rest,
     tool,
     calibrations: listCalibrations({ provider: quotaProvider, accountKey, usageScope }, root),
   };
@@ -26,11 +27,13 @@ async function loadToolQuota(tool, cliHome, force = false, requestedAccountKey) 
     const { getCodexQuota } = require("./codex-quota");
     const collected = collect({ force });
     const entry = collected.byTool.get("codex");
-    persistCodexEntry(entry);
+    // Sampler owns periodic persistence; page loads only persist on refresh=1
+    // to avoid stacking duplicate samples beside the daemon/web sampler.
+    if (force) persistCodexEntry(entry);
     const localQuota = entry && entry.quota ? entry.quota : null;
     const apiQuota = entry && entry.home ? await getCodexQuota(entry.home, { force }) : null;
-    persistQuota(apiQuota, quotaProvider, "wham");
-    if (entry && entry.home) ensureCodexBackfill(entry.home);
+    if (force) persistQuota(apiQuota, quotaProvider, "wham");
+    if (force && entry && entry.home) ensureCodexBackfill(entry.home);
     const peers = syncEnabled(loadSettings()) ? loadCachedPeers() : [];
     const quota = newestCodexQuota(localQuota, peers, apiQuota) || { available: false, reason: "no_data", windows: [] };
     const accountKey = quota.accountKey || (entry && entry.home ? codexAccountKey(entry.home) : "openai:default");
@@ -41,15 +44,20 @@ async function loadToolQuota(tool, cliHome, force = false, requestedAccountKey) 
   const settings = loadSettings();
   const apiKey = account.apiKey || settings.kimiApiKey || null;
   const quota = await fetchQuota(account.home, { force, accountKey: account.accountKey, apiKey });
-  persistQuota(quota, quotaProvider, "kimi-api");
+  if (force) persistQuota(quota, quotaProvider, "kimi-api");
   return { quota, accountKey: account.accountKey, collected: null, peers: syncEnabled(settings) ? loadCachedPeers() : [] };
 }
 
-async function getToolQuota({ tool, cliHome, force = false, scope, root, accountKey: requestedAccountKey }) {
+async function getToolQuota({ tool, cliHome, force = false, scope, root, accountKey: requestedAccountKey, skipCapacity = false }) {
   const quotaProvider = quotaProviderForTool(tool);
   const { quota, accountKey: loadedAccountKey, collected } = await loadToolQuota(tool, cliHome, force, requestedAccountKey);
   const accountKey = resolveQuotaAccount({ accountKey: requestedAccountKey, accounts: [loadedAccountKey] });
-  if (!getQuotaIntegration(tool)?.capabilities.estimation || (tool === "kimi-code" && accountKey !== "kimi:default")) {
+  // Home "limits" strip only needs official windows — skip capacity estimation.
+  if (
+    skipCapacity ||
+    !getQuotaIntegration(tool)?.capabilities.estimation ||
+    (tool === "kimi-code" && accountKey !== "kimi:default")
+  ) {
     return { ...quota, accountKey, tool, capacity: null };
   }
   const settings = loadSettings();

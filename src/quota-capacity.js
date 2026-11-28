@@ -5,7 +5,11 @@ const { loadSettings } = require("./settings");
 const { loadCachedPeers, quotaUsageRecords, syncEnabled } = require("./sync");
 const { estimateCapacity, buildIntervals, ALGORITHM_VERSION } = require("./quota-estimator");
 const { readSamples, readSamplePage, getOrComputeCapacity, readHistoryPage } = require("./quota-estimator-store");
-const { normalizeQuotaRecord } = require("./quota-schema");
+const { normalizeQuotaRecord, quotaProviderOf } = require("./quota-schema");
+
+function sampleKey(sample) {
+  return [quotaProviderOf(sample), sample.accountKey, sample.window, sample.sampledAt, sample.source].join("\0");
+}
 
 function peerCoverage(peers, start, end, enabled, now) {
   if (!enabled || !peers.length) return "complete";
@@ -39,12 +43,12 @@ function getCapacityForProvider({ provider, accountKey, usageScope = "all-client
   const snapshot = collected || collect();
   const records = [...snapshot.records];
   const samples = new Map();
-  for (const sample of readSamples(root, now)) samples.set([sample.provider, sample.accountKey, sample.window, sample.sampledAt, sample.source].join("\0"), sample);
+  for (const sample of readSamples(root, now)) samples.set(sampleKey(sample), sample);
   for (const peer of peerList) {
     records.push(...quotaUsageRecords(peer));
     for (const rawSample of peer.quotaSamples || []) {
       const sample = normalizeQuotaRecord(rawSample, { includeLegacy: true });
-      samples.set([sample.provider, sample.accountKey, sample.window, sample.sampledAt, sample.source].join("\0"), sample);
+      samples.set(sampleKey(sample), sample);
     }
   }
   const resolvedAccount = accountKey || `${provider}:default`;
@@ -87,12 +91,12 @@ function getCapacityHistory(query, root, { collected, peers } = {}) {
   const records = [...snapshot.records, ...peerList.flatMap(quotaUsageRecords)];
   const samples = new Map();
   for (const sample of readSamples(root)) {
-    samples.set([sample.provider, sample.accountKey, sample.window, sample.sampledAt, sample.source].join("\0"), sample);
+    samples.set(sampleKey(sample), sample);
   }
   for (const peer of peerList) {
     for (const rawSample of peer.quotaSamples || []) {
       const sample = normalizeQuotaRecord(rawSample, { includeLegacy: true });
-      samples.set([sample.provider, sample.accountKey, sample.window, sample.sampledAt, sample.source].join("\0"), sample);
+      samples.set(sampleKey(sample), sample);
     }
   }
 
@@ -103,14 +107,15 @@ function getCapacityHistory(query, root, { collected, peers } = {}) {
     const end = Date.parse(item.calculationEndAt || item.dataRange?.end || "");
     const key = `${start}:${end}`;
     if (!reconstructed.has(key)) {
+      const itemProvider = quotaProviderOf(item);
       const intervalSamples = [...samples.values()].filter((sample) => {
         const time = Date.parse(sample.sampledAt || "");
-        return sample.provider === item.provider && sample.accountKey === item.accountKey && sample.window === item.window && time >= start && time <= end;
+        return quotaProviderOf(sample) === itemProvider && sample.accountKey === item.accountKey && sample.window === item.window && time >= start && time <= end;
       });
       const observations = buildIntervals({
         samples: intervalSamples,
         records,
-        provider: item.provider,
+        provider: itemProvider,
         window: item.window,
         usageScope: item.usageScope,
         accountKey: item.accountKey,

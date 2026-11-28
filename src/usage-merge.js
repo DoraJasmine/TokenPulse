@@ -8,6 +8,19 @@
  */
 
 const { dayKey } = require("./aggregate");
+const { newBucket, foldRecordInto } = require("./buckets");
+
+/** Fold peer summary records into per-device day-buckets for /api/summary. */
+function peerBucketsFromRecords(peerRecords) {
+  const byDevice = new Map();
+  for (const rec of peerRecords || []) {
+    if (!byDevice.has(rec.device)) {
+      byDevice.set(rec.device, newBucket(`${rec.device}:peer`, null));
+    }
+    foldRecordInto(byDevice.get(rec.device), rec);
+  }
+  return byDevice;
+}
 
 function usageHitRate(t) {
   const denom = (t.inputOther || 0) + (t.inputCacheRead || 0) + (t.inputCacheCreation || 0);
@@ -319,4 +332,4 @@ function mergePeerWorkspaces(result, rows) {
   return [...devices].sort();
 }
 
-module.exports = { mergePeerUsage, mergePeerWorkspaces, usageHitRate, peerMatchesResolved };
+module.exports = { mergePeerUsage, mergePeerWorkspaces, peerBucketsFromRecords, usageHitRate, peerMatchesResolved };

@@ -333,9 +333,10 @@ Body: { startTime, endTime, scope: "user", groupBy: ["model"], topN: 20 }
 
 **口径与限制**：
 
-- 只按**天 × 模型**记总量：`inputOther = tokens`，`output` / 缓存读写恒为 0，
-  因此缓存命中率、逐请求明细、工作区/会话维度都不适用（前端以 `noteKey` 提示）。
-- `contractedCost` 在订阅套餐内恒为 0，费用由价目表按模型估算（未知模型走回退估算）。
+- 只按**天 × 模型**记总量（API 无输入/输出/缓存拆分）。看板按**假定 90% 缓存命中**拆分：
+  `inputCacheRead = round(tokens × 0.9)`，`inputOther = 其余`，再按刊例价计 CNY 费用并标「估算」；
+  **从不**把 API 的 `contractedCost`（USD）当作 `costCny`。前端 `noteKey` /「假定 90%」标注会说明这一点。
+  逐请求明细、工作区/会话维度仍不适用。
 - 接口拒绝超过 31 天的区间，所以只保留最近 31 天；更早历史无法补采。
 - 数据是**账号级**的：同一 Cursor 账号的多台设备采集到相同数据，开启多设备同步会重复计数。
 - `requests` 记为 0：接口不提供请求数，绝不臆造。

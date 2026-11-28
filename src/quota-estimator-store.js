@@ -124,7 +124,7 @@ function readSamples(root = DEFAULT_ROOT, now = Date.now()) {
 
 function readSamplePage(query, root = DEFAULT_ROOT) {
   let rows = readSamples(root, Date.now()).filter((sample) =>
-    (!query.provider || sample.provider === query.provider) &&
+    (!query.provider || quotaProviderOf(sample) === query.provider) &&
     (!query.accountKey || sample.accountKey === query.accountKey) &&
     (!query.window || sample.window === query.window)
   );

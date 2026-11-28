@@ -96,12 +96,14 @@ export async function fetchSummary(home, range = "30d", refresh = false, tool = 
 
 /** GET /api/quota — Kimi 5-hour / weekly quota windows with reset times.
  *  tool="codex" reads the rate_limits snapshot from Codex rollout files. */
-export async function fetchQuota(refresh = false, tool = null, scope = null, accountKey = null) {
+export async function fetchQuota(refresh = false, tool = null, scope = null, accountKey = null, { lite = false } = {}) {
   const qs = new URLSearchParams();
   if (refresh) qs.set("refresh", "1");
   if (tool) qs.set("tool", tool);
   if (scope) qs.set("scope", scope);
   if (accountKey) qs.set("accountKey", accountKey);
+  // lite=1: windows only — skips capacity estimation (home limits strip).
+  if (lite) qs.set("lite", "1");
   const q = qs.toString();
   return httpJson(`/api/quota${q ? `?${q}` : ""}`);
 }

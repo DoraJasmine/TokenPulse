@@ -2,6 +2,7 @@
 
 const { appendSamples, loadState, saveState, readSamples, readHistory } = require("./quota-estimator-store");
 const { buildIntervals } = require("./quota-estimator");
+const { quotaProviderOf } = require("./quota-schema");
 
 const MIN_DURATION_MS = 5 * 60_000;
 const MIN_TOKENS = 10_000;
@@ -61,7 +62,7 @@ function implicitCalibration({ provider, accountKey, usageScope, window, root, n
   const history = readHistory({ provider, accountKey, usageScope, window, estimateKind: "standard" }, root);
   const previousEnd = history.at(-1)?.calculationEndAt;
   const samples = readSamples(root, now).filter((sample) =>
-    sample.provider === provider && sample.accountKey === accountKey && sample.window === window
+    quotaProviderOf(sample) === provider && sample.accountKey === accountKey && sample.window === window
   );
   const sample = (previousEnd && samples.find((item) => item.sampledAt === previousEnd)) || samples.at(-1);
   if (!sample) throw calibrationError("calibration_not_found", "No previous calibration endpoint or quota sample is available", 404);
@@ -88,7 +89,8 @@ function finishCalibration({ provider, accountKey, usageScope = "all-clients", w
   if (durationMs < MIN_DURATION_MS) {
     throw calibrationError("calibration_too_short", "Calibration must run for at least five minutes", 409, { durationMs, minimumDurationMs: MIN_DURATION_MS });
   }
-  if (calibration.resetsAt && sample.resetsAt && calibration.resetsAt !== sample.resetsAt) {
+  // Reject if the start had a known window id and the end lost it or changed it.
+  if (calibration.resetsAt && (!sample.resetsAt || calibration.resetsAt !== sample.resetsAt)) {
     throw calibrationError("calibration_reset", "The quota window reset; start a new calibration");
   }
   const dp = sample.usedPercent - calibration.startUsedPercent;
@@ -130,7 +132,7 @@ function cancelCalibration({ provider, accountKey, usageScope = "all-clients", w
 
 function listCalibrations({ provider, accountKey, usageScope }, root) {
   return Object.values(loadState(root).calibrations).filter((item) =>
-    item.provider === provider && item.accountKey === accountKey && item.usageScope === usageScope
+    quotaProviderOf(item) === provider && item.accountKey === accountKey && item.usageScope === usageScope
   );
 }
 

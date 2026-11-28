@@ -40,7 +40,7 @@ const {
   byToolFromBuckets,
   recentFromRecords,
 } = require("./aggregate");
-const { mergeBuckets, newBucket, foldRecordInto } = require("./buckets");
+const { mergeBuckets } = require("./buckets");
 const store = require("./store");
 const updateCheck = require("./update-check");
 const selfUpdate = require("./self-update");
@@ -53,7 +53,7 @@ const { loadSettings, saveSettings, toDisplay } = require("./settings");
 const { runSync, peerRecordsCached, syncEnabled, syncConfigured, readSyncState, loadCachedPeers, peerWorkspaceSummaries } = require("./sync");
 const { runBridge, bridgeStatus } = require("./ccswitch-bridge");
 const { toolMeta } = require("./tools/base");
-const { mergePeerUsage, mergePeerWorkspaces } = require("./usage-merge");
+const { mergePeerUsage, mergePeerWorkspaces, peerBucketsFromRecords } = require("./usage-merge");
 const { detectLocale, messages } = require("./i18n");
 const {
   listSessions,
@@ -167,8 +167,16 @@ function getHome(queryHome, cliHome) {
  * Fallback path (DORAMONITOR_DISABLE_BUCKETS=1): the original per-record
  * aggregation over the full record list.
  */
+function pricingCacheKey(settings) {
+  const fx = Number(settings?.fxRate) > 0 ? Number(settings.fxRate) : 0;
+  const custom = settings?.customPrices && typeof settings.customPrices === "object"
+    ? JSON.stringify(settings.customPrices)
+    : "";
+  return `${fx}|${custom}`;
+}
+
 function ensureAggregates(collected, key, records, tool, buckets, settings) {
-  const cacheKey = `${collected.scannedAt}|${key}|${tool}`;
+  const cacheKey = `${collected.scannedAt}|${key}|${tool}|${pricingCacheKey(settings)}`;
   const hit = aggCache.get(cacheKey);
   if (hit) return hit;
   let data;
@@ -477,15 +485,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       : BUCKETS_DISABLED
         ? []
         : [...(collected.bucketsByTool?.values() || [])].flat();
-    const peerBucketsByDevice = new Map();
-    if (!BUCKETS_DISABLED) {
-      for (const rec of peerRecords) {
-        if (!peerBucketsByDevice.has(rec.device)) {
-          peerBucketsByDevice.set(rec.device, newBucket(`${rec.device}:peer`, null));
-        }
-        foldRecordInto(peerBucketsByDevice.get(rec.device), rec);
-      }
-    }
+    const peerBucketsByDevice = !BUCKETS_DISABLED ? peerBucketsFromRecords(peerRecords) : new Map();
     const selectedBuckets =
       deviceParam === "local" ? localBuckets
       : peerBucketsByDevice.has(deviceParam) ? [peerBucketsByDevice.get(deviceParam)]
@@ -981,6 +981,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       force: url.searchParams.get("refresh") === "1",
       scope: url.searchParams.get("scope"),
       accountKey: url.searchParams.get("accountKey"),
+      skipCapacity: url.searchParams.get("lite") === "1",
     });
     return json(res, 200, result);
   }
@@ -1380,4 +1381,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { createServer, parseArgs, urlHost, requestAllowed, settingsView, DEFAULT_HOST, mergePeerUsage, mergePeerWorkspaces };
+module.exports = { createServer, parseArgs, urlHost, requestAllowed, settingsView, DEFAULT_HOST, mergePeerUsage, mergePeerWorkspaces, peerBucketsFromRecords };

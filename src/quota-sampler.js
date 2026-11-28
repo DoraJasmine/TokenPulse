@@ -9,6 +9,7 @@ const { listKimiQuotaAccounts } = require("./quota-accounts");
 const { isDaemonRunning } = require("./daemon-liveness");
 const { loadSettings } = require("./settings");
 const { samplesFromQuota, readSamples, appendSamples, getCheckpoint, setCheckpoint } = require("./quota-estimator-store");
+const { quotaProviderOf } = require("./quota-schema");
 
 // Standard windows have independent anchors.
 const SCHEDULED_MIN_MINUTES = 60;
@@ -28,9 +29,10 @@ function maybeRunScheduledEstimation(root, { now = Date.now(), calculate = null 
   const latest = new Map();
   for (const sample of readSamples(root, now)) {
     if (!sample || !["session", "weekly"].includes(sample.window) || !Number.isFinite(sample.usedPercent)) continue;
-    if (!getQuotaIntegration(toolForQuotaProvider(sample.provider))?.capabilities.estimation) continue;
-    if (sample.provider === "kimi" && sample.accountKey !== "kimi:default") continue;
-    const key = `${sample.provider}\0${sample.accountKey || "default"}\0${sample.window}`;
+    const sampleProvider = quotaProviderOf(sample);
+    if (!getQuotaIntegration(toolForQuotaProvider(sampleProvider))?.capabilities.estimation) continue;
+    if (sampleProvider === "kimi" && sample.accountKey !== "kimi:default") continue;
+    const key = `${sampleProvider}\0${sample.accountKey || "default"}\0${sample.window}`;
     const current = latest.get(key);
     if (!current || Date.parse(sample.sampledAt) > Date.parse(current.sampledAt)) latest.set(key, sample);
   }
@@ -39,6 +41,7 @@ function maybeRunScheduledEstimation(root, { now = Date.now(), calculate = null 
     const checkpointKey = `${estimateKind}-estimation:${key}`;
     const anchor = getCheckpoint(checkpointKey, root);
     const used = sample.usedPercent;
+    const sampleProvider = quotaProviderOf(sample);
     if (!anchor || !Number.isFinite(anchor.anchorPercent)) {
       setCheckpoint(checkpointKey, { anchorAt: sample.sampledAt, anchorPercent: used, resetsAt: sample.resetsAt || null, lastRunAt: anchor?.lastRunAt || null }, root);
       continue;
@@ -53,7 +56,7 @@ function maybeRunScheduledEstimation(root, { now = Date.now(), calculate = null 
     const gap = anchor.lastRunAt ? now - Date.parse(anchor.lastRunAt) : Infinity;
     const due = consumed >= SCHEDULED_DELTA_PERCENT || (minutes >= SCHEDULED_MIN_MINUTES && consumed >= SCHEDULED_MIN_DELTA);
     if (!due || gap < SCHEDULED_MIN_GAP_MS) continue;
-    const target = { provider: sample.provider, accountKey: sample.accountKey || "default", window: sample.window, estimateKind, startAt: anchor.anchorAt, endAt: sample.sampledAt };
+    const target = { provider: sampleProvider, accountKey: sample.accountKey || "default", window: sample.window, estimateKind, startAt: anchor.anchorAt, endAt: sample.sampledAt };
     fired.push(target);
     pending.set(`${estimateKind}:${key}`, {
       checkpointKey,

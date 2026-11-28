@@ -47,6 +47,56 @@ const METRICS = [
   { value: "limits", labelKey: "homeMetricLimits" },
 ];
 
+/** In-memory caches survive metric tab switches within the SPA session. */
+const usageQueryCache = new Map(); // key -> payload
+const LIMITS_CACHE_TTL_MS = 60_000;
+let limitsCache = { at: 0, entries: null, inflight: null };
+
+function usageCacheKey({ range, tool, device }) {
+  return `${range}|${tool}|${device}`;
+}
+
+async function loadLimitsEntries() {
+  const now = Date.now();
+  if (limitsCache.entries && now - limitsCache.at < LIMITS_CACHE_TTL_MS) {
+    return limitsCache.entries;
+  }
+  if (limitsCache.inflight) return limitsCache.inflight;
+  limitsCache.inflight = (async () => {
+    const rows = await Promise.all(
+      LIMIT_TOOLS.map(async ({ tool, titleKey, hintKey }) => {
+        let accounts = [];
+        try {
+          accounts = (await fetchQuotaAccounts(tool)).accounts || [];
+        } catch {
+          accounts = [];
+        }
+        if (!accounts.length) accounts = [{ accountKey: null, label: null }];
+        const quotas = await Promise.all(
+          accounts.slice(0, 4).map(async (a) => {
+            try {
+              return {
+                accountKey: a.accountKey,
+                label: a.label || null,
+                quota: await fetchQuota(false, tool, null, a.accountKey, { lite: true }),
+              };
+            } catch {
+              return { accountKey: a.accountKey, label: a.label || null, quota: null };
+            }
+          })
+        );
+        return { tool, titleKey, hintKey, quotas };
+      })
+    );
+    limitsCache = { at: Date.now(), entries: rows, inflight: null };
+    return rows;
+  })().catch((err) => {
+    limitsCache.inflight = null;
+    throw err;
+  });
+  return limitsCache.inflight;
+}
+
 function readPrefs() {
   try {
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
@@ -106,28 +156,49 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
   const isLimits = prefs.metric === "limits";
   const resolution = prefs.range === "24h" ? "hour" : "day";
 
+  // Prefetch limits in background so the first click on「限制」is warm.
   useEffect(() => {
-    if (isLimits) return;
-    const s = ++seq.current;
-    setLoading(true);
-    fetchUsageQuery({
+    if (quotaRefreshSignal) {
+      limitsCache = { at: 0, entries: null, inflight: null };
+      usageQueryCache.clear();
+    }
+    loadLimitsEntries().catch(() => {});
+  }, [quotaRefreshSignal]);
+
+  // cost ↔ token is display-only; only range/tool/device hits the API.
+  useEffect(() => {
+    if (isLimits) return undefined;
+    const params = {
       range: prefs.range,
       tool: prefs.tool,
       device: prefs.device,
       workspace: "all",
       model: "all",
-    })
+    };
+    const key = usageCacheKey(params);
+    const cached = usageQueryCache.get(key);
+    if (cached) {
+      setData(cached);
+      setLoading(false);
+    } else {
+      // Keep previous payload visible (soft load) instead of blanking the page.
+      setLoading(true);
+    }
+    const s = ++seq.current;
+    fetchUsageQuery(params)
       .then((d) => {
+        usageQueryCache.set(key, d);
         if (seq.current !== s) return;
         setData(d);
         setLoading(false);
       })
       .catch(() => {
         if (seq.current !== s) return;
-        setData(null);
+        if (!cached) setData(null);
         setLoading(false);
       });
-  }, [prefs.range, prefs.tool, prefs.device, prefs.metric, isLimits, quotaRefreshSignal]);
+    return undefined;
+  }, [prefs.range, prefs.tool, prefs.device, isLimits, quotaRefreshSignal]);
 
   const money = useMemo(() => ({ currency: moneyCfg?.currency, symbol: moneyCfg?.currencySymbol }), [moneyCfg]);
   const fmtMoneyCfg = (v) => fmtMoney(v, money);
@@ -271,6 +342,12 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
         </div>
       </div>
 
+      {prefs.tool === "cursor" ? (
+        <div className="rounded-lg border border-border/60 bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
+          {t("toolCursorNote")}
+        </div>
+      ) : null}
+
       {isLimits ? (
         <LimitsSection t={t} toolsMeta={toolsMeta} quotaRefreshSignal={quotaRefreshSignal} />
       ) : (
@@ -320,6 +397,9 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
                               {" · "}
                               <span className="text-muted-foreground/80">{t("homeColCacheHit")}</span>{" "}
                               {fmtPct(hitRate)}
+                              {p.tool === "cursor" ? (
+                                <span className="text-muted-foreground/70"> {t("homeCursorCacheAssumed")}</span>
+                              ) : null}
                             </>
                           ) : null}
                         </div>
@@ -413,7 +493,6 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
                             <div className="flex items-center gap-2">
                               <ProviderMark
                                 tool={m.tool}
-                                model={m.model}
                                 label={providerMeta.get(m.tool)?.label}
                                 color={providerMeta.get(m.tool)?.color}
                                 size={14}
@@ -433,7 +512,12 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
                           </TableCell>
                           <TableCell className="num text-right">{fmtMoneyCfg(m.cost || 0)}</TableCell>
                           <TableCell className="num text-right">{fmtPct(share)}</TableCell>
-                          <TableCell className="num text-right">{fmtPct(m.cacheHitRate || 0)}</TableCell>
+                          <TableCell className="num text-right">
+                            {fmtPct(m.cacheHitRate || 0)}
+                            {m.tool === "cursor" ? (
+                              <span className="ml-1 text-[10px] text-muted-foreground">{t("homeCursorCacheAssumed")}</span>
+                            ) : null}
+                          </TableCell>
                           <TableCell className="num text-right">{fmtTokensCompact(m.totalTokens || 0)}</TableCell>
                         </TableRow>
                       );
@@ -458,7 +542,12 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
                         <TableCell className="num text-right">{fmtInt(d.requests || 0, locale)}</TableCell>
                         <TableCell className="num text-right">{fmtTokensCompact(d.totalTokens || 0)}</TableCell>
                         <TableCell className="num text-right">{fmtMoneyCfg(d.cost || 0)}</TableCell>
-                        <TableCell className="num text-right">{fmtPct(d.cacheHitRate || 0)}</TableCell>
+                        <TableCell className="num text-right">
+                          {fmtPct(d.cacheHitRate || 0)}
+                          {prefs.tool === "cursor" ? (
+                            <span className="ml-1 text-[10px] text-muted-foreground">{t("homeCursorCacheAssumed")}</span>
+                          ) : null}
+                        </TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
@@ -547,7 +636,7 @@ function LimitRow({ w, color, t }) {
 }
 
 function LimitsSection({ t, toolsMeta, quotaRefreshSignal }) {
-  const [entries, setEntries] = useState(null); // [{tool,titleKey,hintKey,quotas:[{accountKey,label,quota}]}]
+  const [entries, setEntries] = useState(() => limitsCache.entries);
   const [error, setError] = useState(null);
   const seq = useRef(0);
   const [, setTick] = useState(0); // 60s 重渲染刷新倒计时文案
@@ -556,29 +645,15 @@ function LimitsSection({ t, toolsMeta, quotaRefreshSignal }) {
     const s = ++seq.current;
     let active = true;
     setError(null);
-    (async () => {
-      const out = [];
-      for (const { tool, titleKey, hintKey } of LIMIT_TOOLS) {
-        let accounts = [];
-        try {
-          accounts = (await fetchQuotaAccounts(tool)).accounts || [];
-        } catch {
-          accounts = [];
-        }
-        if (!accounts.length) accounts = [{ accountKey: null, label: null }];
-        const quotas = await Promise.all(
-          accounts.slice(0, 4).map(async (a) => {
-            try {
-              return { accountKey: a.accountKey, label: a.label || null, quota: await fetchQuota(false, tool, null, a.accountKey) };
-            } catch {
-              return { accountKey: a.accountKey, label: a.label || null, quota: null };
-            }
-          })
-        );
-        out.push({ tool, titleKey, hintKey, quotas });
-      }
-      if (active && seq.current === s) setEntries(out);
-    })();
+    // Show cached strip immediately; refresh in background when TTL expired.
+    if (limitsCache.entries) setEntries(limitsCache.entries);
+    loadLimitsEntries()
+      .then((rows) => {
+        if (active && seq.current === s) setEntries(rows);
+      })
+      .catch((e) => {
+        if (active && seq.current === s) setError(e?.message || String(e));
+      });
     return () => {
       active = false;
     };

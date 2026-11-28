@@ -20,13 +20,19 @@ const {
  *
  * One record per (day, model):
  *   time = local noon of that day (the API only labels UTC days)
- *   inputOther = tokens — the API gives a single total, so there is no
- *                output / cache split and cache-hit rate is meaningless
+ *   tokens = API total only (no input/output/cache split) — we assume a
+ *            90% cache-hit mix for pricing / hit-rate (see ASSUMED_CACHE_HIT)
  *   requests = 0 — the API exposes no request count
+ *   costCny = CNY from the price table (never API contractedCost USD)
  */
+
+const { costForUsage } = require("../pricing");
+const { loadSettings } = require("../settings");
 
 const SYNTH_SESSION = "cursor";
 const NOTE_KEY = "toolCursorNote";
+/** Cursor API gives no cache split; assume this hit rate for billing & stats. */
+const ASSUMED_CACHE_HIT = 0.9;
 
 /** YYYY-MM-DD → local noon epoch ms (avoids DST edges / UTC day shifting). */
 function dayMs(day) {
@@ -34,8 +40,26 @@ function dayMs(day) {
   return new Date(y, m - 1, d, 12, 0, 0, 0).getTime();
 }
 
+/**
+ * Split an opaque token total into inputOther + cacheRead at ASSUMED_CACHE_HIT.
+ * Remainder stays in inputOther so totals never drift from the API count.
+ */
+function splitAssumedCache(tokens) {
+  const total = Math.max(0, Math.floor(Number(tokens) || 0));
+  const inputCacheRead = Math.round(total * ASSUMED_CACHE_HIT);
+  return { inputOther: total - inputCacheRead, inputCacheRead, inputCacheCreation: 0, output: 0 };
+}
+
 /** Persisted daily cells → normalized records. */
-function recordsFromCells(cells) {
+function recordsFromCells(cells, settings) {
+  let pricingSettings = settings;
+  if (pricingSettings === undefined) {
+    try {
+      pricingSettings = loadSettings();
+    } catch {
+      pricingSettings = null;
+    }
+  }
   const out = [];
   for (const cell of cells || []) {
     const tokens = Number(cell.tokens) || 0;
@@ -43,14 +67,21 @@ function recordsFromCells(cells) {
     const time = dayMs(cell.day);
     if (!Number.isFinite(time)) continue;
     const model = String(cell.model || "unknown");
+    const split = splitAssumedCache(tokens);
+    const cost = costForUsage(model, { ...split, time }, { settings: pricingSettings });
     const rec = emptyRecord("cursor");
     rec.time = time;
     rec.model = model;
     rec.modelDisplay = model;
     rec.modelResolved = model;
-    rec.inputOther = tokens;
-    rec.costCny = Number(cell.costUsd) || 0;
-    rec.costEstimated = false;
+    rec.inputOther = split.inputOther;
+    rec.output = split.output;
+    rec.inputCacheRead = split.inputCacheRead;
+    rec.inputCacheCreation = split.inputCacheCreation;
+    rec.costCny = cost.total;
+    // Always estimated: opaque total + assumed 90% cache hit (ignore API USD).
+    rec.costEstimated = true;
+    rec.priceId = cost.priceId;
     // The API has no request count — never claim one.
     rec.requests = 0;
     rec.session = SYNTH_SESSION;
@@ -86,7 +117,13 @@ const tool = {
     wakeCursorRefresh({ home, cacheFile });
     const cached = readCursorUsageCache(cacheFile);
     const cells = cached ? cached.cells : [];
-    const records = recordsFromCells(cells);
+    let settings = null;
+    try {
+      settings = loadSettings();
+    } catch {
+      settings = null;
+    }
+    const records = recordsFromCells(cells, settings);
     const errors = [];
     if (!cached) {
       errors.push({ file: stateDbPath(home), message: "Cursor usage not fetched yet" });
@@ -103,6 +140,7 @@ const tool = {
         recordCount: records.length,
         home,
         fetchedAt: cached ? cached.fetchedAt : null,
+        assumedCacheHit: ASSUMED_CACHE_HIT,
         errors,
       },
     };
@@ -112,3 +150,5 @@ const tool = {
 module.exports = tool;
 module.exports.dayMs = dayMs;
 module.exports.recordsFromCells = recordsFromCells;
+module.exports.splitAssumedCache = splitAssumedCache;
+module.exports.ASSUMED_CACHE_HIT = ASSUMED_CACHE_HIT;
