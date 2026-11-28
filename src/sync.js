@@ -393,6 +393,7 @@ function summaryToRecords(summary) {
       sessionHint: null,
       device,
       peer: true,
+      peerRequest: true,
     });
   }
 
@@ -981,6 +982,11 @@ function peerRecordsCached() {
   return records;
 }
 
+/** v6 请求级行 only（不含日汇总合成行）；供洞察请求日志合并。 */
+function peerRequestRecordsCached() {
+  return peerRecordsCached().filter((r) => r && r.peerRequest === true);
+}
+
 /**
  * Per-workspace daily totals from cached peer summaries (FP-06). Keys are
  * "peer:<hash>" slots (reserved keys surface as "peer:unknown" etc.).
@@ -1090,6 +1096,7 @@ module.exports = {
   quotaSamplesForSync,
   runSync,
   peerRecordsCached,
+  peerRequestRecordsCached,
   peerQuotaUsageCached,
   newestCodexQuota,
   syncEnabled,

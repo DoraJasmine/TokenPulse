@@ -825,7 +825,18 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
 }
 
 /** Paginated per-request rows (FR-11/FR-12 detail lists). */
-function recordsPage({ fromMs = 0, toMs = null, tool = "all", workspace = "all", model = "all", resolved = "all", limit = 50, offset = 0 }) {
+function recordsPage({
+  fromMs = 0,
+  toMs = null,
+  tool = "all",
+  workspace = "all",
+  model = "all",
+  resolved = "all",
+  limit = 50,
+  offset = 0,
+  fxRate,
+  customPrices,
+}) {
   if (!open()) return null;
   const where = [];
   const params = [];
@@ -857,35 +868,43 @@ function recordsPage({ fromMs = 0, toMs = null, tool = "all", workspace = "all",
   const total = db.prepare(`SELECT COUNT(*) AS n FROM usage_records ${whereSql}`).get(...params).n;
   const rows = db
     .prepare(
-      `SELECT time, tool, model, model_display, model_resolved, workspace_key, workspace_name,
-              i, o, cr, cc, req, credits, cost_estimated, session, latency_ms, first_token_ms, duration_ms, native_id
+      `SELECT time, tool, model, model_display, model_resolved, workspace_key, workspace_name, rate_key,
+              i, o, cr, cc, cs, cl, req, credits, cost_estimated, session, latency_ms, first_token_ms, duration_ms, native_id
        FROM usage_records ${whereSql}
        ORDER BY time DESC LIMIT ? OFFSET ?`
     )
     .all(...params, Math.min(Math.max(1, limit | 0), 500), Math.max(0, offset | 0));
+  const { priceFor, cellCost } = priceRows({ fxRate, customPrices });
   return {
-    rows: rows.map((r) => ({
-      time: r.time,
-      tool: r.tool,
-      model: r.model,
-      modelDisplay: r.model_display,
-      modelResolved: r.model_resolved,
-      workspaceKey: r.workspace_key,
-      workspaceName: r.workspace_name,
-      inputOther: r.i,
-      output: r.o,
-      inputCacheRead: r.cr,
-      inputCacheCreation: r.cc,
-      totalTokens: (r.i || 0) + (r.o || 0) + (r.cr || 0) + (r.cc || 0),
-      requests: r.req,
-      credits: r.credits,
-      costEstimated: !!r.cost_estimated,
-      session: r.session,
-      latencyMs: r.latency_ms,
-      firstTokenMs: r.first_token_ms,
-      durationMs: r.duration_ms,
-      nativeId: r.native_id,
-    })),
+    rows: rows.map((r) => {
+      const price = priceFor(r.model_resolved || r.model, r.rate_key || "std");
+      const costCny = r.credits > 0 ? 0 : cellCost(r, price);
+      return {
+        time: r.time,
+        tool: r.tool,
+        model: r.model,
+        modelDisplay: r.model_display,
+        modelResolved: r.model_resolved,
+        workspaceKey: r.workspace_key,
+        workspaceName: r.workspace_name,
+        inputOther: r.i,
+        output: r.o,
+        inputCacheRead: r.cr,
+        inputCacheCreation: r.cc,
+        totalTokens: (r.i || 0) + (r.o || 0) + (r.cr || 0) + (r.cc || 0),
+        requests: r.req,
+        credits: r.credits,
+        costCny,
+        costEstimated: !!r.cost_estimated || !!(price && price.estimated),
+        session: r.session,
+        latencyMs: r.latency_ms,
+        firstTokenMs: r.first_token_ms,
+        durationMs: r.duration_ms,
+        nativeId: r.native_id,
+        device: "local",
+        peer: false,
+      };
+    }),
     total,
     limit: Math.min(Math.max(1, limit | 0), 500),
     offset: Math.max(0, offset | 0),

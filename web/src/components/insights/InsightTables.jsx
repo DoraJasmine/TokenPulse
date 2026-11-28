@@ -1,0 +1,390 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ProviderMark } from "@/components/usage/ProviderMark";
+import { fetchUsageRecords } from "@/lib/backend";
+import { fmtCredits, fmtInt, fmtMoney, fmtPct, fmtSpeed, fmtTime, fmtTokens, fmtTtft } from "@/format";
+import { fill } from "@/i18n";
+import { modelLabel } from "@/lib/labels";
+
+const PAGE_SIZE_OPTIONS = [20, 50, 100];
+
+function rangeBounds(range) {
+  const now = Date.now();
+  const end = now + 1;
+  if (range === "today") {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return { from: d.getTime(), to: end };
+  }
+  if (range === "7d") return { from: now - 7 * 86400_000, to: end };
+  if (range === "30d") return { from: now - 30 * 86400_000, to: end };
+  return { from: 0, to: end };
+}
+
+function deviceLabel(row, t) {
+  if (!row) return t("deviceLocal");
+  if (row.peer || (row.device && row.device !== "local")) return row.device || t("devicePeer");
+  return t("deviceLocal");
+}
+
+/**
+ * ccswitch-style tabbed tables: 请求日志 | 工具 | 模型
+ */
+export function InsightTables({
+  t,
+  locale,
+  moneyCfg,
+  range,
+  tool,
+  device,
+  workspace,
+  modelFilter,
+  tools = [],
+  models = [],
+  toolById,
+  loading,
+  peerWorkspaceNoDetail,
+}) {
+  const [tab, setTab] = useState("logs");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [logState, setLogState] = useState({ rows: [], total: 0, loading: false, note: null });
+
+  const toolCount = tools.length;
+  const modelCount = models.length;
+
+  useEffect(() => {
+    setPage(1);
+  }, [range, tool, device, workspace, modelFilter, pageSize]);
+
+  useEffect(() => {
+    if (tab !== "logs") return undefined;
+    let alive = true;
+    const { from, to } = rangeBounds(range);
+    const offset = (page - 1) * pageSize;
+    setLogState((s) => ({ ...s, loading: true }));
+    fetchUsageRecords({
+      from,
+      to,
+      tool,
+      device,
+      workspace,
+      model: modelFilter,
+      limit: pageSize,
+      offset,
+    })
+      .then((d) => {
+        if (!alive) return;
+        setLogState({
+          rows: d.rows || [],
+          total: d.total || 0,
+          loading: false,
+          note: d.peerWorkspaceNoRequestDetail
+            ? t("peerWsNoRequestDetail")
+            : d.peerWindowDays
+              ? fill(t("peerRequestWindowHint"), { n: d.peerWindowDays })
+              : null,
+        });
+      })
+      .catch(() => {
+        if (!alive) return;
+        setLogState({ rows: [], total: 0, loading: false, note: null });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [tab, page, pageSize, range, tool, device, workspace, modelFilter, t]);
+
+  const logPages = Math.max(1, Math.ceil((logState.total || 0) / pageSize));
+  const safePage = Math.min(page, logPages);
+
+  const sortedTools = useMemo(
+    () => [...(tools || [])].sort((a, b) => (b.totalTokens || 0) - (a.totalTokens || 0)),
+    [tools]
+  );
+  const sortedModels = useMemo(
+    () => [...(models || [])].sort((a, b) => (b.totalTokens || 0) - (a.totalTokens || 0)),
+    [models]
+  );
+
+  return (
+    <Card className="mb-5">
+      <CardHeader className="pb-2">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+          <Tabs value={tab} onValueChange={setTab}>
+            <TabsList aria-label={t("insightTables")}>
+              <TabsTrigger value="logs">
+                {t("requestLog")}
+                <span className="ml-1.5 text-[10px] text-muted-foreground num">
+                  {fmtInt(logState.total || 0, locale)}
+                </span>
+              </TabsTrigger>
+              <TabsTrigger value="tools">
+                {t("toolsTab")}
+                <span className="ml-1.5 text-[10px] text-muted-foreground num">{toolCount}</span>
+              </TabsTrigger>
+              <TabsTrigger value="models">
+                {t("modelsTab")}
+                <span className="ml-1.5 text-[10px] text-muted-foreground num">{modelCount}</span>
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+          {tab === "logs" ? (
+            <Select
+              value={String(pageSize)}
+              onValueChange={(v) => {
+                setPageSize(Number(v));
+                setPage(1);
+              }}
+            >
+              <SelectTrigger className="w-[110px]" aria-label={t("rowsPerPage")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PAGE_SIZE_OPTIONS.map((n) => (
+                  <SelectItem key={n} value={String(n)}>
+                    {t("rowsPerPage")} {n}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : null}
+        </div>
+        {tab === "logs" && (logState.note || peerWorkspaceNoDetail) ? (
+          <CardDescription className="mt-2">
+            {peerWorkspaceNoDetail ? t("peerWsNoRequestDetail") : logState.note}
+          </CardDescription>
+        ) : null}
+      </CardHeader>
+      <CardContent className="px-0 pb-3">
+        {tab === "logs" ? (
+          <>
+            <div className="max-h-[480px] overflow-auto thin-scroll border-y border-border/60">
+              <Table>
+                <TableHeader className="sticky top-0 z-10 bg-card">
+                  <TableRow>
+                    <TableHead className="w-[88px]">{t("time")}</TableHead>
+                    <TableHead>{t("appCol")}</TableHead>
+                    <TableHead>{t("device")}</TableHead>
+                    <TableHead>{t("model")}</TableHead>
+                    <TableHead className="text-right">{t("cost")}</TableHead>
+                    <TableHead className="text-right">{t("inputOther")}</TableHead>
+                    <TableHead className="text-right">{t("output")}</TableHead>
+                    <TableHead className="text-right">{t("cacheHitCol")}</TableHead>
+                    <TableHead className="text-right" title={t("avgSpeedHint")}>
+                      {t("avgSpeed")}
+                    </TableHead>
+                    <TableHead className="text-right" title={t("avgTtftHint")}>
+                      {t("avgTtft")}
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {logState.loading || loading ? (
+                    <TableRow>
+                      <TableCell colSpan={10} className="text-center text-muted-foreground">
+                        {t("scanning")}
+                      </TableCell>
+                    </TableRow>
+                  ) : logState.rows.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={10} className="text-center text-muted-foreground">
+                        {t("noData")}
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    logState.rows.map((r, i) => {
+                      const meta = toolById?.get?.(r.tool);
+                      const durSec =
+                        r.durationMs != null
+                          ? r.durationMs / 1000
+                          : r.latencyMs != null
+                            ? (r.firstTokenMs != null
+                                ? Math.max(0, r.latencyMs - r.firstTokenMs)
+                                : r.latencyMs) / 1000
+                            : null;
+                      const speed =
+                        r.output != null && durSec != null && durSec > 0 ? r.output / durSec : null;
+                      return (
+                        <TableRow key={`${r.device}-${r.tool}-${r.time}-${r.model}-${i}`}>
+                          <TableCell className="num whitespace-nowrap text-muted-foreground">
+                            {fmtTime(r.time, locale)}
+                          </TableCell>
+                          <TableCell>
+                            <span className="inline-flex items-center gap-2">
+                              <ProviderMark
+                                tool={r.tool}
+                                label={meta?.label || r.tool}
+                                color={meta?.color}
+                                size={16}
+                              />
+                              <span className="text-sm">{meta?.label || r.tool}</span>
+                            </span>
+                          </TableCell>
+                          <TableCell className="text-muted-foreground text-sm">
+                            {deviceLabel(r, t)}
+                          </TableCell>
+                          <TableCell className="max-w-[200px]">
+                            <div className="flex min-w-0 flex-col gap-0.5">
+                              <span className="truncate font-medium" title={r.model}>
+                                {modelLabel(r)}
+                              </span>
+                              {r.costEstimated ? (
+                                <Badge variant="warn" className="w-fit">
+                                  {t("estimated")}
+                                </Badge>
+                              ) : null}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-right num">
+                            {r.credits > 0
+                              ? `${fmtCredits(r.credits)} cr`
+                              : fmtMoney(r.cost ?? r.costCny, moneyCfg)}
+                          </TableCell>
+                          <TableCell className="text-right num">{fmtTokens(r.inputOther)}</TableCell>
+                          <TableCell className="text-right num">{fmtTokens(r.output)}</TableCell>
+                          <TableCell className="text-right num">{fmtTokens(r.inputCacheRead)}</TableCell>
+                          <TableCell className="text-right num">{fmtSpeed(speed)}</TableCell>
+                          <TableCell className="text-right num">{fmtTtft(r.firstTokenMs)}</TableCell>
+                        </TableRow>
+                      );
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+            <div className="flex flex-col gap-2 px-4 pt-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="text-xs text-muted-foreground">
+                {fill(t("pageOf"), { page: safePage, pages: logPages })}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  {t("pagePrev")}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={safePage >= logPages}
+                  onClick={() => setPage((p) => Math.min(logPages, p + 1))}
+                >
+                  {t("pageNext")}
+                </Button>
+              </div>
+            </div>
+          </>
+        ) : null}
+
+        {tab === "tools" ? (
+          <div className="max-h-[480px] overflow-auto thin-scroll border-y border-border/60">
+            <Table>
+              <TableHeader className="sticky top-0 z-10 bg-card">
+                <TableRow>
+                  <TableHead>{t("tool")}</TableHead>
+                  <TableHead className="text-right">{t("requests")}</TableHead>
+                  <TableHead className="text-right">{t("cost")}</TableHead>
+                  <TableHead className="text-right">{t("tokens")}</TableHead>
+                  <TableHead className="text-right">{t("cacheHitRate")}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {sortedTools.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={5} className="text-center text-muted-foreground">
+                      {t("noData")}
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  sortedTools.map((row) => {
+                    const id = row.tool || row.id;
+                    const meta = toolById?.get?.(id);
+                    return (
+                      <TableRow key={id}>
+                        <TableCell>
+                          <span className="inline-flex items-center gap-2">
+                            <ProviderMark
+                              tool={id}
+                              label={meta?.label || row.label || id}
+                              color={meta?.color || row.color}
+                              size={16}
+                            />
+                            <span>{meta?.label || row.label || id}</span>
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-right num">{fmtInt(row.requests || 0, locale)}</TableCell>
+                        <TableCell className="text-right num">
+                          {row.credits > 0
+                            ? `${fmtCredits(row.credits)} cr`
+                            : fmtMoney(row.cost ?? row.costCny, moneyCfg)}
+                        </TableCell>
+                        <TableCell className="text-right num">{fmtTokens(row.totalTokens)}</TableCell>
+                        <TableCell className="text-right num">{fmtPct(row.cacheHitRate)}</TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        ) : null}
+
+        {tab === "models" ? (
+          <div className="max-h-[480px] overflow-auto thin-scroll border-y border-border/60">
+            <Table>
+              <TableHeader className="sticky top-0 z-10 bg-card">
+                <TableRow>
+                  <TableHead>{t("model")}</TableHead>
+                  <TableHead className="text-right">{t("requests")}</TableHead>
+                  <TableHead className="text-right">{t("cost")}</TableHead>
+                  <TableHead className="text-right">{t("tokens")}</TableHead>
+                  <TableHead className="text-right">{t("cacheHitRate")}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {sortedModels.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={5} className="text-center text-muted-foreground">
+                      {t("noData")}
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  sortedModels.map((row, i) => (
+                    <TableRow key={`${row.model}-${row.tool || ""}-${i}`}>
+                      <TableCell className="max-w-[280px]">
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          <span className="truncate font-medium">{modelLabel(row)}</span>
+                          {row.tool ? (
+                            <span className="text-[11px] text-muted-foreground">
+                              {toolById?.get?.(row.tool)?.label || row.tool}
+                            </span>
+                          ) : null}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right num">{fmtInt(row.requests || 0, locale)}</TableCell>
+                      <TableCell className="text-right num">
+                        {row.credits > 0
+                          ? `${fmtCredits(row.credits)} cr`
+                          : fmtMoney(row.cost ?? row.costCny, moneyCfg)}
+                      </TableCell>
+                      <TableCell className="text-right num">{fmtTokens(row.totalTokens)}</TableCell>
+                      <TableCell className="text-right num">{fmtPct(row.cacheHitRate)}</TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}

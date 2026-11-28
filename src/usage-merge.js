@@ -351,4 +351,123 @@ function mergePeerWorkspaces(result, rows) {
   return [...devices].sort();
 }
 
-module.exports = { mergePeerUsage, mergePeerWorkspaces, peerBucketsFromRecords, usageHitRate, peerMatchesResolved };
+/**
+ * 筛选同步 v6 请求级对端行（peerRequest===true），不含日汇总合成行。
+ */
+function filterPeerRequestRows(peerRecords, { device = "all", fromMs = 0, toMs = null, tool = "all", model = "all", resolved = "all" } = {}) {
+  const rows = [];
+  for (const r of peerRecords || []) {
+    if (!r || r.peerRequest !== true) continue;
+    if (device !== "all" && device !== "local" && r.device !== device) continue;
+    const t = Number(r.time) || 0;
+    if (fromMs && t < fromMs) continue;
+    if (toMs && t >= toMs) continue;
+    if (tool !== "all" && r.tool !== tool) continue;
+    if (model !== "all" && r.model !== model && r.modelResolved !== model) continue;
+    if (resolved && resolved !== "all" && !peerMatchesResolved(r, resolved)) continue;
+    rows.push(r);
+  }
+  rows.sort((a, b) => (Number(b.time) || 0) - (Number(a.time) || 0));
+  return rows;
+}
+
+function shapePeerRequestRow(r) {
+  return {
+    time: r.time,
+    tool: r.tool,
+    model: r.model,
+    modelDisplay: r.modelDisplay || r.model,
+    modelResolved: r.modelResolved || r.model,
+    workspaceKey: null,
+    workspaceName: null,
+    inputOther: r.inputOther || 0,
+    output: r.output || 0,
+    inputCacheRead: r.inputCacheRead || 0,
+    inputCacheCreation: r.inputCacheCreation || 0,
+    totalTokens:
+      (r.inputOther || 0) + (r.output || 0) + (r.inputCacheRead || 0) + (r.inputCacheCreation || 0),
+    requests: 1,
+    credits: r.credits || 0,
+    costCny: r.costCny || 0,
+    costEstimated: !!r.costEstimated,
+    session: r.session || null,
+    latencyMs: r.latencyMs ?? null,
+    firstTokenMs: r.firstTokenMs ?? null,
+    durationMs: r.durationMs ?? null,
+    nativeId: r.nativeId || null,
+    device: r.device || "peer",
+    peer: true,
+    peerRequest: true,
+  };
+}
+
+/**
+ * 合并本机 recordsPage 与对端 v6 请求级行并分页。
+ * peer 集合有界（近 7 天）；本机按需拉取 offset+limit 窗口再合并切片。
+ */
+function mergeRecordsPage({
+  localPage = null,
+  peerRecords = [],
+  device = "all",
+  fromMs = 0,
+  toMs = null,
+  tool = "all",
+  model = "all",
+  resolved = "all",
+  limit = 50,
+  offset = 0,
+}) {
+  const lim = Math.min(Math.max(1, limit | 0), 500);
+  const off = Math.max(0, offset | 0);
+  const includeLocal = device === "all" || device === "local";
+  const includePeer = device !== "local";
+  const peer = includePeer
+    ? filterPeerRequestRows(peerRecords, { device, fromMs, toMs, tool, model, resolved }).map(shapePeerRequestRow)
+    : [];
+
+  if (!includeLocal) {
+    return {
+      rows: peer.slice(off, off + lim),
+      total: peer.length,
+      limit: lim,
+      offset: off,
+      peerWindowDays: 7,
+    };
+  }
+
+  const localRows = ((localPage && localPage.rows) || []).map((r) => ({
+    ...r,
+    device: r.device || "local",
+    peer: false,
+  }));
+  const localTotal = (localPage && localPage.total) || 0;
+
+  if (!includePeer || !peer.length) {
+    return {
+      rows: localRows.slice(0, lim),
+      total: localTotal,
+      limit: lim,
+      offset: off,
+      peerWindowDays: 7,
+    };
+  }
+
+  const merged = [...localRows, ...peer].sort((a, b) => (Number(b.time) || 0) - (Number(a.time) || 0));
+  return {
+    rows: merged.slice(off, off + lim),
+    total: localTotal + peer.length,
+    limit: lim,
+    offset: off,
+    peerWindowDays: 7,
+  };
+}
+
+module.exports = {
+  mergePeerUsage,
+  mergePeerWorkspaces,
+  peerBucketsFromRecords,
+  usageHitRate,
+  peerMatchesResolved,
+  filterPeerRequestRows,
+  mergeRecordsPage,
+};

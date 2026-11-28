@@ -44,10 +44,10 @@ const { startQuotaSampler } = require("./quota-sampler");
 const { resolveQuotaTool } = require("./quota-tool");
 const { getToolQuota, getToolCapacityHistory, getToolSampleHistory, runToolCalibration, listToolQuotaAccounts } = require("./tool-quota-service");
 const { loadSettings, saveSettings, toDisplay } = require("./settings");
-const { runSync, peerRecordsCached, syncEnabled, syncConfigured, readSyncState, loadCachedPeers, peerWorkspaceSummaries } = require("./sync");
+const { runSync, peerRecordsCached, peerRequestRecordsCached, syncEnabled, syncConfigured, readSyncState, loadCachedPeers, peerWorkspaceSummaries } = require("./sync");
 const { runBridge, bridgeStatus } = require("./ccswitch-bridge");
 const { toolMeta } = require("./tools/base");
-const { mergePeerUsage, mergePeerWorkspaces, peerBucketsFromRecords } = require("./usage-merge");
+const { mergePeerUsage, mergePeerWorkspaces, peerBucketsFromRecords, mergeRecordsPage } = require("./usage-merge");
 const { detectLocale, messages } = require("./i18n");
 const {
   listSessions,
@@ -684,25 +684,73 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/usage/records") {
-    if (!store.open()) return json(res, 503, { error: "store_unavailable" });
     const num = (key, dflt) => {
       const n = Number(url.searchParams.get(key));
       return Number.isFinite(n) ? n : dflt;
     };
+    const settings = loadSettings();
     const toolParam = url.searchParams.get("tool") || "all";
     const tool = TOOL_IDS().includes(toolParam) ? toolParam : "all";
-    const page = store.recordsPage({
-      fromMs: num("from", 0),
-      toMs: num("to", 0) || null,
+    const deviceParam = url.searchParams.get("device") || "local";
+    const workspace = url.searchParams.get("workspace") || "all";
+    const model = url.searchParams.get("model") || "all";
+    const resolved = url.searchParams.get("resolved") || "all";
+    const fromMs = num("from", 0);
+    const toMs = num("to", 0) || null;
+    const limit = num("limit", 50);
+    const offset = num("offset", 0);
+    const includeLocal = deviceParam === "all" || deviceParam === "local";
+    // 对端工作区暂无请求级字段；选中 peer:* 时本机行存不适用，仅对端设备行。
+    const peerWs = typeof workspace === "string" && workspace.startsWith("peer:");
+    const localWorkspace = peerWs ? "all" : workspace;
+
+    let localPage = null;
+    if (includeLocal && !peerWs) {
+      if (!store.open()) return json(res, 503, { error: "store_unavailable" });
+      const fetchLimit = deviceParam === "all"
+        ? Math.min(500, Math.max(limit + offset, limit))
+        : limit;
+      const fetchOffset = deviceParam === "all" ? 0 : offset;
+      localPage = store.recordsPage({
+        fromMs,
+        toMs,
+        tool,
+        workspace: localWorkspace,
+        model,
+        resolved,
+        limit: fetchLimit,
+        offset: fetchOffset,
+        fxRate: settings.fxRate,
+        customPrices: settings.customPrices,
+      });
+      if (!localPage) return json(res, 503, { error: "store_unavailable" });
+    }
+
+    const syncOn = syncEnabled(settings);
+    const peerRows = syncOn && deviceParam !== "local" ? peerRequestRecordsCached() : [];
+    const page = mergeRecordsPage({
+      localPage,
+      peerRecords: peerRows,
+      device: peerWs ? (peerRows[0] && peerRows[0].device) || deviceParam : deviceParam,
+      fromMs,
+      toMs,
       tool,
-      workspace: url.searchParams.get("workspace") || "all",
-      model: url.searchParams.get("model") || "all",
-      resolved: url.searchParams.get("resolved") || "all",
-      limit: num("limit", 50),
-      offset: num("offset", 0),
+      model,
+      resolved,
+      limit,
+      offset: deviceParam === "all" || peerWs ? offset : 0,
     });
-    if (!page) return json(res, 503, { error: "store_unavailable" });
-    return json(res, 200, page);
+    // peer-only device: mergeRecordsPage already sliced; fix device filter when peerWs
+    if (peerWs) {
+      page.rows = [];
+      page.total = 0;
+      page.peerWorkspaceNoRequestDetail = true;
+    }
+    const rows = (page.rows || []).map((r) => ({
+      ...r,
+      cost: toDisplay(r.costCny || 0, settings),
+    }));
+    return json(res, 200, { ...page, rows });
   }
 
   // FP-06: per-workspace daily totals from cached peer summaries (hashed keys).

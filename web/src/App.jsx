@@ -51,8 +51,9 @@ import { detectBrowserLocale, fill, messages } from "@/i18n";
 import { fetchPaths, fetchPeerWorkspaces, fetchSummary, fetchSettings, fetchUsageQuery, fetchVersionCheck, fetchWorkspaceAliases, openExternal, saveSettings, syncNow } from "@/lib/backend";
 import { cn } from "@/lib/utils";
 import { MODEL_FALLBACK } from "@/lib/palette";
+import { heatmapFromDaily } from "@/lib/heatmap-from-daily";
 import { WorkspacePanel } from "@/components/insights/WorkspacePanel";
-import { ModelInsights } from "@/components/insights/ModelInsights";
+import { InsightTables } from "@/components/insights/InsightTables";
 import { DayDetailDialog } from "@/components/insights/DayDetailDialog";
 import { ModelDetailDialog } from "@/components/insights/ModelDetailDialog";
 import { downloadCsv } from "@/components/insights/csv";
@@ -518,7 +519,7 @@ export default function App() {
   const stats = data?.stats || { daily: [], models: [], recent: [] };
   const meta = data?.meta || {};
   const insightRange = dashboard.dailyRange === "7d" ? "7d" : "30d";
-  const heatmap = data?.heatmaps?.[insightRange] || data?.heatmap || null;
+  const insightHeatDays = insightRange === "7d" ? 7 : 30;
   // 对端日趋势：服务端已按 peerFetchRange 裁切，前端只整形为图表序列。
   const peerDailyTrend = useMemo(() => {
     if (!peerSelected) return null;
@@ -552,6 +553,37 @@ export default function App() {
     }
     return { daily, dailyByModel: null };
   }, [peerSelected, peerWs, wsFilter, dashboard.dailyRange, settings.currency, settings.fxRate]);
+
+  // 工作区/对端筛选时用已过滤 daily 建热力；否则用 summary 的 7d/30d heatmap
+  const heatmap = useMemo(() => {
+    const dailySrc = peerDailyTrend?.daily || ((wsActive || peerSelected) ? usageData?.daily : null);
+    if (dailySrc?.length) {
+      const built = heatmapFromDaily(dailySrc, insightHeatDays);
+      built.cells = built.cells.map((c) => ({
+        ...c,
+        cost:
+          c.cost != null
+            ? c.cost
+            : settings.currency === "USD"
+              ? (c.costCny || 0) / (Number(settings.fxRate) || 6.67)
+              : c.costCny || 0,
+      }));
+      return built;
+    }
+    return data?.heatmaps?.[insightRange] || data?.heatmap || null;
+  }, [
+    peerDailyTrend,
+    usageData?.daily,
+    wsActive,
+    peerSelected,
+    insightHeatDays,
+    insightRange,
+    data?.heatmaps,
+    data?.heatmap,
+    settings.currency,
+    settings.fxRate,
+  ]);
+
   const dailyTrend = peerDailyTrend
     || (wsActive && usageData?.daily
       ? { daily: usageData.daily, dailyByModel: null } // 本机筛选模式无按模型序列,用总量曲线
@@ -927,66 +959,106 @@ export default function App() {
 
       {page === "usage" ? (
       <>
-      {/* Tool switcher */}
-      {availableTools.length > 0 ? (
-        <div className="mb-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <Tabs value={tool} onValueChange={switchTool}>
-              <TabsList>
-                {availableTools.length > 1 ? (
-                  <TabsTrigger value="all">{t("toolAll")}</TabsTrigger>
-                ) : null}
-                {availableTools.map((x) => {
-                  const b = byToolMap.get(x.id);
-                  return (
-                    <TabsTrigger key={x.id} value={x.id} title={x.home || x.label}>
-                      <span
-                        className="mr-1.5 inline-block h-2 w-2 rounded-full"
-                        style={{ backgroundColor: x.color }}
-                        aria-hidden
-                      />
-                      {x.label}
-                      {b && b.totalTokens > 0 ? (
-                        <span className="ml-1.5 text-[10px] text-muted-foreground num">
-                          {fmtTokens(b.totalTokens)}
-                        </span>
-                      ) : b && b.credits > 0 ? (
-                        <span className="ml-1.5 text-[10px] text-muted-foreground num">
-                          {fmtCredits(b.credits)} cr
-                        </span>
-                      ) : null}
-                    </TabsTrigger>
-                  );
-                })}
-              </TabsList>
-            </Tabs>
-          </div>
-        </div>
-      ) : null}
+      {/* Compact filter menus (tool / device / range / workspace / model) */}
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        {availableTools.length > 0 ? (
+          <Select value={tool} onValueChange={switchTool}>
+            <SelectTrigger className="w-[160px]" aria-label={t("tool")}>
+              <SelectValue placeholder={t("toolAll")} />
+            </SelectTrigger>
+            <SelectContent>
+              {availableTools.length > 1 ? (
+                <SelectItem value="all">{t("toolAll")}</SelectItem>
+              ) : null}
+              {availableTools.map((x) => (
+                <SelectItem key={x.id} value={x.id}>
+                  {x.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
 
-      {toolNote ? (
-        <div className="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-warning">
-          {toolNote}
-        </div>
-      ) : null}
-
-      {/* Device tabs (visible when sync brings peers) */}
-      {syncInfo.enabled && devices.length > 0 ? (
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <span className="text-xs text-muted-foreground">{t("device")}:</span>
-          <Tabs value={device} onValueChange={setDevice}>
-            <TabsList>
-              <TabsTrigger value="all">{t("deviceMerged")}</TabsTrigger>
-              <TabsTrigger value="local">{t("deviceLocal")}</TabsTrigger>
+        {syncInfo.enabled && devices.length > 0 ? (
+          <Select value={device} onValueChange={setDevice}>
+            <SelectTrigger className="w-[120px]" aria-label={t("device")}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t("deviceMerged")}</SelectItem>
+              <SelectItem value="local">{t("deviceLocal")}</SelectItem>
               {devices
                 .filter((d) => d.peer)
                 .map((d) => (
-                  <TabsTrigger key={d.id} value={d.id}>
+                  <SelectItem key={d.id} value={d.id}>
                     {d.label}
-                  </TabsTrigger>
+                  </SelectItem>
                 ))}
-            </TabsList>
-          </Tabs>
+            </SelectContent>
+          </Select>
+        ) : null}
+
+        <Select value={range} onValueChange={setRange}>
+          <SelectTrigger className="w-[120px]" aria-label={t("filterRange")}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {RANGE_KEYS.map((r) => (
+              <SelectItem key={r.value} value={r.value}>
+                {t(r.labelKey)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        {storeEnabled ? (
+          <>
+            <Select value={wsFilter} onValueChange={setWsFilter}>
+              <SelectTrigger className="w-[180px]" aria-label={t("filterWorkspace")}>
+                <SelectValue placeholder={t("filterWorkspace")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t("wsAll")}</SelectItem>
+                {wsOptions.map((w) => (
+                  <SelectItem key={w.workspaceKey} value={w.workspaceKey}>
+                    {wsName(w.workspaceKey)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={modelFilter} onValueChange={setModelFilter}>
+              <SelectTrigger className="w-[180px]" aria-label={t("filterModel")}>
+                <SelectValue placeholder={t("filterModel")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t("allModels")}</SelectItem>
+                {modelOptions.map((m) => (
+                  <SelectItem key={m} value={m}>
+                    {m}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </>
+        ) : null}
+
+        {wsFilter !== "all" || modelFilter !== "all" ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground"
+            onClick={() => {
+              setWsFilter("all");
+              setModelFilter("all");
+            }}
+          >
+            {t("clearFilters")}
+          </Button>
+        ) : null}
+
+        <div className="flex-1" />
+
+        {syncInfo.enabled ? (
           <Button
             variant="ghost"
             size="sm"
@@ -1019,117 +1091,57 @@ export default function App() {
           >
             {syncing ? t("syncing") : t("syncNow")}
           </Button>
-          {syncMessage && <div role="status" className={cn("w-full text-xs", syncMessage.kind === "error" ? "text-destructive" : "text-success")}>{syncMessage.text}</div>}
+        ) : null}
+
+        <Button
+          variant="secondary"
+          size="sm"
+          className="text-xs"
+          disabled={!visibleModels.length}
+          onClick={exportModelsCsv}
+        >
+          {t("exportCsv")}
+        </Button>
+      </div>
+
+      {toolNote ? (
+        <div className="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-warning">
+          {toolNote}
+        </div>
+      ) : null}
+      {syncMessage ? (
+        <div
+          role="status"
+          className={cn(
+            "mb-3 text-xs",
+            syncMessage.kind === "error" ? "text-destructive" : "text-success"
+          )}
+        >
+          {syncMessage.text}
         </div>
       ) : null}
 
-      {/* Range tabs + unified filter bar (R1) */}
-      <div className="mb-4">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <Tabs value={range} onValueChange={setRange}>
-            <TabsList>
-              {RANGE_KEYS.map((r) => (
-                <TabsTrigger key={r.value} value={r.value}>
-                  {t(r.labelKey)}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
-          {range !== "all" ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="self-start text-muted-foreground"
-              onClick={() => setRange("all")}
-            >
-              {t("viewAllHistory")}
-            </Button>
-          ) : null}
-        </div>
-        {storeEnabled ? (
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Select
-              value={wsFilter}
-              onValueChange={setWsFilter}
-            >
-              <SelectTrigger className="w-[220px]" aria-label={t("filterWorkspace")}>
-                <SelectValue placeholder={t("filterWorkspace")} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{t("wsAll")}</SelectItem>
-                {wsOptions.map((w) => (
-                  <SelectItem key={w.workspaceKey} value={w.workspaceKey}>
-                    {wsName(w.workspaceKey)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select
-              value={modelFilter}
-              onValueChange={setModelFilter}
-            >
-              <SelectTrigger className="w-[220px]" aria-label={t("filterModel")}>
-                <SelectValue placeholder={t("filterModel")} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{t("allModels")}</SelectItem>
-                {modelOptions.map((m) => (
-                  <SelectItem key={m} value={m}>
-                    {m}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {wsFilter !== "all" || modelFilter !== "all" ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-muted-foreground"
-                onClick={() => {
-                  setWsFilter("all");
-                  setModelFilter("all");
-                }}
-              >
-                {t("clearFilters")}
-              </Button>
-            ) : null}
-            <div className="flex-1" />
-            <Button
-              variant="secondary"
-              size="sm"
-              className="text-xs"
-              disabled={!visibleModels.length}
-              onClick={exportModelsCsv}
-            >
-              {t("exportCsv")}
-            </Button>
-          </div>
-        ) : null}
-        {range !== "all" ? (
-          <p className="mt-2 text-xs text-muted-foreground">
-            {t("rangeScopedHint")}{" "}
-            <span className="text-foreground/80">
-              {fill(t("modelsInRange"), { n: rangeModelCount })} ·{" "}
-              {fill(t("modelsAllTime"), { n: allModelCount })}
-            </span>
-          </p>
-        ) : null}
-      </div>
-
-      {/* Workspace usage (FR-10, store + peer sync) */}
+      {/* Workspace panel — secondary; filter menus are primary */}
       {storeEnabled ? (
-        <WorkspacePanel
-          workspaces={panelWorkspaces}
-          activeKey={wsFilter}
-          onSelect={setWsFilter}
-          t={t}
-          locale={locale}
-          aliases={aliases}
-          onAliasesChanged={setAliases}
-          note={modelActive && device !== "local" && peerRows.length > 0 ? t("peerWsNoModelFilter") : null}
-          toolById={toolById}
-          deviceView={device}
-        />
+        <details className="mb-4 group">
+          <summary className="cursor-pointer list-none text-xs text-muted-foreground hover:text-foreground">
+            {t("workspacePanelToggle")}
+          </summary>
+          <div className="mt-2">
+            <WorkspacePanel
+              workspaces={panelWorkspaces}
+              activeKey={wsFilter}
+              onSelect={setWsFilter}
+              t={t}
+              locale={locale}
+              aliases={aliases}
+              onAliasesChanged={setAliases}
+              note={modelActive && device !== "local" && peerRows.length > 0 ? t("peerWsNoModelFilter") : null}
+              toolById={toolById}
+              deviceView={device}
+            />
+          </div>
+        </details>
       ) : null}
 
       {/* 热力 + 趋势并排，共用近 7/30 天 */}
@@ -1330,25 +1342,22 @@ export default function App() {
       </div>
       ) : null}
 
-      {/* Model usage detail (FR-12, store-backed) */}
+      {/* 请求日志 / 工具 / 模型 切换卡 */}
       {storeEnabled ? (
-        <ModelInsights
-          models={visibleModels}
+        <InsightTables
           t={t}
           locale={locale}
           moneyCfg={moneyCfg}
-          showToolColumn={showToolColumn}
+          range={range}
+          tool={tool}
+          device={device}
+          workspace={wsFilter}
+          modelFilter={modelFilter}
+          tools={usageData?.tools || data?.byTool || []}
+          models={visibleModels}
           toolById={toolById}
           loading={usageLoading}
-          note={peerSelected ? t("peerWsNoModels") : wsActive && hasPeers ? t("wsLocalNote") : null}
-          onSelectModel={(m) => {
-            const singleRaw = m.sourceModels?.length === 1 ? m.sourceModels[0] : null;
-            setModelDetail({
-              model: m.modelDisplay || m.model,
-              queryModel: singleRaw,
-              resolved: singleRaw ? null : (m.resolvedKey || m.key),
-            });
-          }}
+          peerWorkspaceNoDetail={peerSelected}
         />
       ) : null}
 
@@ -1416,7 +1425,8 @@ export default function App() {
         </Card>
       ) : null}
 
-      {/* Recent */}
+      {/* Legacy recent table when row-store unavailable */}
+      {!storeEnabled ? (
       <Card className="mb-5">
         <CardHeader className="space-y-3">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -1632,6 +1642,7 @@ export default function App() {
           </div>
         </CardContent>
       </Card>
+      ) : null}
 
       {/* FR-11 day drill-down + FR-12 model detail dialogs */}
       <UpdateDialog

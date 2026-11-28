@@ -17,9 +17,9 @@ function cellTitle(cell, t, moneyCfg) {
   return `${cell.date} · ${fmtTokens(cell.totalTokens)} · ${cell.requests} ${t("requests")} · ${fmtMoney(cell.cost, moneyCfg)} · ${t("cacheHitRate")} ${fmtPct(cell.cacheHitRate)}`;
 }
 
-function HeatCell({ cell, t, moneyCfg, onDayClick, className, style, children }) {
+function HeatCell({ cell, t, moneyCfg, onDayClick, className, style }) {
   if (!cell) {
-    return <div className={cn("rounded-md bg-transparent", className)} style={style} aria-hidden />;
+    return <div className={cn("rounded-[3px] bg-transparent", className)} style={style} aria-hidden />;
   }
   const level = cell.level ?? 0;
   const title = cellTitle(cell, t, moneyCfg);
@@ -43,15 +43,13 @@ function HeatCell({ cell, t, moneyCfg, onDayClick, className, style, children })
       onClick={interactive ? () => onDayClick(cell) : undefined}
       style={style}
       className={cn(
-        "rounded-md ring-1 ring-inset ring-black/5 dark:ring-white/5",
-        "transition-transform duration-100 hover:scale-[1.04]",
+        "rounded-[3px] ring-1 ring-inset ring-black/5 dark:ring-white/5",
+        "transition-transform duration-100 hover:scale-125",
         interactive && "cursor-pointer focus-visible:outline focus-visible:outline-1 focus-visible:outline-primary",
         LEVEL_CLASS[level] || LEVEL_CLASS[0],
         className
       )}
-    >
-      {children}
-    </div>
+    />
   );
 }
 
@@ -78,76 +76,9 @@ function Legend({ heatmap, t }) {
   );
 }
 
-/** 短范围：满宽日历格（7 列），避免 GitHub 周列在半宽卡片里缩成竖条。 */
-function DenseCalendar({ heatmap, cells, weekCount, locale, t, moneyCfg, onDayClick }) {
-  const dowLabels = locale === "zh" ? DOW_LABELS_ZH : DOW_LABELS_EN;
-  const weeks = useMemo(() => {
-    const cols = Array.from({ length: weekCount }, () => Array(7).fill(null));
-    for (const c of cells) {
-      if (c.weekIndex >= 0 && c.weekIndex < weekCount) {
-        cols[c.weekIndex][c.dow] = c;
-      }
-    }
-    return cols;
-  }, [cells, weekCount]);
-
-  // 限制日历最大宽度，避免满行被拉成扁条；格子用接近方形的比例
-  const shellMax =
-    weekCount <= 2 ? "max-w-sm" : weekCount <= 5 ? "max-w-xl" : "max-w-2xl";
-  const cellBox =
-    weekCount <= 2 ? "aspect-square min-h-10" : weekCount <= 5 ? "h-9" : "h-7";
-  const showDayNum = weekCount <= 6;
-
-  return (
-    <div className={cn("space-y-2.5", shellMax)}>
-      <div className="grid grid-cols-7 gap-1.5">
-        {dowLabels.map((d) => (
-          <div
-            key={d}
-            className="text-center text-[10px] font-medium leading-none text-muted-foreground"
-          >
-            {d}
-          </div>
-        ))}
-      </div>
-      <div className="grid grid-cols-7 gap-1.5">
-        {weeks.flatMap((week, wi) =>
-          week.map((cell, di) => (
-            <HeatCell
-              key={cell?.date || `e-${wi}-${di}`}
-              cell={cell}
-              t={t}
-              moneyCfg={moneyCfg}
-              onDayClick={onDayClick}
-              className={cn(
-                "flex items-center justify-center",
-                cellBox,
-                showDayNum && cell && (cell.level ?? 0) >= 3
-                  ? "text-white/90"
-                  : "text-foreground/70"
-              )}
-            >
-              {showDayNum && cell ? (
-                <span className="text-[11px] font-medium tabular-nums leading-none">
-                  {Number(String(cell.date).slice(8, 10))}
-                </span>
-              ) : null}
-            </HeatCell>
-          ))
-        )}
-      </div>
-      <Legend heatmap={heatmap} t={t} />
-    </div>
-  );
-}
-
 /**
- * GitHub-style heatmap（长范围）/ 满宽日历（dense 短范围）。
- *
- * Perf note: one cell per day × 53 weeks ≈ 370 cells. Wrapping each in a
- * Radix Tooltip + framer-motion div (740 heavy instances) caused visible
- * scroll jank, so cells are plain divs with a native `title` tooltip and a
- * CSS hover scale. Visual behaviour stays the same; mount cost drops ~50×.
+ * GitHub-style heatmap. `dense` enlarges cells for 7d/30d and caps width —
+ * no per-cell date labels (details live in the native title tooltip).
  */
 export function Heatmap({ heatmap, locale = "zh", t, moneyCfg, onDayClick, dense = false }) {
   const cells = heatmap?.cells || [];
@@ -155,8 +86,9 @@ export function Heatmap({ heatmap, locale = "zh", t, moneyCfg, onDayClick, dense
     if (!cells.length) return 0;
     return Math.max(...cells.map((c) => c.weekIndex)) + 1;
   }, [cells]);
-  const cellPx = 12;
-  const gapPx = 3;
+
+  const cellPx = dense ? (weekCount <= 2 ? 16 : weekCount <= 6 ? 13 : 11) : 12;
+  const gapPx = dense ? 4 : 3;
 
   const grid = useMemo(() => {
     const cols = Array.from({ length: weekCount }, () => Array(7).fill(null));
@@ -179,24 +111,10 @@ export function Heatmap({ heatmap, locale = "zh", t, moneyCfg, onDayClick, dense
     );
   }
 
-  if (dense) {
-    return (
-      <DenseCalendar
-        heatmap={heatmap}
-        cells={cells}
-        weekCount={weekCount}
-        locale={locale}
-        t={t}
-        moneyCfg={moneyCfg}
-        onDayClick={onDayClick}
-      />
-    );
-  }
-
   return (
-    <div className="space-y-3">
+    <div className={cn("space-y-3", dense && (weekCount <= 2 ? "max-w-xs" : weekCount <= 6 ? "max-w-md" : "max-w-xl"))}>
       <div className="overflow-x-auto thin-scroll pb-1">
-        <div className="inline-block min-w-full">
+        <div className={cn("inline-block", !dense && "min-w-full")}>
           <div
             className="mb-1 grid"
             style={{
@@ -244,7 +162,6 @@ export function Heatmap({ heatmap, locale = "zh", t, moneyCfg, onDayClick, dense
                       t={t}
                       moneyCfg={moneyCfg}
                       onDayClick={onDayClick}
-                      className="rounded-[3px]"
                       style={{ width: cellPx, height: cellPx }}
                     />
                   ))}
