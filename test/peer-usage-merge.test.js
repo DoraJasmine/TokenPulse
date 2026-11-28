@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 
-const { mergePeerUsage, mergePeerWorkspaces } = require("../src/usage-merge");
+const { mergePeerUsage, mergePeerWorkspaces, mergePeerRequestDetail } = require("../src/usage-merge");
 
 const localResult = () => ({
   totals: {
@@ -295,4 +295,64 @@ test("mergePeerUsage: 滚动窗口下对端请求记录按本地小时并入 hou
   const daySeries = new Map(result.dailyByTool.series.map((x) => [x.key, x]));
   assert.ok(daySeries.get("codex").valuesCost.length === result.dailyByTool.dates.length, "daily valuesCost kept after rebuild");
   assert.ok(daySeries.get("codex").valuesCost.some((v) => v > 0), "daily valuesCost has peer cost");
+});
+
+test("mergePeerRequestDetail: peer workspace filter aggregates tools/models from v7 rows", () => {
+  const empty = {
+    totals: {
+      requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0,
+      costCny: 0, credits: 0, totalTokens: 0, cacheHitRate: 0, cacheSavedCny: 0,
+    },
+    daily: [],
+    dailyByTool: { dates: [], totals: [], series: [] },
+    dailyByModel: { dates: [], totals: [], series: [] },
+    tools: [],
+    models: [],
+  };
+  const t = Date.parse("2026-11-28T12:00:00");
+  const rows = [
+    {
+      peerRequest: true,
+      device: "box",
+      tool: "cursor",
+      model: "gpt-5",
+      modelDisplay: "GPT-5",
+      modelResolved: "gpt-5",
+      time: t,
+      workspaceKey: "peer:abcd1234",
+      workspaceName: "demo",
+      inputOther: 100,
+      output: 20,
+      inputCacheRead: 0,
+      inputCacheCreation: 0,
+      costCny: 0.01,
+      credits: 0,
+    },
+    {
+      peerRequest: true,
+      device: "box",
+      tool: "cursor",
+      model: "gpt-5",
+      modelDisplay: "GPT-5",
+      modelResolved: "gpt-5",
+      time: t,
+      workspaceKey: "peer:other",
+      workspaceName: "other",
+      inputOther: 999,
+      output: 0,
+      inputCacheRead: 0,
+      inputCacheCreation: 0,
+      costCny: 0,
+      credits: 0,
+    },
+  ];
+  const devices = mergePeerRequestDetail(empty, rows, { workspace: "peer:abcd1234" });
+  assert.deepStrictEqual(devices, ["box"]);
+  assert.strictEqual(empty.totals.requests, 1);
+  assert.strictEqual(empty.totals.totalTokens, 120);
+  assert.strictEqual(empty.tools.length, 1);
+  assert.strictEqual(empty.tools[0].tool, "cursor");
+  assert.strictEqual(empty.models.length, 1);
+  assert.ok(empty.peerMerged?.requestDetail);
+  assert.ok(empty.dailyByModel.series.some((s) => s.key === "gpt-5"));
 });

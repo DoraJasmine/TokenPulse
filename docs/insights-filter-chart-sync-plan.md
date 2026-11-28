@@ -1,7 +1,7 @@
 # 洞察筛选 / 图表 / 对端同步 — 需求整理与实施方案
 
-> 版本: v1.2（2026-11-29）  
-> 状态: **Phase A 实施中/已落地前端主路径** · Phase B–D 待做  
+> 版本: v1.3（2026-11-29）  
+> 状态: **Phase A–D 已落地**（日历日五档、多选+prefs、趋势维切换+宽屏布局、同步 v7 `requests[].w` + 对端工作区请求明细）  
 > 关联: [usage-insights-requirements.md](./usage-insights-requirements.md)（R1–R4 已落地基线）· [architecture.md](./architecture.md) · [sync.md](./sync.md) · [api.md](./api.md) · [features.md](./features.md) · [future-roadmap.md](./future-roadmap.md)
 
 本文档整理洞察 / 总览相关 **15 项需求**（原 14 项 + 总览多选与筛选同步），对照当前代码给出根因与可行性，并给出可分阶段交付的详细方案。采集层、行存、`usage-merge`、同步 codec **允许按架构边界扩展**以满足对端工作区与请求级属性。
@@ -99,7 +99,7 @@
 
 ### 3.6 同步协议现状
 
-- `SUMMARY_VERSION = 6`（`src/sync.js`）: `days` + `wsDaily`/`wsNames`/`wsSalt` + **近 7 日** `requests[]`（字段 `i,t,l,m,iv,o,cr,cc,…`）。
+- `SUMMARY_VERSION = 7`（`src/sync.js`）: `days` + `wsDaily`/`wsNames`/`wsSalt` + **近 7 日** `requests[]`（字段 `i,t,l,m,w?,iv,o,cr,cc,…`）；`w` 与 wsDaily 同槽哈希。
 - **`requests[]` 无工作区字段**；还原 peer 请求时 `project: null`（`summaryToRecords`）。
 - 日级对端工作区: `wsDaily` 已有（哈希槽 + `wsNames` 显示名），`/api/usage/peer-workspaces` 可列表。
 - 请求级对端日志: 仅 7 日窗口，且**无法按工作区过滤** → 需求 12–14 的核心协议缺口。

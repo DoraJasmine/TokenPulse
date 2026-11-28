@@ -340,13 +340,13 @@ body：`{ "providerId", "apiKey", "baseUrl", "defaultModel }`。
 
 行存与同步对端的多维聚合。参数（均可选）：`range`（today/**24h**/7d/30d/90d/all，默认 30d；`today`/`7d`/`30d` 为**本地日历日**窗口（含今天共 N 日）；`24h` 为滚动最近 24 小时，按记录时间过滤并填充小时序列）、`start`/`end`（`YYYY-MM-DD` 自定义区间，优先于 range）、`day`（单日，等价 start=end 并填充 hourly；洞察页用其筛选下方三表而不再弹当日明细层）、`device`（`local` 默认 / `all` / 具体对端设备名；**逗号分隔多选**，如 `local,box`）、`tool` / `workspace` / `model` / `resolved`（均可 **逗号分隔多值**，维内 OR）、`perRange=1`（同时返回 today/7d/30d/all 四组 totals）。
 
-响应：`totals`、`perRange?`、`daily[]`、`hourly[]`（本机单日下钻，或 24h 滚动窗口；行含 `hour`/`day?`/`label`）、`dailyByTool`（`{ dates[], totals[], series[] }`——连续日期零填充，`series[].values` 为每工具 token 序列、`valuesCost` 为费用序列）、`hourlyByTool?`（仅 24h 窗口，`{ labels[], series[] }`，与 `hourly` 的 `label` 轴对齐）、`tools[]`（每工具聚合：`tool`/`label`/`color`、token 四分、`cost`、`cacheHitRate`、`cacheSaved`）、`sessions`（`{ total, byTool }`，按工具去重 session id；对端仅请求窗口内有 session 明细）、`models[]`（含 `cacheHitRate`、`cost`、`cacheSaved`）、`workspaces[]`（含 `tools[]` 贡献工具拆分）、`peerMerged?`。金额字段同时提供内部 `costCny` 与展示币种 `cost`；`totals.cacheSaved` 与 `tools[].cacheSaved` 为**缓存节省**（缓存读取 × (输入价 − 缓存价)，查询时按 resolved 计价身份计算，对端请求级记录按 std 档估算）。
+响应：`totals`、`perRange?`、`daily[]`、`hourly[]`（本机单日下钻，或 24h 滚动窗口；行含 `hour`/`day?`/`label`）、`dailyByTool`（`{ dates[], totals[], series[] }`——连续日期零填充，`series[].values` 为每工具 token 序列、`valuesCost` 为费用序列）、`dailyByModel`（同形，按模型 Top 序列 +「其他」；洞察趋势「按模型」）、`hourlyByTool?`（仅 24h 窗口，`{ labels[], series[] }`，与 `hourly` 的 `label` 轴对齐）、`tools[]`（每工具聚合：`tool`/`label`/`color`、token 四分、`cost`、`cacheHitRate`、`cacheSaved`）、`sessions`（`{ total, byTool }`，按工具去重 session id；对端仅请求窗口内有 session 明细）、`models[]`（含 `cacheHitRate`、`cost`、`cacheSaved`）、`workspaces[]`（含 `tools[]` 贡献工具拆分）、`peerMerged?`（含 `requestDetail` 时表示对端工作区由 v7 请求级聚合）。金额字段同时提供内部 `costCny` 与展示币种 `cost`；`totals.cacheSaved` 与 `tools[].cacheSaved` 为**缓存节省**（缓存读取 × (输入价 − 缓存价)，查询时按 resolved 计价身份计算，对端请求级记录按 std 档估算）。
 
-多设备口径（`device=all` 或对端）由 `src/usage-merge.js` 合并：对端数据并入 totals/daily/tools/dailyByTool/models/sessions，保证 `totals = Σtools`；24h 窗口内对端请求级记录按本地小时分桶并入 `hourly`/`hourlyByTool`，提供方排行与折线图同口径。
+多设备口径（`device=all` 或对端）由 `src/usage-merge.js` 合并：对端数据并入 totals/daily/tools/dailyByTool/models/sessions，保证 `totals = Σtools`；24h 窗口内对端请求级记录按本地小时分桶并入 `hourly`/`hourlyByTool`。**仅选对端工作区**（`workspace=peer:<hash>` 或多值且全为 peer）时走 `mergePeerRequestDetail`，由近窗 `requests[]`（含 `w`）填充工具/模型/日序列；旧对端无 `w` 则明细为空并降级提示。
 
 ## 25. GET /api/usage/records（v1.1.0 新增）
 
-全历史逐请求分页明细。参数：`from`/`to`（epoch ms）、`tool`、`workspace`、`model`、`resolved`、`limit`（≤500）、`offset`。响应：`rows[]`、`total`、`limit`、`offset`。
+全历史逐请求分页明细。参数：`from`/`to`（epoch ms）、`tool`、`workspace`、`model`、`resolved`、`device`、`limit`（≤500）、`offset`（`tool`/`workspace`/`model`/`device` 支持逗号多值）。响应：`rows[]`、`total`、`limit`、`offset`；对端工作区无请求级行时可能带 `peerWorkspaceNoRequestDetail`。对端逐请求仅近 7 日窗（同步摘要 `requests[]`），窗外不伪造。
 
 ## 26. GET /api/usage/peer-workspaces（v1.1.0 新增）
 

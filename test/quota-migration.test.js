@@ -126,7 +126,7 @@ test("peer sync accepts v2-only samples and emits both compatibility fields", ()
   assert.equal(synced[0].provider, "kimi");
   assert.equal(synced[0].quotaProvider, "kimi");
   assert.equal(synced[0].accountKey, "kimi:work");
-  assert.equal(buildSummary("device-a", [], null, synced).version, 6); // v6: + requests[] 请求级窗口; v5 lat/ft/dur 仍兼容
+  assert.equal(buildSummary("device-a", [], null, synced).version, 7); // v7: requests[].w; v6 requests[]; v5 lat/ft/dur
 });
 
 test("a tampered backup is rejected before restoring any files", () => {

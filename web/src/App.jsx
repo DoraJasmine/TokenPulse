@@ -50,7 +50,7 @@ import { fmtInt, fmtPct, fmtTime, fmtTokens, fmtMoney, fmtCredits, fmtSpeed, fmt
 import { detectBrowserLocale, fill, messages } from "@/i18n";
 import { fetchPaths, fetchPeerWorkspaces, fetchSummary, fetchSettings, fetchUsageQuery, fetchVersionCheck, fetchWorkspaceAliases, openExternal, saveSettings, syncNow } from "@/lib/backend";
 import { cn } from "@/lib/utils";
-import { MODEL_FALLBACK } from "@/lib/palette";
+import { MODEL_FALLBACK, TOOL_COLORS } from "@/lib/palette";
 import { heatmapFromDaily } from "@/lib/heatmap-from-daily";
 import { WorkspacePanel } from "@/components/insights/WorkspacePanel";
 import { InsightTables } from "@/components/insights/InsightTables";
@@ -393,8 +393,12 @@ export default function App() {
   // both refresh together; failures degrade to "sections hidden".
   const usageSeq = useRef(0);
   useEffect(() => {
-    // Peer-only device uses the peer workspace path below; local + all use usageQuery.
-    if (!insightsActive || peerSelected) {
+    // Peer workspace uses the same usageQuery (server fills from v7 peer requests).
+    if (!insightsActive) {
+      setUsageData(null);
+      return undefined;
+    }
+    if (!storeEnabled) {
       setUsageData(null);
       return undefined;
     }
@@ -412,12 +416,12 @@ export default function App() {
       });
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [insightsActive, peerSelected, range, tool, device, wsFilter, modelFilter, data?.scannedAt]);
+  }, [insightsActive, storeEnabled, range, tool, device, wsFilter, modelFilter, data?.scannedAt]);
 
   // 日 Chip 只收窄下方三表；热力/趋势仍用上方 range 口径。
   const dayUsageSeq = useRef(0);
   useEffect(() => {
-    if (!insightsActive || peerSelected || !dayFilter) {
+    if (!insightsActive || !dayFilter) {
       setDayUsageData(null);
       return undefined;
     }
@@ -436,7 +440,7 @@ export default function App() {
         if (seq === dayUsageSeq.current) setDayUsageData(null);
       });
     return undefined;
-  }, [insightsActive, peerSelected, dayFilter, tool, device, wsFilter, modelFilter, data?.scannedAt]);
+  }, [insightsActive, dayFilter, tool, device, wsFilter, modelFilter, data?.scannedAt]);
 
   useEffect(() => {
     setDayFilter(null);
@@ -590,9 +594,9 @@ export default function App() {
     return { daily, dailyByModel: null };
   }, [peerSelected, peerWs, wsFilter, workspacesSel, insightHeatDays, settings.currency, settings.fxRate]);
 
-  // 优先 usageQuery.daily（与顶栏 range 对齐）；否则回退 summary 7d/30d 热力
+  // 优先 usageQuery.daily（含对端 v7 工作区聚合）；否则 peer 日汇总 / summary 热力
   const heatmap = useMemo(() => {
-    const dailySrc = peerDailyTrend?.daily || usageData?.daily || null;
+    const dailySrc = usageData?.daily?.length ? usageData.daily : peerDailyTrend?.daily || null;
     if (dailySrc?.length) {
       const built = heatmapFromDaily(dailySrc, insightHeatDays);
       built.cells = built.cells.map((c) => ({
@@ -620,26 +624,49 @@ export default function App() {
     settings.fxRate,
   ]);
 
-  const dailyTrend = peerDailyTrend
-    || (wsActive && usageData?.daily
-      ? { daily: usageData.daily, dailyByModel: null } // 本机筛选模式无按模型序列,用总量曲线
-      : data?.dailyTrends?.[insightRange] || stats);
+  const [trendDim, setTrendDim] = useState(() => localStorage.getItem("kcd_trend_dim") || "model");
+  useEffect(() => {
+    try {
+      localStorage.setItem("kcd_trend_dim", trendDim);
+    } catch {
+      /* ignore */
+    }
+  }, [trendDim]);
+
+  const dailyTrend = (usageData?.daily?.length
+    ? { daily: usageData.daily, dailyByModel: usageData.dailyByModel }
+    : null)
+    || peerDailyTrend
+    || data?.dailyTrends?.[insightRange]
+    || stats;
 
   const insightTrendChart = useMemo(() => {
-    const dbm = dailyTrend?.dailyByModel;
-    if (dbm?.dates?.length) {
+    const paint = (bundle, colorFor) => {
+      if (!bundle?.dates?.length) return null;
       return {
-        labels: dbm.dates.map((d) => String(d).slice(5)),
-        dates: dbm.dates,
-        series: (dbm.series || []).map((s, i) => ({
+        labels: bundle.dates.map((d) => String(d).slice(5)),
+        dates: bundle.dates,
+        series: (bundle.series || []).slice(0, 9).map((s, i) => ({
           key: s.key,
           label: s.isOthers ? t("dailyOthers") : (s.label || s.modelDisplay || s.key),
-          color: s.color || MODEL_FALLBACK[i % MODEL_FALLBACK.length],
+          color: colorFor(s, i),
           values: s.values || [],
         })),
       };
+    };
+    if (trendDim === "tool" && usageData?.dailyByTool?.dates?.length) {
+      return paint(usageData.dailyByTool, (s, i) => TOOL_COLORS[s.key] || MODEL_FALLBACK[i % MODEL_FALLBACK.length]);
     }
-    const daily = dailyTrend?.daily || [];
+    if (usageData?.dailyByModel?.dates?.length) {
+      const painted = paint(usageData.dailyByModel, (s, i) => s.color || MODEL_FALLBACK[i % MODEL_FALLBACK.length]);
+      if (painted && trendDim === "model") return painted;
+      if (trendDim !== "tool") return painted;
+    }
+    const dbm = dailyTrend?.dailyByModel;
+    if (dbm?.dates?.length && trendDim === "model") {
+      return paint(dbm, (s, i) => s.color || MODEL_FALLBACK[i % MODEL_FALLBACK.length]);
+    }
+    const daily = dailyTrend?.daily || usageData?.daily || [];
     if (!daily.length) return { labels: [], dates: [], series: [] };
     return {
       labels: daily.map((d) => String(d.date).slice(5)),
@@ -653,7 +680,7 @@ export default function App() {
         },
       ],
     };
-  }, [dailyTrend, t]);
+  }, [dailyTrend, usageData, trendDim, t]);
   const allModels = data?.allModels || [];
   const allModelCount = data?.allModelCount ?? allModels.length;
   const rangeModelCount = (stats.models || []).length;
@@ -1211,7 +1238,7 @@ export default function App() {
           <span className="t-caption">{t(rangeLabelKey)}</span>
         </div>
         <Card>
-          <CardContent className="space-y-5 pt-5">
+          <CardContent className="space-y-5 pt-5 lg:grid lg:grid-cols-[minmax(220px,340px)_1fr] lg:gap-6 lg:space-y-0">
             <div>
               <div className="mb-2.5 flex items-baseline justify-between gap-2">
                 <h4 className="text-sm font-medium tracking-tight">{t("heatmap")}</h4>
@@ -1231,10 +1258,18 @@ export default function App() {
                 }
               />
             </div>
-            <div className="border-t border-border/60 pt-4">
-              <div className="mb-2.5 flex items-baseline justify-between gap-2">
-                <h4 className="text-sm font-medium tracking-tight">{t("dailyTrend")}</h4>
-                <p className="t-caption">{t("dailyTrendHint")}</p>
+            <div className="border-t border-border/60 pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-baseline gap-2">
+                  <h4 className="text-sm font-medium tracking-tight">{t("dailyTrend")}</h4>
+                  <p className="t-caption">{t("dailyTrendHint")}</p>
+                </div>
+                <Tabs value={trendDim} onValueChange={setTrendDim}>
+                  <TabsList className="h-7" aria-label={t("trendDim")}>
+                    <TabsTrigger value="model" className="px-2.5 text-xs">{t("trendDimModel")}</TabsTrigger>
+                    <TabsTrigger value="tool" className="px-2.5 text-xs">{t("trendDimTool")}</TabsTrigger>
+                  </TabsList>
+                </Tabs>
               </div>
               <ProviderAreaChart
                 labels={insightTrendChart.labels}
@@ -1418,7 +1453,9 @@ export default function App() {
           models={dayFilter ? dayUsageData?.models || [] : visibleModels}
           toolById={toolById}
           loading={usageLoading}
-          peerWorkspaceNoDetail={peerSelected}
+          peerWorkspaceNoDetail={
+            peerSelected && !(usageData?.peerMerged?.requestDetail || (usageData?.models || []).length)
+          }
         />
       ) : null}
 

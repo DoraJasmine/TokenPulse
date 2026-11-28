@@ -28,7 +28,7 @@ const { resolveModelName: resolveAntigravityModelName } = require("./tools/antig
  * working offline; a failed sync degrades to cached data with a status note.
  */
 
-const SUMMARY_VERSION = 6; // v6: + requests[] (7-day window, stable per-request ids) + requestsDays; v5: day-cell timing sums
+const SUMMARY_VERSION = 7; // v7: requests[].w workspace hash slot; v6: requests[] + requestsDays; v5: day-cell timing
 
 /** Timing guard for summary folds: finite non-negative ms or null.
  *  null/undefined must stay null — Number(null) is 0, which would leak
@@ -170,11 +170,19 @@ function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [],
   const days = {};
   const requests = [];
   const requestDaySet = new Set();
-  // v6: request-level window — the last REQUEST_WINDOW_DAYS days INCLUDING
+  // v6/v7: request-level window — the last REQUEST_WINDOW_DAYS days INCLUDING
   // today (today's rows are a snapshot; the next sync inserts the newly
   // appeared ones downstream). Older days stay day-aggregate only, which
   // keeps the summary bounded (~1MB instead of unbounded history).
   const windowStartDay = dayKey(Date.now() - (REQUEST_WINDOW_DAYS - 1) * 24 * 60 * 60 * 1000);
+  const homes = new Map();
+  if (wsSalt) {
+    try {
+      for (const t of require("./tools").listTools()) homes.set(t.id, t.home);
+    } catch {
+      /* optional */
+    }
+  }
   let earliest = null;
   let latest = null;
   for (const r of records) {
@@ -214,6 +222,11 @@ function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [],
     // content hash — so downstream writers can dedup at request level.
     if (key >= windowStartDay) {
       requestDaySet.add(key);
+      let wSlot;
+      if (wsSalt) {
+        const ws = normalizeWorkspace(tool, r, homes.get(tool) || null);
+        wSlot = wsHash(ws.workspaceKey, wsSalt);
+      }
       requests.push({
         i: requestIdOf(r),
         t: r.time,
@@ -223,6 +236,7 @@ function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [],
         o: r.output || 0,
         cr: r.inputCacheRead || 0,
         cc: r.inputCacheCreation || 0,
+        ...(wSlot ? { w: wSlot } : {}),
         ...(r.inputCacheCreationShort != null || r.inputCacheCreationLong != null
           ? { cs: r.inputCacheCreationShort ?? undefined, cl: r.inputCacheCreationLong ?? undefined }
           : {}),
@@ -367,6 +381,8 @@ function summaryToRecords(summary) {
       inputCacheCreationLong: rq.cl ?? null,
     }, { settings });
     const credits = Number(rq.e) || 0;
+    const slot = rq.w != null && String(rq.w).trim() ? String(rq.w).trim().slice(0, 32) : null;
+    const wsNames = summary.wsNames || {};
     records.push({
       tool,
       time: Number(rq.t) || 0,
@@ -389,6 +405,8 @@ function summaryToRecords(summary) {
       credits,
       nativeId: rq.i ? String(rq.i).slice(0, 200) : null,
       project: null,
+      workspaceKey: slot ? `peer:${slot}` : null,
+      workspaceName: slot ? wsNames[slot] || null : null,
       session: rq.s ? String(rq.s).slice(0, 300) : null,
       sessionHint: null,
       device,

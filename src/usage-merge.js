@@ -49,7 +49,8 @@ function peerMatchesResolved(record, resolved) {
 const { parseListParam, matchesList } = require("./list-filter");
 
 function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, tool, workspace, model, resolved, fxRate, customPrices }) {
-  // Concrete workspace (single or multi) skips peer merge until Phase D requests[].w.
+  // Day-aggregate peer merge has no per-request workspace; concrete peer:ws
+  // filters use mergePeerRequestDetail instead.
   if (!result || (workspace && workspace !== "all")) return null;
   const toolList = parseListParam(tool);
   const modelList = parseListParam(model);
@@ -362,20 +363,49 @@ function mergePeerWorkspaces(result, rows) {
   return [...devices].sort();
 }
 
+function normalizePeerWsKey(key) {
+  const s = String(key || "");
+  if (!s || s === "all") return null;
+  return s.startsWith("peer:") ? s : `peer:${s}`;
+}
+
 /**
- * 筛选同步 v6 请求级对端行（peerRequest===true），不含日汇总合成行。
+ * 筛选同步 v6/v7 请求级对端行（peerRequest===true），不含日汇总合成行。
+ * workspace 支持 peer:<hash> 或逗号多值。
  */
-function filterPeerRequestRows(peerRecords, { device = "all", fromMs = 0, toMs = null, tool = "all", model = "all", resolved = "all" } = {}) {
+function filterPeerRequestRows(peerRecords, {
+  device = "all",
+  fromMs = 0,
+  toMs = null,
+  tool = "all",
+  model = "all",
+  resolved = "all",
+  workspace = "all",
+} = {}) {
+  const toolList = parseListParam(tool);
+  const modelList = parseListParam(model);
+  const resolvedList = parseListParam(resolved);
+  const deviceList = Array.isArray(device) ? device : parseListParam(device);
+  const wsRaw = parseListParam(workspace);
+  const wsKeys = wsRaw ? new Set(wsRaw.map(normalizePeerWsKey).filter(Boolean)) : null;
   const rows = [];
   for (const r of peerRecords || []) {
     if (!r || r.peerRequest !== true) continue;
-    if (device !== "all" && device !== "local" && r.device !== device) continue;
+    if (deviceList) {
+      if (!deviceList.includes(r.device)) continue;
+    } else if (device !== "all" && device !== "local" && r.device !== device) {
+      continue;
+    }
     const t = Number(r.time) || 0;
     if (fromMs && t < fromMs) continue;
     if (toMs && t >= toMs) continue;
-    if (tool !== "all" && r.tool !== tool) continue;
-    if (model !== "all" && r.model !== model && r.modelResolved !== model) continue;
-    if (resolved && resolved !== "all" && !peerMatchesResolved(r, resolved)) continue;
+    if (!matchesList(toolList, r.tool)) continue;
+    if (modelList && !modelList.includes(r.model) && !modelList.includes(r.modelResolved)) continue;
+    if (resolvedList && !resolvedList.some((id) => peerMatchesResolved(r, id))) continue;
+    if (wsKeys) {
+      const key = normalizePeerWsKey(r.workspaceKey);
+      if (!key || !wsKeys.has(key)) continue;
+    }
     rows.push(r);
   }
   rows.sort((a, b) => (Number(b.time) || 0) - (Number(a.time) || 0));
@@ -389,8 +419,8 @@ function shapePeerRequestRow(r) {
     model: r.model,
     modelDisplay: r.modelDisplay || r.model,
     modelResolved: r.modelResolved || r.model,
-    workspaceKey: null,
-    workspaceName: null,
+    workspaceKey: r.workspaceKey || null,
+    workspaceName: r.workspaceName || null,
     inputOther: r.inputOther || 0,
     output: r.output || 0,
     inputCacheRead: r.inputCacheRead || 0,
@@ -416,6 +446,123 @@ function shapePeerRequestRow(r) {
  * 合并本机 recordsPage 与对端 v6 请求级行并分页。
  * peer 集合有界（近 7 天）；本机按需拉取 offset+limit 窗口再合并切片。
  */
+/**
+ * Fill an empty usageQuery-shaped result from peer request-level rows
+ * (Phase D: peer workspace / peer device detail inside the request window).
+ */
+function mergePeerRequestDetail(result, peerRecords, opts = {}) {
+  if (!result) return null;
+  let rows = filterPeerRequestRows(peerRecords, opts);
+  if (opts.startDay) rows = rows.filter((r) => dayKey(r.time) >= opts.startDay);
+  if (opts.endDay) rows = rows.filter((r) => dayKey(r.time) <= opts.endDay);
+  if (!rows.length) return null;
+  const zero = () => ({
+    requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0,
+    costCny: 0, credits: 0, totalTokens: 0, cacheSavedCny: 0,
+  });
+  const acc = zero();
+  const byDay = new Map();
+  const byTool = new Map();
+  const byToolDay = new Map();
+  const byModel = new Map();
+  const byModelDay = new Map();
+  const devices = new Set();
+  for (const r of rows) {
+    const tokens = (r.inputOther || 0) + (r.output || 0) + (r.inputCacheRead || 0) + (r.inputCacheCreation || 0);
+    const add = (target) => {
+      target.requests += 1;
+      target.inputOther += r.inputOther || 0;
+      target.output += r.output || 0;
+      target.inputCacheRead += r.inputCacheRead || 0;
+      target.inputCacheCreation += r.inputCacheCreation || 0;
+      target.costCny += r.costCny || 0;
+      target.credits += r.credits || 0;
+      target.totalTokens += tokens;
+    };
+    add(acc);
+    devices.add(r.device);
+    const day = dayKey(r.time);
+    if (!byDay.has(day)) byDay.set(day, zero());
+    add(byDay.get(day));
+    if (!byTool.has(r.tool)) byTool.set(r.tool, zero());
+    add(byTool.get(r.tool));
+    const td = `${r.tool}\u0000${day}`;
+    if (!byToolDay.has(td)) byToolDay.set(td, zero());
+    add(byToolDay.get(td));
+    const mk = `${r.tool}\u0000${r.model}`;
+    if (!byModel.has(mk)) {
+      byModel.set(mk, {
+        model: r.model,
+        modelDisplay: r.modelDisplay || r.model,
+        modelResolved: r.modelResolved || r.model,
+        tool: r.tool,
+        ...zero(),
+      });
+    }
+    add(byModel.get(mk));
+    const md = `${r.model}\u0000${day}`;
+    if (!byModelDay.has(md)) byModelDay.set(md, zero());
+    add(byModelDay.get(md));
+  }
+  const hit = usageHitRate;
+  acc.cacheHitRate = hit(acc);
+  result.totals = { ...result.totals, ...acc, cacheHitRate: acc.cacheHitRate };
+  result.daily = [...byDay.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    .map(([date, t]) => ({ date, ...t, cacheHitRate: hit(t) }));
+  const tools = [...byTool.entries()]
+    .map(([id, row]) => ({ tool: id, ...row, cacheHitRate: hit(row) }))
+    .sort((a, b) => b.totalTokens - a.totalTokens);
+  result.tools = tools;
+  const dates = result.daily.map((d) => d.date);
+  result.dailyByTool = {
+    dates,
+    totals: result.daily.map((d) => ({
+      date: d.date,
+      totalTokens: d.totalTokens,
+      costCny: d.costCny,
+      requests: d.requests,
+    })),
+    series: tools.map((t) => ({
+      key: t.tool,
+      values: dates.map((date) => (byToolDay.get(`${t.tool}\u0000${date}`) || zero()).totalTokens),
+    })),
+  };
+  const models = [...byModel.values()].sort((a, b) => b.totalTokens - a.totalTokens);
+  result.models = models.map((m) => ({ ...m, cacheHitRate: hit(m) }));
+  const top = models.slice(0, 8);
+  const topKeys = new Set(top.map((m) => m.model));
+  result.dailyByModel = {
+    dates,
+    totals: result.dailyByTool.totals,
+    series: [
+      ...top.map((m) => ({
+        key: m.model,
+        label: m.modelDisplay || m.model,
+        modelDisplay: m.modelDisplay || m.model,
+        values: dates.map((date) => (byModelDay.get(`${m.model}\u0000${date}`) || zero()).totalTokens),
+      })),
+      ...(models.length > top.length
+        ? [{
+            key: "__others__",
+            label: "others",
+            isOthers: true,
+            values: dates.map((date) => {
+              let sum = 0;
+              for (const m of models) {
+                if (topKeys.has(m.model)) continue;
+                sum += (byModelDay.get(`${m.model}\u0000${date}`) || zero()).totalTokens;
+              }
+              return sum;
+            }),
+          }]
+        : []),
+    ],
+  };
+  result.peerMerged = { devices: [...devices].sort(), totals: acc, workspacesIncluded: false, requestDetail: true };
+  return [...devices].sort();
+}
+
 function mergeRecordsPage({
   localPage = null,
   peerRecords = [],
@@ -425,15 +572,16 @@ function mergeRecordsPage({
   tool = "all",
   model = "all",
   resolved = "all",
+  workspace = "all",
   limit = 50,
   offset = 0,
 }) {
   const lim = Math.min(Math.max(1, limit | 0), 500);
   const off = Math.max(0, offset | 0);
-  const includeLocal = device === "all" || device === "local";
+  const includeLocal = device === "all" || device === "local" || (typeof device === "string" && device.includes("local"));
   const includePeer = device !== "local";
   const peer = includePeer
-    ? filterPeerRequestRows(peerRecords, { device, fromMs, toMs, tool, model, resolved }).map(shapePeerRequestRow)
+    ? filterPeerRequestRows(peerRecords, { device, fromMs, toMs, tool, model, resolved, workspace }).map(shapePeerRequestRow)
     : [];
 
   if (!includeLocal) {
@@ -476,6 +624,7 @@ function mergeRecordsPage({
 module.exports = {
   mergePeerUsage,
   mergePeerWorkspaces,
+  mergePeerRequestDetail,
   peerBucketsFromRecords,
   usageHitRate,
   peerMatchesResolved,

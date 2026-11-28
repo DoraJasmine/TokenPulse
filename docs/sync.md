@@ -58,7 +58,7 @@ DoraMonitor 支持把本机用量摘要同步到 SSH 服务器、WebDAV 网盘�
 
 要点：
 
-- `SUMMARY_VERSION = 2`；`buildSummary(device, records, codexQuota)` 生成。旧 v1 摘要仍可读取。
+- 当前写入 `SUMMARY_VERSION = 7`（见下文版本演进）；`buildSummary(...)` 生成。旧 v1–v6 摘要仍可读取。
 - `deviceId` 是 `~/.doramonitor/device-id` 中持久化的随机安装 ID，用于区分同名安装；旧摘要没有该字段时仍可读取。
 - `kind === "event"` 的记录（tool.call 事件）**不进摘要**。
 - 桶内累加四类 token（i/o/cr/cc）、请求数、credits。
@@ -75,13 +75,25 @@ DoraMonitor 支持把本机用量摘要同步到 SSH 服务器、WebDAV 网盘�
 
 拉取到 peer 摘要后，还原成与本地记录同形的"合成记录"参与聚合：
 
-- 时间取**当天本地 12:00**——保证落在正确的日界内，且不影响"最近请求"列表的
-  时序观感。
-- `requests = b.req`：保留原始请求次数（本地记录每条算 1 次，peer 日汇总是
-  N 次，聚合器会尊重记录自带的 requests 值——有测试守护）。
+- **近窗请求级**（v6+ `requests[]`）：逐条还原，时间戳取请求真实 `t`；带 `peerRequest: true`。
+- **窗外日汇总**：时间取**当天本地 12:00**——保证落在正确的日界内。
+- `requests = b.req`：日汇总行保留原始请求次数（本机逐请求行每条算 1 次）。
 - **credits > 0 时 `costCny = 0`**：credits 本身就是计费量，不再估算费用；
   否则用本地价格表 `costForUsage` 正常计价。
 - 记录带 `device` 与 `peer: true` 标记，用于设备页签与过滤。
+- **v7 `requests[].w`**：与 `wsDaily` 同一 `wsSalt` 哈希槽；还原为 `workspaceKey = peer:<w>`、
+  `workspaceName = wsNames[w]`。无 `w` 的旧摘要不进具体工作区筛选（仅 unknown / 日汇总）。
+- 请求窗口 `REQUEST_WINDOW_DAYS = 7`（体积优先；不对全历史逐请求）。
+
+### 3.1 摘要版本演进（写端）
+
+| 版本 | 增量 |
+| --- | --- |
+| v2 | 日汇总 `days` + 额度测算元数据 |
+| v3–v4 | `wsDaily` / `wsNames` / `wsSalt` 工作区日汇总 |
+| v5 | 天×工具×模型耗时聚合（`lat`/`ft`/`dur`） |
+| v6 | 近 7 日 `requests[]` + `requestsDays`（逐请求，无工作区槽） |
+| **v7** | `requests[].w` 工作区哈希槽（短 hex，无明文路径） |
 
 ## 4. SSH 后端
 

@@ -47,7 +47,8 @@ const { loadSettings, saveSettings, toDisplay } = require("./settings");
 const { runSync, peerRecordsCached, peerRequestRecordsCached, syncEnabled, syncConfigured, readSyncState, loadCachedPeers, peerWorkspaceSummaries } = require("./sync");
 const { runBridge, bridgeStatus } = require("./ccswitch-bridge");
 const { toolMeta } = require("./tools/base");
-const { mergePeerUsage, mergePeerWorkspaces, peerBucketsFromRecords, mergeRecordsPage } = require("./usage-merge");
+const { mergePeerUsage, mergePeerWorkspaces, mergePeerRequestDetail, peerBucketsFromRecords, mergeRecordsPage } = require("./usage-merge");
+const { parseListParam, resolveDeviceScope } = require("./list-filter");
 const { detectLocale, messages } = require("./i18n");
 const {
   listSessions,
@@ -546,6 +547,16 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
             })),
           }
         : result.dailyByTool,
+      dailyByModel: result.dailyByModel
+        ? {
+            ...result.dailyByModel,
+            totals: (result.dailyByModel.totals || []).map((row) => ({ ...row, cost: toDisplay(row.costCny, settings) })),
+            series: (result.dailyByModel.series || []).map((s) => ({
+              ...s,
+              valuesCost: (s.valuesCost || []).map((v) => toDisplay(v || 0, settings)),
+            })),
+          }
+        : result.dailyByModel,
       hourlyByTool: result.hourlyByTool
         ? {
             ...result.hourlyByTool,
@@ -566,7 +577,11 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const settings = loadSettings();
     const nowMs = Date.now();
     const toolParam = url.searchParams.get("tool") || "all";
-    const tool = TOOL_IDS().includes(toolParam) ? toolParam : "all";
+    const knownTools = new Set(TOOL_IDS());
+    const toolParts = parseListParam(toolParam);
+    const tool =
+      !toolParts ? "all"
+      : toolParts.filter((id) => knownTools.has(id)).join(",") || "all";
     const workspace = url.searchParams.get("workspace") || "all";
     const model = url.searchParams.get("model") || "all";
     const resolved = url.searchParams.get("resolved") || "all";
@@ -587,7 +602,6 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     } else {
       const range = url.searchParams.get("range") || "30d";
       if (range === "24h") {
-        // Rolling last-24h window: hour-level cells filtered on record time.
         sinceMs = nowMs - 24 * 3600_000;
         startDay = dayKey(sinceMs);
         endDay = dayKey(nowMs);
@@ -596,15 +610,39 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       }
     }
     const deviceParam = url.searchParams.get("device") || "local";
-    const { resolveDeviceScope } = require("./list-filter");
     const deviceScope = resolveDeviceScope(deviceParam);
-    const includeLocal = deviceScope.includeLocal;
+    const wsList = parseListParam(workspace);
+    const peerOnlyWs = Boolean(wsList && wsList.length && wsList.every((w) => String(w).startsWith("peer:")));
+    const localWsParam = peerOnlyWs
+      ? "all"
+      : wsList
+        ? (wsList.filter((w) => !String(w).startsWith("peer:")).join(",") || "all")
+        : workspace;
+    const emptyUsage = () => ({
+      range: { startDay, endDay, singleDay },
+      tool,
+      workspace,
+      model,
+      totals: {
+        requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0,
+        costCny: 0, credits: 0, totalTokens: 0, cacheHitRate: 0, cacheSavedCny: 0,
+      },
+      daily: [],
+      hourly: [],
+      dailyByTool: { dates: [], totals: [], series: [] },
+      dailyByModel: { dates: [], totals: [], series: [] },
+      tools: [],
+      sessions: { total: 0, byTool: {} },
+      models: [],
+      workspaces: [],
+    });
+    const includeLocal = deviceScope.includeLocal && !peerOnlyWs;
     const result = includeLocal
       ? store.usageQuery({
           startDay,
           endDay,
           tool,
-          workspace,
+          workspace: localWsParam,
           model,
           resolved,
           singleDay,
@@ -613,35 +651,22 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
           fxRate: settings.fxRate,
           customPrices: settings.customPrices,
         })
-      : {
-          range: { startDay, endDay, singleDay },
-          tool,
-          workspace,
-          model,
-          totals: {
-            requests: 0,
-            inputOther: 0,
-            output: 0,
-            inputCacheRead: 0,
-            inputCacheCreation: 0,
-            costCny: 0,
-            credits: 0,
-            totalTokens: 0,
-            cacheHitRate: 0,
-            cacheSavedCny: 0,
-          },
-          daily: [],
-          hourly: [],
-          dailyByTool: { dates: [], totals: [], series: [] },
-          tools: [],
-          sessions: { total: 0, byTool: {} },
-          models: [],
-          workspaces: [],
-        };
+      : emptyUsage();
     if (!result) return json(res, 503, { error: "store_unavailable" });
-    // 多设备口径:合并视图与指定对端设备都需并入对端的日汇总;
-    // 指定单个/多个对端时仅聚合对应数据,不混入本机行存（除非 scope 含 local）。
-    if (deviceScope.peerDevice != null && syncEnabled(settings)) {
+    if (peerOnlyWs && syncEnabled(settings)) {
+      const peerDeviceArg = deviceScope.peerDevice == null ? "all" : deviceScope.peerDevice;
+      mergePeerRequestDetail(result, peerRequestRecordsCached(), {
+        device: peerDeviceArg,
+        startDay,
+        endDay,
+        sinceMs,
+        tool,
+        model,
+        resolved,
+        workspace,
+        fromMs: sinceMs || 0,
+      });
+    } else if (deviceScope.peerDevice != null && syncEnabled(settings)) {
       const peerDeviceArg = deviceScope.peerDevice;
       const merged = mergePeerUsage(result, peerRecordsCached(), {
         device: peerDeviceArg,
@@ -649,7 +674,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         endDay,
         sinceMs,
         tool,
-        workspace,
+        workspace: localWsParam,
         model,
         resolved,
         fxRate: settings.fxRate,
@@ -658,7 +683,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       const peerWsDevice =
         typeof peerDeviceArg === "string" ? peerDeviceArg : Array.isArray(peerDeviceArg) ? peerDeviceArg[0] || "all" : "all";
       const wsDevices =
-        model === "all" && workspace === "all" && resolved === "all"
+        model === "all" && localWsParam === "all" && resolved === "all"
           ? mergePeerWorkspaces(result, peerWorkspaceSummaries(peerWsDevice, { startDay, endDay, tool }))
           : null;
       if (merged || wsDevices) {
@@ -696,7 +721,11 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     };
     const settings = loadSettings();
     const toolParam = url.searchParams.get("tool") || "all";
-    const tool = TOOL_IDS().includes(toolParam) ? toolParam : "all";
+    const knownTools = new Set(TOOL_IDS());
+    const toolParts = parseListParam(toolParam);
+    const tool =
+      !toolParts ? "all"
+      : toolParts.filter((id) => knownTools.has(id)).join(",") || "all";
     const deviceParam = url.searchParams.get("device") || "local";
     const workspace = url.searchParams.get("workspace") || "all";
     const model = url.searchParams.get("model") || "all";
@@ -705,13 +734,18 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const toMs = num("to", 0) || null;
     const limit = num("limit", 50);
     const offset = num("offset", 0);
-    const includeLocal = deviceParam === "all" || deviceParam === "local";
-    // 对端工作区暂无请求级字段；选中 peer:* 时本机行存不适用，仅对端设备行。
-    const peerWs = typeof workspace === "string" && workspace.startsWith("peer:");
-    const localWorkspace = peerWs ? "all" : workspace;
+    const deviceScope = resolveDeviceScope(deviceParam);
+    const wsList = parseListParam(workspace);
+    const peerOnlyWs = Boolean(wsList && wsList.length && wsList.every((w) => String(w).startsWith("peer:")));
+    const localWsParam = peerOnlyWs
+      ? "all"
+      : wsList
+        ? (wsList.filter((w) => !String(w).startsWith("peer:")).join(",") || "all")
+        : workspace;
+    const includeLocal = deviceScope.includeLocal && !peerOnlyWs;
 
     let localPage = null;
-    if (includeLocal && !peerWs) {
+    if (includeLocal) {
       if (!store.open()) return json(res, 503, { error: "store_unavailable" });
       const fetchLimit = deviceParam === "all"
         ? Math.min(500, Math.max(limit + offset, limit))
@@ -721,7 +755,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         fromMs,
         toMs,
         tool,
-        workspace: localWorkspace,
+        workspace: localWsParam,
         model,
         resolved,
         limit: fetchLimit,
@@ -733,24 +767,23 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     }
 
     const syncOn = syncEnabled(settings);
-    const peerRows = syncOn && deviceParam !== "local" ? peerRequestRecordsCached() : [];
+    const peerRows = syncOn && deviceScope.peerDevice != null ? peerRequestRecordsCached() : [];
     const page = mergeRecordsPage({
       localPage,
       peerRecords: peerRows,
-      device: peerWs ? (peerRows[0] && peerRows[0].device) || deviceParam : deviceParam,
+      device: deviceScope.peerDevice == null && !includeLocal ? "local" : deviceParam,
       fromMs,
       toMs,
       tool,
       model,
       resolved,
+      workspace: peerOnlyWs || (wsList && wsList.some((w) => String(w).startsWith("peer:"))) ? workspace : "all",
       limit,
-      offset: deviceParam === "all" || peerWs ? offset : 0,
+      offset: deviceParam === "all" || peerOnlyWs ? offset : 0,
     });
-    // peer-only device: mergeRecordsPage already sliced; fix device filter when peerWs
-    if (peerWs) {
-      page.rows = [];
-      page.total = 0;
+    if (peerOnlyWs && !(page.rows || []).length) {
       page.peerWorkspaceNoRequestDetail = true;
+      page.peerWindowDays = 7;
     }
     const rows = (page.rows || []).map((r) => ({
       ...r,

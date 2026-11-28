@@ -14,7 +14,7 @@ test("sync v3: wsDaily hashes workspace keys deterministically and reserves __-s
     { tool: "qoder-cn-cli", time: Date.now(), model: "m", inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0, credits: 3, costCny: 1.5, project: "D:\\work\\demo" },
   ];
   const summary = buildSummary("dev", records, null, [], null, SALT);
-  assert.strictEqual(summary.version, 6);
+  assert.strictEqual(summary.version, 7);
   assert.strictEqual(summary.wsSalt, SALT);
   assert.ok(summary.wsDaily, "wsDaily present");
 
@@ -43,4 +43,35 @@ test("sync v3: without a salt no wsDaily is emitted (v2-compatible)", () => {
   const summary = buildSummary("dev", [{ tool: "t", time: Date.now(), model: "m", credits: 0 }], null, [], null, null);
   assert.strictEqual(summary.wsDaily, undefined);
   assert.strictEqual(summary.wsSalt, undefined);
+});
+
+test("sync v7: requests[] carry hashed workspace slot w aligned with wsDaily", () => {
+  const { summaryToRecords } = require("../src/sync");
+  const now = Date.now();
+  const records = [
+    {
+      tool: "claude-code",
+      time: now,
+      model: "m",
+      inputOther: 10,
+      output: 2,
+      inputCacheRead: 0,
+      inputCacheCreation: 0,
+      credits: 0,
+      project: "D:\\work\\demo",
+      costCny: 0.1,
+    },
+  ];
+  const summary = buildSummary("dev", records, null, [], null, SALT);
+  assert.strictEqual(summary.version, 7);
+  assert.ok(Array.isArray(summary.requests) && summary.requests.length >= 1);
+  const rq = summary.requests[0];
+  assert.ok(rq.w && typeof rq.w === "string" && rq.w.length <= 32, "w slot present");
+  const day = Object.keys(summary.wsDaily)[0];
+  const slots = Object.keys(summary.wsDaily[day]["claude-code"]).filter((k) => k !== "unknown");
+  assert.ok(slots.includes(rq.w), "requests[].w matches wsDaily hash slot");
+  const restored = summaryToRecords(summary);
+  const peerReq = restored.find((r) => r.peerRequest);
+  assert.ok(peerReq);
+  assert.strictEqual(peerReq.workspaceKey, `peer:${rq.w}`);
 });

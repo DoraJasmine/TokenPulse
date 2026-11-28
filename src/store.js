@@ -569,6 +569,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
   const byTool = new Map();
   const byToolDay = new Map();
   const byToolHour = new Map();
+  const byModelDay = new Map();
   const byHour = singleDay || sinceMs ? new Map() : null;
 
   const accCell = (groupMap, key, cell, price) => {
@@ -601,6 +602,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     accCell(byDay, cell.day, cell, price);
     accCell(byTool, cell.tool, cell, price);
     accCell(byToolDay, `${cell.tool}\u0000${cell.day}`, cell, price);
+    accCell(byModelDay, `${cell.model}\u0000${cell.day}`, cell, price);
     if (sinceMs && byHour) accCell(byHour, `${cell.day}\u0000${String(cell.hour).padStart(2, "0")}`, cell, price);
     if (sinceMs) accCell(byToolHour, `${cell.tool}\u0000${cell.day}\u0000${String(cell.hour).padStart(2, "0")}`, cell, price);
 
@@ -772,6 +774,49 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
       }),
     })),
   };
+  // Top models for insight trend (same date axis as dailyByTool).
+  const modelRows = [...byModel.values()].sort((a, b) => b.totalTokens - a.totalTokens);
+  const TOP_MODELS = 8;
+  const topModels = modelRows.slice(0, TOP_MODELS);
+  const topModelKeys = new Set(topModels.map((m) => m.model));
+  const dailyByModel = {
+    dates,
+    totals: dailyByTool.totals,
+    series: [
+      ...topModels.map((m) => ({
+        key: m.model,
+        label: m.modelDisplay || m.model,
+        modelDisplay: m.modelDisplay || m.model,
+        values: dates.map((date) => {
+          const row = byModelDay.get(`${m.model}\u0000${date}`);
+          return row ? row.totalTokens : 0;
+        }),
+        valuesCost: dates.map((date) => {
+          const row = byModelDay.get(`${m.model}\u0000${date}`);
+          return row ? row.costCny : 0;
+        }),
+      })),
+      ...(modelRows.length > TOP_MODELS
+        ? [
+            {
+              key: "__others__",
+              label: "others",
+              modelDisplay: "others",
+              isOthers: true,
+              values: dates.map((date) => {
+                let sum = 0;
+                for (const m of modelRows) {
+                  if (topModelKeys.has(m.model)) continue;
+                  const row = byModelDay.get(`${m.model}\u0000${date}`);
+                  if (row) sum += row.totalTokens;
+                }
+                return sum;
+              }),
+            },
+          ]
+        : []),
+    ],
+  };
   // 24h 滚动窗口的按工具小时序列(与 hourly 的 label 对齐)。
   let hourlyByTool = null;
   if (sinceMs) {
@@ -806,6 +851,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     daily,
     hourly,
     dailyByTool,
+    dailyByModel,
     hourlyByTool,
     tools,
     sessions: sessionCounts(filters),
