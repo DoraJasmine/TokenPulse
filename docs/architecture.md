@@ -62,7 +62,7 @@
 | UI 基建 | Radix UI（Dialog/Select/Tabs/Slot）+ CVA + lucide 图标 + framer-motion | shadcn 风格 |
 | TOML | `smol-toml` | 读写 Kimi Code 的 `config.toml` |
 | 解压 | `zlib.zstd*`（Node 原生）→ `fzstd`（纯 JS 回退） | Codex `.zst` / dsh `.zstd` |
-| SQLite | `node:sqlite`（Node 22.5+）→ `sqlite3` CLI shim 回退 | ZCode / QoderCN 只读查询 |
+| SQLite | `node:sqlite`（**Node 22.13+** 免实验 flag；更早 22.5+ 需 flag）→ `sqlite3` CLI shim 回退 | ZCode / QoderCN 只读查询 |
 | 测试 | Node 内置 test runner（`node --test`） | `npm test`，无第三方框架 |
 
 **两种运行形态，同一套前端**：
@@ -255,9 +255,10 @@ DoraMonitor/
 │  ├─ data/builtin-catalog.json   # models.dev 离线快照
 │  └─ tools/                 # 11 个工具的数据采集器
 ├─ web/                      # 前端源码（Vite root）
-│  ├─ src/App.jsx            # SPA 主壳 + 用量页
-│  ├─ src/pages/             # HomePage（总览）/ QuotaDetailsPage / PricesPage / SyncSettingsPage
-│  ├─ src/components/        # DailyBars / Heatmap / QuotaCard + usage/*（总览页图表）+ ui/
+│  ├─ src/App.jsx            # SPA 壳：导航、主题/语言、summary、路由
+│  ├─ src/pages/             # HomePage / UsageInsightsPage / QuotaDetailsPage / PricesPage / SyncSettingsPage
+│  ├─ src/components/        # Heatmap / QuotaCard / quota/QuotaWindowBar + usage/*（ProviderAreaChart 等）+ ui/
+│  ├─ src/_archive/          # 已淘汰组件（勿再 import）
 │  ├─ src/lib/backend.js     # HTTP ↔ Tauri 双通道数据层
 │  └─ public-assets/         # favicon
 ├─ dist/                     # 构建产物（随 npm 包分发）

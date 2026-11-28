@@ -96,14 +96,15 @@ doramonitor --help                Show all options
 
 ## Features
 
-- **Overview homepage** (T3 Code style): 24h/7/30/90-day windows, cost/token/limits metrics, per-provider ranking (brand icons + cache hit rates), stacked per-provider area chart, cache savings, and tokens-by-type bar.
-- Today, 7-day, 30-day, and all-time usage, model statistics, 7/30-day trends, and 7/30-day or annual heatmaps.
+- **Overview homepage** (T3 Code style): five time ranges **today / past 24h / 7d / 30d / all** (shared cross-page filters with Insights), cost/token/limits metrics, per-tool ranking (brand icons + cache hit rates), stacked area chart, cache savings, and tokens-by-type bar.
+- **Insights**: multi-select tool/device/workspace/model; heatmap + daily trend (by model or by tool); click a day to filter request/tool/model tables; model-row drill-down and CSV export.
+- **Chart window capped at 90 local calendar days**: on “all”, heat/trend show the latest 90 days; KPIs, tables, and overview totals stay full-history.
 - Input, output, cache-read, and cache-write tokens with per-model cache hit rates.
 - Official-price links, custom prices, USD/CNY display, and a single internal CNY ledger.
-- Kimi and Codex quota cards with per-account home visibility controls and clearly marked equivalent-capacity estimates.
+- Kimi/Codex/Antigravity quota windows with per-account home visibility and clearly marked equivalent-capacity estimates.
 - Kimi quota can be read via a Kimi Code Console API key (`sk-kimi-...`) — no active Kimi Code login required.
 - Cross-client model attribution, optional client-only estimation switches, and detailed history on `/quota`.
-- Workspace usage statistics and filtering (labeled by source machine and tools), date/model drill-down details, and CSV export of model stats.
+- Workspace usage with source-machine labels; sync protocol **v7** peer workspace request detail.
 - Kimi session/workspace management with secret-redacting previews.
 - A `/sync` settings page for optional SSH/WebDAV/local-directory synchronization, with configuration and recent-result status, peer devices, and minute-level quota-usage buckets.
 

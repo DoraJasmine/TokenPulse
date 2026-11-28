@@ -40,7 +40,7 @@ DoraMonitor 支持 11 个 AI 编码工具。本文逐一说明各工具采集器
   `meta.filesReread` 表示本次实际重读的文件数。`collect.invalidate()`（设置
   变更、会话移动）会清空这些缓存以保证费用重算。
 - home 展开：支持 `~`、`~/`、`~\` 与 Windows `%VAR%` 环境变量。
-- SQLite 只读：优先 `node:sqlite`（Node 22.5+ 的 `DatabaseSync`，`readOnly: true`），
+- SQLite 只读：优先 `node:sqlite`（**Node 22.13+** 的 `DatabaseSync`，`readOnly: true`），
   否则回退 `sqlite3` CLI（`-readonly -json`，参数绑定，30s 超时）；两者皆无则报
   "No SQLite backend"。
 - 缓存命中计费比例、费用计算统一由 `pricing.js` 完成（见[计价体系](./pricing.md)）。

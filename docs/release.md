@@ -39,6 +39,14 @@ npm install --prefix "$SMOKE" ./doramonitor-<version>.tgz
 
 Windows 使用 `npm install --prefix .tmp/smoke ./doramonitor-<version>.tgz`，入口位于 `.tmp/smoke/node_modules/.bin/doramonitor`。隔离目录安装不会改动现有全局命令。
 
+## 3. 发版清单（建议顺序）
+
+1. 对齐 `CHANGELOG.md` 与用户可见行为；必要时刷新 `assets/screenshot.png`（注意隐私：勿露出真实 cwd / 账号）。
+2. 跑通 §1 门禁（`npm test` + `npm run build`；`prepack` 也会再跑一遍）。
+3. bump `package.json` / `package-lock.json` 版本号并单独 commit。
+4. `git push` → 打 annotated tag → `gh release create`（见 §4）。
+5. 维护者明确要求时再 `npm publish`（见 §5）；未登录 registry 时先 `npm login`。
+
 ## 4. GitHub Release（自更新探测数据源）
 
 看板的新版本探测读取 `api.github.com/repos/DoraJasmine/DoraMonitor/releases/latest`（限额耗尽时回退解析 releases 页面 302）。`/releases/latest` 只返回**非预发布、非草稿**的 Release，且必须先 push 版本号 bump 的提交（源码部署的自更新走 `git fetch`）：
