@@ -15,9 +15,13 @@ desktop/src-tauri/gen/
 /start-doramonitor.bat
 
 # 本地私人文件（开源仓库不入库）
+/local/
 /待办.md
 /待办2.md
+/待办.txt
 /开源计划.md
 /DoraMonitor.lnk
 /.tmp/
+/.tmp-*
+/.zcode/
 /.graphflow/
