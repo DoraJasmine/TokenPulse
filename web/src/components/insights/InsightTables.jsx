@@ -38,11 +38,12 @@ export function InsightTables({
   toolById,
   loading,
   peerWorkspaceNoDetail,
+  onSelectModel,
 }) {
   const [tab, setTab] = useState("logs");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [logState, setLogState] = useState({ rows: [], total: 0, loading: false, note: null });
+  const [logState, setLogState] = useState({ rows: [], total: 0, loading: false, note: null, error: null });
 
   const toolCount = tools.length;
   const modelCount = models.length;
@@ -56,7 +57,7 @@ export function InsightTables({
     let alive = true;
     const { from, to } = rangeBounds(range, Date.now(), dayFilter);
     const offset = (page - 1) * pageSize;
-    setLogState((s) => ({ ...s, loading: true }));
+    setLogState((s) => ({ ...s, loading: true, error: null }));
     fetchUsageRecords({
       from,
       to,
@@ -73,6 +74,7 @@ export function InsightTables({
           rows: d.rows || [],
           total: d.total || 0,
           loading: false,
+          error: null,
           note: d.peerWorkspaceNoRequestDetail
             ? t("peerWsNoRequestDetail")
             : d.peerWindowDays
@@ -80,9 +82,15 @@ export function InsightTables({
               : null,
         });
       })
-      .catch(() => {
+      .catch((e) => {
         if (!alive) return;
-        setLogState({ rows: [], total: 0, loading: false, note: null });
+        setLogState({
+          rows: [],
+          total: 0,
+          loading: false,
+          note: null,
+          error: e?.message || t("usageFetchFailed"),
+        });
       });
     return () => {
       alive = false;
@@ -144,7 +152,12 @@ export function InsightTables({
             </Select>
           ) : null}
         </div>
-        {tab === "logs" && (logState.note || peerWorkspaceNoDetail) ? (
+        {tab === "logs" && logState.error ? (
+          <CardDescription className="mt-2 text-destructive" role="alert">
+            {logState.error}
+          </CardDescription>
+        ) : null}
+        {tab === "logs" && !logState.error && (logState.note || peerWorkspaceNoDetail) ? (
           <CardDescription className="mt-2">
             {peerWorkspaceNoDetail ? t("peerWsNoRequestDetail") : logState.note}
           </CardDescription>
@@ -347,7 +360,28 @@ export function InsightTables({
                   </TableRow>
                 ) : (
                   sortedModels.map((row, i) => (
-                    <TableRow key={`${row.model}-${row.tool || ""}-${i}`}>
+                    <TableRow
+                      key={`${row.model}-${row.tool || ""}-${i}`}
+                      className={onSelectModel ? "cursor-pointer" : undefined}
+                      tabIndex={onSelectModel ? 0 : undefined}
+                      role={onSelectModel ? "button" : undefined}
+                      aria-label={
+                        onSelectModel
+                          ? fill(t("viewModelHistory"), { model: modelLabel(row) })
+                          : undefined
+                      }
+                      onKeyDown={
+                        onSelectModel
+                          ? (e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                onSelectModel(row.model);
+                              }
+                            }
+                          : undefined
+                      }
+                      onClick={onSelectModel ? () => onSelectModel(row.model) : undefined}
+                    >
                       <TableCell className="max-w-[280px]">
                         <div className="flex min-w-0 flex-col gap-0.5">
                           <span className="truncate font-medium">{modelLabel(row)}</span>

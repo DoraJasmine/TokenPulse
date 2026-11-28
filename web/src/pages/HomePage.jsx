@@ -85,6 +85,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
   const [prefs, setPrefs] = useState(() => prefsFromShared(loadFilterPrefs()));
   const [toolsMeta, setToolsMeta] = useState(null);
   const [data, setData] = useState(null);
+  const [fetchError, setFetchError] = useState(null);
   const [loading, setLoading] = useState(true);
   const seq = useRef(0);
 
@@ -150,20 +151,23 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
       setLoading(true);
     }
     const s = ++seq.current;
+    setFetchError(null);
     fetchUsageQuery(params)
       .then((d) => {
         usageQueryCache.set(key, d);
         if (seq.current !== s) return;
         setData(d);
+        setFetchError(null);
         setLoading(false);
       })
-      .catch(() => {
+      .catch((e) => {
         if (seq.current !== s) return;
         if (!cached) setData(null);
+        setFetchError(e?.message || t("usageFetchFailed"));
         setLoading(false);
       });
     return undefined;
-  }, [prefs.range, toolParam, deviceParam, isLimits, quotaRefreshSignal]);
+  }, [prefs.range, toolParam, deviceParam, isLimits, quotaRefreshSignal, t]);
 
   const money = useMemo(
     () => ({
@@ -313,6 +317,11 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
         </div>
       ) : null}
 
+      {fetchError && !isLimits ? (
+        <div className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive" role="alert">
+          {fetchError}
+        </div>
+      ) : null}
       {isLimits ? (
         <LimitsSection
           t={t}

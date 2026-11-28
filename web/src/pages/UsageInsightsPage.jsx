@@ -49,10 +49,7 @@ import {
   sliceChartBundle,
   sliceDailyRows,
 } from "@/lib/time-range";
-import { patchFilterPrefs } from "@/lib/filter-prefs";
-import { FilterMultiSelect } from "@/components/FilterMultiSelect";
-import { ProviderMark } from "@/components/usage/ProviderMark";
-import { ModelMark } from "@/components/usage/ModelMark";
+import { UsageFilterBar } from "@/components/usage/UsageFilterBar";
 import { modelLabel } from "@/lib/labels";
 
 const RANGE_KEYS = RANGE_PRESETS;
@@ -531,168 +528,58 @@ export function UsageInsightsPage({
         </div>
       ) : null}
 
-      {/* Compact filter menus (tool / device / range / workspace / model) */}
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        {availableTools.length > 0 ? (
-          <FilterMultiSelect
-            allLabel={t("toolAll")}
-            ariaLabel={t("tool")}
-            triggerClassName="w-[180px]"
-            value={toolsSel}
-            onChange={(tools) => setFilterPrefs(patchFilterPrefs({ tools }))}
-            options={availableTools.map((x) => {
-              const row = (usageData?.tools || byTool || []).find((r) => (r.id || r.tool) === x.id);
-              return {
-                value: x.id,
-                label: x.label,
-                icon: <ProviderMark tool={x.id} label={x.label} color={x.color} size={14} />,
-                tokens: row?.totalTokens,
-              };
-            })}
-          />
-        ) : null}
-
-        {syncInfo.enabled && devices.length > 0 ? (
-          <FilterMultiSelect
-            allLabel={t("deviceMerged")}
-            ariaLabel={t("device")}
-            triggerClassName="w-[160px]"
-            value={devicesSel}
-            onChange={(devices) => setFilterPrefs(patchFilterPrefs({ devices }))}
-            options={[
-              { value: "local", label: t("deviceLocal") },
-              ...devices
-                .filter((d) => d.peer)
-                .map((d) => ({ value: d.id, label: d.label })),
-            ]}
-          />
-        ) : null}
-
-        <Select value={range} onValueChange={setRange}>
-          <SelectTrigger className="w-[120px]" aria-label={t("filterRange")}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {RANGE_KEYS.map((r) => (
-              <SelectItem key={r.value} value={r.value}>
-                {t(r.labelKey)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        {storeEnabled ? (
-          <>
-            <FilterMultiSelect
-              allLabel={t("wsAll")}
-              ariaLabel={t("filterWorkspace")}
-              triggerClassName="w-[200px]"
-              searchable
-              value={workspacesSel}
-              onChange={(workspaces) => setFilterPrefs(patchFilterPrefs({ workspaces }))}
-              options={wsOptions.map((w) => ({
-                value: w.workspaceKey,
-                label: wsName(w.workspaceKey),
-                meta: w.workspaceKey.startsWith("peer:")
-                  ? w.device || t("devicePeer")
-                  : t("deviceLocal"),
-                tokens: w.totalTokens,
-              }))}
-            />
-            <FilterMultiSelect
-              allLabel={t("allModels")}
-              ariaLabel={t("filterModel")}
-              triggerClassName="w-[200px]"
-              searchable
-              value={modelsSel}
-              onChange={(models) => setFilterPrefs(patchFilterPrefs({ models }))}
-              options={modelOptions.map((m) => {
-                const row = (usageData?.models || stats.models || []).find((r) => r.model === m);
-                return {
-                  value: m,
-                  label: m,
-                  icon: <ModelMark model={m} size={14} />,
-                  tokens: row?.totalTokens,
-                };
-              })}
-            />
-          </>
-        ) : null}
-
-        {dayFilter ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            className="gap-1.5"
-            onClick={() => setDayFilter(null)}
-            title={t("clearDayFilter")}
-          >
-            {fill(t("dayFilterChip"), { d: String(dayFilter).slice(5) })}
-            <span aria-hidden>×</span>
-          </Button>
-        ) : null}
-
-        {wsActive || modelActive || dayFilter || toolsSel.length || devicesSel.length ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-muted-foreground"
-            onClick={() => {
-              setFilterPrefs(patchFilterPrefs({ tools: [], devices: [], workspaces: [], models: [] }));
-              setDayFilter(null);
-            }}
-          >
-            {t("clearFilters")}
-          </Button>
-        ) : null}
-
-        <div className="flex-1" />
-
-        {syncInfo.enabled ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-muted-foreground"
-            disabled={syncing}
-            onClick={async () => {
-              setSyncing(true);
-              setSyncMessage(null);
-              try {
-                const result = await syncNow();
-                const problem = result.uploadError || result.error;
-                if (problem) {
-                  const text = fill(t("syncFailed"), { reason: problem });
-                  setSyncMessage({ kind: "error", text });
-                  toast.error(text);
-                } else {
-                  const text = fill(t("syncComplete"), { n: (result.peers || []).length });
-                  setSyncMessage({ kind: "success", text });
-                  toast.success(text);
-                }
-                await loadSummary({ refresh: true });
-              } catch (e) {
-                const text = fill(t("syncFailed"), { reason: e.message || String(e) });
-                setSyncMessage({ kind: "error", text });
-                toast.error(text);
-              } finally {
-                setSyncing(false);
-              }
-            }}
-          >
-            {syncing ? t("syncing") : t("syncNow")}
-          </Button>
-        ) : null}
-
-        <Button
-          variant="secondary"
-          size="sm"
-          className="text-xs"
-          disabled={!visibleModels.length}
-          onClick={exportModelsCsv}
-        >
-          {t("exportCsv")}
-        </Button>
-      </div>
+      <UsageFilterBar
+        t={t}
+        range={range}
+        setRange={setRange}
+        toolsSel={toolsSel}
+        devicesSel={devicesSel}
+        workspacesSel={workspacesSel}
+        modelsSel={modelsSel}
+        setFilterPrefs={setFilterPrefs}
+        availableTools={availableTools}
+        byTool={byTool}
+        usageTools={usageData?.tools}
+        usageModels={usageData?.models}
+        statsModels={stats.models}
+        modelOptions={modelOptions}
+        devices={devices}
+        syncInfo={syncInfo}
+        storeEnabled={storeEnabled}
+        wsOptions={wsOptions}
+        wsName={wsName}
+        dayFilter={dayFilter}
+        setDayFilter={setDayFilter}
+        wsActive={wsActive}
+        modelActive={modelActive}
+        syncing={syncing}
+        canExport={!!visibleModels.length}
+        onExportCsv={exportModelsCsv}
+        onSync={async () => {
+          setSyncing(true);
+          setSyncMessage(null);
+          try {
+            const result = await syncNow();
+            const problem = result.uploadError || result.error;
+            if (problem) {
+              const text = fill(t("syncFailed"), { reason: problem });
+              setSyncMessage({ kind: "error", text });
+              toast.error(text);
+            } else {
+              const text = fill(t("syncComplete"), { n: (result.peers || []).length });
+              setSyncMessage({ kind: "success", text });
+              toast.success(text);
+            }
+            await loadSummary({ refresh: true });
+          } catch (e) {
+            const text = fill(t("syncFailed"), { reason: e.message || String(e) });
+            setSyncMessage({ kind: "error", text });
+            toast.error(text);
+          } finally {
+            setSyncing(false);
+          }
+        }}
+      />
 
       {toolNote ? (
         <div className="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-warning">
@@ -962,6 +849,7 @@ export function UsageInsightsPage({
           peerWorkspaceNoDetail={
             peerSelected && !(usageData?.peerMerged?.requestDetail || (usageData?.models || []).length)
           }
+          onSelectModel={openModelHistory}
         />
       ) : null}
 
