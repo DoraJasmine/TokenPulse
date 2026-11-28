@@ -454,7 +454,13 @@ export default function App() {
       </header>
 
       {page === "home" ? (
-        <HomePage t={t} locale={locale} moneyCfg={moneyCfg} quotaRefreshSignal={quotaRefreshSignal} />
+        <HomePage
+          t={t}
+          locale={locale}
+          moneyCfg={moneyCfg}
+          quotaRefreshSignal={quotaRefreshSignal}
+          hiddenQuotaCards={settings.dashboard?.hiddenQuotaCards || []}
+        />
       ) : null}
 
       {page === "quota" ? (

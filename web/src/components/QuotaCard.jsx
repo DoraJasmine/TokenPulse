@@ -12,40 +12,8 @@ import { getCachedAccounts, getCachedQuota, setCachedAccounts, setCachedQuota } 
 import { fill } from "@/i18n";
 import { fmtTokens } from "@/format";
 import { cn } from "@/lib/utils";
-
-function countdown(targetIso, nowMs) {
-  const t = Date.parse(targetIso);
-  if (!Number.isFinite(t)) return null;
-  const diff = Math.max(0, t - nowMs);
-  const mins = Math.round(diff / 60000);
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.floor(mins / 60);
-  const rem = mins % 60;
-  if (hrs < 48) return rem ? `${hrs}h ${rem}m` : `${hrs}h`;
-  return `${Math.floor(hrs / 24)}d ${hrs % 24}h`;
-}
-
-const REASON_KEY = {
-  token_expired: "quotaTokenExpired",
-  no_credentials: "quotaTokenExpired",
-  hub_not_running: "antigravityQuotaHubDown",
-  hub_not_found: "antigravityQuotaHubDown",
-  service_unavailable: "antigravityQuotaHubDown",
-};
-
-function windowLabel(w, t) {
-  if (w?.label) return w.label;
-  return w?.kind === "session" ? t("quota5h") : t("quotaWeekly");
-}
-
-function windowKey(w, index = 0) {
-  return w?.bucketId || `${w?.kind || "w"}:${w?.label || index}`;
-}
-
-function sortWindows(windows) {
-  const rank = (w) => (w?.kind === "session" ? 0 : w?.kind === "weekly" ? 1 : 2);
-  return [...(windows || [])].sort((a, b) => rank(a) - rank(b) || String(a?.label || "").localeCompare(String(b?.label || "")));
-}
+import { QuotaWindowBar } from "@/components/quota/QuotaWindowBar";
+import { formatCny, reasonText, sortWindows } from "@/lib/quota-shared";
 
 const CALIBRATION_ERROR_KEY = {
   calibration_exists: "calibrationErrorExists",
@@ -77,15 +45,6 @@ function formatDate(value, locale) {
     second: "2-digit",
     hour12: false,
   });
-}
-
-function formatCny(value, locale) {
-  if (!Number.isFinite(value)) return "—";
-  const formatted = new Intl.NumberFormat(locale === "zh" ? "zh-CN" : "en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(value);
-  return locale === "zh" ? `¥${formatted}` : `CNY ${formatted}`;
 }
 
 function formatRange(startIso, endIso, locale) {
@@ -595,12 +554,7 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
   };
 
   const windows = quota?.windows || [];
-  const reasonKey = REASON_KEY[quota?.reason];
-  const reasonText = reasonKey
-    ? t(reasonKey)
-    : (quota?.reason || "").startsWith("http_")
-      ? `HTTP ${quota.reason.slice(5)}`
-      : quota?.reason || "—";
+  const unavailableReason = reasonText(quota, t);
   const i18n = TOOL_I18N[tool] || TOOL_I18N["kimi-code"];
 
   return (
@@ -657,41 +611,12 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
         ) : !quota ? (
           <div className="py-2 text-sm text-muted-foreground">{t("quotaNoUsage")}</div>
         ) : !quota.available ? (
-          <div className="py-2 text-sm text-muted-foreground">{fill(t("quotaUnavailable"), { reason: reasonText })}</div>
+          <div className="py-2 text-sm text-muted-foreground">{fill(t("quotaUnavailable"), { reason: unavailableReason })}</div>
         ) : (
           <div className="grid gap-2 sm:grid-cols-2">
-            {sortWindows(windows).map((w, index) => {
-              const used = Math.round(w.usedPercent);
-              const remainingPercent = Math.max(0, Math.min(100, 100 - used));
-              const remaining = countdown(w.resetsAt, Date.now());
-              const label = windowLabel(w, t);
-              const barColor =
-                remainingPercent <= 20 ? "bg-destructive" : remainingPercent <= 50 ? "bg-warning" : "bg-success";
-              return (
-                <div key={windowKey(w, index)} className="space-y-1.5 rounded-lg border border-border/60 bg-card/60 px-3 py-2.5">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="truncate text-sm font-medium">{label}</span>
-                    <span className="num text-lg font-semibold tracking-tight">
-                      {remainingPercent}%
-                      <span className="ml-1 text-xs font-normal text-muted-foreground">{t("quotaRemaining")}</span>
-                    </span>
-                  </div>
-                  <div
-                    className="h-2 overflow-hidden rounded-full bg-secondary"
-                    role="progressbar"
-                    aria-label={label}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={remainingPercent}
-                  >
-                    <div className={cn("h-full rounded-full transition-[width] duration-300", barColor)} style={{ width: `${remainingPercent}%` }} />
-                  </div>
-                  <div className="text-[11px] text-muted-foreground">
-                    {w.resetsAt ? fill(t("quotaResetsIn"), { t: remaining || "—" }) : "\u00a0"}
-                  </div>
-                </div>
-              );
-            })}
+            {sortWindows(windows).map((w, index) => (
+              <QuotaWindowBar key={`${tool}-${index}`} window={w} t={t} variant="card" index={index} />
+            ))}
           </div>
         )}
         {detail && tool === "kimi-code" && (

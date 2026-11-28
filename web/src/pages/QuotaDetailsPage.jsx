@@ -1,47 +1,17 @@
 import React, { useEffect, useRef, useState } from "react";
 import { QuotaToolCards } from "@/components/QuotaCard";
 import { ProviderMark } from "@/components/usage/ProviderMark";
+import { QuotaWindowBar } from "@/components/quota/QuotaWindowBar";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { fetchQuota, fetchQuotaAccounts, fetchTools } from "@/lib/backend";
-import { getCachedQuota, setCachedAccounts, setCachedQuota } from "@/lib/quota-cache";
+import { fetchQuota, fetchTools } from "@/lib/backend";
+import { setCachedQuota } from "@/lib/quota-cache";
 import { fill } from "@/i18n";
 import { cn } from "@/lib/utils";
-
-const QUOTA_TOOLS = [
-  { tool: "kimi-code", titleKey: "quotaTitle" },
-  { tool: "codex", titleKey: "codexQuotaTitle" },
-  { tool: "antigravity", titleKey: "antigravityQuotaTitle" },
-];
+import { QUOTA_TOOLS, formatCny, reasonText, sortWindows } from "@/lib/quota-shared";
+import { loadQuotaLiteOverview } from "@/lib/quota-lite-overview";
 
 const TAB_OVERVIEW = "overview";
-
-const REASON_KEY = {
-  token_expired: "quotaTokenExpired",
-  no_credentials: "quotaTokenExpired",
-  hub_not_running: "antigravityQuotaHubDown",
-  hub_not_found: "antigravityQuotaHubDown",
-  service_unavailable: "antigravityQuotaHubDown",
-};
-
-function windowLabel(w, t) {
-  if (w?.label) return w.label;
-  return w?.kind === "session" ? t("quota5h") : t("quotaWeekly");
-}
-
-function sortWindows(windows) {
-  const rank = (w) => (w?.kind === "session" ? 0 : w?.kind === "weekly" ? 1 : 2);
-  return [...(windows || [])].sort((a, b) => rank(a) - rank(b) || String(a?.label || "").localeCompare(String(b?.label || "")));
-}
-
-function formatCny(value, locale) {
-  if (!Number.isFinite(value)) return "—";
-  const formatted = value.toLocaleString(locale === "zh" ? "zh-CN" : "en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return locale === "zh" ? `¥${formatted}` : `CNY ${formatted}`;
-}
 
 function preferredEstimate(capacity, window) {
   if (!capacity?.targets) return null;
@@ -52,38 +22,7 @@ function preferredEstimate(capacity, window) {
 }
 
 async function loadOverviewLite(t) {
-  return Promise.all(
-    QUOTA_TOOLS.map(async ({ tool, titleKey }) => {
-      let accounts = [];
-      try {
-        accounts = (await fetchQuotaAccounts(tool)).accounts || [];
-      } catch {
-        accounts = [];
-      }
-      setCachedAccounts(tool, accounts);
-      if (!accounts.length) accounts = [{ accountKey: null, label: null }];
-      const quotas = await Promise.all(
-        accounts.slice(0, 2).map(async (a) => {
-          try {
-            const cached = getCachedQuota(tool, a.accountKey, true);
-            let quota = cached;
-            if (!quota) {
-              quota = await fetchQuota(false, tool, null, a.accountKey, { lite: true });
-              setCachedQuota(tool, a.accountKey, true, quota);
-            } else {
-              fetchQuota(false, tool, null, a.accountKey, { lite: true })
-                .then((fresh) => setCachedQuota(tool, a.accountKey, true, fresh))
-                .catch(() => {});
-            }
-            return { accountKey: a.accountKey, label: a.label || null, quota };
-          } catch {
-            return { accountKey: a.accountKey, label: a.label || null, quota: null };
-          }
-        })
-      );
-      return { tool, titleKey, title: t(titleKey), quotas };
-    })
-  );
+  return loadQuotaLiteOverview({ t, accountLimit: 2, useCache: true });
 }
 
 /** Enrich overview rows with capacity estimates (slow path). */
@@ -186,33 +125,26 @@ export default function QuotaDetailsPage({ t, locale, onSettingsChanged }) {
                         ) : (
                           usable.map(({ accountKey, label, quota }) => {
                             const display = sortWindows(quota?.windows || []).slice(0, 4);
-                            const reasonKey = REASON_KEY[quota?.reason];
-                            const reasonText = reasonKey
-                              ? t(reasonKey)
-                              : (quota?.reason || "").startsWith("http_")
-                                ? `HTTP ${quota.reason.slice(5)}`
-                                : quota?.reason || "—";
+                            const unavailable = reasonText(quota, t);
                             const sessionEst = preferredEstimate(quota?.capacity, "session");
                             const weeklyEst = preferredEstimate(quota?.capacity, "weekly");
                             return (
                               <div key={accountKey || "default"} className="space-y-1">
                                 {usable.length > 1 && label ? <div className="t-caption">{label}</div> : null}
                                 {quota && !quota.available ? (
-                                  <div className="text-xs text-muted-foreground">{fill(t("quotaUnavailable"), { reason: reasonText })}</div>
+                                  <div className="text-xs text-muted-foreground">{fill(t("quotaUnavailable"), { reason: unavailable })}</div>
                                 ) : (
                                   <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
-                                    {display.map((w) => {
-                                      const remaining = Math.max(0, Math.min(100, 100 - Math.round(w.usedPercent)));
-                                      return (
-                                        <span key={w.bucketId || w.kind || w.label} className="inline-flex items-center gap-1.5 text-xs">
-                                          <span className="text-muted-foreground whitespace-nowrap">{windowLabel(w, t)}</span>
-                                          <span className="num font-medium tabular-nums">{remaining}%</span>
-                                          <span className="inline-block h-1.5 w-12 overflow-hidden rounded-full bg-muted sm:w-14" aria-hidden>
-                                            <span className="block h-full rounded-full" style={{ width: `${remaining}%`, background: color }} />
-                                          </span>
-                                        </span>
-                                      );
-                                    })}
+                                    {display.map((w, index) => (
+                                      <QuotaWindowBar
+                                        key={w.bucketId || w.kind || w.label || index}
+                                        window={w}
+                                        t={t}
+                                        variant="compact"
+                                        color={color}
+                                        index={index}
+                                      />
+                                    ))}
                                     <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
                                       <span className="text-muted-foreground">{t("capacityTitle")}</span>
                                       <span className="num tabular-nums">

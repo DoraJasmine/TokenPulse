@@ -1,8 +1,7 @@
-import React, { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ProviderAreaChart } from "@/components/usage/ProviderAreaChart";
 import { ShareBar } from "@/components/usage/ShareBar";
 import { ProviderMark } from "@/components/usage/ProviderMark";
-import { fetchQuota, fetchQuotaAccounts } from "@/lib/backend";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -29,6 +28,9 @@ import { cn } from "@/lib/utils";
 import { RANGE_PRESETS } from "@/lib/time-range";
 import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs, toApiList } from "@/lib/filter-prefs";
 import { FilterMultiSelect } from "@/components/FilterMultiSelect";
+import { QuotaWindowBar } from "@/components/quota/QuotaWindowBar";
+import { reasonText, sortWindows } from "@/lib/quota-shared";
+import { loadQuotaLiteOverview } from "@/lib/quota-lite-overview";
 
 /**
  * T3Code 风格的用量统计首页(学习 pingdotgg/t3code UsagePage 布局):
@@ -53,38 +55,14 @@ function usageCacheKey({ range, tool, device }) {
   return `${range}|${tool}|${device}`;
 }
 
-async function loadLimitsEntries() {
+async function loadLimitsEntries(t) {
   const now = Date.now();
   if (limitsCache.entries && now - limitsCache.at < LIMITS_CACHE_TTL_MS) {
     return limitsCache.entries;
   }
   if (limitsCache.inflight) return limitsCache.inflight;
   limitsCache.inflight = (async () => {
-    const rows = await Promise.all(
-      LIMIT_TOOLS.map(async ({ tool, titleKey, hintKey }) => {
-        let accounts = [];
-        try {
-          accounts = (await fetchQuotaAccounts(tool)).accounts || [];
-        } catch {
-          accounts = [];
-        }
-        if (!accounts.length) accounts = [{ accountKey: null, label: null }];
-        const quotas = await Promise.all(
-          accounts.slice(0, 4).map(async (a) => {
-            try {
-              return {
-                accountKey: a.accountKey,
-                label: a.label || null,
-                quota: await fetchQuota(false, tool, null, a.accountKey, { lite: true }),
-              };
-            } catch {
-              return { accountKey: a.accountKey, label: a.label || null, quota: null };
-            }
-          })
-        );
-        return { tool, titleKey, hintKey, quotas };
-      })
-    );
+    const rows = await loadQuotaLiteOverview({ t, accountLimit: 4, includeHint: true });
     limitsCache = { at: Date.now(), entries: rows, inflight: null };
     return rows;
   })().catch((err) => {
@@ -103,7 +81,7 @@ function prefsFromShared(shared) {
   };
 }
 
-export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
+export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaCards = [] }) {
   const [prefs, setPrefs] = useState(() => prefsFromShared(loadFilterPrefs()));
   const [toolsMeta, setToolsMeta] = useState(null);
   const [data, setData] = useState(null);
@@ -336,7 +314,12 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal }) {
       ) : null}
 
       {isLimits ? (
-        <LimitsSection t={t} toolsMeta={toolsMeta} quotaRefreshSignal={quotaRefreshSignal} />
+        <LimitsSection
+          t={t}
+          toolsMeta={toolsMeta}
+          quotaRefreshSignal={quotaRefreshSignal}
+          hiddenQuotaCards={hiddenQuotaCards}
+        />
       ) : (
         <div className={cn("space-y-5 transition-opacity duration-200", loading && "pointer-events-none opacity-40")}>
           {/* 排行 + 面积图：窄屏上下堆叠，宽屏左右；图随容器伸缩 */}
@@ -584,91 +567,18 @@ function Metric({ label, value }) {
 /* 不带账号切换 / API Key / 测算等管理功能,完整功能留在「额度」页)。   */
 /* ------------------------------------------------------------------ */
 
-const LIMIT_TOOLS = [
-  { tool: "kimi-code", titleKey: "quotaTitle", hintKey: "quotaHint" },
-  { tool: "codex", titleKey: "codexQuotaTitle", hintKey: "codexQuotaHint" },
-  { tool: "antigravity", titleKey: "antigravityQuotaTitle", hintKey: "antigravityQuotaHint" },
-];
-
-const LIMIT_REASON_KEY = {
-  token_expired: "quotaTokenExpired",
-  no_credentials: "quotaTokenExpired",
-  hub_not_running: "antigravityQuotaHubDown",
-  hub_not_found: "antigravityQuotaHubDown",
-  service_unavailable: "antigravityQuotaHubDown",
-};
-
-function limitWindowLabel(w, t) {
-  if (w?.label) return w.label;
-  return w?.kind === "session" ? t("quota5h") : t("quotaWeekly");
-}
-
-function limitWindowKey(w, index = 0) {
-  return w?.bucketId || `${w?.kind || "w"}:${w?.label || index}`;
-}
-
-function sortLimitWindows(windows) {
-  const rank = (w) => (w?.kind === "session" ? 0 : w?.kind === "weekly" ? 1 : 2);
-  return [...(windows || [])].sort((a, b) => rank(a) - rank(b) || String(a?.label || "").localeCompare(String(b?.label || "")));
-}
-
-function limitCountdown(targetIso, nowMs) {
-  const target = Date.parse(targetIso);
-  if (!Number.isFinite(target)) return null;
-  const diff = Math.max(0, target - nowMs);
-  const mins = Math.round(diff / 60000);
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.floor(mins / 60);
-  const rem = mins % 60;
-  if (hrs < 48) return rem ? `${hrs}h ${rem}m` : `${hrs}h`;
-  return `${Math.floor(hrs / 24)}d ${hrs % 24}h`;
-}
-
-/** t3code 式限额行:3 列网格 [标签+剩余% | 胶囊条(工具色剩余量) | 重置倒计时] */
-function LimitRow({ w, color, t, rowKey }) {
-  const used = Math.round(w.usedPercent);
-  const remainingPercent = Math.max(0, Math.min(100, 100 - used));
-  const remaining = limitCountdown(w.resetsAt, Date.now());
-  const label = limitWindowLabel(w, t);
-  return (
-    <Fragment key={rowKey}>
-      <span className="flex min-w-0 items-center gap-2 text-xs">
-        <span className="truncate text-muted-foreground">{label}</span>
-        <span className="num ms-auto shrink-0 font-medium text-foreground">
-          {remainingPercent}% {t("quotaRemaining")}
-        </span>
-      </span>
-      <div
-        className="relative h-5 w-full"
-        role="img"
-        aria-label={`${label} ${remainingPercent}% ${t("quotaRemaining")}`}
-      >
-        <div className="absolute inset-x-0 inset-y-1 rounded-full bg-muted" />
-        <div
-          className="absolute inset-y-1 left-0 rounded-full transition-[width] duration-200"
-          style={{ width: `${remainingPercent}%`, background: color }}
-        />
-      </div>
-      <span className="num flex items-center whitespace-nowrap text-xs text-muted-foreground">
-        <span className="ms-auto">{w.resetsAt ? fill(t("quotaResetsIn"), { t: remaining || "—" }) : ""}</span>
-      </span>
-    </Fragment>
-  );
-}
-
-function LimitsSection({ t, toolsMeta, quotaRefreshSignal }) {
+function LimitsSection({ t, toolsMeta, quotaRefreshSignal, hiddenQuotaCards = [] }) {
   const [entries, setEntries] = useState(() => limitsCache.entries);
   const [error, setError] = useState(null);
   const seq = useRef(0);
-  const [, setTick] = useState(0); // 60s 重渲染刷新倒计时文案
+  const [, setTick] = useState(0);
 
   useEffect(() => {
     const s = ++seq.current;
     let active = true;
     setError(null);
-    // Show cached strip immediately; refresh in background when TTL expired.
     if (limitsCache.entries) setEntries(limitsCache.entries);
-    loadLimitsEntries()
+    loadLimitsEntries(t)
       .then((rows) => {
         if (active && seq.current === s) setEntries(rows);
       })
@@ -678,12 +588,14 @@ function LimitsSection({ t, toolsMeta, quotaRefreshSignal }) {
     return () => {
       active = false;
     };
-  }, [quotaRefreshSignal]);
+  }, [quotaRefreshSignal, t]);
 
   useEffect(() => {
     const id = setInterval(() => setTick((v) => v + 1), 60_000);
     return () => clearInterval(id);
   }, []);
+
+  const hidden = new Set(hiddenQuotaCards || []);
 
   return (
     <div className="space-y-5">
@@ -699,7 +611,12 @@ function LimitsSection({ t, toolsMeta, quotaRefreshSignal }) {
         <Card>
           <CardContent className="p-5">
             {entries.map(({ tool, titleKey, hintKey, quotas }, idx) => {
-              const usable = quotas.filter((q) => q.quota);
+              const usable = quotas.filter((q) => {
+                if (!q.quota) return false;
+                const cardId = `${tool}:${q.accountKey || "default"}`;
+                return !hidden.has(cardId);
+              });
+              if (!usable.length && quotas.some((q) => q.quota)) return null;
               const color = (toolsMeta?.tools || []).find((x) => x.id === tool)?.color || "#94a3b8";
               return (
                 <div
@@ -718,23 +635,17 @@ function LimitsSection({ t, toolsMeta, quotaRefreshSignal }) {
                   ) : (
                     usable.map(({ accountKey, label, quota }) => {
                       const windows = quota?.windows || [];
-                      const reasonKey = LIMIT_REASON_KEY[quota?.reason];
-                      const reasonText = reasonKey
-                        ? t(reasonKey)
-                        : (quota?.reason || "").startsWith("http_")
-                          ? `HTTP ${quota.reason.slice(5)}`
-                          : quota?.reason || "—";
                       return (
                         <div key={accountKey || "default"} className="space-y-1.5">
                           {usable.length > 1 && label ? <div className="t-caption">{label}</div> : null}
                           {quota && !quota.available ? (
                             <div className="py-1 text-sm text-muted-foreground">
-                              {fill(t("quotaUnavailable"), { reason: reasonText })}
+                              {fill(t("quotaUnavailable"), { reason: reasonText(quota, t) })}
                             </div>
                           ) : windows.length ? (
                             <div className="grid grid-cols-[10rem_minmax(0,1fr)_auto] gap-x-4 gap-y-1.5">
-                              {sortLimitWindows(windows).map((w, index) => (
-                                <LimitRow key={limitWindowKey(w, index)} rowKey={limitWindowKey(w, index)} w={w} color={color} t={t} />
+                              {sortWindows(windows).map((w, index) => (
+                                <QuotaWindowBar key={`${tool}-${index}`} window={w} t={t} variant="home" color={color} index={index} />
                               ))}
                             </div>
                           ) : null}
