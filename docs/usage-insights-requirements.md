@@ -1,15 +1,17 @@
 # 需求文档:用量洞察增强(工作区维度 · 趋势下钻 · 模型明细)
 
-> 版本:v1.1(2026-10-31)——R1-R4 已实施并通过浏览器视觉验收;各验收清单状态见 [实施方案](./usage-insights-improvement-plan.md) 头部实施记录。
-> 版本:v1.0(2026-10-31)
+> **状态（2026-11）：R1–R4 已实现。** 现行交互与口径以 [功能与计算方式](./features.md) 为准；实施记录见 [archive/usage-insights-improvement-plan.md](./archive/usage-insights-improvement-plan.md)。后续筛选/图表/sync v7 见 [archive/insights-filter-chart-sync-plan.md](./archive/insights-filter-chart-sync-plan.md)。
+>
+> 版本:v1.2(2026-11-29)——标注已交付；§2 保留为改造前差距快照。
+> 版本:v1.1(2026-10-31)——R1-R4 已实施并通过浏览器视觉验收。
 > 对标项目:[ParticleLight/dsh-all-usage](https://github.com/ParticleLight/dsh-all-usage)(DSH 全量用量看板插件)
-> 关联文档:[改进方案](./usage-insights-improvement-plan.md) · [产品需求 PRD](./product-requirements.md) · [功能总览](./features.md)
+> 关联文档:[产品需求 PRD](./product-requirements.md) · [功能总览](./features.md)
 
 ## 1. 背景与目标
 
-dsh-all-usage 在"多维用量分析"上做得比较成熟:工作区维度统计、趋势图点击下钻当日明细、模型用量按模型/供应商分维度查看、统一的筛选条与导出。DoraMonitor 目前有能力相近的数据底座(逐请求记录 + 日桶聚合),但在交互维度上缺少这三块。
+dsh-all-usage 在"多维用量分析"上做得比较成熟:工作区维度统计、趋势图点击下钻当日明细、模型用量按模型/供应商分维度查看、统一的筛选条与导出。本需求曾定义 DoraMonitor 在这些维度上的四组增强，现均已落地（SQLite 行存、`/api/usage/query`、洞察页筛选与日筛选三表、模型明细对话框等）。
 
-本需求文档定义四组增强:
+历史目标一览:
 
 | 编号 | 需求 | 来源灵感 |
 | --- | --- | --- |
@@ -20,18 +22,20 @@ dsh-all-usage 在"多维用量分析"上做得比较成熟:工作区维度统计
 
 目标用户:本机使用多工具(Kimi Code / Codex / Claude Code / ZCode 等)并希望回答"我的 Token 花在哪个项目、哪个模型、哪一天"的个人开发者。
 
-## 2. 现状盘点(差距基线)
+## 2. 现状盘点(差距基线 · 改造前快照)
 
-| 能力 | 现状 | 差距 |
+> 下表为 2026-10 改造前差距，**不是**当前产品状态。当前：行存 + usage query、多选筛选、热力/趋势日筛选三表、`ProviderAreaChart`、模型明细对话框、CSV 导出均已可用。
+
+| 能力 | 当时现状 | 当时差距 |
 | --- | --- | --- |
-| 逐请求明细 | 有,但仅保留近期窗口(`RECORD_WINDOW_DAYS` + `RECENT_LIMIT=500`,见 `src/aggregate.js:784`、`src/collect.js:21-22`),无查询 API | 需要分页明细端点 |
-| 工作区/项目维度 | 采集器记录带 `project` 字段(claude-code/codex/omp/dsh/qoder 为真实 cwd;kimi-code 为 `wd_*` 目录 ID;zcode/gemini 无),但**聚合层完全没有 project 分组**(桶 schema 为 day×tool×model×rateKey,`src/buckets.js:14`) | 数据层半就绪,聚合与前端全缺 |
-| 趋势图交互 | `DailyBars` 仅 hover tooltip,无点击 | 需要点击下钻 |
-| 热力图交互 | `Heatmap` 纯展示,仅原生 title | 需要点击下钻 |
-| 模型明细 | 模型表行点击 = 切到 "all" + 过滤最近请求表,无独立明细视图 | 需要专门的模型明细视图 |
-| 筛选体系 | 顶部时间范围 + 最近请求表内模型下拉 | 需要全局统一筛选条(时间×工作区×模型) |
-| 导出 | 无 | 需要 CSV 导出 |
-| UI 风格 | 暗色 teal 主题、shadcn/ui 组件、单列卡片流(`web/src/styles.css:19-49`) | 风格基础好,吸收参考项的层级与信息密度设计 |
+| 逐请求明细 | 仅近期窗口,无查询 API | 需要分页明细端点 |
+| 工作区/项目维度 | 采集有 `project`,聚合无分组 | 数据层半就绪 |
+| 趋势图交互 | `DailyBars` 仅 hover | 需要点击下钻 |
+| 热力图交互 | 仅原生 title | 需要点击下钻 |
+| 模型明细 | 无独立明细视图 | 需要模型明细 |
+| 筛选体系 | 时间 + 模型下拉 | 需要统一筛选条 |
+| 导出 | 无 | 需要 CSV |
+| UI 风格 | 暗色 teal + shadcn | 吸收信息密度设计 |
 
 ## 3. 需求详述
 

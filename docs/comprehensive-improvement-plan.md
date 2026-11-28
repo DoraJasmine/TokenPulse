@@ -1,31 +1,33 @@
 # DoraMonitor 综合改进方案
 
+> **历史快照（2026-10-31）**，不是现行项目状态。大量 M0/B* 与洞察相关项已在后续版本完成；现行架构与功能见 [architecture.md](./architecture.md)、[features.md](./features.md)。专项实施记录见 [archive/](./archive/)。
+>
 > 版本:v1.0(2026-10-31)
-> 依据:`docs/` 全部 22 篇文档 + 代码现状盘点(2026-10-31)。本方案是全项目范围的改进总纲;专项方案 `[usage-insights-*]` 指 [需求文档](./usage-insights-requirements.md) 与 [改进方案](./usage-insights-improvement-plan.md)(SQLite 行存版 v2.0),不在此重复其细节。
+> 依据:当时 `docs/` + 代码盘点。专项方案指 [用量洞察需求](./usage-insights-requirements.md) 与 [archive/usage-insights-improvement-plan.md](./archive/usage-insights-improvement-plan.md)。
 
 ## 0. 执行摘要
 
-项目已完成:九工具采集、CNY 单一账本、日桶聚合、多 Kimi 账号额度、三通道多设备同步、CLI/daemon、npm 发布与双平台安装器。当前的主要矛盾集中在四处:
+（以下描述 2026-10 当时的矛盾，便于对照历史决策。）
+
+项目已完成:多工具采集、CNY 单一账本、日桶聚合、多 Kimi 账号额度、三通道多设备同步、CLI/daemon、npm 发布与双平台安装器。当时的主要矛盾集中在四处:
 
 1. **文档基线与最新决策分叉**:PRD §5.2"不引入数据库"、Node 18+ 承诺,与已定的 SQLite 行存 + Node 22.5+ 路线冲突;
-2. **架构重构只做了一半**:refactor-plan 的 P4/P5 逻辑边界已抽出,但 server.js(约 730 行)/App.jsx(1296 行)物理单文件未拆,20 项验收清单全部未勾选;
-3. **数据能力落后于功能规划**:预聚合桶无法支撑工作区维度与全历史明细(usage-insights 已给出 SQLite 解法,未实施);价目硬编码带日历驱动的过期点(K2 系列 2026-12 下线);
-4. **工程与文档一致性存在遗留问题**:端点数三处对不上、旧路径残留、双写无删除期限、CI 矩阵未随 Node 决策收窄。
+2. **架构重构只做了一半**:refactor-plan 的 P4/P5 逻辑边界已抽出,但 server.js / App.jsx 物理单文件未拆;
+3. **数据能力落后于功能规划**:预聚合桶无法支撑工作区维度与全历史明细;
+4. **工程与文档一致性存在遗留问题**:端点数对不上、旧路径残留、双写无删除期限。
 
-改进分五个里程碑(M0-M4),M1 存储层是最大杠杆——它同时解锁用量洞察 R1-R4、全历史明细、工作区维度三块能力,并消化 bucket 层退役。
+改进分五个里程碑(M0-M4),M1 存储层是最大杠杆。
 
 ## 1. M0 基线修订(先做,半天)
 
-所有后续工作的前置——不修基线,方案与 PRD 持续分叉。
-
-| # | 事项 | 依据 |
-| --- | --- | --- |
-| B1 | **PRD 修订为 v1.1**:§5.2 "不引入数据库"改为"仅允许本机单文件 `node:sqlite`,禁止服务端数据库与原生编译依赖";§7.5 Node 要求改为 22.5+;补 FR-10(工作区维度用量)、FR-11(图表下钻明细)、FR-12(模型三态明细);§10 六项待确认决策逐项落勾 | PRD §5.2/§7.5/§9/§10 ↔ improvement-plan §0/P4 |
-| B2 | **Node 口径统一为 22.13+**(node:sqlite 免 flag 下限;22.5-22.12 需 experimental flag):package.json engines、README、deployment.md、development.md CI 矩阵(Node 18/22 → 仅 22)同步修改 | 三处口径分裂 |
-| B3 | **兼容字段删除期限落文**:api.md §7 的 `provider` 兼容字段写明删除版本(建议 v2.0),peer 摘要双字段同——满足 PRD 6.3 "不得无限期隐式双写" | api.md §7、data-migration-plan M5 |
-| B4 | **FP-02 编号补齐或删除**:future-roadmap FP-01 直接跳 FP-03;refactor-plan 引用的"额外账号归属映射见未来计划"需要有落点 | future-roadmap §2→§4 |
-| B5 | **文档一致性清扫**(半天内):architecture.md 数据源 7→9、删"quota.js 唯一外网调用"错句、统一 7d/30d 窗口口径;api.md 端点数与 architecture.md 对齐;`~/.kimicode-dashboard/` 残留路径(privacy/api/configuration 三处)改为 `~/.doramonitor/`;docs/README.md 导航补 usage-insights 两篇与本篇;refactor-plan §7.3 的 ZCode 集成示例换掉(ZCode 不启用额度) | 消化报告 #1/3/4/10/21 |
-| B6 | **验收清单补勾**:refactor-plan §14 与 data-migration-plan §14 共 20 项,逐项验证后勾选或降级为"明确放弃",消除"头部称已完成、清单全空"的状态矛盾 | 两文档末尾清单 |
+| # | 事项 | 依据 | 后续状态 |
+| --- | --- | --- | --- |
+| B1 | **PRD 修订为 v1.1** | PRD ↔ improvement-plan | 已完成（PRD v1.1） |
+| B2 | **Node 口径统一为 22.13+** | package.json / README / deployment | 已完成 |
+| B3 | **兼容字段删除期限落文** | api.md、data-migration M5 | 部分完成；v2.0 发版时再核对 |
+| B4 | **FP-02 编号补齐或删除** | future-roadmap | 见现行 future-roadmap |
+| B5 | **文档一致性清扫** | architecture / api / privacy | 持续；2.0 再扫一轮 |
+| B6 | **验收清单补勾** | refactor / migration 末尾清单 | 见各方案文档 |
 
 ## 2. 架构改进
 
