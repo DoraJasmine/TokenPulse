@@ -362,13 +362,11 @@ export default function App() {
   }, [data?.scannedAt > 0 ? Math.floor((data.scannedAt || 0) / 3600000) : 0]); // ≈每小时内至多一次
 
   const storeEnabled = !!data?.storeEnabled;
-  // 洞察数据只覆盖本机(store 行存);对端设备没有工作区/模型明细,
-  // 选择 peer 设备时全部保持 summary 口径,避免数字错配。
+  // 洞察聚合：本机走行存；对端走 sync v7 requests（含工作区 w）/ 日汇总合并。
   const wsActive = workspacesSel.length > 0;
   const peerSelected = workspacesSel.length > 0 && workspacesSel.every((w) => w.startsWith("peer:"));
   const modelActive = modelsSel.length > 0;
-  const insightsActive =
-    storeEnabled && (device === "all" || device.split(",").includes("local"));
+  const insightsActive = !!storeEnabled;
   const hasPeers = (data?.sync?.peers || 0) > 0;
   const dashboard = settings.dashboard || DEFAULT_DASHBOARD;
   // Peer API 按日切片：覆盖当前洞察 range，并至少覆盖日趋势窗口（7d/30d）。
@@ -792,11 +790,9 @@ export default function App() {
   }, [device, peerRows, panelWorkspaces, peerWs, data?.storeWorkspaces, workspacesSel, t]);
   const wsName = (key) => aliases[key] || wsOptions.find((w) => w.workspaceKey === key)?.workspaceName || key;
 
-  const visibleModels = peerSelected
-    ? []
-    : wsActive
-      ? usageData?.models || []
-      : (stats.models || []).filter((m) => !modelActive || modelsSel.includes(m.model));
+  const visibleModels = wsActive || peerSelected
+    ? usageData?.models || []
+    : (stats.models || []).filter((m) => !modelActive || modelsSel.includes(m.model));
 
   const exportModelsCsv = () => {
     const rows = visibleModels;
