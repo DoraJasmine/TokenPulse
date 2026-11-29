@@ -41,8 +41,7 @@ import {
   filterVisibleSeries,
   filterVisibleToolRows,
   filterVisibleTools,
-  isToolHidden,
-  resolveVisibleToolParam,
+  pruneHiddenToolSelection,
   visibilityDeviceId,
 } from "@/lib/tool-visibility";
 import { heatmapFromDaily } from "@/lib/heatmap-from-daily";
@@ -125,20 +124,13 @@ export function UsageInsightsPage({
     return range;
   }, [range]);
 
+  // `tool` comes from App's QuerySpec (buildUsageQueryParams); do not re-project.
   const visibilityDevice = visibilityDeviceId(devicesSel);
-  const registryToolIds = useMemo(
-    () => (data?.tools || []).map((x) => x.id).filter(Boolean),
-    [data?.tools]
-  );
-  const effectiveTool = useMemo(
-    () => resolveVisibleToolParam(toolsSel, hiddenTools, visibilityDevice, registryToolIds),
-    [toolsSel, hiddenTools, visibilityDevice, registryToolIds]
-  );
+  const effectiveTool = tool;
 
   useEffect(() => {
-    if (!toolsSel?.length || !hiddenTools?.length) return;
-    const next = toolsSel.filter((id) => !isToolHidden(hiddenTools, visibilityDevice, id));
-    if (next.length !== toolsSel.length) setFilterPrefs(patchFilterPrefs({ tools: next }));
+    const next = pruneHiddenToolSelection(toolsSel, hiddenTools, visibilityDevice);
+    if (next.length !== (toolsSel || []).length) setFilterPrefs(patchFilterPrefs({ tools: next }));
   }, [hiddenTools, visibilityDevice, toolsSel, setFilterPrefs]);
 
   useEffect(() => {

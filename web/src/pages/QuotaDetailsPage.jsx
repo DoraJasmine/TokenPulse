@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { QuotaToolCards } from "@/components/QuotaCard";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { QuotaWindowBar } from "@/components/quota/QuotaWindowBar";
@@ -10,7 +10,8 @@ import { fill } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { QUOTA_TOOLS, formatCny, reasonText, sortWindows } from "@/lib/quota-shared";
 import { loadQuotaLiteOverview } from "@/lib/quota-lite-overview";
-import { isToolHidden } from "@/lib/tool-visibility";
+import { loadFilterPrefs, subscribeFilterPrefs } from "@/lib/filter-prefs";
+import { isToolHidden, visibilityDeviceId } from "@/lib/tool-visibility";
 
 const TAB_OVERVIEW = "overview";
 
@@ -53,7 +54,14 @@ export default function QuotaDetailsPage({ t, locale, onSettingsChanged, hiddenT
   const [overview, setOverview] = useState(null);
   const [toolsMeta, setToolsMeta] = useState(null);
   const [error, setError] = useState(null);
+  const [filterPrefs, setFilterPrefs] = useState(() => loadFilterPrefs());
   const seq = useRef(0);
+  const visibilityDevice = useMemo(
+    () => visibilityDeviceId(filterPrefs.devices),
+    [filterPrefs.devices]
+  );
+
+  useEffect(() => subscribeFilterPrefs(setFilterPrefs), []);
 
   useEffect(() => {
     fetchTools().then(setToolsMeta).catch(() => {});
@@ -75,7 +83,7 @@ export default function QuotaDetailsPage({ t, locale, onSettingsChanged, hiddenT
       });
   }, [t]);
 
-  const visibleTools = QUOTA_TOOLS.filter((item) => !isToolHidden(hiddenTools, "local", item.tool));
+  const visibleTools = QUOTA_TOOLS.filter((item) => !isToolHidden(hiddenTools, visibilityDevice, item.tool));
   const isOverview = tab === TAB_OVERVIEW;
 
   return (
@@ -109,7 +117,7 @@ export default function QuotaDetailsPage({ t, locale, onSettingsChanged, hiddenT
             ) : (
               <ul className="divide-y divide-border/60">
                 {overview
-                  .filter((row) => !isToolHidden(hiddenTools, "local", row.tool))
+                  .filter((row) => !isToolHidden(hiddenTools, visibilityDevice, row.tool))
                   .map((row) => {
                     const color = (toolsMeta?.tools || []).find((x) => x.id === row.tool)?.color || "#94a3b8";
                     const usable = (row.quotas || []).filter((q) => q.quota);

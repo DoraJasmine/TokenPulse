@@ -35,6 +35,7 @@ DoraMonitor 有三类配置：**自身设置**（`~/.doramonitor/config.json`）
   },
   "dashboard": {
     "hiddenQuotaCards": [],       // 首页隐藏的卡片 ID：tool:accountKey；默认全部显示
+    "hiddenTools": [],            // UI 默认排除："local:<toolId>" | "<peerDevice>:<toolId>"；不进采集/同步；tool=all 时服务端与前端 QuerySpec 一并排除；显式 tool= 可覆盖
     "heatmapRange": "1y",        // "7d" | "30d" | "1y"
     "dailyRange": "30d"          // "7d" | "30d"
   },

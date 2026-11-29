@@ -9,6 +9,7 @@ const { randomUUID } = require("crypto");
 const { normalizeQuotaRecord } = require("./quota-schema");
 const { normalizeWorkspace } = require("./workspaces");
 const { resolveModelName: resolveAntigravityModelName } = require("./tools/antigravity");
+const { matchesToolFilter } = require("./tool-visibility");
 
 /**
  * Cross-device usage sync.
@@ -1185,7 +1186,7 @@ function peerWorkspaceSummaries(device = "all", filter = {}) {
         for (const [rawSlot, cellTool, rawCell] of entries) {
           const slot = String(rawSlot);
           if (slot.startsWith("__")) continue;
-          if (tool !== "all" && cellTool !== tool) continue;
+          if (!matchesToolFilter(tool, cellTool)) continue;
           const cell = rawCell || {};
           const num = (v) => {
             const x = Number(v);

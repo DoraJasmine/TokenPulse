@@ -2,14 +2,16 @@
 
 const { costForUsage } = require("./pricing");
 const { applyAssumedCacheToAggregate } = require("./assumed-cache");
+const { matchesToolFilter } = require("./tool-visibility");
 
 /**
  * Build dashboard stats for a period.
  * ranges: today | 7d | 30d | all
- * tool: "all" or a tool id ("kimi-code", "zcode", ...).
+ * tool: "all", a tool id, or comma-separated ids.
  */
+
 function aggregate(records, range = "30d", nowMs = Date.now(), tool = "all") {
-  const scoped = tool !== "all" ? records.filter((r) => r.tool === tool) : records;
+  const scoped = tool === "all" || !tool ? records : records.filter((r) => matchesToolFilter(tool, r.tool));
   const filtered = filterByRange(scoped, range, nowMs);
   const totals = emptyTotals();
   const byDay = new Map();
@@ -391,7 +393,7 @@ function aggregateByTool(records, range, toolMeta, nowMs = Date.now()) {
  * Cells are local calendar days with totalTokens / cost / requests.
  */
 function buildHeatmap(records, nowMs = Date.now(), weeks = 53, tool = "all") {
-  const scoped = tool !== "all" ? records.filter((r) => r.tool === tool) : records;
+  const scoped = tool === "all" || !tool ? records : records.filter((r) => matchesToolFilter(tool, r.tool));
   const byDay = new Map();
   for (const r of scoped) {
     if (!r.time) continue;
@@ -508,7 +510,7 @@ function aggregateToolEvents(events, range, nowMs = Date.now(), tool = "all") {
   if (Array.isArray(events)) {
     for (const ev of events) {
       if (!ev || typeof ev !== "object") continue;
-      if (tool !== "all" && ev.tool !== tool) continue;
+      if (!matchesToolFilter(tool, ev.tool)) continue;
       if (start && (!ev.time || ev.time < start)) continue;
       const name = ev.eventName || ev.model || "unknown";
       byName[name] = (byName[name] || 0) + 1;
@@ -576,7 +578,7 @@ function aggregateFromBuckets(buckets, options = {}) {
     for (const [day, tools] of Object.entries(bucket.usageDays || {})) {
       if (!dayIn(day)) continue;
       for (const [toolId, models] of Object.entries(tools || {})) {
-        if (tool !== "all" && toolId !== tool) continue;
+      if (!matchesToolFilter(tool, toolId)) continue;
         for (const [model, entry] of Object.entries(models || {})) {
           const mk = String(entry.pricingKey || model || "").toLowerCase();
           if (!byModel.has(mk)) {
@@ -796,7 +798,7 @@ function toolEventsFromBuckets(eventDays, range, nowMs = Date.now(), tool = "all
   for (const [day, tools] of Object.entries(eventDays || {})) {
     if (startDay !== null && day < startDay) continue;
     for (const [toolId, names] of Object.entries(tools || {})) {
-      if (tool !== "all" && toolId !== tool) continue;
+      if (!matchesToolFilter(tool, toolId)) continue;
       for (const [name, count] of Object.entries(names || {})) {
         byName[name] = (byName[name] || 0) + (count || 0);
         total += count || 0;
@@ -861,7 +863,7 @@ function byToolFromBuckets(buckets, range, toolMeta, nowMs = Date.now(), options
  * calendarStartDay() instead of straddling an extra partial day.
  */
 function recentFromRecords(records, range, nowMs = Date.now(), tool = "all", limit = RECENT_LIMIT, opts = {}) {
-  const scoped = tool !== "all" ? records.filter((r) => r.tool === tool) : records;
+  const scoped = tool === "all" || !tool ? records : records.filter((r) => matchesToolFilter(tool, r.tool));
   let filtered;
   if (opts && opts.calendar && range !== "all") {
     const startDay = calendarStartDay(range, nowMs);

@@ -37,9 +37,8 @@ import { UpdateDialog } from "@/components/insights/UpdateDialog";
 import { normalizeRange } from "@/lib/time-range";
 import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs, toApiList } from "@/lib/filter-prefs";
 import {
-  isToolHidden,
-  resolveVisibleToolParam,
-  visibilityDeviceId,
+  buildUsageQueryParams,
+  pruneHiddenToolSelection,
 } from "@/lib/tool-visibility";
 
 const GITHUB_URL = "https://github.com/DoraJasmine/DoraMonitor";
@@ -123,7 +122,6 @@ export default function App() {
   const workspacesSel = filterPrefs.workspaces || [];
   const modelsSel = filterPrefs.models || [];
   const device = toApiList(devicesSel);
-  const visibilityDevice = visibilityDeviceId(devicesSel);
   const wsFilter = toApiList(workspacesSel);
   const modelFilter = toApiList(modelsSel);
   const setRange = (v) => setFilterPrefs(patchFilterPrefs({ range: normalizeRange(v, range) }));
@@ -147,10 +145,18 @@ export default function App() {
     () => (data?.tools || []).map((x) => x.id).filter(Boolean),
     [data?.tools]
   );
-  const tool = useMemo(
-    () => resolveVisibleToolParam(toolsSel, hiddenTools, visibilityDevice, registryToolIds),
-    [toolsSel, hiddenTools, visibilityDevice, registryToolIds]
-  );
+  const { tool, visibilityDevice } = useMemo(() => {
+    const built = buildUsageQueryParams({
+      range,
+      tools: toolsSel,
+      devices: devicesSel,
+      workspaces: workspacesSel,
+      models: modelsSel,
+      hiddenTools,
+      registryToolIds,
+    });
+    return { tool: built.tool, visibilityDevice: built.visibilityDevice };
+  }, [range, toolsSel, devicesSel, workspacesSel, modelsSel, hiddenTools, registryToolIds]);
   const [error, setError] = useState(null);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateDialog, setUpdateDialog] = useState(false);
@@ -281,9 +287,8 @@ export default function App() {
   }, [range]);
 
   useEffect(() => {
-    if (!toolsSel?.length || !hiddenTools?.length) return;
-    const next = toolsSel.filter((id) => !isToolHidden(hiddenTools, visibilityDevice, id));
-    if (next.length !== toolsSel.length) setFilterPrefs(patchFilterPrefs({ tools: next }));
+    const next = pruneHiddenToolSelection(toolsSel, hiddenTools, visibilityDevice);
+    if (next.length !== (toolsSel || []).length) setFilterPrefs(patchFilterPrefs({ tools: next }));
   }, [hiddenTools, visibilityDevice, toolsSel]);
 
   useEffect(() => {

@@ -3,6 +3,13 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { sanitizeSettings } = require("../src/settings");
+const {
+  EMPTY_TOOL_SENTINEL,
+  resolveVisibleToolParam,
+  resolveRequestToolParam,
+  matchesToolFilter,
+  visibilityDeviceIdFromParam,
+} = require("../src/tool-visibility");
 const { quotasFromSummary, mergeQuotaEntriesByAccount } = (() => {
   const sync = require("../src/sync");
   // Frontend merge helper duplicated lightly for Node smoke (no Vite).
@@ -34,20 +41,6 @@ test("hiddenTools sanitize keeps peer keys", () => {
 });
 
 test("resolveVisibleToolParam excludes hidden tools from all-tools queries", () => {
-  // Mirror of web/src/lib/tool-visibility.js (Vite ESM); keep Node smoke in sync.
-  function isToolHidden(hiddenTools, deviceId, toolId) {
-    return new Set(hiddenTools || []).has(`${deviceId || "local"}:${toolId}`);
-  }
-  function resolveVisibleToolParam(selectedTools, hiddenTools, deviceId, registryToolIds) {
-    const selected = (selectedTools || []).filter((id) => id && id !== "all");
-    const registry = (registryToolIds || []).filter(Boolean);
-    const source = selected.length ? selected : registry;
-    if (!source.length) return "all";
-    const visible = source.filter((id) => !isToolHidden(hiddenTools, deviceId, id));
-    if (!visible.length) return "__hidden__";
-    if (!selected.length && visible.length === registry.length) return "all";
-    return visible.join(",");
-  }
   const registry = ["kimi-code", "codex", "cursor"];
   assert.equal(
     resolveVisibleToolParam([], ["local:codex"], "local", registry),
@@ -58,6 +51,73 @@ test("resolveVisibleToolParam excludes hidden tools from all-tools queries", () 
     "cursor"
   );
   assert.equal(resolveVisibleToolParam([], [], "local", registry), "all");
+  assert.equal(
+    resolveVisibleToolParam([], ["local:kimi-code", "local:codex", "local:cursor"], "local", registry),
+    EMPTY_TOOL_SENTINEL
+  );
+});
+
+test("resolveRequestToolParam: empty/sentinel never falls back to all", () => {
+  const known = ["kimi-code", "codex", "cursor"];
+  assert.equal(
+    resolveRequestToolParam(EMPTY_TOOL_SENTINEL, { knownTools: known }).empty,
+    true
+  );
+  assert.equal(
+    resolveRequestToolParam("not-a-tool", { knownTools: known }).empty,
+    true
+  );
+  assert.equal(
+    resolveRequestToolParam("codex,cursor", { knownTools: known }).tool,
+    "codex,cursor"
+  );
+});
+
+test("resolveRequestToolParam: tool=all applies default excludes", () => {
+  const known = ["kimi-code", "codex", "cursor"];
+  const hidden = ["local:codex"];
+  const resolved = resolveRequestToolParam("all", {
+    knownTools: known,
+    hiddenTools: hidden,
+    deviceParam: "local",
+  });
+  assert.equal(resolved.empty, false);
+  assert.equal(resolved.tool, "kimi-code,cursor");
+
+  const allHidden = resolveRequestToolParam("all", {
+    knownTools: known,
+    hiddenTools: ["local:kimi-code", "local:codex", "local:cursor"],
+    deviceParam: "local",
+  });
+  assert.equal(allHidden.empty, true);
+
+  // Explicit tool overrides default excludes (debug path).
+  const override = resolveRequestToolParam("codex", {
+    knownTools: known,
+    hiddenTools: hidden,
+    deviceParam: "local",
+  });
+  assert.equal(override.empty, false);
+  assert.equal(override.tool, "codex");
+});
+
+test("resolveRequestToolParam: peer device uses peer: keys", () => {
+  const known = ["kimi-code", "codex"];
+  const resolved = resolveRequestToolParam("all", {
+    knownTools: known,
+    hiddenTools: ["wsl:codex", "local:kimi-code"],
+    deviceParam: "wsl",
+  });
+  assert.equal(resolved.tool, "kimi-code");
+  assert.equal(visibilityDeviceIdFromParam("wsl"), "wsl");
+  assert.equal(visibilityDeviceIdFromParam("all"), "local");
+});
+
+test("matchesToolFilter supports comma lists and sentinel", () => {
+  assert.equal(matchesToolFilter("all", "codex"), true);
+  assert.equal(matchesToolFilter("codex,cursor", "codex"), true);
+  assert.equal(matchesToolFilter("codex,cursor", "kimi-code"), false);
+  assert.equal(matchesToolFilter(EMPTY_TOOL_SENTINEL, "codex"), false);
 });
 
 test("quotasFromSummary falls back to codexQuota", () => {

@@ -26,7 +26,7 @@ import { TOKEN_TYPE_COLORS } from "@/lib/palette";
 import { fill } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { RANGE_PRESETS } from "@/lib/time-range";
-import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs, toApiList } from "@/lib/filter-prefs";
+import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs } from "@/lib/filter-prefs";
 import { FilterMultiSelect } from "@/components/FilterMultiSelect";
 import { QuotaWindowBar } from "@/components/quota/QuotaWindowBar";
 import { reasonText, sortWindows, QUOTA_TOOLS } from "@/lib/quota-shared";
@@ -36,12 +36,12 @@ import {
   groupQuotaEntriesByTool,
 } from "@/lib/quota-device";
 import {
+  buildUsageQueryParams,
   filterVisibleSeries,
   filterVisibleToolRows,
   filterVisibleTools,
   isToolHidden,
-  resolveVisibleToolParam,
-  visibilityDeviceId,
+  pruneHiddenToolSelection,
 } from "@/lib/tool-visibility";
 import { showCacheAssumed } from "@/lib/cursor-notes";
 
@@ -147,34 +147,37 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
     loadLimitsEntries().catch(() => {});
   }, [quotaRefreshSignal]);
 
-  const visibilityDevice = visibilityDeviceId(prefs.devices);
-  const visibleToolMeta = useMemo(
-    () => filterVisibleTools(toolsMeta?.tools || [], hiddenTools, visibilityDevice),
-    [toolsMeta, hiddenTools, visibilityDevice]
-  );
   const registryToolIds = useMemo(
     () => (toolsMeta?.tools || []).map((x) => x.id).filter(Boolean),
     [toolsMeta]
   );
+  const { params: usageParams, tool: toolParam, visibilityDevice } = useMemo(
+    () =>
+      buildUsageQueryParams({
+        range: prefs.range,
+        tools: prefs.tools,
+        devices: prefs.devices,
+        hiddenTools,
+        registryToolIds,
+        workspaceOverride: "all",
+        modelOverride: "all",
+      }),
+    [prefs.range, prefs.tools, prefs.devices, hiddenTools, registryToolIds]
+  );
+  const visibleToolMeta = useMemo(
+    () => filterVisibleTools(toolsMeta?.tools || [], hiddenTools, visibilityDevice),
+    [toolsMeta, hiddenTools, visibilityDevice]
+  );
   // Drop persisted selections that were later hidden in 工具 settings.
   useEffect(() => {
-    if (!prefs.tools?.length || !hiddenTools?.length) return;
-    const next = prefs.tools.filter((id) => !isToolHidden(hiddenTools, visibilityDevice, id));
-    if (next.length !== prefs.tools.length) setPref({ tools: next });
+    const next = pruneHiddenToolSelection(prefs.tools, hiddenTools, visibilityDevice);
+    if (next.length !== (prefs.tools || []).length) setPref({ tools: next });
   }, [hiddenTools, visibilityDevice, prefs.tools]);
-  const toolParam = resolveVisibleToolParam(prefs.tools, hiddenTools, visibilityDevice, registryToolIds);
-  const deviceParam = toApiList(prefs.devices);
 
   // cost ↔ token is display-only; only range/tool/device hits the API.
   useEffect(() => {
     if (isLimits) return undefined;
-    const params = {
-      range: prefs.range,
-      tool: toolParam,
-      device: deviceParam,
-      workspace: "all",
-      model: "all",
-    };
+    const params = usageParams;
     const key = usageCacheKey(params);
     const cached = usageQueryCache.get(key);
     if (cached) {
@@ -201,7 +204,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
         setLoading(false);
       });
     return undefined;
-  }, [prefs.range, toolParam, deviceParam, isLimits, quotaRefreshSignal, t]);
+  }, [usageParams, isLimits, quotaRefreshSignal, t]);
 
   const money = useMemo(
     () => ({
@@ -398,6 +401,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
           quotaRefreshSignal={quotaRefreshSignal}
           hiddenQuotaCards={hiddenQuotaCards}
           hiddenTools={hiddenTools}
+          visibilityDevice={visibilityDevice}
         />
       ) : (
         <div className={cn("space-y-5 transition-opacity duration-200", loading && "pointer-events-none opacity-40")}>
@@ -668,7 +672,7 @@ function Metric({ label, value }) {
 /* 不带账号切换 / API Key / 测算等管理功能,完整功能留在「额度」页)。   */
 /* ------------------------------------------------------------------ */
 
-function LimitsSection({ t, toolsMeta, quotaRefreshSignal, hiddenQuotaCards = [], hiddenTools = [] }) {
+function LimitsSection({ t, toolsMeta, quotaRefreshSignal, hiddenQuotaCards = [], hiddenTools = [], visibilityDevice = "local" }) {
   const [liveRows, setLiveRows] = useState(() => limitsCache.entries);
   const [error, setError] = useState(null);
   const seq = useRef(0);
@@ -700,10 +704,10 @@ function LimitsSection({ t, toolsMeta, quotaRefreshSignal, hiddenQuotaCards = []
 
   const displayRows = useMemo(() => {
     const live = flattenLiveOverview(liveRows || []).filter(
-      (e) => !isToolHidden(hiddenTools, "local", e.tool)
+      (e) => !isToolHidden(hiddenTools, visibilityDevice, e.tool)
     );
     return groupQuotaEntriesByTool(live, QUOTA_TOOLS);
-  }, [liveRows, hiddenTools]);
+  }, [liveRows, hiddenTools, visibilityDevice]);
 
   return (
     <div className="space-y-5">

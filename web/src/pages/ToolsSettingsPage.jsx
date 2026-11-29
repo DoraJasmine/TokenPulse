@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { RefreshCw, Save } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -52,6 +52,7 @@ export default function ToolsSettingsPage({ t, onSaved }) {
   const [syncEnabled, setSyncEnabled] = useState(false);
   const [note, setNote] = useState(null);
   const [error, setError] = useState(null);
+  const saveSeq = useRef(0);
 
   const reload = useCallback(async () => {
     const [toolsPayload, settings, syncStatus] = await Promise.all([
@@ -124,30 +125,35 @@ export default function ToolsSettingsPage({ t, onSaved }) {
 
   const hiddenSet = useMemo(() => new Set(hidden), [hidden]);
 
-  const toggle = (toolId, visible) => {
-    const key = toolVisibilityKey(device, toolId);
-    setHidden((prev) => {
-      const next = new Set(prev);
-      if (visible) next.delete(key);
-      else next.add(key);
-      return [...next];
-    });
-    setNote(null);
-  };
-
-  const save = async () => {
+  const persistHidden = async (nextHidden, rollbackHidden) => {
+    const seq = ++saveSeq.current;
     setBusy(true);
     setError(null);
+    setNote(null);
     try {
-      const saved = await saveSettings({ dashboard: { hiddenTools: hidden } });
-      setHidden(saved.dashboard?.hiddenTools || []);
+      const saved = await saveSettings({ dashboard: { hiddenTools: nextHidden } });
+      if (seq !== saveSeq.current) return;
+      setHidden(saved.dashboard?.hiddenTools || nextHidden);
       onSaved?.(saved);
       setNote(t("toolsSettingsSaved"));
     } catch (e) {
+      if (seq !== saveSeq.current) return;
+      setHidden(rollbackHidden);
       setError(e?.message || String(e));
     } finally {
-      setBusy(false);
+      if (seq === saveSeq.current) setBusy(false);
     }
+  };
+
+  const toggle = (toolId, visible) => {
+    const key = toolVisibilityKey(device, toolId);
+    const prev = hidden;
+    const nextSet = new Set(prev);
+    if (visible) nextSet.delete(key);
+    else nextSet.add(key);
+    const next = [...nextSet];
+    setHidden(next);
+    void persistHidden(next, prev);
   };
 
   return (
@@ -236,11 +242,8 @@ export default function ToolsSettingsPage({ t, onSaved }) {
           <RefreshCw className={cn("h-4 w-4", detecting && "icon-spin")} aria-hidden />
           {detecting ? t("toolsDetecting") : t("toolsDetectNow")}
         </Button>
-        <Button onClick={save} disabled={busy || detecting} className="gap-1.5">
-          <Save className="h-4 w-4" aria-hidden />
-          {busy ? t("saving") : t("save")}
-        </Button>
         {note ? <span className="text-sm text-muted-foreground">{note}</span> : null}
+        {busy ? <span className="text-sm text-muted-foreground">{t("saving")}</span> : null}
       </div>
     </div>
   );

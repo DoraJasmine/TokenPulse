@@ -1,7 +1,13 @@
 /**
  * UI-only tool visibility. Keys: "local:<toolId>" | "<peerDevice>:<toolId>".
  * Collection / sync are unaffected.
+ * Persistent default excludes fold into QuerySpec via buildUsageQueryParams /
+ * resolveVisibleToolParam (same rules as src/tool-visibility.js).
  */
+
+import { toApiList } from "@/lib/filter-prefs";
+
+export const EMPTY_TOOL_SENTINEL = "__hidden__";
 
 export function toolVisibilityKey(deviceId, toolId) {
   const device = String(deviceId || "local").trim() || "local";
@@ -66,9 +72,49 @@ export function resolveVisibleToolParam(selectedTools, hiddenTools, deviceId, re
   const source = selected.length ? selected : registry;
   if (!source.length) return "all";
   const visible = source.filter((id) => !isToolHidden(hiddenTools, deviceId, id));
-  if (!visible.length) return "__hidden__";
+  if (!visible.length) return EMPTY_TOOL_SENTINEL;
   if (!selected.length && visible.length === registry.length) return "all";
   return visible.join(",");
+}
+
+/** Drop hidden ids from a persisted tools multi-select. */
+export function pruneHiddenToolSelection(selectedTools, hiddenTools, deviceId) {
+  const selected = selectedTools || [];
+  if (!selected.length || !(hiddenTools || []).length) return selected;
+  return selected.filter((id) => id && !isToolHidden(hiddenTools, deviceId, id));
+}
+
+/**
+ * Single QuerySpec → usage API params (range / tool / device / workspace / model).
+ * All usage views should call this instead of hand-rolling tool projection.
+ */
+export function buildUsageQueryParams({
+  range,
+  tools = [],
+  devices = [],
+  workspaces = [],
+  models = [],
+  hiddenTools = [],
+  registryToolIds = [],
+  day = null,
+  perRange = false,
+  workspaceOverride = undefined,
+  modelOverride = undefined,
+  extra = {},
+} = {}) {
+  const visibilityDevice = visibilityDeviceId(devices);
+  const tool = resolveVisibleToolParam(tools, hiddenTools, visibilityDevice, registryToolIds);
+  const params = {
+    range,
+    tool,
+    device: toApiList(devices),
+    workspace: workspaceOverride !== undefined ? workspaceOverride : toApiList(workspaces),
+    model: modelOverride !== undefined ? modelOverride : toApiList(models),
+    ...extra,
+  };
+  if (day) params.day = day;
+  if (perRange) params.perRange = 1;
+  return { params, tool, visibilityDevice };
 }
 
 /** Filter chart series keyed by tool id. */
