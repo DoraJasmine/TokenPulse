@@ -9,6 +9,8 @@ const {
   resolveRequestToolParam,
   matchesToolFilter,
   visibilityDeviceIdFromParam,
+  filterHiddenUsageRecords,
+  isMultiDeviceParam,
 } = require("../src/tool-visibility");
 const { quotasFromSummary, mergeQuotaEntriesByAccount } = (() => {
   const sync = require("../src/sync");
@@ -111,6 +113,33 @@ test("resolveRequestToolParam: peer device uses peer: keys", () => {
   assert.equal(resolved.tool, "kimi-code");
   assert.equal(visibilityDeviceIdFromParam("wsl"), "wsl");
   assert.equal(visibilityDeviceIdFromParam("all"), "local");
+});
+
+test("resolveRequestToolParam: device=all keeps tool=all and flags per-device hide", () => {
+  const known = ["kimi-code", "codex", "cursor"];
+  const resolved = resolveRequestToolParam("all", {
+    knownTools: known,
+    hiddenTools: ["wsl:codex"],
+    deviceParam: "all",
+  });
+  assert.equal(resolved.empty, false);
+  assert.equal(resolved.tool, "all");
+  assert.equal(resolved.applyDeviceHidden, true);
+  assert.equal(isMultiDeviceParam("all"), true);
+  assert.equal(isMultiDeviceParam("wsl"), false);
+});
+
+test("filterHiddenUsageRecords drops wsl:codex only", () => {
+  const rows = [
+    { device: "local", tool: "codex", totalTokens: 10 },
+    { device: "wsl", tool: "codex", totalTokens: 20 },
+    { device: "wsl", tool: "kimi-code", totalTokens: 5 },
+  ];
+  const filtered = filterHiddenUsageRecords(rows, ["wsl:codex"]);
+  assert.deepEqual(
+    filtered.map((r) => `${r.device}:${r.tool}`),
+    ["local:codex", "wsl:kimi-code"]
+  );
 });
 
 test("matchesToolFilter supports comma lists and sentinel", () => {

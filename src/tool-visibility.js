@@ -1,6 +1,9 @@
 /**
  * Shared tool visibility / default-exclude helpers (UI-only; collectors ignore).
  * Keys: "local:<toolId>" | "<peerDevice>:<toolId>".
+ *
+ * Merged / multi-device queries cannot use a single tool= list for per-device
+ * hides — apply filterHiddenUsageRecords / peer merge filters instead.
  */
 
 const { parseListParam } = require("./list-filter");
@@ -20,8 +23,8 @@ function isToolHidden(hiddenTools, deviceId, toolId) {
 }
 
 /**
- * Device scope for visibility / default excludes.
- * Single peer → that peer; otherwise local (also used for merged "all").
+ * Device scope for single-device visibility checks.
+ * Single peer → that peer; otherwise local.
  */
 function visibilityDeviceId(devicesSel = []) {
   const list = (devicesSel || []).filter((d) => d && d !== "all");
@@ -29,7 +32,15 @@ function visibilityDeviceId(devicesSel = []) {
   return "local";
 }
 
-/** Map usage `device` query param → visibility device id. */
+/** True when the usage query covers more than one device (or "all"). */
+function isMultiDeviceParam(deviceParam) {
+  if (deviceParam == null || deviceParam === "" || deviceParam === "all") return true;
+  const list = parseListParam(deviceParam);
+  if (!list) return true;
+  return list.length !== 1;
+}
+
+/** Map usage `device` query param → visibility device id (single-device only). */
 function visibilityDeviceIdFromParam(deviceParam) {
   if (deviceParam == null || deviceParam === "" || deviceParam === "all") return "local";
   const list = parseListParam(deviceParam);
@@ -38,7 +49,7 @@ function visibilityDeviceIdFromParam(deviceParam) {
 }
 
 /**
- * Build usage/summary `tool` param that excludes UI-hidden tools.
+ * Build usage/summary `tool` param that excludes UI-hidden tools for ONE device.
  * Empty selection = all visible registry tools; none remain → EMPTY_TOOL_SENTINEL.
  */
 function resolveVisibleToolParam(selectedTools, hiddenTools, deviceId, registryToolIds) {
@@ -55,31 +66,48 @@ function resolveVisibleToolParam(selectedTools, hiddenTools, deviceId, registryT
 /**
  * Resolve request `tool` for usage/summary/records.
  * - Explicit tool list overrides default excludes (debug path).
- * - `tool=all` / omit → apply settings.dashboard.hiddenTools for the request device.
- * - Empty / unknown-only / sentinel → { empty: true }.
+ * - Single-device + tool=all → exclude that device's hidden tools via tool=.
+ * - Multi/all + tool=all → keep tool=all; caller must filter records per device
+ *   (applyDeviceHidden: true).
  */
 function resolveRequestToolParam(toolParam, { knownTools, hiddenTools = [], deviceParam = "local" } = {}) {
   const known = knownTools instanceof Set ? knownTools : new Set(knownTools || []);
   const raw = toolParam == null || toolParam === "" ? "all" : String(toolParam).trim();
   if (raw === EMPTY_TOOL_SENTINEL) {
-    return { tool: EMPTY_TOOL_SENTINEL, empty: true };
+    return { tool: EMPTY_TOOL_SENTINEL, empty: true, applyDeviceHidden: false };
   }
 
   const parts = parseListParam(raw);
   if (parts) {
     const cleaned = parts.filter((id) => id && id !== EMPTY_TOOL_SENTINEL && known.has(id));
-    if (!cleaned.length) return { tool: EMPTY_TOOL_SENTINEL, empty: true };
-    return { tool: cleaned.length === 1 ? cleaned[0] : cleaned.join(","), empty: false };
+    if (!cleaned.length) return { tool: EMPTY_TOOL_SENTINEL, empty: true, applyDeviceHidden: false };
+    return {
+      tool: cleaned.length === 1 ? cleaned[0] : cleaned.join(","),
+      empty: false,
+      applyDeviceHidden: false,
+    };
   }
 
-  // tool=all: apply persistent default excludes for the active visibility device.
-  const deviceId = visibilityDeviceIdFromParam(deviceParam);
   const registry = [...known];
-  if (!registry.length) return { tool: "all", empty: false };
+  if (!registry.length) return { tool: "all", empty: false, applyDeviceHidden: Boolean((hiddenTools || []).length) };
+
+  // Multi-device / all: do not collapse hides into a global tool list.
+  if (isMultiDeviceParam(deviceParam)) {
+    if (!(hiddenTools || []).length) return { tool: "all", empty: false, applyDeviceHidden: false };
+    return { tool: "all", empty: false, applyDeviceHidden: true };
+  }
+
+  const deviceId = visibilityDeviceIdFromParam(deviceParam);
   const visible = registry.filter((id) => !isToolHidden(hiddenTools, deviceId, id));
-  if (!visible.length) return { tool: EMPTY_TOOL_SENTINEL, empty: true };
-  if (visible.length === registry.length) return { tool: "all", empty: false };
-  return { tool: visible.join(","), empty: false };
+  if (!visible.length) return { tool: EMPTY_TOOL_SENTINEL, empty: true, applyDeviceHidden: false };
+  if (visible.length === registry.length) return { tool: "all", empty: false, applyDeviceHidden: false };
+  return { tool: visible.join(","), empty: false, applyDeviceHidden: false };
+}
+
+/** Local-store tool= when multi-device query still needs local-only hides. */
+function resolveLocalToolParam(hiddenTools, knownTools) {
+  const known = knownTools instanceof Set ? knownTools : new Set(knownTools || []);
+  return resolveVisibleToolParam([], hiddenTools, "local", [...known]);
 }
 
 /** Whether a tool id passes a resolved tool filter ("all" | id | "a,b" | sentinel). */
@@ -93,13 +121,53 @@ function matchesToolFilter(toolFilter, toolId) {
   return list.includes(toolId);
 }
 
+/** Drop usage records whose (device, tool) is in hiddenTools. */
+function filterHiddenUsageRecords(records, hiddenTools) {
+  if (!Array.isArray(records) || !records.length) return records || [];
+  if (!(hiddenTools || []).length) return records;
+  return records.filter((r) => !isToolHidden(hiddenTools, r?.device || "local", r?.tool));
+}
+
+/**
+ * Strip hidden tool ids from a day-bucket usageDays map for one device.
+ * Mutates a shallow copy; original bucket is not modified.
+ */
+function stripHiddenToolsFromBucket(bucket, hiddenTools, deviceId) {
+  if (!bucket || !(hiddenTools || []).length) return bucket;
+  const usageDays = bucket.usageDays;
+  if (!usageDays || typeof usageDays !== "object") return bucket;
+  const nextDays = {};
+  let changed = false;
+  for (const [day, tools] of Object.entries(usageDays)) {
+    if (!tools || typeof tools !== "object") {
+      nextDays[day] = tools;
+      continue;
+    }
+    const nextTools = {};
+    for (const [toolId, models] of Object.entries(tools)) {
+      if (isToolHidden(hiddenTools, deviceId, toolId)) {
+        changed = true;
+        continue;
+      }
+      nextTools[toolId] = models;
+    }
+    nextDays[day] = nextTools;
+  }
+  if (!changed) return bucket;
+  return { ...bucket, usageDays: nextDays };
+}
+
 module.exports = {
   EMPTY_TOOL_SENTINEL,
   toolVisibilityKey,
   isToolHidden,
   visibilityDeviceId,
   visibilityDeviceIdFromParam,
+  isMultiDeviceParam,
   resolveVisibleToolParam,
   resolveRequestToolParam,
+  resolveLocalToolParam,
   matchesToolFilter,
+  filterHiddenUsageRecords,
+  stripHiddenToolsFromBucket,
 };

@@ -47,8 +47,9 @@ function peerMatchesResolved(record, resolved) {
  * sinceMs 也用于按记录时间过滤;对端按 std 档估算缓存节省。
  */
 const { parseListParam, matchesList } = require("./list-filter");
+const { isToolHidden } = require("./tool-visibility");
 
-function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, tool, workspace, model, resolved, fxRate, customPrices }) {
+function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, tool, workspace, model, resolved, fxRate, customPrices, hiddenTools = [] }) {
   // Day-aggregate peer merge has no per-request workspace; concrete peer:ws
   // filters use mergePeerRequestDetail instead.
   if (!result || (workspace && workspace !== "all")) return null;
@@ -62,6 +63,7 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
     } else if (device !== "all" && r.device !== device) {
       return false;
     }
+    if (isToolHidden(hiddenTools, r.device || "local", r.tool)) return false;
     if (sinceMs && Number(r.time || 0) < sinceMs) return false;
     const day = dayKey(r.time);
     if (startDay && day < startDay) return false;
@@ -479,6 +481,7 @@ function filterPeerRequestRows(peerRecords, {
   model = "all",
   resolved = "all",
   workspace = "all",
+  hiddenTools = [],
 } = {}) {
   const toolList = parseListParam(tool);
   const modelList = parseListParam(model);
@@ -494,6 +497,7 @@ function filterPeerRequestRows(peerRecords, {
     } else if (device !== "all" && device !== "local" && r.device !== device) {
       continue;
     }
+    if (isToolHidden(hiddenTools, r.device || "local", r.tool)) continue;
     const t = Number(r.time) || 0;
     if (fromMs && t < fromMs) continue;
     if (toMs && t >= toMs) continue;
@@ -686,6 +690,7 @@ function mergeRecordsPage({
   model = "all",
   resolved = "all",
   workspace = "all",
+  hiddenTools = [],
   limit = 50,
   offset = 0,
 }) {
@@ -694,7 +699,7 @@ function mergeRecordsPage({
   const includeLocal = device === "all" || device === "local" || (typeof device === "string" && device.includes("local"));
   const includePeer = device !== "local";
   const peer = includePeer
-    ? filterPeerRequestRows(peerRecords, { device, fromMs, toMs, tool, model, resolved, workspace }).map(shapePeerRequestRow)
+    ? filterPeerRequestRows(peerRecords, { device, fromMs, toMs, tool, model, resolved, workspace, hiddenTools }).map(shapePeerRequestRow)
     : [];
 
   if (!includeLocal) {

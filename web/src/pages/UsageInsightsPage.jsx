@@ -41,6 +41,7 @@ import {
   filterVisibleSeries,
   filterVisibleToolRows,
   filterVisibleTools,
+  isMultiDeviceSelection,
   pruneHiddenToolSelection,
   visibilityDeviceId,
 } from "@/lib/tool-visibility";
@@ -126,12 +127,14 @@ export function UsageInsightsPage({
 
   // `tool` comes from App's QuerySpec (buildUsageQueryParams); do not re-project.
   const visibilityDevice = visibilityDeviceId(devicesSel);
+  const multiDevice = isMultiDeviceSelection(devicesSel);
   const effectiveTool = tool;
 
   useEffect(() => {
+    if (multiDevice) return;
     const next = pruneHiddenToolSelection(toolsSel, hiddenTools, visibilityDevice);
     if (next.length !== (toolsSel || []).length) setFilterPrefs(patchFilterPrefs({ tools: next }));
-  }, [hiddenTools, visibilityDevice, toolsSel, setFilterPrefs]);
+  }, [hiddenTools, visibilityDevice, toolsSel, setFilterPrefs, multiDevice]);
 
   useEffect(() => {
     try {
@@ -358,7 +361,7 @@ export function UsageInsightsPage({
     const paintHourly = (bundle, colorFor, { filterTools = false } = {}) => {
       if (!bundle?.labels?.length) return null;
       const raw = filterTools
-        ? filterVisibleSeries(bundle.series || [], hiddenTools, visibilityDevice)
+        ? filterVisibleSeries(bundle.series || [], hiddenTools, visibilityDevice, multiDevice)
         : (bundle.series || []);
       return {
         labels: bundle.labels,
@@ -390,7 +393,7 @@ export function UsageInsightsPage({
       const sliced = sliceChartBundle(bundle, insightHeatDays);
       if (!sliced?.dates?.length) return null;
       const raw = filterTools
-        ? filterVisibleSeries(sliced.series || [], hiddenTools, visibilityDevice)
+        ? filterVisibleSeries(sliced.series || [], hiddenTools, visibilityDevice, multiDevice)
         : (sliced.series || []);
       return {
         labels: sliced.dates.map((d) => String(d).slice(5)),
@@ -429,7 +432,7 @@ export function UsageInsightsPage({
         },
       ],
     };
-  }, [dailyTrend, usageData, trendDim, insightHeatDays, range, t, hiddenTools, visibilityDevice]);
+  }, [dailyTrend, usageData, trendDim, insightHeatDays, range, t, hiddenTools, visibilityDevice, multiDevice]);
 
   const allModels = data?.allModels || [];
   const allModelCount = data?.allModelCount ?? allModels.length;
@@ -438,11 +441,12 @@ export function UsageInsightsPage({
   const peerToolSet = useMemo(() => new Set(data?.peerTools || []), [data?.peerTools]);
   const availableTools = useMemo(() => {
     const base = toolsList.filter((x) => x.available || peerToolSet.has(x.id));
+    if (multiDevice) return base;
     return filterVisibleTools(base, hiddenTools, visibilityDevice);
-  }, [toolsList, peerToolSet, hiddenTools, visibilityDevice]);
+  }, [toolsList, peerToolSet, hiddenTools, visibilityDevice, multiDevice]);
   const byTool = useMemo(
-    () => filterVisibleToolRows(data?.byTool || [], hiddenTools, { deviceId: visibilityDevice }),
-    [data?.byTool, hiddenTools, visibilityDevice]
+    () => filterVisibleToolRows(data?.byTool || [], hiddenTools, { deviceId: visibilityDevice, multiDevice }),
+    [data?.byTool, hiddenTools, visibilityDevice, multiDevice]
   );
   const visibleUsageTools = useMemo(() => {
     const rows = dayFilter
@@ -450,8 +454,8 @@ export function UsageInsightsPage({
       : wsActive || peerSelected
         ? usageData?.tools || []
         : usageData?.tools || data?.byTool || [];
-    return filterVisibleToolRows(rows, hiddenTools, { deviceId: visibilityDevice });
-  }, [dayFilter, dayUsageData, wsActive, peerSelected, usageData, data?.byTool, hiddenTools, visibilityDevice]);
+    return filterVisibleToolRows(rows, hiddenTools, { deviceId: visibilityDevice, multiDevice });
+  }, [dayFilter, dayUsageData, wsActive, peerSelected, usageData, data?.byTool, hiddenTools, visibilityDevice, multiDevice]);
   const devices = data?.devices || [];
   const syncInfo = {
     ...(data?.sync || { enabled: false }),

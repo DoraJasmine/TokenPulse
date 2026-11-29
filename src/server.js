@@ -49,7 +49,14 @@ const { runBridge, bridgeStatus } = require("./ccswitch-bridge");
 const { toolMeta } = require("./tools/base");
 const { mergePeerUsage, mergePeerWorkspaces, mergePeerRequestDetail, peerBucketsFromRecords, mergeRecordsPage } = require("./usage-merge");
 const { parseListParam, resolveDeviceScope } = require("./list-filter");
-const { resolveRequestToolParam, matchesToolFilter, EMPTY_TOOL_SENTINEL } = require("./tool-visibility");
+const {
+  resolveRequestToolParam,
+  resolveLocalToolParam,
+  matchesToolFilter,
+  filterHiddenUsageRecords,
+  stripHiddenToolsFromBucket,
+  EMPTY_TOOL_SENTINEL,
+} = require("./tool-visibility");
 const { detectLocale, messages } = require("./i18n");
 const {
   listSessions,
@@ -389,18 +396,24 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const syncOn = syncEnabled(settingsNow);
     const peerRecords = syncOn ? peerRecordsCached() : [];
     const deviceParam = url.searchParams.get("device") || "all";
+    const hiddenToolsNow = settingsNow.dashboard?.hiddenTools || [];
     const toolResolved = resolveRequestToolParam(toolParam, {
       knownTools: TOOL_IDS(),
-      hiddenTools: settingsNow.dashboard?.hiddenTools || [],
+      hiddenTools: hiddenToolsNow,
       deviceParam,
     });
     const tool = toolResolved.empty ? EMPTY_TOOL_SENTINEL : toolResolved.tool;
     const peerDevices = [...new Set(peerRecords.map((r) => r.device))];
-    const aggRecords =
+    let aggRecords =
       deviceParam === "local" ? localRecords
       : deviceParam !== "all" && peerDevices.includes(deviceParam)
         ? peerRecords.filter((r) => r.device === deviceParam)
         : [...localRecords, ...peerRecords];
+    // Respect per-device hides only when the client asked for tool=all (explicit tool= overrides).
+    const respectHidden = parseListParam(toolParam) == null && hiddenToolsNow.length > 0;
+    if (respectHidden) {
+      aggRecords = filterHiddenUsageRecords(aggRecords, hiddenToolsNow);
+    }
 
     // Day-buckets per device: local aggregates come from the SQLite row
     // store's bucketView when available (full history incl. legacy import);
@@ -408,18 +421,25 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     // (a few hundred cells, µs).
     const storeEnabled = !BUCKETS_DISABLED && store.isAvailable();
     const storeView = storeEnabled ? store.bucketView() : null;
-    const localBuckets = storeView
+    let localBuckets = storeView
       ? [storeView]
       : BUCKETS_DISABLED
         ? []
         : [...(collected.bucketsByTool?.values() || [])].flat();
     const peerBucketsByDevice = !BUCKETS_DISABLED ? peerBucketsFromRecords(peerRecords) : new Map();
+    if (respectHidden) {
+      localBuckets = localBuckets.map((b) => stripHiddenToolsFromBucket(b, hiddenToolsNow, "local"));
+      for (const [dev, bucket] of [...peerBucketsByDevice.entries()]) {
+        peerBucketsByDevice.set(dev, stripHiddenToolsFromBucket(bucket, hiddenToolsNow, dev));
+      }
+    }
     const selectedBuckets =
       deviceParam === "local" ? localBuckets
       : peerBucketsByDevice.has(deviceParam) ? [peerBucketsByDevice.get(deviceParam)]
       : [...localBuckets, ...peerBucketsByDevice.values()];
 
-    const deviceKey = deviceParam === "all" && !peerRecords.length ? "local" : `dev:${deviceParam}:${peerRecords.length}`;
+    const hideKey = (hiddenToolsNow || []).slice().sort().join(",");
+    const deviceKey = `${deviceParam === "all" && !peerRecords.length ? "local" : `dev:${deviceParam}:${peerRecords.length}`}|hide:${hideKey}`;
     const cached = ensureAggregates(collected, deviceKey, aggRecords, tool, selectedBuckets, settingsNow);
     const perRange = cached.perRange;
     const rangeAgg = perRange[range] || aggregate(aggRecords, range, Date.now(), tool);
@@ -639,12 +659,20 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       }
     }
     const deviceParam = url.searchParams.get("device") || "local";
+    const hiddenToolsNow = settings.dashboard?.hiddenTools || [];
     const toolResolved = resolveRequestToolParam(toolParam, {
       knownTools: TOOL_IDS(),
-      hiddenTools: settings.dashboard?.hiddenTools || [],
+      hiddenTools: hiddenToolsNow,
       deviceParam,
     });
     const tool = toolResolved.empty ? EMPTY_TOOL_SENTINEL : toolResolved.tool;
+    const respectHidden = parseListParam(toolParam) == null && hiddenToolsNow.length > 0;
+    const peerHiddenTools = respectHidden ? hiddenToolsNow : [];
+    // Multi-device tool=all: local store still applies local:* hides; peer merge filters per device.
+    const localTool =
+      respectHidden && toolResolved.applyDeviceHidden
+        ? resolveLocalToolParam(hiddenToolsNow, TOOL_IDS())
+        : tool;
     const deviceScope = resolveDeviceScope(deviceParam);
     const wsList = parseListParam(workspace);
     const peerOnlyWs = Boolean(wsList && wsList.length && wsList.every((w) => String(w).startsWith("peer:")));
@@ -671,15 +699,15 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       models: [],
       workspaces: [],
     });
-    if (toolResolved.empty) {
+    if (toolResolved.empty || (localTool === EMPTY_TOOL_SENTINEL && deviceScope.peerDevice == null)) {
       return json(res, 200, displayUsageCosts(emptyUsage(), settings));
     }
-    const includeLocal = deviceScope.includeLocal && !peerOnlyWs;
+    const includeLocal = deviceScope.includeLocal && !peerOnlyWs && localTool !== EMPTY_TOOL_SENTINEL;
     const result = includeLocal
       ? store.usageQuery({
           startDay,
           endDay,
-          tool,
+          tool: localTool,
           workspace: localWsParam,
           model,
           resolved,
@@ -703,6 +731,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         resolved,
         workspace,
         fromMs: sinceMs || 0,
+        hiddenTools: peerHiddenTools,
       });
     } else if (deviceScope.peerDevice != null && syncEnabled(settings)) {
       const peerDeviceArg = deviceScope.peerDevice;
@@ -717,12 +746,13 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         resolved,
         fxRate: settings.fxRate,
         customPrices: settings.customPrices,
+        hiddenTools: peerHiddenTools,
       });
       const peerWsDevice =
         typeof peerDeviceArg === "string" ? peerDeviceArg : Array.isArray(peerDeviceArg) ? peerDeviceArg[0] || "all" : "all";
       const wsDevices =
         model === "all" && localWsParam === "all" && resolved === "all"
-          ? mergePeerWorkspaces(result, peerWorkspaceSummaries(peerWsDevice, { startDay, endDay, tool }))
+          ? mergePeerWorkspaces(result, peerWorkspaceSummaries(peerWsDevice, { startDay, endDay, tool, hiddenTools: peerHiddenTools }))
           : null;
       if (merged || wsDevices) {
         result.peerMerged = {
@@ -760,12 +790,18 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const settings = loadSettings();
     const toolParam = url.searchParams.get("tool") || "all";
     const deviceParam = url.searchParams.get("device") || "local";
+    const hiddenToolsNow = settings.dashboard?.hiddenTools || [];
     const toolResolved = resolveRequestToolParam(toolParam, {
       knownTools: TOOL_IDS(),
-      hiddenTools: settings.dashboard?.hiddenTools || [],
+      hiddenTools: hiddenToolsNow,
       deviceParam,
     });
     const tool = toolResolved.empty ? EMPTY_TOOL_SENTINEL : toolResolved.tool;
+    const respectHidden = parseListParam(toolParam) == null && hiddenToolsNow.length > 0;
+    const localTool =
+      respectHidden && toolResolved.applyDeviceHidden
+        ? resolveLocalToolParam(hiddenToolsNow, TOOL_IDS())
+        : tool;
     const workspace = url.searchParams.get("workspace") || "all";
     const model = url.searchParams.get("model") || "all";
     const resolved = url.searchParams.get("resolved") || "all";
@@ -781,7 +817,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       : wsList
         ? (wsList.filter((w) => !String(w).startsWith("peer:")).join(",") || "all")
         : workspace;
-    const includeLocal = deviceScope.includeLocal && !peerOnlyWs;
+    const includeLocal = deviceScope.includeLocal && !peerOnlyWs && localTool !== EMPTY_TOOL_SENTINEL;
 
     if (toolResolved.empty) {
       return json(res, 200, { rows: [], total: 0, limit, offset });
@@ -797,7 +833,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       localPage = store.recordsPage({
         fromMs,
         toMs,
-        tool,
+        tool: localTool,
         workspace: localWsParam,
         model,
         resolved,
@@ -821,6 +857,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       model,
       resolved,
       workspace: peerOnlyWs || (wsList && wsList.some((w) => String(w).startsWith("peer:"))) ? workspace : "all",
+      hiddenTools: respectHidden ? hiddenToolsNow : [],
       limit,
       offset: deviceParam === "all" || peerOnlyWs ? offset : 0,
     });
@@ -841,16 +878,22 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     if (deviceParam === "local") return json(res, 200, { rows: [] });
     const settings = loadSettings();
     const toolParam = url.searchParams.get("tool") || "all";
+    const hiddenToolsNow = settings.dashboard?.hiddenTools || [];
     const toolResolved = resolveRequestToolParam(toolParam, {
       knownTools: TOOL_IDS(),
-      hiddenTools: settings.dashboard?.hiddenTools || [],
+      hiddenTools: hiddenToolsNow,
       deviceParam,
     });
     if (toolResolved.empty) return json(res, 200, { rows: [] });
     const tool = toolResolved.tool;
+    const respectHidden = parseListParam(toolParam) == null && hiddenToolsNow.length > 0;
     const range = url.searchParams.get("range") || "all";
     const startDay = usageStartDay(range, Date.now());
-    const rows = peerWorkspaceSummaries(deviceParam, { startDay, tool }).map((r) => ({
+    const rows = peerWorkspaceSummaries(deviceParam, {
+      startDay,
+      tool,
+      hiddenTools: respectHidden ? hiddenToolsNow : [],
+    }).map((r) => ({
       ...r,
       cost: toDisplay(r.costCny || 0, settings),
     }));

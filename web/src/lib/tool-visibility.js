@@ -3,6 +3,10 @@
  * Collection / sync are unaffected.
  * Persistent default excludes fold into QuerySpec via buildUsageQueryParams /
  * resolveVisibleToolParam (same rules as src/tool-visibility.js).
+ *
+ * Multi-device / "all" views must NOT collapse peer hides into a global tool=
+ * list — the server filters (device, tool) pairs. Single-device views still
+ * project tool= for that device.
  */
 
 import { toApiList } from "@/lib/filter-prefs";
@@ -22,13 +26,19 @@ export function isToolHidden(hiddenTools, deviceId, toolId) {
 }
 
 /**
- * Device scope for visibility checks.
- * Single peer → that peer; otherwise local (also used for merged "all").
+ * Device scope for single-device visibility checks.
+ * Single peer → that peer; otherwise local.
  */
 export function visibilityDeviceId(devicesSel = []) {
   const list = (devicesSel || []).filter((d) => d && d !== "all");
   if (list.length === 1 && list[0] !== "local") return list[0];
   return "local";
+}
+
+/** True when the selection is empty ("all") or covers more than one device. */
+export function isMultiDeviceSelection(devicesSel = []) {
+  const list = (devicesSel || []).filter((d) => d && d !== "all");
+  return list.length !== 1;
 }
 
 /** Filter tool meta rows for a device segment. */
@@ -39,8 +49,10 @@ export function filterVisibleTools(tools, hiddenTools, deviceId = "local") {
 
 /**
  * Drop hidden tools from usage aggregates that carry a `tool` / `id` / `key` field.
+ * For multi-device views, skip client filtering — server already applied per-device hides.
  */
-export function filterVisibleToolRows(rows, hiddenTools, { deviceId = "local", idFields = ["tool", "id", "key"] } = {}) {
+export function filterVisibleToolRows(rows, hiddenTools, { deviceId = "local", idFields = ["tool", "id", "key"], multiDevice = false } = {}) {
+  if (multiDevice) return rows || [];
   const set = new Set(hiddenTools || []);
   if (!set.size) return rows || [];
   return (rows || []).filter((row) => {
@@ -77,7 +89,7 @@ export function resolveVisibleToolParam(selectedTools, hiddenTools, deviceId, re
   return visible.join(",");
 }
 
-/** Drop hidden ids from a persisted tools multi-select. */
+/** Drop hidden ids from a persisted tools multi-select (single-device scope). */
 export function pruneHiddenToolSelection(selectedTools, hiddenTools, deviceId) {
   const selected = selectedTools || [];
   if (!selected.length || !(hiddenTools || []).length) return selected;
@@ -86,7 +98,8 @@ export function pruneHiddenToolSelection(selectedTools, hiddenTools, deviceId) {
 
 /**
  * Single QuerySpec → usage API params (range / tool / device / workspace / model).
- * All usage views should call this instead of hand-rolling tool projection.
+ * Multi-device: tool=all (or explicit selection) and let the server apply
+ * per-device hiddenTools. Single-device: project tool= for that device.
  */
 export function buildUsageQueryParams({
   range,
@@ -102,8 +115,16 @@ export function buildUsageQueryParams({
   modelOverride = undefined,
   extra = {},
 } = {}) {
+  const multiDevice = isMultiDeviceSelection(devices);
   const visibilityDevice = visibilityDeviceId(devices);
-  const tool = resolveVisibleToolParam(tools, hiddenTools, visibilityDevice, registryToolIds);
+  const selected = (tools || []).filter((id) => id && id !== "all");
+  let tool;
+  if (multiDevice) {
+    // Do not collapse wsl:codex (etc.) into a global tool omit — server filters pairs.
+    tool = selected.length ? selected.join(",") : "all";
+  } else {
+    tool = resolveVisibleToolParam(tools, hiddenTools, visibilityDevice, registryToolIds);
+  }
   const params = {
     range,
     tool,
@@ -114,10 +135,10 @@ export function buildUsageQueryParams({
   };
   if (day) params.day = day;
   if (perRange) params.perRange = 1;
-  return { params, tool, visibilityDevice };
+  return { params, tool, visibilityDevice, multiDevice };
 }
 
 /** Filter chart series keyed by tool id. */
-export function filterVisibleSeries(series, hiddenTools, deviceId = "local") {
-  return filterVisibleToolRows(series, hiddenTools, { deviceId, idFields: ["key", "tool", "id"] });
+export function filterVisibleSeries(series, hiddenTools, deviceId = "local", multiDevice = false) {
+  return filterVisibleToolRows(series, hiddenTools, { deviceId, idFields: ["key", "tool", "id"], multiDevice });
 }

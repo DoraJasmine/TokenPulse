@@ -9,7 +9,7 @@ const { randomUUID } = require("crypto");
 const { normalizeQuotaRecord } = require("./quota-schema");
 const { normalizeWorkspace } = require("./workspaces");
 const { resolveModelName: resolveAntigravityModelName } = require("./tools/antigravity");
-const { matchesToolFilter } = require("./tool-visibility");
+const { matchesToolFilter, isToolHidden } = require("./tool-visibility");
 
 /**
  * Cross-device usage sync.
@@ -1163,7 +1163,7 @@ function peerRequestRecordsCached() {
  * device: "all" (every peer combined) or one peer device name.
  */
 function peerWorkspaceSummaries(device = "all", filter = {}) {
-  const { startDay = null, endDay = null, tool = "all" } = filter || {};
+  const { startDay = null, endDay = null, tool = "all", hiddenTools = [] } = filter || {};
   const map = new Map();
   for (const peer of loadCachedPeers()) {
     if (!peer || !peer.wsDaily) continue;
@@ -1187,6 +1187,7 @@ function peerWorkspaceSummaries(device = "all", filter = {}) {
           const slot = String(rawSlot);
           if (slot.startsWith("__")) continue;
           if (!matchesToolFilter(tool, cellTool)) continue;
+          if (isToolHidden(hiddenTools, peerDevice, cellTool)) continue;
           const cell = rawCell || {};
           const num = (v) => {
             const x = Number(v);

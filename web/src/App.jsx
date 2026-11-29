@@ -145,7 +145,7 @@ export default function App() {
     () => (data?.tools || []).map((x) => x.id).filter(Boolean),
     [data?.tools]
   );
-  const { tool, visibilityDevice } = useMemo(() => {
+  const { tool, visibilityDevice, multiDevice } = useMemo(() => {
     const built = buildUsageQueryParams({
       range,
       tools: toolsSel,
@@ -155,7 +155,11 @@ export default function App() {
       hiddenTools,
       registryToolIds,
     });
-    return { tool: built.tool, visibilityDevice: built.visibilityDevice };
+    return {
+      tool: built.tool,
+      visibilityDevice: built.visibilityDevice,
+      multiDevice: built.multiDevice,
+    };
   }, [range, toolsSel, devicesSel, workspacesSel, modelsSel, hiddenTools, registryToolIds]);
   const [error, setError] = useState(null);
   const [updateInfo, setUpdateInfo] = useState(null);
@@ -282,9 +286,10 @@ export default function App() {
   }, [range]);
 
   useEffect(() => {
+    if (multiDevice) return;
     const next = pruneHiddenToolSelection(toolsSel, hiddenTools, visibilityDevice);
     if (next.length !== (toolsSel || []).length) setFilterPrefs(patchFilterPrefs({ tools: next }));
-  }, [hiddenTools, visibilityDevice, toolsSel]);
+  }, [hiddenTools, visibilityDevice, toolsSel, multiDevice]);
 
   useEffect(() => {
     if (!rangeReady.current) return;

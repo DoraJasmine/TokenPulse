@@ -151,7 +151,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
     () => (toolsMeta?.tools || []).map((x) => x.id).filter(Boolean),
     [toolsMeta]
   );
-  const { params: usageParams, tool: toolParam, visibilityDevice } = useMemo(
+  const { params: usageParams, tool: toolParam, visibilityDevice, multiDevice } = useMemo(
     () =>
       buildUsageQueryParams({
         range: prefs.range,
@@ -165,14 +165,18 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
     [prefs.range, prefs.tools, prefs.devices, hiddenTools, registryToolIds]
   );
   const visibleToolMeta = useMemo(
-    () => filterVisibleTools(toolsMeta?.tools || [], hiddenTools, visibilityDevice),
-    [toolsMeta, hiddenTools, visibilityDevice]
+    () =>
+      multiDevice
+        ? toolsMeta?.tools || []
+        : filterVisibleTools(toolsMeta?.tools || [], hiddenTools, visibilityDevice),
+    [toolsMeta, hiddenTools, visibilityDevice, multiDevice]
   );
-  // Drop persisted selections that were later hidden in 工具 settings.
+  // Drop persisted selections that were later hidden (single-device only).
   useEffect(() => {
+    if (multiDevice) return;
     const next = pruneHiddenToolSelection(prefs.tools, hiddenTools, visibilityDevice);
     if (next.length !== (prefs.tools || []).length) setPref({ tools: next });
-  }, [hiddenTools, visibilityDevice, prefs.tools]);
+  }, [hiddenTools, visibilityDevice, prefs.tools, multiDevice]);
 
   // cost ↔ token is display-only; only range/tool/device hits the API.
   useEffect(() => {
@@ -216,8 +220,8 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
   const fmtMoneyCfg = (v) => fmtMoney(v, money);
 
   const tools = useMemo(
-    () => filterVisibleToolRows(data?.tools || [], hiddenTools, { deviceId: visibilityDevice }),
-    [data, hiddenTools, visibilityDevice]
+    () => filterVisibleToolRows(data?.tools || [], hiddenTools, { deviceId: visibilityDevice, multiDevice }),
+    [data, hiddenTools, visibilityDevice, multiDevice]
   );
   const totals = useMemo(() => {
     if (!tools.length) return data?.totals || null;
@@ -247,11 +251,11 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
   }, [tools, data, toolParam, hiddenTools]);
   const sessionTotal = useMemo(() => {
     const byTool = data?.sessions?.byTool || {};
-    if (!hiddenTools?.length) return data?.sessions?.total || 0;
+    if (!hiddenTools?.length || multiDevice) return data?.sessions?.total || 0;
     return Object.entries(byTool).reduce((n, [tool, count]) => (
       isToolHidden(hiddenTools, visibilityDevice, tool) ? n : n + (count || 0)
     ), 0);
-  }, [data, hiddenTools, visibilityDevice]);
+  }, [data, hiddenTools, visibilityDevice, multiDevice]);
   const sessionsByTool = data?.sessions?.byTool || {};
 
   const providerMeta = useMemo(() => {
@@ -275,7 +279,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
     if (resolution === "hour") {
       const hbt = data.hourlyByTool;
       if (!hbt?.labels?.length) return { labels: [], series: [] };
-      const series = filterVisibleSeries(hbt.series || [], hiddenTools, visibilityDevice).map((s) => ({
+      const series = filterVisibleSeries(hbt.series || [], hiddenTools, visibilityDevice, multiDevice).map((s) => ({
         key: s.key,
         label: providerMeta.get(s.key)?.label || s.label || s.key,
         color: providerMeta.get(s.key)?.color || s.color || "#94a3b8",
@@ -286,14 +290,14 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
     const dbt = data.dailyByTool;
     if (!dbt?.dates?.length) return { labels: [], series: [] };
     const labels = dbt.dates.map((d) => d.slice(5)); // MM-DD
-    const series = filterVisibleSeries(dbt.series || [], hiddenTools, visibilityDevice).map((s) => ({
+    const series = filterVisibleSeries(dbt.series || [], hiddenTools, visibilityDevice, multiDevice).map((s) => ({
       key: s.key,
       label: providerMeta.get(s.key)?.label || s.label || s.key,
       color: providerMeta.get(s.key)?.color || s.color || "#94a3b8",
       values: s[metricKey] || s.values || [],
     }));
     return { labels, series };
-  }, [data, prefs.metric, resolution, providerMeta, hiddenTools, visibilityDevice]);
+  }, [data, prefs.metric, resolution, providerMeta, hiddenTools, visibilityDevice, multiDevice]);
 
   const tokenTypeSegments = useMemo(() => {
     if (!totals) return [];
@@ -308,11 +312,11 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
   // 明细:模型 / 天 两种视图
   const [detailMode, setDetailMode] = useState("model");
   const modelRows = useMemo(() => {
-    const rows = filterVisibleToolRows(data?.models || [], hiddenTools, { deviceId: visibilityDevice })
+    const rows = filterVisibleToolRows(data?.models || [], hiddenTools, { deviceId: visibilityDevice, multiDevice })
       .filter((m) => m.totalTokens > 0);
     const key = prefs.metric === "cost" ? "cost" : "totalTokens";
     return [...rows].sort((a, b) => (b[key] || 0) - (a[key] || 0));
-  }, [data, prefs.metric, hiddenTools, visibilityDevice]);
+  }, [data, prefs.metric, hiddenTools, visibilityDevice, multiDevice]);
   const modelPeak = modelRows.length
     ? Math.max(...modelRows.map((m) => (prefs.metric === "cost" ? m.cost || 0 : m.totalTokens || 0)))
     : 0;
