@@ -114,7 +114,9 @@ npm run build
 
 **页面无法访问**：优先使用 `127.0.0.1` 而不是可能解析到 IPv6 的 `localhost`；检查服务是否仍在运行。
 
-**某工具显示未检测到**：运行 `doramonitor tools` 核对目录，再检查对应环境变量和 `/api/summary` 中该工具的 `meta.errors`。
+**某工具显示未检测到**：打开 `/tools` 或运行 `doramonitor tools` 核对目录，再检查对应环境变量和 `/api/summary` 中该工具的 `meta.errors`。若只是看板不展示，先确认「工具」页显示开关与 `hiddenTools`（关闭显示不等于未安装）。
+
+**打开 `/` 不是总览**：硬刷新；默认首页固定为总览，深链 `/usage` 等仍按 URL。
 
 **SQLite 不可用**：升级 Node 22.5+，或安装 `sqlite3` CLI 并加入 PATH。
 

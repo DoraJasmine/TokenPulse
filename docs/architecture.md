@@ -89,7 +89,9 @@
 | `aggregate.js` | ~420 | 范围过滤、模型分组、每日趋势（top6+others）、热力图、工具聚合 |
 | `summary-service.js` | ~90 | `/api/summary` 聚合服务（整理层）：`ensureAggregates` + 价目指纹缓存；`server.js` 只编排 |
 | `store.js` | ~880 | SQLite 行存端口（`node:sqlite`）：入库、bucketView 适配、usage 查询（含按工具聚合 / 每工具日序列 / 会话去重 / 缓存节省 / 24h 滚动窗口）、逐请求分页、legacy 导入、版本化迁移。**费用在查询时按 `pricing.cellCostCny` 计算**；采集器写入的 `costCny` 仅兼容旧 summary/peer 路径 |
-| `usage-merge.js` | ~290 | 对端用量合并（数据整理层）：`mergePeerUsage`/`mergePeerWorkspaces` 把同步摘要的对端数据并入 store 查询骨架（totals/daily/tools/dailyByTool/models/sessions；24h 滚动窗口内请求级记录按本地小时分桶并入 hourly/hourlyByTool，保证排行与折线图同口径）。`server.js` 只做路由编排与显示货币转换，不掺数据整理 |
+| `usage-merge.js` | ~750 | 对端用量合并（数据整理层）：`mergePeerUsage`/`mergePeerWorkspaces`/`mergePeerRequestDetail`/`mergeRecordsPage` 把同步摘要并入 store 查询骨架；支持 `hiddenTools` 按 `(device, tool)` 过滤。`server.js` 只做路由编排与显示货币转换 |
+| `list-filter.js` | ~60 | 逗号多值筛选解析、`sqlIn`、`resolveDeviceScope`（本机/peer 合并范围） |
+| `tool-visibility.js` | ~170 | UI 默认排除：键 `local:`/`<peer>:`；`resolveRequestToolParam`、按设备过滤记录/日桶；采集与同步不读此模块 |
 | `workspaces.js` | ~150 | 工作区归一化：cwd / kimi `wd_*` → workDir / 未知时回退，别名展示 |
 | `pricing.js` | ~790 | 八张价目表、匹配、峰谷/节假日、长上下文、自定义价、CNY 账本、`cellCostCny` 单一费用计算 |
 | `model-map.js` | ~155 | Kimi 专属：config.toml 别名 + 环境变量模型 → 展示/计价身份 |
@@ -184,18 +186,21 @@
 
 ### 4.4 展示（server.js + web/）
 
-- `/api/summary` 的聚合缓存 key 为 `scannedAt|deviceKey|tool`，一次算齐 4 个
+- `/api/summary` 的聚合缓存 key 含 `scannedAt|deviceKey|tool|hiddenTools`，一次算齐 4 个
   范围 + 热力图；同时返回 7d/30d/1y 热力图与 7d/30d 趋势数据，超过 32 条整体清空。
-- **总览首页**（`/pages/HomePage.jsx`）单次拉取 `/api/usage/query`（后端一次算齐 tools/dailyByTool/dailyByModel/hourlyByTool/sessions/缓存节省，多设备经 `usage-merge.js` 合并），图表用 ResizeObserver 按绘图区实际像素 1:1 绘制。筛选偏好：`web/src/lib/filter-prefs.js`（`doramonitor_filters_v1`），与洞察共享 range/tools/devices；多值筛选经 `list-filter.js` → `store.js` / `usage-merge.js` 的 `IN` 查询。同步摘要 v7 起 `requests[].w` 与 `wsDaily` 同槽哈希，对端工作区明细走 `mergePeerRequestDetail`（见 [多设备同步](./sync.md)）。
+- **筛选 / 工具显示（QuerySpec）**：
+  - 会话筛选：`web/src/lib/filter-prefs.js`（`doramonitor_filters_v1`）共享 range/tools/devices/workspaces/models；
+  - 持久默认排除：`settings.dashboard.hiddenTools`；前端 `buildUsageQueryParams` 与服务端 `resolveRequestToolParam` 对齐；
+  - **单设备** `tool=all` → 排除该设备键下隐藏工具；**合并/多设备** → `tool=all` 保留，按 `(device, tool)` 过滤本机与 peer（不可把 `wsl:codex` 误当成全局去掉 Codex）；
+  - 显式 `tool=` 覆盖排除；空/`__hidden__` 禁止回落全库。详见 [功能说明 · 工具页](./features.md)。
+- **总览首页**（`/`，`HomePage.jsx`）为默认入口；URL `/` 不恢复上次标签。单次拉取 `/api/usage/query`（tools/dailyByTool/hourlyByTool/sessions 等，多设备经 `usage-merge.js`）。洞察 `/usage` 复用同一 QuerySpec。多值筛选经 `list-filter.js` → `store.js` / `usage-merge.js`。同步摘要 v7 起 `requests[].w` 与 `wsDaily` 同槽哈希（见 [多设备同步](./sync.md)）。
 - 前端**不做 summary 轮询**：挂载、切换范围/工具/设备、手动刷新时各拉一次；
-  页脚显示"上次扫描 N 前"。额度卡内部有 60s 的本地倒计时 tick。图表范围与首页卡片显示
-  偏好持久化在 `settings.dashboard`，切换图表不触发重扫。
-- 首页只保留官方额度和高置信度普通测算摘要（95% Token、人民币、质量评分与估算模型）；
-  `/quota` 独立承载额度变化、缓存档、立即测算、首页显示开关及完整历史，官方价目只在 `/prices`，
-  `/sync` 管理多设备连接并支持保存后立即同步。
-- 静态托管：Vite 内容哈希文件名 → `Cache-Control: immutable` 一年；>1KB 的
-  js/css/html/svg/json 自动 gzip；`/quota`、`/sync`、`/sessions`、`/models` 等路径 SPA 回退到
-  `index.html`。
+  页脚显示"上次扫描 N 前"。额度卡内部有 60s 的本地倒计时 tick。
+  `settings.dashboard` 存 `hiddenQuotaCards` / `hiddenTools` 等，切换图表不触发重扫。
+- 首页「限制」只保留官方额度与高置信度测算摘要；`/quota` 为账号级官方条 + 按 deviceScope/usageScope 的测算详情；
+  `/tools` 管安装状态与显示开关；`/prices` 官方价目；`/sync` 多设备连接。
+- 静态托管：Vite 内容哈希 → `Cache-Control: immutable`；>1KB 的 js/css/html/svg/json 自动 gzip；
+  `/usage`、`/quota`、`/tools`、`/prices`、`/sync`、`/sessions`、`/models` 等 SPA 回退到 `index.html`。
 
 ### 4.5 等效额度测算（quota-*.js）
 

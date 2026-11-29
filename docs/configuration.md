@@ -9,8 +9,8 @@ DoraMonitor 有三类配置：**自身设置**（`~/.doramonitor/config.json`）
 - 读写失败一律静默回退默认值（坏配置绝不导致看板崩溃）。
 - 保存为原子写（`config.json.<pid>.tmp` → rename）。
 - 界面入口：「价目」页管理货币与价格；「额度」页的每张卡片可控制是否在首页展示；
-  「同步」页管理多设备连接；首页图表标题旁可切换热力图和每日趋势范围。
-- 保存后服务端强制重扫，所有设置**立即生效，无需重启**；daemon 每分钟读取最新同步设置。
+  「工具」页管理各设备工具显示（`hiddenTools`，拨动即存）；「同步」页管理多设备连接。
+- 保存后相关查询立即按新设置生效（用量默认排除读当前 `config.json`）；daemon 每分钟读取最新同步设置。
 
 ### 1.1 完整字段与默认值
 
@@ -35,7 +35,9 @@ DoraMonitor 有三类配置：**自身设置**（`~/.doramonitor/config.json`）
   },
   "dashboard": {
     "hiddenQuotaCards": [],       // 首页隐藏的卡片 ID：tool:accountKey；默认全部显示
-    "hiddenTools": [],            // UI 默认排除："local:<toolId>" | "<peerDevice>:<toolId>"；不进采集/同步；tool=all 时服务端与前端 QuerySpec 一并排除；显式 tool= 可覆盖
+    "hiddenTools": [],            // UI 默认排除："local:<toolId>" | "<peerDevice>:<toolId>"（如 wsl:codex）
+                                  // 不进采集/同步。单设备 tool=all → 排除该设备键；device=all/多设备
+                                  // → 按 (device,tool) 过滤，不可全局误杀。显式 tool= 可覆盖；全藏 → 空结果
     "heatmapRange": "1y",        // "7d" | "30d" | "1y"
     "dailyRange": "30d"          // "7d" | "30d"
   },

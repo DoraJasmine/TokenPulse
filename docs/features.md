@@ -16,9 +16,9 @@ T3 Code 风格的用量统计页（布局学习 pingdotgg/t3code）：
 - **明细表**：列顺序为模型（含主工具图标）| 使用工具（可多图标，同计价身份跨工具合并为一行）| 费用 | 占比 | 缓存命中 | token；零命中且总量 >2M 的模型按假定 90% 命中重计价并标注。
 - **数据口径**：单一 `/api/usage/query` 请求返回 `tools[]`（排行）、`dailyByTool`/`hourlyByTool`（折线图）与 `totals`（总计行），多设备合并后三者严格一致（`totals = Σtools = Σ序列`）；对端数据由 `src/usage-merge.js` 并入（24h 窗口内对端请求级记录按本地小时分桶）。
 - **偏好与跨页筛选**：指标仍属总览；**范围 / 设备 / 工具**与洞察页共享（`web/src/lib/filter-prefs.js` → `doramonitor_filters_v1`，迁移旧键）。设备与工具为多选，下拉行显示图标与 Token。
-- **工具显示（默认排除）**：设置页「工具」开关写入 `settings.dashboard.hiddenTools`（键 `local:<id>` / `<peer>:<id>`）。只影响界面与用量查询的 QuerySpec，**不停止采集或同步**。总览 / 洞察经 `buildUsageQueryParams` 统一投影；`tool=all` 时服务端也会按当前设备应用同一套默认排除；全部隐藏时返回空结果（不会回落成全库）。显式多选某个工具可覆盖默认排除（调试）。
-- 旧用量仪表盘保留为「洞察」页（`/usage`，`UsageInsightsPage`）。打开 `/` 或未识别路径时固定进入总览，不以 localStorage 上次标签覆盖默认首页；`/usage` `/quota` 等深链仍按 URL 进入对应页。
-- 「限制」tab 尊重额度页「在首页显示」开关（`dashboard.hiddenQuotaCards`）；工具是否出现在限制/额度列表亦跟随 `hiddenTools` 与当前设备筛选。
+- **工具显示（默认排除）**：见下节「工具页」；总览 / 洞察经 `buildUsageQueryParams`（`web/src/lib/tool-visibility.js`）统一投影。
+- 旧用量仪表盘保留为「洞察」页（`/usage`，`UsageInsightsPage`）。打开 `/` 或未识别路径时**固定进入总览**，不以 localStorage 上次标签覆盖默认首页；`/usage` `/quota` `/tools` 等深链仍按 URL 进入对应页。
+- 「限制」tab 尊重额度页「在首页显示」开关（`dashboard.hiddenQuotaCards`）；工具是否出现在限制/额度列表亦跟随 `hiddenTools` 与当前设备筛选（单设备筛选时按该设备键；合并视图下额度卡仍按本机键判断，账号级官方条不受「只藏某 peer 工具」影响）。
 
 ## 1. 洞察页（`/usage`）
 
@@ -57,7 +57,9 @@ T3 Code 风格的用量统计页（布局学习 pingdotgg/t3code）：
 
 ## 2. 额度页（`/quota`）
 
-- 展示额度变化记录、85% / 90% / 95% / 98% 四档缓存命中假设、手动测算和完整历史。
+- **总览子页**：按工具列出账号级官方剩余条（不再按本机/WSL/合并分栏）；可进入各工具详情。
+- 详情页：额度变化记录、85% / 90% / 95% / 98% 四档缓存命中假设、手动测算和完整历史。
+- **测算用量范围**与官方条正交：详情卡可选 **设备**（`deviceScope`：全部已同步 / 本机 / 指定 peer）与 **工具**（全部工具 / 仅本工具）；官方 live % 始终账号级。
 - 默认测算起点是上次测算终点；手动结束会续算上一段，重设起点会先结算可用的上一段。
 - 等效金额按区间 API 刊例价费用与额度消耗推算，再按模型结构和指定缓存命中率换算 Token。
 - 结果是推测值，不是官方固定额度或真实账单；重置、覆盖率不足和低质量样本会限制或降低结果质量。
@@ -65,7 +67,19 @@ T3 Code 风格的用量统计页（布局学习 pingdotgg/t3code）：
 
 详见[额度估算逻辑](./quota-capacity-estimation.md)。
 
-## 3. 价目页（`/prices`）
+## 3. 工具页（`/tools`）
+
+- 按设备（本机 / 各已同步 peer）查看工具安装状态与数据路径；「立即检测」可重扫本机可用性，对端页可顺带触发一次同步。
+- **显示开关**写入 `settings.dashboard.hiddenTools`，键格式 `local:<toolId>` 或 `<peerDevice>:<toolId>`（如 `wsl:codex`）。
+- **只影响界面与用量查询，不停止采集或同步。** 拨动即保存（失败回滚）。
+- **QuerySpec 语义**（前后端同一套，见 `src/tool-visibility.js` / `web/src/lib/tool-visibility.js`）：
+  - 会话筛选（range / devices / tools / workspaces / models）仍走 `filter-prefs`；
+  - 单设备查询：`tool=all` 时排除该设备键下已隐藏的工具；
+  - **合并 / 多设备**（`device=all` 或逗号多选）：不能把 peer 隐藏折叠进全局 `tool=` 列表；服务端按 `(device, tool)` 过滤本机行存与对端合并（例：藏 `wsl:codex` 后，合并视图仍可含本机 Codex，但不再计入 WSL Codex）；
+  - 全部工具在当前视角下都被隐藏 → 空结果（哨兵 `__hidden__`），**禁止回落成全库**；
+  - 客户端显式 `tool=codex` 可覆盖默认排除（调试路径）。
+
+## 4. 价目页（`/prices`）
 
 - 显示内置官方价目、来源币种、缓存命中／写入、输入、输出、上下文与官方来源链接。
 - 支持 USD/CNY 展示和汇率设置。内部始终以 CNY 记账，避免反复换算。
@@ -74,7 +88,7 @@ T3 Code 风格的用量统计页（布局学习 pingdotgg/t3code）：
 
 费用公式、峰谷价、长上下文和缓存写入规则见[计价体系](./pricing.md)。
 
-## 4. 多设备同步页（`/sync`）
+## 5. 多设备同步页（`/sync`）
 
 - 支持本地共享目录、SSH/SCP 和 WebDAV；默认关闭，必须显式启用。
 - 可配置设备名、同步周期和连接参数，并可“保存并立即同步”。daemon 每分钟读取最新配置。
@@ -85,7 +99,7 @@ T3 Code 风格的用量统计页（布局学习 pingdotgg/t3code）：
 
 协议、缓存和 Windows/WSL 示例见[多设备同步](./sync.md)。
 
-## 5. CLI 与后台运行
+## 6. CLI 与后台运行
 
 - `doramonitor`：前台启动 Web 看板。
 - `doramonitor web --background --no-open`：跨平台后台启动 Web，先检查 `/api/health`，避免把其他占用端口的程序误认为本服务。
@@ -97,7 +111,7 @@ T3 Code 风格的用量统计页（布局学习 pingdotgg/t3code）：
 
 详见[CLI](./cli.md)与[部署](./deployment.md)。
 
-## 6. 本地数据与隐私
+## 7. 本地数据与隐私
 
 - 采集器只读取用量元数据，SQLite 只读，损坏文件隔离处理。
 - 默认只监听 `127.0.0.1`，没有账号体系，也不应无保护地暴露到局域网或公网。
