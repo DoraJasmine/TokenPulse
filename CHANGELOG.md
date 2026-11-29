@@ -4,14 +4,25 @@
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-11-29
+
 ### 新增
 
-- **工具显示设置**：`/tools` 按设备分段查看安装状态与路径，`dashboard.hiddenTools` 只藏 UI；本机手动检测不强制同步，对端页才可选同步刷新。
+- **工具显示设置**（`/tools`）：按设备分段查看安装状态与路径；`dashboard.hiddenTools` 键为 `local:<toolId>` / `<peer>:<toolId>`，只影响看板查询与 UI，不停止采集或同步。
+- **QuerySpec 筛选**：总览 / 洞察统一经 `buildUsageQueryParams`；`tool=all` 时服务端按设备应用默认排除；合并视图按 `(device, tool)` 过滤（例：藏 `wsl:codex` 不影响本机 Codex）；空列表用 `__hidden__` 哨兵，不回落假 `all`。
 - **同步摘要 `tools[]` / `quotas[]`**：对端路径与额度快照；旧摘要回退推断；额度页/首页限制按设备分段，同 `accountKey` 合并不双开卡。
 
 ### 变更
 
+- `/` 固定打开总览，不再从 `localStorage` 恢复上次标签。
+- 额度页：账号级进度条，按设备/工具估算范围；隐藏额度卡与隐藏工具联动。
 - 注册表移除 `qoder-cn`、`qoder-cn-cli`、`gemini`（保留 Antigravity 与 dsh Qoder 路由码）。
+
+### 修复
+
+- 合并视图 `hiddenTools` 误把 peer 隐藏当成全局 `tool=` 排除的问题。
+- summary `byTool` 按 `id` 匹配工具筛选（此前滤空）；日桶 `eventDays` 同步剥离隐藏工具；`peerTools` 尊重隐藏键。
+- 今日小时图、Cursor notes、会话日志 TTFT 相关回归。
 
 ## [2.1.0] - 2026-11-29
 
