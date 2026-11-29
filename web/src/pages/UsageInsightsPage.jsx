@@ -191,15 +191,29 @@ export function UsageInsightsPage({
   }, [storeEnabled]);
 
   const usageSeq = useRef(0);
+  const prevUsageSigRef = useRef("");
+  const usageFilterSig = JSON.stringify([
+    range,
+    customFrom,
+    liveEnd ? "live" : customTo,
+    effectiveTool,
+    device,
+    wsFilter,
+    modelFilter,
+  ]);
   useEffect(() => {
     if (!insightsActive || !storeEnabled) {
+      prevUsageSigRef.current = "";
       setUsageData(null);
       setUsageLoading(false);
       setUsageError(null);
       return undefined;
     }
     const seq = ++usageSeq.current;
-    setUsageLoading(true);
+    const isFilterChange = prevUsageSigRef.current !== usageFilterSig;
+    prevUsageSigRef.current = usageFilterSig;
+    // Background 30s liveEnd / scannedAt refreshes run silently so the page doesn't flash opacity-60.
+    if (isFilterChange) setUsageLoading(true);
     setUsageError(null);
     fetchUsageQuery({
       ...(customQueryBounds || { range }),
@@ -213,7 +227,7 @@ export function UsageInsightsPage({
         if (seq === usageSeq.current) setUsageData(d);
       })
       .catch((e) => {
-        if (seq === usageSeq.current) {
+        if (seq === usageSeq.current && isFilterChange) {
           setUsageData(null);
           setUsageError(e?.message || String(e));
         }
@@ -223,7 +237,7 @@ export function UsageInsightsPage({
       });
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [insightsActive, storeEnabled, range, customFrom, customToEffective, effectiveTool, device, wsFilter, modelFilter, data?.scannedAt]);
+  }, [insightsActive, storeEnabled, usageFilterSig, customToEffective, data?.scannedAt]);
 
   const dayUsageSeq = useRef(0);
   useEffect(() => {
@@ -249,10 +263,11 @@ export function UsageInsightsPage({
     return undefined;
   }, [insightsActive, dayFilter, customQueryBounds, effectiveTool, device, wsFilter, modelFilter, data?.scannedAt]);
 
+  const customToStable = liveEnd ? null : customTo;
   useEffect(() => {
     setDayFilter(null);
     setRecentPage(1);
-  }, [range, customFrom, customTo, liveEnd, effectiveTool, device, modelFilter]);
+  }, [range, customFrom, customToStable, effectiveTool, device, modelFilter]);
 
   useEffect(() => {
     if (!storeEnabled || (!mergedDeviceView && device === "local")) {

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -58,9 +58,23 @@ export function InsightTables({
   const toolCount = tools.length;
   const modelCount = models.length;
 
+  const filterResetSig = JSON.stringify([
+    range,
+    range === "custom" ? customFrom : null,
+    range === "custom" ? liveEnd : null,
+    range === "custom" && !liveEnd ? customTo : null,
+    tool,
+    device,
+    workspace,
+    modelFilter,
+    dayFilter,
+    pageSize,
+  ]);
+  const prevLogSigRef = useRef("");
+
   useEffect(() => {
     setPage(1);
-  }, [range, customFrom, customTo, liveEnd, tool, device, workspace, modelFilter, dayFilter, pageSize]);
+  }, [filterResetSig]);
 
   useEffect(() => {
     if (tab !== "logs") return undefined;
@@ -68,7 +82,11 @@ export function InsightTables({
     const customRange = range === "custom" && customFrom != null ? { from: customFrom, to: customTo, liveEnd } : null;
     const { from, to } = rangeBounds(range, Date.now(), dayFilter, customRange);
     const offset = (page - 1) * pageSize;
-    setLogState((s) => ({ ...s, loading: true, error: null }));
+    const logSig = `${filterResetSig}|${page}`;
+    const isSilentTick = prevLogSigRef.current === logSig;
+    prevLogSigRef.current = logSig;
+    // Do not collapse table rows to "scanning..." during silent liveEnd background ticks.
+    if (!isSilentTick) setLogState((s) => ({ ...s, loading: true, error: null }));
     fetchUsageRecords({
       from,
       to,
@@ -95,6 +113,10 @@ export function InsightTables({
       })
       .catch((e) => {
         if (!alive) return;
+        if (isSilentTick) {
+          setLogState((s) => ({ ...s, loading: false }));
+          return;
+        }
         setLogState({
           rows: [],
           total: 0,
@@ -106,7 +128,7 @@ export function InsightTables({
     return () => {
       alive = false;
     };
-  }, [tab, page, pageSize, range, customFrom, customTo, liveEnd, tool, device, workspace, modelFilter, dayFilter, t]);
+  }, [tab, page, pageSize, filterResetSig, range, customFrom, customTo, liveEnd, tool, device, workspace, modelFilter, dayFilter, t]);
 
   const logPages = Math.max(1, Math.ceil((logState.total || 0) / pageSize));
   const safePage = Math.min(page, logPages);

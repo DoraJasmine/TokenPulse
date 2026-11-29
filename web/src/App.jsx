@@ -325,6 +325,8 @@ export default function App() {
 
   useEffect(() => {
     if (!rangeReady.current) return;
+    // Custom ranges are queried directly via /api/usage/query; avoid redundant /api/summary fetch.
+    if (range === "custom" && data) return;
     loadSummary({ refresh: false, nextRange: range });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [range]);
