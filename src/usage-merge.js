@@ -138,7 +138,7 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
       add(byToolHourPeer.get(thk));
     }
 
-    const mk = r.modelResolved || r.model;
+    const mk = String(r.modelResolved || r.model || "").toLowerCase();
     if (!byModel.has(mk)) {
       byModel.set(mk, {
         model: r.model,
@@ -286,7 +286,7 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
   }
 
   const modelMap = new Map(
-    (result.models || []).map((row) => [row.modelResolved || row.model, row])
+    (result.models || []).map((row) => [String(row.modelResolved || row.model || "").toLowerCase(), row])
   );
   for (const [mk, t] of byModel) {
     const row = modelMap.get(mk);
@@ -587,7 +587,7 @@ function mergePeerRequestDetail(result, peerRecords, opts = {}) {
     const td = `${r.tool}\u0000${day}`;
     if (!byToolDay.has(td)) byToolDay.set(td, zero());
     add(byToolDay.get(td));
-    const mk = r.modelResolved || r.model;
+    const mk = String(r.modelResolved || r.model || "").toLowerCase();
     if (!byModel.has(mk)) {
       byModel.set(mk, {
         model: r.model,

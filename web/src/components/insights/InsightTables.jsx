@@ -11,6 +11,7 @@ import { rangeBounds } from "@/lib/time-range";
 import { fmtCredits, fmtInt, fmtMoney, fmtPct, fmtSpeed, fmtTime, fmtTokens, fmtTtft } from "@/format";
 import { fill } from "@/i18n";
 import { modelLabel } from "@/lib/labels";
+import { isTtftApprox, showCacheAssumed, showRequestsUnknown } from "@/lib/cursor-notes";
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
 
@@ -252,7 +253,14 @@ export function InsightTables({
                           <TableCell className="text-right num">{fmtTokens(r.output)}</TableCell>
                           <TableCell className="text-right num">{fmtTokens(r.inputCacheRead)}</TableCell>
                           <TableCell className="text-right num">{fmtSpeed(speed)}</TableCell>
-                          <TableCell className="text-right num">{fmtTtft(r.firstTokenMs)}</TableCell>
+                          <TableCell
+                            className="text-right num"
+                            title={t("avgTtftHint")}
+                          >
+                            {fmtTtft(r.firstTokenMs, {
+                              approx: r.ttftApprox === true || (r.ttftApprox !== false && isTtftApprox(r.tool)),
+                            })}
+                          </TableCell>
                         </TableRow>
                       );
                     })
@@ -322,14 +330,31 @@ export function InsightTables({
                             <span>{meta?.label || row.label || id}</span>
                           </span>
                         </TableCell>
-                        <TableCell className="text-right num">{fmtInt(row.requests || 0, locale)}</TableCell>
+                        <TableCell
+                          className="text-right num"
+                          title={showRequestsUnknown(row, id) ? t("cursorNoRequestsHint") : undefined}
+                        >
+                          {fmtInt(row.requests || 0, locale)}
+                          {showRequestsUnknown(row, id) ? (
+                            <span className="ml-1 text-[10px] text-muted-foreground">
+                              {t("cursorNoRequestsNote")}
+                            </span>
+                          ) : null}
+                        </TableCell>
                         <TableCell className="text-right num">
                           {row.credits > 0
                             ? `${fmtCredits(row.credits)} cr`
                             : fmtMoney(row.cost ?? row.costCny, moneyCfg)}
                         </TableCell>
                         <TableCell className="text-right num">{fmtTokens(row.totalTokens)}</TableCell>
-                        <TableCell className="text-right num">{fmtPct(row.cacheHitRate)}</TableCell>
+                        <TableCell className="text-right num">
+                          {fmtPct(row.cacheHitRate)}
+                          {showCacheAssumed(row, id) ? (
+                            <span className="ml-1 text-[10px] text-muted-foreground">
+                              {t("homeCursorCacheAssumed")}
+                            </span>
+                          ) : null}
+                        </TableCell>
                       </TableRow>
                     );
                   })
@@ -345,6 +370,7 @@ export function InsightTables({
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
                   <TableHead>{t("model")}</TableHead>
+                  <TableHead className="text-center">{t("homeDetailViaTool")}</TableHead>
                   <TableHead className="text-right">{t("requests")}</TableHead>
                   <TableHead className="text-right">{t("cost")}</TableHead>
                   <TableHead className="text-right">{t("tokens")}</TableHead>
@@ -354,7 +380,7 @@ export function InsightTables({
               <TableBody>
                 {sortedModels.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={5} className="text-center text-muted-foreground">
+                    <TableCell colSpan={6} className="text-center text-muted-foreground">
                       {t("noData")}
                     </TableCell>
                   </TableRow>
@@ -365,6 +391,8 @@ export function InsightTables({
                       : row.tool
                         ? [row.tool]
                         : [];
+                    const primaryTool = viaTools[0] || row.tool;
+                    const primaryMeta = toolById?.get?.(primaryTool);
                     return (
                     <TableRow
                       key={`${row.modelResolved || row.model}-${i}`}
@@ -389,37 +417,59 @@ export function InsightTables({
                       onClick={onSelectModel ? () => onSelectModel(row) : undefined}
                     >
                       <TableCell className="max-w-[280px]">
-                        <div className="flex min-w-0 flex-col gap-0.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <ProviderMark
+                            tool={primaryTool}
+                            label={primaryMeta?.label || primaryTool}
+                            color={primaryMeta?.color}
+                            size={16}
+                            title={primaryMeta?.label || primaryTool}
+                          />
                           <span className="truncate font-medium">{modelLabel(row)}</span>
-                          {viaTools.length ? (
-                            <span className="inline-flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
-                              {viaTools.map((tid) => {
-                                const meta = toolById?.get?.(tid);
-                                return (
-                                  <span key={tid} className="inline-flex items-center gap-1">
-                                    <ProviderMark
-                                      tool={tid}
-                                      label={meta?.label || tid}
-                                      color={meta?.color}
-                                      size={12}
-                                      title={meta?.label || tid}
-                                    />
-                                    <span>{meta?.label || tid}</span>
-                                  </span>
-                                );
-                              })}
-                            </span>
-                          ) : null}
                         </div>
                       </TableCell>
-                      <TableCell className="text-right num">{fmtInt(row.requests || 0, locale)}</TableCell>
+                      <TableCell className="text-center">
+                        <span className="inline-flex flex-wrap items-center justify-center gap-1">
+                          {viaTools.map((tid) => {
+                            const meta = toolById?.get?.(tid);
+                            return (
+                              <ProviderMark
+                                key={tid}
+                                tool={tid}
+                                label={meta?.label || tid}
+                                color={meta?.color}
+                                size={16}
+                                title={meta?.label || tid}
+                              />
+                            );
+                          })}
+                        </span>
+                      </TableCell>
+                      <TableCell
+                        className="text-right num"
+                        title={showRequestsUnknown(row) ? t("cursorNoRequestsHint") : undefined}
+                      >
+                        {fmtInt(row.requests || 0, locale)}
+                        {showRequestsUnknown(row) ? (
+                          <span className="ml-1 text-[10px] text-muted-foreground">
+                            {t("cursorNoRequestsNote")}
+                          </span>
+                        ) : null}
+                      </TableCell>
                       <TableCell className="text-right num">
                         {row.credits > 0
                           ? `${fmtCredits(row.credits)} cr`
                           : fmtMoney(row.cost ?? row.costCny, moneyCfg)}
                       </TableCell>
                       <TableCell className="text-right num">{fmtTokens(row.totalTokens)}</TableCell>
-                      <TableCell className="text-right num">{fmtPct(row.cacheHitRate)}</TableCell>
+                      <TableCell className="text-right num">
+                        {fmtPct(row.cacheHitRate)}
+                        {showCacheAssumed(row) ? (
+                          <span className="ml-1 text-[10px] text-muted-foreground">
+                            {t("homeCursorCacheAssumed")}
+                          </span>
+                        ) : null}
+                      </TableCell>
                     </TableRow>
                     );
                   })

@@ -19,7 +19,8 @@ const {
  * refresh, which the next collect tick picks up.
  *
  * One record per (day, model):
- *   time = local noon of that day (the API only labels UTC days)
+ *   time = local midnight of that day (API only labels days; midnight keeps
+ *            "today" / rolling-24h hourly charts from dropping future-noon cells)
  *   tokens = API total only (no input/output/cache split) — we assume a
  *            90% cache-hit mix for pricing / hit-rate (see ASSUMED_CACHE_HIT)
  *   requests = 0 — the API exposes no request count
@@ -34,10 +35,10 @@ const NOTE_KEY = "toolCursorNote";
 /** Cursor API gives no cache split; assume this hit rate for billing & stats. */
 const ASSUMED_CACHE_HIT = 0.9;
 
-/** YYYY-MM-DD → local noon epoch ms (avoids DST edges / UTC day shifting). */
+/** YYYY-MM-DD → local midnight epoch ms (avoids DST edges / UTC day shifting). */
 function dayMs(day) {
   const [y, m, d] = String(day).split("-").map(Number);
-  return new Date(y, m - 1, d, 12, 0, 0, 0).getTime();
+  return new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
 }
 
 /**

@@ -86,6 +86,24 @@ test("usage-home: usageQuery exposes per-tool rows, sessions and cache savings",
   assert.strictEqual(sumSeries, q.totals.totalTokens, "series sum equals totalTokens");
 });
 
+test("usage-home: today window fills hourly labels from local midnight", () => {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const sinceMs = start.getTime();
+  const q = store.usageQuery({
+    startDay: null,
+    endDay: null,
+    tool: "all",
+    workspace: "all",
+    model: "all",
+    sinceMs,
+  });
+  assert.ok(q.hourlyByTool?.labels?.length >= 1, "today hourly labels present");
+  assert.ok(q.hourlyByModel?.labels?.length === q.hourlyByTool.labels.length, "model hourly shares axis");
+  const first = q.hourlyByTool.labels[0];
+  assert.ok(/\d{2}-\d{2} 00:00/.test(first) || q.hourlyByTool.labels.length === 1, "axis starts near midnight or single current hour");
+});
+
 test("usage-home: rolling 24h window filters by record time and fills hourly series", () => {
   const sinceMs = NOW - 24 * 3600_000;
   const q = store.usageQuery({ startDay: null, endDay: null, tool: "all", workspace: "all", model: "all", sinceMs });
@@ -140,4 +158,27 @@ test("usage-home: same modelResolved across tools merges into one models[] row w
   assert.deepStrictEqual([...row.tools].sort(), ["codex", "kimi-code"]);
   assert.ok(row.tools.includes(row.tool), "primary tool is one of tools[]");
   assert.ok(row.requests >= 2, "requests summed across tools");
+});
+
+test("usage-home: modelResolved merge is case-insensitive", () => {
+  store.ingestTool({
+    tool: "zcode",
+    home: path.join(tmp, "zcode-case"),
+    records: [rec("zcode", { model: "GLM-5.3-Flash", modelResolved: "GLM-5.3-Flash", modelDisplay: "GLM-5.3-Flash", session: "zc1", time: NOW - 3000 })],
+    events: [],
+    force: true,
+  });
+  store.ingestTool({
+    tool: "dsh",
+    home: path.join(tmp, "dsh-case"),
+    records: [rec("dsh", { model: "gfmodel", modelResolved: "glm-5.3-flash", modelDisplay: "GLM-5.3-Flash", session: "dsh1", time: NOW - 4000, inputOther: 10, output: 5, inputCacheRead: 0, inputCacheCreation: 0 })],
+    events: [],
+    force: true,
+  });
+  const q = store.usageQuery({ startDay: null, endDay: null, tool: "all", workspace: "all", model: "all" });
+  const matches = (q.models || []).filter(
+    (m) => String(m.modelResolved || "").toLowerCase() === "glm-5.3-flash"
+  );
+  assert.strictEqual(matches.length, 1, "case variants merge to one row");
+  assert.deepStrictEqual([...matches[0].tools].sort(), ["dsh", "zcode"]);
 });

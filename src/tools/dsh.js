@@ -219,7 +219,8 @@ function parseTranscriptFile(file, Decompress, settings) {
       if (diff >= 100 && diff <= 3_600_000) latencyMs = diff;
     }
     const firstOutMs = streamFirstTokenMs(data.stream);
-    const firstTokenMs =
+    /** @type {number|null} */
+    let firstTokenMs =
       latencyMs != null &&
       stepStartMs != null &&
       firstOutMs != null &&
@@ -255,6 +256,7 @@ function parseTranscriptFile(file, Decompress, settings) {
     rec.sessionHint = { session: rec.session, project: rec.project };
     rec.latencyMs = latencyMs;
     rec.firstTokenMs = firstTokenMs;
+    if (firstTokenMs != null) rec.ttftApprox = true;
     rec.durationMs = latencyMs != null ? latencyMs : null;
     rec._dedupKey = messageId;
     parsed.records.push(rec);

@@ -25,6 +25,9 @@ function toolAssetUrl(tool) {
   const rel = TOOL_ASSETS[tool];
   if (!rel) return null;
   const base = import.meta.env.BASE_URL || "./";
+  // `./tools/...` resolves against the current SPA path, so /usage and /quota
+  // become /usage/tools/... (404 → blank marks). Prefer site-root absolute.
+  if (base === "./" || base === "." || base === "") return `/${rel}`;
   return `${base.endsWith("/") ? base : `${base}/`}${rel}`;
 }
 

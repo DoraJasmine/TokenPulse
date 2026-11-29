@@ -261,7 +261,10 @@ function resolvePendingTiming(pending, chain, apiRequests, timings) {
     rec.latencyMs = diff;
     if (t.firstOutputMs != null) {
       const ft = Math.round(t.firstOutputMs - startMs);
-      if (ft > 0 && ft <= diff) rec.firstTokenMs = ft;
+      if (ft > 0 && ft <= diff) {
+        rec.firstTokenMs = ft;
+        rec.ttftApprox = true; // session-log estimate (CC Switch ≈)
+      }
     }
   }
 }

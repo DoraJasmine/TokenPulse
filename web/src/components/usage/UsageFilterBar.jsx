@@ -106,14 +106,23 @@ export function UsageFilterBar({
             searchable
             value={workspacesSel}
             onChange={(workspaces) => setFilterPrefs(patchFilterPrefs({ workspaces }))}
-            options={wsOptions.map((w) => ({
-              value: w.workspaceKey,
-              label: wsName(w.workspaceKey),
-              meta: w.workspaceKey.startsWith("peer:")
-                ? w.device || t("devicePeer")
-                : t("deviceLocal"),
-              tokens: w.totalTokens,
-            }))}
+            options={wsOptions.map((w) => {
+              const peer = w.scope === "peer" || String(w.workspaceKey || "").startsWith("peer:");
+              const peerName =
+                w.device ||
+                (Array.isArray(w.devices) && w.devices.length ? w.devices.filter(Boolean).join(" · ") : null);
+              const localName =
+                syncInfo?.deviceName ||
+                syncInfo?.device ||
+                devices.find((d) => d.id === "local" && d.label && d.label !== t("deviceLocal"))?.label ||
+                t("deviceLocal");
+              return {
+                value: w.workspaceKey,
+                label: wsName(w.workspaceKey),
+                meta: peer ? peerName || t("devicePeer") : localName,
+                tokens: w.totalTokens,
+              };
+            })}
           />
           <FilterMultiSelect
             allLabel={t("allModels")}

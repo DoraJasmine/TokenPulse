@@ -78,8 +78,9 @@ test("cursor: recordsFromCells assumes 90% cache hit and prices in CNY", () => {
   assert.strictEqual(rec.costEstimated, true);
   // No request count exists in the source — never invent one.
   assert.strictEqual(rec.requests, 0);
-  // Day labels are UTC in the API; records land on local noon of that date.
-  assert.strictEqual(rec.time, new Date(2026, 10, 9, 12, 0, 0, 0).getTime());
+  // Day labels are UTC in the API; records land on local midnight of that date
+  // so "today" hourly charts include them before noon.
+  assert.strictEqual(rec.time, new Date(2026, 10, 9, 0, 0, 0, 0).getTime());
 });
 
 test("cursor: recordsFromCells skips non-positive token rows", () => {

@@ -311,12 +311,12 @@ function buildDailyByModel(daily, models, byDayModel) {
 
 function modelKey(record) {
   if (!record) return "unknown";
-  return (
+  return String(
     record.modelResolved ||
-    record.model ||
-    record.modelDisplay ||
-    "unknown"
-  );
+      record.model ||
+      record.modelDisplay ||
+      "unknown"
+  ).toLowerCase();
 }
 
 function parseDay(yyyyMmDd) {
@@ -578,7 +578,7 @@ function aggregateFromBuckets(buckets, options = {}) {
       for (const [toolId, models] of Object.entries(tools || {})) {
         if (tool !== "all" && toolId !== tool) continue;
         for (const [model, entry] of Object.entries(models || {})) {
-          const mk = entry.pricingKey || model;
+          const mk = String(entry.pricingKey || model || "").toLowerCase();
           if (!byModel.has(mk)) {
             byModel.set(mk, {
               model,

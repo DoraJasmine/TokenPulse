@@ -490,10 +490,18 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         : aggregateToolEvents(collected.events, range, Date.now(), tool),
       device: deviceParam,
       devices: [
-        { id: "local", label: "本机", available: true },
+        {
+          id: "local",
+          label: (settingsNow.sync && settingsNow.sync.deviceName) || os.hostname() || "本机",
+          available: true,
+        },
         ...peerDevices.map((d) => ({ id: d, label: d, available: true, peer: true })),
       ],
-      sync: { enabled: syncOn, peers: peerDevices.length },
+      sync: {
+        enabled: syncOn,
+        peers: peerDevices.length,
+        device: (settingsNow.sync && settingsNow.sync.deviceName) || os.hostname() || null,
+      },
       heatmap: displayHeatmap,
       heatmaps: displayHeatmaps,
       dailyTrends: { "7d": displayTrend("7d"), "30d": displayTrend("30d") },
@@ -568,6 +576,15 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
             })),
           }
         : result.hourlyByTool,
+      hourlyByModel: result.hourlyByModel
+        ? {
+            ...result.hourlyByModel,
+            series: (result.hourlyByModel.series || []).map((s) => ({
+              ...s,
+              valuesCost: (s.valuesCost || []).map((v) => toDisplay(v || 0, settings)),
+            })),
+          }
+        : result.hourlyByModel,
       workspaces: (result.workspaces || []).map((w) => ({ ...w })),
     };
   }
@@ -607,6 +624,13 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         sinceMs = nowMs - 24 * 3600_000;
         startDay = dayKey(sinceMs);
         endDay = dayKey(nowMs);
+      } else if (range === "today") {
+        // Local calendar day as an hourly window: midnight → now (same shape as 24h).
+        const start = new Date(nowMs);
+        start.setHours(0, 0, 0, 0);
+        sinceMs = start.getTime();
+        startDay = dayKey(nowMs);
+        endDay = startDay;
       } else {
         startDay = usageStartDay(range, nowMs);
       }
@@ -998,12 +1022,14 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
 
   if (url.pathname === "/api/tools") {
     // 用量首页的设备/提供方筛选条:轻量元数据,避免为它拉重型 /api/summary。
-    const syncOn = syncEnabled(loadSettings());
+    const settingsNow = loadSettings();
+    const syncOn = syncEnabled(settingsNow);
     const peerDevices = syncOn ? [...new Set(peerRecordsCached().map((r) => r.device))] : [];
+    const localName = (settingsNow.sync && settingsNow.sync.deviceName) || os.hostname() || "本机";
     return json(res, 200, {
       tools: listTools(),
       devices: [
-        { id: "local", label: "本机", available: true },
+        { id: "local", label: localName, available: true },
         ...peerDevices.map((d) => ({ id: d, label: d, available: true, peer: true })),
       ],
     });

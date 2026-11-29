@@ -31,6 +31,7 @@ import { FilterMultiSelect } from "@/components/FilterMultiSelect";
 import { QuotaWindowBar } from "@/components/quota/QuotaWindowBar";
 import { reasonText, sortWindows } from "@/lib/quota-shared";
 import { loadQuotaLiteOverview } from "@/lib/quota-lite-overview";
+import { showCacheAssumed } from "@/lib/cursor-notes";
 
 /**
  * T3Code 风格的用量统计首页(学习 pingdotgg/t3code UsagePage 布局):
@@ -117,7 +118,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
   }, []);
 
   const isLimits = prefs.metric === "limits";
-  const resolution = prefs.range === "24h" ? "hour" : "day";
+  const resolution = prefs.range === "24h" || prefs.range === "today" ? "hour" : "day";
 
   // Prefetch limits in background so the first click on「限制」is warm.
   useEffect(() => {
@@ -452,8 +453,8 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
                   <TableHeader>
                     <TableRow>
                       <TableHead className="w-9">#</TableHead>
-                      <TableHead className="w-[34%]">{t("homeDetailModel")}</TableHead>
-                      <TableHead className="w-16 text-center">{t("homeDetailViaTool")}</TableHead>
+                      <TableHead className="w-[30%]">{t("homeDetailModel")}</TableHead>
+                      <TableHead className="w-[12%] text-center">{t("homeDetailViaTool")}</TableHead>
                       <TableHead className="w-[14%] text-right">{t("homeColCost")}</TableHead>
                       <TableHead className="w-[12%] text-right">{t("homeColShare")}</TableHead>
                       <TableHead className="w-[14%] text-right">{t("homeColCacheHit")}</TableHead>
@@ -471,8 +472,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
                       const primaryTool = viaTools[0] || m.tool;
                       const toolLabel = providerMeta.get(primaryTool)?.label || primaryTool;
                       const toolColor = providerMeta.get(primaryTool)?.color;
-                      const cacheAssumed =
-                        Boolean(m.cacheAssumed) || viaTools.includes("cursor");
+                      const cacheAssumed = showCacheAssumed(m);
                       return (
                         <TableRow key={m.modelResolved || m.model}>
                           <TableCell className="t-caption">{i + 1}</TableCell>
@@ -543,7 +543,21 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
                     {dayRows.map((d) => (
                       <TableRow key={d.date}>
                         <TableCell className="t-body">{d.date}</TableCell>
-                        <TableCell className="num text-right tabular-nums">{fmtInt(d.requests || 0, locale)}</TableCell>
+                        <TableCell
+                          className="num text-right tabular-nums"
+                          title={
+                            prefs.tools?.length === 1 && prefs.tools[0] === "cursor"
+                              ? t("cursorNoRequestsHint")
+                              : undefined
+                          }
+                        >
+                          {fmtInt(d.requests || 0, locale)}
+                          {prefs.tools?.length === 1 && prefs.tools[0] === "cursor" ? (
+                            <span className="ml-1 text-[10px] text-muted-foreground">
+                              {t("cursorNoRequestsNote")}
+                            </span>
+                          ) : null}
+                        </TableCell>
                         <TableCell className="num text-right tabular-nums">{fmtTokensCompact(d.totalTokens || 0)}</TableCell>
                         <TableCell className="num text-right tabular-nums">{fmtMoneyCfg(d.cost || 0)}</TableCell>
                         <TableCell className="num text-right tabular-nums">

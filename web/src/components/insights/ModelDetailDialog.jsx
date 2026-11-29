@@ -94,10 +94,48 @@ export function ModelDetailDialog({ model, queryModel = null, resolved = null, r
         {totals ? (
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {[
-              [t("requests"), fmtInt(totals.requests || 0, locale)],
+              [
+                t("requests"),
+                (() => {
+                  const cursor =
+                    tool === "cursor" ||
+                    modelsList.some((m) => (m.tools || (m.tool ? [m.tool] : [])).includes("cursor"));
+                  return (
+                    <>
+                      {fmtInt(totals.requests || 0, locale)}
+                      {cursor ? (
+                        <span
+                          className="ml-1 text-[10px] font-normal text-muted-foreground"
+                          title={t("cursorNoRequestsHint")}
+                        >
+                          {t("cursorNoRequestsNote")}
+                        </span>
+                      ) : null}
+                    </>
+                  );
+                })(),
+              ],
               [t("totalTokens"), fmtTokens(totals.totalTokens || 0)],
               [t("estCost"), fmtMoney(totals.cost ?? modelsList[0]?.cost ?? 0, moneyCfg)],
-              [t("cacheHitRate"), fmtPct(totals.cacheHitRate || 0)],
+              [
+                t("cacheHitRate"),
+                (() => {
+                  const assumed =
+                    modelsList.some((m) => m.cacheAssumed) ||
+                    modelsList.some((m) => (m.tools || (m.tool ? [m.tool] : [])).includes("cursor")) ||
+                    tool === "cursor";
+                  return (
+                    <>
+                      {fmtPct(totals.cacheHitRate || 0)}
+                      {assumed ? (
+                        <span className="ml-1 text-[10px] font-normal text-muted-foreground">
+                          {t("homeCursorCacheAssumed")}
+                        </span>
+                      ) : null}
+                    </>
+                  );
+                })(),
+              ],
             ].map(([label, value]) => (
               <div key={label} className="rounded-lg border border-border/60 bg-secondary/30 px-3 py-2">
                 <div className="text-[11px] text-muted-foreground">{label}</div>

@@ -194,8 +194,18 @@ function parseRolloutFile(file, settings, accountKey = "openai:default") {
   let lastModel = null;
   let lastCwd = null;
   // Request-timing anchor (CC Switch codex parser): the newest user
-  // message / task_started event starts the latency window.
+  // message / task_started event starts the latency window. First visible
+  // output (reasoning summary or assistant message) yields ≈ TTFT; a tool
+  // call before any visible text means TTFT cannot be inferred.
   let requestStartMs = null;
+  let firstOutputMs = null;
+  let toolFirst = false;
+
+  const resetTimingAnchor = (ts) => {
+    requestStartMs = ts;
+    firstOutputMs = null;
+    toolFirst = false;
+  };
 
   for (const line of lines) {
     if (!line) continue;
@@ -230,9 +240,25 @@ function parseRolloutFile(file, settings, accountKey = "openai:default") {
 
     if (obj.type === "response_item") {
       const p = obj.payload || {};
+      const ts = Date.parse(obj.timestamp) || 0;
       if (p.type === "message" && p.role === "user") {
-        const ts = Date.parse(obj.timestamp) || 0;
-        if (ts > 0) requestStartMs = ts;
+        if (ts > 0) resetTimingAnchor(ts);
+        continue;
+      }
+      if (requestStartMs != null && ts > requestStartMs) {
+        if (p.type === "function_call" || p.type === "custom_tool_call") {
+          if (firstOutputMs == null) toolFirst = true;
+        } else if (!toolFirst && firstOutputMs == null) {
+          if (p.type === "reasoning") {
+            const summary = Array.isArray(p.summary) ? p.summary : [];
+            const hasText = summary.some(
+              (s) => s && (typeof s === "string" ? s.trim() : String(s.text || s.content || "").trim())
+            );
+            if (hasText) firstOutputMs = ts;
+          } else if (p.type === "message" && p.role === "assistant") {
+            firstOutputMs = ts;
+          }
+        }
       }
       continue;
     }
@@ -241,7 +267,7 @@ function parseRolloutFile(file, settings, accountKey = "openai:default") {
       const kind = obj.payload && obj.payload.type;
       if (kind === "task_started" || kind === "user_message") {
         const ts = Date.parse(obj.timestamp) || 0;
-        if (ts > 0) requestStartMs = ts;
+        if (ts > 0) resetTimingAnchor(ts);
       }
     }
 
@@ -308,8 +334,16 @@ function parseRolloutFile(file, settings, accountKey = "openai:default") {
       if (diff >= 100 && diff <= 3_600_000) {
         rec.latencyMs = diff;
         rec.durationMs = diff;
+        if (firstOutputMs != null && !toolFirst) {
+          const ft = Math.round(firstOutputMs - requestStartMs);
+          if (ft > 0 && ft <= diff) {
+            rec.firstTokenMs = ft;
+            rec.ttftApprox = true;
+          }
+        }
       }
-      requestStartMs = rec.time;
+      // Chain semantics: next API response in the turn starts after this one.
+      resetTimingAnchor(rec.time);
     }
     const cost = costForUsage(rec.modelResolved || rec.model, rec, { settings });
     rec.costCny = cost.total;

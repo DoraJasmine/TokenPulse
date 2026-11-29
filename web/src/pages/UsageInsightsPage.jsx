@@ -51,6 +51,7 @@ import {
 } from "@/lib/time-range";
 import { UsageFilterBar } from "@/components/usage/UsageFilterBar";
 import { modelLabel } from "@/lib/labels";
+import { isTtftApprox, rowTtftApprox, showCacheAssumed, showRequestsUnknown } from "@/lib/cursor-notes";
 
 const RANGE_KEYS = RANGE_PRESETS;
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
@@ -230,12 +231,15 @@ export function UsageInsightsPage({
         credits += c.credits || 0;
       }
       if (!totalTokens && !requests && !credits) continue;
+      const deviceNames = Array.isArray(r.devices) ? r.devices.filter(Boolean) : [];
       out.push({
         workspaceKey: r.key,
         workspaceName: r.key === "peer:unknown"
           ? t("peerUnknownWs")
           : r.workspaceName || r.key.slice(5, 13),
-        devices: r.devices || [],
+        devices: deviceNames,
+        // Prefer a single device label for filter subtitles.
+        device: deviceNames.length ? deviceNames.join(" · ") : null,
         tools: r.tools || [],
         totalTokens,
         requests,
@@ -331,6 +335,35 @@ export function UsageInsightsPage({
     || stats;
 
   const insightTrendChart = useMemo(() => {
+    const hourlyRange = range === "24h" || range === "today";
+    const paintHourly = (bundle, colorFor) => {
+      if (!bundle?.labels?.length) return null;
+      return {
+        labels: bundle.labels,
+        dates: bundle.labels,
+        series: (bundle.series || []).slice(0, 9).map((s, i) => ({
+          key: s.key,
+          label: s.isOthers ? t("dailyOthers") : (s.label || s.modelDisplay || s.key),
+          color: colorFor(s, i),
+          values: s.values || [],
+        })),
+      };
+    };
+    if (hourlyRange) {
+      if (trendDim === "tool" && usageData?.hourlyByTool?.labels?.length) {
+        return paintHourly(usageData.hourlyByTool, (s) => TOOL_COLORS[s.key] || MODEL_FALLBACK[0]);
+      }
+      if (trendDim === "model" && usageData?.hourlyByModel?.labels?.length) {
+        return paintHourly(
+          usageData.hourlyByModel,
+          (s, i) => s.color || MODEL_FALLBACK[i % MODEL_FALLBACK.length]
+        );
+      }
+      // Prefer tool hourly over a single-day blank daily chart.
+      if (usageData?.hourlyByTool?.labels?.length) {
+        return paintHourly(usageData.hourlyByTool, (s) => TOOL_COLORS[s.key] || MODEL_FALLBACK[0]);
+      }
+    }
     const paint = (bundle, colorFor) => {
       const sliced = sliceChartBundle(bundle, insightHeatDays);
       if (!sliced?.dates?.length) return null;
@@ -371,7 +404,7 @@ export function UsageInsightsPage({
         },
       ],
     };
-  }, [dailyTrend, usageData, trendDim, insightHeatDays, t]);
+  }, [dailyTrend, usageData, trendDim, insightHeatDays, range, t]);
 
   const allModels = data?.allModels || [];
   const allModelCount = data?.allModelCount ?? allModels.length;
@@ -381,7 +414,11 @@ export function UsageInsightsPage({
   const availableTools = toolsList.filter((x) => x.available || peerToolSet.has(x.id));
   const byTool = data?.byTool || [];
   const devices = data?.devices || [];
-  const syncInfo = data?.sync || { enabled: false };
+  const syncInfo = {
+    ...(data?.sync || { enabled: false }),
+    deviceName: settings?.sync?.deviceName || data?.sync?.device || null,
+    device: settings?.sync?.deviceName || data?.sync?.device || null,
+  };
   const showToolColumn = toolsSel.length !== 1 && availableTools.length > 1;
   const toolById = useMemo(() => {
     const m = new Map();
@@ -389,11 +426,19 @@ export function UsageInsightsPage({
     return m;
   }, [toolsList]);
   const activeTool = toolsSel.length === 1 ? toolById.get(toolsSel[0]) : null;
+  const cursorVisible =
+    toolsSel.includes("cursor") ||
+    ((toolsSel.length === 0 || toolsSel.includes("all")) &&
+      (usageData?.tools || data?.byTool || []).some(
+        (x) => (x.tool || x.id) === "cursor" && (x.totalTokens || 0) > 0
+      ));
   const toolNote = activeTool?.creditsOnly
     ? t("toolNoTokenNote")
     : activeTool?.noteKey
       ? t(activeTool.noteKey)
-      : null;
+      : cursorVisible
+        ? t("toolCursorNote")
+        : null;
   const rangeLabelKey = RANGE_KEYS.find((r) => r.value === range)?.labelKey || "rangeAll";
 
   const scannedAgo = useMemo(() => {
@@ -468,9 +513,14 @@ export function UsageInsightsPage({
               workspaceName: peerMatch.key === "peer:unknown"
                 ? t("peerUnknownWs")
                 : peerMatch.workspaceName || peerMatch.key.slice(5, 13),
+              devices: peerMatch.devices || [],
+              device: Array.isArray(peerMatch.devices) && peerMatch.devices.length
+                ? peerMatch.devices.filter(Boolean).join(" · ")
+                : null,
+              scope: "peer",
             }
           : (data?.storeWorkspaces || []).find((w) => w.workspaceKey === key)
-            || { workspaceKey: key, workspaceName: key }
+            || { workspaceKey: key, workspaceName: key, scope: "local" }
       );
     }
     return out;
@@ -611,11 +661,6 @@ export function UsageInsightsPage({
         }}
       />
 
-      {toolNote ? (
-        <div className="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-warning">
-          {toolNote}
-        </div>
-      ) : null}
       {syncMessage ? (
         <div
           role="status"
@@ -833,8 +878,16 @@ export function UsageInsightsPage({
                             </span>
                           </TableCell>
                         ) : null}
-                        <TableCell className="text-right num">
+                        <TableCell
+                          className="text-right num"
+                          title={showRequestsUnknown(m) ? t("cursorNoRequestsHint") : undefined}
+                        >
                           {fmtInt(m.requests, locale)}
+                          {showRequestsUnknown(m) ? (
+                            <span className="ml-1 text-[10px] text-muted-foreground">
+                              {t("cursorNoRequestsNote")}
+                            </span>
+                          ) : null}
                         </TableCell>
                         <TableCell className="text-right num">
                           {fmtTokens(m.totalTokens)}
@@ -843,10 +896,15 @@ export function UsageInsightsPage({
                           {fmtSpeed(m.avgSpeed)}
                         </TableCell>
                         <TableCell className="text-right num" title={t("avgTtftHint")}>
-                          {fmtTtft(m.avgTtft)}
+                          {fmtTtft(m.avgTtft, { approx: rowTtftApprox(m) })}
                         </TableCell>
                         <TableCell className="text-right num">
                           {fmtPct(m.cacheHitRate)}
+                          {showCacheAssumed(m) ? (
+                            <span className="ml-1 text-[10px] text-muted-foreground">
+                              {t("homeCursorCacheAssumed")}
+                            </span>
+                          ) : null}
                         </TableCell>
                         <TableCell className="text-right num">
                           {m.credits > 0
@@ -1135,7 +1193,11 @@ export function UsageInsightsPage({
                           )}
                         </TableCell>
                         <TableCell className="text-right num" title={t("avgTtftHint")}>
-                          {fmtTtft(r.firstTokenMs)}
+                          {fmtTtft(r.firstTokenMs, {
+                            approx:
+                              r.ttftApprox === true ||
+                              (r.ttftApprox !== false && isTtftApprox(r.tool)),
+                          })}
                         </TableCell>
                         <TableCell className="text-right num">
                           {r.credits > 0
@@ -1193,6 +1255,12 @@ export function UsageInsightsPage({
         showToolColumn={showToolColumn}
         toolById={toolById}
       />
+
+      {toolNote ? (
+        <div className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-warning">
+          {toolNote}
+        </div>
+      ) : null}
 
       <footer className="text-xs text-muted-foreground">
         {[

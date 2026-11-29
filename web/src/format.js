@@ -84,13 +84,16 @@ export function fmtSpeed(n) {
   return v.toFixed(1);
 }
 
-/** First-token latency: ms under 1s, seconds above; null → "—". */
-export function fmtTtft(ms) {
+/** First-token latency: ms under 1s, seconds above; null → "—".
+ *  Pass `{ approx: true }` to prefix ≈ (session-log estimate). */
+export function fmtTtft(ms, { approx = false } = {}) {
   const v = Number(ms);
   if (!Number.isFinite(v) || v <= 0) return "—";
-  if (v < 1000) return `${Math.round(v)}ms`;
-  if (v < 60000) return `${(v / 1000).toFixed(1)}s`;
-  return `${Math.round(v / 60000)}m`;
+  let body;
+  if (v < 1000) body = `${Math.round(v)}ms`;
+  else if (v < 60000) body = `${(v / 1000).toFixed(1)}s`;
+  else body = `${Math.round(v / 60000)}m`;
+  return approx ? `≈ ${body}` : body;
 }
 
 /** Format a value already converted by the API into the display currency.

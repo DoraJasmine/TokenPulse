@@ -576,6 +576,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
   const byToolDay = new Map();
   const byToolHour = new Map();
   const byModelDay = new Map();
+  const byModelHour = new Map();
   const byHour = singleDay || sinceMs ? new Map() : null;
 
   const accCell = (groupMap, key, cell, price) => {
@@ -608,13 +609,19 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     accCell(byDay, cell.day, cell, price);
     accCell(byTool, cell.tool, cell, price);
     accCell(byToolDay, `${cell.tool}\u0000${cell.day}`, cell, price);
-    accCell(byModelDay, `${cell.model_resolved || cell.model}\u0000${cell.day}`, cell, price);
+    // Case-fold pricing identity so GLM-5.3-Flash / glm-5.3-flash merge.
+    const mk = String(cell.model_resolved || cell.model || "").toLowerCase();
+    accCell(byModelDay, `${mk}\u0000${cell.day}`, cell, price);
     if (sinceMs && byHour) accCell(byHour, `${cell.day}\u0000${String(cell.hour).padStart(2, "0")}`, cell, price);
-    if (sinceMs) accCell(byToolHour, `${cell.tool}\u0000${cell.day}\u0000${String(cell.hour).padStart(2, "0")}`, cell, price);
+    if (sinceMs) {
+      const hh = String(cell.hour).padStart(2, "0");
+      accCell(byToolHour, `${cell.tool}\u0000${cell.day}\u0000${hh}`, cell, price);
+      const modelHourKey = `${String(cell.model_resolved || cell.model || "").toLowerCase()}\u0000${cell.day}\u0000${hh}`;
+      accCell(byModelHour, modelHourKey, cell, price);
+    }
 
     // Merge across tools by pricing identity so overview/insights show one row
     // with tools[] when the same model is used via multiple clients.
-    const mk = cell.model_resolved || cell.model;
     const cellToolKey = `${cell.tool}\u0000${cell.model}`;
     if (!byModel.has(mk)) {
       byModel.set(mk, {
@@ -647,7 +654,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     const p = priceFor(cell.model_resolved || cell.model, cell.rate_key);
     if (!m.priceId && p.id) m.priceId = p.id;
     if (p.estimated || (cell.est_req || 0) > 0) m.costEstimated = true;
-    if (cell.cacheAssumed || assumeKeys.has(cellToolKey)) {
+    if (cell.cacheAssumed || assumeKeys.has(cellToolKey) || cell.tool === "cursor") {
       m.cacheAssumed = true;
       m.costEstimated = true;
     }
@@ -801,13 +808,14 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
   const modelRows = [...byModel.values()].sort((a, b) => b.totalTokens - a.totalTokens);
   const TOP_MODELS = 8;
   const topModels = modelRows.slice(0, TOP_MODELS);
-  const topModelKeys = new Set(topModels.map((m) => m.modelResolved || m.model));
+  const modelDayKey = (m) => String(m.modelResolved || m.model || "").toLowerCase();
+  const topModelKeys = new Set(topModels.map(modelDayKey));
   const dailyByModel = {
     dates,
     totals: dailyByTool.totals,
     series: [
       ...topModels.map((m) => {
-        const mk = m.modelResolved || m.model;
+        const mk = modelDayKey(m);
         return {
           key: mk,
           label: m.modelDisplay || m.model,
@@ -832,7 +840,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
               values: dates.map((date) => {
                 let sum = 0;
                 for (const m of modelRows) {
-                  const mk = m.modelResolved || m.model;
+                  const mk = modelDayKey(m);
                   if (topModelKeys.has(mk)) continue;
                   const row = byModelDay.get(`${mk}\u0000${date}`);
                   if (row) sum += row.totalTokens;
@@ -844,27 +852,98 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
         : []),
     ],
   };
-  // 24h 滚动窗口的按工具小时序列(与 hourly 的 label 对齐)。
+  // Rolling / today window: zero-fill hour labels from sinceMs → now, then
+  // align per-tool and per-model series (same axis as hourly).
   let hourlyByTool = null;
+  let hourlyByModel = null;
   if (sinceMs) {
-    const labels = hourly.map((h) => h.label);
-    const hourTokens = new Map();
-    const hourCost = new Map();
-    for (const [key, row] of byToolHour) {
-      const [id, day, hh] = key.split("\u0000");
-      const label = `${day.slice(5)} ${hh}:00`;
-      if (!hourTokens.has(id)) hourTokens.set(id, new Map());
-      if (!hourCost.has(id)) hourCost.set(id, new Map());
-      hourTokens.get(id).set(label, row.totalTokens);
-      hourCost.get(id).set(label, row.costCny);
+    const labelOf = (day, hh) => `${day.slice(5)} ${hh}:00`;
+    const labels = [];
+    const startHour = new Date(sinceMs);
+    startHour.setMinutes(0, 0, 0);
+    const endHour = new Date();
+    endHour.setMinutes(0, 0, 0);
+    for (let t = startHour.getTime(); t <= endHour.getTime(); t += 3600_000) {
+      const d = new Date(t);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const dd = String(d.getDate()).padStart(2, "0");
+      const hh = String(d.getHours()).padStart(2, "0");
+      labels.push(labelOf(`${y}-${m}-${dd}`, hh));
     }
-    hourlyByTool = {
-      labels,
-      series: [...hourTokens.entries()].map(([key, m]) => ({
+    // Rebuild hourly rows on the filled axis (zero for quiet hours).
+    const hourLookup = new Map(hourly.map((h) => [h.label, h]));
+    // labels look like "MM-DD HH:00"; recover YYYY-MM-DD from the filled timeline.
+    const dayByLabel = new Map();
+    {
+      const startHour = new Date(sinceMs);
+      startHour.setMinutes(0, 0, 0);
+      const endHour = new Date();
+      endHour.setMinutes(0, 0, 0);
+      for (let t = startHour.getTime(); t <= endHour.getTime(); t += 3600_000) {
+        const d = new Date(t);
+        const y = d.getFullYear();
+        const mo = String(d.getMonth() + 1).padStart(2, "0");
+        const dd = String(d.getDate()).padStart(2, "0");
+        const hh = String(d.getHours()).padStart(2, "0");
+        dayByLabel.set(labelOf(`${y}-${mo}-${dd}`, hh), `${y}-${mo}-${dd}`);
+      }
+    }
+    hourly = labels.map((label) => {
+      const existing = hourLookup.get(label);
+      if (existing) return existing;
+      const hh = Number(label.slice(-5, -3));
+      return {
+        hour: hh,
+        day: dayByLabel.get(label) || null,
+        label,
+        requests: 0,
+        inputOther: 0,
+        output: 0,
+        inputCacheRead: 0,
+        inputCacheCreation: 0,
+        costCny: 0,
+        credits: 0,
+        totalTokens: 0,
+        cacheHitRate: 0,
+      };
+    });
+    const packSeries = (map) => {
+      const tokens = new Map();
+      const cost = new Map();
+      for (const [key, row] of map) {
+        const [id, day, hh] = key.split("\u0000");
+        const label = labelOf(day, hh);
+        if (!tokens.has(id)) tokens.set(id, new Map());
+        if (!cost.has(id)) cost.set(id, new Map());
+        tokens.get(id).set(label, row.totalTokens);
+        cost.get(id).set(label, row.costCny);
+      }
+      return [...tokens.entries()].map(([key, m]) => ({
         key,
         values: labels.map((label) => m.get(label) || 0),
-        valuesCost: labels.map((label) => (hourCost.get(key) || new Map()).get(label) || 0),
-      })),
+        valuesCost: labels.map((label) => (cost.get(key) || new Map()).get(label) || 0),
+      }));
+    };
+    hourlyByTool = { labels, series: packSeries(byToolHour) };
+    const modelSeries = packSeries(byModelHour);
+    const modelMeta = new Map(modelRows.map((m) => [modelDayKey(m), m]));
+    hourlyByModel = {
+      labels,
+      series: modelSeries
+        .map((s) => {
+          const meta = modelMeta.get(s.key);
+          return {
+            ...s,
+            label: meta?.modelDisplay || meta?.model || s.key,
+            modelDisplay: meta?.modelDisplay || meta?.model || s.key,
+          };
+        })
+        .sort((a, b) => {
+          const sum = (s) => s.values.reduce((n, v) => n + v, 0);
+          return sum(b) - sum(a);
+        })
+        .slice(0, 9),
     };
   }
 
@@ -880,6 +959,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     dailyByTool,
     dailyByModel,
     hourlyByTool,
+    hourlyByModel,
     tools,
     sessions: sessionCounts(filters),
     models: [...byModel.values()].map((m) => ({ ...m, cacheHitRate: hitRateOf(m), ...timingAverages(m) })).sort((a, b) => b.totalTokens - a.totalTokens),
