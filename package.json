@@ -1,6 +1,6 @@
 {
   "name": "doramonitor",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "Local, privacy-first usage, pricing, quota and multi-device dashboard for multiple AI coding tools",
   "main": "src/server.js",
   "type": "commonjs",

@@ -10,6 +10,7 @@ const { normalizeQuotaRecord } = require("./quota-schema");
 const { normalizeWorkspace } = require("./workspaces");
 const { resolveModelName: resolveAntigravityModelName } = require("./tools/antigravity");
 const { matchesToolFilter, isToolHidden } = require("./tool-visibility");
+const { parseListParam } = require("./list-filter");
 
 /**
  * Cross-device usage sync.
@@ -1164,10 +1165,16 @@ function peerRequestRecordsCached() {
  */
 function peerWorkspaceSummaries(device = "all", filter = {}) {
   const { startDay = null, endDay = null, tool = "all", hiddenTools = [] } = filter || {};
+  // "all" / null → every peer. "local,wsl" → peer ids after dropping local.
+  // Bare "local" is handled by the HTTP layer (empty rows).
+  const deviceList = parseListParam(device);
+  const peerIds = deviceList ? deviceList.filter((id) => id && id !== "local") : null;
   const map = new Map();
   for (const peer of loadCachedPeers()) {
     if (!peer || !peer.wsDaily) continue;
-    if (device !== "all" && String(peer.device || "") !== String(device)) continue;
+    if (peerIds) {
+      if (!peerIds.length || !peerIds.includes(String(peer.device || ""))) continue;
+    }
     const peerDevice = String(peer.device || "peer");
     const nested = Number(peer.version) >= 4; // v4: day → tool → slot;v3: day → slot
     for (const [rawDay, buckets] of Object.entries(peer.wsDaily || {})) {

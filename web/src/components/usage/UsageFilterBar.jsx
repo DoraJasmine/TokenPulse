@@ -72,7 +72,7 @@ export function UsageFilterBar({
 
       {syncInfo.enabled && devices.length > 0 ? (
         <FilterMultiSelect
-          allLabel={t("deviceMerged")}
+          allLabel={t("homeDeviceAll")}
           ariaLabel={t("device")}
           triggerClassName="w-[160px]"
           value={devicesSel}

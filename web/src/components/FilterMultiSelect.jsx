@@ -24,6 +24,16 @@ export function FilterMultiSelect({
   const [q, setQ] = useState("");
   const rootRef = useRef(null);
   const selected = useMemo(() => new Set(value || []), [value]);
+  const optionIds = useMemo(
+    () => (options || []).map((o) => o.value).filter((v) => v != null && v !== ""),
+    [options]
+  );
+  // Empty selection = all. Selecting every option is equivalent — collapse to [].
+  const isAllSelected =
+    !value?.length ||
+    (optionIds.length > 0 &&
+      value.length === optionIds.length &&
+      optionIds.every((id) => selected.has(id)));
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -50,8 +60,20 @@ export function FilterMultiSelect({
     };
   }, [open]);
 
+  // Persist "all options checked" as empty (= all) so API/labels stay consistent.
+  const valueKey = (value || []).join("\0");
+  const optionsKey = optionIds.join("\0");
+  useEffect(() => {
+    if (!optionIds.length || !value?.length) return;
+    if (value.length === optionIds.length && optionIds.every((id) => value.includes(id))) {
+      onChange([]);
+    }
+    // Intentionally omit onChange — parents often pass inline lambdas.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [optionsKey, valueKey]);
+
   const triggerText = () => {
-    if (!value?.length) return allLabel;
+    if (isAllSelected) return allLabel;
     if (value.length === 1) {
       const hit = options.find((o) => o.value === value[0]);
       return hit?.label || value[0];
@@ -63,6 +85,10 @@ export function FilterMultiSelect({
     const next = new Set(selected);
     if (next.has(id)) next.delete(id);
     else next.add(id);
+    if (optionIds.length > 0 && next.size === optionIds.length) {
+      onChange([]);
+      return;
+    }
     onChange([...next]);
   };
 
@@ -89,14 +115,14 @@ export function FilterMultiSelect({
               type="button"
               className={cn(
                 "rounded px-2 py-1 text-xs",
-                !value?.length ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-muted/60"
+                isAllSelected ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-muted/60"
               )}
               onClick={clearAll}
             >
               {allLabel}
-              {!value?.length ? " ✓" : ""}
+              {isAllSelected ? " ✓" : ""}
             </button>
-            {value?.length ? (
+            {!isAllSelected ? (
               <button type="button" className="px-2 text-[11px] text-muted-foreground hover:underline" onClick={clearAll}>
                 Clear
               </button>

@@ -128,7 +128,11 @@ export function UsageInsightsPage({
   // `tool` comes from App's QuerySpec (buildUsageQueryParams); do not re-project.
   const visibilityDevice = visibilityDeviceId(devicesSel);
   const multiDevice = isMultiDeviceSelection(devicesSel);
+  // Empty or multi device selection ≡ merged "all" view (not peer-only).
+  const mergedDeviceView = multiDevice || device === "all";
   const effectiveTool = tool;
+  // peer-workspaces rejects "local,wsl"; use "all" when merging, else the single peer id.
+  const peerDeviceParam = mergedDeviceView ? "all" : device;
 
   useEffect(() => {
     if (multiDevice) return;
@@ -207,22 +211,24 @@ export function UsageInsightsPage({
   }, [range, effectiveTool, device, modelFilter]);
 
   useEffect(() => {
-    if (!storeEnabled || device === "local") {
+    if (!storeEnabled || (!mergedDeviceView && device === "local")) {
       setPeerWs(null);
       return undefined;
     }
     let alive = true;
-    fetchPeerWorkspaces(device, effectiveTool, peerFetchRange)
+    fetchPeerWorkspaces(peerDeviceParam, effectiveTool, peerFetchRange)
       .then((d) => alive && setPeerWs(d.rows || []))
       .catch(() => {});
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storeEnabled, device, effectiveTool, peerFetchRange, data?.scannedAt]);
+  }, [storeEnabled, peerDeviceParam, mergedDeviceView, device, effectiveTool, peerFetchRange, data?.scannedAt]);
 
   useEffect(() => {
-    if (!storeEnabled || (device !== "all" && device !== "local") || !wsActive) {
+    // Local workspace list for panel when a workspace filter is active.
+    // Merged / local views need the unfiltered-by-ws usage payload.
+    if (!storeEnabled || (!mergedDeviceView && device !== "local") || !wsActive) {
       setWsRangeData(null);
       return undefined;
     }
@@ -234,7 +240,7 @@ export function UsageInsightsPage({
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storeEnabled, device, range, effectiveTool, modelFilter, wsActive, data?.scannedAt]);
+  }, [storeEnabled, device, mergedDeviceView, range, effectiveTool, modelFilter, wsActive, data?.scannedAt]);
 
   const fmtDay = (ms) => {
     const d = new Date(ms);
@@ -273,12 +279,24 @@ export function UsageInsightsPage({
 
   const panelWorkspaces = useMemo(() => {
     const localSrc = wsActive ? wsRangeData?.workspaces : (usageData?.workspaces || wsRangeData?.workspaces);
-    const local = (localSrc || []).map((w) => ({ ...w, scope: "local" }));
-    if (device === "local") return local;
-    if (device === "all") return [...local, ...peerRows].sort((a, b) => b.totalTokens - a.totalTokens);
-    return peerRows;
+    // usageQuery already merges peer rows into workspaces when device=all / multi;
+    // still tag local-looking keys, and append hashed peer:* rows from peer-workspaces.
+    const fromUsage = (localSrc || []).map((w) => ({
+      ...w,
+      scope: String(w.workspaceKey || "").startsWith("peer:") ? "peer" : "local",
+    }));
+    if (!mergedDeviceView && device === "local") return fromUsage.filter((w) => w.scope === "local");
+    if (!mergedDeviceView) return peerRows;
+    const seen = new Set(fromUsage.map((w) => w.workspaceKey));
+    const merged = [...fromUsage];
+    for (const row of peerRows) {
+      if (!row?.workspaceKey || seen.has(row.workspaceKey)) continue;
+      seen.add(row.workspaceKey);
+      merged.push(row);
+    }
+    return merged.sort((a, b) => b.totalTokens - a.totalTokens);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wsActive, wsRangeData, usageData, peerRows, device]);
+  }, [wsActive, wsRangeData, usageData, peerRows, device, mergedDeviceView]);
 
   const stats = data?.stats || { daily: [], models: [], recent: [] };
   const meta = data?.meta || {};
@@ -533,7 +551,7 @@ export function UsageInsightsPage({
   };
 
   const wsOptions = useMemo(() => {
-    const base = device !== "all" && device !== "local"
+    const base = !mergedDeviceView && device !== "local"
       ? peerRows
       : (() => {
           const seen = new Set();
@@ -567,7 +585,7 @@ export function UsageInsightsPage({
       );
     }
     return out;
-  }, [device, peerRows, panelWorkspaces, peerWs, data?.storeWorkspaces, workspacesSel, t]);
+  }, [device, mergedDeviceView, peerRows, panelWorkspaces, peerWs, data?.storeWorkspaces, workspacesSel, t]);
 
   const wsName = (key) => aliases[key] || wsOptions.find((w) => w.workspaceKey === key)?.workspaceName || key;
 
@@ -743,7 +761,7 @@ export function UsageInsightsPage({
               locale={locale}
               aliases={aliases}
               onAliasesChanged={setAliases}
-              note={modelActive && device !== "local" && peerRows.length > 0 ? t("peerWsNoModelFilter") : null}
+              note={modelActive && (mergedDeviceView || device !== "local") && peerRows.length > 0 ? t("peerWsNoModelFilter") : null}
               toolById={toolById}
               deviceView={device}
             />

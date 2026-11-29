@@ -186,6 +186,11 @@ test("peerWorkspaceSummaries: records actual cell tool (never 'all') and filters
 
     const agyOnly = peerWorkspaceSummaries("peer-ssh", { tool: "antigravity" });
     assert.equal(agyOnly.length, 0);
+
+    // Multi-device query strings must not drop peers (strip local, match remaining).
+    const multi = peerWorkspaceSummaries("local,peer-ssh", { tool: "all" });
+    assert.equal(multi.length, 1);
+    assert.equal(multi[0].key, "peer:abc123");
   } finally {
     if (prevHome === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = prevHome;
