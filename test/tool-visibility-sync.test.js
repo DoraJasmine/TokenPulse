@@ -142,6 +142,29 @@ test("filterHiddenUsageRecords drops wsl:codex only", () => {
   );
 });
 
+test("stripHiddenToolsFromBucket clears usageDays and eventDays", () => {
+  const { stripHiddenToolsFromBucket } = require("../src/tool-visibility");
+  const bucket = {
+    usageDays: {
+      "2026-11-29": { codex: { m: {} }, "kimi-code": { m: {} } },
+    },
+    eventDays: {
+      "2026-11-29": { codex: { WebSearch: 2 }, "kimi-code": { FetchURL: 1 } },
+    },
+  };
+  const next = stripHiddenToolsFromBucket(bucket, ["wsl:codex"], "wsl");
+  assert.equal(next.usageDays["2026-11-29"].codex, undefined);
+  assert.ok(next.usageDays["2026-11-29"]["kimi-code"]);
+  assert.equal(next.eventDays["2026-11-29"].codex, undefined);
+  assert.equal(next.eventDays["2026-11-29"]["kimi-code"].FetchURL, 1);
+  assert.notEqual(next, bucket);
+});
+
+test("matchesToolFilter accepts byTool id field", () => {
+  assert.equal(matchesToolFilter("all", "codex"), true);
+  assert.equal(matchesToolFilter("kimi-code,cursor", undefined), false);
+});
+
 test("matchesToolFilter supports comma lists and sentinel", () => {
   assert.equal(matchesToolFilter("all", "codex"), true);
   assert.equal(matchesToolFilter("codex,cursor", "codex"), true);

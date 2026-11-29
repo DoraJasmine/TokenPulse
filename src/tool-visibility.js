@@ -129,32 +129,42 @@ function filterHiddenUsageRecords(records, hiddenTools) {
 }
 
 /**
- * Strip hidden tool ids from a day-bucket usageDays map for one device.
- * Mutates a shallow copy; original bucket is not modified.
+ * Strip hidden tool ids from a day-bucket for one device (usageDays + eventDays).
+ * Returns a shallow copy when anything changes; original bucket is not modified.
  */
 function stripHiddenToolsFromBucket(bucket, hiddenTools, deviceId) {
   if (!bucket || !(hiddenTools || []).length) return bucket;
-  const usageDays = bucket.usageDays;
-  if (!usageDays || typeof usageDays !== "object") return bucket;
-  const nextDays = {};
-  let changed = false;
-  for (const [day, tools] of Object.entries(usageDays)) {
-    if (!tools || typeof tools !== "object") {
-      nextDays[day] = tools;
-      continue;
-    }
-    const nextTools = {};
-    for (const [toolId, models] of Object.entries(tools)) {
-      if (isToolHidden(hiddenTools, deviceId, toolId)) {
-        changed = true;
+
+  function stripDayMap(dayMap) {
+    if (!dayMap || typeof dayMap !== "object") return { next: dayMap, changed: false };
+    const nextDays = {};
+    let changed = false;
+    for (const [day, tools] of Object.entries(dayMap)) {
+      if (!tools || typeof tools !== "object") {
+        nextDays[day] = tools;
         continue;
       }
-      nextTools[toolId] = models;
+      const nextTools = {};
+      for (const [toolId, payload] of Object.entries(tools)) {
+        if (isToolHidden(hiddenTools, deviceId, toolId)) {
+          changed = true;
+          continue;
+        }
+        nextTools[toolId] = payload;
+      }
+      nextDays[day] = nextTools;
     }
-    nextDays[day] = nextTools;
+    return { next: nextDays, changed };
   }
-  if (!changed) return bucket;
-  return { ...bucket, usageDays: nextDays };
+
+  const usage = stripDayMap(bucket.usageDays);
+  const events = stripDayMap(bucket.eventDays);
+  if (!usage.changed && !events.changed) return bucket;
+  return {
+    ...bucket,
+    usageDays: usage.changed ? usage.next : bucket.usageDays,
+    eventDays: events.changed ? events.next : bucket.eventDays,
+  };
 }
 
 module.exports = {

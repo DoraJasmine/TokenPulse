@@ -55,6 +55,7 @@ const {
   matchesToolFilter,
   filterHiddenUsageRecords,
   stripHiddenToolsFromBucket,
+  isToolHidden,
   EMPTY_TOOL_SENTINEL,
 } = require("./tool-visibility");
 const { detectLocale, messages } = require("./i18n");
@@ -492,14 +493,20 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         })
       : aggregateByTool(aggRecords, range, toolMeta)
     )
-      .filter((row) => matchesToolFilter(tool, row.tool))
+      // byTool rows use `id` (aggregateByTool / byToolFromBuckets), not `tool`.
+      .filter((row) => matchesToolFilter(tool, row.tool || row.id))
       .map((row) => displayCost(row, settingsNow));
     const displayRangeTotals = Object.fromEntries(
       Object.entries(rangeTotals).map(([key, totals]) => [key, displayCost(totals, settingsNow)])
     );
+    const peerToolSource = deviceParam === "all" ? peerRecords : aggRecords;
     const peerTools = deviceParam === "local"
       ? []
-      : [...new Set((deviceParam === "all" ? peerRecords : aggRecords).map((r) => r.tool).filter(Boolean))];
+      : [...new Set(
+          (peerToolSource || [])
+            .filter((r) => r?.tool && !(respectHidden && isToolHidden(hiddenToolsNow, r.device || "local", r.tool)))
+            .map((r) => r.tool)
+        )];
 
     return json(res, 200, {
       valid: true,
