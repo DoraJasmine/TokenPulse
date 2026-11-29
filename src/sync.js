@@ -18,7 +18,8 @@ const { resolveModelName: resolveAntigravityModelName } = require("./tools/antig
  * and quota milestones power capacity estimation:
  *
  *   {version, device, generatedAt, updatedRange, codexQuota, quotaUsage,
- *    quotaSamples, usageWaterMark, days: {
+ *    quotaSamples, tools: [{id,available,home}], quotas: [{tool,accountKey,label,snapshot}],
+ *    usageWaterMark, days: {
  *     "YYYY-MM-DD": { "<tool>": { "<model>": {i,o,cr,cc,cs?,cl?,req,credits} } }
  *   }}
  *
@@ -26,6 +27,7 @@ const { resolveModelName: resolveAntigravityModelName } = require("./tools/antig
  * 30d / all) from peers, not just the billing month. Peers' files are
  * cached under ~/.doramonitor/remote-cache/ so the dashboard keeps
  * working offline; a failed sync degrades to cached data with a status note.
+ * `tools[]` / `quotas[]` are optional (old summaries omit them).
  */
 
 const SUMMARY_VERSION = 7; // v7: requests[].w workspace hash slot; v6: requests[] + requestsDays; v5: day-cell timing
@@ -268,7 +270,151 @@ function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [],
   }
   if (codexQuota && codexQuota.available) summary.codexQuota = codexQuota;
   if (deviceId) summary.deviceId = deviceId;
+  const toolsMeta = toolsMetaForSync(records);
+  if (toolsMeta.length) summary.tools = toolsMeta;
   return summary;
+}
+
+/** Local tool install rows for peer UIs (id / available / home). */
+function toolsMetaForSync(records = []) {
+  let listed = [];
+  try {
+    listed = require("./tools").listTools();
+  } catch {
+    listed = [];
+  }
+  const byId = new Map(
+    listed.map((t) => [
+      t.id,
+      {
+        id: t.id,
+        available: !!t.available,
+        home: typeof t.home === "string" ? t.home.slice(0, 500) : null,
+      },
+    ])
+  );
+  // Old peers without tools[]: callers may also pass records so used tools
+  // still surface as available (without a path).
+  for (const r of records || []) {
+    if (!r || !r.tool || r.kind === "event") continue;
+    if (!byId.has(r.tool)) {
+      byId.set(r.tool, { id: r.tool, available: true, home: null });
+    }
+  }
+  return [...byId.values()];
+}
+
+/** Infer tools[] from an older peer summary that lacks the field. */
+function inferToolsFromSummary(summary) {
+  if (Array.isArray(summary?.tools) && summary.tools.length) {
+    return summary.tools
+      .filter((t) => t && typeof t.id === "string")
+      .map((t) => ({
+        id: String(t.id).slice(0, 64),
+        available: t.available !== false,
+        home: typeof t.home === "string" ? t.home.slice(0, 500) : null,
+      }));
+  }
+  const seen = new Map();
+  const days = summary?.days && typeof summary.days === "object" ? summary.days : {};
+  for (const day of Object.values(days)) {
+    if (!day || typeof day !== "object") continue;
+    for (const [tool, models] of Object.entries(day)) {
+      if (!tool || seen.has(tool)) continue;
+      let req = 0;
+      if (models && typeof models === "object") {
+        for (const cell of Object.values(models)) req += Number(cell?.req) || 0;
+      }
+      if (req > 0) seen.set(tool, { id: tool, available: true, home: null });
+    }
+  }
+  return [...seen.values()];
+}
+
+function compactQuotaSnapshot(quota) {
+  if (!quota || typeof quota !== "object") return null;
+  return {
+    available: !!quota.available,
+    reason: quota.reason || null,
+    fetchedAt: quota.fetchedAt || new Date().toISOString(),
+    accountKey: quota.accountKey || null,
+    windows: Array.isArray(quota.windows) ? quota.windows.slice(0, 12) : [],
+  };
+}
+
+function pushQuotaEntry(out, tool, accountKey, label, quota) {
+  const snapshot = compactQuotaSnapshot(quota);
+  if (!snapshot || !snapshot.available) return;
+  out.push({
+    tool: String(tool).slice(0, 64),
+    accountKey: String(accountKey || snapshot.accountKey || `${tool}:default`).slice(0, 120),
+    label: String(label || accountKey || tool).slice(0, 80),
+    snapshot,
+  });
+}
+
+/** Attach syncable quota snapshots (codex + cached kimi / antigravity). */
+async function collectQuotaSnapshots(codexQuota = null) {
+  const out = [];
+  if (codexQuota) {
+    pushQuotaEntry(out, "codex", codexQuota.accountKey || "openai:default", "Codex", codexQuota);
+  }
+  try {
+    const { listToolQuotaAccounts } = require("./quota-accounts");
+    const { fetchQuota } = require("./quota");
+    const { loadSettings } = require("./settings");
+    const settings = loadSettings();
+    for (const account of listToolQuotaAccounts({ tool: "kimi-code" }) || []) {
+      try {
+        const apiKey = account.apiKey || settings.kimiApiKey || null;
+        const quota = await fetchQuota(account.home, {
+          force: false,
+          accountKey: account.accountKey,
+          apiKey,
+        });
+        pushQuotaEntry(out, "kimi-code", account.accountKey, account.label || account.accountKey, quota);
+      } catch {
+        /* skip one account */
+      }
+    }
+  } catch {
+    /* optional */
+  }
+  try {
+    const { getAntigravityQuota } = require("./antigravity-quota");
+    const quota = await getAntigravityQuota({ force: false });
+    pushQuotaEntry(out, "antigravity", quota.accountKey || "antigravity:default", "Antigravity", quota);
+  } catch {
+    /* optional */
+  }
+  return out;
+}
+
+/** Prefer summary.quotas[]; fall back to legacy codexQuota-only. */
+function quotasFromSummary(summary) {
+  if (Array.isArray(summary?.quotas) && summary.quotas.length) {
+    return summary.quotas
+      .filter((q) => q && q.tool && q.snapshot)
+      .map((q) => ({
+        tool: String(q.tool).slice(0, 64),
+        accountKey: String(q.accountKey || `${q.tool}:default`).slice(0, 120),
+        label: String(q.label || q.accountKey || q.tool).slice(0, 80),
+        snapshot: compactQuotaSnapshot(q.snapshot) || q.snapshot,
+        device: summary.device || null,
+      }));
+  }
+  if (summary?.codexQuota?.available) {
+    return [
+      {
+        tool: "codex",
+        accountKey: summary.codexQuota.accountKey || "openai:default",
+        label: "Codex",
+        snapshot: compactQuotaSnapshot(summary.codexQuota),
+        device: summary.device || null,
+      },
+    ];
+  }
+  return [];
 }
 
 /** Days covered by the request-level window (inclusive range). */
@@ -931,6 +1077,11 @@ async function runSync(records, settings, codexQuota = null) {
   }
   writeWsSalt(wsSalt);
   const summary = buildSummary(deviceName, records, codexQuota, quotaSamplesForSync(readSamples()), deviceId, wsSalt);
+  try {
+    summary.quotas = await collectQuotaSnapshots(codexQuota);
+  } catch {
+    summary.quotas = [];
+  }
 
   let uploaded = false;
   let uploadError = null;
@@ -1117,6 +1268,10 @@ module.exports = {
   peerRequestRecordsCached,
   peerQuotaUsageCached,
   newestCodexQuota,
+  toolsMetaForSync,
+  inferToolsFromSummary,
+  collectQuotaSnapshots,
+  quotasFromSummary,
   syncEnabled,
   syncConfigured,
   readSyncState,

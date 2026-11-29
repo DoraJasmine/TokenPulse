@@ -57,7 +57,6 @@ const APP_TYPE_BY_TOOL = {
   omp: "omp",
   antigravity: "agy",
   zcode: "zcode",
-  gemini: "gemini",
 };
 
 const REQUIRED_LOG_COLUMNS = [

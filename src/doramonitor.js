@@ -41,7 +41,7 @@ Web options:
 
 Status / daemon options:
   --background, -d     daemon 后台运行并检查启动状态
-  --tool <id|all>      过滤工具: kimi-code | zcode | qoder-cn | qoder-cn-cli | codex | claude-code | dsh | all
+  --tool <id|all>      过滤工具: kimi-code | zcode | codex | claude-code | dsh | omp | cursor | antigravity | all
   --range <range>      today | 7d | 30d | month | all (默认 month)
   --style <s>          plain | tmux
   --plan-price <n>     套餐价格（杠杆计算；默认读 ~/.kimi-code/kimi-status.toml）

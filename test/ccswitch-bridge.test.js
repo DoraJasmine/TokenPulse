@@ -134,14 +134,14 @@ test("bridge rows: tokens, costs, timing averages and deterministic ids", () => 
       days: {
         "2026-11-25": {
           "kimi-code": { "kimi-k2": kimiDay() },
-          "qoder-cn": { "qoder-model": { i: 1, o: 1, req: 1 } },
+          "unknown-tool": { "orphan-model": { i: 1, o: 1, req: 1 } },
         },
       },
     },
     catalog
   );
   assert.equal(device, "GPU-01");
-  assert.deepEqual(skippedTools, { "qoder-cn": 1 });
+  assert.deepEqual(skippedTools, { "unknown-tool": 1 });
   assert.equal(rows.length, 1);
   const row = rows[0];
   assert.equal(row.requestId, "dora_bridge:dev-uuid-1:kimi-code:kimi-k2:2026-11-25");

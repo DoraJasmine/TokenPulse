@@ -33,6 +33,8 @@ const DEFAULTS = {
   },
   dashboard: {
     hiddenQuotaCards: [],
+    // UI-only hide: "local:<toolId>" or "<peerDeviceName>:<toolId>"
+    hiddenTools: [],
     // 洞察页热力与趋势共用 dailyRange；heatmapRange 写入时与其同步（仍接受 1y 兼容旧配置）
     heatmapRange: "30d", // "7d" | "30d" | "1y"
     dailyRange: "30d", // "7d" | "30d"
@@ -83,6 +85,14 @@ function configPath() {
   return path.join(configDir(), "config.json");
 }
 
+/** Hide keys: "local:<toolId>" or "<peerDevice>:<toolId>" (UI filter only). */
+const HIDDEN_TOOL_RE = /^(local|[A-Za-z0-9._-]{1,64}):[a-z0-9][a-z0-9._-]{0,63}$/;
+
+function sanitizeHiddenTools(raw) {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((id) => typeof id === "string" && HIDDEN_TOOL_RE.test(id)))].slice(0, 200);
+}
+
 function sanitizeSettings(raw) {
   const out = { ...DEFAULTS, customPrices: [] };
   if (!raw || typeof raw !== "object") return out;
@@ -128,8 +138,10 @@ function sanitizeSettings(raw) {
   }
   if (raw.dashboard && typeof raw.dashboard === "object") {
     const hidden = Array.isArray(raw.dashboard.hiddenQuotaCards) ? raw.dashboard.hiddenQuotaCards : [];
+    const hiddenToolsRaw = Array.isArray(raw.dashboard.hiddenTools) ? raw.dashboard.hiddenTools : [];
     out.dashboard = {
       hiddenQuotaCards: [...new Set(hidden.filter((id) => typeof id === "string" && /^(kimi-code|codex|antigravity):[a-z0-9][a-z0-9:._-]{0,99}$/.test(id)))].slice(0, 100),
+      hiddenTools: sanitizeHiddenTools(hiddenToolsRaw),
       heatmapRange: ["7d", "30d", "1y"].includes(raw.dashboard.heatmapRange) ? raw.dashboard.heatmapRange : "30d",
       dailyRange: ["7d", "30d"].includes(raw.dashboard.dailyRange) ? raw.dashboard.dailyRange : "30d",
     };

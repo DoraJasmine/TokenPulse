@@ -22,12 +22,9 @@ const path = require("path");
 const TOOL_META = {
   "kimi-code": { label: "Kimi Code", color: "#00A0E9" },
   zcode: { label: "ZCode", color: "#3B82F6" },
-  "qoder-cn": { label: "QoderCN", color: "#F59E0B" },
-  "qoder-cn-cli": { label: "QoderCN CLI", color: "#EAB308" },
   codex: { label: "Codex", color: "#10A37F" },
   "claude-code": { label: "Claude Code", color: "#D97757" },
   dsh: { label: "dsh", color: "#4D6BFE" },
-  gemini: { label: "Gemini CLI", color: "#8E75B2" },
   antigravity: { label: "Antigravity", color: "#1A73E8" },
   omp: { label: "Oh My Pi", color: "#D946EF" },
   cursor: { label: "Cursor", color: "#E8710A" },

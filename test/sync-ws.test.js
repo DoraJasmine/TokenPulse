@@ -11,7 +11,7 @@ test("sync v3: wsDaily hashes workspace keys deterministically and reserves __-s
     { tool: "claude-code", time: Date.now(), model: "m", inputOther: 10, output: 0, inputCacheRead: 0, inputCacheCreation: 0, credits: 0, project: "D:\\work\\demo", costCny: 0.5 },
     { tool: "claude-code", time: Date.now(), model: "m", inputOther: 5, output: 0, inputCacheRead: 0, inputCacheCreation: 0, credits: 0, project: "D:\\work\\demo", costCny: 0.25 },
     { tool: "zcode", time: Date.now(), model: "m", inputOther: 7, output: 0, inputCacheRead: 0, inputCacheCreation: 0, credits: 0, project: null },
-    { tool: "qoder-cn-cli", time: Date.now(), model: "m", inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0, credits: 3, costCny: 1.5, project: "D:\\work\\demo" },
+    { tool: "dsh", time: Date.now(), model: "m", inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0, credits: 3, costCny: 1.5, project: "D:\\work\\demo" },
   ];
   const summary = buildSummary("dev", records, null, [], null, SALT);
   assert.strictEqual(summary.version, 7);
@@ -27,7 +27,7 @@ test("sync v3: wsDaily hashes workspace keys deterministically and reserves __-s
   assert.strictEqual(slots[hashedSlots[0]].c, 0.75);
   assert.strictEqual(summary.wsDaily[day]["zcode"].unknown.i, 7, "reserved key travels as literal slot");
   assert.strictEqual(summary.wsDaily[day]["zcode"].unknown.c, 0);
-  const qSlots = summary.wsDaily[day]["qoder-cn-cli"];
+  const qSlots = summary.wsDaily[day]["dsh"];
   assert.strictEqual(qSlots[hashedSlots[0]].credits, 3);
   assert.strictEqual(qSlots[hashedSlots[0]].c, 0, "credits-billed rows keep CNY cost 0 in wsDaily");
 
@@ -74,4 +74,24 @@ test("sync v7: requests[] carry hashed workspace slot w aligned with wsDaily", (
   const peerReq = restored.find((r) => r.peerRequest);
   assert.ok(peerReq);
   assert.strictEqual(peerReq.workspaceKey, `peer:${rq.w}`);
+});
+
+test("sync: tools[] carries id/available/home; inferToolsFromSummary falls back", () => {
+  const { buildSummary, inferToolsFromSummary } = require("../src/sync");
+  const summary = buildSummary("dev", [
+    { tool: "codex", time: Date.now(), model: "m", inputOther: 1, output: 0, inputCacheRead: 0, inputCacheCreation: 0, credits: 0 },
+  ]);
+  assert.ok(Array.isArray(summary.tools) && summary.tools.length >= 1);
+  const codex = summary.tools.find((t) => t.id === "codex");
+  assert.ok(codex);
+  assert.equal(typeof codex.available, "boolean");
+  assert.ok(codex.home === null || typeof codex.home === "string");
+
+  const inferred = inferToolsFromSummary({
+    days: { "2026-11-01": { zcode: { m: { i: 1, req: 1 } } } },
+  });
+  assert.deepEqual(inferred, [{ id: "zcode", available: true, home: null }]);
+  assert.deepEqual(inferToolsFromSummary({ tools: [{ id: "dsh", available: false, home: "/x" }] }), [
+    { id: "dsh", available: false, home: "/x" },
+  ]);
 });

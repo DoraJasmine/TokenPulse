@@ -18,11 +18,8 @@
 | Codex | `~/.codex/sessions/**` and archived rollouts | Tokens, cost, rate-limit snapshots |
 | Claude Code | `~/.claude/projects/**/*.jsonl` | Tokens and cost |
 | Oh My Pi (omp) | `~/.omp/agent/sessions/**` (legacy `~/.pi/agent`) | Tokens and cost |
-| Gemini CLI | Gemini settings and OpenTelemetry export | Tokens and tool events |
 | Antigravity | `~/.gemini/{antigravity,antigravity-cli}/conversations/*.db` (incl. WSL distros) | Tokens and cost |
 | ZCode | `~/.zcode/cli/db/db.sqlite` | Tokens, estimated cost |
-| QoderCN IDE | QoderCN `local.db` | Tokens |
-| QoderCN CLI | `~/.qoder-cn/projects/**/*.jsonl` | Credits |
 | dsh | `~/.dsh/sessions/**` | Tokens and cost |
 | Cursor | cursor.com account usage API (local Cursor sign-in) | Tokens (account-level daily totals only; Windows) |
 

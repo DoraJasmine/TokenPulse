@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Sun,
   Tags,
+  Wrench,
 } from "lucide-react";
 import AppLogo from "@/components/AppLogo";
 import pkg from "../../package.json";
@@ -19,6 +20,7 @@ import { HomePage } from "@/pages/HomePage";
 import { PricesPage } from "@/pages/PricesPage";
 import QuotaDetailsPage from "@/pages/QuotaDetailsPage";
 import SyncSettingsPage from "@/pages/SyncSettingsPage";
+import ToolsSettingsPage from "@/pages/ToolsSettingsPage";
 import { UsageInsightsPage } from "@/pages/UsageInsightsPage";
 import { Button } from "@/components/ui/button";
 import {
@@ -37,7 +39,7 @@ import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs, toApiList } fr
 
 const GITHUB_URL = "https://github.com/DoraJasmine/DoraMonitor";
 /** 热力与趋势跟随顶栏 range；dailyRange 仅作旧配置兼容。 */
-const DEFAULT_DASHBOARD = { hiddenQuotaCards: [], heatmapRange: "30d", dailyRange: "30d" };
+const DEFAULT_DASHBOARD = { hiddenQuotaCards: [], hiddenTools: [], heatmapRange: "30d", dailyRange: "30d" };
 
 function useLocale() {
   const [locale, setLocale] = useState(
@@ -143,10 +145,11 @@ export default function App() {
       const p = window.location.pathname;
       if (p.startsWith("/quota")) return "quota";
       if (p.startsWith("/prices")) return "prices";
+      if (p.startsWith("/tools")) return "tools";
       if (p.startsWith("/sync")) return "sync";
       if (p.startsWith("/usage")) return "usage";
     }
-    const PAGE_IDS = new Set(["home", "usage", "quota", "prices", "sync"]);
+    const PAGE_IDS = new Set(["home", "usage", "quota", "prices", "tools", "sync"]);
     const storedRaw = localStorage.getItem("kcd_page");
     const stored = PAGE_IDS.has(storedRaw) ? storedRaw : null;
     const migrated = localStorage.getItem("kcd_page_migrated") === "1";
@@ -172,7 +175,7 @@ export default function App() {
   }, []);
 
   const goPage = (next) => {
-    const PAGE_IDS = new Set(["home", "usage", "quota", "prices", "sync"]);
+    const PAGE_IDS = new Set(["home", "usage", "quota", "prices", "tools", "sync"]);
     if (!PAGE_IDS.has(next)) return;
     setPage(next);
     localStorage.setItem("kcd_page", next);
@@ -182,11 +185,13 @@ export default function App() {
           ? "/quota"
           : next === "prices"
             ? "/prices"
-            : next === "sync"
-              ? "/sync"
-              : next === "usage"
-                ? "/usage"
-                : "/";
+            : next === "tools"
+              ? "/tools"
+              : next === "sync"
+                ? "/sync"
+                : next === "usage"
+                  ? "/usage"
+                  : "/";
       window.history.replaceState({}, "", path);
     }
   };
@@ -390,6 +395,15 @@ export default function App() {
             </Button>
             <Button
               size="sm"
+              variant={page === "tools" ? "default" : "ghost"}
+              className="gap-1.5"
+              onClick={() => goPage("tools")}
+            >
+              <Wrench className="h-3.5 w-3.5" aria-hidden />
+              {t("navTools")}
+            </Button>
+            <Button
+              size="sm"
               variant={page === "sync" ? "default" : "ghost"}
               className="gap-1.5"
               onClick={() => goPage("sync")}
@@ -464,14 +478,24 @@ export default function App() {
           moneyCfg={moneyCfg}
           quotaRefreshSignal={quotaRefreshSignal}
           hiddenQuotaCards={settings.dashboard?.hiddenQuotaCards || []}
+          hiddenTools={settings.dashboard?.hiddenTools || []}
         />
       ) : null}
 
       {page === "quota" ? (
-        <QuotaDetailsPage t={t} locale={locale} onSettingsChanged={applySavedSettings} />
+        <QuotaDetailsPage
+          t={t}
+          locale={locale}
+          onSettingsChanged={applySavedSettings}
+          hiddenTools={settings.dashboard?.hiddenTools || []}
+        />
       ) : null}
 
       {page === "prices" ? <PricesPage t={t} locale={locale} onSaved={handlePricingSaved} /> : null}
+
+      {page === "tools" ? (
+        <ToolsSettingsPage t={t} onSaved={applySavedSettings} />
+      ) : null}
 
       {page === "sync" ? (
         <SyncSettingsPage t={t} locale={locale} onSaved={handleSyncSaved} onSynced={handleSyncSaved} />
@@ -494,6 +518,7 @@ export default function App() {
           devicesSel={devicesSel}
           workspacesSel={workspacesSel}
           modelsSel={modelsSel}
+          hiddenTools={settings.dashboard?.hiddenTools || []}
           wsFilter={wsFilter}
           modelFilter={modelFilter}
           setWsFilter={setWsFilter}

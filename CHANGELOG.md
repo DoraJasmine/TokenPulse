@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **工具显示设置**：`/tools` 按设备分段查看安装状态与路径，`dashboard.hiddenTools` 只藏 UI；本机手动检测不强制同步，对端页才可选同步刷新。
+- **同步摘要 `tools[]` / `quotas[]`**：对端路径与额度快照；旧摘要回退推断；额度页/首页限制按设备分段，同 `accountKey` 合并不双开卡。
+
+### 变更
+
+- 注册表移除 `qoder-cn`、`qoder-cn-cli`、`gemini`（保留 Antigravity 与 dsh Qoder 路由码）。
+
 ## [2.1.0] - 2026-11-29
 
 ### 变更

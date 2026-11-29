@@ -29,7 +29,6 @@ doramonitor -v       # 版本
 
 ```
 Kimi Code          ok        kimi-code            数据: C:\Users\you\.kimi-code
-QoderCN CLI        ok        qoder-cn-cli         （仅 credits 计费）
 Codex              未检测到   codex                数据: —
 ```
 
@@ -45,7 +44,7 @@ Codex              未检测到   codex                数据: —
 `node src/cli.js`（或 `doramonitor status`）输出一行，形如：
 
 ```
-K: 12.3M ¥45.60 2.10x 命中:87% | Z: 3.1M ¥2.20 | QC: 320 credits
+K: 12.3M ¥45.60 2.10x 命中:87% | Z: 3.1M ¥2.20 | codex: 1.2M ¥8.00
 ```
 
 ### 参数
@@ -64,8 +63,8 @@ K: 12.3M ¥45.60 2.10x 命中:87% | Z: 3.1M ¥2.20 | QC: 320 credits
 ### 渲染细节
 
 - 每工具一段：`<短标签>: <tokens> <费用> [<credits>] [<杠杆>x] [命中:<pct>%]`。
-  短标签映射：kimi-code→`K`、zcode→`Z`、qoder-cn→`Q`、qoder-cn-cli→`QC`、
-  claude-code→`CC`、dsh→`dsh`；codex 无缩写，显示原 id。
+  短标签映射：kimi-code→`K`、zcode→`Z`、claude-code→`CC`、dsh→`dsh`；
+  codex 无缩写，显示原 id。
 - 货币符号优先级：CLI flag > settings.currencySymbol >
   `~/.kimi-code/kimi-status.toml` 的 `currency_symbol` > `"$"`。
 - 杠杆 = Kimi 费用 / plan-price；tmux 样式按杠杆配色：

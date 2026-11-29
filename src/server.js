@@ -1024,14 +1024,26 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     // 用量首页的设备/提供方筛选条:轻量元数据,避免为它拉重型 /api/summary。
     const settingsNow = loadSettings();
     const syncOn = syncEnabled(settingsNow);
-    const peerDevices = syncOn ? [...new Set(peerRecordsCached().map((r) => r.device))] : [];
+    const peers = syncOn ? loadCachedPeers() : [];
+    const peerDevices = [...new Set([
+      ...peers.map((p) => p.device).filter(Boolean),
+      ...peerRecordsCached().map((r) => r.device).filter(Boolean),
+    ])];
     const localName = (settingsNow.sync && settingsNow.sync.deviceName) || os.hostname() || "本机";
+    const { inferToolsFromSummary, quotasFromSummary } = require("./sync");
     return json(res, 200, {
       tools: listTools(),
       devices: [
         { id: "local", label: localName, available: true },
         ...peerDevices.map((d) => ({ id: d, label: d, available: true, peer: true })),
       ],
+      peers: peers.map((p) => ({
+        device: p.device,
+        generatedAt: p.generatedAt || null,
+        tools: inferToolsFromSummary(p),
+        quotas: quotasFromSummary(p),
+      })),
+      hiddenTools: settingsNow.dashboard?.hiddenTools || [],
     });
   }
 

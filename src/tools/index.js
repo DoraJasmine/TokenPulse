@@ -5,12 +5,9 @@ const path = require("path");
 const { toolMeta, fileStamp } = require("./base");
 const kimiCode = require("./kimi-code");
 const zcode = require("./zcode");
-const qoderCn = require("./qoder-cn");
-const qoderCnCli = require("./qoder-cn-cli");
 const codex = require("./codex");
 const claudeCode = require("./claude-code");
 const dsh = require("./dsh");
-const gemini = require("./gemini");
 const omp = require("./omp");
 const cursor = require("./cursor");
 const antigravity = require("./antigravity");
@@ -22,7 +19,7 @@ const antigravity = require("./antigravity");
  * Adding a tool = adding a module here; aggregation, pricing, and UI consume
  * the registry without knowing tool internals.
  */
-const TOOLS = [kimiCode, zcode, qoderCn, qoderCnCli, codex, claudeCode, dsh, gemini, omp, cursor, antigravity];
+const TOOLS = [kimiCode, zcode, codex, claudeCode, dsh, omp, cursor, antigravity];
 
 /** Resolve each tool's data home and availability. */
 function listTools() {
@@ -54,15 +51,8 @@ function sourceFiles(tool, home) {
     const root = path.join(home, "sessions");
     return listFilesRecursive(root, "wire.jsonl");
   }
-  if (tool.id === "qoder-cn-cli") {
-    const root = path.join(home, "projects");
-    return listFilesRecursive(root, ".jsonl", true);
-  }
   if (tool.id === "zcode") {
     return [path.join(home, "cli", "db", "db.sqlite")];
-  }
-  if (tool.id === "qoder-cn") {
-    return [path.join(home, "SharedClientCache", "cache", "db", "local.db")];
   }
   if (tool.id === "codex") {
     // Codex compresses older and archived rollouts to .jsonl.zst — the probe

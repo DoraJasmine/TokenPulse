@@ -124,8 +124,6 @@ function toolTotals(records, range) {
 const SHORT_LABEL = {
   "kimi-code": "K",
   zcode: "Z",
-  "qoder-cn": "Q",
-  "qoder-cn-cli": "QC",
   "claude-code": "CC",
   dsh: "dsh",
 };

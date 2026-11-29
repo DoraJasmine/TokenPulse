@@ -6,7 +6,12 @@ const { sanitizeSettings } = require("../src/settings");
 
 test("dashboard settings default to visible quota cards and stable chart ranges", () => {
   const settings = sanitizeSettings({});
-  assert.deepEqual(settings.dashboard, { hiddenQuotaCards: [], heatmapRange: "30d", dailyRange: "30d" });
+  assert.deepEqual(settings.dashboard, {
+    hiddenQuotaCards: [],
+    hiddenTools: [],
+    heatmapRange: "30d",
+    dailyRange: "30d",
+  });
 });
 
 test("dashboard settings accept supported ranges and deduplicate hidden cards", () => {
@@ -22,7 +27,30 @@ test("dashboard settings accept supported ranges and deduplicate hidden cards", 
 
 test("dashboard settings reject unknown ranges and non-boolean visibility data", () => {
   const settings = sanitizeSettings({ dashboard: { hiddenQuotaCards: "codex", heatmapRange: "all", dailyRange: "1y" } });
-  assert.deepEqual(settings.dashboard, { hiddenQuotaCards: [], heatmapRange: "30d", dailyRange: "30d" });
+  assert.deepEqual(settings.dashboard, {
+    hiddenQuotaCards: [],
+    hiddenTools: [],
+    heatmapRange: "30d",
+    dailyRange: "30d",
+  });
+});
+
+test("dashboard.hiddenTools accepts local/peer keys and rejects junk", () => {
+  const settings = sanitizeSettings({
+    dashboard: {
+      hiddenTools: [
+        "local:zcode",
+        "local:zcode",
+        "GPU-01:dsh",
+        "bad",
+        "local:",
+        ":codex",
+        "peer with spaces:codex",
+        "ok-peer:claude-code",
+      ],
+    },
+  });
+  assert.deepEqual(settings.dashboard.hiddenTools, ["local:zcode", "GPU-01:dsh", "ok-peer:claude-code"]);
 });
 
 test("kimi api keys are trimmed, length-capped and stored per account", () => {

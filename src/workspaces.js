@@ -8,7 +8,7 @@ const path = require("path");
  * stable { workspaceKey, workspaceName } pair (FR-10).
  *
  * Rules per tool:
- *   claude-code / codex / omp / dsh / qoder-cn(-cli): `project` is a real
+ *   claude-code / codex / omp / dsh: `project` is a real
  *     cwd (or project dir name) — key = the cwd, display = last segment.
  *   kimi-code: `project` is a `wd_<name>_<hash>` directory id. Resolve the
  *     real work dir via the workspace's sessions (state.json workDir) or
@@ -187,7 +187,7 @@ function normalizeWorkspace(toolId, record, home) {
     if (cwd) return cwd;
     return { workspaceKey: UNKNOWN_KEY, workspaceName: UNKNOWN_NAME };
   }
-  // Real-cwd tools: claude-code, codex, omp, dsh, qoder-cn(-cli).
+  // Real-cwd tools: claude-code, codex, omp, dsh.
   const cwd = fromCwd(project);
   if (cwd) return cwd;
   return { workspaceKey: UNKNOWN_KEY, workspaceName: UNKNOWN_NAME };

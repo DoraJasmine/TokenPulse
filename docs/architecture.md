@@ -9,12 +9,9 @@
  ┌────────────────────────── 本机数据源（只读） ──────────────────────────┐
  │  Kimi Code        ~/.kimi-code/sessions/**/wire.jsonl                  │
  │  ZCode            ~/.zcode/cli/db/db.sqlite          (SQLite, 只读)     │
- │  QoderCN (IDE)    %APPDATA%/QoderCN/.../local.db     (SQLite, 只读)     │
- │  QoderCN CLI      ~/.qoder-cn/projects/**/*.jsonl                     │
  │  Codex            ~/.codex/sessions/** + archived_sessions/** (.zst)  │
  │  Claude Code      ~/.claude/projects/**/*.jsonl                       │
  │  Oh My Pi (omp)   ~/.omp/agent/sessions/** (兼容旧 ~/.pi/agent)        │
- │  Gemini CLI       Gemini 设置与 OpenTelemetry 导出                     │
  │  Antigravity      ~/.gemini/{antigravity,antigravity-cli}/conversations │
  │  dsh              ~/.dsh/sessions/**  (.jsonl.zstd 多帧)               │
  │  Cursor           cursor.com 账号用量接口（登录态解密，仅 Win）         │
@@ -62,7 +59,7 @@
 | UI 基建 | Radix UI（Dialog/Select/Tabs/Slot）+ CVA + lucide 图标 + framer-motion | shadcn 风格 |
 | TOML | `smol-toml` | 读写 Kimi Code 的 `config.toml` |
 | 解压 | `zlib.zstd*`（Node 原生）→ `fzstd`（纯 JS 回退） | Codex `.zst` / dsh `.zstd` |
-| SQLite | `node:sqlite`（**Node 22.13+** 免实验 flag；更早 22.5+ 需 flag）→ `sqlite3` CLI shim 回退 | ZCode / QoderCN 只读查询 |
+| SQLite | `node:sqlite`（**Node 22.13+** 免实验 flag；更早 22.5+ 需 flag）→ `sqlite3` CLI shim 回退 | ZCode 等只读查询 |
 | 测试 | Node 内置 test runner（`node --test`） | `npm test`，无第三方框架 |
 
 **两种运行形态，同一套前端**：
@@ -86,8 +83,6 @@
 | `tools/codex.js` | ~310 | Codex：rollout 文件（含 zst）、response_id 去重、rate_limits 快照 |
 | `tools/claude-code.js` | ~170 | Claude Code：projects/*.jsonl、message.id 去重 |
 | `tools/dsh.js` | ~230 | dsh：多帧 zstd、session 头、message.id 去重 |
-| `tools/qoder-cn.js` | ~200 | QoderCN IDE：SQLite `chat_message`、token_info JSON |
-| `tools/qoder-cn-cli.js` | ~180 | QoderCN CLI：credits-only，两层目录遍历 |
 | `tools/cursor.js` / `cursor-usage.js` | ~460 | Cursor：DPAPI 解密登录态、`cursor.com` 每日账号用量接口、异步缓存刷新 |
 | `tools/antigravity.js` / `protobuf-lite.js` | ~630 | Antigravity：SQLite 只读/锁库副本、protobuf 解码、App/CLI/WSL 聚合与对端去重 |
 | `antigravity-quota.js` | ~280 | Antigravity 本机 hub RPC 额度（CSRF + GetUserStatus / RetrieveUserQuotaSummary）；Gemini 窗供估算 |
@@ -98,7 +93,7 @@
 | `workspaces.js` | ~150 | 工作区归一化：cwd / kimi `wd_*` → workDir / 未知时回退，别名展示 |
 | `pricing.js` | ~790 | 八张价目表、匹配、峰谷/节假日、长上下文、自定义价、CNY 账本、`cellCostCny` 单一费用计算 |
 | `model-map.js` | ~155 | Kimi 专属：config.toml 别名 + 环境变量模型 → 展示/计价身份 |
-| `model-identity.js` | ~175 | 通用模型身份：QoderCN 路由码/dsh 插件码 → 显示名 + 计价键 |
+| `model-identity.js` | ~175 | 通用模型身份：dsh 插件路由码等 → 显示名 + 计价键 |
 | `sessions.js` | ~710 | 会话枚举、归档/恢复/删除、安全预览（重建 + 脱敏） |
 | `config-store.js` | ~550 | Kimi `config.toml` 读写（smol-toml）、掩码视图、目录导入持久化 |
 | `catalog.js` | ~450 | models.dev 目录：在线 → 磁盘缓存 → 内置快照三级回退 |

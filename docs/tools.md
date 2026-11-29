@@ -1,6 +1,6 @@
 # 数据源与采集（Tools）
 
-DoraMonitor 支持 11 个 AI 编码工具。本文逐一说明各工具采集器的数据目录、扫描文件、
+DoraMonitor 支持 8 个 AI 编码工具。本文逐一说明各工具采集器的数据目录、扫描文件、
 解析事件、token 归一化口径、去重规则与特殊行为。模型厂商（provider）与 AI 工具
 （tool）是不同概念：同一厂商模型可以出现在多个客户端中。
 
@@ -25,14 +25,14 @@ DoraMonitor 支持 11 个 AI 编码工具。本文逐一说明各工具采集器
     costCny: 0,           // 内部 CNY 账本
     costEstimated: false,
     priceId: null,
-    credits: null,        // 仅 QoderCN CLI / peer 同步记录非零
+    credits: null,        // 通常为 null；peer 同步或历史 credits 行可能非零
     project: null, session: null, sessionHint: null,
   }
   ```
 
 - **只读元数据**：绝不解析消息正文、工具参数全文、日志全文或任何凭据。
-- **全零 token 记录一律丢弃**（zcode / codex / claude-code / dsh / qoder-cn 显式；
-  qoder-cn-cli 额外要求 credits 也为 0）——error/cancelled 且无 token 的行不算请求。
+- **全零 token 记录一律丢弃**（zcode / codex / claude-code / dsh 等显式跳过；
+  credits 非零但 token 全零的行由对应工具或 peer 同步保留）——error/cancelled 且无 token 的行不算请求。
 - 记录按 `time` 降序输出；`meta.errors` 截断为 20 条。
 - 递归遍历时跳过 `blobs/`、`tasks/`、`node_modules/` 目录。
 - **按文件增量缓存**（kimi-code / codex / dsh）：解析结果按 (路径 + mtimeMs +
@@ -51,12 +51,9 @@ DoraMonitor 支持 11 个 AI 编码工具。本文逐一说明各工具采集器
 | --- | --- | --- | --- | --- | --- | --- |
 | `kimi-code` | Kimi Code | `#22c55e` | `KIMI_CODE_HOME` → `~/.kimi-code` | `sessions/` 存在 | JSONL 事件流 | Token |
 | `zcode` | ZCode | `#3b82f6` | `ZCODE_HOME` → `~/.zcode` | `cli/db/db.sqlite` 存在 | SQLite | Token |
-| `qoder-cn` | QoderCN | `#f59e0b` | `QODER_CN_CONFIG_HOME` → `%APPDATA%\QoderCN`（mac: `~/Library/Application Support/QoderCN`；linux: `~/.config/QoderCN`） | `SharedClientCache/cache/db/local.db` 存在 | SQLite | Token |
-| `qoder-cn-cli` | QoderCN CLI | `#eab308` | `QODER_CLI_HOME` → `~/.qoder-cn` | `projects/` 存在 | JSONL | **Credits**（`creditsOnly: true`） |
 | `codex` | Codex | `#10a37f` | `CODEX_HOME` → `~/.codex` | `sessions/` 存在 | JSONL（可 zstd 压缩） | Token |
 | `claude-code` | Claude Code | `#d97757` | `CLAUDE_CONFIG_DIR` → `~/.claude` | `projects/` 存在 | JSONL | Token |
 | `dsh` | dsh | `#4D6BFE` | `DSH_HOME` → `~/.dsh` | `sessions/` 存在 | JSONL（多帧 zstd） | Token |
-| `gemini` | Gemini CLI | `#4285f4` | `GEMINI_CLI_HOME` → `~/.gemini` | `settings.json` 启用 telemetry 且配置 outfile | OpenTelemetry NDJSON | Token |
 | `omp` | Oh My Pi | `#d946ef` | `PI_CODING_AGENT_DIR` → `~/.omp/agent`（回退 `~/.pi/agent`） | `sessions/` 存在（XDG 迁移时 `$XDG_DATA_HOME/omp/sessions`） | JSONL | Token |
 | `cursor` | Cursor | `#6b7280` | `CURSOR_HOME` → `%APPDATA%\Cursor` | `User/globalStorage/state.vscdb` 与 `Local State` 存在 | 账号接口（每日 × 模型总量） | Token（仅总量） |
 | `antigravity` | Antigravity | `#4285f4` | `ANTIGRAVITY_HOME` / `ANTIGRAVITY_CLI_HOME` → `~/.gemini`（聚合 App、CLI 与全部 WSL 发行版） | 任一数据根的 `conversations/` 存在 | SQLite（每会话一个 .db，protobuf 负载） | Token |
@@ -129,50 +126,7 @@ WHERE m.started_at < 20000000000000 ORDER BY m.started_at DESC
 
 ---
 
-## 3. QoderCN（IDE 版，tools/qoder-cn.js）
-
-**数据源**：`<home>/SharedClientCache/cache/db/local.db` 表 `chat_message`：
-
-```sql
-SELECT ... FROM chat_message
-WHERE role='assistant' AND token_info IS NOT NULL AND trim(token_info) NOT IN ('','{}')
-ORDER BY gmt_create, rowid
-```
-
-- 先用 `sqlite_master` + `pragma_table_info('chat_session')` 探测 `project_name`
-  列是否存在（旧版本无此列则退回无项目 JOIN 的 SQL）。
-
-**归一化要点**：
-
-- `token_info` JSON：`prompt_tokens` **已包含** `cached_tokens`（OpenAI 口径）→
-  `inputOther = max(0, prompt - cached)`、`inputCacheRead = cached`、
-  `output = completion_tokens`。
-- 模型：`model_info.model_key` → `model-identity.js` 解析显示名与计价键
-  （如 `dfmodel` → "DeepSeek-V4.1-Flash" / `deepseek-flash`）。
-- 时间 `toMs`：数字 / 文本 / 秒精度三重防御。
-- project：`project_name`；值为 `"."` 时置 null。
-
----
-
-## 4. QoderCN CLI（tools/qoder-cn-cli.js）
-
-**`creditsOnly: true`**：该 CLI 各版本记录的 token 字段至今全为 0，真实计费量是
-`usage.credits`。UI 会显示"仅 credits 计费"提示，此工具不参与费用估算。
-
-**扫描**：`projects/<encoded-cwd>/<uuid>.jsonl`，**只遍历两层**（目录 → 文件），
-非全递归。
-
-**解析**：`type === "assistant"` 行的 `message.usage.{input_tokens, output_tokens,
-cache_read_input_tokens, cache_creation_input_tokens, credits}`（Claude 风格）。
-
-- `total <= 0 且 credits <= 0` 才跳过（保留"零 token 但有 credits"的行）。
-- **不去重**（CLI 文件间无复制问题）。
-- **不调用 costForUsage**：`costCny` 保持 0，成本语义由 credits 承担。
-- project：目录名中的 `-` 还原为 `/`（模糊提示，注释明确说明）。
-
----
-
-## 5. Codex（tools/codex.js）
+## 3. Codex（tools/codex.js）
 
 **扫描**：`<home>/sessions/**` **加** `<home>/archived_sessions/**`，递归找后缀
 `.jsonl.zst` / `.jsonl.zstd` / `.jsonl` 的 rollout 文件。
@@ -214,7 +168,7 @@ turn 的 `cwd`。
 
 ---
 
-## 6. Claude Code（tools/claude-code.js）
+## 4. Claude Code（tools/claude-code.js）
 
 **扫描**：`<home>/projects/` 递归 `*.jsonl`；只解析 `type === "assistant"` 行的
 `message.usage`。
@@ -234,7 +188,7 @@ turn 的 `cwd`。
 
 ---
 
-## 7. dsh / DeepSeek Harness（tools/dsh.js）
+## 5. dsh / DeepSeek Harness（tools/dsh.js）
 
 **扫描**：`<home>/sessions/` 下 `.jsonl.zstd` 与 `.jsonl`。
 
@@ -260,7 +214,7 @@ fzstd 加载失败时记入 `meta.errors` 并跳过 .zstd 文件，**不抛异�
 
 ---
 
-## 8. Oh My Pi / omp（tools/omp.js）
+## 6. Oh My Pi / omp（tools/omp.js）
 
 **扫描**：`sessionsRoot` 树下所有 `.jsonl`（递归，含 subagent 子会话——它们写在父会话同名
 artifact 目录里，即 `<bucket>/<会话文件名去 .jsonl>/<child>.jsonl`）。
@@ -292,24 +246,7 @@ omp 自记的 `usage.cost` 是美元，不采用——费用统一经由 `pricin
 
 ---
 
-## 9. Gemini CLI（tools/gemini.js）
-
-**前提**：在 `~/.gemini/settings.json` 中启用 telemetry，并配置本地 `outfile`。
-采集器只读取该 OpenTelemetry NDJSON 文件；没有文件导出时工具显示不可用。
-
-- `gemini_cli.token.usage`：按 `(model, type)` 读取累计计数，相邻数据点做差得到本次用量；
-  计数下降视为新 CLI 进程并重新起算。`input` 归普通输入，`output/thought` 归输出，
-  `cache` 归缓存读取，`tool` 归普通输入。
-- `gemini_cli.tool.call.count`：同样按累计差值生成工具事件，不计请求 Token。
-- 数据没有项目维度，会话统一为 `gemini-cli`；时间戳来自导出点，短会话可能落在最后一次导出时间。
-- 文件最多读取前 32 MiB，应在 Gemini 侧轮换。遥测 outfile 同时纳入 `sourceFiles()` 的文件戳探测，
-  文件增长会触发增量采集，不会长期停留在首次快照。
-
-**无配额**。
-
----
-
-## 10. Cursor（tools/cursor.js）
+## 7. Cursor（tools/cursor.js）
 
 Cursor **不在本地记录任何 Token**：`~/.cursor/ai-tracking/ai-code-tracking.db` 只有编辑元数据，
 agent transcript 也没有 usage 字段。唯一来源是账号接口：
@@ -348,7 +285,7 @@ Body: { startTime, endTime, scope: "user", groupBy: ["model"], topN: 20 }
 
 ---
 
-## 11. Antigravity（tools/antigravity.js，id `antigravity`）
+## 8. Antigravity（tools/antigravity.js，id `antigravity`）
 
 Google Antigravity（App / IDE / CLI 合并为**一个**工具）。
 
@@ -421,11 +358,11 @@ AntigravityUsage 公开）：
 
 ---
 
-## 12. QoderCN 路由码 / 通用模型身份（model-identity.js）
+## 9. 通用模型身份（model-identity.js）
 
-多个工具记录的是**内部路由码**而非真实模型 id。`model-identity.js` 是唯一映射点：
+多个工具（尤其 dsh）记录的是**内部路由码**而非真实模型 id。`model-identity.js` 是唯一映射点：
 
-- `QODER_DISPLAY_NAMES`（QoderCN 路由码）：`dfmodel`→DeepSeek-V4.1-Flash、
+- `QODER_DISPLAY_NAMES`（上游路由码，dsh 等复用）：`dfmodel`→DeepSeek-V4.1-Flash、
   `dmodel`→DeepSeek-V4-Pro、`qfmodel`→Qwen3.8-Flash、`qmodel`→Qwen3.7-Plus、
   `qmodel_latest`→Qwen3.7-Max、`qmodel_preview`/`q35model_preview`→Qwen3.8-Max-Preview、
   `q35model`→Qwen3.5-Plus、`q36fmodel`→Qwen3.6-Flash、`gmodel`→GLM-5、
@@ -440,20 +377,17 @@ AntigravityUsage 公开）：
 - 解析规则：大小写不敏感；`provider:code`、`vendor/code` 取尾段；
   **未映射码原样透传**（`known: false`），绝不消失或抛错。
 
-## 13. 增量缓存与探测（collect.js / tools/index.js）
+## 10. 增量缓存与探测（collect.js / tools/index.js）
 
 每个工具采集器声明自己的"源文件集"用于 stat 探测：
 
 | provider | 探测文件 |
 | --- | --- |
 | kimi-code | `sessions/` 下所有精确名 `wire.jsonl` |
-| qoder-cn-cli | `projects/` 递归 `*.jsonl` |
 | zcode | `cli/db/db.sqlite` 单文件 |
-| qoder-cn | `SharedClientCache/cache/db/local.db` 单文件 |
 | codex | `sessions/` + `archived_sessions/` 下 rollout 后缀文件 |
 | claude-code | `projects/` 递归 `*.jsonl` |
 | dsh | `sessions/` 下 `.jsonl.zstd` + `.jsonl` |
-| gemini | telemetry 配置的实际 `outfile` |
 | omp | `sessionsRoot(home)` 下递归 `*.jsonl` |
 | antigravity | 所有非覆盖跳过的根的 `conversations/*.db`、活动 `*-wal` 与 `conversation_summaries.db`（含 `-wal`） |
 | cursor | 无（`alwaysScan: true`，新鲜度由 `cursor-usage.js` 的缓存 TTL 决定） |

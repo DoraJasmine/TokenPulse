@@ -18,11 +18,8 @@
 | Codex | `~/.codex/sessions/**` 与归档 rollout | Token、费用、额度快照 |
 | Claude Code | `~/.claude/projects/**/*.jsonl` | Token、费用 |
 | Oh My Pi（omp） | `~/.omp/agent/sessions/**`（兼容旧 `~/.pi/agent`） | Token、费用 |
-| Gemini CLI | Gemini 设置与 OpenTelemetry 导出 | Token、工具事件 |
 | Antigravity | `~/.gemini/{antigravity,antigravity-cli}/conversations/*.db`（含 WSL 各发行版） | Token、费用 |
 | ZCode | `~/.zcode/cli/db/db.sqlite` | Token、费用 |
-| QoderCN IDE | QoderCN `local.db` | Token |
-| QoderCN CLI | `~/.qoder-cn/projects/**/*.jsonl` | Credits |
 | dsh | `~/.dsh/sessions/**` | Token、费用 |
 | Cursor | cursor.com 账号用量接口（本机 Cursor 登录态） | Token（仅账号级每日总量，需 Windows） |
 

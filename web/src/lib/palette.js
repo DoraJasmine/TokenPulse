@@ -10,12 +10,9 @@
 export const TOOL_COLORS = {
   "kimi-code": "#00A0E9",
   zcode: "#3B82F6",
-  "qoder-cn": "#F59E0B",
-  "qoder-cn-cli": "#EAB308",
   codex: "#10A37F",
   "claude-code": "#D97757",
   dsh: "#4D6BFE",
-  gemini: "#8E75B2",
   antigravity: "#1A73E8",
   omp: "#D946EF",
   cursor: "#E8710A",

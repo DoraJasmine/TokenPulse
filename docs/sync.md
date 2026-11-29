@@ -64,6 +64,11 @@ DoraMonitor 支持把本机用量摘要同步到 SSH 服务器、WebDAV 网盘�
 - 桶内累加四类 token（i/o/cr/cc）、请求数、credits。
 - `codexQuota` 是可选的最新 Codex 额度快照；旧版本对端会忽略该字段。
   看板在本机和所有对端中采用 `fetchedAt` 最新的快照。
+- `tools[]`（可选）：`{ id, available, home }`，供对端「工具显示」页展示安装状态与路径；
+  旧摘要缺省时，用 `days` 里出现过用量的工具回退为「已安装、无路径」。
+- `quotas[]`（可选）：`{ tool, accountKey, label, snapshot }` 多工具额度快照；
+  旧摘要仅有 `codexQuota` 时仍可读；同一 `tool+accountKey` 合并视图只保留一份
+  （优先本机 live，否则取最新 `fetchedAt`）。
 - `quotaUsage` 是按 `device + 分钟 + 工具 + 模型` 聚合的四类 Token 桶，另带 `c` 字段保存
   刊例价等效人民币，保证跨设备价值口径一致；`usageWaterMark` 表示本端用量覆盖到哪个时间，
   `quotaSamples` 携带近 35 天双窗口百分比变化点和手动锚点，避免每次同步重复上传全部

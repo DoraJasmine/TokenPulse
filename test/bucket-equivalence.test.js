@@ -51,7 +51,7 @@ function buildCorpus(seed) {
     codex: ["gpt-6-sol", "gpt-5.6-luna"],
     dsh: ["dfmodel", "dmodel"],
     zcode: ["GLM-5.3-Flash"],
-    "qoder-cn-cli": ["qfmodel"],
+    omp: ["omp-model"],
   };
   const records = [];
   const events = [];
@@ -70,14 +70,14 @@ function buildCorpus(seed) {
         rec.time = times[randInt(0, times.length - 1)];
         rec.model = model;
         rec.modelDisplay = model.toUpperCase();
-        rec.modelResolved = model === "dfmodel" ? "deepseek-flash" : model === "dmodel" ? "deepseek-v4-pro" : model === "kimi-for-coding" ? "kimi-k2.7-code" : model === "qfmodel" ? "qwen3.8-flash" : model;
+        rec.modelResolved = model === "dfmodel" ? "deepseek-flash" : model === "dmodel" ? "deepseek-v4-pro" : model === "kimi-for-coding" ? "kimi-k2.7-code" : model === "omp-model" ? "gpt-5" : model;
         rec.inputOther = randInt(0, 400_000);
         rec.output = randInt(0, 60_000);
         rec.inputCacheRead = randInt(0, 400_000);
         rec.inputCacheCreation = randInt(0, 20_000);
         // DeepSeek records: time-of-use matters; keep the cost fields that
         // the fold consumes (rateKeyFor derives from tokens+time).
-        rec.credits = tool === "qoder-cn-cli" ? randInt(1, 50) : 0;
+        rec.credits = tool === "omp" ? randInt(1, 50) : 0;
         if (rec.credits > 0) {
           rec.inputOther = rec.output = rec.inputCacheRead = rec.inputCacheCreation = 0;
         }

@@ -9,7 +9,7 @@
 
 | 概念 | 取值 | 用在哪 | 代码/存储里的字段名 |
 | --- | --- | --- | --- |
-| **工具** (tool) | `kimi-code`、`codex`、`claude-code`、`omp`、`gemini`、`zcode`、`qoder-cn`、`qoder-cn-cli`、`dsh` | 页面页签、用量采集、`/api/tools`、`/api/summary` 的 `tool` 参数 | `tool` |
+| **工具** (tool) | `kimi-code`、`codex`、`claude-code`、`omp`、`zcode`、`dsh`、`cursor`、`antigravity` | 页面页签、用量采集、`/api/tools`、`/api/summary` 的 `tool` 参数 | `tool` |
 | **额度账户族** (quota provider) | `kimi`、`openai` | 额度窗口归属、测算、样本/历史存储 | `quotaProvider`（v2）；`provider`（v1/兼容） |
 | **模型厂商** (model vendor) | `kimi`、`openai`、`qodercn`、`alibaba` 等 | 定价表、模型识别 | `modelProvider` |
 

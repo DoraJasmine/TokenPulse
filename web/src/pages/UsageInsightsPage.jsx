@@ -36,6 +36,7 @@ import {
 } from "@/lib/backend";
 import { cn } from "@/lib/utils";
 import { MODEL_FALLBACK, TOOL_COLORS } from "@/lib/palette";
+import { filterVisibleTools } from "@/lib/tool-visibility";
 import { heatmapFromDaily } from "@/lib/heatmap-from-daily";
 import { WorkspacePanel } from "@/components/insights/WorkspacePanel";
 import { InsightTables } from "@/components/insights/InsightTables";
@@ -82,6 +83,7 @@ export function UsageInsightsPage({
   setModelFilter,
   setFilterPrefs,
   loadSummary,
+  hiddenTools = [],
 }) {
   const [aliases, setAliases] = useState({});
   const [usageData, setUsageData] = useState(null);
@@ -411,7 +413,14 @@ export function UsageInsightsPage({
   const rangeModelCount = (stats.models || []).length;
   const toolsList = data?.tools || [];
   const peerToolSet = useMemo(() => new Set(data?.peerTools || []), [data?.peerTools]);
-  const availableTools = toolsList.filter((x) => x.available || peerToolSet.has(x.id));
+  const visibilityDevice =
+    devicesSel.length === 1 && devicesSel[0] !== "local" && devicesSel[0] !== "all"
+      ? devicesSel[0]
+      : "local";
+  const availableTools = useMemo(() => {
+    const base = toolsList.filter((x) => x.available || peerToolSet.has(x.id));
+    return filterVisibleTools(base, hiddenTools, visibilityDevice);
+  }, [toolsList, peerToolSet, hiddenTools, visibilityDevice]);
   const byTool = data?.byTool || [];
   const devices = data?.devices || [];
   const syncInfo = {
