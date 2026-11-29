@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, FolderOpen } from "lucide-react";
 import {
   Card,
   CardContent,
@@ -36,7 +37,14 @@ import {
 } from "@/lib/backend";
 import { cn } from "@/lib/utils";
 import { MODEL_FALLBACK, TOOL_COLORS } from "@/lib/palette";
-import { filterVisibleTools } from "@/lib/tool-visibility";
+import {
+  filterVisibleSeries,
+  filterVisibleToolRows,
+  filterVisibleTools,
+  isToolHidden,
+  resolveVisibleToolParam,
+  visibilityDeviceId,
+} from "@/lib/tool-visibility";
 import { heatmapFromDaily } from "@/lib/heatmap-from-daily";
 import { WorkspacePanel } from "@/components/insights/WorkspacePanel";
 import { InsightTables } from "@/components/insights/InsightTables";
@@ -51,6 +59,7 @@ import {
   sliceDailyRows,
 } from "@/lib/time-range";
 import { UsageFilterBar } from "@/components/usage/UsageFilterBar";
+import { patchFilterPrefs } from "@/lib/filter-prefs";
 import { modelLabel } from "@/lib/labels";
 import { isTtftApprox, rowTtftApprox, showCacheAssumed, showRequestsUnknown } from "@/lib/cursor-notes";
 
@@ -116,6 +125,22 @@ export function UsageInsightsPage({
     return range;
   }, [range]);
 
+  const visibilityDevice = visibilityDeviceId(devicesSel);
+  const registryToolIds = useMemo(
+    () => (data?.tools || []).map((x) => x.id).filter(Boolean),
+    [data?.tools]
+  );
+  const effectiveTool = useMemo(
+    () => resolveVisibleToolParam(toolsSel, hiddenTools, visibilityDevice, registryToolIds),
+    [toolsSel, hiddenTools, visibilityDevice, registryToolIds]
+  );
+
+  useEffect(() => {
+    if (!toolsSel?.length || !hiddenTools?.length) return;
+    const next = toolsSel.filter((id) => !isToolHidden(hiddenTools, visibilityDevice, id));
+    if (next.length !== toolsSel.length) setFilterPrefs(patchFilterPrefs({ tools: next }));
+  }, [hiddenTools, visibilityDevice, toolsSel, setFilterPrefs]);
+
   useEffect(() => {
     try {
       localStorage.setItem("kcd_trend_dim", trendDim);
@@ -141,7 +166,7 @@ export function UsageInsightsPage({
     const seq = ++usageSeq.current;
     setUsageLoading(true);
     setUsageError(null);
-    fetchUsageQuery({ range, tool, workspace: wsFilter, model: modelFilter, device, perRange: 1 })
+    fetchUsageQuery({ range, tool: effectiveTool, workspace: wsFilter, model: modelFilter, device, perRange: 1 })
       .then((d) => {
         if (seq === usageSeq.current) setUsageData(d);
       })
@@ -156,7 +181,7 @@ export function UsageInsightsPage({
       });
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [insightsActive, storeEnabled, range, tool, device, wsFilter, modelFilter, data?.scannedAt]);
+  }, [insightsActive, storeEnabled, range, effectiveTool, device, wsFilter, modelFilter, data?.scannedAt]);
 
   const dayUsageSeq = useRef(0);
   useEffect(() => {
@@ -167,7 +192,7 @@ export function UsageInsightsPage({
     const seq = ++dayUsageSeq.current;
     fetchUsageQuery({
       day: dayFilter,
-      tool,
+      tool: effectiveTool,
       workspace: wsFilter,
       model: modelFilter,
       device,
@@ -179,12 +204,12 @@ export function UsageInsightsPage({
         if (seq === dayUsageSeq.current) setDayUsageData(null);
       });
     return undefined;
-  }, [insightsActive, dayFilter, tool, device, wsFilter, modelFilter, data?.scannedAt]);
+  }, [insightsActive, dayFilter, effectiveTool, device, wsFilter, modelFilter, data?.scannedAt]);
 
   useEffect(() => {
     setDayFilter(null);
     setRecentPage(1);
-  }, [range, tool, device, modelFilter]);
+  }, [range, effectiveTool, device, modelFilter]);
 
   useEffect(() => {
     if (!storeEnabled || device === "local") {
@@ -192,14 +217,14 @@ export function UsageInsightsPage({
       return undefined;
     }
     let alive = true;
-    fetchPeerWorkspaces(device, tool, peerFetchRange)
+    fetchPeerWorkspaces(device, effectiveTool, peerFetchRange)
       .then((d) => alive && setPeerWs(d.rows || []))
       .catch(() => {});
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storeEnabled, device, tool, peerFetchRange, data?.scannedAt]);
+  }, [storeEnabled, device, effectiveTool, peerFetchRange, data?.scannedAt]);
 
   useEffect(() => {
     if (!storeEnabled || (device !== "all" && device !== "local") || !wsActive) {
@@ -207,14 +232,14 @@ export function UsageInsightsPage({
       return undefined;
     }
     let alive = true;
-    fetchUsageQuery({ range, tool, workspace: "all", model: modelFilter, device })
+    fetchUsageQuery({ range, tool: effectiveTool, workspace: "all", model: modelFilter, device })
       .then((d) => alive && setWsRangeData(d))
       .catch(() => {});
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storeEnabled, device, range, tool, modelFilter, wsActive, data?.scannedAt]);
+  }, [storeEnabled, device, range, effectiveTool, modelFilter, wsActive, data?.scannedAt]);
 
   const fmtDay = (ms) => {
     const d = new Date(ms);
@@ -338,12 +363,15 @@ export function UsageInsightsPage({
 
   const insightTrendChart = useMemo(() => {
     const hourlyRange = range === "24h" || range === "today";
-    const paintHourly = (bundle, colorFor) => {
+    const paintHourly = (bundle, colorFor, { filterTools = false } = {}) => {
       if (!bundle?.labels?.length) return null;
+      const raw = filterTools
+        ? filterVisibleSeries(bundle.series || [], hiddenTools, visibilityDevice)
+        : (bundle.series || []);
       return {
         labels: bundle.labels,
         dates: bundle.labels,
-        series: (bundle.series || []).slice(0, 9).map((s, i) => ({
+        series: raw.slice(0, 9).map((s, i) => ({
           key: s.key,
           label: s.isOthers ? t("dailyOthers") : (s.label || s.modelDisplay || s.key),
           color: colorFor(s, i),
@@ -353,7 +381,7 @@ export function UsageInsightsPage({
     };
     if (hourlyRange) {
       if (trendDim === "tool" && usageData?.hourlyByTool?.labels?.length) {
-        return paintHourly(usageData.hourlyByTool, (s) => TOOL_COLORS[s.key] || MODEL_FALLBACK[0]);
+        return paintHourly(usageData.hourlyByTool, (s) => TOOL_COLORS[s.key] || MODEL_FALLBACK[0], { filterTools: true });
       }
       if (trendDim === "model" && usageData?.hourlyByModel?.labels?.length) {
         return paintHourly(
@@ -363,16 +391,19 @@ export function UsageInsightsPage({
       }
       // Prefer tool hourly over a single-day blank daily chart.
       if (usageData?.hourlyByTool?.labels?.length) {
-        return paintHourly(usageData.hourlyByTool, (s) => TOOL_COLORS[s.key] || MODEL_FALLBACK[0]);
+        return paintHourly(usageData.hourlyByTool, (s) => TOOL_COLORS[s.key] || MODEL_FALLBACK[0], { filterTools: true });
       }
     }
-    const paint = (bundle, colorFor) => {
+    const paint = (bundle, colorFor, { filterTools = false } = {}) => {
       const sliced = sliceChartBundle(bundle, insightHeatDays);
       if (!sliced?.dates?.length) return null;
+      const raw = filterTools
+        ? filterVisibleSeries(sliced.series || [], hiddenTools, visibilityDevice)
+        : (sliced.series || []);
       return {
         labels: sliced.dates.map((d) => String(d).slice(5)),
         dates: sliced.dates,
-        series: (sliced.series || []).slice(0, 9).map((s, i) => ({
+        series: raw.slice(0, 9).map((s, i) => ({
           key: s.key,
           label: s.isOthers ? t("dailyOthers") : (s.label || s.modelDisplay || s.key),
           color: colorFor(s, i),
@@ -381,7 +412,7 @@ export function UsageInsightsPage({
       };
     };
     if (trendDim === "tool" && usageData?.dailyByTool?.dates?.length) {
-      return paint(usageData.dailyByTool, (s) => TOOL_COLORS[s.key] || MODEL_FALLBACK[0]);
+      return paint(usageData.dailyByTool, (s) => TOOL_COLORS[s.key] || MODEL_FALLBACK[0], { filterTools: true });
     }
     if (usageData?.dailyByModel?.dates?.length) {
       const painted = paint(usageData.dailyByModel, (s, i) => s.color || MODEL_FALLBACK[i % MODEL_FALLBACK.length]);
@@ -406,22 +437,29 @@ export function UsageInsightsPage({
         },
       ],
     };
-  }, [dailyTrend, usageData, trendDim, insightHeatDays, range, t]);
+  }, [dailyTrend, usageData, trendDim, insightHeatDays, range, t, hiddenTools, visibilityDevice]);
 
   const allModels = data?.allModels || [];
   const allModelCount = data?.allModelCount ?? allModels.length;
   const rangeModelCount = (stats.models || []).length;
   const toolsList = data?.tools || [];
   const peerToolSet = useMemo(() => new Set(data?.peerTools || []), [data?.peerTools]);
-  const visibilityDevice =
-    devicesSel.length === 1 && devicesSel[0] !== "local" && devicesSel[0] !== "all"
-      ? devicesSel[0]
-      : "local";
   const availableTools = useMemo(() => {
     const base = toolsList.filter((x) => x.available || peerToolSet.has(x.id));
     return filterVisibleTools(base, hiddenTools, visibilityDevice);
   }, [toolsList, peerToolSet, hiddenTools, visibilityDevice]);
-  const byTool = data?.byTool || [];
+  const byTool = useMemo(
+    () => filterVisibleToolRows(data?.byTool || [], hiddenTools, { deviceId: visibilityDevice }),
+    [data?.byTool, hiddenTools, visibilityDevice]
+  );
+  const visibleUsageTools = useMemo(() => {
+    const rows = dayFilter
+      ? dayUsageData?.tools || []
+      : wsActive || peerSelected
+        ? usageData?.tools || []
+        : usageData?.tools || data?.byTool || [];
+    return filterVisibleToolRows(rows, hiddenTools, { deviceId: visibilityDevice });
+  }, [dayFilter, dayUsageData, wsActive, peerSelected, usageData, data?.byTool, hiddenTools, visibilityDevice]);
   const devices = data?.devices || [];
   const syncInfo = {
     ...(data?.sync || { enabled: false }),
@@ -684,9 +722,21 @@ export function UsageInsightsPage({
 
       {/* Workspace panel — secondary; filter menus are primary */}
       {storeEnabled ? (
-        <details className="mb-4 group">
-          <summary className="cursor-pointer list-none text-xs text-muted-foreground hover:text-foreground">
-            {t("workspacePanelToggle")}
+        <details className="group mb-4">
+          <summary
+            className="list-none [&::-webkit-details-marker]:hidden"
+            aria-label={t("workspacePanelToggle")}
+          >
+            <span className="inline-flex h-10 w-full cursor-pointer items-center justify-between gap-3 rounded-md border border-border/70 bg-secondary/40 px-3 text-sm font-medium text-foreground transition-colors hover:bg-secondary/70 sm:w-auto sm:min-w-[18rem]">
+              <span className="inline-flex min-w-0 items-center gap-2">
+                <FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="truncate">{t("workspacePanelToggle")}</span>
+                <span className="hidden truncate text-xs font-normal text-muted-foreground sm:inline">
+                  {t("workspacePanelToggleHint")}
+                </span>
+              </span>
+              <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
+            </span>
           </summary>
           <div className="mt-2">
             <WorkspacePanel
@@ -939,18 +989,12 @@ export function UsageInsightsPage({
           locale={locale}
           moneyCfg={moneyCfg}
           range={range}
-          tool={tool}
+          tool={effectiveTool}
           device={device}
           workspace={wsFilter}
           modelFilter={modelFilter}
           dayFilter={dayFilter}
-          tools={
-            dayFilter
-              ? dayUsageData?.tools || []
-              : wsActive || peerSelected
-                ? usageData?.tools || []
-                : usageData?.tools || data?.byTool || []
-          }
+          tools={visibleUsageTools}
           models={dayFilter ? dayUsageData?.models || [] : visibleModels}
           toolById={toolById}
           loading={usageLoading}
@@ -1254,7 +1298,7 @@ export function UsageInsightsPage({
         note={hasPeers && device !== "local" ? t("detailLocalNote") : null}
         range={range}
         device={device}
-        tool={tool}
+        tool={effectiveTool}
         workspace={wsFilter}
         open={!!modelDetail}
         onOpenChange={(v) => !v && setModelDetail(null)}

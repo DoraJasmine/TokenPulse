@@ -7,6 +7,13 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { fetchQuota, fetchQuotaAccounts, fetchQuotaCapacityHistory, fetchQuotaSampleHistory, fetchSettings, runQuotaCalibration, saveSettings } from "@/lib/backend";
 import { getCachedAccounts, getCachedQuota, setCachedAccounts, setCachedQuota } from "@/lib/quota-cache";
 import { fill } from "@/i18n";
@@ -600,29 +607,31 @@ export function QuotaCard({
           <div className="flex flex-wrap items-center justify-end gap-2">
             {detail && estimationEnabled ? (
               <>
-                <select
-                  className="h-7 max-w-[10rem] rounded-md border border-input bg-background px-2 text-[11px]"
-                  value={deviceScope}
-                  onChange={(event) => setDeviceScope(event.target.value)}
-                  aria-label={t("capacityDeviceScope")}
-                >
-                  <option value="all">{t("capacityDeviceScopeAll")}</option>
-                  <option value="local">{t("capacityDeviceScopeLocal")}</option>
-                  {peerOptions.map((name) => (
-                    <option key={name} value={`peer:${name}`}>{fill(t("capacityDeviceScopePeer"), { device: name })}</option>
-                  ))}
-                </select>
-                <select
-                  className="h-7 max-w-[10rem] rounded-md border border-input bg-background px-2 text-[11px]"
-                  value={scope}
-                  onChange={(event) => changeScope(event.target.value)}
-                  aria-label={t("capacityScope")}
-                >
-                  <option value="all-clients">{t("capacityScopeAll")}</option>
-                  {tool === "codex"
-                    ? <option value="codex-only">{t("capacityScopeCodex")}</option>
-                    : <option value="kimi-code-only">{t("capacityScopeKimiCode")}</option>}
-                </select>
+                <Select value={deviceScope} onValueChange={setDeviceScope}>
+                  <SelectTrigger className="h-8 w-auto min-w-[9.5rem] max-w-[12rem] text-xs font-medium" aria-label={t("capacityDeviceScope")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{t("capacityDeviceScopeAll")}</SelectItem>
+                    <SelectItem value="local">{t("capacityDeviceScopeLocal")}</SelectItem>
+                    {peerOptions.map((name) => (
+                      <SelectItem key={name} value={`peer:${name}`}>
+                        {fill(t("capacityDeviceScopePeer"), { device: name })}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Select value={scope} onValueChange={changeScope}>
+                  <SelectTrigger className="h-8 w-auto min-w-[7.5rem] max-w-[11rem] text-xs font-medium" aria-label={t("capacityScope")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all-clients">{t("capacityScopeAll")}</SelectItem>
+                    {tool === "codex"
+                      ? <SelectItem value="codex-only">{t("capacityScopeCodex")}</SelectItem>
+                      : <SelectItem value="kimi-code-only">{t("capacityScopeKimiCode")}</SelectItem>}
+                  </SelectContent>
+                </Select>
               </>
             ) : null}
             <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-muted-foreground" disabled={loading} onClick={() => load(true)} aria-label={t("refresh")}>

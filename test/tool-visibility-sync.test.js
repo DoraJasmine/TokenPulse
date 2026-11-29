@@ -33,6 +33,33 @@ test("hiddenTools sanitize keeps peer keys", () => {
   assert.deepEqual(s.dashboard.hiddenTools, ["local:zcode", "peer-a:codex"]);
 });
 
+test("resolveVisibleToolParam excludes hidden tools from all-tools queries", () => {
+  // Mirror of web/src/lib/tool-visibility.js (Vite ESM); keep Node smoke in sync.
+  function isToolHidden(hiddenTools, deviceId, toolId) {
+    return new Set(hiddenTools || []).has(`${deviceId || "local"}:${toolId}`);
+  }
+  function resolveVisibleToolParam(selectedTools, hiddenTools, deviceId, registryToolIds) {
+    const selected = (selectedTools || []).filter((id) => id && id !== "all");
+    const registry = (registryToolIds || []).filter(Boolean);
+    const source = selected.length ? selected : registry;
+    if (!source.length) return "all";
+    const visible = source.filter((id) => !isToolHidden(hiddenTools, deviceId, id));
+    if (!visible.length) return "__hidden__";
+    if (!selected.length && visible.length === registry.length) return "all";
+    return visible.join(",");
+  }
+  const registry = ["kimi-code", "codex", "cursor"];
+  assert.equal(
+    resolveVisibleToolParam([], ["local:codex"], "local", registry),
+    "kimi-code,cursor"
+  );
+  assert.equal(
+    resolveVisibleToolParam(["codex", "cursor"], ["local:codex"], "local", registry),
+    "cursor"
+  );
+  assert.equal(resolveVisibleToolParam([], [], "local", registry), "all");
+});
+
 test("quotasFromSummary falls back to codexQuota", () => {
   const rows = quotasFromSummary({
     device: "GPU",

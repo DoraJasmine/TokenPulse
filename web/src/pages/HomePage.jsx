@@ -35,7 +35,14 @@ import {
   flattenLiveOverview,
   groupQuotaEntriesByTool,
 } from "@/lib/quota-device";
-import { filterVisibleTools, isToolHidden } from "@/lib/tool-visibility";
+import {
+  filterVisibleSeries,
+  filterVisibleToolRows,
+  filterVisibleTools,
+  isToolHidden,
+  resolveVisibleToolParam,
+  visibilityDeviceId,
+} from "@/lib/tool-visibility";
 import { showCacheAssumed } from "@/lib/cursor-notes";
 
 /**
@@ -140,15 +147,22 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
     loadLimitsEntries().catch(() => {});
   }, [quotaRefreshSignal]);
 
-  const visibilityDevice =
-    prefs.devices.length === 1 && prefs.devices[0] !== "local" && prefs.devices[0] !== "all"
-      ? prefs.devices[0]
-      : "local";
+  const visibilityDevice = visibilityDeviceId(prefs.devices);
   const visibleToolMeta = useMemo(
     () => filterVisibleTools(toolsMeta?.tools || [], hiddenTools, visibilityDevice),
     [toolsMeta, hiddenTools, visibilityDevice]
   );
-  const toolParam = toApiList(prefs.tools);
+  const registryToolIds = useMemo(
+    () => (toolsMeta?.tools || []).map((x) => x.id).filter(Boolean),
+    [toolsMeta]
+  );
+  // Drop persisted selections that were later hidden in 工具 settings.
+  useEffect(() => {
+    if (!prefs.tools?.length || !hiddenTools?.length) return;
+    const next = prefs.tools.filter((id) => !isToolHidden(hiddenTools, visibilityDevice, id));
+    if (next.length !== prefs.tools.length) setPref({ tools: next });
+  }, [hiddenTools, visibilityDevice, prefs.tools]);
+  const toolParam = resolveVisibleToolParam(prefs.tools, hiddenTools, visibilityDevice, registryToolIds);
   const deviceParam = toApiList(prefs.devices);
 
   // cost ↔ token is display-only; only range/tool/device hits the API.
@@ -198,9 +212,43 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
   );
   const fmtMoneyCfg = (v) => fmtMoney(v, money);
 
-  const totals = data?.totals || null;
-  const tools = data?.tools || [];
-  const sessionTotal = data?.sessions?.total || 0;
+  const tools = useMemo(
+    () => filterVisibleToolRows(data?.tools || [], hiddenTools, { deviceId: visibilityDevice }),
+    [data, hiddenTools, visibilityDevice]
+  );
+  const totals = useMemo(() => {
+    if (!tools.length) return data?.totals || null;
+    // Prefer API totals when the request already excluded hidden tools.
+    if (toolParam !== "all" || !hiddenTools?.length) return data?.totals || null;
+    const sum = {
+      totalTokens: 0,
+      inputOther: 0,
+      inputCacheRead: 0,
+      inputCacheCreation: 0,
+      output: 0,
+      cost: 0,
+    };
+    for (const row of tools) {
+      sum.totalTokens += row.totalTokens || 0;
+      sum.inputOther += row.inputOther || 0;
+      sum.inputCacheRead += row.inputCacheRead || 0;
+      sum.inputCacheCreation += row.inputCacheCreation || 0;
+      sum.output += row.output || 0;
+      sum.cost += row.cost || 0;
+    }
+    const input = sum.inputOther + sum.inputCacheRead + sum.inputCacheCreation;
+    return {
+      ...sum,
+      cacheHitRate: input > 0 ? sum.inputCacheRead / input : 0,
+    };
+  }, [tools, data, toolParam, hiddenTools]);
+  const sessionTotal = useMemo(() => {
+    const byTool = data?.sessions?.byTool || {};
+    if (!hiddenTools?.length) return data?.sessions?.total || 0;
+    return Object.entries(byTool).reduce((n, [tool, count]) => (
+      isToolHidden(hiddenTools, visibilityDevice, tool) ? n : n + (count || 0)
+    ), 0);
+  }, [data, hiddenTools, visibilityDevice]);
   const sessionsByTool = data?.sessions?.byTool || {};
 
   const providerMeta = useMemo(() => {
@@ -210,14 +258,10 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
   }, [toolsMeta]);
 
   const rankedProviders = useMemo(() => {
-    const rows = tools.filter(
-      (row) =>
-        (row.totalTokens > 0 || row.cost > 0) &&
-        !isToolHidden(hiddenTools, visibilityDevice, row.tool || row.id)
-    );
+    const rows = tools.filter((row) => row.totalTokens > 0 || row.cost > 0);
     const key = prefs.metric === "cost" ? "cost" : "totalTokens";
     return [...rows].sort((a, b) => (b[key] || 0) - (a[key] || 0));
-  }, [tools, prefs.metric, hiddenTools, visibilityDevice]);
+  }, [tools, prefs.metric]);
 
   const tokenTotal = totals?.totalTokens || 0;
 
@@ -228,27 +272,23 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
     if (resolution === "hour") {
       const hbt = data.hourlyByTool;
       if (!hbt?.labels?.length) return { labels: [], series: [] };
-      const series = (hbt.series || [])
-        .filter((s) => !isToolHidden(hiddenTools, visibilityDevice, s.key))
-        .map((s) => ({
-          key: s.key,
-          label: providerMeta.get(s.key)?.label || s.label || s.key,
-          color: providerMeta.get(s.key)?.color || s.color || "#94a3b8",
-          values: s[metricKey] || s.values || [],
-        }));
-      return { labels: hbt.labels, series };
-    }
-    const dbt = data.dailyByTool;
-    if (!dbt?.dates?.length) return { labels: [], series: [] };
-    const labels = dbt.dates.map((d) => d.slice(5)); // MM-DD
-    const series = (dbt.series || [])
-      .filter((s) => !isToolHidden(hiddenTools, visibilityDevice, s.key))
-      .map((s) => ({
+      const series = filterVisibleSeries(hbt.series || [], hiddenTools, visibilityDevice).map((s) => ({
         key: s.key,
         label: providerMeta.get(s.key)?.label || s.label || s.key,
         color: providerMeta.get(s.key)?.color || s.color || "#94a3b8",
         values: s[metricKey] || s.values || [],
       }));
+      return { labels: hbt.labels, series };
+    }
+    const dbt = data.dailyByTool;
+    if (!dbt?.dates?.length) return { labels: [], series: [] };
+    const labels = dbt.dates.map((d) => d.slice(5)); // MM-DD
+    const series = filterVisibleSeries(dbt.series || [], hiddenTools, visibilityDevice).map((s) => ({
+      key: s.key,
+      label: providerMeta.get(s.key)?.label || s.label || s.key,
+      color: providerMeta.get(s.key)?.color || s.color || "#94a3b8",
+      values: s[metricKey] || s.values || [],
+    }));
     return { labels, series };
   }, [data, prefs.metric, resolution, providerMeta, hiddenTools, visibilityDevice]);
 
@@ -265,10 +305,11 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
   // 明细:模型 / 天 两种视图
   const [detailMode, setDetailMode] = useState("model");
   const modelRows = useMemo(() => {
-    const rows = (data?.models || []).filter((m) => m.totalTokens > 0);
+    const rows = filterVisibleToolRows(data?.models || [], hiddenTools, { deviceId: visibilityDevice })
+      .filter((m) => m.totalTokens > 0);
     const key = prefs.metric === "cost" ? "cost" : "totalTokens";
     return [...rows].sort((a, b) => (b[key] || 0) - (a[key] || 0));
-  }, [data, prefs.metric]);
+  }, [data, prefs.metric, hiddenTools, visibilityDevice]);
   const modelPeak = modelRows.length
     ? Math.max(...modelRows.map((m) => (prefs.metric === "cost" ? m.cost || 0 : m.totalTokens || 0)))
     : 0;

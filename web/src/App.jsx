@@ -36,6 +36,11 @@ import { cn } from "@/lib/utils";
 import { UpdateDialog } from "@/components/insights/UpdateDialog";
 import { normalizeRange } from "@/lib/time-range";
 import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs, toApiList } from "@/lib/filter-prefs";
+import {
+  isToolHidden,
+  resolveVisibleToolParam,
+  visibilityDeviceId,
+} from "@/lib/tool-visibility";
 
 const GITHUB_URL = "https://github.com/DoraJasmine/DoraMonitor";
 /** 热力与趋势跟随顶栏 range；dailyRange 仅作旧配置兼容。 */
@@ -117,8 +122,8 @@ export default function App() {
   const devicesSel = filterPrefs.devices || [];
   const workspacesSel = filterPrefs.workspaces || [];
   const modelsSel = filterPrefs.models || [];
-  const tool = toApiList(toolsSel);
   const device = toApiList(devicesSel);
+  const visibilityDevice = visibilityDeviceId(devicesSel);
   const wsFilter = toApiList(workspacesSel);
   const modelFilter = toApiList(modelsSel);
   const setRange = (v) => setFilterPrefs(patchFilterPrefs({ range: normalizeRange(v, range) }));
@@ -137,6 +142,15 @@ export default function App() {
   const [refreshFlash, setRefreshFlash] = useState(false);
   const [quotaRefreshSignal, setQuotaRefreshSignal] = useState(0);
   const [data, setData] = useState(null);
+  const hiddenTools = settings.dashboard?.hiddenTools || [];
+  const registryToolIds = useMemo(
+    () => (data?.tools || []).map((x) => x.id).filter(Boolean),
+    [data?.tools]
+  );
+  const tool = useMemo(
+    () => resolveVisibleToolParam(toolsSel, hiddenTools, visibilityDevice, registryToolIds),
+    [toolsSel, hiddenTools, visibilityDevice, registryToolIds]
+  );
   const [error, setError] = useState(null);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateDialog, setUpdateDialog] = useState(false);
@@ -267,8 +281,14 @@ export default function App() {
   }, [range]);
 
   useEffect(() => {
+    if (!toolsSel?.length || !hiddenTools?.length) return;
+    const next = toolsSel.filter((id) => !isToolHidden(hiddenTools, visibilityDevice, id));
+    if (next.length !== toolsSel.length) setFilterPrefs(patchFilterPrefs({ tools: next }));
+  }, [hiddenTools, visibilityDevice, toolsSel]);
+
+  useEffect(() => {
     if (!rangeReady.current) return;
-    loadSummary({ refresh: false, nextTool: toolsSel.length === 1 ? toolsSel[0] : "all" });
+    loadSummary({ refresh: false, nextTool: tool });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tool]);
 
