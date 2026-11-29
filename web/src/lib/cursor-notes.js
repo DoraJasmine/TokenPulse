@@ -23,7 +23,10 @@ export function showRequestsUnknown(row, toolId) {
   return involvesCursor(row, toolId);
 }
 
-/** Session-log TTFT is inferred (show ≈); native timings stay plain. */
+/** Minimum output tokens to display per-request tok/s (matches CC Switch noise floor). */
+export const MIN_SPEED_OUTPUT_TOKENS = 200;
+
+/** Session-log TTFT is inferred (show ≈); native timings show =. */
 const TTFT_APPROX_TOOLS = new Set(["claude-code", "codex", "dsh", "omp"]);
 
 export function isTtftApprox(tool) {
@@ -37,4 +40,19 @@ export function rowTtftApprox(row) {
   const tools = viaToolsOf(row);
   if (tools.length) return tools.every((t) => isTtftApprox(t));
   return isTtftApprox(row.tool);
+}
+
+export function rowSpeedApprox(row) {
+  return row?.speedApprox !== false;
+}
+
+/** Per-request speed + approx flag; uses durationMs or total latencyMs (never latency - ttft),
+ *  and hides sub-200-token rows whose timing overhead dominates generation speed. */
+export function requestSpeedInfo(r) {
+  if (!r || r.output == null || r.output < MIN_SPEED_OUTPUT_TOKENS) {
+    return { speed: null, approx: true };
+  }
+  const durMs = r.durationMs ?? r.latencyMs;
+  if (durMs == null || durMs <= 0) return { speed: null, approx: true };
+  return { speed: r.output / (durMs / 1000), approx: rowSpeedApprox(r) };
 }

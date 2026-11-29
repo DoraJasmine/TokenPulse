@@ -3,6 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { DEFAULT_HOST, createServer, parseArgs, urlHost, requestAllowed, settingsView } = require("../src/server");
+const { createTempHome } = require("./helpers/env");
 
 test("server: defaults to the IPv4 loopback interface", () => {
   assert.equal(DEFAULT_HOST, "127.0.0.1");
@@ -172,11 +173,15 @@ test("HTTP server enforces the origin guard before running mutations", async (t)
 });
 
 test("HTTP server update endpoints require confirm and enforce active-phase lock", async (t) => {
+  createTempHome(t, { prefix: "dora-srv-update-" });
   const selfUpdate = require("../src/self-update");
   const fs = require("node:fs");
   const server = createServer(null);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
+  t.after(() => {
+    server.closeAllConnections?.();
+    server.close();
+  });
   const { port } = server.address();
   const base = `http://127.0.0.1:${port}`;
 

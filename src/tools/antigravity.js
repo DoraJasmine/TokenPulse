@@ -508,12 +508,18 @@ function parseConversationDb({ file, conversationId, summary, settings, seen, co
       rec.inputCacheRead = cacheRead;
       rec.inputCacheCreation = cacheWrite;
       if (timing) {
-        rec.firstTokenMs = timing.firstToken;
-        rec.durationMs = timing.streaming;
-        rec.latencyMs =
+        const latencyMs =
           timing.firstToken != null && timing.streaming != null
             ? timing.firstToken + timing.streaming
-            : null;
+            : timing.streaming ?? null;
+        rec.firstTokenMs = timing.firstToken;
+        rec.latencyMs = latencyMs;
+        // Antigravity 的 streaming (field 12) 在思考/短回复下常缩到数 ms，
+        // 导致 output/streaming 虚高；与 CC Switch 口径一致改用总 latencyMs
+        // 估算生成速度，并标记 speedApprox=true (≈)；firstTokenMs 来自原生 protobuf (field 11)。
+        rec.durationMs = latencyMs;
+        if (timing.firstToken != null) rec.ttftApprox = false;
+        if (latencyMs != null) rec.speedApprox = true;
       }
       rec.nativeId = messageId;
       const cost = costForUsage(rec.modelResolved || rec.model, rec, { settings });

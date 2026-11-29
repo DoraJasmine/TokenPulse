@@ -23,9 +23,15 @@ const { spawn, execFileSync } = require("child_process");
  * update survives restarting the web server on any configured port/host.
  */
 
-const HOME_DIR = path.join(os.homedir(), ".doramonitor");
-const STATUS_FILE = path.join(HOME_DIR, "update-status.json");
-const LOG_FILE = path.join(HOME_DIR, "update.log");
+function defaultHomeDir() {
+  return path.join(os.homedir(), ".doramonitor");
+}
+function defaultStatusFile() {
+  return path.join(defaultHomeDir(), "update-status.json");
+}
+function defaultLogFile() {
+  return path.join(defaultHomeDir(), "update.log");
+}
 const STALE_MS = 10 * 60_000;
 const DEFAULT_PORT = 3847;
 const DEFAULT_HOST = "127.0.0.1";
@@ -102,7 +108,7 @@ function resolveHealthHost(host) {
 // Status file (read by the API while the detached updater runs)
 // ---------------------------------------------------------------------------
 
-function readStatus(statusFile = STATUS_FILE) {
+function readStatus(statusFile = defaultStatusFile()) {
   try {
     const raw = JSON.parse(fs.readFileSync(statusFile, "utf8"));
     if (raw && isActivePhase(raw.phase) && Date.now() - (raw.heartbeat || 0) > STALE_MS) {
@@ -114,7 +120,7 @@ function readStatus(statusFile = STATUS_FILE) {
   }
 }
 
-function writeStatus(status, statusFile = STATUS_FILE) {
+function writeStatus(status, statusFile = defaultStatusFile()) {
   try {
     fs.mkdirSync(path.dirname(statusFile), { recursive: true });
     const tmp = `${statusFile}.${process.pid}.tmp`;
@@ -125,7 +131,7 @@ function writeStatus(status, statusFile = STATUS_FILE) {
   }
 }
 
-function appendLog(line, logFile = LOG_FILE) {
+function appendLog(line, logFile = defaultLogFile()) {
   try {
     fs.mkdirSync(path.dirname(logFile), { recursive: true });
     fs.appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`, "utf8");
@@ -143,8 +149,8 @@ function appendLog(line, logFile = LOG_FILE) {
  * Optional opts: { port, host, statusFile, logFile, _spawn } for server/tests.
  */
 function spawnApply(rootDir, opts = {}) {
-  const statusFile = opts.statusFile || STATUS_FILE;
-  const logFile = opts.logFile || LOG_FILE;
+  const statusFile = opts.statusFile || defaultStatusFile();
+  const logFile = opts.logFile || defaultLogFile();
   const port = Number.isInteger(Number(opts.port)) && Number(opts.port) > 0 ? Number(opts.port) : DEFAULT_PORT;
   const host = typeof opts.host === "string" && opts.host.trim() ? opts.host.trim() : DEFAULT_HOST;
   const spawnFn = opts._spawn || spawn;
@@ -300,7 +306,7 @@ function stopServices({ port = DEFAULT_PORT } = {}) {
       }
     }
     try {
-      const daemonPid = Number.parseInt(fs.readFileSync(path.join(HOME_DIR, "daemon.pid"), "utf8").trim(), 10);
+      const daemonPid = Number.parseInt(fs.readFileSync(path.join(defaultHomeDir(), "daemon.pid"), "utf8").trim(), 10);
       if (Number.isFinite(daemonPid) && daemonPid > 0 && daemonPid !== process.pid) {
         try {
           execFileSync("taskkill", ["/F", "/PID", String(daemonPid)], { stdio: "ignore", timeout: 15_000, windowsHide: true });
@@ -323,7 +329,7 @@ function stopServices({ port = DEFAULT_PORT } = {}) {
     }
     if (!managedBySystemd) {
       try {
-        const daemonPid = Number.parseInt(fs.readFileSync(path.join(HOME_DIR, "daemon.pid"), "utf8").trim(), 10);
+        const daemonPid = Number.parseInt(fs.readFileSync(path.join(defaultHomeDir(), "daemon.pid"), "utf8").trim(), 10);
         if (Number.isFinite(daemonPid) && daemonPid > 0 && daemonPid !== process.pid) {
           process.kill(daemonPid, "SIGTERM");
         }
@@ -609,8 +615,8 @@ module.exports = {
   spawnApply,
   readStatus,
   writeStatus,
-  STATUS_FILE,
-  LOG_FILE,
+  get STATUS_FILE() { return defaultStatusFile(); },
+  get LOG_FILE() { return defaultLogFile(); },
   STALE_MS,
 };
 

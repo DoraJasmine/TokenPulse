@@ -38,7 +38,7 @@ async function enrichOverviewEstimates(rows) {
           try {
             const full = await fetchQuota(false, row.tool, null, entry.accountKey, { lite: false });
             setCachedQuota(row.tool, entry.accountKey, false, full);
-            return { ...entry, quota: { ...entry.quota, capacity: full.capacity || null } };
+            return { ...entry, quota: { ...full, capacity: full.capacity || null } };
           } catch {
             return entry;
           }
@@ -81,9 +81,17 @@ export default function QuotaDetailsPage({ t, locale, onSettingsChanged, hiddenT
       .catch((e) => {
         if (seq.current === s) setError(e?.message || String(e));
       });
+    return () => {
+      seq.current += 1;
+    };
   }, [t]);
 
   const visibleTools = QUOTA_TOOLS.filter((item) => !isToolHidden(hiddenTools, visibilityDevice, item.tool));
+  useEffect(() => {
+    if (tab !== TAB_OVERVIEW && !visibleTools.some((item) => item.tool === tab)) {
+      setTab(TAB_OVERVIEW);
+    }
+  }, [tab, visibleTools]);
   const isOverview = tab === TAB_OVERVIEW;
 
   return (
@@ -162,21 +170,23 @@ export default function QuotaDetailsPage({ t, locale, onSettingsChanged, hiddenT
                                             index={index}
                                           />
                                         ))}
-                                        <span className="inline-flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-                                          <span>{t("capacityTitle")}</span>
-                                          <span className="num tabular-nums text-foreground">
-                                            {t("quota5h")}{" "}
-                                            <strong className="font-semibold">
-                                              {sessionEst ? formatCny(sessionEst.fullWindowCostCny, locale) : "…"}
-                                            </strong>
+                                        {!(row.tool === "kimi-code" && accountKey && accountKey !== "kimi:default") ? (
+                                          <span className="inline-flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                                            <span>{t("capacityTitle")}</span>
+                                            <span className="num tabular-nums text-foreground">
+                                              {t("quota5h")}{" "}
+                                              <strong className="font-semibold">
+                                                {sessionEst ? formatCny(sessionEst.fullWindowCostCny, locale) : quota.capacity === undefined ? "…" : "—"}
+                                              </strong>
+                                            </span>
+                                            <span className="num tabular-nums text-foreground">
+                                              {t("quotaWeekly")}{" "}
+                                              <strong className="font-semibold">
+                                                {weeklyEst ? formatCny(weeklyEst.fullWindowCostCny, locale) : quota.capacity === undefined ? "…" : "—"}
+                                              </strong>
+                                            </span>
                                           </span>
-                                          <span className="num tabular-nums text-foreground">
-                                            {t("quotaWeekly")}{" "}
-                                            <strong className="font-semibold">
-                                              {weeklyEst ? formatCny(weeklyEst.fullWindowCostCny, locale) : "…"}
-                                            </strong>
-                                          </span>
-                                        </span>
+                                        ) : null}
                                       </div>
                                     )}
                                   </div>

@@ -37,6 +37,7 @@ export function heatmapFromDaily(daily, rangeDays = 30, nowMs = Date.now()) {
 
   const cells = [];
   const cursor = new Date(start);
+  const startUtc = Date.UTC(start.getFullYear(), start.getMonth(), start.getDate());
   let maxTokens = 0;
   while (cursor.getTime() <= end.getTime() + 24 * 3600_000 - 1) {
     const key = dayKey(cursor.getTime());
@@ -46,10 +47,13 @@ export function heatmapFromDaily(daily, rangeDays = 30, nowMs = Date.now()) {
         (t.inputOther || 0) + (t.output || 0) + (t.inputCacheRead || 0) + (t.inputCacheCreation || 0)
       : 0;
     if (totalTokens > maxTokens) maxTokens = totalTokens;
+    const dayDiff = Math.round(
+      (Date.UTC(cursor.getFullYear(), cursor.getMonth(), cursor.getDate()) - startUtc) / 86400_000
+    );
     cells.push({
       date: key,
       dow: cursor.getDay(),
-      weekIndex: Math.floor((cursor.getTime() - start.getTime()) / (7 * 24 * 3600_000)),
+      weekIndex: Math.floor(dayDiff / 7),
       requests: t ? t.requests || 0 : 0,
       totalTokens,
       costCny: t ? t.costCny ?? 0 : 0,

@@ -38,7 +38,8 @@ function matchesList(list, value) {
  *   peerDevice null = do not merge peers; "all" = all peers; string|string[] = filter.
  */
 function resolveDeviceScope(deviceParam) {
-  const raw = deviceParam == null || deviceParam === "" ? "local" : String(deviceParam);
+  const raw = deviceParam == null ? "" : String(deviceParam).trim();
+  if (!raw || raw === "local") return { includeLocal: true, peerDevice: null };
   if (raw === "all") return { includeLocal: true, peerDevice: "all" };
   const list = parseListParam(raw);
   if (!list) return { includeLocal: true, peerDevice: "all" };

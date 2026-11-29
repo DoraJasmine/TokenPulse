@@ -53,6 +53,14 @@ export default function ToolsSettingsPage({ t, onSaved }) {
   const [note, setNote] = useState(null);
   const [error, setError] = useState(null);
   const saveSeq = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const reload = useCallback(async () => {
     const [toolsPayload, settings, syncStatus] = await Promise.all([
@@ -116,6 +124,12 @@ export default function ToolsSettingsPage({ t, onSaved }) {
     return [{ id: "local", label: localLabel }, ...peers];
   }, [meta, t]);
 
+  useEffect(() => {
+    if (meta && device !== "local" && !devices.some((d) => d.id === device)) {
+      setDevice("local");
+    }
+  }, [meta, device, devices]);
+
   const rows = useMemo(() => {
     const localTools = meta?.tools || [];
     if (device === "local") return registryToolsFallback(localTools);
@@ -132,16 +146,16 @@ export default function ToolsSettingsPage({ t, onSaved }) {
     setNote(null);
     try {
       const saved = await saveSettings({ dashboard: { hiddenTools: nextHidden } });
-      if (seq !== saveSeq.current) return;
+      if (!mountedRef.current || seq !== saveSeq.current) return;
       setHidden(saved.dashboard?.hiddenTools || nextHidden);
       onSaved?.(saved);
       setNote(t("toolsSettingsSaved"));
     } catch (e) {
-      if (seq !== saveSeq.current) return;
+      if (!mountedRef.current || seq !== saveSeq.current) return;
       setHidden(rollbackHidden);
       setError(e?.message || String(e));
     } finally {
-      if (seq === saveSeq.current) setBusy(false);
+      if (mountedRef.current && seq === saveSeq.current) setBusy(false);
     }
   };
 

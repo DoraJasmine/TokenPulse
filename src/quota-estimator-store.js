@@ -6,20 +6,22 @@ const path = require("path");
 const { quotaProviderOf, normalizeQuotaRecord, normalizeQuotaState } = require("./quota-schema");
 const { ensureQuotaStorageMigrated } = require("./quota-migration");
 
-const DEFAULT_ROOT = path.join(os.homedir(), ".doramonitor", "quota-estimator");
+function defaultRoot() {
+  return path.join(os.homedir(), ".doramonitor", "quota-estimator");
+}
 const SAMPLE_RETENTION_MS = 90 * 86_400_000;
 const RECALCULATE_MS = 6 * 3_600_000;
 const HISTORY_LIMIT = 30;
 
-function samplesPath(root = DEFAULT_ROOT) {
+function samplesPath(root = defaultRoot()) {
   return path.join(root, "samples.jsonl");
 }
 
-function statePath(root = DEFAULT_ROOT) {
+function statePath(root = defaultRoot()) {
   return path.join(root, "state.json");
 }
 
-function historyPath(root = DEFAULT_ROOT) {
+function historyPath(root = defaultRoot()) {
   return path.join(root, "history.jsonl");
 }
 
@@ -27,7 +29,7 @@ function emptyState() {
   return { version: 2, cache: {}, estimates: [], maxima: {}, checkpoints: {}, calibrations: {} };
 }
 
-function loadState(root = DEFAULT_ROOT) {
+function loadState(root = defaultRoot()) {
   ensureQuotaStorageMigrated(root);
   let state;
   try {
@@ -46,7 +48,7 @@ function loadState(root = DEFAULT_ROOT) {
   }, { includeLegacy: true, strict: true });
 }
 
-function saveState(state, root = DEFAULT_ROOT) {
+function saveState(state, root = defaultRoot()) {
   ensureQuotaStorageMigrated(root, { write: true });
   fs.mkdirSync(root, { recursive: true });
   const file = statePath(root);
@@ -79,7 +81,7 @@ function sampleKey(sample) {
 
 const sampleCompactionAt = new Map();
 
-function appendSamples(samples, root = DEFAULT_ROOT, now = Date.now()) {
+function appendSamples(samples, root = defaultRoot(), now = Date.now()) {
   ensureQuotaStorageMigrated(root, { write: true });
   const valid = (samples || [])
     .map((sample) => normalizeQuotaRecord(sample, { strict: true }))
@@ -99,7 +101,7 @@ function appendSamples(samples, root = DEFAULT_ROOT, now = Date.now()) {
   return valid.length;
 }
 
-function readSamples(root = DEFAULT_ROOT, now = Date.now()) {
+function readSamples(root = defaultRoot(), now = Date.now()) {
   ensureQuotaStorageMigrated(root);
   const samples = new Map();
   let text;
@@ -122,7 +124,7 @@ function readSamples(root = DEFAULT_ROOT, now = Date.now()) {
   return [...samples.values()].sort((a, b) => Date.parse(a.sampledAt) - Date.parse(b.sampledAt));
 }
 
-function readSamplePage(query, root = DEFAULT_ROOT) {
+function readSamplePage(query, root = defaultRoot()) {
   let rows = readSamples(root, Date.now()).filter((sample) =>
     (!query.provider || quotaProviderOf(sample) === query.provider) &&
     (!query.accountKey || sample.accountKey === query.accountKey) &&
@@ -189,7 +191,7 @@ function historyMatches(item, { provider, accountKey, usageScope, deviceScope, w
     (minConfidenceScore === undefined || Number(item.confidenceScore) >= Number(minConfidenceScore));
 }
 
-function readHistory(query = {}, root = DEFAULT_ROOT) {
+function readHistory(query = {}, root = defaultRoot()) {
   const rows = new Map();
   const add = (item) => {
     if (!item || !item.createdAt) return;
@@ -216,21 +218,21 @@ function readHistory(query = {}, root = DEFAULT_ROOT) {
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 }
 
-function readHistoryPage(query, root = DEFAULT_ROOT) {
+function readHistoryPage(query, root = defaultRoot()) {
   const rows = readHistory(query, root).reverse();
   const limit = Math.max(1, Math.min(200, Number(query.limit) || HISTORY_LIMIT));
   const offset = Math.max(0, Number(query.offset) || 0);
   return { history: rows.slice(offset, offset + limit), total: rows.length, limit, offset };
 }
 
-function appendHistory(entries, root = DEFAULT_ROOT) {
+function appendHistory(entries, root = defaultRoot()) {
   if (!entries.length) return;
   ensureQuotaStorageMigrated(root, { write: true });
   fs.mkdirSync(root, { recursive: true });
   fs.appendFileSync(historyPath(root), entries.map((entry) => JSON.stringify(normalizeQuotaRecord(entry, { strict: true }))).join("\n") + "\n", "utf8");
 }
 
-function getOrComputeCapacity({ provider, accountKey, usageScope, deviceScope = "all", force = false, compute, root = DEFAULT_ROOT, now = Date.now(), calculation = null, algorithmVersion = 1, cacheResult = true }) {
+function getOrComputeCapacity({ provider, accountKey, usageScope, deviceScope = "all", force = false, compute, root = defaultRoot(), now = Date.now(), calculation = null, algorithmVersion = 1, cacheResult = true }) {
   const state = loadState(root);
   const key = capacityKey({ provider, accountKey, usageScope, deviceScope }, algorithmVersion);
   const cached = state.cache[key];
@@ -305,18 +307,18 @@ function getOrComputeCapacity({ provider, accountKey, usageScope, deviceScope = 
   return withMaxima(capacity, next);
 }
 
-function getCheckpoint(name, root = DEFAULT_ROOT) {
+function getCheckpoint(name, root = defaultRoot()) {
   return loadState(root).checkpoints[name] || null;
 }
 
-function setCheckpoint(name, value, root = DEFAULT_ROOT) {
+function setCheckpoint(name, value, root = defaultRoot()) {
   const state = loadState(root);
   state.checkpoints[name] = value;
   saveState(state, root);
 }
 
 module.exports = {
-  DEFAULT_ROOT,
+  get DEFAULT_ROOT() { return defaultRoot(); },
   HISTORY_LIMIT,
   samplesFromQuota,
   appendSamples,

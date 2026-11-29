@@ -258,6 +258,7 @@ function parseTranscriptFile(file, Decompress, settings) {
     rec.firstTokenMs = firstTokenMs;
     if (firstTokenMs != null) rec.ttftApprox = true;
     rec.durationMs = latencyMs != null ? latencyMs : null;
+    if (latencyMs != null) rec.speedApprox = true;
     rec._dedupKey = messageId;
     parsed.records.push(rec);
   }

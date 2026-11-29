@@ -8,20 +8,22 @@ const path = require("path");
 const { URL } = require("url");
 
 // VBS 隐藏窗口启动时不落地 stdout/stderr，未捕获异常会静默退出——
-// 追加写入 ~/.doramonitor/web.err.log 留尸检报告。
+// 仅作为主程序启动时追加写入 ~/.doramonitor/web.err.log 留尸检报告，避免干扰单测。
 function logFatal(kind, err) {
   try {
     const line = `[${new Date().toISOString()}] ${kind}: ${err && err.stack ? err.stack : err}\n`;
     fs.appendFileSync(path.join(os.homedir(), ".doramonitor", "web.err.log"), line, "utf8");
   } catch { /* 日志失败也不能阻止退出流程 */ }
 }
-process.on("uncaughtException", (err) => {
-  logFatal("uncaughtException", err);
-  process.exit(1);
-});
-process.on("unhandledRejection", (reason) => {
-  logFatal("unhandledRejection", reason);
-});
+if (require.main === module) {
+  process.on("uncaughtException", (err) => {
+    logFatal("uncaughtException", err);
+    process.exit(1);
+  });
+  process.on("unhandledRejection", (reason) => {
+    logFatal("unhandledRejection", reason);
+  });
+}
 
 const { resolveKimiHome, isKimiHome, defaultCandidates } = require("./paths");
 const { collect, invalidate: invalidateCollect } = require("./collect");
@@ -48,6 +50,7 @@ const { runSync, peerRecordsCached, peerRequestRecordsCached, syncEnabled, syncC
 const { runBridge, bridgeStatus } = require("./ccswitch-bridge");
 const { toolMeta } = require("./tools/base");
 const { mergePeerUsage, mergePeerWorkspaces, mergePeerRequestDetail, peerBucketsFromRecords, mergeRecordsPage } = require("./usage-merge");
+const { collectAssumedDeltaByTool } = require("./assumed-cache");
 const { parseListParam, resolveDeviceScope } = require("./list-filter");
 const {
   resolveRequestToolParam,
@@ -156,6 +159,32 @@ function getHome(queryHome, cliHome) {
 
 /** Range filter keys allowed on /api/summary. */
 const TOOL_IDS = () => listTools().map((t) => t.id);
+
+function knownToolsFor({ includeStore = true, extra = [] } = {}) {
+  const ids = new Set(TOOL_IDS());
+  if (includeStore && store.isAvailable()) {
+    for (const id of store.distinctTools()) ids.add(id);
+  }
+  for (const id of extra) {
+    if (id) ids.add(id);
+  }
+  return [...ids];
+}
+
+let pendingSettingsRescan = null;
+function scheduleSettingsRescan() {
+  const token = {};
+  pendingSettingsRescan = token;
+  setImmediate(() => {
+    if (pendingSettingsRescan !== token) return;
+    pendingSettingsRescan = null;
+    try {
+      collect();
+    } catch {
+      /* non-fatal background warm */
+    }
+  });
+}
 
 function json(res, status, body) {
   const data = JSON.stringify(body);
@@ -398,8 +427,16 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const peerRecords = syncOn ? peerRecordsCached() : [];
     const deviceParam = url.searchParams.get("device") || "all";
     const hiddenToolsNow = settingsNow.dashboard?.hiddenTools || [];
+    const storeEnabled = !BUCKETS_DISABLED && store.isAvailable();
+    const knownSummaryTools = knownToolsFor({
+      includeStore: storeEnabled,
+      extra: [
+        ...collected.tools.map((t) => t.id),
+        ...peerRecords.map((r) => r?.tool),
+      ],
+    });
     const toolResolved = resolveRequestToolParam(toolParam, {
-      knownTools: TOOL_IDS(),
+      knownTools: knownSummaryTools,
       hiddenTools: hiddenToolsNow,
       deviceParam,
     });
@@ -420,7 +457,6 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     // store's bucketView when available (full history incl. legacy import);
     // otherwise from the scan snapshot. Peer summaries are folded on the fly
     // (a few hundred cells, µs).
-    const storeEnabled = !BUCKETS_DISABLED && store.isAvailable();
     const storeView = storeEnabled ? store.bucketView() : null;
     let localBuckets = storeView
       ? [storeView]
@@ -486,6 +522,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       const trend = displayCosts(perRange[key], settingsNow);
       return { daily: trend.daily, dailyByModel: trend.dailyByModel };
     };
+    const assumedByTool = collectAssumedDeltaByTool(rangeAgg.models);
     const byToolRange = (cached.toolEvents
       ? byToolFromBuckets(selectedBuckets, range, toolMeta, Date.now(), {
           fxRate: settingsNow.fxRate,
@@ -495,7 +532,25 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     )
       // byTool rows use `id` (aggregateByTool / byToolFromBuckets), not `tool`.
       .filter((row) => matchesToolFilter(tool, row.tool || row.id))
-      .map((row) => displayCost(row, settingsNow));
+      .map((row) => {
+        const key = row.tool || row.id;
+        const d = assumedByTool.get(key);
+        const adjusted = d
+          ? {
+              ...row,
+              inputOther: (row.inputOther || 0) + d.dIO,
+              inputCacheRead: (row.inputCacheRead || 0) + d.dCR,
+              costCny: (row.costCny || 0) + d.dCost,
+              cacheSavedCny: (row.cacheSavedCny || 0) + d.dSaved,
+              totalTokens:
+                ((row.inputOther || 0) + d.dIO) +
+                (row.output || 0) +
+                ((row.inputCacheRead || 0) + d.dCR) +
+                (row.inputCacheCreation || 0),
+            }
+          : row;
+        return displayCost(adjusted, settingsNow);
+      });
     const displayRangeTotals = Object.fromEntries(
       Object.entries(rangeTotals).map(([key, totals]) => [key, displayCost(totals, settingsNow)])
     );
@@ -667,8 +722,13 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     }
     const deviceParam = url.searchParams.get("device") || "local";
     const hiddenToolsNow = settings.dashboard?.hiddenTools || [];
+    const syncOn = syncEnabled(settings);
+    const knownUsageTools = knownToolsFor({
+      includeStore: true,
+      extra: syncOn ? peerRecordsCached().map((r) => r?.tool) : [],
+    });
     const toolResolved = resolveRequestToolParam(toolParam, {
-      knownTools: TOOL_IDS(),
+      knownTools: knownUsageTools,
       hiddenTools: hiddenToolsNow,
       deviceParam,
     });
@@ -678,7 +738,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     // Multi-device tool=all: local store still applies local:* hides; peer merge filters per device.
     const localTool =
       respectHidden && toolResolved.applyDeviceHidden
-        ? resolveLocalToolParam(hiddenToolsNow, TOOL_IDS())
+        ? resolveLocalToolParam(hiddenToolsNow, knownUsageTools)
         : tool;
     const deviceScope = resolveDeviceScope(deviceParam);
     const wsList = parseListParam(workspace);
@@ -795,11 +855,18 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       return Number.isFinite(n) ? n : dflt;
     };
     const settings = loadSettings();
+    const syncOn = syncEnabled(settings);
+    if (process.env.DORAMONITOR_DISABLE_STORE !== "1") store.open();
+    const peerRowsAll = syncOn ? peerRecordsCached() : [];
     const toolParam = url.searchParams.get("tool") || "all";
     const deviceParam = url.searchParams.get("device") || "local";
     const hiddenToolsNow = settings.dashboard?.hiddenTools || [];
+    const knownRecordTools = knownToolsFor({
+      includeStore: true,
+      extra: peerRowsAll.map((r) => r?.tool),
+    });
     const toolResolved = resolveRequestToolParam(toolParam, {
-      knownTools: TOOL_IDS(),
+      knownTools: knownRecordTools,
       hiddenTools: hiddenToolsNow,
       deviceParam,
     });
@@ -807,15 +874,15 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const respectHidden = parseListParam(toolParam) == null && hiddenToolsNow.length > 0;
     const localTool =
       respectHidden && toolResolved.applyDeviceHidden
-        ? resolveLocalToolParam(hiddenToolsNow, TOOL_IDS())
+        ? resolveLocalToolParam(hiddenToolsNow, knownRecordTools)
         : tool;
     const workspace = url.searchParams.get("workspace") || "all";
     const model = url.searchParams.get("model") || "all";
     const resolved = url.searchParams.get("resolved") || "all";
     const fromMs = num("from", 0);
     const toMs = num("to", 0) || null;
-    const limit = num("limit", 50);
-    const offset = num("offset", 0);
+    const limit = Math.min(Math.max(1, num("limit", 50) | 0), 500);
+    const offset = Math.max(0, num("offset", 0) | 0);
     const deviceScope = resolveDeviceScope(deviceParam);
     const wsList = parseListParam(workspace);
     const peerOnlyWs = Boolean(wsList && wsList.length && wsList.every((w) => String(w).startsWith("peer:")));
@@ -830,13 +897,14 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       return json(res, 200, { rows: [], total: 0, limit, offset });
     }
 
+    const needsMergedWindow = includeLocal && deviceScope.peerDevice !== null;
+    const fetchOffset = needsMergedWindow ? 0 : offset;
     let localPage = null;
     if (includeLocal) {
       if (!store.open()) return json(res, 503, { error: "store_unavailable" });
-      const fetchLimit = deviceParam === "all"
-        ? Math.min(500, Math.max(limit + offset, limit))
+      const fetchLimit = needsMergedWindow
+        ? Math.min(1000, Math.max(limit + offset, limit))
         : limit;
-      const fetchOffset = deviceParam === "all" ? 0 : offset;
       localPage = store.recordsPage({
         fromMs,
         toMs,
@@ -852,8 +920,9 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       if (!localPage) return json(res, 503, { error: "store_unavailable" });
     }
 
-    const syncOn = syncEnabled(settings);
-    const peerRows = syncOn && deviceScope.peerDevice != null ? peerRequestRecordsCached() : [];
+    const peerRows = syncOn && deviceScope.peerDevice != null
+      ? peerRowsAll.filter((r) => r && r.peerRequest === true)
+      : [];
     const page = mergeRecordsPage({
       localPage,
       peerRecords: peerRows,
@@ -866,7 +935,8 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       workspace: peerOnlyWs || (wsList && wsList.some((w) => String(w).startsWith("peer:"))) ? workspace : "all",
       hiddenTools: respectHidden ? hiddenToolsNow : [],
       limit,
-      offset: deviceParam === "all" || peerOnlyWs ? offset : 0,
+      offset,
+      localPageOffset: fetchOffset,
     });
     if (peerOnlyWs && !(page.rows || []).length) {
       page.peerWorkspaceNoRequestDetail = true;
@@ -884,10 +954,15 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const deviceParam = url.searchParams.get("device") || "all";
     if (deviceParam === "local") return json(res, 200, { rows: [] });
     const settings = loadSettings();
+    const syncOn = syncEnabled(settings);
     const toolParam = url.searchParams.get("tool") || "all";
     const hiddenToolsNow = settings.dashboard?.hiddenTools || [];
+    const knownPeerTools = knownToolsFor({
+      includeStore: store.isAvailable(),
+      extra: syncOn ? peerRecordsCached().map((r) => r?.tool) : [],
+    });
     const toolResolved = resolveRequestToolParam(toolParam, {
-      knownTools: TOOL_IDS(),
+      knownTools: knownPeerTools,
       hiddenTools: hiddenToolsNow,
       deviceParam,
     });
@@ -974,10 +1049,11 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
           : current.scan,
       };
       const saved = saveSettings(merged);
-      // Costs are computed during scans — force a full rescan so every saved
-      // setting takes effect through the same refresh path.
+      // Costs are computed during scans — invalidate synchronously so any
+      // subsequent read sees fresh settings, then warm asynchronously without
+      // blocking the HTTP response on a full disk rescan.
       invalidateCollect();
-      collect({ force: true });
+      scheduleSettingsRescan();
       return json(res, 200, settingsView(saved));
     } catch (err) {
       return json(res, 400, {

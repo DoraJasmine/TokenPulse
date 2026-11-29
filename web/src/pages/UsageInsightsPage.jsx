@@ -27,7 +27,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ProviderAreaChart } from "@/components/usage/ProviderAreaChart";
 import { Heatmap } from "@/components/Heatmap";
-import { fmtInt, fmtPct, fmtTime, fmtTokens, fmtMoney, fmtCredits, fmtSpeed, fmtTtft } from "@/format";
+import { fmtInt, fmtPct, fmtTime, fmtTokens, fmtMoney, fmtCredits, fmtTtft } from "@/format";
 import { fill } from "@/i18n";
 import {
   fetchPeerWorkspaces,
@@ -59,9 +59,16 @@ import {
   sliceDailyRows,
 } from "@/lib/time-range";
 import { UsageFilterBar } from "@/components/usage/UsageFilterBar";
+import { SpeedValue } from "@/components/usage/SpeedValue";
 import { patchFilterPrefs } from "@/lib/filter-prefs";
 import { modelLabel } from "@/lib/labels";
-import { isTtftApprox, rowTtftApprox, showCacheAssumed, showRequestsUnknown } from "@/lib/cursor-notes";
+import {
+  requestSpeedInfo,
+  rowSpeedApprox,
+  rowTtftApprox,
+  showCacheAssumed,
+  showRequestsUnknown,
+} from "@/lib/cursor-notes";
 
 const RANGE_KEYS = RANGE_PRESETS;
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
@@ -108,9 +115,18 @@ export function UsageInsightsPage({
   const [wsRangeData, setWsRangeData] = useState(null);
   const [peerWs, setPeerWs] = useState(null);
   const [trendDim, setTrendDim] = useState(() => {
-    const raw = localStorage.getItem("kcd_trend_dim");
-    return raw === "tool" || raw === "model" ? raw : "model";
+    try {
+      const raw = localStorage.getItem("kcd_trend_dim");
+      return raw === "tool" || raw === "model" ? raw : "model";
+    } catch {
+      return "model";
+    }
   });
+  const [agoTick, setAgoTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setAgoTick((v) => v + 1), 30_000);
+    return () => clearInterval(id);
+  }, []);
 
   const storeEnabled = !!data?.storeEnabled;
   const wsActive = workspacesSel.length > 0;
@@ -159,6 +175,7 @@ export function UsageInsightsPage({
   useEffect(() => {
     if (!insightsActive || !storeEnabled) {
       setUsageData(null);
+      setUsageLoading(false);
       setUsageError(null);
       return undefined;
     }
@@ -364,15 +381,19 @@ export function UsageInsightsPage({
     settings.fxRate,
   ]);
 
-  const dailyTrend = (usageData?.daily?.length
-    ? {
-        daily: sliceDailyRows(usageData.daily, insightHeatDays),
-        dailyByModel: sliceChartBundle(usageData.dailyByModel, insightHeatDays),
-      }
-    : null)
-    || peerDailyTrend
-    || data?.dailyTrends?.[insightRange]
-    || stats;
+  const dailyTrend = useMemo(
+    () =>
+      (usageData?.daily?.length
+        ? {
+            daily: sliceDailyRows(usageData.daily, insightHeatDays),
+            dailyByModel: sliceChartBundle(usageData.dailyByModel, insightHeatDays),
+          }
+        : null) ||
+      peerDailyTrend ||
+      data?.dailyTrends?.[insightRange] ||
+      stats,
+    [usageData?.daily, usageData?.dailyByModel, insightHeatDays, peerDailyTrend, data?.dailyTrends, insightRange, stats]
+  );
 
   const insightTrendChart = useMemo(() => {
     const hourlyRange = range === "24h" || range === "today";
@@ -505,13 +526,14 @@ export function UsageInsightsPage({
   const scannedAgo = useMemo(() => {
     const at = Number(data?.scannedAt) || 0;
     if (!at) return "—";
-    const secs = Math.max(0, Math.round((Date.now() - at) / 1000));
-    if (secs < 60) return t("scannedAgoSec", {}).replace("{s}", String(secs));
+    const now = Date.now() + agoTick * 0;
+    const secs = Math.max(0, Math.round((now - at) / 1000));
+    if (secs < 60) return fill(t("scannedAgoSec"), { s: secs });
     const mins = Math.round(secs / 60);
-    if (mins < 60) return t("scannedAgoMin").replace("{m}", String(mins));
+    if (mins < 60) return fill(t("scannedAgoMin"), { m: mins });
     const hrs = Math.round(mins / 60);
-    return t("scannedAgoHour").replace("{h}", String(hrs));
-  }, [data?.scannedAt, t]);
+    return fill(t("scannedAgoHour"), { h: hrs });
+  }, [data?.scannedAt, t, agoTick]);
 
   const modelOptions = useMemo(() => {
     const set = new Set();
@@ -824,7 +846,8 @@ export function UsageInsightsPage({
                   storeEnabled
                     ? (i) => {
                         const date = insightTrendChart.dates[i];
-                        if (!date) return;
+                        // 小时视图的 labels 是 "MM-DD HH:00",不是日期,忽略点击
+                        if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
                         setDayFilter((prev) => (prev === date ? null : date));
                       }
                     : undefined
@@ -966,7 +989,7 @@ export function UsageInsightsPage({
                           {fmtTokens(m.totalTokens)}
                         </TableCell>
                         <TableCell className="text-right num" title={t("avgSpeedHint")}>
-                          {fmtSpeed(m.avgSpeed)}
+                          <SpeedValue speed={m.avgSpeed} approx={rowSpeedApprox(m)} />
                         </TableCell>
                         <TableCell className="text-right num" title={t("avgTtftHint")}>
                           {fmtTtft(m.avgTtft, { approx: rowTtftApprox(m) })}
@@ -1248,23 +1271,10 @@ export function UsageInsightsPage({
                           {fmtTokens(r.inputCacheCreation)}
                         </TableCell>
                         <TableCell className="text-right num" title={t("avgSpeedHint")}>
-                          {fmtSpeed(
-                            r.output != null && r.latencyMs != null
-                              ? r.output /
-                                  ((r.durationMs ??
-                                    (r.firstTokenMs != null
-                                      ? Math.max(0, r.latencyMs - r.firstTokenMs)
-                                      : r.latencyMs)) /
-                                    1000)
-                              : null
-                          )}
+                          <SpeedValue {...requestSpeedInfo(r)} />
                         </TableCell>
                         <TableCell className="text-right num" title={t("avgTtftHint")}>
-                          {fmtTtft(r.firstTokenMs, {
-                            approx:
-                              r.ttftApprox === true ||
-                              (r.ttftApprox !== false && isTtftApprox(r.tool)),
-                          })}
+                          {fmtTtft(r.firstTokenMs, { approx: rowTtftApprox(r) })}
                         </TableCell>
                         <TableCell className="text-right num">
                           {r.credits > 0

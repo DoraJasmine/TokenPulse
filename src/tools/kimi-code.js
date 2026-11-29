@@ -254,16 +254,23 @@ function parseWireFile(file, sessionsRootPath, map, settings) {
         if (msgId) {
           const ftMs = kimiDurationMs(ev.llmFirstTokenLatencyMs);
           const streamMs = kimiDurationMs(ev.llmStreamDurationMs);
-          const native = ftMs != null && streamMs != null ? ftMs + streamMs : null;
+          const hasNative = ftMs != null && streamMs != null;
+          const native = hasNative ? ftMs + streamMs : null;
           const endMs =
             finished.responseMs ?? (!finished.hasTools ? lineTsMs : null);
           const latencyMs = native ?? estLatencyMs(finished.requestMs, endMs) ?? 0;
-          const prev = msgIndex.get(msgId) || { latencyMs: 0, firstTokenMs: null };
+          const prev = msgIndex.get(msgId) || { latencyMs: 0, firstTokenMs: null, durationMs: null, speedApprox: true, ttftApprox: false };
           if (latencyMs > 0) {
             prev.latencyMs = latencyMs;
+            prev.durationMs = hasNative ? streamMs : latencyMs;
+            prev.speedApprox = !hasNative;
             const ft = ftMs != null && ftMs <= latencyMs ? ftMs : null;
-            if (ft != null) prev.firstTokenMs = ft;
-            else if (prev.firstTokenMs != null && prev.firstTokenMs > latencyMs) prev.firstTokenMs = null;
+            if (ft != null) {
+              prev.firstTokenMs = ft;
+              prev.ttftApprox = false;
+            } else if (prev.firstTokenMs != null && prev.firstTokenMs > latencyMs) {
+              prev.firstTokenMs = null;
+            }
           }
           msgIndex.set(msgId, prev);
         }
@@ -273,8 +280,11 @@ function parseWireFile(file, sessionsRootPath, map, settings) {
         for (const item of stepPending) {
           if (info && info.latencyMs > 0) {
             item.rec.latencyMs = info.latencyMs;
+            item.rec.durationMs = info.durationMs ?? info.latencyMs;
+            item.rec.speedApprox = info.speedApprox !== false;
             if (info.firstTokenMs != null && info.firstTokenMs <= info.latencyMs) {
               item.rec.firstTokenMs = info.firstTokenMs;
+              item.rec.ttftApprox = Boolean(info.ttftApprox);
             }
           }
           // Paired usage rows inherit the turn's message id as their stable

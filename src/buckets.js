@@ -4,17 +4,8 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
-const { dayKey } = require("./aggregate");
+const { dayKey, recordTiming } = require("./aggregate");
 const { rateKeyFor } = require("./pricing");
-
-/** Timing guard shared with the store ingest path: keep only finite
- *  non-negative millisecond integers, null otherwise. null/undefined stay
- *  null (Number(null) is 0 — a fake zero would pollute timing sums). */
-function nonNegMs(value) {
-  if (value == null) return null;
-  const n = Number(value);
-  return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
-}
 
 /**
  * Day-bucket layer (phase 3) — see docs/plan-phase3-day-bucket.md.
@@ -38,8 +29,10 @@ function nonNegMs(value) {
  * the local timezone changed, or the fold logic version bumped.
  */
 
-const BUCKET_VERSION = 5; // v5: records payload carries nativeId (v4: lat/ft/dur timing sums)
-const BUCKETS_DIR = path.join(os.homedir(), ".doramonitor", "buckets");
+const BUCKET_VERSION = 6; // v6: matched timing denominators + speed/ttft approx counts
+function defaultBucketsDir() {
+  return process.env.DORAMONITOR_BUCKETS_DIR || path.join(os.homedir(), ".doramonitor", "buckets");
+}
 /** git-index style guard: a file whose mtime is this fresh may have been
  *  written within the same timestamp granularity as our own scan — never
  *  persist a bucket for it, and force a re-read on the next scan. */
@@ -110,17 +103,17 @@ function foldRecordInto(bucket, rec) {
   }
   cell.req += reqs;
   cell.credits += rec.credits || 0;
-  // Request-timing sums (v4). `dur` stores the effective GENERATION duration:
-  // the tool-reported streaming duration when present, otherwise
-  // latency − TTFT — the denominator for output-per-second averages.
-  const lat = nonNegMs(rec.latencyMs);
-  const ft = nonNegMs(rec.firstTokenMs);
-  const dur =
-    nonNegMs(rec.durationMs) ??
-    (lat != null && ft != null ? Math.max(0, lat - ft) : null);
-  if (lat != null) cell.lat = (cell.lat || 0) + lat;
-  if (ft != null) cell.ft = (cell.ft || 0) + ft;
-  if (dur != null) cell.dur = (cell.dur || 0) + dur;
+  // Request-timing sums (v6): matched output/request counts + exact telemetry flags.
+  const tm = recordTiming(rec);
+  if (tm.lat != null) cell.lat = (cell.lat || 0) + tm.lat;
+  if (tm.ft != null) cell.ft = (cell.ft || 0) + tm.ft;
+  if (tm.dur != null) cell.dur = (cell.dur || 0) + tm.dur;
+  if (tm.timedOut) cell.to = (cell.to || 0) + tm.timedOut;
+  if (tm.durReqs) cell.dr = (cell.dr || 0) + tm.durReqs;
+  if (tm.speedExactReqs) cell.se = (cell.se || 0) + tm.speedExactReqs;
+  if (tm.ftReqs) cell.fr = (cell.fr || 0) + tm.ftReqs;
+  if (tm.ttftExactReqs) cell.te = (cell.te || 0) + tm.ttftExactReqs;
+  if (tm.latReqs) cell.lr = (cell.lr || 0) + tm.latReqs;
   // Fold record-derived estimated-ness (missing time or cache-write TTL).
   // Table-row estimated-ness (fallback pricing) is derived at query time by
   // priceForCell, so adding a price row retroactively clears the flag
@@ -230,7 +223,7 @@ function bucketFile(toolId, relPath) {
     .createHash("sha1")
     .update(String(relPath || "").replace(/\\/g, "/"))
     .digest("hex");
-  return path.join(BUCKETS_DIR, sanitizeToolId(toolId), `${hash}.json`);
+  return path.join(defaultBucketsDir(), sanitizeToolId(toolId), `${hash}.json`);
 }
 
 function sanitizeToolId(toolId) {
@@ -279,7 +272,7 @@ function writeStoredBucket(toolId, relPath, bucket, nowMs = Date.now()) {
 
 module.exports = {
   BUCKET_VERSION,
-  BUCKETS_DIR,
+  get BUCKETS_DIR() { return defaultBucketsDir(); },
   RACY_WINDOW_MS,
   localTzOffset,
   newBucket,

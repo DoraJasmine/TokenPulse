@@ -1,5 +1,5 @@
 import React from "react";
-import { cn } from "@/lib/utils";
+import { BrandMark } from "@/components/usage/BrandMark";
 
 /**
  * Model-family brand mark (OpenAI / Anthropic / Gemini / …), not the AI coding tool.
@@ -24,19 +24,12 @@ const ASSETS = {
   cursor: "tools/cursor.png",
 };
 
-function assetUrl(rel) {
-  if (!rel) return null;
-  const base = import.meta.env.BASE_URL || "./";
-  if (base === "./" || base === "." || base === "") return `/${rel}`;
-  return `${base.endsWith("/") ? base : `${base}/`}${rel}`;
-}
-
 function familyOf(name) {
   const s = String(name || "").toLowerCase();
   if (/claude|anthropic|sonnet|opus|haiku|fable/.test(s)) {
     return { key: "anthropic", color: "#D97757", path: PATHS.anthropic, asset: ASSETS.anthropic };
   }
-  if (/gpt|o[13]|codex|openai|davinci|chatgpt/.test(s)) {
+  if (/gpt|o[134]|codex|openai|davinci|chatgpt/.test(s)) {
     return { key: "openai", color: "#10A37F", path: PATHS.openai };
   }
   if (/composer|^auto$|cursor/.test(s)) {
@@ -64,57 +57,19 @@ function familyOf(name) {
 export function ModelMark({ model, label, size = 16, className, title }) {
   const fam = familyOf(label || model);
   const tip = title || label || model;
-  const src = fam.asset ? assetUrl(fam.asset) : null;
-
-  if (src) {
-    return (
-      <img
-        src={src}
-        alt=""
-        width={size}
-        height={size}
-        draggable={false}
-        className={cn("shrink-0 rounded-[4px] object-contain", className)}
-        style={{ width: size, height: size }}
-        title={tip}
-        aria-hidden
-      />
-    );
-  }
-
-  if (fam.path) {
-    return (
-      <svg
-        viewBox="0 0 24 24"
-        width={size}
-        height={size}
-        className={cn("shrink-0", className)}
-        fill={fam.color}
-        aria-hidden
-        title={tip}
-      >
-        <title>{tip}</title>
-        <path d={fam.path} />
-      </svg>
-    );
-  }
 
   return (
-    <span
-      title={tip}
-      className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-[4px] font-semibold text-white",
-        className
-      )}
-      style={{
-        width: size,
-        height: size,
-        fontSize: Math.max(9, Math.round(size * 0.55)),
-        background: fam.color,
-      }}
-      aria-hidden
-    >
-      {fam.letter || "?"}
-    </span>
+    <BrandMark
+      asset={fam.asset}
+      path={fam.path}
+      letter={fam.letter || "?"}
+      color={fam.color}
+      size={size}
+      className={className}
+      monogramClassName="rounded-[4px]"
+      fontScale={0.55}
+      title={title}
+      tooltip={tip}
+    />
   );
 }

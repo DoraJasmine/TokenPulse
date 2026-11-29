@@ -144,8 +144,8 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
       limitsCache = { at: 0, entries: null, inflight: null };
       usageQueryCache.clear();
     }
-    loadLimitsEntries().catch(() => {});
-  }, [quotaRefreshSignal]);
+    loadLimitsEntries(t).catch(() => {});
+  }, [quotaRefreshSignal, t]);
 
   const registryToolIds = useMemo(
     () => (toolsMeta?.tools || []).map((x) => x.id).filter(Boolean),
@@ -196,6 +196,10 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
     fetchUsageQuery(params)
       .then((d) => {
         usageQueryCache.set(key, d);
+        if (usageQueryCache.size > 12) {
+          const firstKey = usageQueryCache.keys().next().value;
+          usageQueryCache.delete(firstKey);
+        }
         if (seq.current !== s) return;
         setData(d);
         setFetchError(null);
@@ -320,6 +324,12 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
   const modelPeak = modelRows.length
     ? Math.max(...modelRows.map((m) => (prefs.metric === "cost" ? m.cost || 0 : m.totalTokens || 0)))
     : 0;
+  const modelTotal = useMemo(
+    () => (prefs.metric === "cost"
+      ? modelRows.reduce((a, r) => a + (r.cost || 0), 0)
+      : tokenTotal),
+    [modelRows, prefs.metric, tokenTotal]
+  );
   const dayRows = useMemo(() => {
     const rows = (data?.daily || []).slice();
     rows.sort((a, b) => (a.date < b.date ? 1 : -1)); // 最新在前
@@ -339,6 +349,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
         <FilterMultiSelect
           allLabel={t("homeDeviceAll")}
           ariaLabel={t("homeDevice")}
+          clearLabel={t("filterClear")}
           triggerClassName="w-[190px]"
           value={prefs.devices}
           onChange={(devices) => setPref({ devices })}
@@ -350,6 +361,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
         <FilterMultiSelect
           allLabel={t("homeProviderAll")}
           ariaLabel={t("homeProvider")}
+          clearLabel={t("filterClear")}
           triggerClassName="w-[200px]"
           value={prefs.tools}
           onChange={(tools) => setPref({ tools })}
@@ -541,10 +553,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
                   <TableBody>
                     {modelRows.map((m, i) => {
                       const metricValue = prefs.metric === "cost" ? m.cost || 0 : m.totalTokens || 0;
-                      const totalValue = prefs.metric === "cost"
-                        ? modelRows.reduce((a, r) => a + (r.cost || 0), 0)
-                        : tokenTotal;
-                      const share = totalValue > 0 ? metricValue / totalValue : 0;
+                      const share = modelTotal > 0 ? metricValue / modelTotal : 0;
                       const viaTools = (m.tools && m.tools.length ? m.tools : m.tool ? [m.tool] : []);
                       const primaryTool = viaTools[0] || m.tool;
                       const toolLabel = providerMeta.get(primaryTool)?.label || primaryTool;

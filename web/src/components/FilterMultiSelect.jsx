@@ -19,6 +19,7 @@ export function FilterMultiSelect({
   triggerClassName,
   searchable = false,
   searchPlaceholder = "Search…",
+  clearLabel = "Clear",
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
@@ -124,7 +125,7 @@ export function FilterMultiSelect({
             </button>
             {!isAllSelected ? (
               <button type="button" className="px-2 text-[11px] text-muted-foreground hover:underline" onClick={clearAll}>
-                Clear
+                {clearLabel}
               </button>
             ) : null}
           </div>

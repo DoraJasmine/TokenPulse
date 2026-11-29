@@ -11,6 +11,7 @@ const { normalizeWorkspace } = require("./workspaces");
 const { resolveModelName: resolveAntigravityModelName } = require("./tools/antigravity");
 const { matchesToolFilter, isToolHidden } = require("./tool-visibility");
 const { parseListParam } = require("./list-filter");
+const { recordTiming } = require("./aggregate");
 
 /**
  * Cross-device usage sync.
@@ -108,11 +109,13 @@ function quotaSamplesForSync(samples, now = Date.now()) {
 // salt within a sync cycle.
 // ---------------------------------------------------------------------------
 
-const WS_SALT_FILE = path.join(os.homedir(), ".doramonitor", "ws-salt");
+function wsSaltFile() {
+  return path.join(os.homedir(), ".doramonitor", "ws-salt");
+}
 
 function readWsSalt() {
   try {
-    const salt = fs.readFileSync(WS_SALT_FILE, "utf8").trim();
+    const salt = fs.readFileSync(wsSaltFile(), "utf8").trim();
     return /^[0-9a-f]{32}$/.test(salt) ? salt : null;
   } catch {
     return null;
@@ -120,11 +123,12 @@ function readWsSalt() {
 }
 
 function writeWsSalt(salt) {
+  const file = wsSaltFile();
   try {
-    fs.mkdirSync(path.dirname(WS_SALT_FILE), { recursive: true });
-    const tmp = `${WS_SALT_FILE}.${process.pid}.tmp`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, salt, { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmp, WS_SALT_FILE);
+    fs.renameSync(tmp, file);
   } catch {
     /* best effort — next sync retries */
   }
@@ -210,17 +214,17 @@ function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [],
     }
     bucket.req += 1;
     bucket.credits += r.credits || 0;
-    // v5: optional request-timing sums. Peer cells may already carry SUMS
-    // (synthetic records below); local records carry per-request values —
-    // both fold additively. `dur` keeps the effective generation duration
-    // (tool-reported, else latency − TTFT) so consumers can divide output
-    // by it for a true weighted tok/s.
-    const lat = timingMs(r.latencyMs);
-    const ft = timingMs(r.firstTokenMs);
-    const dur = timingMs(r.durationMs) ?? (lat != null && ft != null ? Math.max(0, lat - ft) : null);
-    if (lat != null) bucket.lat = (bucket.lat || 0) + lat;
-    if (ft != null) bucket.ft = (bucket.ft || 0) + ft;
-    if (dur != null) bucket.dur = (bucket.dur || 0) + dur;
+    // v5+: request-timing sums + matched denominators & approx counts.
+    const tm = recordTiming(r);
+    if (tm.lat != null) bucket.lat = (bucket.lat || 0) + tm.lat;
+    if (tm.ft != null) bucket.ft = (bucket.ft || 0) + tm.ft;
+    if (tm.dur != null) bucket.dur = (bucket.dur || 0) + tm.dur;
+    if (tm.timedOut) bucket.to = (bucket.to || 0) + tm.timedOut;
+    if (tm.durReqs) bucket.dr = (bucket.dr || 0) + tm.durReqs;
+    if (tm.speedExactReqs) bucket.se = (bucket.se || 0) + tm.speedExactReqs;
+    if (tm.ftReqs) bucket.fr = (bucket.fr || 0) + tm.ftReqs;
+    if (tm.ttftExactReqs) bucket.te = (bucket.te || 0) + tm.ttftExactReqs;
+    if (tm.latReqs) bucket.lr = (bucket.lr || 0) + tm.latReqs;
     // v6: request-level rows for the recent window. Every row gets a stable
     // identity — the tool's native id when the adapter captured one, else a
     // content hash — so downstream writers can dedup at request level.
@@ -244,7 +248,15 @@ function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [],
         ...(r.inputCacheCreationShort != null || r.inputCacheCreationLong != null
           ? { cs: r.inputCacheCreationShort ?? undefined, cl: r.inputCacheCreationLong ?? undefined }
           : {}),
-        ...(lat != null || ft != null || dur != null ? { la: lat ?? undefined, ft: ft ?? undefined, du: dur ?? undefined } : {}),
+        ...(tm.lat != null || tm.ft != null || tm.dur != null
+          ? {
+              la: tm.lat ?? undefined,
+              ft: tm.ft ?? undefined,
+              du: tm.dur ?? undefined,
+              ...(r.ttftApprox != null ? { ta: r.ttftApprox ? 1 : 0 } : {}),
+              ...(r.speedApprox != null ? { sa: r.speedApprox ? 1 : 0 } : {}),
+            }
+          : {}),
         ...(r.credits ? { e: r.credits } : {}),
         ...(r.session ? { s: r.session } : {}),
       });
@@ -547,6 +559,8 @@ function summaryToRecords(summary) {
       latencyMs: timingMs(rq.la),
       firstTokenMs: timingMs(rq.ft),
       durationMs: timingMs(rq.du),
+      ...(rq.ta != null ? { ttftApprox: Boolean(rq.ta) } : {}),
+      ...(rq.sa != null ? { speedApprox: Boolean(rq.sa) } : {}),
       costCny: credits > 0 ? 0 : cost.total,
       costEstimated: cost.estimated,
       priceId: cost.priceId,
@@ -607,6 +621,12 @@ function summaryToRecords(summary) {
           latencyMs: timingMs(b.lat),
           firstTokenMs: timingMs(b.ft),
           durationMs: timingMs(b.dur),
+          ...(b.to != null ? { timedOut: b.to } : {}),
+          ...(b.dr != null ? { durReqs: b.dr } : {}),
+          ...(b.se != null ? { speedExactReqs: b.se } : {}),
+          ...(b.fr != null ? { ftReqs: b.fr } : {}),
+          ...(b.te != null ? { ttftExactReqs: b.te } : {}),
+          ...(b.lr != null ? { latReqs: b.lr } : {}),
           costCny: b.credits > 0 ? 0 : cost.total,
           costEstimated: cost.estimated,
           priceId: cost.priceId,
@@ -965,6 +985,39 @@ function cacheDir() {
   return path.join(os.homedir(), CACHE_DIR);
 }
 
+let peerRecordsMemo = null;
+
+function invalidatePeerRecordsCache() {
+  peerRecordsMemo = null;
+}
+
+function peerCacheSignature() {
+  const dir = cacheDir();
+  let files = [];
+  try {
+    files = fs.readdirSync(dir).filter((name) => name.endsWith(".json")).sort();
+  } catch {
+    return null;
+  }
+  const parts = [];
+  for (const name of files) {
+    try {
+      const st = fs.statSync(path.join(dir, name));
+      parts.push(`${name}:${st.mtimeMs}:${st.size}`);
+    } catch {
+      /* skip */
+    }
+  }
+  let priceSig = "";
+  try {
+    const s = require("./settings").loadSettings();
+    priceSig = `${s.fxRate}|${JSON.stringify(s.customPrices || [])}`;
+  } catch {
+    priceSig = "";
+  }
+  return `${dir}|${priceSig}|${parts.join("|")}`;
+}
+
 function savePeersToCache(peers) {
   try {
     fs.mkdirSync(cacheDir(), { recursive: true });
@@ -975,6 +1028,8 @@ function savePeersToCache(peers) {
     }
   } catch {
     // cache write failure is non-fatal
+  } finally {
+    invalidatePeerRecordsCache();
   }
 }
 
@@ -1146,11 +1201,17 @@ async function runSync(records, settings, codexQuota = null) {
  * never block on the network. Use runSync() to refresh the cache.
  */
 function peerRecordsCached() {
+  const sig = peerCacheSignature();
+  if (sig === null) return [];
+  if (peerRecordsMemo && peerRecordsMemo.sig === sig) {
+    return peerRecordsMemo.records.slice();
+  }
   const records = [];
   for (const peer of loadCachedPeers()) {
     records.push(...summaryToRecords(peer));
   }
-  return records;
+  peerRecordsMemo = { sig, records };
+  return records.slice();
 }
 
 /** v6 请求级行 only（不含日汇总合成行）；供洞察请求日志合并。 */
@@ -1287,6 +1348,7 @@ module.exports = {
   recordSyncState,
   savePeersToCache,
   loadCachedPeers,
+  invalidatePeerRecordsCache,
   peerWorkspaceSummaries,
   readWsSalt,
   dayKey,

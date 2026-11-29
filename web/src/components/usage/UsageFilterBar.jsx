@@ -55,6 +55,7 @@ export function UsageFilterBar({
         <FilterMultiSelect
           allLabel={t("toolAll")}
           ariaLabel={t("tool")}
+          clearLabel={t("filterClear")}
           triggerClassName="w-[180px]"
           value={toolsSel}
           onChange={(tools) => setFilterPrefs(patchFilterPrefs({ tools }))}
@@ -74,6 +75,7 @@ export function UsageFilterBar({
         <FilterMultiSelect
           allLabel={t("homeDeviceAll")}
           ariaLabel={t("device")}
+          clearLabel={t("filterClear")}
           triggerClassName="w-[160px]"
           value={devicesSel}
           onChange={(next) => setFilterPrefs(patchFilterPrefs({ devices: next }))}
@@ -102,6 +104,8 @@ export function UsageFilterBar({
           <FilterMultiSelect
             allLabel={t("wsAll")}
             ariaLabel={t("filterWorkspace")}
+            clearLabel={t("filterClear")}
+            searchPlaceholder={t("filterSearch")}
             triggerClassName="w-[200px]"
             searchable
             value={workspacesSel}
@@ -127,6 +131,8 @@ export function UsageFilterBar({
           <FilterMultiSelect
             allLabel={t("allModels")}
             ariaLabel={t("filterModel")}
+            clearLabel={t("filterClear")}
+            searchPlaceholder={t("filterSearch")}
             triggerClassName="w-[200px]"
             searchable
             value={modelsSel}

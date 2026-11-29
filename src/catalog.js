@@ -28,11 +28,9 @@ const DEFAULT_CATALOG_URL =
   "https://gh-proxy.org/https://raw.githubusercontent.com/JochenYang/models.dev/main/api.json";
 const BUILTIN_PATH = path.join(__dirname, "data", "builtin-catalog.json");
 /** Persisted full snapshot written after each successful remote fetch. */
-const DEFAULT_CACHE_FILE = path.join(
-  os.homedir(),
-  ".kimicode-dashboard",
-  "catalog-cache.json"
-);
+function defaultCacheFile() {
+  return path.join(os.homedir(), ".kimicode-dashboard", "catalog-cache.json");
+}
 
 const KEEP_PROVIDER = ["id", "name", "api", "env", "npm", "type", "models"];
 const KEEP_MODEL = [
@@ -188,7 +186,7 @@ function writeDiskCache(cacheFile, providers, fetchedAt) {
  */
 async function fetchCatalogOrBuiltIn({
   force = false,
-  cacheFile = DEFAULT_CACHE_FILE,
+  cacheFile = defaultCacheFile(),
   url = DEFAULT_CATALOG_URL,
 } = {}) {
   const cacheTtl = 60_000;
@@ -452,7 +450,7 @@ function normalizeProviderKey(id) {
 module.exports = {
   DEFAULT_CATALOG_URL,
   BUILTIN_PATH,
-  DEFAULT_CACHE_FILE,
+  get DEFAULT_CACHE_FILE() { return defaultCacheFile(); },
   readDiskCache,
   writeDiskCache,
   stripCatalog,

@@ -27,7 +27,7 @@ const crypto = require("crypto");
 
 const { DatabaseSync } = tryRequireSqlite();
 const { rateKeyFor, priceForCell, RATE_KEYS, cellCostCny } = require("./pricing");
-const { dayKey, timingAverages } = require("./aggregate");
+const { dayKey, timingAverages, TIMING_SUM_KEYS } = require("./aggregate");
 const { normalizeWorkspace } = require("./workspaces");
 const { validateRecord } = require("./record-schema");
 const { loadSettings } = require("./settings");
@@ -129,6 +129,44 @@ ALTER TABLE usage_records ADD COLUMN duration_ms INTEGER;
     name: "native-request-id",
     sql: `
 ALTER TABLE usage_records ADD COLUMN native_id TEXT;
+`,
+  },
+  {
+    // tool=all 查询(首页/总览默认口径)没有 tool 前缀可用,补单列索引;
+    // recordsPage 的 ORDER BY time DESC + COUNT(*) 也受益。
+    version: 4,
+    name: "day-and-time-indexes",
+    sql: `
+CREATE INDEX IF NOT EXISTS idx_rec_day ON usage_records(day);
+CREATE INDEX IF NOT EXISTS idx_rec_time ON usage_records(time);
+`,
+  },
+  {
+    // 让 INSERT OR IGNORE 真正按 (tool, sig) 去重;建索引前先清理历史重复行
+    // 防止老库迁移时抛 SQLITE_CONSTRAINT_UNIQUE。
+    version: 5,
+    name: "unique-record-sig",
+    sql: `
+DELETE FROM usage_records
+WHERE id IN (
+  SELECT a.id FROM usage_records a
+  JOIN (
+    SELECT tool, sig, MIN(id) AS min_id
+    FROM usage_records
+    GROUP BY tool, sig
+    HAVING COUNT(*) > 1
+  ) b ON a.tool = b.tool AND a.sig = b.sig AND a.id > b.min_id
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rec_sig ON usage_records(tool, sig);
+`,
+  },
+  {
+    // 区分速度/首字是原生精确遥测还是按会话日志/总延迟估算，避免混合工具混淆 = 与 ≈。
+    version: 6,
+    name: "ttft-speed-approx",
+    sql: `
+ALTER TABLE usage_records ADD COLUMN ttft_approx INTEGER;
+ALTER TABLE usage_records ADD COLUMN speed_approx INTEGER;
 `,
   },
 ];
@@ -245,7 +283,7 @@ function fingerprintOf(records, events) {
     sumTiming += (r.latencyMs || 0) + (r.firstTokenMs || 0) + (r.durationMs || 0);
     // Cheap order-sensitive mix of the model identity and derived fields;
     // collisions are harmless (a rare needless re-ingest), misses are not.
-    derived = (derived * 31 + hash32(String(r.model || "")) + hash32(String(r.modelDisplay || "")) + hash32(String(r.modelResolved || "")) + hash32(String(r.priceId || "")) + hash32(String(r.project || "")) + hash32(String(r.nativeId || "")) + (r.costEstimated ? 7 : 0)) | 0;
+    derived = (derived * 31 + hash32(String(r.model || "")) + hash32(String(r.modelDisplay || "")) + hash32(String(r.modelResolved || "")) + hash32(String(r.priceId || "")) + hash32(String(r.project || "")) + hash32(String(r.nativeId || "")) + (r.costEstimated ? 7 : 0) + (r.ttftApprox ? 13 : 0) + (r.speedApprox === false ? 19 : 0)) | 0;
   }
   let evCount = 0;
   for (const e of events || []) evCount += 1;
@@ -276,6 +314,7 @@ function recordSig(rec) {
         rec.inputCacheCreation || 0,
         rec.credits || 0,
         rec.session || "",
+        rec.nativeId || "",
       ].join("\u0000")
     )
     .digest("hex");
@@ -302,9 +341,8 @@ function toolRowCount(tool) {
 function ingestTool({ tool, home, records, events, force = false }) {
   if (!open()) return { ok: false, skipped: true };
   const fp = fingerprintOf(records, events);
-  // fp12: native_id column + timing backfill — the bump forces one re-ingest
-  // per tool so existing history gains native ids and timing.
-  if (!force && getMeta(`fp12:${tool}`) === fp) return { ok: true, skipped: true };
+  // fp14: includes ttftApprox / speedApprox and updated durationMs semantics.
+  if (!force && getMeta(`fp14:${tool}`) === fp) return { ok: true, skipped: true };
 
   // 空扫描守卫:一次瞬态扫描失败(如对端 WAL 库短暂不可读)不应删光该工具
   // 的全部历史;真实的"数据清零"在源文件恢复可读后由下一次正常扫描完成。
@@ -316,8 +354,8 @@ function ingestTool({ tool, home, records, events, force = false }) {
     INSERT OR IGNORE INTO usage_records
       (tool, time, day, hour, device, workspace_key, workspace_name, model, model_display,
        model_resolved, model_provider, rate_key, i, o, cr, cc, cs, cl, req, est_req,
-       credits, price_id, cost_estimated, session, sig, latency_ms, first_token_ms, duration_ms, native_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       credits, price_id, cost_estimated, session, sig, latency_ms, first_token_ms, duration_ms, native_id, ttft_approx, speed_approx)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const insertEvent = db.prepare(`
     INSERT INTO event_counts (tool, day, name, count) VALUES (?, ?, ?, ?)
@@ -373,7 +411,9 @@ function ingestTool({ tool, home, records, events, force = false }) {
         nonNegMs(rec.latencyMs),
         nonNegMs(rec.firstTokenMs),
         nonNegMs(rec.durationMs),
-        rec.nativeId ? String(rec.nativeId).slice(0, 200) : null
+        rec.nativeId ? String(rec.nativeId).slice(0, 200) : null,
+        rec.ttftApprox == null ? null : rec.ttftApprox ? 1 : 0,
+        rec.speedApprox == null ? null : rec.speedApprox ? 1 : 0
       );
       rows += 1;
     }
@@ -382,7 +422,7 @@ function ingestTool({ tool, home, records, events, force = false }) {
       if (!ev || !ev.eventName) continue;
       insertEvent.run(tool, dayKey(ev.time || 0), ev.eventName, 1);
     }
-    setMeta(`fp12:${tool}`, fp);
+    setMeta(`fp14:${tool}`, fp);
     db.exec("COMMIT");
     return { ok: true, rows, invalid };
   } catch (err) {
@@ -409,6 +449,14 @@ function priceRows({ fxRate, customPrices }) {
 /** Cell totals for one grouped row set, priced at query time.
  *  Timing sums stay 0 when no request carried timing — consumers treat a
  *  zero sum as "unknown" and render "—" rather than a bogus zero average. */
+const TIMING_SELECT_SQL = `SUM(latency_ms) AS lat, SUM(first_token_ms) AS ft, SUM(COALESCE(duration_ms, latency_ms)) AS dur,
+              SUM(CASE WHEN COALESCE(duration_ms, latency_ms) > 0 THEN o ELSE 0 END) AS timed_o,
+              SUM(CASE WHEN COALESCE(duration_ms, latency_ms) > 0 THEN req ELSE 0 END) AS dur_req,
+              SUM(CASE WHEN COALESCE(duration_ms, latency_ms) > 0 AND speed_approx = 0 THEN req ELSE 0 END) AS speed_exact_req,
+              SUM(CASE WHEN first_token_ms > 0 THEN req ELSE 0 END) AS ft_req,
+              SUM(CASE WHEN first_token_ms > 0 AND (ttft_approx = 0 OR (ttft_approx IS NULL AND tool IN ('antigravity', 'kimi-code'))) THEN req ELSE 0 END) AS ttft_exact_req,
+              SUM(CASE WHEN latency_ms > 0 THEN req ELSE 0 END) AS lat_req`;
+
 function cellTotals(cell) {
   return {
     requests: cell.req || 0,
@@ -423,6 +471,12 @@ function cellTotals(cell) {
     durMs: cell.dur || 0,
     ftMs: cell.ft || 0,
     latMs: cell.lat || 0,
+    timedOut: cell.timed_o || 0,
+    durReqs: cell.dur_req || 0,
+    speedExactReqs: cell.speed_exact_req || 0,
+    ftReqs: cell.ft_req || 0,
+    ttftExactReqs: cell.ttft_exact_req || 0,
+    latReqs: cell.lat_req || 0,
   };
 }
 
@@ -436,9 +490,9 @@ function addTotals(target, src) {
   target.costCny += src.costCny;
   target.cacheSavedCny = (target.cacheSavedCny || 0) + (src.cacheSavedCny || 0);
   target.totalTokens += src.totalTokens;
-  target.durMs = (target.durMs || 0) + (src.durMs || 0);
-  target.ftMs = (target.ftMs || 0) + (src.ftMs || 0);
-  target.latMs = (target.latMs || 0) + (src.latMs || 0);
+  for (const key of TIMING_SUM_KEYS) {
+    target[key] = (target[key] || 0) + (src[key] || 0);
+  }
 }
 
 /** Cache-read savings for one cell in CNY: cached tokens are billed at the
@@ -535,22 +589,43 @@ function groupedCells(filters, { byHour = false } = {}) {
   const select = `SELECT day${byHour ? ", hour" : ""}, tool, model, MAX(model_display) AS model_display, MAX(model_resolved) AS model_resolved,
               rate_key, SUM(i) AS i, SUM(o) AS o, SUM(cr) AS cr, SUM(cc) AS cc,
               SUM(cs) AS cs, SUM(cl) AS cl, SUM(req) AS req, SUM(est_req) AS est_req, SUM(credits) AS credits,
-              SUM(latency_ms) AS lat, SUM(first_token_ms) AS ft, SUM(duration_ms) AS dur`;
+              ${TIMING_SELECT_SQL}`;
   const group = byHour ? `GROUP BY day, hour, tool, model, rate_key` : `GROUP BY day, tool, model, rate_key`;
   const rows = db
     .prepare(`${select} FROM usage_records ${where.length ? "WHERE " + where.join(" AND ") : ""} ${group}`)
     .all(...params);
   const legacyOk = (!filters.workspace || filters.workspace === "all") && !filters.sinceMs;
   if (legacyOk) {
-    const legacyFilter = filterSql({ ...filters, resolvedColumn: "pricing_key" });
+    // legacy 表只有 day/tool/model/rate_key 等列:显式按天粒度构建 where/group,
+    // 杜绝 byHour 的 hour、sinceMs 的 time、workspace 的 workspace_key 误入
+    // （这些列不存在,靠 legacyOk 守卫太脆——重构一次就是 500）。
+    const legacyWhere = [];
+    const legacyParams = [];
+    sqlIn("tool", parseListParam(filters.tool), legacyWhere, legacyParams);
+    if (filters.startDay) {
+      legacyWhere.push("day >= ?");
+      legacyParams.push(filters.startDay);
+    }
+    if (filters.endDay) {
+      legacyWhere.push("day <= ?");
+      legacyParams.push(filters.endDay);
+    }
+    const modelList = parseListParam(filters.model);
+    if (modelList && modelList.length) {
+      const ph = modelList.map(() => "?").join(", ");
+      legacyWhere.push(`(model IN (${ph}) OR pricing_key IN (${ph}))`);
+      legacyParams.push(...modelList, ...modelList);
+    }
+    sqlIn("pricing_key", parseListParam(filters.resolved), legacyWhere, legacyParams);
     const legacyRows = db
       .prepare(
         `SELECT day, tool, model, MAX(display) AS model_display, MAX(pricing_key) AS model_resolved,
               rate_key, SUM(i) AS i, SUM(o) AS o, SUM(cr) AS cr, SUM(cc) AS cc,
               SUM(cs) AS cs, SUM(cl) AS cl, SUM(req) AS req, SUM(est_req) AS est_req, SUM(credits) AS credits
-       FROM usage_daily_legacy ${legacyFilter.where.length ? "WHERE " + legacyFilter.where.join(" AND ") : ""} ${group}`
+       FROM usage_daily_legacy ${legacyWhere.length ? "WHERE " + legacyWhere.join(" AND ") : ""}
+       GROUP BY day, tool, model, rate_key`
       )
-      .all(...legacyFilter.params);
+      .all(...legacyParams);
     rows.push(...legacyRows);
   }
   return rows;
@@ -644,7 +719,6 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     mp.costCny = cellCost(cell, price);
     mp.cacheSavedCny = priced.cacheSavedCny;
     addTotals(m, mp);
-    m.credits += cell.credits || 0;
     m.estReq += cell.est_req || 0;
     m._toolTokens[cell.tool] = (m._toolTokens[cell.tool] || 0) + (mp.totalTokens || 0);
     if ((cell.model_display || cell.model) && (!m.modelDisplay || m.modelDisplay === m.model)) {
@@ -690,16 +764,21 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
       )
       .all(...params);
     const hourMap = new Map();
-    for (const cell of rows) {
+    for (const rawCell of rows) {
+      const mk = `${rawCell.tool}\u0000${rawCell.model}`;
+      const cell = assumeKeys.has(mk) ? rewriteCellAssumedCache(rawCell) : rawCell;
       const price = priceFor(cell.model_resolved || cell.model, cell.rate_key);
       const t = cellTotals(cell);
       t.costCny = cellCost(cell, price);
+      t.cacheSavedCny = cacheSavedCny(cell, price);
       if (!hourMap.has(cell.hour)) {
         hourMap.set(cell.hour, { hour: cell.hour, requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0, costCny: 0, credits: 0, totalTokens: 0, cacheSavedCny: 0 });
       }
       addTotals(hourMap.get(cell.hour), t);
     }
-    hourly = [...hourMap.values()].sort((a, b) => a.hour - b.hour).map((t) => ({ label: `${String(t.hour).padStart(2, "0")}:00`, ...t }));
+    hourly = [...hourMap.values()]
+      .sort((a, b) => a.hour - b.hour)
+      .map((t) => ({ label: `${String(t.hour).padStart(2, "0")}:00`, ...t, cacheHitRate: hitRateOf(t) }));
   }
 
   // Workspace breakdown (records only — legacy rows carry no workspace).
@@ -753,26 +832,38 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
 
   // perRange: unfiltered-by-range totals for today/7d/30d/all so the UI can
   // keep its range switcher working while workspace/model filters stay active.
+  // 单次 day 粒度扫描重用出全部范围（原来每个范围各跑一遍 groupedCells，
+  // 一次页面加载等于 8 次全表 GROUP BY）。
   let perRangeOut = null;
   if (perRange) {
     const nowMs = Date.now();
     const startFor = (days) => (days ? dayKey(nowMs - (days - 1) * 86400_000) : null);
-    perRangeOut = {};
-    for (const [name, rangeStart] of [
-      ["today", dayKey(nowMs)],
-      ["7d", startFor(7)],
-      ["30d", startFor(30)],
-      ["all", null],
-    ]) {
-      const acc = { requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0, costCny: 0, credits: 0, totalTokens: 0 };
-      for (const cell of groupedCells({ tool, workspace, model, resolved, startDay: rangeStart, endDay: null })) {
-        const t = cellTotals(cell);
-        t.costCny = cellCost(cell, priceFor(cell.model_resolved || cell.model, cell.rate_key));
+    const dayAcc = new Map();
+    for (const cell of groupedCells({ tool, workspace, model, resolved, startDay: null, endDay: null })) {
+      const price = priceFor(cell.model_resolved || cell.model, cell.rate_key);
+      const t = cellTotals(cell);
+      t.costCny = cellCost(cell, price);
+      t.cacheSavedCny = cacheSavedCny(cell, price);
+      if (!dayAcc.has(cell.day)) {
+        dayAcc.set(cell.day, { requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0, costCny: 0, credits: 0, totalTokens: 0, cacheSavedCny: 0 });
+      }
+      addTotals(dayAcc.get(cell.day), t);
+    }
+    const sumFrom = (rangeStart) => {
+      const acc = { requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0, costCny: 0, credits: 0, totalTokens: 0, cacheSavedCny: 0 };
+      for (const [day, t] of dayAcc) {
+        if (rangeStart && day < rangeStart) continue;
         addTotals(acc, t);
       }
       acc.cacheHitRate = hitRateOf(acc);
-      perRangeOut[name] = acc;
-    }
+      return acc;
+    };
+    perRangeOut = {
+      today: sumFrom(dayKey(nowMs)),
+      "7d": sumFrom(startFor(7)),
+      "30d": sumFrom(startFor(30)),
+      all: sumFrom(null),
+    };
   }
 
   // Per-provider / per-model daily series for charts only.
@@ -993,14 +1084,20 @@ function recordsPage({
     params.push(toMs);
   }
   sqlIn("workspace_key", parseListParam(workspace), where, params);
-  sqlIn("model", parseListParam(model), where, params);
+  // 与 filterSql 一致:模型名或计价身份任一命中(合并行两列可能不同)
+  const modelList = parseListParam(model);
+  if (modelList && modelList.length) {
+    const ph = modelList.map(() => "?").join(", ");
+    where.push(`(model IN (${ph}) OR model_resolved IN (${ph}))`);
+    params.push(...modelList, ...modelList);
+  }
   sqlIn("model_resolved", parseListParam(resolved), where, params);
   const whereSql = where.length ? "WHERE " + where.join(" AND ") : "";
   const total = db.prepare(`SELECT COUNT(*) AS n FROM usage_records ${whereSql}`).get(...params).n;
   const rows = db
     .prepare(
       `SELECT time, tool, model, model_display, model_resolved, workspace_key, workspace_name, rate_key,
-              i, o, cr, cc, cs, cl, req, credits, cost_estimated, session, latency_ms, first_token_ms, duration_ms, native_id
+              i, o, cr, cc, cs, cl, req, credits, cost_estimated, session, latency_ms, first_token_ms, duration_ms, native_id, ttft_approx, speed_approx
        FROM usage_records ${whereSql}
        ORDER BY time DESC LIMIT ? OFFSET ?`
     )
@@ -1031,6 +1128,8 @@ function recordsPage({
         latencyMs: r.latency_ms,
         firstTokenMs: r.first_token_ms,
         durationMs: r.duration_ms,
+        ttftApprox: r.ttft_approx == null ? null : Boolean(r.ttft_approx),
+        speedApprox: r.speed_approx == null ? null : Boolean(r.speed_approx),
         nativeId: r.native_id,
         device: "local",
         peer: false,
@@ -1040,6 +1139,19 @@ function recordsPage({
     limit: Math.min(Math.max(1, limit | 0), 500),
     offset: Math.max(0, offset | 0),
   };
+}
+
+/** Distinct tool ids stored in usage_records or usage_daily_legacy. */
+function distinctTools() {
+  if (!open()) return [];
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT tool FROM usage_records
+       UNION
+       SELECT DISTINCT tool FROM usage_daily_legacy`
+    )
+    .all();
+  return rows.map((r) => r.tool).filter(Boolean);
 }
 
 /** Distinct workspace rows for the filter dropdown. */
@@ -1086,6 +1198,12 @@ function bucketView({ tool = "all" } = {}) {
     if (row.lat != null) cell.lat = (cell.lat || 0) + row.lat;
     if (row.ft != null) cell.ft = (cell.ft || 0) + row.ft;
     if (row.dur != null) cell.dur = (cell.dur || 0) + row.dur;
+    if (row.timed_o) cell.to = (cell.to || 0) + row.timed_o;
+    if (row.dur_req) cell.dr = (cell.dr || 0) + row.dur_req;
+    if (row.speed_exact_req) cell.se = (cell.se || 0) + row.speed_exact_req;
+    if (row.ft_req) cell.fr = (cell.fr || 0) + row.ft_req;
+    if (row.ttft_exact_req) cell.te = (cell.te || 0) + row.ttft_exact_req;
+    if (row.lat_req) cell.lr = (cell.lr || 0) + row.lat_req;
     cell.req += row.req || 0;
     cell.estReq += row.est_req || 0;
     cell.credits += row.credits || 0;
@@ -1098,7 +1216,7 @@ function bucketView({ tool = "all" } = {}) {
       `SELECT day, tool, model, MAX(model_display) AS model_display, MAX(model_resolved) AS model_resolved,
               rate_key, SUM(i) AS i, SUM(o) AS o, SUM(cr) AS cr, SUM(cc) AS cc,
               SUM(cs) AS cs, SUM(cl) AS cl, SUM(req) AS req, SUM(est_req) AS est_req, SUM(credits) AS credits,
-              SUM(latency_ms) AS lat, SUM(first_token_ms) AS ft, SUM(duration_ms) AS dur
+              ${TIMING_SELECT_SQL}
        FROM usage_records ${where} GROUP BY day, tool, model, rate_key`
     )
     .all(...params);
@@ -1251,6 +1369,7 @@ module.exports = {
   usageQuery,
   recordsPage,
   workspaceOptions,
+  distinctTools,
   importLegacyBuckets,
   stats,
   defaultDbPath,

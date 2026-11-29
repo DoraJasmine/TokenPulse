@@ -176,14 +176,26 @@ function collect({ force = false } = {}) {
       cache.byTool.set(tool.id, out);
       cache.stamps.set(tool.id, files);
       rescanned += 1;
-    } catch {
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err || "scan failed");
+      console.warn(`[doramonitor] collect failed for ${tool.id}: ${msg}`);
       // A broken tool must not take down the whole dashboard.
       if (!cache.byTool.has(tool.id)) {
         cache.byTool.set(tool.id, {
           records: [],
-          meta: { filesScanned: 0, linesSeen: 0, recordCount: 0, home: tool.home, errors: [{ message: "scan failed" }] },
+          meta: { filesScanned: 0, linesSeen: 0, recordCount: 0, home: tool.home, errors: [{ message: msg }] },
           home: tool.home,
           buckets: [],
+        });
+      } else {
+        const prev = cache.byTool.get(tool.id);
+        const prevErrors = Array.isArray(prev.meta?.errors) ? prev.meta.errors : [];
+        cache.byTool.set(tool.id, {
+          ...prev,
+          meta: {
+            ...(prev.meta || {}),
+            errors: [...prevErrors.filter((e) => !e?._collectFailure), { message: `scan failed: ${msg}`, _collectFailure: true }],
+          },
         });
       }
     }
@@ -239,6 +251,7 @@ function cachedSnapshot() {
 function invalidate() {
   cache.scannedAt = 0;
   cache.snapshot = null;
+  cache.stamps.clear();
   for (const tool of listTools()) {
     const definition = getTool(tool.id);
     if (definition && typeof definition.clearCache === "function") definition.clearCache();

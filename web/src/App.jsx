@@ -45,9 +45,35 @@ const GITHUB_URL = "https://github.com/DoraJasmine/DoraMonitor";
 /** 热力与趋势跟随顶栏 range；dailyRange 仅作旧配置兼容。 */
 const DEFAULT_DASHBOARD = { hiddenQuotaCards: [], hiddenTools: [], heatmapRange: "30d", dailyRange: "30d" };
 
+function readStorage(key, fallback = "") {
+  try {
+    return localStorage.getItem(key) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* Safari private mode / restricted storage */
+  }
+}
+
+function parsePath(pathname) {
+  const p = pathname || "/";
+  if (p.startsWith("/quota")) return "quota";
+  if (p.startsWith("/prices")) return "prices";
+  if (p.startsWith("/tools")) return "tools";
+  if (p.startsWith("/sync")) return "sync";
+  if (p.startsWith("/usage")) return "usage";
+  return "home";
+}
+
 function useLocale() {
   const [locale, setLocale] = useState(
-    () => localStorage.getItem("kcd_locale") || detectBrowserLocale()
+    () => readStorage("kcd_locale") || detectBrowserLocale()
   );
   const t = useCallback(
     (key) => {
@@ -58,7 +84,7 @@ function useLocale() {
   );
   const changeLocale = (next) => {
     setLocale(next);
-    localStorage.setItem("kcd_locale", next);
+    writeStorage("kcd_locale", next);
     if (typeof document !== "undefined") {
       document.documentElement.lang = next === "zh" ? "zh-CN" : "en";
     }
@@ -87,7 +113,7 @@ function themeIsLight(mode) {
 
 function useTheme() {
   const [theme, setTheme] = useState(
-    () => localStorage.getItem("kcd_theme") || "system"
+    () => readStorage("kcd_theme", "system")
   );
   const applyTheme = useCallback((mode) => {
     if (typeof document !== "undefined") {
@@ -96,7 +122,7 @@ function useTheme() {
   }, []);
   const changeTheme = (next) => {
     setTheme(next);
-    localStorage.setItem("kcd_theme", next);
+    writeStorage("kcd_theme", next);
     applyTheme(next);
   };
   useEffect(() => {
@@ -114,7 +140,7 @@ export default function App() {
   const { locale, t, changeLocale } = useLocale();
   const { theme, changeTheme } = useTheme();
   const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
-  const [home, setHome] = useState(() => localStorage.getItem("kcd_home") || "");
+  const [home, setHome] = useState(() => readStorage("kcd_home", ""));
   const [filterPrefs, setFilterPrefs] = useState(() => loadFilterPrefs());
   const range = filterPrefs.range || "all";
   const toolsSel = filterPrefs.tools || [];
@@ -168,24 +194,27 @@ export default function App() {
     // URL is the source of truth. `/` (and unknown paths) always open 总览.
     // Do not restore the last tab from localStorage on the default homepage.
     if (typeof window !== "undefined") {
-      const p = window.location.pathname || "/";
-      if (p.startsWith("/quota")) return "quota";
-      if (p.startsWith("/prices")) return "prices";
-      if (p.startsWith("/tools")) return "tools";
-      if (p.startsWith("/sync")) return "sync";
-      if (p.startsWith("/usage")) return "usage";
+      const parsed = parsePath(window.location.pathname);
+      if (parsed !== "home") return parsed;
     }
-    try {
-      localStorage.setItem("kcd_page", "home");
-    } catch {
-      /* ignore */
-    }
+    writeStorage("kcd_page", "home");
     return "home";
   });
   const rangeReady = useRef(false);
   const loadingRef = useRef(false);
   const loadSeq = useRef(0);
   const flashTimer = useRef(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const onPopState = () => {
+      const next = parsePath(window.location.pathname);
+      setPage(next);
+      writeStorage("kcd_page", next);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -197,7 +226,7 @@ export default function App() {
     const PAGE_IDS = new Set(["home", "usage", "quota", "prices", "tools", "sync"]);
     if (!PAGE_IDS.has(next)) return;
     setPage(next);
-    localStorage.setItem("kcd_page", next);
+    writeStorage("kcd_page", next);
     if (typeof window !== "undefined") {
       const path =
         next === "quota"
@@ -211,7 +240,9 @@ export default function App() {
                 : next === "usage"
                   ? "/usage"
                   : "/";
-      window.history.replaceState({}, "", path);
+      if (window.location.pathname !== path) {
+        window.history.pushState({}, "", path);
+      }
     }
   };
 
@@ -237,7 +268,7 @@ export default function App() {
         if (seq !== loadSeq.current) return;
         setData(summary);
         setHome(summary.home || nextHome);
-        localStorage.setItem("kcd_home", summary.home || nextHome || "");
+        writeStorage("kcd_home", summary.home || nextHome || "");
         if (refresh) {
           setRefreshFlash(true);
           if (flashTimer.current) clearTimeout(flashTimer.current);
@@ -248,13 +279,14 @@ export default function App() {
         setData(null);
         setError(e.data?.message || e.message || t("homeInvalid"));
       } finally {
-        if (seq !== loadSeq.current) return;
-        const minMs = refresh ? 320 : 0;
-        const wait = Math.max(0, minMs - (Date.now() - started));
-        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-        loadingRef.current = false;
-        setLoading(false);
-        setRefreshing(false);
+        if (seq === loadSeq.current) {
+          const minMs = refresh ? 320 : 0;
+          const wait = Math.max(0, minMs - (Date.now() - started));
+          if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+          loadingRef.current = false;
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [home, range, tool, device, t]

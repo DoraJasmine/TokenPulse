@@ -304,6 +304,7 @@ function QuotaSampleHistory({ quota, locale, t }) {
     setSamples(null);
     setTotal(0);
     setLoading(false);
+    setFailed(false);
     setOpen(false);
   }, [queryKey]);
 
@@ -440,12 +441,12 @@ export function QuotaCard({
   peerDevices = [],
 }) {
   const [deviceScope, setDeviceScope] = useState("all");
+  const [scope, setScope] = useState("all-clients");
   const cachedLite = getCachedQuota(tool, accountKey, true);
-  const cachedFull = detail ? getCachedQuota(tool, accountKey, false, deviceScope) : null;
+  const cachedFull = detail ? getCachedQuota(tool, accountKey, false, deviceScope, scope) : null;
   const [quota, setQuota] = useState(() => cachedFull || cachedLite || null);
   const [loading, setLoading] = useState(() => !(cachedFull || cachedLite));
   const [error, setError] = useState(null);
-  const [scope, setScope] = useState("all-clients");
   const [hiddenQuotaCards, setHiddenQuotaCards] = useState([]);
   const [homeSaving, setHomeSaving] = useState(false);
   const [apiKey, setApiKey] = useState("");
@@ -456,26 +457,32 @@ export function QuotaCard({
   const requestSeq = useRef(0);
   const cardId = `${tool}:${accountKey || "default"}`;
   const showOnHome = !hiddenQuotaCards.includes(cardId);
-  const estimationEnabled = tool === "kimi-code" || tool === "codex";
+  const estimationEnabled = tool === "kimi-code" || tool === "codex" || tool === "antigravity";
+  const hasToolScope = tool === "kimi-code" || tool === "codex";
   const peerOptions = [...new Set((peerDevices || []).filter(Boolean))];
 
   useEffect(() => {
+    let active = true;
     fetchSettings().then((settings) => {
+      if (!active) return;
       setScope(tool === "codex"
         ? settings.quotaEstimation?.codexOnly ? "codex-only" : "all-clients"
-        : settings.quotaEstimation?.kimiCodeOnly ? "kimi-code-only" : "all-clients");
+        : tool === "kimi-code" && settings.quotaEstimation?.kimiCodeOnly
+          ? "kimi-code-only"
+          : "all-clients");
       setHiddenQuotaCards(settings.dashboard?.hiddenQuotaCards || []);
       if (tool === "kimi-code") {
         const account = (settings.quotaAccounts || []).find((a) => a.accountKey === (accountKey || "kimi:default"));
         setHasKey(Boolean(account ? account.hasApiKey : settings.hasKimiApiKey));
       }
     }).catch(() => {});
+    return () => { active = false; };
   }, [tool, accountKey]);
 
   const load = useCallback(async (refresh = false) => {
     const seq = ++requestSeq.current;
     const seed = !refresh && (
-      getCachedQuota(tool, accountKey, detail ? false : true, deviceScope)
+      getCachedQuota(tool, accountKey, !detail, deviceScope, scope)
       || getCachedQuota(tool, accountKey, true)
     );
     if (seed) {
@@ -491,7 +498,7 @@ export function QuotaCard({
       if (seq !== requestSeq.current) return;
       setCachedQuota(tool, accountKey, true, lite);
       setQuota((prev) => {
-        if (prev?.capacity && !lite.capacity && (prev.capacity.deviceScope || "all") === deviceScope) {
+        if (prev?.capacity && !lite.capacity && (prev.capacity.deviceScope || "all") === deviceScope && (prev.capacity.usageScope || "all-clients") === scope) {
           return { ...lite, capacity: prev.capacity };
         }
         return lite;
@@ -501,7 +508,7 @@ export function QuotaCard({
       try {
         const full = await fetchQuota(refresh, tool, scope, accountKey, { lite: false, deviceScope });
         if (seq !== requestSeq.current) return;
-        setCachedQuota(tool, accountKey, false, full, deviceScope);
+        setCachedQuota(tool, accountKey, false, full, deviceScope, scope);
         setQuota(full);
       } catch {
         // 窗口已展示；测算失败不盖掉主数据。
@@ -529,7 +536,8 @@ export function QuotaCard({
     const previous = scope;
     setScope(next);
     try {
-      await saveSettings({ quotaEstimation: tool === "codex" ? { codexOnly: next === "codex-only" } : { kimiCodeOnly: next === "kimi-code-only" } });
+      const saved = await saveSettings({ quotaEstimation: tool === "codex" ? { codexOnly: next === "codex-only" } : { kimiCodeOnly: next === "kimi-code-only" } });
+      onSettingsChanged?.(saved);
     } catch (e) {
       setScope(previous);
       setError(e.message || t("settingsSaveFailed"));
@@ -554,6 +562,7 @@ export function QuotaCard({
       // Validate immediately: force a quota fetch with the new key so the
       // user knows right away whether the key actually works.
       const q = await fetchQuota(true, tool, scope, accountKey, { deviceScope });
+      setCachedQuota(tool, accountKey, false, q, deviceScope, scope);
       setQuota(q);
       if (q.available) {
         setSaveMsg({ ok: true, text: t("kimiApiKeySavedOk") });
@@ -621,17 +630,19 @@ export function QuotaCard({
                     ))}
                   </SelectContent>
                 </Select>
-                <Select value={scope} onValueChange={changeScope}>
-                  <SelectTrigger className="h-8 w-auto min-w-[7.5rem] max-w-[11rem] text-xs font-medium" aria-label={t("capacityScope")}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all-clients">{t("capacityScopeAll")}</SelectItem>
-                    {tool === "codex"
-                      ? <SelectItem value="codex-only">{t("capacityScopeCodex")}</SelectItem>
-                      : <SelectItem value="kimi-code-only">{t("capacityScopeKimiCode")}</SelectItem>}
-                  </SelectContent>
-                </Select>
+                {hasToolScope ? (
+                  <Select value={scope} onValueChange={changeScope}>
+                    <SelectTrigger className="h-8 w-auto min-w-[7.5rem] max-w-[11rem] text-xs font-medium" aria-label={t("capacityScope")}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all-clients">{t("capacityScopeAll")}</SelectItem>
+                      {tool === "codex"
+                        ? <SelectItem value="codex-only">{t("capacityScopeCodex")}</SelectItem>
+                        : <SelectItem value="kimi-code-only">{t("capacityScopeKimiCode")}</SelectItem>}
+                    </SelectContent>
+                  </Select>
+                ) : null}
               </>
             ) : null}
             <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-muted-foreground" disabled={loading} onClick={() => load(true)} aria-label={t("refresh")}>
@@ -686,6 +697,12 @@ export function QuotaCard({
                 placeholder={hasKey ? t("kimiApiKeyReplace") : t("kimiApiKeyPlaceholder")}
                 value={apiKey}
                 onChange={(event) => setApiKey(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && apiKey.trim() && !keySaving) {
+                    event.preventDefault();
+                    saveApiKey();
+                  }
+                }}
                 autoComplete="off"
               />
               <Button variant="outline" size="sm" className="h-7 px-2 text-xs" disabled={keySaving || !apiKey.trim()} onClick={saveApiKey}>

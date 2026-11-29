@@ -97,7 +97,7 @@ function assumedCacheModelKeys(cells) {
  * cache and fold cost/token deltas into totals (+ optional byTool map).
  * `reprice(modelRow)` must return { total, priceId? }.
  */
-function applyAssumedCacheToAggregate({ models, totals, byTool, reprice }) {
+function applyAssumedCacheToAggregate({ models, totals, byTool, reprice, savedRateFor }) {
   if (!Array.isArray(models) || typeof reprice !== "function") return models;
   for (const m of models) {
     if (!needsAssumedCache(m)) continue;
@@ -118,10 +118,16 @@ function applyAssumedCacheToAggregate({ models, totals, byTool, reprice }) {
     const dIO = (m.inputOther || 0) - before.inputOther;
     const dCR = (m.inputCacheRead || 0) - before.inputCacheRead;
     const dCost = (m.costCny || 0) - before.costCny;
+    // 假定命中把未命中输入转成缓存读取:缓存节省随之增加
+    // dCR × (输入价 − 缓存读价) / 1M。savedRateFor 缺省时按 0 处理。
+    const savedRate = typeof savedRateFor === "function" ? Number(savedRateFor(m)) || 0 : 0;
+    const dSaved = (dCR * savedRate) / 1e6;
+    m._assumedDelta = { dIO, dCR, dCost, dSaved };
     if (totals) {
       totals.inputOther = (totals.inputOther || 0) + dIO;
       totals.inputCacheRead = (totals.inputCacheRead || 0) + dCR;
       totals.costCny = (totals.costCny || 0) + dCost;
+      totals.cacheSavedCny = (totals.cacheSavedCny || 0) + dSaved;
       totals.totalTokens =
         (totals.inputOther || 0) +
         (totals.output || 0) +
@@ -134,12 +140,35 @@ function applyAssumedCacheToAggregate({ models, totals, byTool, reprice }) {
       t.inputOther = (t.inputOther || 0) + dIO;
       t.inputCacheRead = (t.inputCacheRead || 0) + dCR;
       t.costCny = (t.costCny || 0) + dCost;
+      t.cacheSavedCny = (t.cacheSavedCny || 0) + dSaved;
       t.totalTokens =
         (t.inputOther || 0) + (t.output || 0) + (t.inputCacheRead || 0) + (t.inputCacheCreation || 0);
       t.cacheHitRate = hitRateOf(t);
     }
   }
   return models;
+}
+
+/**
+ * 把折算过的模型行的 assumed-cache 增量按主工具归集,供独立的 byTool
+ * 聚合路径(aggregateByTool/byToolFromBuckets)事后修正——否则
+ * sum(byTool.cost) 与 totals.cost 在存在 assumed-cache 模型时不再相等。
+ */
+function collectAssumedDeltaByTool(models) {
+  const map = new Map();
+  if (!Array.isArray(models)) return map;
+  for (const m of models) {
+    if (!m || !m.cacheAssumed || !m._assumedDelta) continue;
+    const tid = (Array.isArray(m.tools) && m.tools[0]) || m.tool;
+    if (!tid) continue;
+    const d = map.get(tid) || { dIO: 0, dCR: 0, dCost: 0, dSaved: 0 };
+    d.dIO += m._assumedDelta.dIO || 0;
+    d.dCR += m._assumedDelta.dCR || 0;
+    d.dCost += m._assumedDelta.dCost || 0;
+    d.dSaved += m._assumedDelta.dSaved || 0;
+    map.set(tid, d);
+  }
+  return map;
 }
 
 module.exports = {
@@ -150,5 +179,6 @@ module.exports = {
   rewriteCellAssumedCache,
   assumedCacheModelKeys,
   applyAssumedCacheToAggregate,
+  collectAssumedDeltaByTool,
   hitRateOf,
 };

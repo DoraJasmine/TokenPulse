@@ -334,6 +334,7 @@ function parseRolloutFile(file, settings, accountKey = "openai:default") {
       if (diff >= 100 && diff <= 3_600_000) {
         rec.latencyMs = diff;
         rec.durationMs = diff;
+        rec.speedApprox = true;
         if (firstOutputMs != null && !toolFirst) {
           const ft = Math.round(firstOutputMs - requestStartMs);
           if (ft > 0 && ft <= diff) {

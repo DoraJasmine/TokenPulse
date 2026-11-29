@@ -87,6 +87,10 @@ function aggregate(records, range = "30d", nowMs = Date.now(), tool = "all") {
     models,
     totals,
     reprice: (m) => costForUsage(m.modelResolved || m.model, m, { skipSettings: true }),
+    savedRateFor: (m) => {
+      const p = priceForCell(m.modelResolved || m.model, "std", { skipSettings: true });
+      return p && Number.isFinite(p.input) && Number.isFinite(p.cacheHit) ? p.input - p.cacheHit : 0;
+    },
   });
   for (const m of models) {
     if (m.cacheAssumed) m.cacheHitRate = hitRate(m);
@@ -160,6 +164,19 @@ function rangeStart(range, nowMs) {
   return d.getTime();
 }
 
+const EXPLICIT_TTFT_TOOLS = new Set(["antigravity", "kimi-code"]);
+const TIMING_SUM_KEYS = [
+  "durMs",
+  "ftMs",
+  "latMs",
+  "timedOut",
+  "durReqs",
+  "speedExactReqs",
+  "ftReqs",
+  "ttftExactReqs",
+  "latReqs",
+];
+
 function emptyTotals() {
   return {
     requests: 0,
@@ -170,12 +187,69 @@ function emptyTotals() {
     costCny: 0,
     credits: 0,
     totalTokens: 0,
-    // Request-timing sums (ms). Zero = no timing data (old records/tools
-    // without timing) — averages render as "—" instead of a fake zero.
+    // Request-timing sums (ms) + matched denominators/exact counts. Zero =
+    // no timing data — averages render as "—" instead of a fake zero.
     durMs: 0,
     ftMs: 0,
     latMs: 0,
+    timedOut: 0,
+    durReqs: 0,
+    speedExactReqs: 0,
+    ftReqs: 0,
+    ttftExactReqs: 0,
+    latReqs: 0,
   };
+}
+
+function recordTiming(r) {
+  const lat = timingMs(r.latencyMs);
+  const ft = timingMs(r.firstTokenMs);
+  // Use tool-reported streaming duration when explicitly set, else overall
+  // latencyMs (never lat - ft, which collapses near zero on thinking/tool turns).
+  const dur = timingMs(r.durationMs) ?? lat;
+  const reqs = requestCount(r);
+  const hasDur = dur != null && dur > 0;
+  const hasFt = ft != null && ft > 0;
+  const hasLat = lat != null && lat > 0;
+  const timedOut = hasDur ? (r.timedOut != null ? Number(r.timedOut) || 0 : r.output || 0) : 0;
+  const durReqs = hasDur ? (r.durReqs != null ? Number(r.durReqs) || 0 : reqs) : 0;
+  const ftReqs = hasFt ? (r.ftReqs != null ? Number(r.ftReqs) || 0 : reqs) : 0;
+  const latReqs = hasLat ? (r.latReqs != null ? Number(r.latReqs) || 0 : reqs) : 0;
+  const speedApprox =
+    r.speedApprox != null
+      ? Boolean(r.speedApprox)
+      : !(r.tool === "kimi-code" && hasDur && hasLat && dur < lat);
+  const ttftApprox =
+    r.ttftApprox != null
+      ? Boolean(r.ttftApprox)
+      : !EXPLICIT_TTFT_TOOLS.has(r.tool);
+  const speedExactReqs = hasDur
+    ? r.speedExactReqs != null
+      ? Number(r.speedExactReqs) || 0
+      : !speedApprox
+        ? durReqs
+        : 0
+    : 0;
+  const ttftExactReqs = hasFt
+    ? r.ttftExactReqs != null
+      ? Number(r.ttftExactReqs) || 0
+      : !ttftApprox
+        ? ftReqs
+        : 0
+    : 0;
+  return { lat, ft, dur, timedOut, durReqs, speedExactReqs, ftReqs, ttftExactReqs, latReqs };
+}
+
+function foldTiming(target, tm) {
+  if (tm.dur != null) target.durMs = (target.durMs || 0) + tm.dur;
+  if (tm.ft != null) target.ftMs = (target.ftMs || 0) + tm.ft;
+  if (tm.lat != null) target.latMs = (target.latMs || 0) + tm.lat;
+  target.timedOut = (target.timedOut || 0) + (tm.timedOut || 0);
+  target.durReqs = (target.durReqs || 0) + (tm.durReqs || 0);
+  target.speedExactReqs = (target.speedExactReqs || 0) + (tm.speedExactReqs || 0);
+  target.ftReqs = (target.ftReqs || 0) + (tm.ftReqs || 0);
+  target.ttftExactReqs = (target.ttftExactReqs || 0) + (tm.ttftExactReqs || 0);
+  target.latReqs = (target.latReqs || 0) + (tm.latReqs || 0);
 }
 
 function addTo(t, r) {
@@ -186,15 +260,7 @@ function addTo(t, r) {
   t.inputCacheCreation += r.inputCacheCreation;
   t.costCny += r.costCny || 0;
   t.credits += r.credits || 0;
-  // Local records carry per-request timing; peer day-summary records carry
-  // SUMS — both fold additively. `dur` prefers the tool-reported streaming
-  // duration, else latency − TTFT (the tok/s denominator).
-  const lat = timingMs(r.latencyMs);
-  const ft = timingMs(r.firstTokenMs);
-  const dur = timingMs(r.durationMs) ?? (lat != null && ft != null ? Math.max(0, lat - ft) : null);
-  if (dur != null) t.durMs += dur;
-  if (ft != null) t.ftMs += ft;
-  if (lat != null) t.latMs += lat;
+  foldTiming(t, recordTiming(r));
   t.totalTokens =
     t.inputOther + t.output + t.inputCacheRead + t.inputCacheCreation;
 }
@@ -206,16 +272,24 @@ function timingMs(value) {
 }
 
 /**
- * Weighted averages from timing sums. tok/s = Σoutput ÷ Σgeneration-time
- * (the true weighted mean); TTFT = Σttft ÷ Σrequests. null = no data.
+ * Weighted averages from matched timing sums. tok/s = ΣtimedOutput ÷ Σdur
+ * (so untimed tools like zcode never inflate timed tools); TTFT = Σft ÷ ΣftReqs.
  */
 function timingAverages(t) {
   const genMs = t.durMs || 0;
   const reqs = t.requests || 0;
+  const durReqs = t.durReqs != null ? t.durReqs : genMs > 0 ? reqs : 0;
+  const speedOut = t.timedOut != null ? t.timedOut : t.output;
+  const ftReqs = t.ftReqs != null ? t.ftReqs : reqs;
+  const latReqs = t.latReqs != null ? t.latReqs : reqs;
+  const hasSpeed = genMs > 0 && speedOut > 0;
+  const hasTtft = (t.ftMs || 0) > 0 && ftReqs > 0;
   return {
-    avgSpeed: genMs > 0 ? t.output / (genMs / 1000) : null,
-    avgTtft: t.ftMs > 0 && reqs > 0 ? t.ftMs / reqs : null,
-    avgLatency: t.latMs > 0 && reqs > 0 ? t.latMs / reqs : null,
+    avgSpeed: hasSpeed ? speedOut / (genMs / 1000) : null,
+    avgTtft: hasTtft ? t.ftMs / ftReqs : null,
+    avgLatency: (t.latMs || 0) > 0 && latReqs > 0 ? t.latMs / latReqs : null,
+    speedApprox: hasSpeed ? (t.speedExactReqs || 0) < durReqs : null,
+    ttftApprox: hasTtft ? (t.ttftExactReqs || 0) < ftReqs : null,
   };
 }
 
@@ -358,14 +432,7 @@ function aggregateByTool(records, range, toolMeta, nowMs = Date.now()) {
         id,
         label: meta.label,
         color: meta.color,
-        requests: 0,
-        inputOther: 0,
-        output: 0,
-        inputCacheRead: 0,
-        inputCacheCreation: 0,
-        costCny: 0,
-        credits: 0,
-        totalTokens: 0,
+        ...emptyTotals(),
       });
     }
     const t = byTool.get(id);
@@ -376,12 +443,7 @@ function aggregateByTool(records, range, toolMeta, nowMs = Date.now()) {
     t.inputCacheCreation += r.inputCacheCreation;
     t.costCny += r.costCny || 0;
     t.credits += r.credits || 0;
-    const lat = timingMs(r.latencyMs);
-    const ft = timingMs(r.firstTokenMs);
-    const dur = timingMs(r.durationMs) ?? (lat != null && ft != null ? Math.max(0, lat - ft) : null);
-    if (dur != null) t.durMs += dur;
-    if (ft != null) t.ftMs += ft;
-    if (lat != null) t.latMs += lat;
+    foldTiming(t, recordTiming(r));
     t.totalTokens =
       t.inputOther + t.output + t.inputCacheRead + t.inputCacheCreation;
   }
@@ -414,6 +476,7 @@ function buildHeatmap(records, nowMs = Date.now(), weeks = 53, tool = "all") {
 
   const cells = [];
   const cursor = new Date(start);
+  const startUtc = Date.UTC(start.getFullYear(), start.getMonth(), start.getDate());
   let maxTokens = 0;
   while (cursor.getTime() <= end.getTime() + 24 * 3600_000 - 1) {
     const key = dayKey(cursor.getTime());
@@ -422,10 +485,13 @@ function buildHeatmap(records, nowMs = Date.now(), weeks = 53, tool = "all") {
       t.totalTokens ||
       t.inputOther + t.output + t.inputCacheRead + t.inputCacheCreation;
     if (totalTokens > maxTokens) maxTokens = totalTokens;
+    const dayDiff = Math.round(
+      (Date.UTC(cursor.getFullYear(), cursor.getMonth(), cursor.getDate()) - startUtc) / 86400_000
+    );
     cells.push({
       date: key,
       dow: cursor.getDay(),
-      weekIndex: Math.floor((cursor.getTime() - start.getTime()) / (7 * 24 * 3600_000)),
+      weekIndex: Math.floor(dayDiff / 7),
       requests: t.requests || 0,
       totalTokens,
       costCny: t.costCny || 0,
@@ -618,6 +684,23 @@ function aggregateFromBuckets(buckets, options = {}) {
             const tok = (cell.i || 0) + (cell.o || 0) + (cell.cr || 0) + (cell.cc || 0);
             cellTokens += tok;
 
+            const cellTiming = {
+              dur: cell.dur,
+              ft: cell.ft,
+              lat: cell.lat,
+              timedOut: cell.to != null ? cell.to : cell.dur > 0 ? cell.o || 0 : 0,
+              durReqs: cell.dr != null ? cell.dr : cell.dur > 0 ? cell.req || 0 : 0,
+              speedExactReqs: cell.se || 0,
+              ftReqs: cell.fr != null ? cell.fr : cell.ft > 0 ? cell.req || 0 : 0,
+              ttftExactReqs:
+                cell.te != null
+                  ? cell.te
+                  : cell.ft > 0 && EXPLICIT_TTFT_TOOLS.has(toolId)
+                    ? cell.req || 0
+                    : 0,
+              latReqs: cell.lr != null ? cell.lr : cell.lat > 0 ? cell.req || 0 : 0,
+            };
+
             totals.requests += cell.req || 0;
             totals.inputOther += cell.i || 0;
             totals.output += cell.o || 0;
@@ -625,9 +708,7 @@ function aggregateFromBuckets(buckets, options = {}) {
             totals.inputCacheCreation += cell.cc || 0;
             totals.costCny += cost;
             totals.credits += cell.credits || 0;
-            if (cell.lat != null) totals.latMs += cell.lat;
-            if (cell.ft != null) totals.ftMs += cell.ft;
-            if (cell.dur != null) totals.durMs += cell.dur;
+            foldTiming(totals, cellTiming);
 
             const dayRow = byDay.get(day);
             dayRow.requests += cell.req || 0;
@@ -637,9 +718,7 @@ function aggregateFromBuckets(buckets, options = {}) {
             dayRow.inputCacheCreation += cell.cc || 0;
             dayRow.costCny += cost;
             dayRow.credits += cell.credits || 0;
-            if (cell.lat != null) dayRow.latMs += cell.lat;
-            if (cell.ft != null) dayRow.ftMs += cell.ft;
-            if (cell.dur != null) dayRow.durMs += cell.dur;
+            foldTiming(dayRow, cellTiming);
 
             m.requests += cell.req || 0;
             m.inputOther += cell.i || 0;
@@ -648,9 +727,7 @@ function aggregateFromBuckets(buckets, options = {}) {
             m.inputCacheCreation += cell.cc || 0;
             m.costCny += cost;
             m.credits += cell.credits || 0;
-            if (cell.lat != null) m.latMs += cell.lat;
-            if (cell.ft != null) m.ftMs += cell.ft;
-            if (cell.dur != null) m.durMs += cell.dur;
+            foldTiming(m, cellTiming);
             modelEstReq += cell.estReq || 0;
             if (!m.priceId && price.id) m.priceId = price.id;
 
@@ -691,10 +768,17 @@ function aggregateFromBuckets(buckets, options = {}) {
     .map((m) => ({ ...m, cacheHitRate: hitRate(m), ...timingAverages(m) }))
     .sort((a, b) => b.totalTokens - a.totalTokens);
 
+  const hasPricingOpts = fxRate !== undefined || customPrices !== undefined;
+  const repriceOpts = hasPricingOpts ? { settings: { fxRate, customPrices } } : { skipSettings: true };
+  const savedPriceOpts = hasPricingOpts ? { fxRate, customPrices } : { skipSettings: true };
   applyAssumedCacheToAggregate({
     models,
     totals,
-    reprice: (m) => costForUsage(m.modelResolved || m.model, m, { skipSettings: true }),
+    reprice: (m) => costForUsage(m.modelResolved || m.model, m, repriceOpts),
+    savedRateFor: (m) => {
+      const p = priceForCell(m.modelResolved || m.model, "std", savedPriceOpts);
+      return p && Number.isFinite(p.input) && Number.isFinite(p.cacheHit) ? p.input - p.cacheHit : 0;
+    },
   });
   for (const m of models) {
     if (m.cacheAssumed) m.cacheHitRate = hitRate(m);
@@ -738,6 +822,7 @@ function buildHeatmapFromDaily(dayTotals, nowMs = Date.now(), weeks = 53) {
 
   const cells = [];
   const cursor = new Date(start);
+  const startUtc = Date.UTC(start.getFullYear(), start.getMonth(), start.getDate());
   let maxTokens = 0;
   while (cursor.getTime() <= end.getTime() + 24 * 3600_000 - 1) {
     const key = dayKey(cursor.getTime());
@@ -746,10 +831,13 @@ function buildHeatmapFromDaily(dayTotals, nowMs = Date.now(), weeks = 53) {
       t.totalTokens ||
       t.inputOther + t.output + t.inputCacheRead + t.inputCacheCreation;
     if (totalTokens > maxTokens) maxTokens = totalTokens;
+    const dayDiff = Math.round(
+      (Date.UTC(cursor.getFullYear(), cursor.getMonth(), cursor.getDate()) - startUtc) / 86400_000
+    );
     cells.push({
       date: key,
       dow: cursor.getDay(),
-      weekIndex: Math.floor((cursor.getTime() - start.getTime()) / (7 * 24 * 3600_000)),
+      weekIndex: Math.floor(dayDiff / 7),
       requests: t.requests || 0,
       totalTokens,
       costCny: t.costCny || 0,
@@ -917,6 +1005,10 @@ module.exports = {
   buildHeatmap,
   sliceHeatmap,
   timingAverages,
+  recordTiming,
+  foldTiming,
+  EXPLICIT_TTFT_TOOLS,
+  TIMING_SUM_KEYS,
   dayKey,
   rangeStart,
 };

@@ -53,7 +53,9 @@ const FAILURE_RETRY_MS = 60 * 1000;
 const TIMEOUT_MS = 15_000;
 const SAFE_STORAGE_PREFIX = "cursor-safe-storage:v1:";
 
-const DEFAULT_CACHE_FILE = path.join(os.homedir(), ".doramonitor", "cursor-usage.json");
+function defaultCacheFile() {
+  return path.join(os.homedir(), ".doramonitor", "cursor-usage.json");
+}
 
 /** home -> in-flight refresh promise (dedupe concurrent ticks). */
 const inflight = new Map();
@@ -198,7 +200,7 @@ function cellsFromResponse(json) {
   return cells;
 }
 
-function readCursorUsageCache(cacheFile = DEFAULT_CACHE_FILE) {
+function readCursorUsageCache(cacheFile = defaultCacheFile()) {
   try {
     const cached = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
     if (!cached || cached.available !== true || !Array.isArray(cached.cells)) return null;
@@ -288,7 +290,7 @@ async function refreshCursorUsage({
   home = cursorHome(),
   now = Date.now(),
   force = false,
-  cacheFile = DEFAULT_CACHE_FILE,
+  cacheFile = defaultCacheFile(),
   fetchImpl = fetch,
   authImpl = readCursorAuth,
 } = {}) {
@@ -321,7 +323,7 @@ async function refreshCursorUsage({
  * and skips work while the cache is fresh, a refresh is in flight, or the
  * last attempt failed < FAILURE_RETRY_MS ago.
  */
-function wakeCursorRefresh({ home = cursorHome(), now = Date.now(), cacheFile = DEFAULT_CACHE_FILE, ...rest } = {}) {
+function wakeCursorRefresh({ home = cursorHome(), now = Date.now(), cacheFile = defaultCacheFile(), ...rest } = {}) {
   const cached = readCursorUsageCache(cacheFile);
   if (cached && now - Date.parse(cached.fetchedAt) < CACHE_TTL_MS) return false;
   if (now - (failureAt.get(home) || 0) < FAILURE_RETRY_MS) return false;
@@ -341,7 +343,7 @@ module.exports = {
   cellsFromResponse,
   unsealValue,
   dpapiKey,
-  DEFAULT_CACHE_FILE,
+  get DEFAULT_CACHE_FILE() { return defaultCacheFile(); },
   CACHE_TTL_MS,
   WINDOW_DAYS,
 };

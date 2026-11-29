@@ -6,12 +6,18 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ProviderMark } from "@/components/usage/ProviderMark";
+import { SpeedValue } from "@/components/usage/SpeedValue";
 import { fetchUsageRecords } from "@/lib/backend";
 import { rangeBounds } from "@/lib/time-range";
-import { fmtCredits, fmtInt, fmtMoney, fmtPct, fmtSpeed, fmtTime, fmtTokens, fmtTtft } from "@/format";
+import { fmtCredits, fmtInt, fmtMoney, fmtPct, fmtTime, fmtTokens, fmtTtft } from "@/format";
 import { fill } from "@/i18n";
 import { modelLabel } from "@/lib/labels";
-import { isTtftApprox, showCacheAssumed, showRequestsUnknown } from "@/lib/cursor-notes";
+import {
+  requestSpeedInfo,
+  rowTtftApprox,
+  showCacheAssumed,
+  showRequestsUnknown,
+} from "@/lib/cursor-notes";
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
 
@@ -203,16 +209,7 @@ export function InsightTables({
                   ) : (
                     logState.rows.map((r, i) => {
                       const meta = toolById?.get?.(r.tool);
-                      const durSec =
-                        r.durationMs != null
-                          ? r.durationMs / 1000
-                          : r.latencyMs != null
-                            ? (r.firstTokenMs != null
-                                ? Math.max(0, r.latencyMs - r.firstTokenMs)
-                                : r.latencyMs) / 1000
-                            : null;
-                      const speed =
-                        r.output != null && durSec != null && durSec > 0 ? r.output / durSec : null;
+                      const speedInfo = requestSpeedInfo(r);
                       return (
                         <TableRow key={`${r.device}-${r.tool}-${r.time}-${r.model}-${i}`}>
                           <TableCell className="num whitespace-nowrap text-muted-foreground">
@@ -252,14 +249,14 @@ export function InsightTables({
                           <TableCell className="text-right num">{fmtTokens(r.inputOther)}</TableCell>
                           <TableCell className="text-right num">{fmtTokens(r.output)}</TableCell>
                           <TableCell className="text-right num">{fmtTokens(r.inputCacheRead)}</TableCell>
-                          <TableCell className="text-right num">{fmtSpeed(speed)}</TableCell>
+                          <TableCell className="text-right num" title={t("avgSpeedHint")}>
+                            <SpeedValue {...speedInfo} />
+                          </TableCell>
                           <TableCell
                             className="text-right num"
                             title={t("avgTtftHint")}
                           >
-                            {fmtTtft(r.firstTokenMs, {
-                              approx: r.ttftApprox === true || (r.ttftApprox !== false && isTtftApprox(r.tool)),
-                            })}
+                            {fmtTtft(r.firstTokenMs, { approx: rowTtftApprox(r) })}
                           </TableCell>
                         </TableRow>
                       );

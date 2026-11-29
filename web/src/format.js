@@ -76,16 +76,21 @@ export function fmtCredits(n) {
   return v.toFixed(2);
 }
 
-/** Generation speed in tok/s; null/undefined → "—" (no timing data). */
-export function fmtSpeed(n) {
+/** Break generation speed into prefix ("=" | "≈") and numeric string, or null when absent. */
+export function fmtSpeedParts(n, { approx = true } = {}) {
   const v = Number(n);
-  if (!Number.isFinite(v) || v <= 0) return "—";
-  if (v >= 100) return String(Math.round(v));
-  return v.toFixed(1);
+  if (!Number.isFinite(v) || v <= 0) return null;
+  const value = v >= 100 ? String(Math.round(v)) : v.toFixed(1);
+  return { prefix: approx === false ? "=" : "≈", value, unit: "tok/s" };
 }
 
-/** First-token latency: ms under 1s, seconds above; null → "—".
- *  Pass `{ approx: true }` to prefix ≈ (session-log estimate). */
+/** Generation speed in tok/s with "=" / "≈" prefix; null/undefined → "—". */
+export function fmtSpeed(n, opts) {
+  const parts = fmtSpeedParts(n, opts);
+  return parts ? `${parts.prefix}${parts.value} ${parts.unit}` : "—";
+}
+
+/** First-token latency with "=" (explicit) / "≈" (estimated) prefix; null → "—". */
 export function fmtTtft(ms, { approx = false } = {}) {
   const v = Number(ms);
   if (!Number.isFinite(v) || v <= 0) return "—";
@@ -93,7 +98,7 @@ export function fmtTtft(ms, { approx = false } = {}) {
   if (v < 1000) body = `${Math.round(v)}ms`;
   else if (v < 60000) body = `${(v / 1000).toFixed(1)}s`;
   else body = `${Math.round(v / 60000)}m`;
-  return approx ? `≈ ${body}` : body;
+  return `${approx ? "≈" : "="}${body}`;
 }
 
 /** Format a value already converted by the API into the display currency.

@@ -146,9 +146,11 @@ function startQuotaSampler(cliHome, { intervalMs = 60_000, root, deferToDaemon =
         ensureCodexBackfill(codex.home, root);
         persistQuota(await getCodexQuota(codex.home), "openai", "wham", root);
       }
-      for (const account of listKimiQuotaAccounts(cliHome)) {
+      const settings = loadSettings();
+      for (const account of listKimiQuotaAccounts(cliHome, settings)) {
         try {
-          const kimi = await fetchQuota(account.home, { accountKey: account.accountKey });
+          const apiKey = account.apiKey || settings.kimiApiKey || null;
+          const kimi = await fetchQuota(account.home, { accountKey: account.accountKey, apiKey });
           persistQuota(kimi, "kimi", "kimi-api", root);
         } catch {
           // One account failure must not block sampling for the others.

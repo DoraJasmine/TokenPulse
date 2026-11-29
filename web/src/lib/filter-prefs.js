@@ -58,9 +58,16 @@ export function loadFilterPrefs() {
   } catch {
     home = {};
   }
-  const legacyTool = localStorage.getItem("aum_tool");
-  const legacyDevice = localStorage.getItem("aum_device");
-  const legacyRange = localStorage.getItem("kcd_range");
+  let legacyTool = null;
+  let legacyDevice = null;
+  let legacyRange = null;
+  try {
+    legacyTool = localStorage.getItem("aum_tool");
+    legacyDevice = localStorage.getItem("aum_device");
+    legacyRange = localStorage.getItem("kcd_range");
+  } catch {
+    /* ignore */
+  }
   // 刻意不再迁移 kcd_ws：默认必须是「全部工作区」；旧键曾把 compare 写死成默认。
 
   const rawVersion = Number(raw.version) || 0;

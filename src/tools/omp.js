@@ -227,6 +227,7 @@ function parseSessionFile(file, settings) {
     if (Number.isFinite(durRaw) && durRaw > 0 && durRaw <= 3_600_000) {
       rec.latencyMs = Math.round(durRaw);
       rec.durationMs = rec.latencyMs;
+      rec.speedApprox = true;
     }
     const cost = costForUsage(rec.modelResolved || rec.model, rec, { settings });
     rec.costCny = cost.total;

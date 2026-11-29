@@ -7,7 +7,7 @@
  * 因此合并逻辑独立于 store.js 放在这里,消费 store 的查询结果骨架。
  */
 
-const { dayKey } = require("./aggregate");
+const { dayKey, timingAverages, recordTiming, foldTiming, TIMING_SUM_KEYS } = require("./aggregate");
 const { newBucket, foldRecordInto } = require("./buckets");
 const { applyAssumedCacheToAggregate } = require("./assumed-cache");
 const { costForUsage } = require("./pricing");
@@ -46,7 +46,7 @@ function peerMatchesResolved(record, resolved) {
  * 小时分桶并入 hourly/hourlyByTool,保证排行榜与折线图同口径。
  * sinceMs 也用于按记录时间过滤;对端按 std 档估算缓存节省。
  */
-const { parseListParam, matchesList } = require("./list-filter");
+const { parseListParam, matchesList, resolveDeviceScope } = require("./list-filter");
 const { isToolHidden } = require("./tool-visibility");
 
 function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, tool, workspace, model, resolved, fxRate, customPrices, hiddenTools = [] }) {
@@ -75,7 +75,19 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
   });
   if (!rows.length) return null;
 
-  const zero = () => ({ requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0, costCny: 0, credits: 0, totalTokens: 0, cacheSavedCny: 0 });
+  const zero = () => ({
+    requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0,
+    costCny: 0, credits: 0, totalTokens: 0, cacheSavedCny: 0,
+    durMs: 0, ftMs: 0, latMs: 0,
+    timedOut: 0, durReqs: 0, speedExactReqs: 0, ftReqs: 0, ttftExactReqs: 0, latReqs: 0,
+  });
+  const seedLegacyTiming = (row) => {
+    if (!row) return;
+    if (row.timedOut == null && (row.durMs || 0) > 0) row.timedOut = row.output || 0;
+    if (row.durReqs == null && (row.durMs || 0) > 0) row.durReqs = row.requests || 0;
+    if (row.ftReqs == null && (row.ftMs || 0) > 0) row.ftReqs = row.requests || 0;
+    if (row.latReqs == null && (row.latMs || 0) > 0) row.latReqs = row.requests || 0;
+  };
   const hitRate = usageHitRate;
   // 对端记录不带计价档位,按标准档估算缓存节省(仅影响分时计价类模型)。
   const { priceForCell } = require("./pricing");
@@ -101,6 +113,7 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
     const requests = Number.isFinite(Number(r.requests)) ? Number(r.requests) : 1;
     const tokens = (r.inputOther || 0) + (r.output || 0) + (r.inputCacheRead || 0) + (r.inputCacheCreation || 0);
     const saved = savedFor(r);
+    const tm = recordTiming(r);
     const add = (target) => {
       target.requests += requests;
       target.inputOther += r.inputOther || 0;
@@ -111,6 +124,7 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
       target.cacheSavedCny = (target.cacheSavedCny || 0) + saved;
       target.credits += r.credits || 0;
       target.totalTokens += tokens;
+      foldTiming(target, tm);
     };
     add(acc);
     devices.add(r.device);
@@ -167,14 +181,17 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
     add(byModelDay.get(md));
   }
 
+  seedLegacyTiming(result.totals);
   for (const key of Object.keys(acc)) result.totals[key] = (result.totals[key] || 0) + acc[key];
   result.totals.cacheHitRate = hitRate(result.totals);
 
   const dailyMap = new Map((result.daily || []).map((row) => [row.date, row]));
   for (const [date, t] of byDay) {
     const row = dailyMap.get(date) || { date, ...zero() };
+    seedLegacyTiming(row);
     for (const key of Object.keys(zero())) row[key] = (row[key] || 0) + t[key];
     row.cacheHitRate = hitRate(row);
+    Object.assign(row, timingAverages(row));
     dailyMap.set(date, row);
   }
   result.daily = [...dailyMap.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
@@ -189,6 +206,7 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
       toolMap.set(id, t);
       continue;
     }
+    seedLegacyTiming(row);
     for (const key of Object.keys(zero())) row[key] = (row[key] || 0) + t[key];
     row.cacheHitRate = hitRate(row);
   }
@@ -298,6 +316,7 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
       t.tool = t.tools[0] || t.tool;
       delete t._toolTokens;
       t.cacheHitRate = hitRate(t);
+      Object.assign(t, timingAverages(t));
       modelMap.set(mk, t);
       continue;
     }
@@ -311,10 +330,12 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
     for (const [id, n] of Object.entries(t._toolTokens || {})) {
       combinedTokens[id] = (combinedTokens[id] || 0) + n;
     }
-    for (const key of ["requests", "inputOther", "output", "inputCacheRead", "inputCacheCreation", "costCny", "credits", "totalTokens", "estReq", "cacheSavedCny"]) {
+    seedLegacyTiming(row);
+    for (const key of ["requests", "inputOther", "output", "inputCacheRead", "inputCacheCreation", "costCny", "credits", "totalTokens", "estReq", "cacheSavedCny", ...TIMING_SUM_KEYS]) {
       row[key] = (row[key] || 0) + (t[key] || 0);
     }
     row.cacheHitRate = hitRate(row);
+    Object.assign(row, timingAverages(row));
     if (t.costEstimated) row.costEstimated = true;
     if (!row.priceId && t.priceId) row.priceId = t.priceId;
     const ranked = Object.entries(combinedTokens).sort((a, b) => b[1] - a[1]);
@@ -400,10 +421,16 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
       costForUsage(m.modelResolved || m.model, m, {
         settings: { fxRate, customPrices },
       }),
+    savedRateFor: (m) => {
+      const p = priceForCell(m.modelResolved || m.model, "std", { fxRate, customPrices });
+      return p && Number.isFinite(p.input) && Number.isFinite(p.cacheHit) ? p.input - p.cacheHit : 0;
+    },
   });
   for (const m of result.models) {
     if (m.cacheAssumed) m.cacheHitRate = hitRate(m);
   }
+  // 对端并入后请求数或耗时总和可能变化,必须按最新 totals 重算均值。
+  Object.assign(result.totals, timingAverages(result.totals));
   result.tools = [...toolById.values()].sort((a, b) => b.totalTokens - a.totalTokens);
   result.models.sort((a, b) => b.totalTokens - a.totalTokens);
 
@@ -537,6 +564,8 @@ function shapePeerRequestRow(r) {
     latencyMs: r.latencyMs ?? null,
     firstTokenMs: r.firstTokenMs ?? null,
     durationMs: r.durationMs ?? null,
+    ttftApprox: r.ttftApprox ?? null,
+    speedApprox: r.speedApprox ?? null,
     nativeId: r.nativeId || null,
     device: r.device || "peer",
     peer: true,
@@ -639,18 +668,20 @@ function mergePeerRequestDetail(result, peerRecords, opts = {}) {
     series: tools.map((t) => ({
       key: t.tool,
       values: dates.map((date) => (byToolDay.get(`${t.tool}\u0000${date}`) || zero()).totalTokens),
+      valuesCost: dates.map((date) => (byToolDay.get(`${t.tool}\u0000${date}`) || zero()).costCny),
     })),
   };
   const models = [...byModel.values()].sort((a, b) => b.totalTokens - a.totalTokens);
   result.models = models.map((m) => ({ ...m, cacheHitRate: hit(m) }));
+  const modelKey = (m) => String(m.modelResolved || m.model || "").toLowerCase();
   const top = models.slice(0, 8);
-  const topKeys = new Set(top.map((m) => m.modelResolved || m.model));
+  const topKeys = new Set(top.map(modelKey));
   result.dailyByModel = {
     dates,
     totals: result.dailyByTool.totals,
     series: [
       ...top.map((m) => {
-        const mk = m.modelResolved || m.model;
+        const mk = modelKey(m);
         return {
           key: mk,
           label: m.modelDisplay || m.model,
@@ -666,7 +697,7 @@ function mergePeerRequestDetail(result, peerRecords, opts = {}) {
             values: dates.map((date) => {
               let sum = 0;
               for (const m of models) {
-                const mk = m.modelResolved || m.model;
+                const mk = modelKey(m);
                 if (topKeys.has(mk)) continue;
                 sum += (byModelDay.get(`${mk}\u0000${date}`) || zero()).totalTokens;
               }
@@ -693,11 +724,17 @@ function mergeRecordsPage({
   hiddenTools = [],
   limit = 50,
   offset = 0,
+  // localPage 的全局起始偏移:device=all 时服务端从 0 取一扇窗（含 offset），
+  // device=local 时服务端直接取目标页（offset 起始）。行切片按相对偏移计算。
+  localPageOffset = 0,
 }) {
   const lim = Math.min(Math.max(1, limit | 0), 500);
   const off = Math.max(0, offset | 0);
-  const includeLocal = device === "all" || device === "local" || (typeof device === "string" && device.includes("local"));
-  const includePeer = device !== "local";
+  const deviceScope = Array.isArray(device)
+    ? resolveDeviceScope(device.join(","))
+    : resolveDeviceScope(device);
+  const includeLocal = deviceScope.includeLocal;
+  const includePeer = deviceScope.peerDevice !== null;
   const peer = includePeer
     ? filterPeerRequestRows(peerRecords, { device, fromMs, toMs, tool, model, resolved, workspace, hiddenTools }).map(shapePeerRequestRow)
     : [];
@@ -718,10 +755,14 @@ function mergeRecordsPage({
     peer: false,
   }));
   const localTotal = (localPage && localPage.total) || 0;
+  // 相对 localRows 窗口起点的切片位（负值 → 从窗口头开始，clamp 到 0）
+  const relOff = Math.max(0, off - Math.max(0, localPageOffset | 0));
 
   if (!includePeer || !peer.length) {
+    // 无对端:localRows 即全部匹配行（device=all 时窗口从全局 0 起）,
+    // 必须按全局 offset 切片——此前固定 slice(0, lim) 使第 N 页永远返回第 1 页。
     return {
-      rows: localRows.slice(0, lim),
+      rows: localRows.slice(relOff, relOff + lim),
       total: localTotal,
       limit: lim,
       offset: off,
@@ -731,6 +772,8 @@ function mergeRecordsPage({
 
   const merged = [...localRows, ...peer].sort((a, b) => (Number(b.time) || 0) - (Number(a.time) || 0));
   return {
+    // 本地窗口 [localPageOffset, localPageOffset+len) + 对端行混排;off+lim ≤
+    // 窗口终点时精确，更深的页依赖服务端 fetchLimit 覆盖（见 server.js）。
     rows: merged.slice(off, off + lim),
     total: localTotal + peer.length,
     limit: lim,

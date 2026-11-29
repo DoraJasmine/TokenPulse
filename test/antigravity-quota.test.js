@@ -22,8 +22,11 @@ function tmpDir() {
 }
 
 test("daemon folder resolves under .gemini/antigravity", () => {
-  assert.equal(daemonFolder("C:\\Users\\A\\.gemini"), path.join("C:\\Users\\A\\.gemini", "antigravity", "daemon"));
-  assert.equal(daemonFolder("C:\\Users\\A\\.gemini\\antigravity"), path.join("C:\\Users\\A\\.gemini\\antigravity", "daemon"));
+  const root = tmpDir();
+  const geminiRoot = path.join(root, ".gemini");
+  const agRoot = path.join(geminiRoot, "antigravity");
+  assert.equal(daemonFolder(geminiRoot), path.join(geminiRoot, "antigravity", "daemon"));
+  assert.equal(daemonFolder(agRoot), path.join(agRoot, "daemon"));
 });
 
 test("readLanguageServers skips incomplete hub files", () => {
@@ -185,12 +188,23 @@ test("getAntigravityQuota talks to a live local hub", async () => {
   }
 });
 
+function deadPid() {
+  for (let pid = 999_999; pid > 900_000; pid -= 1) {
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err && err.code === "ESRCH") return pid;
+    }
+  }
+  return 2_147_483_647;
+}
+
 test("getAntigravityQuota reports hub_not_running when pid is dead", async () => {
   const root = tmpDir();
   const daemon = path.join(root, "antigravity", "daemon");
   fs.mkdirSync(daemon, { recursive: true });
   fs.writeFileSync(path.join(daemon, "hub_9.json"), JSON.stringify({
-    pid: 1,
+    pid: deadPid(),
     httpsPort: 0,
     httpPort: 9,
     csrfToken: "dead",

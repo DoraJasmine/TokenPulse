@@ -12,6 +12,7 @@ const { collect } = require("../src/collect");
 const { parseUsageBody } = require("../src/quota");
 const { aggregate, aggregateByTool } = require("../src/aggregate");
 const { toolMeta } = require("../src/tools/base");
+const { createTempHome, isolateTools, makeRecord } = require("./helpers/env");
 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "aum-test-"));
@@ -64,7 +65,7 @@ test("zcode provider: session join attributes usage to workspace directories", (
     input_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER,
     cache_creation_input_tokens INTEGER, cache_read_input_tokens INTEGER,
     computed_total_tokens INTEGER, started_at INTEGER, status TEXT)`);
-  db.prepare("INSERT INTO session VALUES (?, ?)").run("s1", "D:\proj\alpha");
+  db.prepare("INSERT INTO session VALUES (?, ?)").run("s1", "D:\\proj\\alpha");
   const ins = db.prepare(
     "INSERT INTO model_usage (session_id, model_id, input_tokens, output_tokens, reasoning_tokens, cache_creation_input_tokens, cache_read_input_tokens, computed_total_tokens, started_at, status) VALUES (?, 'm', 100, 10, 0, 0, 0, 110, ?, 'ok')"
   );
@@ -74,14 +75,26 @@ test("zcode provider: session join attributes usage to workspace directories", (
   const out = zcode.scan(home);
   assert.strictEqual(out.records.length, 2);
   const attributed = out.records.find((r) => r.session === "s1");
-  assert.strictEqual(attributed.project, "D:\proj\alpha");
+  assert.strictEqual(attributed.project, "D:\\proj\\alpha");
   const orphan = out.records.find((r) => r.session === "s2");
   assert.strictEqual(orphan.project, null);
 });
 
-test("collect: merges providers, every record has a tool field", () => {
+test("collect: merges providers, every record has a tool field", (t) => {
+  createTempHome(t, { prefix: "aum-collect-" });
+  const now = Date.now();
+  isolateTools(t, {
+    "kimi-code": [
+      makeRecord({ tool: "kimi-code", time: now - 1000 }),
+      makeRecord({ tool: "kimi-code", time: now - 3000 }),
+    ],
+    dsh: [
+      makeRecord({ tool: "dsh", time: now - 2000 }),
+    ],
+  });
   const { records, tools } = collect({ force: true });
-  assert.ok(Array.isArray(tools) && tools.length >= 1);
+  assert.ok(Array.isArray(tools) && tools.length >= 2);
+  assert.strictEqual(records.length, 3);
   for (const r of records) {
     assert.ok(r.tool, "record missing tool");
     assert.ok(Number.isFinite(r.time));

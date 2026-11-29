@@ -259,6 +259,8 @@ function resolvePendingTiming(pending, chain, apiRequests, timings) {
     const diff = Math.round(t.endMs - startMs);
     if (diff < MIN_LATENCY_MS || diff > MAX_LATENCY_MS) continue;
     rec.latencyMs = diff;
+    rec.durationMs = diff;
+    rec.speedApprox = true;
     if (t.firstOutputMs != null) {
       const ft = Math.round(t.firstOutputMs - startMs);
       if (ft > 0 && ft <= diff) {

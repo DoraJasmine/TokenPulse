@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fmtTokensCompact, fmtMoney } from "@/format";
 import { cn } from "@/lib/utils";
 import { nearestIndex, nearestOnPolylines } from "@/components/chart-geometry.mjs";
@@ -26,9 +26,6 @@ const LINE_HIT_PX = 18;
 /** 透明加宽描边，便于沿曲线命中（visx 惯用手法） */
 const LINE_HIT_STROKE = 22;
 const CHART_MODE_KEY = "dora-home-chart-mode";
-
-/** @deprecated 使用 `@/lib/palette` TOOL_COLORS；保留导出以免旧引用断裂。 */
-export const CHART_COLORS = TOOL_COLORS;
 
 function chartColor(key, fallback, index = 0) {
   return paletteChartColor(key, fallback, index);
@@ -168,6 +165,7 @@ export function ProviderAreaChart({
   }, []);
 
   const n = (labels || []).length;
+  const seriesKeySig = useMemo(() => (series || []).map((s) => s.key).join("\u0000"), [series]);
   const fmtValue = metric === "cost" ? (v) => fmtMoney(v, money) : fmtTokensCompact;
 
   const allSeries = useMemo(
@@ -313,6 +311,14 @@ export function ProviderAreaChart({
   };
 
   const hi = hover != null ? hover : null;
+  // 数据集变化(切范围/指标/维度)后旧的聚焦与悬停可能指向已消失的系列:
+  // 重置,避免整图长期变暗(且无清除入口)与 x=0 幽灵十字线。
+  useEffect(() => {
+    setFocusKey(null);
+    setHover(null);
+    setHoverSeries(null);
+  }, [seriesKeySig, n]);
+
   const activeKey = focusKey || hoverSeries;
   const tooltipLeftPx = hi != null && geometry ? geometry.xs[hi] : null;
   const flip = tooltipLeftPx != null && tooltipLeftPx > 260;

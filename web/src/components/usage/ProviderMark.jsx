@@ -1,6 +1,6 @@
 import React from "react";
-import { cn } from "@/lib/utils";
 import { TOOL_COLORS } from "@/lib/palette";
+import { BrandMark } from "@/components/usage/BrandMark";
 
 /**
  * 工具图标（按 AI 编码工具区分，不是模型供应商）。
@@ -18,16 +18,6 @@ const TOOL_ASSETS = {
   cursor: "tools/cursor.png",
   antigravity: "tools/antigravity.png",
 };
-
-function toolAssetUrl(tool) {
-  const rel = TOOL_ASSETS[tool];
-  if (!rel) return null;
-  const base = import.meta.env.BASE_URL || "./";
-  // `./tools/...` resolves against the current SPA path, so /usage and /quota
-  // become /usage/tools/... (404 → blank marks). Prefer site-root absolute.
-  if (base === "./" || base === "." || base === "") return `/${rel}`;
-  return `${base.endsWith("/") ? base : `${base}/`}${rel}`;
-}
 
 /** 各工具单色 path，viewBox 0 0 24 24（无真实资产时回退）。 */
 const TOOL_PATHS = {
@@ -64,60 +54,17 @@ function monogramChar(tool, label) {
  * @param {string} [model] 保留参数以兼容旧调用，不再参与图标选择
  */
 export function ProviderMark({ tool, model: _model, label, color, size = 16, className, title }) {
-  const asset = tool ? toolAssetUrl(tool) : null;
-  const path = tool ? TOOL_PATHS[tool] : null;
-  const fill = color || TOOL_COLORS[tool] || "currentColor";
-
-  if (asset) {
-    return (
-      <img
-        src={asset}
-        alt=""
-        width={size}
-        height={size}
-        draggable={false}
-        className={cn("shrink-0 rounded-[4px] object-contain", className)}
-        style={{ width: size, height: size }}
-        aria-hidden={!title}
-        title={title}
-      />
-    );
-  }
-
-  if (path) {
-    return (
-      <svg
-        viewBox="0 0 24 24"
-        width={size}
-        height={size}
-        className={cn("shrink-0", className)}
-        fill={fill}
-        aria-hidden={!title}
-        role={title ? "img" : undefined}
-      >
-        {title ? <title>{title}</title> : null}
-        <path d={path} />
-      </svg>
-    );
-  }
-
   return (
-    <span
-      className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-[5px] font-semibold text-white ring-1 ring-black/10 dark:ring-white/15",
-        className
-      )}
-      style={{
-        width: size,
-        height: size,
-        fontSize: Math.max(9, Math.round(size * 0.58)),
-        background: fill === "currentColor" ? "#94a3b8" : fill,
-      }}
-      aria-hidden={!title}
-      role={title ? "img" : undefined}
+    <BrandMark
+      asset={tool ? TOOL_ASSETS[tool] : null}
+      path={tool ? TOOL_PATHS[tool] : null}
+      letter={monogramChar(tool, label)}
+      color={color || TOOL_COLORS[tool] || "currentColor"}
+      size={size}
+      className={className}
+      monogramClassName="rounded-[5px] ring-1 ring-black/10 dark:ring-white/15"
+      fontScale={0.58}
       title={title}
-    >
-      {monogramChar(tool, label)}
-    </span>
+    />
   );
 }

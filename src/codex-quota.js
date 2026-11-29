@@ -27,7 +27,9 @@ const CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const MIN_INTERVAL_MS = 60_000;
 const TIMEOUT_MS = 8_000;
 
-const DEFAULT_CACHE_FILE = path.join(os.homedir(), ".doramonitor", "codex-quota.json");
+function defaultCacheFile() {
+  return path.join(os.homedir(), ".doramonitor", "codex-quota.json");
+}
 
 /** home -> last network attempt (epoch ms). force bypasses. */
 const lastAttempt = new Map();
@@ -37,7 +39,7 @@ function unavailable(reason) {
 }
 
 /** Last successfully polled snapshot, or null. */
-function readCachedCodexQuota(cacheFile = DEFAULT_CACHE_FILE) {
+function readCachedCodexQuota(cacheFile = defaultCacheFile()) {
   try {
     const q = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
     if (!q || q.available !== true || !Array.isArray(q.windows) || !q.windows.length) return null;
@@ -172,7 +174,7 @@ function persist(cacheFile, quota) {
  * Never throws: failure returns the persisted snapshot, else an unavailable
  * payload. `fetchImpl`/`cacheFile` are injectable for tests.
  */
-async function getCodexQuota(home, { force = false, fetchImpl = fetch, cacheFile = DEFAULT_CACHE_FILE } = {}) {
+async function getCodexQuota(home, { force = false, fetchImpl = fetch, cacheFile = defaultCacheFile() } = {}) {
   const cached = readCachedCodexQuota(cacheFile);
   const last = lastAttempt.get(home) || 0;
   if (!force && Date.now() - last < MIN_INTERVAL_MS) {
@@ -202,4 +204,9 @@ async function getCodexQuota(home, { force = false, fetchImpl = fetch, cacheFile
   }
 }
 
-module.exports = { getCodexQuota, readCachedCodexQuota, codexAccountKey, DEFAULT_CACHE_FILE };
+module.exports = {
+  getCodexQuota,
+  readCachedCodexQuota,
+  codexAccountKey,
+  get DEFAULT_CACHE_FILE() { return defaultCacheFile(); },
+};

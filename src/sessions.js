@@ -458,9 +458,11 @@ const PREVIEW_MAX_LINES = 8000;
 function clipText(s, max = PREVIEW_MAX_CHARS) {
   // Strip NULs and lone surrogates so JSON.stringify never emits invalid UTF-8/JSON.
   let t = String(s || "")
+    // eslint-disable-next-line no-control-regex
     .replace(/\u0000/g, "")
     .replace(/[\uD800-\uDFFF]/g, "\uFFFD")
     // collapse extreme control chars except \n \t
+    // eslint-disable-next-line no-control-regex
     .replace(/[\u0001-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
   if (t.length <= max) return t;
   return t.slice(0, max) + "…";
@@ -473,7 +475,6 @@ function extractTextParts(content) {
   for (const p of content) {
     if (!p || typeof p !== "object") continue;
     if (typeof p.text === "string") parts.push(p.text);
-    else if (p.type === "text" && typeof p.text === "string") parts.push(p.text);
   }
   return parts.join("\n");
 }

@@ -1,5 +1,6 @@
 "use strict";
 
+const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -40,6 +41,7 @@ const ENTRY_DETAIL_KEYS = ["detail", "usage", "quota"];
 const ENTRY_WINDOW_KEYS = ["window", "period", "rateLimit", "rate_limit"];
 
 const cache = new Map();
+const inflightRefresh = new Map();
 
 function credentialsPath(home) {
   return path.join(home, "credentials", "kimi-code.json");
@@ -64,6 +66,14 @@ function readCredentials(home) {
  * failure the caller sees the refresh error and local stats keep working.
  */
 async function refreshAccessToken(home) {
+  const key = path.resolve(String(home || ""));
+  if (inflightRefresh.has(key)) return inflightRefresh.get(key);
+  const task = refreshAccessTokenOnce(home).finally(() => inflightRefresh.delete(key));
+  inflightRefresh.set(key, task);
+  return task;
+}
+
+async function refreshAccessTokenOnce(home) {
   const creds = readCredentials(home);
   if (!creds.refreshToken) {
     return { ok: false, reason: "no_credentials" };
@@ -73,16 +83,15 @@ async function refreshAccessToken(home) {
     refresh_token: creds.refreshToken,
     client_id: OAUTH_CLIENT_ID,
   });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     const resp = await fetch(TOKEN_URL, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: body.toString(),
       signal: controller.signal,
     });
-    clearTimeout(timer);
     if (!resp.ok) {
       return { ok: false, reason: `refresh_http_${resp.status}` };
     }
@@ -120,6 +129,8 @@ async function refreshAccessToken(home) {
     return { ok: true, accessToken };
   } catch (err) {
     return { ok: false, reason: String((err && err.message) || err) };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -241,27 +252,40 @@ function parseUsageBody(body) {
  * endpoint accepts it as the Bearer token, so the response parses through
  * the regular usage-window pipeline. No refresh, no credentials file.
  */
-async function fetchQuotaWithApiKey(apiKey, base) {
+async function fetchUsagesWithBearer(token) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     const resp = await fetch(USAGES_URL, {
-      headers: { Authorization: `Bearer ${apiKey}` },
+      headers: { Authorization: `Bearer ${token}` },
       signal: controller.signal,
     });
-    clearTimeout(timer);
-    if (!resp.ok) return { ...base, available: false, reason: `http_${resp.status}`, source: "api-key", windows: [] };
+    if (!resp.ok) return { ok: false, status: resp.status, reason: `http_${resp.status}` };
     const body = await resp.json();
-    const windows = parseUsageBody(body);
-    return { ...base, available: windows.length > 0, reason: windows.length ? null : "empty", source: "api-key", windows };
+    return { ok: true, windows: parseUsageBody(body) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchQuotaWithApiKey(apiKey, base) {
+  try {
+    const res = await fetchUsagesWithBearer(apiKey);
+    if (!res.ok) return { ...base, available: false, reason: res.reason, source: "api-key", windows: [] };
+    return { ...base, available: res.windows.length > 0, reason: res.windows.length ? null : "empty", source: "api-key", windows: res.windows };
   } catch (err) {
     return { ...base, available: false, reason: String((err && err.message) || err), source: "api-key", windows: [] };
   }
 }
 
+function apiKeyFingerprint(key) {
+  return crypto.createHash("sha256").update(key).digest("hex").slice(0, 12);
+}
+
 async function fetchQuota(home, { force = false, accountKey = "kimi:default", apiKey = null } = {}) {
   const now = Date.now();
-  const cacheKey = `${apiKey ? `apikey:${apiKey.slice(-6)}` : credentialsPath(home)}:${accountKey}`;
+  const key = String(apiKey || "").trim();
+  const cacheKey = `${key ? `apikey:${apiKeyFingerprint(key)}` : credentialsPath(home)}:${accountKey}`;
   const cached = cache.get(cacheKey);
   if (!force && cached && now - cached.fetchedAt < CACHE_TTL_MS) return cached.payload;
   const store = (payload) => {
@@ -276,31 +300,31 @@ async function fetchQuota(home, { force = false, accountKey = "kimi:default", ap
   const base = { fetchedAt: new Date(now).toISOString(), tool: "kimi-code", accountKey };
 
   // API key beats OAuth credentials — no 15-minute expiry, no refresh dance.
-  const key = String(apiKey || "").trim();
   if (key) return store(await fetchQuotaWithApiKey(key, base));
 
   let creds = readAccessTokenForCall(home);
   if (!creds) return store({ ...base, available: false, reason: "no_credentials", windows: [] });
 
+  let refreshedThisCall = false;
   // Short-lived (~15 min) token: refresh when expired or about to expire.
   if (creds.expiresAt && creds.expiresAt < nowSec + 30) {
     const refreshed = await refreshAccessToken(home);
     if (!refreshed.ok) return store({ ...base, available: false, reason: refreshed.reason, windows: [] });
     creds = { token: refreshed.accessToken, expiresAt: nowSec + 900 };
+    refreshedThisCall = true;
   }
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    const resp = await fetch(USAGES_URL, {
-      headers: { Authorization: `Bearer ${creds.token}` },
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!resp.ok) return store({ ...base, available: false, reason: `http_${resp.status}`, windows: [] });
-    const body = await resp.json();
-    const windows = parseUsageBody(body);
-    return store({ ...base, available: windows.length > 0, reason: windows.length ? null : "empty", windows });
+    let res = await fetchUsagesWithBearer(creds.token);
+    // If expires_at was missing or token was revoked early server-side, refresh once on 401.
+    if (!res.ok && res.status === 401 && !refreshedThisCall) {
+      const refreshed = await refreshAccessToken(home);
+      if (refreshed.ok) {
+        res = await fetchUsagesWithBearer(refreshed.accessToken);
+      }
+    }
+    if (!res.ok) return store({ ...base, available: false, reason: res.reason, windows: [] });
+    return store({ ...base, available: res.windows.length > 0, reason: res.windows.length ? null : "empty", windows: res.windows });
   } catch (err) {
     return store({ ...base, available: false, reason: String((err && err.message) || err), windows: [] });
   }
