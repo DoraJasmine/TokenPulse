@@ -715,3 +715,44 @@ test("regression: timing averages exclude untimed outputs (zcode+dsh) and track 
   assert.equal(mixedPrecision.totals.speedApprox, true);
   assert.equal(Math.round(mixedPrecision.totals.avgSpeed), 120);
 });
+
+test("regression: custom [from, to) bounds filter /api/usage/query and /api/usage/records to the minute", async (t) => {
+  assert.ok(store.open());
+  const d0 = new Date(2026, 10, 23, 10, 0, 0, 0).getTime();
+  const dMid = new Date(2026, 10, 25, 14, 30, 0, 0).getTime();
+  const dLate = new Date(2026, 10, 25, 18, 0, 0, 0).getTime();
+  store.ingestTool({
+    tool: "codex",
+    home: path.join(tmp, "custom-bounds-home"),
+    records: [
+      rec({ tool: "codex", time: d0, model: "m-custom-1", modelResolved: "m-custom-1", inputOther: 100, output: 10, session: "cs1", nativeId: "cb1" }),
+      rec({ tool: "codex", time: dMid, model: "m-custom-2", modelResolved: "m-custom-2", inputOther: 200, output: 20, session: "cs2", nativeId: "cb2" }),
+      rec({ tool: "codex", time: dLate, model: "m-custom-3", modelResolved: "m-custom-3", inputOther: 400, output: 40, session: "cs3", nativeId: "cb3" }),
+    ],
+    events: [],
+    force: true,
+  });
+
+  const { createServer } = require("../src/server");
+  const server = createServer(null);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  // Include dMid (14:30), exclude d0 (earlier) and dLate (18:00)
+  const fromMs = new Date(2026, 10, 25, 0, 0, 0, 0).getTime();
+  const toMs = new Date(2026, 10, 25, 16, 0, 0, 0).getTime();
+  const qRes = await fetch(`${base}/api/usage/query?tool=codex&device=local&from=${fromMs}&to=${toMs}`);
+  assert.equal(qRes.status, 200);
+  const qBody = await qRes.json();
+  assert.equal(qBody.totals.requests, 1);
+  assert.equal(qBody.totals.inputOther, 200);
+  assert.equal(qBody.models.length, 1);
+  assert.equal(qBody.models[0].model, "m-custom-2");
+
+  const rRes = await fetch(`${base}/api/usage/records?tool=codex&device=local&from=${fromMs}&to=${toMs}`);
+  assert.equal(rRes.status, 200);
+  const rBody = await rRes.json();
+  assert.deepEqual(rBody.rows.map((r) => r.model), ["m-custom-2"]);
+});

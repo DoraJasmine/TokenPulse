@@ -49,10 +49,11 @@ function peerMatchesResolved(record, resolved) {
 const { parseListParam, matchesList, resolveDeviceScope } = require("./list-filter");
 const { isToolHidden } = require("./tool-visibility");
 
-function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, tool, workspace, model, resolved, fxRate, customPrices, hiddenTools = [] }) {
+function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, untilMs = null, tool, workspace, model, resolved, fxRate, customPrices, hiddenTools = [] }) {
   // Day-aggregate peer merge has no per-request workspace; concrete peer:ws
   // filters use mergePeerRequestDetail instead.
   if (!result || (workspace && workspace !== "all")) return null;
+  const hourlyWindow = Boolean(sinceMs && (!untilMs || untilMs - sinceMs <= 48 * 3600_000));
   const toolList = parseListParam(tool);
   const modelList = parseListParam(model);
   const resolvedList = parseListParam(resolved);
@@ -65,6 +66,7 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
     }
     if (isToolHidden(hiddenTools, r.device || "local", r.tool)) return false;
     if (sinceMs && Number(r.time || 0) < sinceMs) return false;
+    if (untilMs && Number(r.time || 0) >= untilMs) return false;
     const day = dayKey(r.time);
     if (startDay && day < startDay) return false;
     if (endDay && day > endDay) return false;
@@ -144,7 +146,7 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
     add(byToolDay.get(tk));
 
     // 滚动窗口内按本地小时分桶(与 store 的 day+hour 单元同构)
-    if (sinceMs) {
+    if (hourlyWindow) {
       const hh = String(new Date(Number(r.time) || 0).getHours()).padStart(2, "0");
       const hk = `${day}\u0000${hh}`;
       if (!byHourPeer.has(hk)) byHourPeer.set(hk, zero());

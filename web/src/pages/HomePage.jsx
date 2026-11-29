@@ -86,9 +86,10 @@ async function loadLimitsEntries(t) {
 }
 
 function prefsFromShared(shared) {
+  const sharedRange = shared.range || "7d";
   return {
     metric: shared.homeMetric || "tokens",
-    range: shared.range || "7d",
+    range: sharedRange === "custom" ? "7d" : sharedRange,
     devices: shared.devices || [],
     tools: shared.tools || [],
   };

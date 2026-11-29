@@ -15,6 +15,9 @@ const DEFAULTS = {
   models: [],
   day: null,
   homeMetric: "tokens",
+  customFrom: null,  // epoch ms (custom range start)
+  customTo: null,    // epoch ms (custom range end, exclusive upper bound)
+  customLiveEnd: false,
 };
 
 function asStringArray(v) {
@@ -97,6 +100,9 @@ export function loadFilterPrefs() {
     workspaces: asStringArray(workspaces),
     models: asStringArray(models),
     day: typeof raw.day === "string" ? raw.day : null,
+    customFrom: typeof raw.customFrom === "number" ? raw.customFrom : null,
+    customTo: typeof raw.customTo === "number" ? raw.customTo : null,
+    customLiveEnd: Boolean(raw.customLiveEnd),
     homeMetric: ["cost", "tokens", "limits"].includes(raw.homeMetric || home.metric)
       ? raw.homeMetric || home.metric
       : DEFAULTS.homeMetric,
@@ -130,6 +136,15 @@ export function patchFilterPrefs(partial) {
   }
   if (partial.day !== undefined) {
     next.day = typeof partial.day === "string" ? partial.day : null;
+  }
+  if (partial.customFrom !== undefined) {
+    next.customFrom = typeof partial.customFrom === "number" ? partial.customFrom : null;
+  }
+  if (partial.customTo !== undefined) {
+    next.customTo = typeof partial.customTo === "number" ? partial.customTo : null;
+  }
+  if (partial.customLiveEnd !== undefined) {
+    next.customLiveEnd = Boolean(partial.customLiveEnd);
   }
   try {
     localStorage.setItem(FILTER_PREFS_KEY, JSON.stringify(next));

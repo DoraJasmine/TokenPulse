@@ -236,3 +236,29 @@ test("frontend components: SpeedValue renders = / ≈ prefix and small tok/s uni
   assert.ok(exactHtml.includes("=36.2"), exactHtml);
   assert.ok(exactHtml.includes("tok/s") && exactHtml.includes("text-[10px]"), exactHtml);
 });
+
+test("frontend components: CustomRangePicker renders presets, datetime inputs, and calendar", () => {
+  const { messages } = bundleWebEntry("i18n.js");
+  const t = (k) => messages.zh[k] || k;
+  const { CustomRangePicker } = bundleWebEntry("components/usage/CustomRangePicker.jsx");
+  const from = new Date(2026, 10, 23, 0, 0, 0, 0).getTime();
+  const to = new Date(2026, 10, 29, 15, 52, 0, 0).getTime();
+  const html = renderToStaticMarkup(
+    React.createElement(CustomRangePicker, {
+      t,
+      locale: "zh",
+      range: "custom",
+      customFrom: from,
+      customTo: to,
+      liveEnd: false,
+      onConfirm: () => {},
+      onCancel: () => {},
+    })
+  );
+  assert.ok(html.includes("近 14 天"), html);
+  assert.ok(html.includes("支持日期与时间"), html);
+  assert.ok(html.includes("2026/11/23") && html.includes("00:00"), html);
+  assert.ok(html.includes("2026/11/29") && html.includes("15:51"), html);
+  assert.ok(html.includes("结束时间跟随当前时刻"), html);
+  assert.ok(html.includes("2026年11月"), html);
+});

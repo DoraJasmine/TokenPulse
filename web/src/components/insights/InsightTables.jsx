@@ -35,6 +35,9 @@ export function InsightTables({
   locale,
   moneyCfg,
   range,
+  customFrom = null,
+  customTo = null,
+  liveEnd = false,
   tool,
   device,
   workspace,
@@ -57,12 +60,13 @@ export function InsightTables({
 
   useEffect(() => {
     setPage(1);
-  }, [range, tool, device, workspace, modelFilter, dayFilter, pageSize]);
+  }, [range, customFrom, customTo, liveEnd, tool, device, workspace, modelFilter, dayFilter, pageSize]);
 
   useEffect(() => {
     if (tab !== "logs") return undefined;
     let alive = true;
-    const { from, to } = rangeBounds(range, Date.now(), dayFilter);
+    const customRange = range === "custom" && customFrom != null ? { from: customFrom, to: customTo, liveEnd } : null;
+    const { from, to } = rangeBounds(range, Date.now(), dayFilter, customRange);
     const offset = (page - 1) * pageSize;
     setLogState((s) => ({ ...s, loading: true, error: null }));
     fetchUsageRecords({
@@ -102,7 +106,7 @@ export function InsightTables({
     return () => {
       alive = false;
     };
-  }, [tab, page, pageSize, range, tool, device, workspace, modelFilter, dayFilter, t]);
+  }, [tab, page, pageSize, range, customFrom, customTo, liveEnd, tool, device, workspace, modelFilter, dayFilter, t]);
 
   const logPages = Math.max(1, Math.ceil((logState.total || 0) / pageSize));
   const safePage = Math.min(page, logPages);

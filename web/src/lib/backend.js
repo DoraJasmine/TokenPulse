@@ -155,10 +155,12 @@ export async function fetchUsageRecords(params = {}) {
 }
 
 /** GET /api/usage/peer-workspaces — hashed peer workspace daily totals (FP-06) */
-export async function fetchPeerWorkspaces(device = "all", tool = "all", range = "all") {
+export async function fetchPeerWorkspaces(device = "all", tool = "all", range = "all", { from, to } = {}) {
   const qs = new URLSearchParams({ device });
   if (tool && tool !== "all") qs.set("tool", tool);
-  if (range && range !== "all") qs.set("range", range);
+  if (from != null) qs.set("from", String(from));
+  if (to != null) qs.set("to", String(to));
+  if (from == null && to == null && range && range !== "all") qs.set("range", range);
   return httpJson(`/api/usage/peer-workspaces?${qs.toString()}`);
 }
 

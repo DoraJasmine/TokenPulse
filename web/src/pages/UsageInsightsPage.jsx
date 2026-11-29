@@ -55,6 +55,7 @@ import {
   RANGE_PRESETS,
   CHART_MAX_DAYS,
   chartDaysForRange,
+  fmtCustomRangeLabel,
   sliceChartBundle,
   sliceDailyRows,
 } from "@/lib/time-range";
@@ -87,6 +88,10 @@ export function UsageInsightsPage({
   error,
   range,
   setRange,
+  customFrom = null,
+  customTo = null,
+  liveEnd = false,
+  setCustomRange,
   tool,
   device,
   toolsSel,
@@ -135,9 +140,23 @@ export function UsageInsightsPage({
   const insightsActive = !!storeEnabled;
   const hasPeers = (data?.sync?.peers || 0) > 0;
 
+  const liveTick = range === "custom" && liveEnd ? agoTick : 0;
+  const customToEffective = useMemo(() => {
+    if (range !== "custom" || customFrom == null) return null;
+    if (liveEnd) return Date.now() + 1;
+    return customTo || Date.now() + 1;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [range, customFrom, customTo, liveEnd, liveTick]);
+
+  const customQueryBounds = useMemo(() => {
+    if (range !== "custom" || customFrom == null) return null;
+    return { from: customFrom, to: customToEffective };
+  }, [range, customFrom, customToEffective]);
+
   const peerFetchRange = useMemo(() => {
     if (range === "all") return "90d";
     if (range === "24h" || range === "today") return "7d";
+    if (range === "custom") return "90d";
     return range;
   }, [range]);
 
@@ -182,7 +201,14 @@ export function UsageInsightsPage({
     const seq = ++usageSeq.current;
     setUsageLoading(true);
     setUsageError(null);
-    fetchUsageQuery({ range, tool: effectiveTool, workspace: wsFilter, model: modelFilter, device, perRange: 1 })
+    fetchUsageQuery({
+      ...(customQueryBounds || { range }),
+      tool: effectiveTool,
+      workspace: wsFilter,
+      model: modelFilter,
+      device,
+      perRange: 1,
+    })
       .then((d) => {
         if (seq === usageSeq.current) setUsageData(d);
       })
@@ -197,7 +223,7 @@ export function UsageInsightsPage({
       });
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [insightsActive, storeEnabled, range, effectiveTool, device, wsFilter, modelFilter, data?.scannedAt]);
+  }, [insightsActive, storeEnabled, range, customFrom, customToEffective, effectiveTool, device, wsFilter, modelFilter, data?.scannedAt]);
 
   const dayUsageSeq = useRef(0);
   useEffect(() => {
@@ -208,6 +234,7 @@ export function UsageInsightsPage({
     const seq = ++dayUsageSeq.current;
     fetchUsageQuery({
       day: dayFilter,
+      ...(customQueryBounds || {}),
       tool: effectiveTool,
       workspace: wsFilter,
       model: modelFilter,
@@ -220,12 +247,12 @@ export function UsageInsightsPage({
         if (seq === dayUsageSeq.current) setDayUsageData(null);
       });
     return undefined;
-  }, [insightsActive, dayFilter, effectiveTool, device, wsFilter, modelFilter, data?.scannedAt]);
+  }, [insightsActive, dayFilter, customQueryBounds, effectiveTool, device, wsFilter, modelFilter, data?.scannedAt]);
 
   useEffect(() => {
     setDayFilter(null);
     setRecentPage(1);
-  }, [range, effectiveTool, device, modelFilter]);
+  }, [range, customFrom, customTo, liveEnd, effectiveTool, device, modelFilter]);
 
   useEffect(() => {
     if (!storeEnabled || (!mergedDeviceView && device === "local")) {
@@ -233,14 +260,14 @@ export function UsageInsightsPage({
       return undefined;
     }
     let alive = true;
-    fetchPeerWorkspaces(peerDeviceParam, effectiveTool, peerFetchRange)
+    fetchPeerWorkspaces(peerDeviceParam, effectiveTool, peerFetchRange, customQueryBounds || {})
       .then((d) => alive && setPeerWs(d.rows || []))
       .catch(() => {});
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storeEnabled, peerDeviceParam, mergedDeviceView, device, effectiveTool, peerFetchRange, data?.scannedAt]);
+  }, [storeEnabled, peerDeviceParam, mergedDeviceView, device, effectiveTool, peerFetchRange, customFrom, customToEffective, data?.scannedAt]);
 
   useEffect(() => {
     // Local workspace list for panel when a workspace filter is active.
@@ -250,14 +277,20 @@ export function UsageInsightsPage({
       return undefined;
     }
     let alive = true;
-    fetchUsageQuery({ range, tool: effectiveTool, workspace: "all", model: modelFilter, device })
+    fetchUsageQuery({
+      ...(customQueryBounds || { range }),
+      tool: effectiveTool,
+      workspace: "all",
+      model: modelFilter,
+      device,
+    })
       .then((d) => alive && setWsRangeData(d))
       .catch(() => {});
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storeEnabled, device, mergedDeviceView, range, effectiveTool, modelFilter, wsActive, data?.scannedAt]);
+  }, [storeEnabled, device, mergedDeviceView, range, customFrom, customToEffective, effectiveTool, modelFilter, wsActive, data?.scannedAt]);
 
   const fmtDay = (ms) => {
     const d = new Date(ms);
@@ -317,19 +350,28 @@ export function UsageInsightsPage({
 
   const stats = data?.stats || { daily: [], models: [], recent: [] };
   const meta = data?.meta || {};
-  const insightHeatDays = Math.min(chartDaysForRange(range), CHART_MAX_DAYS);
+  const customRangeSpec = useMemo(
+    () =>
+      range === "custom" && customFrom != null
+        ? { from: customFrom, to: customToEffective, liveEnd }
+        : null,
+    [range, customFrom, customToEffective, liveEnd]
+  );
+  const insightHeatDays = Math.min(chartDaysForRange(range, customRangeSpec), CHART_MAX_DAYS);
   const insightRange = insightHeatDays <= 7 ? "7d" : "30d";
+  const heatEndMs = customRangeSpec
+    ? Math.max(customRangeSpec.from, (customRangeSpec.to || Date.now()) - 1)
+    : Date.now();
 
   const peerDailyTrend = useMemo(() => {
     if (!peerSelected) return null;
     const row = (peerWs || []).find((r) => workspacesSel.includes(r.key) || r.key === wsFilter);
     if (!row) return null;
     const days = insightHeatDays;
-    const nowMs = Date.now();
     const byDate = row.daily || {};
     const daily = [];
     for (let offset = days - 1; offset >= 0; offset--) {
-      const date = fmtDay(nowMs - offset * 86400000);
+      const date = fmtDay(heatEndMs - offset * 86400000);
       const c = byDate[date];
       const inputOther = c?.i || 0;
       const output = c?.o || 0;
@@ -351,13 +393,13 @@ export function UsageInsightsPage({
       });
     }
     return { daily, dailyByModel: null };
-  }, [peerSelected, peerWs, wsFilter, workspacesSel, insightHeatDays, settings.currency, settings.fxRate]);
+  }, [peerSelected, peerWs, wsFilter, workspacesSel, insightHeatDays, heatEndMs, settings.currency, settings.fxRate]);
 
   const heatmap = useMemo(() => {
     const rawDaily = usageData?.daily?.length ? usageData.daily : peerDailyTrend?.daily || null;
-    const dailySrc = rawDaily ? sliceDailyRows(rawDaily, insightHeatDays) : null;
+    const dailySrc = rawDaily ? sliceDailyRows(rawDaily, insightHeatDays, heatEndMs) : null;
     if (dailySrc?.length) {
-      const built = heatmapFromDaily(dailySrc, insightHeatDays);
+      const built = heatmapFromDaily(dailySrc, insightHeatDays, heatEndMs);
       built.cells = built.cells.map((c) => ({
         ...c,
         cost:
@@ -374,6 +416,7 @@ export function UsageInsightsPage({
     peerDailyTrend,
     usageData?.daily,
     insightHeatDays,
+    heatEndMs,
     insightRange,
     data?.heatmaps,
     data?.heatmap,
@@ -385,18 +428,21 @@ export function UsageInsightsPage({
     () =>
       (usageData?.daily?.length
         ? {
-            daily: sliceDailyRows(usageData.daily, insightHeatDays),
+            daily: sliceDailyRows(usageData.daily, insightHeatDays, heatEndMs),
             dailyByModel: sliceChartBundle(usageData.dailyByModel, insightHeatDays),
           }
         : null) ||
       peerDailyTrend ||
       data?.dailyTrends?.[insightRange] ||
       stats,
-    [usageData?.daily, usageData?.dailyByModel, insightHeatDays, peerDailyTrend, data?.dailyTrends, insightRange, stats]
+    [usageData?.daily, usageData?.dailyByModel, insightHeatDays, heatEndMs, peerDailyTrend, data?.dailyTrends, insightRange, stats]
   );
 
   const insightTrendChart = useMemo(() => {
-    const hourlyRange = range === "24h" || range === "today";
+    const hourlyRange =
+      range === "24h" ||
+      range === "today" ||
+      Boolean(customRangeSpec && customRangeSpec.to - customRangeSpec.from <= 48 * 3600_000);
     const paintHourly = (bundle, colorFor, { filterTools = false } = {}) => {
       if (!bundle?.labels?.length) return null;
       const raw = filterTools
@@ -457,7 +503,7 @@ export function UsageInsightsPage({
     if (dbm?.dates?.length && trendDim === "model") {
       return paint(dbm, (s, i) => s.color || MODEL_FALLBACK[i % MODEL_FALLBACK.length]);
     }
-    const daily = sliceDailyRows(dailyTrend?.daily || usageData?.daily || [], insightHeatDays);
+    const daily = sliceDailyRows(dailyTrend?.daily || usageData?.daily || [], insightHeatDays, heatEndMs);
     if (!daily.length) return { labels: [], dates: [], series: [] };
     return {
       labels: daily.map((d) => String(d.date).slice(5)),
@@ -471,7 +517,7 @@ export function UsageInsightsPage({
         },
       ],
     };
-  }, [dailyTrend, usageData, trendDim, insightHeatDays, range, t, hiddenTools, visibilityDevice, multiDevice]);
+  }, [dailyTrend, usageData, trendDim, insightHeatDays, heatEndMs, range, customRangeSpec, t, hiddenTools, visibilityDevice, multiDevice]);
 
   const allModels = data?.allModels || [];
   const allModelCount = data?.allModelCount ?? allModels.length;
@@ -522,6 +568,11 @@ export function UsageInsightsPage({
         ? t("toolCursorNote")
         : null;
   const rangeLabelKey = RANGE_KEYS.find((r) => r.value === range)?.labelKey || "rangeAll";
+  const rangeDisplayLabel =
+    range === "custom" && customFrom != null
+      ? fmtCustomRangeLabel(customFrom, customToEffective, { liveEnd, nowLabel: t("customRangeNow") }) ||
+        t("rangeCustom")
+      : t(rangeLabelKey);
 
   const scannedAgo = useMemo(() => {
     const at = Number(data?.scannedAt) || 0;
@@ -693,8 +744,13 @@ export function UsageInsightsPage({
 
       <UsageFilterBar
         t={t}
+        locale={locale}
         range={range}
         setRange={setRange}
+        customFrom={customFrom}
+        customTo={customTo}
+        liveEnd={liveEnd}
+        setCustomRange={setCustomRange}
         toolsSel={toolsSel}
         devicesSel={devicesSel}
         workspacesSel={workspacesSel}
@@ -798,7 +854,7 @@ export function UsageInsightsPage({
             <h3 className="text-sm font-semibold tracking-tight">{t("insightChartsTitle")}</h3>
             <p className="t-caption mt-0.5">{t("insightChartsHint")}</p>
           </div>
-          <span className="t-caption">{t(rangeLabelKey)}</span>
+          <span className="t-caption">{rangeDisplayLabel}</span>
         </div>
         <Card>
           <CardContent className="space-y-5 pt-5 lg:grid lg:grid-cols-[minmax(220px,340px)_1fr] lg:gap-6 lg:space-y-0">
@@ -1026,6 +1082,9 @@ export function UsageInsightsPage({
           locale={locale}
           moneyCfg={moneyCfg}
           range={range}
+          customFrom={customFrom}
+          customTo={customToEffective}
+          liveEnd={liveEnd}
           tool={effectiveTool}
           device={device}
           workspace={wsFilter}

@@ -549,7 +549,7 @@ function hitRateOf(t) {
  *  only valid against usage_records — legacy rows must be skipped. */
 const { parseListParam, sqlIn } = require("./list-filter");
 
-function filterSql({ tool, workspace, model, resolved, startDay, endDay, sinceMs, resolvedColumn = "model_resolved" }) {
+function filterSql({ tool, workspace, model, resolved, startDay, endDay, sinceMs, untilMs, resolvedColumn = "model_resolved" }) {
   const where = [];
   const params = [];
   sqlIn("tool", parseListParam(tool), where, params);
@@ -564,6 +564,10 @@ function filterSql({ tool, workspace, model, resolved, startDay, endDay, sinceMs
   if (sinceMs) {
     where.push("time >= ?");
     params.push(sinceMs);
+  }
+  if (untilMs) {
+    where.push("time < ?");
+    params.push(untilMs);
   }
   sqlIn("workspace_key", parseListParam(workspace), where, params);
   // Model filter matches routing name OR pricing identity so merged multi-tool
@@ -594,7 +598,7 @@ function groupedCells(filters, { byHour = false } = {}) {
   const rows = db
     .prepare(`${select} FROM usage_records ${where.length ? "WHERE " + where.join(" AND ") : ""} ${group}`)
     .all(...params);
-  const legacyOk = (!filters.workspace || filters.workspace === "all") && !filters.sinceMs;
+  const legacyOk = (!filters.workspace || filters.workspace === "all") && !filters.sinceMs && !filters.untilMs;
   if (legacyOk) {
     // legacy 表只有 day/tool/model/rate_key 等列:显式按天粒度构建 where/group,
     // 杜绝 byHour 的 hour、sinceMs 的 time、workspace 的 workspace_key 误入
@@ -638,10 +642,14 @@ function groupedCells(filters, { byHour = false } = {}) {
  * `sinceMs` turns the window into a rolling one (e.g. last 24h): cells are
  * grouped day+hour and filtered on record time; hourly is always filled.
  */
-function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", model = "all", resolved = "all", singleDay = null, sinceMs = null, perRange = false, fxRate, customPrices }) {
+function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", model = "all", resolved = "all", singleDay = null, sinceMs = null, untilMs = null, perRange = false, fxRate, customPrices }) {
   if (!open()) return null;
   const { priceFor, cellCost } = priceRows({ fxRate, customPrices });
-  const filters = { tool, workspace, model, resolved, startDay, endDay, sinceMs };
+  const filters = { tool, workspace, model, resolved, startDay, endDay, sinceMs, untilMs };
+
+  // Fill hourly series only for rolling 24h / today / short (<=48h) windows so
+  // multi-week custom ranges stay day-granular instead of generating thousands of hours.
+  const hourlyWindow = Boolean(sinceMs && (!untilMs || untilMs - sinceMs <= 48 * 3600_000));
 
   const totals = { requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0, costCny: 0, credits: 0, totalTokens: 0, cacheSavedCny: 0 };
   const byDay = new Map();
@@ -652,7 +660,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
   const byToolHour = new Map();
   const byModelDay = new Map();
   const byModelHour = new Map();
-  const byHour = singleDay || sinceMs ? new Map() : null;
+  const byHour = singleDay || hourlyWindow ? new Map() : null;
 
   const accCell = (groupMap, key, cell, price) => {
     if (!groupMap.has(key)) {
@@ -666,7 +674,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     return row;
   };
 
-  const cellsRaw = groupedCells(filters, { byHour: Boolean(sinceMs) });
+  const cellsRaw = groupedCells(filters, { byHour: hourlyWindow });
   // 零命中且总量 >2M 的 (tool,model)：按假定 90% 命中改写 cell 后再计价，保证总览/明细/图表一致。
   const assumeKeys = assumedCacheModelKeys(cellsRaw);
   const cells = assumeKeys.size
@@ -687,8 +695,8 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     // Case-fold pricing identity so GLM-5.3-Flash / glm-5.3-flash merge.
     const mk = String(cell.model_resolved || cell.model || "").toLowerCase();
     accCell(byModelDay, `${mk}\u0000${cell.day}`, cell, price);
-    if (sinceMs && byHour) accCell(byHour, `${cell.day}\u0000${String(cell.hour).padStart(2, "0")}`, cell, price);
-    if (sinceMs) {
+    if (hourlyWindow && byHour) accCell(byHour, `${cell.day}\u0000${String(cell.hour).padStart(2, "0")}`, cell, price);
+    if (hourlyWindow) {
       const hh = String(cell.hour).padStart(2, "0");
       accCell(byToolHour, `${cell.tool}\u0000${cell.day}\u0000${hh}`, cell, price);
       const modelHourKey = `${String(cell.model_resolved || cell.model || "").toLowerCase()}\u0000${cell.day}\u0000${hh}`;
@@ -744,7 +752,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
   // Hourly for a single day (no rolling window): per-hour rows — separate
   // cheap grouped query. The sinceMs path already produced hour-level cells.
   let hourly = [];
-  if (byHour && sinceMs) {
+  if (byHour && hourlyWindow) {
     hourly = [...byHour.entries()]
       .sort((a, b) => (a[0] < b[0] ? -1 : 1))
       .map(([key, t]) => {
@@ -783,7 +791,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
 
   // Workspace breakdown (records only — legacy rows carry no workspace).
   if (!workspace || workspace === "all") {
-    const wf = { tool, model, resolved, startDay, endDay, sinceMs };
+    const wf = { tool, model, resolved, startDay, endDay, sinceMs, untilMs };
     const { where, params } = filterSql(wf);
     const rows = db
       .prepare(
@@ -947,12 +955,12 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
   // align per-tool and per-model series (same axis as hourly).
   let hourlyByTool = null;
   let hourlyByModel = null;
-  if (sinceMs) {
+  if (hourlyWindow) {
     const labelOf = (day, hh) => `${day.slice(5)} ${hh}:00`;
     const labels = [];
     const startHour = new Date(sinceMs);
     startHour.setMinutes(0, 0, 0);
-    const endHour = new Date();
+    const endHour = new Date(untilMs ? Math.max(sinceMs, untilMs - 1) : Date.now());
     endHour.setMinutes(0, 0, 0);
     for (let t = startHour.getTime(); t <= endHour.getTime(); t += 3600_000) {
       const d = new Date(t);
@@ -967,10 +975,6 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     // labels look like "MM-DD HH:00"; recover YYYY-MM-DD from the filled timeline.
     const dayByLabel = new Map();
     {
-      const startHour = new Date(sinceMs);
-      startHour.setMinutes(0, 0, 0);
-      const endHour = new Date();
-      endHour.setMinutes(0, 0, 0);
       for (let t = startHour.getTime(); t <= endHour.getTime(); t += 3600_000) {
         const d = new Date(t);
         const y = d.getFullYear();

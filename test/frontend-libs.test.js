@@ -203,3 +203,34 @@ test("frontend lib: speed and TTFT formatters distinguish explicit (=) vs estima
   assert.equal(rowTtftApprox({ tool: "antigravity" }), false);
   assert.equal(rowTtftApprox({ tool: "codex" }), true);
 });
+
+test("frontend lib: time-range supports 14d preset and custom date+time bounds", () => {
+  const { normalizeRange, chartDaysForRange, rangeBounds, fmtCustomDate, fmtCustomRangeLabel } =
+    loadWebModule("lib/time-range.js");
+
+  assert.equal(normalizeRange("14d"), "14d");
+  assert.equal(normalizeRange("custom"), "custom");
+  assert.equal(chartDaysForRange("14d"), 14);
+
+  const customFrom = new Date(2026, 10, 23, 0, 0, 0, 0).getTime();
+  const customTo = new Date(2026, 10, 29, 15, 52, 0, 0).getTime(); // exclusive: up through 15:51:59.999
+  assert.equal(fmtCustomDate(customFrom), "2026/11/23");
+  assert.equal(fmtCustomRangeLabel(customFrom, customTo), "11/23 00:00 – 11/29 15:51");
+  assert.equal(chartDaysForRange("custom", { from: customFrom, to: customTo }), 7);
+
+  const now = new Date(2026, 10, 29, 17, 0, 0, 0).getTime();
+  const bounds14 = rangeBounds("14d", now);
+  assert.equal(bounds14.from, new Date(2026, 10, 16, 0, 0, 0, 0).getTime());
+
+  const boundsCustom = rangeBounds("custom", now, null, { from: customFrom, to: customTo, liveEnd: false });
+  assert.equal(boundsCustom.from, customFrom);
+  assert.equal(boundsCustom.to, customTo);
+
+  const boundsLive = rangeBounds("custom", now, null, { from: customFrom, to: customTo, liveEnd: true });
+  assert.equal(boundsLive.to, now + 1);
+
+  // dayFilter intersects custom bounds cleanly
+  const boundsDay = rangeBounds("custom", now, "2026-11-29", { from: customFrom, to: customTo, liveEnd: false });
+  assert.equal(boundsDay.from, new Date(2026, 10, 29, 0, 0, 0, 0).getTime());
+  assert.equal(boundsDay.to, customTo);
+});

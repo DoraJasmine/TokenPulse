@@ -143,6 +143,9 @@ export default function App() {
   const [home, setHome] = useState(() => readStorage("kcd_home", ""));
   const [filterPrefs, setFilterPrefs] = useState(() => loadFilterPrefs());
   const range = filterPrefs.range || "all";
+  const customFrom = filterPrefs.customFrom ?? null;
+  const customTo = filterPrefs.customTo ?? null;
+  const liveEnd = Boolean(filterPrefs.customLiveEnd);
   const toolsSel = filterPrefs.tools || [];
   const devicesSel = filterPrefs.devices || [];
   const workspacesSel = filterPrefs.workspaces || [];
@@ -151,6 +154,15 @@ export default function App() {
   const wsFilter = toApiList(workspacesSel);
   const modelFilter = toApiList(modelsSel);
   const setRange = (v) => setFilterPrefs(patchFilterPrefs({ range: normalizeRange(v, range) }));
+  const setCustomRange = ({ from, to, liveEnd: live }) =>
+    setFilterPrefs(
+      patchFilterPrefs({
+        range: "custom",
+        customFrom: from,
+        customTo: to,
+        customLiveEnd: Boolean(live),
+      })
+    );
   const setWsFilter = (v) =>
     setFilterPrefs(patchFilterPrefs({ workspaces: v === "all" || !v ? [] : Array.isArray(v) ? v : [v] }));
   const setModelFilter = (v) =>
@@ -569,6 +581,10 @@ export default function App() {
           error={error}
           range={range}
           setRange={setRange}
+          customFrom={customFrom}
+          customTo={customTo}
+          liveEnd={liveEnd}
+          setCustomRange={setCustomRange}
           tool={tool}
           device={device}
           toolsSel={toolsSel}

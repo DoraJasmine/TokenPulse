@@ -1,20 +1,28 @@
-import React from "react";
+import React, { useRef, useState, useEffect } from "react";
+import { Calendar as CalendarIcon, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { FilterMultiSelect } from "@/components/FilterMultiSelect";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { ModelMark } from "@/components/usage/ModelMark";
+import { CustomRangePicker } from "@/components/usage/CustomRangePicker";
 import { fill } from "@/i18n";
-import { RANGE_PRESETS } from "@/lib/time-range";
+import { RANGE_PRESETS, fmtCustomRangeLabel } from "@/lib/time-range";
 import { patchFilterPrefs } from "@/lib/filter-prefs";
 
 const RANGE_KEYS = RANGE_PRESETS;
+
+/** Label shown on the range trigger button. */
+function rangeTriggerLabel(t, range, customFrom, customTo, liveEnd) {
+  if (range !== "custom") {
+    const preset = RANGE_KEYS.find((r) => r.value === range);
+    return preset ? t(preset.labelKey) : t("range7d");
+  }
+  const formatted = fmtCustomRangeLabel(customFrom, customTo, {
+    liveEnd,
+    nowLabel: t("customRangeNow"),
+  });
+  return formatted || t("rangeCustom");
+}
 
 /**
  * Insights top filter strip: tool / device / range / workspace / model,
@@ -22,8 +30,13 @@ const RANGE_KEYS = RANGE_PRESETS;
  */
 export function UsageFilterBar({
   t,
+  locale = "zh",
   range,
   setRange,
+  customFrom,
+  customTo,
+  liveEnd,
+  setCustomRange,
   toolsSel,
   devicesSel,
   workspacesSel,
@@ -49,8 +62,43 @@ export function UsageFilterBar({
   onExportCsv,
   canExport,
 }) {
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const pickerRef = useRef(null);
+  const triggerRef = useRef(null);
+
+  // Close picker on outside click or Escape key
+  useEffect(() => {
+    if (!pickerOpen) return undefined;
+    const onDown = (e) => {
+      if (
+        pickerRef.current &&
+        !pickerRef.current.contains(e.target) &&
+        triggerRef.current &&
+        !triggerRef.current.contains(e.target)
+      ) {
+        setPickerOpen(false);
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setPickerOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [pickerOpen]);
+
+  const handlePickerConfirm = ({ from, to, liveEnd: live }) => {
+    setPickerOpen(false);
+    setCustomRange?.({ from, to, liveEnd: live });
+  };
+
+  const triggerLabel = rangeTriggerLabel(t, range, customFrom, customTo, liveEnd);
+
   return (
-    <div className="mb-4 flex flex-wrap items-center gap-2">
+    <div className="mb-4 flex flex-wrap items-center gap-2 relative">
       {availableTools.length > 0 ? (
         <FilterMultiSelect
           allLabel={t("toolAll")}
@@ -86,18 +134,46 @@ export function UsageFilterBar({
         />
       ) : null}
 
-      <Select value={range} onValueChange={setRange}>
-        <SelectTrigger className="w-[120px]" aria-label={t("filterRange")}>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {RANGE_KEYS.map((r) => (
-            <SelectItem key={r.value} value={r.value}>
-              {t(r.labelKey)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      {/* Range trigger button */}
+      <div className="relative" ref={triggerRef}>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className={
+            "h-8 gap-1.5 px-2.5 text-xs font-normal " +
+            (range === "custom"
+              ? "border-primary/60 bg-accent font-medium text-accent-foreground hover:bg-accent/80 hover:text-accent-foreground"
+              : "")
+          }
+          onClick={() => setPickerOpen((v) => !v)}
+          aria-label={t("filterRange")}
+          aria-expanded={pickerOpen}
+        >
+          <CalendarIcon className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />
+          <span className="num">{triggerLabel}</span>
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden />
+        </Button>
+
+        {pickerOpen ? (
+          <div ref={pickerRef} className="absolute left-0 top-[calc(100%+4px)] z-50">
+            <CustomRangePicker
+              t={t}
+              locale={locale}
+              range={range}
+              customFrom={customFrom}
+              customTo={customTo}
+              liveEnd={liveEnd}
+              onQuickPreset={(v) => {
+                setRange(v);
+                setPickerOpen(false);
+              }}
+              onConfirm={handlePickerConfirm}
+              onCancel={() => setPickerOpen(false)}
+            />
+          </div>
+        ) : null}
+      </div>
 
       {storeEnabled ? (
         <>
@@ -203,3 +279,4 @@ export function UsageFilterBar({
     </div>
   );
 }
+
