@@ -161,27 +161,22 @@ export default function App() {
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateDialog, setUpdateDialog] = useState(false);
   const [page, setPage] = useState(() => {
+    // URL is the source of truth. `/` (and unknown paths) always open 总览.
+    // Do not restore the last tab from localStorage on the default homepage.
     if (typeof window !== "undefined") {
-      const p = window.location.pathname;
+      const p = window.location.pathname || "/";
       if (p.startsWith("/quota")) return "quota";
       if (p.startsWith("/prices")) return "prices";
       if (p.startsWith("/tools")) return "tools";
       if (p.startsWith("/sync")) return "sync";
       if (p.startsWith("/usage")) return "usage";
     }
-    const PAGE_IDS = new Set(["home", "usage", "quota", "prices", "tools", "sync"]);
-    const storedRaw = localStorage.getItem("kcd_page");
-    const stored = PAGE_IDS.has(storedRaw) ? storedRaw : null;
-    const migrated = localStorage.getItem("kcd_page_migrated") === "1";
-    if (!migrated) {
-      try {
-        localStorage.setItem("kcd_page_migrated", "1");
-      } catch {
-        /* ignore */
-      }
-      return stored && stored !== "usage" ? stored : "home";
+    try {
+      localStorage.setItem("kcd_page", "home");
+    } catch {
+      /* ignore */
     }
-    return stored || "home";
+    return "home";
   });
   const rangeReady = useRef(false);
   const loadingRef = useRef(false);

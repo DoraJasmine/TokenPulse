@@ -1385,6 +1385,7 @@ function createServer(cliHome, bindHost = DEFAULT_HOST) {
         !rel.includes(".") &&
         (rel === "/usage" ||
           rel === "/quota" ||
+          rel === "/tools" ||
           rel === "/sessions" ||
           rel.startsWith("/sessions/") ||
           rel === "/models" ||
