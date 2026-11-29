@@ -75,17 +75,17 @@ export function QuotaWindowBar({
   return (
     <div
       key={key}
-      className={cn("space-y-1.5 rounded-lg border border-border/60 bg-card/60 px-3 py-2.5", className)}
+      className={cn("space-y-1.5 rounded-md border border-border/50 px-3 py-2.5", className)}
     >
       <div className="flex items-baseline justify-between gap-2">
-        <span className="truncate text-sm font-medium">{label}</span>
-        <span className="num text-lg font-semibold tracking-tight">
+        <span className="truncate text-sm font-medium tracking-tight">{label}</span>
+        <span className="num text-lg font-semibold tabular-nums tracking-tight">
           {pct}%
           <span className="ml-1 text-xs font-normal text-muted-foreground">{t("quotaRemaining")}</span>
         </span>
       </div>
       <div
-        className="h-2 overflow-hidden rounded-full bg-secondary"
+        className="h-2.5 overflow-hidden rounded-full bg-muted"
         role="progressbar"
         aria-label={label}
         aria-valuemin={0}

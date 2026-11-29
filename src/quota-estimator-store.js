@@ -144,11 +144,25 @@ function readSamplePage(query, root = DEFAULT_ROOT) {
 }
 
 function capacityKey(capacity, algorithmVersion) {
-  return [quotaProviderOf(capacity), capacity.accountKey || "default", capacity.usageScope, algorithmVersion].join("\0");
+  return [
+    quotaProviderOf(capacity),
+    capacity.accountKey || "default",
+    capacity.usageScope,
+    capacity.deviceScope || "all",
+    algorithmVersion,
+  ].join("\0");
 }
 
 function estimateKey(target) {
-  return [quotaProviderOf(target), target.accountKey || "default", target.usageScope, target.estimateKind || "standard", target.window, target.cacheHitRate].join("\0");
+  return [
+    quotaProviderOf(target),
+    target.accountKey || "default",
+    target.usageScope,
+    target.deviceScope || "all",
+    target.estimateKind || "standard",
+    target.window,
+    target.cacheHitRate,
+  ].join("\0");
 }
 
 function targetSignature(target) {
@@ -164,10 +178,11 @@ function withMaxima(capacity, state) {
   return { ...capacity, maxima };
 }
 
-function historyMatches(item, { provider, accountKey, usageScope, window, cacheHitRate, estimateKind, minConfidenceScore }) {
+function historyMatches(item, { provider, accountKey, usageScope, deviceScope, window, cacheHitRate, estimateKind, minConfidenceScore }) {
   return (!provider || quotaProviderOf(item) === provider) &&
     (!accountKey || item.accountKey === accountKey) &&
     (!usageScope || item.usageScope === usageScope) &&
+    (!deviceScope || (item.deviceScope || "all") === deviceScope) &&
     (!window || item.window === window) &&
     (!estimateKind || (item.estimateKind || "standard") === estimateKind) &&
     (cacheHitRate === undefined || item.cacheHitRate === Number(cacheHitRate)) &&
@@ -215,9 +230,9 @@ function appendHistory(entries, root = DEFAULT_ROOT) {
   fs.appendFileSync(historyPath(root), entries.map((entry) => JSON.stringify(normalizeQuotaRecord(entry, { strict: true }))).join("\n") + "\n", "utf8");
 }
 
-function getOrComputeCapacity({ provider, accountKey, usageScope, force = false, compute, root = DEFAULT_ROOT, now = Date.now(), calculation = null, algorithmVersion = 1, cacheResult = true }) {
+function getOrComputeCapacity({ provider, accountKey, usageScope, deviceScope = "all", force = false, compute, root = DEFAULT_ROOT, now = Date.now(), calculation = null, algorithmVersion = 1, cacheResult = true }) {
   const state = loadState(root);
-  const key = capacityKey({ provider, accountKey, usageScope }, algorithmVersion);
+  const key = capacityKey({ provider, accountKey, usageScope, deviceScope }, algorithmVersion);
   const cached = state.cache[key];
   const cacheAge = cached ? now - Date.parse(cached.generatedAt || "") : Infinity;
   const hasSamples = cached && [...(cached.targets || []), ...(cached.longTermTargets || [])].some((target) => Number.isFinite(target.fullWindowTokens));
@@ -237,7 +252,7 @@ function getOrComputeCapacity({ provider, accountKey, usageScope, force = false,
     if (!Number.isFinite(target.fullWindowTokens)) continue;
     if (calculation?.window && target.window !== calculation.window) continue;
     if (calculation?.estimateKind && (target.estimateKind || "standard") !== calculation.estimateKind) continue;
-    const keyForTarget = estimateKey({ ...target, provider, accountKey, usageScope });
+    const keyForTarget = estimateKey({ ...target, provider, accountKey, usageScope, deviceScope });
     const previous = previousByTarget.get(keyForTarget);
     const calculationEndAt = calculation?.endAt || target.dataRange?.end || null;
     if (calculation && !calculation.calibrationId && previous && calculationEndAt && previous.calculationEndAt === calculationEndAt) continue;
@@ -255,6 +270,7 @@ function getOrComputeCapacity({ provider, accountKey, usageScope, force = false,
         provider,
         accountKey,
         usageScope,
+        deviceScope,
         createdAt: capacity.generatedAt,
         calculationStartAt,
         calculationEndAt,

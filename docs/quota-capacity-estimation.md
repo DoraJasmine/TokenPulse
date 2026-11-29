@@ -1,6 +1,6 @@
 # 额度估算逻辑说明
 
-> 更新：2026-10-31。本文描述当前实现的端到端逻辑、代码位置与已知不足。
+> 更新：2026-11-29。本文描述当前实现的端到端逻辑、代码位置与已知不足。
 > 历史方案设计稿（含调研与取舍过程）见 git 历史。
 
 ## 0. 术语表（先读这个）
@@ -28,10 +28,15 @@
   `[provider, accountKey, window, sampledAt, source]`，保留 **90 天**。`usedPercent` 以 JSON 数值
   保存，代码不会强制取整；Kimi 官方目前提供整数百分比，因此精度主要受上游粒度限制。
 - **用量记录**：本地采集（各工具的会话文件）+ 跨设备 peer 同步（WebDAV/SSH）。
-  每条用量带 `tool`、模型、四种 token 类型、成本。
+  每条用量带 `tool`、模型、四种 token 类型、成本；peer 合成记录带 `device` 与 `peer: true`。
 - **归属过滤**：[quota-models.js](../src/quota-models.js) 把用量按模型/工具映射到账户族；
   `usageScope`（全部客户端 / 仅 Kimi Code / 仅 Codex）决定"仅本工具"时其他客户端用量
   是否被记为 unknown。
+- **设备范围** `deviceScope`（`all` / `local` / `peer:<deviceName>`）：只过滤参与
+  `usageBetween` 的用量记录；**额度样本（`quotaSamples`）始终账号级合并**。默认 `all`
+  （全部已同步设备）。仅选本机时估算偏「本机贡献」，不是整账户真实成本。
+  `peerCoverage` 在 `local` 时不要求 peer 水位；单 peer 时只检查该侧。容量缓存键含
+  `deviceScope`，避免与「全部设备」串缓存。
 
 ## 2. 区间构建（[buildIntervals](../src/quota-estimator.js)）
 
@@ -97,15 +102,18 @@ provisional 只降分，不隐藏结果；剔除区间的详情会显示数量�
 不前进锚点，下一分钟重试。成功后本次终点成为下次起点。**连续测算区间只用于结算和展示本段实际用量**；
 容量估算使用截至本次终点的全部历史有效样本，不读取终点之后的数据，通过时间衰减、异常剔除和稳健聚合
 避免短区间的模型组合或少量高价请求造成数倍跳变。区间结果不覆盖看板缓存。历史以
-`[provider, accountKey, usageScope, estimateKind, window, cacheHitRate]` 为键链式去重；没有新观测终点的定期目标
+`[provider, accountKey, usageScope, deviceScope, estimateKind, window, cacheHitRate]` 为键链式去重；没有新观测终点的定期目标
 不会重复写空批次。容量估算仍使用截至终点的历史样本，但历史记录只保存本次区间的 `observations`，
 用于展示实际 token、成本、增量、分模型 token 和缓存命中，避免四个缓存档重复写入整段历史导致内存和磁盘占用增长失控；
 旧记录明细为空时按本次区间重建。`calculationStartAt` / `calculationEndAt` 是连续测算区间；`dataRange` 是截至终点
-参与估算的有效观测范围，可能早于本次起点，不能替代测算区间。
+参与估算的有效观测范围，可能早于本次起点，不能替代测算区间。历史键含
+`[provider, accountKey, usageScope, deviceScope, estimateKind, window, cacheHitRate]`（缺省 `deviceScope=all`）。
 
 ## 6. 展示口径
 
+- **官方额度条**：账号级 live 窗口%；额度页与首页「限制」不再按本机/WSL/合并分栏。
 - 页面按工具分卡片（Kimi 额度 / Codex 额度），卡内按窗口（5 小时 / 每周）分列；
+  详情卡可选用量范围：**设备**（全部已同步 / 本机 / 指定 peer）+ **工具**（全部客户端 / 仅本工具）。
 - 首页按工具、窗口独立选择**创建时间最新**且 `fullWindowTokens` 有效的普通测算历史：Kimi 要求 `confidenceScore ≥95`，Codex 的 5h 与 7d 均要求 `confidenceScore ≥80`；当前重算低于对应阈值时不会覆盖或清空最近一次合格历史，低分结果不显示估值，详情页仍保留完整历史；
 - 每行：`以X%缓存命中计算：估算Token总量 · 估算金额 · 置信度 · 估算模型`；
 - 只展示普通测算，不展示长程交叉校验；

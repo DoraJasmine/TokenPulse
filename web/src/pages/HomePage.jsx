@@ -32,11 +32,8 @@ import { QuotaWindowBar } from "@/components/quota/QuotaWindowBar";
 import { reasonText, sortWindows, QUOTA_TOOLS } from "@/lib/quota-shared";
 import { loadQuotaLiteOverview } from "@/lib/quota-lite-overview";
 import {
-  deviceTabsFromToolsMeta,
   flattenLiveOverview,
-  flattenPeerQuotas,
   groupQuotaEntriesByTool,
-  mergeQuotaEntriesByAccount,
 } from "@/lib/quota-device";
 import { filterVisibleTools, isToolHidden } from "@/lib/tool-visibility";
 import { showCacheAssumed } from "@/lib/cursor-notes";
@@ -631,7 +628,6 @@ function Metric({ label, value }) {
 /* ------------------------------------------------------------------ */
 
 function LimitsSection({ t, toolsMeta, quotaRefreshSignal, hiddenQuotaCards = [], hiddenTools = [] }) {
-  const [device, setDevice] = useState("local");
   const [liveRows, setLiveRows] = useState(() => limitsCache.entries);
   const [error, setError] = useState(null);
   const seq = useRef(0);
@@ -659,52 +655,27 @@ function LimitsSection({ t, toolsMeta, quotaRefreshSignal, hiddenQuotaCards = []
     return () => clearInterval(id);
   }, []);
 
-  const deviceTabs = useMemo(() => deviceTabsFromToolsMeta(toolsMeta, t), [toolsMeta, t]);
   const hidden = new Set(hiddenQuotaCards || []);
 
   const displayRows = useMemo(() => {
-    const live = flattenLiveOverview(liveRows || []);
-    if (device === "local") {
-      return groupQuotaEntriesByTool(
-        live.filter((e) => !isToolHidden(hiddenTools, "local", e.tool)),
-        QUOTA_TOOLS
-      );
-    }
-    if (device === "merged") {
-      const peerEntries = (toolsMeta?.peers || []).flatMap(flattenPeerQuotas);
-      const merged = mergeQuotaEntriesByAccount([...live, ...peerEntries]).filter(
-        (e) => !isToolHidden(hiddenTools, e.sourceDevice === "local" ? "local" : e.sourceDevice || "local", e.tool)
-      );
-      return groupQuotaEntriesByTool(merged, QUOTA_TOOLS);
-    }
-    const peer = (toolsMeta?.peers || []).find((p) => p.device === device);
-    const peerEntries = flattenPeerQuotas(peer).filter((e) => !isToolHidden(hiddenTools, device, e.tool));
-    return groupQuotaEntriesByTool(peerEntries, QUOTA_TOOLS);
-  }, [device, liveRows, toolsMeta, hiddenTools]);
+    const live = flattenLiveOverview(liveRows || []).filter(
+      (e) => !isToolHidden(hiddenTools, "local", e.tool)
+    );
+    return groupQuotaEntriesByTool(live, QUOTA_TOOLS);
+  }, [liveRows, hiddenTools]);
 
   return (
     <div className="space-y-5">
       <p className="t-body">{t("homeLimitsHint")}</p>
-      {deviceTabs.length > 1 ? (
-        <Tabs value={device} onValueChange={setDevice}>
-          <TabsList aria-label={t("device")} className="h-auto flex-wrap">
-            {deviceTabs.map((d) => (
-              <TabsTrigger key={d.id} value={d.id} className="px-3">
-                {d.id === "local" ? t("deviceLocal") : d.id === "merged" ? t("deviceMerged") : d.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
-      ) : null}
       {error ? <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</div> : null}
-      {!liveRows && device === "local" ? (
-        <Card aria-busy="true">
+      {!liveRows ? (
+        <Card aria-busy="true" className="shadow-none">
           <CardContent className="p-5">
             <div className="h-32 animate-pulse rounded-lg bg-secondary/30" />
           </CardContent>
         </Card>
       ) : (
-        <Card>
+        <Card className="shadow-none">
           <CardContent className="p-5">
             {displayRows.map(({ tool, titleKey, hintKey, quotas }, idx) => {
               const usable = quotas.filter((q) => {
@@ -713,7 +684,6 @@ function LimitsSection({ t, toolsMeta, quotaRefreshSignal, hiddenQuotaCards = []
                 return !hidden.has(cardId);
               });
               if (!usable.length && quotas.some((q) => q.quota)) return null;
-              if (!usable.length && device !== "local") return null;
               const color = (toolsMeta?.tools || []).find((x) => x.id === tool)?.color || "#94a3b8";
               return (
                 <div
@@ -730,18 +700,13 @@ function LimitsSection({ t, toolsMeta, quotaRefreshSignal, hiddenQuotaCards = []
                   {!usable.length ? (
                     <div className="py-1 text-sm text-muted-foreground">{t("quotaNoUsage")}</div>
                   ) : (
-                    usable.map(({ accountKey, label, quota, sourceDevice }) => {
+                    usable.map(({ accountKey, label, quota }) => {
                       const windows = quota?.windows || [];
                       return (
-                        <div key={`${accountKey || "default"}:${sourceDevice || ""}`} className="space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            {(usable.length > 1 || device === "merged") && label ? (
-                              <div className="t-caption">{label}</div>
-                            ) : null}
-                            {device === "merged" && sourceDevice && sourceDevice !== "local" ? (
-                              <span className="t-caption text-muted-foreground">· {sourceDevice}</span>
-                            ) : null}
-                          </div>
+                        <div key={accountKey || "default"} className="space-y-1.5">
+                          {usable.length > 1 && label ? (
+                            <div className="t-caption">{label}</div>
+                          ) : null}
                           {quota && !quota.available ? (
                             <div className="py-1 text-sm text-muted-foreground">
                               {fill(t("quotaUnavailable"), { reason: reasonText(quota, t) })}

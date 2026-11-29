@@ -2,17 +2,19 @@
 const quotaByKey = new Map();
 const accountsByTool = new Map();
 
-function keyOf(tool, accountKey, lite) {
-  return `${tool}\0${accountKey || "default"}\0${lite ? "1" : "0"}`;
+function keyOf(tool, accountKey, lite, deviceScope = "all") {
+  // lite windows are account-level; deviceScope only isolates capacity caches.
+  const scopePart = lite ? "all" : (deviceScope || "all");
+  return `${tool}\0${accountKey || "default"}\0${lite ? "1" : "0"}\0${scopePart}`;
 }
 
-export function getCachedQuota(tool, accountKey, lite = true) {
-  return quotaByKey.get(keyOf(tool, accountKey, lite)) || null;
+export function getCachedQuota(tool, accountKey, lite = true, deviceScope = "all") {
+  return quotaByKey.get(keyOf(tool, accountKey, lite, deviceScope)) || null;
 }
 
-export function setCachedQuota(tool, accountKey, lite, quota) {
+export function setCachedQuota(tool, accountKey, lite, quota, deviceScope = "all") {
   if (!quota) return;
-  quotaByKey.set(keyOf(tool, accountKey, lite), quota);
+  quotaByKey.set(keyOf(tool, accountKey, lite, deviceScope), quota);
   // Full payload also satisfies lite readers for windows.
   if (!lite && quota.available) quotaByKey.set(keyOf(tool, accountKey, true), quota);
 }

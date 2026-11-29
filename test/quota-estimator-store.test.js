@@ -327,3 +327,29 @@ test("peer coverage distinguishes complete, pending and stale provisional data",
   assert.equal(peerCoverage([{ generatedAt: new Date(now - 1000).toISOString(), days: {}, quotaUsage: [] }], start, end, true, now), "provisional");
   assert.equal(peerCoverage([], start, end, false, now), "complete");
 });
+
+test("deviceScope filters usage records and peer coverage set", () => {
+  const {
+    normalizeDeviceScope,
+    filterRecordsByDeviceScope,
+    peersForDeviceScope,
+  } = require("../src/quota-capacity");
+  assert.equal(normalizeDeviceScope(undefined), "all");
+  assert.equal(normalizeDeviceScope("local"), "local");
+  assert.equal(normalizeDeviceScope("peer:wsl"), "peer:wsl");
+  assert.equal(normalizeDeviceScope("peer:"), "all");
+
+  const records = [
+    { tool: "kimi-code", totalTokens: 1 },
+    { tool: "kimi-code", totalTokens: 2, peer: true, device: "wsl" },
+    { tool: "kimi-code", totalTokens: 3, peer: true, device: "laptop" },
+  ];
+  assert.equal(filterRecordsByDeviceScope(records, "all").length, 3);
+  assert.deepEqual(filterRecordsByDeviceScope(records, "local").map((r) => r.totalTokens), [1]);
+  assert.deepEqual(filterRecordsByDeviceScope(records, "peer:wsl").map((r) => r.totalTokens), [2]);
+
+  const peers = [{ device: "wsl" }, { device: "laptop" }];
+  assert.equal(peersForDeviceScope(peers, "all").length, 2);
+  assert.equal(peersForDeviceScope(peers, "local").length, 0);
+  assert.deepEqual(peersForDeviceScope(peers, "peer:wsl").map((p) => p.device), ["wsl"]);
+});

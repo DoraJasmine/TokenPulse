@@ -11,6 +11,41 @@ function sampleKey(sample) {
   return [quotaProviderOf(sample), sample.accountKey, sample.window, sample.sampledAt, sample.source].join("\0");
 }
 
+function normalizeDeviceScope(raw) {
+  const value = String(raw || "all").trim();
+  if (!value || value === "all") return "all";
+  if (value === "local") return "local";
+  if (value.startsWith("peer:")) {
+    const name = value.slice(5).trim();
+    return name ? `peer:${name}` : "all";
+  }
+  return "all";
+}
+
+function recordMatchesDeviceScope(record, deviceScope) {
+  const scope = normalizeDeviceScope(deviceScope);
+  if (scope === "all") return true;
+  if (scope === "local") return !record?.peer;
+  const device = scope.slice(5);
+  return Boolean(record?.peer) && String(record.device || "") === device;
+}
+
+function filterRecordsByDeviceScope(records, deviceScope) {
+  const scope = normalizeDeviceScope(deviceScope);
+  if (scope === "all") return records;
+  return (records || []).filter((record) => recordMatchesDeviceScope(record, scope));
+}
+
+function peersForDeviceScope(peers, deviceScope) {
+  const scope = normalizeDeviceScope(deviceScope);
+  if (scope === "local") return [];
+  if (scope.startsWith("peer:")) {
+    const device = scope.slice(5);
+    return (peers || []).filter((peer) => String(peer.device || "") === device);
+  }
+  return peers || [];
+}
+
 function peerCoverage(peers, start, end, enabled, now) {
   if (!enabled || !peers.length) return "complete";
   let result = "complete";
@@ -36,16 +71,21 @@ function peerCoverage(peers, start, end, enabled, now) {
   return result;
 }
 
-function getCapacityForProvider({ provider, accountKey, usageScope = "all-clients", force = false, collected, peers, root, now = Date.now(), calculation = null }) {
+function getCapacityForProvider({ provider, accountKey, usageScope = "all-clients", deviceScope = "all", force = false, collected, peers, root, now = Date.now(), calculation = null }) {
   const settings = loadSettings();
   const synced = peers === undefined && syncEnabled(settings);
   const peerList = peers || (synced ? loadCachedPeers() : []);
+  const resolvedDeviceScope = normalizeDeviceScope(deviceScope);
+  const coveragePeers = peersForDeviceScope(peerList, resolvedDeviceScope);
   const snapshot = collected || collect();
-  const records = [...snapshot.records];
+  const records = filterRecordsByDeviceScope(
+    [...snapshot.records, ...peerList.flatMap(quotaUsageRecords)],
+    resolvedDeviceScope
+  );
   const samples = new Map();
   for (const sample of readSamples(root, now)) samples.set(sampleKey(sample), sample);
+  // Samples stay account-level: always merge local + peer quotaSamples.
   for (const peer of peerList) {
-    records.push(...quotaUsageRecords(peer));
     for (const rawSample of peer.quotaSamples || []) {
       const sample = normalizeQuotaRecord(rawSample, { includeLegacy: true });
       samples.set(sampleKey(sample), sample);
@@ -58,25 +98,32 @@ function getCapacityForProvider({ provider, accountKey, usageScope = "all-client
     if (calculation?.trigger !== "scheduled" || sample.window !== calculation.window || !calculation.endAt) return true;
     return Date.parse(sample.sampledAt || "") <= Date.parse(calculation.endAt);
   });
+  const coverageEnabled = resolvedDeviceScope === "local"
+    ? false
+    : (synced || coveragePeers.length > 0);
   return getOrComputeCapacity({
     provider,
     algorithmVersion: ALGORITHM_VERSION,
     accountKey: resolvedAccount,
     usageScope,
+    deviceScope: resolvedDeviceScope,
     force,
     root,
     now,
     calculation,
     cacheResult: calculation?.trigger !== "scheduled",
-    compute: () => estimateCapacity({
-      samples: estimationSamples,
-      records,
-      provider,
-      accountKey: resolvedAccount,
-      usageScope,
-      now,
-      settings,
-      isComplete: (start, end) => peerCoverage(peerList, start, end, synced || peerList.length > 0, now),
+    compute: () => ({
+      ...estimateCapacity({
+        samples: estimationSamples,
+        records,
+        provider,
+        accountKey: resolvedAccount,
+        usageScope,
+        now,
+        settings,
+        isComplete: (start, end) => peerCoverage(coveragePeers, start, end, coverageEnabled, now),
+      }),
+      deviceScope: resolvedDeviceScope,
     }),
   });
 }
@@ -88,7 +135,7 @@ function getCapacityHistory(query, root, { collected, peers } = {}) {
   const settings = loadSettings();
   const peerList = peers || (syncEnabled(settings) ? loadCachedPeers() : []);
   const snapshot = collected || collect();
-  const records = [...snapshot.records, ...peerList.flatMap(quotaUsageRecords)];
+  const allRecords = [...snapshot.records, ...peerList.flatMap(quotaUsageRecords)];
   const samples = new Map();
   for (const sample of readSamples(root)) {
     samples.set(sampleKey(sample), sample);
@@ -105,7 +152,8 @@ function getCapacityHistory(query, root, { collected, peers } = {}) {
     if (Array.isArray(item.observations) && item.observations.length) return item;
     const start = Date.parse(item.calculationStartAt || item.dataRange?.start || "");
     const end = Date.parse(item.calculationEndAt || item.dataRange?.end || "");
-    const key = `${start}:${end}`;
+    const itemDeviceScope = normalizeDeviceScope(item.deviceScope);
+    const key = `${start}:${end}:${itemDeviceScope}:${item.usageScope || ""}`;
     if (!reconstructed.has(key)) {
       const itemProvider = quotaProviderOf(item);
       const intervalSamples = [...samples.values()].filter((sample) => {
@@ -114,7 +162,7 @@ function getCapacityHistory(query, root, { collected, peers } = {}) {
       });
       const observations = buildIntervals({
         samples: intervalSamples,
-        records,
+        records: filterRecordsByDeviceScope(allRecords, itemDeviceScope),
         provider: itemProvider,
         window: item.window,
         usageScope: item.usageScope,
@@ -139,4 +187,12 @@ function getQuotaSampleHistory(query, root) {
   return readSamplePage(query, root);
 }
 
-module.exports = { getCapacityForProvider, getCapacityHistory, getQuotaSampleHistory, peerCoverage };
+module.exports = {
+  getCapacityForProvider,
+  getCapacityHistory,
+  getQuotaSampleHistory,
+  peerCoverage,
+  normalizeDeviceScope,
+  filterRecordsByDeviceScope,
+  peersForDeviceScope,
+};

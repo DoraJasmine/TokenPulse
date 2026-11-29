@@ -974,6 +974,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       tool,
       accountKey: url.searchParams.get("accountKey"),
       scope: url.searchParams.get("scope"),
+      deviceScope: url.searchParams.get("deviceScope") || url.searchParams.get("device") || "all",
       window: url.searchParams.get("window"),
       cacheHitRate: cache === null ? undefined : Number(cache),
       estimateKind: url.searchParams.get("estimateKind"),
@@ -1014,6 +1015,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       cliHome,
       force: url.searchParams.get("refresh") === "1",
       scope: url.searchParams.get("scope"),
+      deviceScope: url.searchParams.get("deviceScope") || url.searchParams.get("device") || "all",
       accountKey: url.searchParams.get("accountKey"),
       skipCapacity: url.searchParams.get("lite") === "1",
     });

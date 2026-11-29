@@ -4,7 +4,15 @@ const { collect } = require("./collect");
 const { codexAccountKey } = require("./codex-quota");
 const { fetchQuota } = require("./quota");
 const { persistQuota, persistCodexEntry, ensureCodexBackfill } = require("./quota-sampler");
-const { getCapacityForProvider, getCapacityHistory, getQuotaSampleHistory, peerCoverage } = require("./quota-capacity");
+const {
+  getCapacityForProvider,
+  getCapacityHistory,
+  getQuotaSampleHistory,
+  peerCoverage,
+  normalizeDeviceScope,
+  filterRecordsByDeviceScope,
+  peersForDeviceScope,
+} = require("./quota-capacity");
 const { startCalibration, finishCalibration, cancelCalibration, listCalibrations } = require("./quota-calibration");
 const { loadSettings } = require("./settings");
 const { syncEnabled, loadCachedPeers, newestCodexQuota, quotaUsageRecords } = require("./sync");
@@ -60,7 +68,7 @@ async function loadToolQuota(tool, cliHome, force = false, requestedAccountKey) 
   return { quota, accountKey: account.accountKey, collected: null, peers: syncEnabled(settings) ? loadCachedPeers() : [] };
 }
 
-async function getToolQuota({ tool, cliHome, force = false, scope, root, accountKey: requestedAccountKey, skipCapacity = false }) {
+async function getToolQuota({ tool, cliHome, force = false, scope, deviceScope, root, accountKey: requestedAccountKey, skipCapacity = false }) {
   const quotaProvider = quotaProviderForTool(tool);
   const { quota, accountKey: loadedAccountKey, collected } = await loadToolQuota(tool, cliHome, force, requestedAccountKey);
   const accountKey = resolveQuotaAccount({ accountKey: requestedAccountKey, accounts: [loadedAccountKey] });
@@ -83,16 +91,26 @@ async function getToolQuota({ tool, cliHome, force = false, scope, root, account
       ? scope
       : settings.quotaEstimation.kimiCodeOnly ? "kimi-code-only" : "all-clients";
   }
-  const capacity = getCapacityForProvider({ provider: quotaProvider, accountKey, usageScope, force, collected, root });
+  const resolvedDeviceScope = normalizeDeviceScope(deviceScope);
+  const capacity = getCapacityForProvider({
+    provider: quotaProvider,
+    accountKey,
+    usageScope,
+    deviceScope: resolvedDeviceScope,
+    force,
+    collected,
+    root,
+  });
   return { ...quota, accountKey, tool, capacity: withCalibrations(capacity, quotaProvider, accountKey, usageScope, tool, root) };
 }
 
-function getToolCapacityHistory({ tool, accountKey, scope, window, cacheHitRate, estimateKind, minConfidenceScore, limit, offset }, root, options) {
+function getToolCapacityHistory({ tool, accountKey, scope, deviceScope, window, cacheHitRate, estimateKind, minConfidenceScore, limit, offset }, root, options) {
   const quotaProvider = quotaProviderForTool(tool);
   return getCapacityHistory({
     provider: quotaProvider,
     accountKey: accountKey || `${quotaProvider}:default`,
     usageScope: scope || "all-clients",
+    deviceScope: normalizeDeviceScope(deviceScope),
     window: window || undefined,
     cacheHitRate,
     estimateKind: estimateKind || undefined,
@@ -124,6 +142,7 @@ async function runToolCalibration({ tool, body, cliHome, root }) {
   }
   const window = ["session", "weekly"].includes(body.window) ? body.window : null;
   const usageScope = ["all-clients", "kimi-code-only", "codex-only"].includes(body.scope) ? body.scope : "all-clients";
+  const deviceScope = normalizeDeviceScope(body.deviceScope || body.device);
   if (!window || !["start", "end", "cancel"].includes(body.action)) {
     const error = new Error("Invalid tool, window, or action");
     error.code = "invalid_calibration";
@@ -150,8 +169,18 @@ async function runToolCalibration({ tool, body, cliHome, root }) {
     throw error;
   }
   const options = { provider: quotaProvider, accountKey, usageScope, window, quota, root };
-  const records = [...(collected || collect()).records, ...peers.flatMap(quotaUsageRecords)];
-  const isComplete = (start, end) => peerCoverage(peers, start, end, peers.length > 0, Date.now());
+  const coveragePeers = peersForDeviceScope(peers, deviceScope);
+  const records = filterRecordsByDeviceScope(
+    [...(collected || collect()).records, ...peers.flatMap(quotaUsageRecords)],
+    deviceScope
+  );
+  const isComplete = (start, end) => peerCoverage(
+    coveragePeers,
+    start,
+    end,
+    deviceScope === "local" ? false : coveragePeers.length > 0,
+    Date.now()
+  );
   if (body.action === "start") {
     let previousCalibration = null;
     if (listCalibrations({ provider: quotaProvider, accountKey, usageScope }, root).some((item) => item.window === window)) {
@@ -160,6 +189,7 @@ async function runToolCalibration({ tool, body, cliHome, root }) {
         provider: quotaProvider,
         accountKey,
         usageScope,
+        deviceScope,
         force: true,
         collected,
         root,
@@ -174,6 +204,7 @@ async function runToolCalibration({ tool, body, cliHome, root }) {
     provider: quotaProvider,
     accountKey,
     usageScope,
+    deviceScope,
     force: true,
     collected,
     root,

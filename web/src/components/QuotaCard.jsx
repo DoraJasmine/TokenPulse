@@ -118,6 +118,7 @@ function HistoryList({ window, estimateKind = "standard", capacity, locale, t })
     tool: capacity.tool,
     accountKey: capacity.accountKey,
     scope: capacity.usageScope,
+    deviceScope: capacity.deviceScope || "all",
     window,
     estimateKind,
   };
@@ -237,6 +238,7 @@ function CalibrationControls({ window, capacity, locale, t, onChanged }) {
         tool: capacity.tool,
         accountKey: capacity.accountKey,
         scope: capacity.usageScope,
+        deviceScope: capacity.deviceScope || "all",
         window,
       });
       setMessage({ kind: "success", text: t(action === "start" ? "calibrationStarted" : action === "end" ? "calibrationFinished" : "calibrationCancelled") });
@@ -349,9 +351,12 @@ function CapacitySection({ capacity, quota, locale, t, onChanged }) {
   if (!capacity || !Array.isArray(capacity.targets)) return null;
 
   return (
-    <section className="mt-3 border-t border-border/60 pt-3">
+    <section className="mt-4 space-y-3 border-t border-border/70 pt-4">
       <div className="flex items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold">{t("capacityTitle")}</h3>
+        <div className="min-w-0 space-y-0.5">
+          <h3 className="text-sm font-semibold tracking-tight text-foreground">{t("capacityTitle")}</h3>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">{t("capacityScopeHint")}</p>
+        </div>
         <Button
           variant="outline"
           size="sm"
@@ -363,7 +368,7 @@ function CapacitySection({ capacity, quota, locale, t, onChanged }) {
           {expanded ? t("capacityCollapse") : t("capacityDetails")}
         </Button>
       </div>
-      <div className="mt-2 grid gap-2 sm:grid-cols-2">
+      <div className="grid gap-2 sm:grid-cols-2">
         {["session", "weekly"].map((window) => {
           const windowTargets = capacity.targets.filter((target) => target.window === window);
           const preferred = windowTargets.find((target) => target.cacheHitRate === 0.95 && Number.isFinite(target.fullWindowCostCny))
@@ -373,10 +378,10 @@ function CapacitySection({ capacity, quota, locale, t, onChanged }) {
             ? (capacity.maxima || []).find((item) => item.window === preferred.window && item.cacheHitRate === preferred.cacheHitRate && (item.estimateKind || "standard") === "standard")
             : null;
           return (
-            <div key={window} className="rounded-lg border border-border/60 bg-secondary/10 px-3 py-2.5">
+            <div key={window} className="rounded-md border border-border/50 bg-muted/20 px-3 py-2.5">
               <div className="flex items-baseline justify-between gap-2">
-                <span className="t-label text-xs">{window === "session" ? t("quota5h") : t("quotaWeekly")}</span>
-                <span className="num text-xl font-semibold tracking-tight text-foreground">
+                <span className="text-xs text-muted-foreground">{window === "session" ? t("quota5h") : t("quotaWeekly")}</span>
+                <span className="num text-xl font-semibold tabular-nums tracking-tight text-foreground">
                   {preferred ? formatCny(preferred.fullWindowCostCny, locale) : t("capacityInsufficient")}
                 </span>
               </div>
@@ -416,9 +421,20 @@ function CapacitySection({ capacity, quota, locale, t, onChanged }) {
   );
 }
 
-export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail = false, accountKey = null, accountLabel = null, onSettingsChanged }) {
+export function QuotaCard({
+  t,
+  locale,
+  refreshSignal,
+  tool = "kimi-code",
+  detail = false,
+  accountKey = null,
+  accountLabel = null,
+  onSettingsChanged,
+  peerDevices = [],
+}) {
+  const [deviceScope, setDeviceScope] = useState("all");
   const cachedLite = getCachedQuota(tool, accountKey, true);
-  const cachedFull = detail ? getCachedQuota(tool, accountKey, false) : null;
+  const cachedFull = detail ? getCachedQuota(tool, accountKey, false, deviceScope) : null;
   const [quota, setQuota] = useState(() => cachedFull || cachedLite || null);
   const [loading, setLoading] = useState(() => !(cachedFull || cachedLite));
   const [error, setError] = useState(null);
@@ -433,6 +449,8 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
   const requestSeq = useRef(0);
   const cardId = `${tool}:${accountKey || "default"}`;
   const showOnHome = !hiddenQuotaCards.includes(cardId);
+  const estimationEnabled = tool === "kimi-code" || tool === "codex";
+  const peerOptions = [...new Set((peerDevices || []).filter(Boolean))];
 
   useEffect(() => {
     fetchSettings().then((settings) => {
@@ -449,7 +467,10 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
 
   const load = useCallback(async (refresh = false) => {
     const seq = ++requestSeq.current;
-    const seed = !refresh && (getCachedQuota(tool, accountKey, detail ? false : true) || getCachedQuota(tool, accountKey, true));
+    const seed = !refresh && (
+      getCachedQuota(tool, accountKey, detail ? false : true, deviceScope)
+      || getCachedQuota(tool, accountKey, true)
+    );
     if (seed) {
       setQuota(seed);
       setLoading(false);
@@ -459,16 +480,21 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
     setError(null);
     try {
       // 先 lite 快显官方窗口（与首页「限制」同路径），再异步补测算。
-      const lite = await fetchQuota(refresh, tool, scope, accountKey, { lite: true });
+      const lite = await fetchQuota(refresh, tool, scope, accountKey, { lite: true, deviceScope });
       if (seq !== requestSeq.current) return;
       setCachedQuota(tool, accountKey, true, lite);
-      setQuota((prev) => (prev?.capacity && !lite.capacity ? { ...lite, capacity: prev.capacity } : lite));
+      setQuota((prev) => {
+        if (prev?.capacity && !lite.capacity && (prev.capacity.deviceScope || "all") === deviceScope) {
+          return { ...lite, capacity: prev.capacity };
+        }
+        return lite;
+      });
       setLoading(false);
       if (!detail) return;
       try {
-        const full = await fetchQuota(false, tool, scope, accountKey, { lite: false });
+        const full = await fetchQuota(refresh, tool, scope, accountKey, { lite: false, deviceScope });
         if (seq !== requestSeq.current) return;
-        setCachedQuota(tool, accountKey, false, full);
+        setCachedQuota(tool, accountKey, false, full, deviceScope);
         setQuota(full);
       } catch {
         // 窗口已展示；测算失败不盖掉主数据。
@@ -479,7 +505,7 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
         setLoading(false);
       }
     }
-  }, [tool, scope, accountKey, t, detail]);
+  }, [tool, scope, deviceScope, accountKey, t, detail]);
 
   const previousRefreshSignal = useRef(refreshSignal);
   useEffect(() => {
@@ -520,7 +546,7 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
       onSettingsChanged?.(saved);
       // Validate immediately: force a quota fetch with the new key so the
       // user knows right away whether the key actually works.
-      const q = await fetchQuota(true, tool, scope, accountKey);
+      const q = await fetchQuota(true, tool, scope, accountKey, { deviceScope });
       setQuota(q);
       if (q.available) {
         setSaveMsg({ ok: true, text: t("kimiApiKeySavedOk") });
@@ -558,27 +584,47 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
   const i18n = TOOL_I18N[tool] || TOOL_I18N["kimi-code"];
 
   return (
-    <Card>
-      <CardHeader className="space-y-1">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Gauge className="h-4 w-4 text-muted-foreground" aria-hidden />
-            <CardTitle>{t(i18n.title)}{accountLabel && <span className="ml-2 text-xs font-normal text-muted-foreground">· {accountLabel}</span>}</CardTitle>
+    <Card className="border-border/80 shadow-none">
+      <CardHeader className="space-y-3 pb-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2">
+              <Gauge className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+              <CardTitle className="text-base font-semibold tracking-tight">
+                {t(i18n.title)}
+                {accountLabel && <span className="ml-2 text-xs font-normal text-muted-foreground">· {accountLabel}</span>}
+              </CardTitle>
+            </div>
+            {detail ? <p className="text-xs leading-relaxed text-muted-foreground">{t(i18n.hint)}</p> : null}
           </div>
-          <div className="flex items-center gap-2">
-            {detail && (tool === "kimi-code" || tool === "codex") && (
-              <select
-                className="h-7 rounded-md border border-input bg-background px-2 text-[11px]"
-                value={scope}
-                onChange={(event) => changeScope(event.target.value)}
-                aria-label={t("capacityScope")}
-              >
-                <option value="all-clients">{t("capacityScopeAll")}</option>
-                {tool === "codex"
-                  ? <option value="codex-only">{t("capacityScopeCodex")}</option>
-                  : <option value="kimi-code-only">{t("capacityScopeKimiCode")}</option>}
-              </select>
-            )}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {detail && estimationEnabled ? (
+              <>
+                <select
+                  className="h-7 max-w-[10rem] rounded-md border border-input bg-background px-2 text-[11px]"
+                  value={deviceScope}
+                  onChange={(event) => setDeviceScope(event.target.value)}
+                  aria-label={t("capacityDeviceScope")}
+                >
+                  <option value="all">{t("capacityDeviceScopeAll")}</option>
+                  <option value="local">{t("capacityDeviceScopeLocal")}</option>
+                  {peerOptions.map((name) => (
+                    <option key={name} value={`peer:${name}`}>{fill(t("capacityDeviceScopePeer"), { device: name })}</option>
+                  ))}
+                </select>
+                <select
+                  className="h-7 max-w-[10rem] rounded-md border border-input bg-background px-2 text-[11px]"
+                  value={scope}
+                  onChange={(event) => changeScope(event.target.value)}
+                  aria-label={t("capacityScope")}
+                >
+                  <option value="all-clients">{t("capacityScopeAll")}</option>
+                  {tool === "codex"
+                    ? <option value="codex-only">{t("capacityScopeCodex")}</option>
+                    : <option value="kimi-code-only">{t("capacityScopeKimiCode")}</option>}
+                </select>
+              </>
+            ) : null}
             <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-muted-foreground" disabled={loading} onClick={() => load(true)} aria-label={t("refresh")}>
               <RefreshCw className={cn("h-3.5 w-3.5", loading && "icon-spin")} />
             </Button>
@@ -599,28 +645,31 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
           </div>
         )}
       </CardHeader>
-      <CardContent>
-        {error && <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">
+      <CardContent className="space-y-0 pt-0">
+        {error && <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">
           <span>{error}</span>
           <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => load(true)}>{t("retry")}</Button>
         </div>}
-        {loading && !quota ? (
-          <div className="grid gap-3 sm:grid-cols-2" aria-busy="true" aria-label={t("loading")}>
-            {[0, 1].map((item) => <div key={item} className="h-[88px] animate-pulse rounded-lg border border-border/60 bg-secondary/30" />)}
-          </div>
-        ) : !quota ? (
-          <div className="py-2 text-sm text-muted-foreground">{t("quotaNoUsage")}</div>
-        ) : !quota.available ? (
-          <div className="py-2 text-sm text-muted-foreground">{fill(t("quotaUnavailable"), { reason: unavailableReason })}</div>
-        ) : (
-          <div className="grid gap-2 sm:grid-cols-2">
-            {sortWindows(windows).map((w, index) => (
-              <QuotaWindowBar key={`${tool}-${index}`} window={w} t={t} variant="card" index={index} />
-            ))}
-          </div>
-        )}
+        <div className="space-y-2">
+          {loading && !quota ? (
+            <div className="grid gap-3 sm:grid-cols-2" aria-busy="true" aria-label={t("loading")}>
+              {[0, 1].map((item) => <div key={item} className="h-[88px] animate-pulse rounded-md border border-border/60 bg-secondary/30" />)}
+            </div>
+          ) : !quota ? (
+            <div className="py-2 text-sm text-muted-foreground">{t("quotaNoUsage")}</div>
+          ) : !quota.available ? (
+            <div className="py-2 text-sm text-muted-foreground">{fill(t("quotaUnavailable"), { reason: unavailableReason })}</div>
+          ) : (
+            <div className="grid gap-2 sm:grid-cols-2">
+              {sortWindows(windows).map((w, index) => (
+                <QuotaWindowBar key={`${tool}-${index}`} window={w} t={t} variant="card" index={index} />
+              ))}
+            </div>
+          )}
+        </div>
         {detail && tool === "kimi-code" && (
-          <div className="mt-3 space-y-1.5 border-t border-border/60 pt-3">
+          <div className="mt-4 space-y-1.5 border-t border-border/70 pt-4">
+            <div className="text-xs font-medium text-foreground">{t("quotaCredentialsSection")}</div>
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="password"
@@ -634,13 +683,13 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
                 {t("kimiApiKeySave")}
               </Button>
               {hasKey && (
-                <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-600 dark:text-emerald-400">
+                <span className="rounded-md border border-border/70 bg-muted/30 px-2 py-0.5 text-[11px] text-muted-foreground">
                   {t("kimiApiKeyConfigured")}
                 </span>
               )}
             </div>
             {saveMsg && (
-              <div className={cn("text-[11px]", saveMsg.ok ? "text-emerald-600 dark:text-emerald-400" : "text-destructive")} role="status">
+              <div className={cn("text-[11px]", saveMsg.ok ? "text-foreground" : "text-destructive")} role="status">
                 {saveMsg.text}
               </div>
             )}
@@ -649,9 +698,9 @@ export function QuotaCard({ t, locale, refreshSignal, tool = "kimi-code", detail
         )}
         {detail && quota && (
           quota.capacity
-            ? <CapacitySection capacity={quota.capacity} quota={quota} locale={locale} t={t} onChanged={() => load(false)} />
+            ? <CapacitySection capacity={quota.capacity} quota={quota} locale={locale} t={t} onChanged={() => load(true)} />
             : quota.available
-              ? <div className="mt-3 border-t border-border/60 pt-3 text-[11px] text-muted-foreground">{t("capacityLoading")}</div>
+              ? <div className="mt-4 border-t border-border/70 pt-4 text-[11px] text-muted-foreground">{t("capacityLoading")}</div>
               : null
         )}
       </CardContent>

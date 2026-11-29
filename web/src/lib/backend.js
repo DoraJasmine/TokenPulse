@@ -96,12 +96,13 @@ export async function fetchSummary(home, range = "30d", refresh = false, tool = 
 
 /** GET /api/quota — Kimi 5-hour / weekly quota windows with reset times.
  *  tool="codex" reads the rate_limits snapshot from Codex rollout files. */
-export async function fetchQuota(refresh = false, tool = null, scope = null, accountKey = null, { lite = false } = {}) {
+export async function fetchQuota(refresh = false, tool = null, scope = null, accountKey = null, { lite = false, deviceScope = "all" } = {}) {
   const qs = new URLSearchParams();
   if (refresh) qs.set("refresh", "1");
   if (tool) qs.set("tool", tool);
   if (scope) qs.set("scope", scope);
   if (accountKey) qs.set("accountKey", accountKey);
+  if (deviceScope && deviceScope !== "all") qs.set("deviceScope", deviceScope);
   // lite=1: windows only — skips capacity estimation (home limits strip).
   if (lite) qs.set("lite", "1");
   const q = qs.toString();
@@ -113,8 +114,9 @@ export async function fetchQuotaAccounts(tool) {
   return httpJson(`/api/quota/accounts?${qs}`);
 }
 
-export async function fetchQuotaCapacityHistory({ tool, accountKey, scope, window, cacheHitRate, estimateKind = "standard", minConfidenceScore, limit = 30, offset = 0 }) {
+export async function fetchQuotaCapacityHistory({ tool, accountKey, scope, deviceScope = "all", window, cacheHitRate, estimateKind = "standard", minConfidenceScore, limit = 30, offset = 0 }) {
   const qs = new URLSearchParams({ tool, accountKey, scope, window, estimateKind, limit: String(limit), offset: String(offset) });
+  if (deviceScope && deviceScope !== "all") qs.set("deviceScope", deviceScope);
   if (cacheHitRate !== undefined) qs.set("cacheHitRate", String(cacheHitRate));
   if (minConfidenceScore !== undefined) qs.set("minConfidenceScore", String(minConfidenceScore));
   return httpJson(`/api/quota/capacity/history?${qs}`);
