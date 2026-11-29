@@ -1,5 +1,7 @@
-use serde::Serialize;
+use crate::policy::{compatible_health, may_stop_backend, retry_delay_ms, BackendOwnership};
+use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
+use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
@@ -10,12 +12,22 @@ pub struct BackendInfo {
     api_origin: String,
     backend_mode: String,
     backend_version: String,
-    api_version: u16,
+    api_version: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Health {
+    product: String,
+    version: String,
+    api_version: u64,
 }
 
 pub struct BackendState {
     info: Mutex<Option<BackendInfo>>,
     child: Mutex<Option<CommandChild>>,
+    quitting: Mutex<bool>,
+    failures: Mutex<u32>,
 }
 
 impl Default for BackendState {
@@ -23,6 +35,8 @@ impl Default for BackendState {
         Self {
             info: Mutex::new(None),
             child: Mutex::new(None),
+            quitting: Mutex::new(false),
+            failures: Mutex::new(0),
         }
     }
 }
@@ -37,7 +51,55 @@ pub fn desktop_bootstrap(state: tauri::State<'_, BackendState>) -> Result<Backen
         .ok_or_else(|| "backend is not ready".to_string())
 }
 
-pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+fn set_info(app: &AppHandle, info: BackendInfo) {
+    *app.state::<BackendState>().info.lock().unwrap() = Some(info);
+    if let Err(err) = crate::open_main_window(app) {
+        eprintln!("failed to open main window: {err}");
+    }
+}
+
+async fn attach_existing(app: &AppHandle) -> Result<(), String> {
+    let port = std::env::var("DORAMONITOR_DESKTOP_PORT")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap_or(3847);
+    let api_origin = format!("http://127.0.0.1:{port}");
+    let health = reqwest::Client::new()
+        .get(format!("{api_origin}/api/health"))
+        .timeout(Duration::from_millis(900))
+        .send()
+        .await
+        .map_err(|err| err.to_string())?
+        .json::<Health>()
+        .await
+        .map_err(|err| err.to_string())?;
+    if !compatible_health(&health.product, health.api_version) {
+        return Err("incompatible backend".to_string());
+    }
+    set_info(
+        app,
+        BackendInfo {
+            api_origin,
+            backend_mode: "attached".to_string(),
+            backend_version: health.version,
+            api_version: health.api_version,
+        },
+    );
+    Ok(())
+}
+
+pub async fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    if attach_existing(app).await.is_ok() {
+        return Ok(());
+    }
+    start_owned(app)?;
+    Ok(())
+}
+
+fn start_owned(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    if *app.state::<BackendState>().quitting.lock().unwrap() {
+        return Ok(());
+    }
     let resource_dir = app.path().resource_dir()?;
     let (mut events, child) = app
         .shell()
@@ -61,7 +123,6 @@ pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         while let Some(event) = events.recv().await {
             match event {
                 CommandEvent::Stdout(bytes) => {
-                    let line = String::from_utf8_lossy(&bytes);
                     if let Ok(message) = serde_json::from_slice::<serde_json::Value>(&bytes) {
                         if message.get("type").and_then(|v| v.as_str()) == Some("ready") {
                             let port = message.get("port").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -71,21 +132,19 @@ pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                                 .unwrap_or("unknown")
                                 .to_string();
                             if port > 0 {
-                                let info = BackendInfo {
-                                    api_origin: format!("http://127.0.0.1:{port}"),
-                                    backend_mode: "owned".to_string(),
-                                    backend_version: version,
-                                    api_version: 1,
-                                };
-                                *app_handle.state::<BackendState>().info.lock().unwrap() =
-                                    Some(info);
-                                if let Err(err) = crate::open_main_window(&app_handle) {
-                                    eprintln!("failed to open main window: {err}");
-                                }
+                                set_info(
+                                    &app_handle,
+                                    BackendInfo {
+                                        api_origin: format!("http://127.0.0.1:{port}"),
+                                        backend_mode: "owned".to_string(),
+                                        backend_version: version,
+                                        api_version: 1,
+                                    },
+                                );
                             }
                         }
                     } else {
-                        println!("node: {line}");
+                        println!("node: {}", String::from_utf8_lossy(&bytes));
                     }
                 }
                 CommandEvent::Stderr(bytes) => {
@@ -93,6 +152,7 @@ pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 CommandEvent::Terminated(payload) => {
                     eprintln!("node sidecar exited: {payload:?}");
+                    recover_owned(app_handle.clone()).await;
                 }
                 _ => {}
             }
@@ -101,11 +161,48 @@ pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+async fn recover_owned(app: AppHandle) {
+    loop {
+        if *app.state::<BackendState>().quitting.lock().unwrap() {
+            return;
+        }
+        app.state::<BackendState>().child.lock().unwrap().take();
+        *app.state::<BackendState>().info.lock().unwrap() = None;
+        let failure = {
+            let state = app.state::<BackendState>();
+            let mut failures = state.failures.lock().unwrap();
+            let current = *failures;
+            *failures += 1;
+            current
+        };
+        let Some(delay) = retry_delay_ms(failure) else {
+            eprintln!("node sidecar retry budget exhausted");
+            return;
+        };
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        if *app.state::<BackendState>().quitting.lock().unwrap() {
+            return;
+        }
+        match start_owned(&app) {
+            Ok(()) => return,
+            Err(err) => eprintln!("failed to restart node sidecar: {err}"),
+        }
+    }
+}
+
 pub fn shutdown(app: &AppHandle) {
+    *app.state::<BackendState>().quitting.lock().unwrap() = true;
     let child = app.state::<BackendState>().child.lock().unwrap().take();
-    if let Some(mut child) = child {
-        if let Err(err) = child.write(b"{\"type\":\"shutdown\"}\n") {
-            eprintln!("failed to stop node sidecar gracefully: {err}");
+    let ownership = if child.is_some() {
+        BackendOwnership::Owned
+    } else {
+        BackendOwnership::Attached
+    };
+    if may_stop_backend(ownership) {
+        if let Some(mut child) = child {
+            if let Err(err) = child.write(b"{\"type\":\"shutdown\"}\n") {
+                eprintln!("failed to stop node sidecar gracefully: {err}");
+            }
         }
     }
 }

@@ -756,3 +756,12 @@ resources/runtime/src/server.js
 ### 15.8 内存优化不能截断同步历史
 
 裁剪驻留 records 时，近期快照与全历史同步必须分开：`collect().records` 只保留近期窗口，`recordsForSync()` 从 store 分页读取完整记录。store 不可用时才回退到原有扫描/桶路径。对应回归测试覆盖 40 天前记录、工作区和缓存创建拆分，避免为降低内存而改变同步口径。
+
+
+### 15.9 C9 依赖与生命周期验证记录
+
+- `reqwest` 只为 loopback 健康检查和托盘同步调用服务，不需要 TLS。启用 `rustls-tls` 会额外引入 `ring`，并曾在本机 MSVC C 编译阶段失败；最终使用 `default-features = false, features = ["json"]`，减少依赖和包体。Tauri Updater 的 HTTPS 能力由更新器自身负责，不依赖这里的 HTTP 客户端。
+- 当前 Tauri `async_runtime` 没有直接提供本项目需要的 `sleep`，退避定时改用直接的 `tokio::time::sleep`，Cargo 中仅启用 `time` feature。
+- 附着端口默认是 3847，可用 `DORAMONITOR_DESKTOP_PORT` 覆盖，便于已自定义端口的部署和无干扰 E2E。只返回旧版 `{ "ok": true }` 的服务不具备产品/API 标识，桌面会拒绝附着并启动自有 Sidecar。
+- 真实 attached 验证：外部后台监听 43847，桌面没有创建 owned Sidecar；第二次启动桌面后仍只有一个桌面进程；关闭桌面后外部健康 API 继续可用。
+- 真实 owned 崩溃验证：杀掉 PID 87664 后按退避策略出现新 PID 42676，并重新监听回环端口；调用 `CloseMainWindow()` 后桌面与 Sidecar 均退出。

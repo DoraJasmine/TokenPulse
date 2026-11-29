@@ -1,15 +1,19 @@
 mod backend;
+mod policy;
 
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let _ = open_main_window(app);
+        }))
         .plugin(tauri_plugin_shell::init())
         .manage(backend::BackendState::default())
         .invoke_handler(tauri::generate_handler![backend::desktop_bootstrap])
         .setup(|app| {
-            backend::start(app.handle())?;
+            tauri::async_runtime::block_on(backend::start(app.handle()))?;
             Ok(())
         })
         .build(tauri::generate_context!())
