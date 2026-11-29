@@ -31,6 +31,9 @@
     "test:coverage": "node scripts/run-tests.js --experimental-test-coverage",
     "status": "node src/cli.js",
     "daemon": "node src/cli.js daemon",
+    "desktop:node": "node scripts/fetch-node-sidecar.js",
+    "desktop:prepare": "node scripts/prepare-desktop-runtime.js",
+    "desktop:smoke": "node scripts/smoke-desktop-runtime.js",
     "prepack": "npm test && npm run build"
   },
   "repository": {

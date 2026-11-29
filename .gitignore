@@ -9,6 +9,10 @@ coverage/
 # Tauri / Rust
 **/target/
 desktop/src-tauri/gen/
+/src-tauri/gen/
+/src-tauri/binaries/
+/src-tauri/resources/runtime/
+/src-tauri/resources/licenses/
 # 由 scripts/register-autostart.ps1 生成的本机启动器
 /daemon-hidden.vbs
 /web-hidden.vbs
