@@ -20,9 +20,8 @@ const os = require("os");
 const { collect } = require("./collect");
 const { toolMeta } = require("./tools/base");
 const { daemonPidFile, processIsRunning } = require("./daemon-liveness");
+const { startDaemonRunner, runningDaemonPid } = require("./daemon-runner");
 const { loadSettings, toDisplay } = require("./settings");
-
-const DEFAULT_STATUS_FILE = path.join(".doramonitor", "status.cache");
 
 function parseArgs(argv) {
   const opts = {
@@ -199,156 +198,27 @@ function renderOnce(opts) {
   return renderLine(totals, effOpts);
 }
 
-function atomicWrite(target, content) {
-  const { mkdirSync, writeFileSync, renameSync } = fs;
-  mkdirSync(path.dirname(target), { recursive: true });
-  const tmp = `${target}.${process.pid}.tmp`;
-  writeFileSync(tmp, content, "utf8");
-  renameSync(tmp, target);
-}
+
 
 function runDaemon(opts) {
-  const pf = daemonPidFile();
-  // Single-instance guard: a stale pid file (dead process) is replaced.
-  if (fs.existsSync(pf)) {
-    const prev = parseInt(fs.readFileSync(pf, "utf8").trim(), 10);
-    if (processIsRunning(prev) && prev !== process.pid) {
-      console.log(`DoraMonitor daemon 已在运行 (pid ${prev})`);
-      process.exit(0);
-    }
+  const existing = runningDaemonPid();
+  if (existing && existing !== process.pid) {
+    console.log(`DoraMonitor daemon 已在运行 (pid ${existing})`);
+    process.exit(0);
   }
 
-  const target = opts.statusFile
-    ? path.resolve(opts.statusFile)
-    : path.join(os.homedir(), DEFAULT_STATUS_FILE);
-
-  const tick = () => {
-    try {
-      const line = renderOnce(opts);
-      atomicWrite(target, line + "\n");
-    } catch {
-      // never crash the daemon; tmux keeps the previous cache line
-    }
-  };
-
-  fs.mkdirSync(path.dirname(pf), { recursive: true });
-  fs.writeFileSync(pf, String(process.pid), "utf8");
-  const stopQuotaSampler = require("./quota-sampler").startQuotaSampler(null);
-  const heartbeat = setInterval(() => {
-    try {
-      const now = new Date();
-      fs.utimesSync(pf, now, now);
-    } catch {
-      // The next heartbeat retries; Web eventually resumes if the daemon is gone.
-    }
-  }, 15_000);
-  heartbeat.unref();
+  const runner = startDaemonRunner({
+    statusFile: opts.statusFile,
+    renderStatus: () => renderOnce(opts),
+  });
   const cleanup = () => {
-    clearInterval(heartbeat);
-    stopQuotaSampler();
-    try {
-      if (fs.readFileSync(pf, "utf8").trim() === String(process.pid)) {
-        fs.unlinkSync(pf);
-      }
-    } catch {
-      // pid file already gone
-    }
+    runner.stop();
     process.exit(0);
   };
   process.on("SIGINT", cleanup);
   process.on("SIGTERM", cleanup);
-
-  tick();
-
-  // Periodic cross-device sync (non-blocking; failures never break status).
-  const { loadSettings } = require("./settings");
-  let lastSync = 0;
-  let lastBridgeRun = 0;
-  const maybeSync = () => {
-    const syncCfg = loadSettings().sync || {};
-    const syncEvery = Math.max(60, Number(syncCfg.syncInterval) || 300) * 1000;
-    if (!syncCfg.enabled) return;
-    if (Date.now() - lastSync < syncEvery) return;
-    lastSync = Date.now();
-    // Async chain off the hot path; failures never break status rendering.
-    Promise.resolve()
-      .then(() => {
-        const { collect } = require("./collect");
-        const { runSync: run } = require("./sync");
-        // No force: with short sync intervals the stamp probe keeps unchanged
-        // tools on their caches, so a 60s cadence stays cheap while the
-        // summary is still built from the full cached records.
-        return Promise.all([
-          Promise.resolve(collect()),
-          Promise.resolve(loadSettings()),
-          Promise.resolve(run),
-        ]);
-      })
-      .then(([collected, settings, run]) => run(
-        collected.records,
-        settings,
-        collected.byTool.get("codex")?.quota
-      ))
-      .then((syncResult) => {
-        // Bridge the freshly pulled multi-device usage into CC Switch when
-        // enabled. Auto-pauses on ccs-ssh-sync conflicts (visible in status).
-        try {
-          const ccCfg = loadSettings().ccSwitch || {};
-          if (ccCfg.enabled) {
-            lastBridgeRun = Date.now(); // the post-sync write resets the timer
-            const { runBridge } = require("./ccswitch-bridge");
-            runBridge();
-          }
-        } catch (e) {
-          console.error(`ccswitch 桥接失败: ${e && e.message ? e.message : e}`);
-        }
-        return syncResult;
-      })
-      .catch((e) => {
-        // sync must never break status rendering; log for journalctl
-        console.error(`sync 失败: ${e && e.message ? e.message : e}`);
-      });
-  };
-  maybeSync();
-  setInterval(maybeSync, 60_000);
-
-  // CC Switch bridge: its own cadence (ccSwitch.interval, default 60s) so a
-  // write never has to wait for the next multi-device sync round. The
-  // post-sync hook above refreshes lastBridgeRun, so a sync-round write and
-  // the timer never double-write (runBridge is idempotent anyway).
-  const maybeBridge = () => {
-    try {
-      const ccCfg = loadSettings().ccSwitch || {};
-      if (!ccCfg.enabled) return;
-      const every = Math.max(30, Number(ccCfg.interval) || 60) * 1000;
-      if (Date.now() - lastBridgeRun < every) return;
-      lastBridgeRun = Date.now();
-      const { runBridge } = require("./ccswitch-bridge");
-      runBridge();
-    } catch (e) {
-      console.error(`ccswitch 桥接失败: ${e && e.message ? e.message : e}`);
-    }
-  };
-  setInterval(maybeBridge, 30_000);
-
-  // Local usage scan cadence (scan.interval, default 30s): a 5s scheduler
-  // re-reads the setting each beat, so changes on the settings page apply
-  // without a daemon restart. The collect call itself is incremental
-  // (stamp probe + 15s TTL cache), so short intervals stay cheap.
-  let lastTickAt = Date.now();
-  setInterval(() => {
-    let scanEvery = 30;
-    try {
-      scanEvery = Math.max(10, Number(loadSettings().scan && loadSettings().scan.interval) || 30);
-    } catch {
-      /* keep default cadence when settings are unreadable */
-    }
-    if (Date.now() - lastTickAt >= scanEvery * 1000) {
-      lastTickAt = Date.now();
-      tick();
-    }
-  }, 5000);
-  console.log(`DoraMonitor daemon: pid ${process.pid}，每 ${opts.interval}s 写入 ${target}；每 60s 采样额度并检查同步设置`);
+  console.log(`DoraMonitor daemon: pid ${process.pid}，每 ${opts.interval}s 写入 ${runner.statusFile}；每 60s 采样额度并检查同步设置`);
+  return runner;
 }
 
 /** Stop a running daemon via its pid file. Returns exit code. */
