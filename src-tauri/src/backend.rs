@@ -53,8 +53,10 @@ pub fn desktop_bootstrap(state: tauri::State<'_, BackendState>) -> Result<Backen
 
 fn set_info(app: &AppHandle, info: BackendInfo) {
     *app.state::<BackendState>().info.lock().unwrap() = Some(info);
-    if let Err(err) = crate::open_main_window(app) {
-        eprintln!("failed to open main window: {err}");
+    if !crate::should_start_minimized(app) {
+        if let Err(err) = crate::open_main_window(app) {
+            log::error!("failed to open main window: {err}");
+        }
     }
 }
 
@@ -144,14 +146,14 @@ fn start_owned(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                     } else {
-                        println!("node: {}", String::from_utf8_lossy(&bytes));
+                        log::info!("node: {}", String::from_utf8_lossy(&bytes));
                     }
                 }
                 CommandEvent::Stderr(bytes) => {
-                    eprintln!("node: {}", String::from_utf8_lossy(&bytes));
+                    log::error!("node: {}", String::from_utf8_lossy(&bytes));
                 }
                 CommandEvent::Terminated(payload) => {
-                    eprintln!("node sidecar exited: {payload:?}");
+                    log::error!("node sidecar exited: {payload:?}");
                     recover_owned(app_handle.clone()).await;
                 }
                 _ => {}
@@ -176,7 +178,7 @@ async fn recover_owned(app: AppHandle) {
             current
         };
         let Some(delay) = retry_delay_ms(failure) else {
-            eprintln!("node sidecar retry budget exhausted");
+            log::error!("node sidecar retry budget exhausted");
             return;
         };
         tokio::time::sleep(Duration::from_millis(delay)).await;
@@ -185,9 +187,33 @@ async fn recover_owned(app: AppHandle) {
         }
         match start_owned(&app) {
             Ok(()) => return,
-            Err(err) => eprintln!("failed to restart node sidecar: {err}"),
+            Err(err) => log::error!("failed to restart node sidecar: {err}"),
         }
     }
+}
+
+pub fn refresh(app: &AppHandle) {
+    let origin = app
+        .state::<BackendState>()
+        .info
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|info| info.api_origin.clone());
+    let Some(origin) = origin else {
+        log::error!("cannot sync before the backend is ready");
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        match reqwest::Client::new()
+            .post(format!("{origin}/api/sync"))
+            .send()
+            .await
+        {
+            Ok(response) => log::info!("manual sync completed with HTTP {}", response.status()),
+            Err(err) => log::error!("manual sync failed: {err}"),
+        }
+    });
 }
 
 pub fn shutdown(app: &AppHandle) {
@@ -201,7 +227,7 @@ pub fn shutdown(app: &AppHandle) {
     if may_stop_backend(ownership) {
         if let Some(mut child) = child {
             if let Err(err) = child.write(b"{\"type\":\"shutdown\"}\n") {
-                eprintln!("failed to stop node sidecar gracefully: {err}");
+                log::error!("failed to stop node sidecar gracefully: {err}");
             }
         }
     }

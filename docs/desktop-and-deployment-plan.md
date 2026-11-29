@@ -765,3 +765,11 @@ resources/runtime/src/server.js
 - 附着端口默认是 3847，可用 `DORAMONITOR_DESKTOP_PORT` 覆盖，便于已自定义端口的部署和无干扰 E2E。只返回旧版 `{ "ok": true }` 的服务不具备产品/API 标识，桌面会拒绝附着并启动自有 Sidecar。
 - 真实 attached 验证：外部后台监听 43847，桌面没有创建 owned Sidecar；第二次启动桌面后仍只有一个桌面进程；关闭桌面后外部健康 API 继续可用。
 - 真实 owned 崩溃验证：杀掉 PID 87664 后按退避策略出现新 PID 42676，并重新监听回环端口；调用 `CloseMainWindow()` 后桌面与 Sidecar 均退出。
+
+
+### 15.10 C10 托盘、日志与窗口生命周期
+
+- `tauri-plugin-log` 默认同时初始化 stdout 和系统 LogDir。本机隔离环境触发系统 `known_folder_roaming_app_data` 的 `unknown path`，仅把目标改成 Folder 不够，因为默认 LogDir 仍存在。最终先 `clear_targets()`，再只写 `~/.doramonitor/logs/desktop*.log`，并设置 1 MB 文件上限。
+- 关窗使用 `CloseRequested` 的 `prevent_close()` 后销毁窗口，不是 `hide()`；最后一个窗口销毁时仍阻止应用退出，由托盘持有后台。
+- 真实验证：关窗后主窗口消失，Rust 和 Node 都保留；第二次启动通过单实例回调重建窗口，进程数量不变；`--minimized` 只出现单实例辅助窗口和后台，不创建主窗口。
+- 托盘菜单直接持有 `CheckMenuItem` 句柄更新自启复选状态，不使用应用主菜单查找托盘项。

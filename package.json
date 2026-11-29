@@ -75,6 +75,7 @@
     "@radix-ui/react-tooltip": "^1.2.8",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/cli": "^2.13.0",
+    "@tauri-apps/plugin-autostart": "^2.7.0",
     "@tauri-apps/plugin-shell": "^2.6.0",
     "@types/react": "^19.1.12",
     "@types/react-dom": "^19.1.9",
