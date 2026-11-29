@@ -4,6 +4,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { daemonPidFile, processIsRunning } = require("./daemon-liveness");
+const { COLLECT_TTL_MS } = require("./collect");
 const { loadSettings } = require("./settings");
 
 const DEFAULT_STATUS_FILE = path.join(".doramonitor", "status.cache");
@@ -30,6 +31,8 @@ function startDaemonRunner({
   pidFile = daemonPidFile(),
   renderStatus,
   loadSettings: readSettings = loadSettings,
+  collect: collectUsage = require("./collect").collect,
+  runSync: sync = null,
   startQuotaSampler = require("./quota-sampler").startQuotaSampler,
 } = {}) {
   if (typeof renderStatus !== "function") throw new TypeError("renderStatus is required");
@@ -42,6 +45,12 @@ function startDaemonRunner({
   let lastBridgeRun = 0;
   let lastTickAt = Date.now();
   const pendingTasks = new Set();
+  let lastSnapshot = null;
+  const getSnapshot = () => {
+    if (lastSnapshot && Date.now() - lastSnapshot.scannedAt < COLLECT_TTL_MS) return lastSnapshot;
+    lastSnapshot = collectUsage();
+    return lastSnapshot;
+  };
   const track = (task) => {
     pendingTasks.add(task);
     task.finally(() => pendingTasks.delete(task)).catch(() => {});
@@ -51,7 +60,7 @@ function startDaemonRunner({
   const tick = () => {
     if (stopped) return;
     try {
-      atomicWrite(target, renderStatus() + "\n");
+      atomicWrite(target, renderStatus(getSnapshot()) + "\n");
     } catch {
       // Keep the previous status line when a scan or write fails.
     }
@@ -67,10 +76,9 @@ function startDaemonRunner({
     const { recordsForSync } = require("./collect");
     const task = Promise.resolve()
       .then(() => {
-        const { collect } = require("./collect");
-        const { runSync: run } = require("./sync");
+        const run = sync || require("./sync").runSync;
         return Promise.all([
-          Promise.resolve(collect()),
+          Promise.resolve(getSnapshot()),
           Promise.resolve(readSettings()),
           Promise.resolve(run),
         ]);
@@ -117,7 +125,7 @@ function startDaemonRunner({
 
   fs.mkdirSync(path.dirname(pidFile), { recursive: true });
   fs.writeFileSync(pidFile, String(process.pid), "utf8");
-  const stopSampler = startQuotaSampler(cliHome);
+  const stopSampler = startQuotaSampler(cliHome, { collect: getSnapshot });
   const heartbeat = setInterval(() => {
     try {
       const now = new Date();
@@ -148,6 +156,7 @@ function startDaemonRunner({
   const stop = () => {
     if (stopped) return stopPromise || Promise.resolve();
     stopped = true;
+    lastSnapshot = null;
     clearInterval(heartbeat);
     clearInterval(syncTimer);
     clearInterval(bridgeTimer);

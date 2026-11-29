@@ -17,6 +17,8 @@ const {
 const { mergeBuckets } = require("./buckets");
 
 const aggCache = new Map();
+const AGG_CACHE_MAX = 8;
+let storeViewCache = { key: null, view: null };
 const BUCKETS_DISABLED = process.env.DORAMONITOR_DISABLE_BUCKETS === "1";
 
 function pricingCacheKey(settings) {
@@ -36,7 +38,11 @@ function pricingCacheKey(settings) {
 function ensureAggregates(collected, key, records, tool, buckets, settings) {
   const cacheKey = `${collected.scannedAt}|${key}|${tool}|${pricingCacheKey(settings)}`;
   const hit = aggCache.get(cacheKey);
-  if (hit) return hit;
+  if (hit) {
+    aggCache.delete(cacheKey);
+    aggCache.set(cacheKey, hit);
+    return hit;
+  }
   let data;
   if (BUCKETS_DISABLED || !Array.isArray(buckets) || buckets.length === 0) {
     data = {
@@ -74,18 +80,31 @@ function ensureAggregates(collected, key, records, tool, buckets, settings) {
     "30d": sliceHeatmap(data.heatmap, 30),
     "1y": data.heatmap,
   };
-  if (aggCache.size > 32) aggCache.clear();
+  if (aggCache.size >= AGG_CACHE_MAX) aggCache.delete(aggCache.keys().next().value);
   aggCache.set(cacheKey, data);
   return data;
 }
 
+function cachedStoreBucketView(store, scannedAt) {
+  if (!store || !store.isAvailable()) {
+    storeViewCache = { key: null, view: null };
+    return null;
+  }
+  if (storeViewCache.key !== scannedAt) {
+    storeViewCache = { key: scannedAt, view: store.bucketView() };
+  }
+  return storeViewCache.view;
+}
+
 function clearAggregateCache() {
   aggCache.clear();
+  storeViewCache = { key: null, view: null };
 }
 
 module.exports = {
   BUCKETS_DISABLED,
   pricingCacheKey,
   ensureAggregates,
+  cachedStoreBucketView,
   clearAggregateCache,
 };

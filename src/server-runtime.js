@@ -20,7 +20,7 @@ function statusRenderer(home) {
   const { parseArgs, renderOnce } = require("./cli");
   const opts = parseArgs(["node", "cli.js"]);
   if (home) opts.home = home;
-  return () => renderOnce(opts);
+  return (snapshot) => renderOnce(opts, snapshot);
 }
 
 async function startServer({

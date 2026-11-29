@@ -36,7 +36,7 @@ const {
   toolEventsFromBuckets,
   byToolFromBuckets,
 } = require("./aggregate");
-const { ensureAggregates, BUCKETS_DISABLED } = require("./summary-service");
+const { ensureAggregates, cachedStoreBucketView, BUCKETS_DISABLED } = require("./summary-service");
 const store = require("./store");
 const updateCheck = require("./update-check");
 const selfUpdate = require("./self-update");
@@ -464,7 +464,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     // store's bucketView when available (full history incl. legacy import);
     // otherwise from the scan snapshot. Peer summaries are folded on the fly
     // (a few hundred cells, µs).
-    const storeView = storeEnabled ? store.bucketView() : null;
+    const storeView = storeEnabled ? cachedStoreBucketView(store, collected.scannedAt) : cachedStoreBucketView(null);
     let localBuckets = storeView
       ? [storeView]
       : BUCKETS_DISABLED

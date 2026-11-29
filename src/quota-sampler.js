@@ -133,14 +133,14 @@ function ensureCodexBackfill(home, root) {
   return count;
 }
 
-function startQuotaSampler(cliHome, { intervalMs = 60_000, root, deferToDaemon = false } = {}) {
+function startQuotaSampler(cliHome, { intervalMs = 60_000, root, deferToDaemon = false, collect: collectUsage = collect } = {}) {
   let running = false;
   let activeSample = null;
   const sample = async () => {
     if (running || (deferToDaemon && isDaemonRunning())) return;
     running = true;
     try {
-      const collected = collect();
+      const collected = collectUsage();
       const codex = collected.byTool.get("codex");
       persistCodexEntry(codex, root);
       if (codex && codex.home) {

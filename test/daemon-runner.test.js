@@ -25,6 +25,7 @@ test("daemon runner writes status, follows scan cadence and stops cleanly", (t) 
     pidFile,
     renderStatus: () => `status-${++renders}`,
     loadSettings: () => ({ scan: { interval: 10 }, sync: {}, ccSwitch: {} }),
+    collect: () => ({ records: [], byTool: new Map(), scannedAt: Date.now() }),
     startQuotaSampler: () => () => { samplerStops += 1; },
   });
 
@@ -52,4 +53,38 @@ test("runningDaemonPid returns only a live owner", (t) => {
   assert.equal(runningDaemonPid(pidFile), process.pid);
   fs.writeFileSync(pidFile, "not-a-pid", "utf8");
   assert.equal(runningDaemonPid(pidFile), null);
+});
+
+
+test("daemon status and immediate sync share one scan snapshot", async (t) => {
+  const root = tempRoot(t);
+  let collectCalls = 0;
+  let renderedSnapshot = null;
+  let syncedRecords = null;
+  const snapshot = { records: [{ tool: "zcode" }], byTool: new Map(), scannedAt: Date.now() };
+  const runner = startDaemonRunner({
+    statusFile: path.join(root, "status.cache"),
+    pidFile: path.join(root, "daemon.pid"),
+    renderStatus: (current) => {
+      renderedSnapshot = current;
+      return "ok";
+    },
+    loadSettings: () => ({ scan: { interval: 30 }, sync: { enabled: true, syncInterval: 60 }, ccSwitch: {} }),
+    collect: () => {
+      collectCalls += 1;
+      return snapshot;
+    },
+    runSync: async (records) => {
+      syncedRecords = records;
+      return { uploaded: true, peers: [] };
+    },
+    startQuotaSampler: () => () => {},
+  });
+  t.after(() => runner.stop());
+
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(collectCalls, 1);
+  assert.equal(renderedSnapshot, snapshot);
+  assert.equal(syncedRecords, snapshot.records);
+  await runner.stop();
 });

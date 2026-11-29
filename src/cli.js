@@ -170,14 +170,14 @@ function renderLine(totals, opts) {
   return line;
 }
 
-function renderOnce(opts) {
+function renderOnce(opts, collected = null) {
   const plan = loadPlanConfig();
   const settings = loadSettings();
   // Precedence: CLI flag > settings > kimi-status.toml > default
   const currencySymbol =
     opts.currencySymbol || settings.currencySymbol || plan.currencySymbol || "$";
   const planPrice = opts.planPrice ?? plan.planPrice ?? null;
-  const { records } = collect();
+  const { records } = collected || collect();
   // Sync enabled → the status line shows the merged view like the dashboard.
   // --local opts out; peers come from the on-disk cache (never blocks).
   let allRecords = records;
@@ -209,7 +209,7 @@ function runDaemon(opts) {
 
   const runner = startDaemonRunner({
     statusFile: opts.statusFile,
-    renderStatus: () => renderOnce(opts),
+    renderStatus: (snapshot) => renderOnce(opts, snapshot),
   });
   const cleanup = () => {
     runner.stop();

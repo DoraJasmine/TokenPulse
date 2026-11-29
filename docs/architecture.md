@@ -102,7 +102,9 @@
 | `settings.js` | ~175 | 全局设置 `~/.doramonitor/config.json`：默认值、校验、原子写 |
 | `sync.js` | ~460 | 多设备同步：SSH / WebDAV 后端、摘要构建/还原、对端缓存 |
 | `quota.js` | ~290 | Kimi 额度在线客户端：token 刷新、usages 解析、60s 缓存 |
-| `cli.js` | ~380 | 状态行渲染 + daemon（pid 文件、单实例、定时写缓存、定时同步） |
+| `cli.js` | ~230 | 状态行渲染、standalone daemon 入口与停止命令 |
+| `daemon-runner.js` | ~180 | 可复用后台调度：PID 心跳、状态、扫描、额度、同步与 CC Switch；状态/同步/采样共享 collect 快照 |
+| `server-runtime.js` | ~180 | Web/daemon 组合启动、随机端口、stdio 托管与优雅退出 |
 | `doramonitor.js` | ~190 | 统一 CLI 入口（web/status/daemon/stop/tools/sync） |
 | `paths.js` | ~75 | Kimi 数据目录解析（override → env → 默认） |
 | `i18n.js` | ~120 | 后端侧 zh/en 文案与语言探测（Accept-Language → env → Intl） |
@@ -161,8 +163,9 @@
   新增行后，新价格与"官方价"标记自动回溯全部历史，无需清桶**。
   - 单个 provider 抛异常 → 用空结果占位（`meta.errors`），**绝不影响其他工具**。
 - 快照（records 合并 + 全局排序）按扫描代数缓存一次，TTL 命中路径零重排。
-- 快照形状：`{ byTool, records, events, tools, scannedAt }`；`records` 全局按
-  `time` 降序。`events` 目前只有 kimi-code 的 `tool.call` 事件（WebSearch、
+- 快照形状：`{ byTool, records, events, bucketsByTool, tools, scannedAt, storeComplete }`；`records` 全局按
+  `time` 降序。状态、同步和额度采样通过 daemon-runner 共享同一代快照；同步的全历史记录由
+  `recordsForSync()` 从 store 分页按需构造，不依赖近期驻留窗口。`events` 目前只有 kimi-code 的 `tool.call` 事件（WebSearch、
   FetchURL 等工具调用计数）。
 - 会话归档/删除、设置保存后都会调用 `invalidate()` 强制下次全量重扫。
 
@@ -187,7 +190,8 @@
 ### 4.4 展示（server.js + web/）
 
 - `/api/summary` 的聚合缓存 key 含 `scannedAt|deviceKey|tool|hiddenTools`，一次算齐 4 个
-  范围 + 热力图；同时返回 7d/30d/1y 热力图与 7d/30d 趋势数据，超过 32 条整体清空。
+  范围 + 热力图；同时返回 7d/30d/1y 热力图与 7d/30d 趋势数据。聚合结果采用 8 项 LRU，
+  SQLite `bucketView()` 按扫描代际复用，store 不可用时释放。
 - **筛选 / 工具显示（QuerySpec）**：
   - 会话筛选：`web/src/lib/filter-prefs.js`（`doramonitor_filters_v1`）共享 range/tools/devices/workspaces/models；
   - 持久默认排除：`settings.dashboard.hiddenTools`；前端 `buildUsageQueryParams` 与服务端 `resolveRequestToolParam` 对齐；
@@ -231,7 +235,8 @@
   测算缓存和最高有效纪录；`quota-schema.js` 双读 v1/v2，`quota-migration.js` 提供备份、原子迁移和恢复。
   算法版本由应用层传入，仓储不再导入估算器。样本每天原子压缩一次，算法版本变化使旧缓存失效。只有手动或独立调度
   明确触发且带新观测终点的结果才追加到 `history.jsonl`，普通页面重算不写历史。所有结果都是推测值，
-  与官方剩余百分比分开展示；当前仅 Web 服务调度采样，daemon 不另行轮询。
+  与官方剩余百分比分开展示；standalone daemon 与 `--with-daemon` 由 daemon-runner 统一采样，
+  Web-only 模式仅在无存活 daemon 时回退采样。
 
 ## 5. 关键设计决策
 
