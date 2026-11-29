@@ -135,6 +135,7 @@ function ensureCodexBackfill(home, root) {
 
 function startQuotaSampler(cliHome, { intervalMs = 60_000, root, deferToDaemon = false } = {}) {
   let running = false;
+  let activeSample = null;
   const sample = async () => {
     if (running || (deferToDaemon && isDaemonRunning())) return;
     running = true;
@@ -173,14 +174,21 @@ function startQuotaSampler(cliHome, { intervalMs = 60_000, root, deferToDaemon =
       running = false;
     }
   };
-  const timer = setInterval(sample, intervalMs);
+  const trigger = () => {
+    const promise = sample();
+    if (running) activeSample = promise;
+    return promise;
+  };
+  const timer = setInterval(trigger, intervalMs);
   timer.unref();
-  const initial = setTimeout(sample, 1000);
+  const initial = setTimeout(trigger, 1000);
   initial.unref();
-  return () => {
+  const stop = () => {
     clearInterval(timer);
     clearTimeout(initial);
   };
+  stop.wait = () => activeSample || Promise.resolve();
+  return stop;
 }
 
 module.exports = { persistQuota, persistCodexEntry, ensureCodexBackfill, startQuotaSampler, maybeRunScheduledEstimation, estimateScopeFor, SCHEDULED_MIN_MINUTES, SCHEDULED_MIN_DELTA, SCHEDULED_DELTA_PERCENT, SCHEDULED_MIN_GAP_MS };

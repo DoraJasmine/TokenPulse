@@ -37,9 +37,16 @@ function startDaemonRunner({
     ? path.resolve(statusFile)
     : path.join(os.homedir(), DEFAULT_STATUS_FILE);
   let stopped = false;
+  let stopPromise = null;
   let lastSync = 0;
   let lastBridgeRun = 0;
   let lastTickAt = Date.now();
+  const pendingTasks = new Set();
+  const track = (task) => {
+    pendingTasks.add(task);
+    task.finally(() => pendingTasks.delete(task)).catch(() => {});
+    return task;
+  };
 
   const tick = () => {
     if (stopped) return;
@@ -57,7 +64,7 @@ function startDaemonRunner({
     if (!syncCfg.enabled) return;
     if (Date.now() - lastSync < syncEvery) return;
     lastSync = Date.now();
-    Promise.resolve()
+    const task = Promise.resolve()
       .then(() => {
         const { collect } = require("./collect");
         const { runSync: run } = require("./sync");
@@ -73,6 +80,7 @@ function startDaemonRunner({
         collected.byTool.get("codex")?.quota
       ))
       .then((syncResult) => {
+        if (stopped) return syncResult;
         try {
           const ccCfg = readSettings().ccSwitch || {};
           if (ccCfg.enabled) {
@@ -88,6 +96,7 @@ function startDaemonRunner({
       .catch((e) => {
         console.error(`sync 失败: ${e && e.message ? e.message : e}`);
       });
+    track(task);
   };
 
   const maybeBridge = () => {
@@ -136,7 +145,7 @@ function startDaemonRunner({
   }, 5000);
 
   const stop = () => {
-    if (stopped) return;
+    if (stopped) return stopPromise || Promise.resolve();
     stopped = true;
     clearInterval(heartbeat);
     clearInterval(syncTimer);
@@ -150,6 +159,10 @@ function startDaemonRunner({
     } catch {
       // The pid file is already gone or owned by another process.
     }
+    const waits = [...pendingTasks];
+    if (typeof stopSampler.wait === "function") waits.push(stopSampler.wait());
+    stopPromise = Promise.allSettled(waits);
+    return stopPromise;
   };
 
   return { stop, tick, maybeSync, maybeBridge, statusFile: target, pidFile };

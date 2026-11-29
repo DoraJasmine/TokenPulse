@@ -40,7 +40,9 @@
 
 ## 1. GET /api/health
 
-→ `200 { "ok": true }`
+→ `200 { "ok": true, "product": "doramonitor", "version": "2.2.1", "apiVersion": 1 }`
+
+`product` 与 `apiVersion` 供桌面端判断能否附着；`version` 随发布版本变化。
 
 ## 2. GET /api/locale
 

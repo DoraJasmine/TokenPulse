@@ -14,6 +14,14 @@ test("server: preserves an explicit host override", () => {
   assert.equal(parseArgs(["node", "server.js", "--host", "::1"]).host, "::1");
 });
 
+test("server: accepts managed single-process mode and an OS-assigned port", () => {
+  const opts = parseArgs(["node", "server.js", "--port", "0", "--with-daemon", "--managed"]);
+  assert.equal(opts.port, 0);
+  assert.equal(opts.withDaemon, true);
+  assert.equal(opts.managed, true);
+  assert.equal(opts.open, false);
+});
+
 test("server: formats wildcard and IPv6 hosts for URLs", () => {
   assert.equal(urlHost("::"), "127.0.0.1");
   assert.equal(urlHost("0.0.0.0"), "127.0.0.1");

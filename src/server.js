@@ -42,7 +42,6 @@ const updateCheck = require("./update-check");
 const selfUpdate = require("./self-update");
 const { dayKey } = require("./aggregate");
 const { listPrices } = require("./pricing");
-const { startQuotaSampler } = require("./quota-sampler");
 const { resolveQuotaTool } = require("./quota-tool");
 const { getToolQuota, getToolCapacityHistory, getToolSampleHistory, runToolCalibration, listToolQuotaAccounts } = require("./tool-quota-service");
 const { loadSettings, saveSettings, toDisplay } = require("./settings");
@@ -93,6 +92,7 @@ if (!fs.existsSync(path.join(PUBLIC, "index.html"))) {
 }
 
 const DEFAULT_HOST = "127.0.0.1";
+const pkg = require("../package.json");
 
 function requestAllowed(req, bindHost = DEFAULT_HOST) {
   const host = String(req.headers.host || "").toLowerCase();
@@ -113,15 +113,20 @@ function requestAllowed(req, bindHost = DEFAULT_HOST) {
 }
 
 function parseArgs(argv) {
-  const opts = { port: 3847, host: DEFAULT_HOST, home: null, open: true };
+  const opts = { port: 3847, host: DEFAULT_HOST, home: null, open: true, withDaemon: false, managed: false };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--port" || a === "-p") opts.port = Number(argv[++i]) || opts.port;
-    else if (a === "--host") opts.host = argv[++i] || opts.host;
+    if (a === "--port" || a === "-p") {
+      const value = Number(argv[++i]);
+      if (Number.isInteger(value) && value >= 0 && value <= 65535) opts.port = value;
+    } else if (a === "--host") opts.host = argv[++i] || opts.host;
     else if (a === "--home" || a === "--dir") opts.home = argv[++i];
     else if (a === "--no-open") opts.open = false;
+    else if (a === "--with-daemon") opts.withDaemon = true;
+    else if (a === "--managed") opts.managed = true;
     else if (a === "--help" || a === "-h") opts.help = true;
   }
+  if (opts.managed) opts.open = false;
   return opts;
 }
 
@@ -141,8 +146,10 @@ Usage:
 
 Options:
   --home, --dir <path>   Kimi Code data directory (default: auto)
-  --port, -p <n>         Port (default: 3847)
+  --port, -p <n>         Port, 0 selects a free port (default: 3847)
   --host <host>          Bind host (default: 127.0.0.1)
+  --with-daemon          Run background scheduling in this process
+  --managed              Enable stdio ready/shutdown control
   --no-open              Do not open browser
   -h, --help             Show help
 
@@ -352,7 +359,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   const home = getHome(url.searchParams.get("home"), cliHome);
 
   if (url.pathname === "/api/health") {
-    return json(res, 200, { ok: true });
+    return json(res, 200, { ok: true, product: "doramonitor", version: pkg.version, apiVersion: 1 });
   }
 
   // 唯一的自动出站请求:GitHub Releases 只读版本探测(缓存 6 小时,可经
@@ -1578,29 +1585,30 @@ function main() {
     printHelp();
     process.exit(0);
   }
-  const server = createServer(opts.home, opts.host);
-  startQuotaSampler(opts.home, { deferToDaemon: true });
-  // Cursor's numbers come from an async HTTP call while collection is
-  // synchronous — warm the disk cache so the first dashboard load has data.
-  try {
-    const cursorDir = cursorHome();
-    if (isCursorInstalled(cursorDir)) wakeCursorRefresh({ home: cursorDir });
-  } catch {
-    /* Cursor is optional */
-  }
-  server.listen(opts.port, opts.host, () => {
-    // Show an address the user can actually click; the wildcard binds are
-    // not valid literals in a URL.
-    const url = `http://${urlHost(opts.host)}:${opts.port}/`;
-    console.log(`DoraMonitor`);
-    console.log(`  URL:  ${url}`);
-    const tools = listTools()
-      .map((t) => `${t.label}${t.available ? "" : " (not found)"}`)
-      .join(", ");
-    console.log(`  Tools: ${tools}`);
-    console.log(`  Privacy: usage metadata only — no prompts or code; Cursor's local`);
-    console.log(`           session token is used only to call its own usage API`);
-    if (opts.open) openBrowser(url);
+  const { runServer } = require("./server-runtime");
+  runServer({ ...opts, createServer }).then((runtime) => {
+    try {
+      const cursorDir = cursorHome();
+      if (isCursorInstalled(cursorDir)) wakeCursorRefresh({ home: cursorDir });
+    } catch {
+      // Cursor is optional.
+    }
+    if (!opts.managed) {
+      console.log(`DoraMonitor`);
+      console.log(`  URL:  ${runtime.url}/`);
+      const tools = listTools()
+        .map((t) => `${t.label}${t.available ? "" : " (not found)"}`)
+        .join(", ");
+      console.log(`  Tools: ${tools}`);
+      console.log(`  Mode:  ${runtime.withDaemon ? "web + daemon" : "web"}`);
+      console.log(`  Privacy: usage metadata only — no prompts or code; Cursor's local`);
+      console.log(`           session token is used only to call its own usage API`);
+      if (opts.open) openBrowser(runtime.url + "/");
+    }
+  }).catch((err) => {
+    logFatal("startup", err);
+    console.error(`DoraMonitor 启动失败: ${err && err.message ? err.message : err}`);
+    process.exitCode = 1;
   });
 }
 

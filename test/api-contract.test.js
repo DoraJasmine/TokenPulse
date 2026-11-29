@@ -50,7 +50,11 @@ test("API contract: all read and mutation endpoints respond cleanly within an is
   };
 
   // Core metadata & health
-  assert.deepEqual(await getJson("/api/health"), { ok: true });
+  const health = await getJson("/api/health");
+  assert.equal(health.ok, true);
+  assert.equal(health.product, "doramonitor");
+  assert.equal(health.apiVersion, 1);
+  assert.equal(typeof health.version, "string");
   const updateStatus = await getJson("/api/update/status");
   assert.equal(typeof updateStatus.version, "string");
   const verCheck = await getJson("/api/version-check");

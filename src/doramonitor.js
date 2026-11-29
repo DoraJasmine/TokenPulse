@@ -78,38 +78,41 @@ function openBrowser(url) {
 }
 
 function cmdWeb(rest) {
-  const opts = { port: 3847, host: "127.0.0.1", open: true, background: false };
+  const opts = { port: 3847, host: "127.0.0.1", open: true, background: false, withDaemon: false };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
-    if (a === "--port" || a === "-p") opts.port = Number(rest[++i]) || opts.port;
-    else if (a === "--host") opts.host = rest[++i] || opts.host;
+    if (a === "--port" || a === "-p") {
+      const value = Number(rest[++i]);
+      if (Number.isInteger(value) && value >= 0 && value <= 65535) opts.port = value;
+    } else if (a === "--host") opts.host = rest[++i] || opts.host;
     else if (a === "--no-open") opts.open = false;
+    else if (a === "--with-daemon") opts.withDaemon = true;
     else if (a === "--background" || a === "-d") opts.background = true;
   }
   if (opts.background) {
     detachWebServer(opts);
     return;
   }
-  const { createServer, urlHost } = require("./server");
-  const { listTools } = require("./tools");
-  const server = createServer(null, opts.host);
-  server.on("error", (err) => {
-    if (err.code === "EADDRINUSE") {
-      console.error(`端口 ${opts.port} 已被占用（可能已在运行）。换端口: doramonitor web --port 3848`);
-      process.exit(1);
-    }
-    throw err;
-  });
-  server.listen(opts.port, opts.host, () => {
-    const url = `http://${urlHost(opts.host)}:${opts.port}/`;
+  const { createServer } = require("./server");
+  const { runServer } = require("./server-runtime");
+  runServer({ ...opts, createServer }).then((runtime) => {
+    const { listTools } = require("./tools");
     console.log(`DoraMonitor v${pkg.version}`);
-    console.log(`  URL:   ${url}`);
+    console.log(`  URL:   ${runtime.url}/`);
     const tools = listTools()
       .map((t) => `${t.label}${t.available ? "" : "(未检测到)"}`)
       .join(", ");
     console.log(`  Tools: ${tools}`);
+    console.log(`  Mode:  ${runtime.withDaemon ? "web + daemon" : "web"}`);
     console.log(`  Ctrl+C 退出`);
-    if (opts.open) openBrowser(url);
+    if (opts.open) openBrowser(runtime.url + "/");
+  }).catch((err) => {
+    if (err.code === "EADDRINUSE") {
+      console.error(`端口 ${opts.port} 已被占用（可能已在运行）。换端口: doramonitor web --port 3848`);
+    } else {
+      console.error(`DoraMonitor 启动失败: ${err && err.message ? err.message : err}`);
+    }
+    process.exitCode = 1;
   });
 }
 
@@ -137,6 +140,7 @@ async function detachWebServer(opts) {
     String(opts.port),
     "--no-open",
   ];
+  if (opts.withDaemon) argv.push("--with-daemon");
 
   const already = await isDoraMonitorHealthy(opts.host, opts.port);
   if (already) {
