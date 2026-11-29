@@ -26,7 +26,7 @@ Usage:
   doramonitor [web] [options]     启动 Web 仪表盘（默认命令）
   doramonitor status [options]    输出单行用量状态
   doramonitor daemon [options]    后台守护进程，定时写状态缓存
-  doramonitor stop                停止后台守护进程
+  doramonitor stop                停止后台守护进程（单进程模式同时停止 Web）
   doramonitor sync                上传本机用量并拉取其他设备
   doramonitor ccswitch sync       把多设备用量写入 CC Switch (cc-switch.db)
   doramonitor ccswitch status     查看 CC Switch 桥接状态
@@ -38,6 +38,7 @@ Web options:
   --port <n>       监听端口 (默认 3847)
   --host <addr>    监听地址 (默认 127.0.0.1)
   --no-open        不自动打开浏览器
+  --with-daemon    Web 进程内运行后台调度（安装器默认）
 
 Status / daemon options:
   --background, -d     daemon 后台运行并检查启动状态

@@ -15,7 +15,7 @@ DoraMonitor Linux installer
 
 Usage: bash scripts/install-linux.sh [options]
 
-  --with-web       Register systemd user services for Web and daemon
+  --with-web       Register a single Web + daemon systemd user service
   --start          Start after installation
   --prefix <dir>   npm global prefix (default: ~/.local)
   --bin-dir <dir>  Command directory (default: ~/.local/bin)
@@ -129,38 +129,27 @@ After=default.target
 
 [Service]
 Type=simple
-ExecStart="$NODE_BIN" "$PACKAGE_DIR/src/server.js" --host 127.0.0.1 --port 3847 --no-open
+ExecStart="$NODE_BIN" "$PACKAGE_DIR/src/server.js" --with-daemon --host 127.0.0.1 --port 3847 --no-open
 Restart=on-failure
 RestartSec=5
 
 [Install]
 WantedBy=default.target
 EOF
-  cat > "$UNIT_DIR/doramonitor-daemon.service" <<EOF
-[Unit]
-Description=DoraMonitor quota sampler and synchronization daemon
-After=network-online.target
-
-[Service]
-Type=simple
-ExecStart="$NODE_BIN" "$PACKAGE_DIR/src/doramonitor.js" daemon
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=default.target
-EOF
-  info "Registering systemd user services"
+  # 旧独立 daemon 会与内嵌调度器重复，安装/升级时统一迁移。
+  systemctl --user disable --now doramonitor-daemon.service >/dev/null 2>&1 || true
+  rm -f "$UNIT_DIR/doramonitor-daemon.service"
+  info "Registering single-process systemd user service"
   systemctl --user daemon-reload
-  systemctl --user enable doramonitor-web.service doramonitor-daemon.service
+  systemctl --user enable doramonitor-web.service
 fi
 
 if [ "$START" -eq 1 ]; then
   info "Starting DoraMonitor"
   if [ "$WITH_WEB" -eq 1 ]; then
-    systemctl --user start doramonitor-web.service doramonitor-daemon.service
+    systemctl --user start doramonitor-web.service
   else
-    "$BIN_DIR/doramonitor" web --background --no-open
+    "$BIN_DIR/doramonitor" web --background --with-daemon --no-open
   fi
 fi
 

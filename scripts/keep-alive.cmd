@@ -8,7 +8,7 @@ set "NODE=node"
 if exist "%LOCALAPPDATA%\doramonitor-node\node.exe" set "NODE=%LOCALAPPDATA%\doramonitor-node\node.exe"
 
 :loop
-"%NODE%" "%ROOT%\src\server.js" --host 127.0.0.1 --port 3847 --no-open
+"%NODE%" "%ROOT%\src\server.js" --with-daemon --host 127.0.0.1 --port 3847 --no-open
 echo [%DATE% %TIME%] web exited with %ERRORLEVEL%, restarting in 5s...
 timeout /t 5 /nobreak >nul
 goto loop

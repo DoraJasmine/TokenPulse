@@ -103,7 +103,7 @@ T3 Code 风格的用量统计页（布局学习 pingdotgg/t3code）：
 
 - `doramonitor`：前台启动 Web 看板。
 - `doramonitor web --background --no-open`：跨平台后台启动 Web，先检查 `/api/health`，避免把其他占用端口的程序误认为本服务。
-- `doramonitor daemon --background`：跨平台后台启动 daemon 并检查 PID 心跳；`scripts/start-windows.bat` 同时启动 Web 和 daemon。
+- `doramonitor daemon --background`：独立 daemon 兼容入口，检查 PID 心跳；安装器默认通过 `doramonitor web --background --with-daemon --no-open` 单进程启动 Web 和 daemon。
 - `doramonitor status`：输出一行状态；`daemon` 维护状态缓存、额度采样、定期测算和周期同步，Web 仅在 daemon 未运行时回退采样；`sync` 立即同步；`tools` 检查数据目录。
 - 头部版本号自动探测 GitHub Releases 上的新版本（只读、缓存 6 小时、超时放宽至 10 秒并支持 302 回退、可关闭），有更新时可一键执行自更新（自动识别源码部署 / npm 全局安装并保留 `--prefix`，传递当前服务端口与主机地址，更新期间看板短暂离线，全程不弹出命令行窗口）；
 - 自更新保护规则：源码部署在**停服务前**先完成只读预检，发现已跟踪文件有未提交修改、游离 `HEAD`、未跟踪非默认分支或与远端分叉（存在真实代码差异）时直接中止更新且不中断现有服务；同时覆盖所有进行中状态的并发锁与超时判定，更新完成按磁盘真实 `package.json` 记录目标版本；

@@ -12,14 +12,14 @@
 | --- | --- | --- |
 | npm 前台 | `doramonitor` | 当前终端运行并打开浏览器 |
 | 源码前台 | `npm start` | 使用仓库中的 `dist/` |
-| 后台 Web（跨平台） | `doramonitor web --background --no-open` | 脱离终端，不打开浏览器 |
-| 后台 daemon（跨平台） | `doramonitor daemon --background` | 脱离终端并检查 PID 心跳 |
-| Windows 双击 | `scripts/start-windows.bat` | 同时后台启动 Web 和 daemon，路径可迁移 |
+| 后台 Web + daemon（跨平台） | `doramonitor web --background --with-daemon --no-open` | 单进程脱离终端，不打开浏览器 |
+| 独立后台 daemon（可选） | `doramonitor daemon --background` | 兼容入口；脱离终端并检查 PID 心跳 |
+| Windows 双击 | `scripts/start-windows.bat` | 单进程后台启动 Web + daemon，路径可迁移 |
 | Windows 登录自启 | `scripts/register-autostart.ps1` | 隐藏窗口、登录启动、Web 崩溃重启 |
 | Linux systemd 用户服务 | `scripts/install-linux.sh --with-web` | Web/daemon 登录启动与崩溃重启 |
 | 开发模式 | `npm run dev` | API + Vite 热更新 |
 
-后台命令会先检查端口，已监听时不会重复启动。Windows 注册脚本还会在安装目录生成 `web-hidden.vbs`、`daemon-hidden.vbs` 和 `start-doramonitor.bat`。
+后台命令会先检查端口，已监听时不会重复启动。Windows 注册脚本在安装目录生成 `web-hidden.vbs` 和 `start-doramonitor.bat`，并清理旧版 `daemon-hidden.vbs` 与独立 daemon 任务。
 
 常用参数：
 
@@ -60,8 +60,8 @@ bash scripts/install-linux.sh --with-web --start
 
 - 默认安装到 `~/.local`，命令位于 `~/.local/bin/doramonitor`，无需 sudo。
 - 优先使用 PATH 中 Node 22.13+；没有可用 Node 时，为当前用户下载便携 Node 22，支持 x64 和 arm64。
-- `--with-web` 注册 `doramonitor-web.service` 与 `doramonitor-daemon.service` 两个 systemd 用户服务；
-  `--start` 安装后立即启动。两个开关均可省略。
+- `--with-web` 注册单一 `doramonitor-web.service`，由 `server.js --with-daemon` 同时承担 Web 和后台调度；
+  安装或升级时会禁用并删除旧 `doramonitor-daemon.service`。`--start` 安装后立即启动。两个开关均可省略。
 - PATH 写入 `~/.profile`；安装后重开终端，或执行 `export PATH="$HOME/.local/bin:$PATH"`。
 - 可用 `--prefix <绝对路径>` 和 `--bin-dir <绝对路径>` 调整安装位置。
 

@@ -92,8 +92,8 @@ node src/cli.js daemon [--interval 30] [--tool all] [--style tmux] [--status-fil
     collect + runSync；每次尝试后写 `sync.state`，保留最近成功时间、失败原因与对端设备。
 - SIGINT/SIGTERM 停止采样器并清理 pid 文件后退出。
 - `doramonitor daemon --background`（或 `-d`）跨平台脱离终端启动，复用健康实例并等待 PID 心跳确认；
-  其余 daemon 参数原样传递。`scripts/start-windows.bat` 依次后台启动 daemon 和 Web，登录自启仍由独立的
-  `scripts/register-autostart.ps1` 负责。
+  其余 daemon 参数原样传递。`scripts/start-windows.bat` 默认通过 `server.js --with-daemon`
+  单进程启动 Web 和后台调度，登录自启由 `scripts/register-autostart.ps1` 负责。
 - 启动输出示例：`DoraMonitor daemon: pid 12345，每 30s 写入 ~/.doramonitor/status.cache；每 60s 采样额度并检查同步设置`。
 
 ### stop
@@ -117,13 +117,13 @@ set -g status-right '#(cat ~/.doramonitor/status.cache)'
 
 ## 5. Windows 静默常驻
 
-daemon 与 web 在 Windows 上的常驻（隐藏窗口、计划任务自启、崩溃自动拉起）见
+Web 与 daemon 在 Windows 上由同一进程常驻（隐藏窗口、计划任务自启、崩溃自动拉起），见
 [部署与运行 → Windows 自启](./deployment.md)。核心：
 
-- `daemon-hidden.vbs`：隐藏启动 `doramonitor.js daemon`（不等待）。
-- `web-hidden.vbs`：隐藏启动 `server.js` 并**驻留等待**（Node 退出时 VBS 以
+- `web-hidden.vbs`：隐藏启动 `server.js --with-daemon` 并**驻留等待**（Node 退出时 VBS 以
   非零码退出，供计划任务的 RestartCount 感知并重启）。
-- 两者均由 `scripts/register-autostart.ps1` / `install-windows.ps1` 现场生成。
+- 启动器由 `scripts/register-autostart.ps1` / `install-windows.ps1` 现场生成；注册时移除旧版
+  `daemon-hidden.vbs` 和独立 daemon 任务。
 
 ## 6. 后台健康检查
 

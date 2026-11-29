@@ -14,6 +14,8 @@ const {
   resolveHealthHost,
   resolveGitUpstream,
   preflightSourceUpdate,
+  buildSystemdUnit,
+  migrateManagedServices,
   isActivePhase,
   ACTIVE_PHASES,
   spawnApply,
@@ -170,4 +172,64 @@ test("self-update: git upstream resolution and preflight guards", () => {
   });
   assert.equal(plan.upstream, "origin/main");
   assert.equal(plan.needsHardReset, true);
+});
+
+
+test("self-update: managed systemd unit keeps custom host and port", () => {
+  const unit = buildSystemdUnit({
+    nodeBin: "/opt/node 24/node",
+    rootDir: "/opt/dora monitor",
+    host: "127.0.0.1",
+    port: 3848,
+  });
+  assert.match(unit, /--with-daemon/);
+  assert.match(unit, /--host "127\.0\.0\.1" --port 3848/);
+  assert.match(unit, /"\/opt\/node 24\/node"/);
+  assert.match(unit, /"\/opt\/dora monitor\/src\/server\.js"/);
+});
+
+test("self-update: Linux migration removes the old daemon unit", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "dora-systemd-migrate-"));
+  const calls = [];
+  try {
+    const migrated = migrateManagedServices({
+      rootDir: "/opt/doramonitor",
+      nodeBin: "/usr/bin/node",
+      home,
+      platform: "linux",
+      host: "127.0.0.1",
+      port: 3848,
+      hasUnit: () => true,
+      run: (cmd, args) => calls.push([cmd, ...args]),
+    });
+    assert.equal(migrated, true);
+    const unitDir = path.join(home, ".config", "systemd", "user");
+    const webUnit = fs.readFileSync(path.join(unitDir, "doramonitor-web.service"), "utf8");
+    assert.match(webUnit, /--with-daemon/);
+    assert.match(webUnit, /--port 3848/);
+    assert.equal(fs.existsSync(path.join(unitDir, "doramonitor-daemon.service")), false);
+    assert.ok(calls.some((call) => call.includes("disable") && call.includes("doramonitor-daemon.service")));
+    assert.ok(calls.some((call) => call.includes("daemon-reload")));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("self-update: Windows migration re-registers a legacy daemon task", () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "dora-task-migrate-"));
+  const calls = [];
+  try {
+    const migrated = migrateManagedServices({
+      rootDir,
+      platform: "win32",
+      hasTask: (name) => name === "doramonitor-daemon",
+      run: (cmd, args) => calls.push([cmd, ...args]),
+    });
+    assert.equal(migrated, true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0], "powershell");
+    assert.ok(calls[0].some((arg) => String(arg).endsWith("register-autostart.ps1")));
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
 });

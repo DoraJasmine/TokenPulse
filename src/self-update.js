@@ -356,34 +356,67 @@ function stopServices({ port = DEFAULT_PORT } = {}) {
   }
 }
 
+function systemdQuote(value) {
+  return `"${String(value).replace(/%/g, "%%").replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+function buildSystemdUnit({ nodeBin = process.execPath, rootDir, host = DEFAULT_HOST, port = DEFAULT_PORT } = {}) {
+  const server = path.posix.join(rootDir, "src", "server.js");
+  return `[Unit]\nDescription=DoraMonitor dashboard and background scheduler\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart=${systemdQuote(nodeBin)} ${systemdQuote(server)} --with-daemon --host ${systemdQuote(host)} --port ${Number(port)} --no-open\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n`;
+}
+
+function migrateManagedServices({
+  rootDir,
+  port = DEFAULT_PORT,
+  host = DEFAULT_HOST,
+  platform = process.platform,
+  nodeBin = process.execPath,
+  home = os.homedir(),
+  run = sh,
+  hasTask = hasScheduledTask,
+  hasUnit = hasSystemdUnit,
+} = {}) {
+  const pkgRoot = rootDir || path.join(__dirname, "..");
+  if (platform === "win32") {
+    if (!hasTask("doramonitor-web") && !hasTask("doramonitor-daemon")) return false;
+    const script = path.join(pkgRoot, "scripts", "register-autostart.ps1");
+    run("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], { timeout: 20_000 });
+    return true;
+  }
+  const unitDir = path.join(home, ".config", "systemd", "user");
+  const webUnit = path.join(unitDir, "doramonitor-web.service");
+  const daemonUnit = path.join(unitDir, "doramonitor-daemon.service");
+  if (!hasUnit("doramonitor-web.service") && !hasUnit("doramonitor-daemon.service")) return false;
+  fs.mkdirSync(unitDir, { recursive: true });
+  fs.writeFileSync(webUnit, buildSystemdUnit({ nodeBin, rootDir: pkgRoot, host, port }), "utf8");
+  if (hasUnit("doramonitor-daemon.service") || fs.existsSync(daemonUnit)) {
+    try {
+      run("systemctl", ["--user", "disable", "--now", "doramonitor-daemon.service"], { timeout: 15_000 });
+    } catch {
+      appendLog("legacy daemon disable skipped");
+    }
+    fs.rmSync(daemonUnit, { force: true });
+  }
+  run("systemctl", ["--user", "daemon-reload"], { timeout: 15_000 });
+  return true;
+}
+
 function startViaCli({ port = DEFAULT_PORT, host = DEFAULT_HOST, rootDir } = {}) {
   const pkgDir = rootDir || path.join(__dirname, "..");
   const cli = path.join(pkgDir, "src", "doramonitor.js");
-  const env = childEnv();
   try {
-    sh(process.execPath, [cli, "daemon", "--background"], { env, timeout: 20_000 });
+    sh(process.execPath, [cli, "web", "--background", "--with-daemon", "--no-open", "--host", host, "--port", String(port)], { env: childEnv(), timeout: 20_000 });
   } catch (err) {
-    appendLog(`fallback daemon start failed: ${err.message}`);
-  }
-  try {
-    sh(process.execPath, [cli, "web", "--background", "--no-open", "--host", host, "--port", String(port)], { env, timeout: 20_000 });
-  } catch (err) {
-    appendLog(`fallback web start failed: ${err.message}`);
+    appendLog(`fallback single-process start failed: ${err.message}`);
   }
 }
 
 function startServices({ port = DEFAULT_PORT, host = DEFAULT_HOST, rootDir } = {}) {
   const isWin = process.platform === "win32";
   appendLog(`starting services (port=${port}, host=${host})`);
+  migrateManagedServices({ rootDir, port, host });
   if (isWin) {
     let webStarted = false;
-    if (hasScheduledTask("doramonitor-daemon")) {
-      try {
-        sh("schtasks", ["/run", "/tn", "doramonitor-daemon"], { timeout: 15_000 });
-      } catch (err) {
-        appendLog(`schtasks /run doramonitor-daemon failed: ${err.message}`);
-      }
-    }
     if (hasScheduledTask("doramonitor-web")) {
       try {
         sh("schtasks", ["/run", "/tn", "doramonitor-web"], { timeout: 15_000 });
@@ -397,9 +430,9 @@ function startServices({ port = DEFAULT_PORT, host = DEFAULT_HOST, rootDir } = {
     }
   } else {
     let restarted = false;
-    if (hasSystemdUnit("doramonitor-web.service") || hasSystemdUnit("doramonitor-daemon.service")) {
+    if (hasSystemdUnit("doramonitor-web.service")) {
       try {
-        sh("systemctl", ["--user", "restart", "doramonitor-daemon.service", "doramonitor-web.service"]);
+        sh("systemctl", ["--user", "restart", "doramonitor-web.service"]);
         restarted = true;
       } catch (err) {
         appendLog(`systemctl restart failed: ${err.message}`);
@@ -610,6 +643,8 @@ module.exports = {
   resolveHealthHost,
   resolveGitUpstream,
   preflightSourceUpdate,
+  buildSystemdUnit,
+  migrateManagedServices,
   isActivePhase,
   ACTIVE_PHASES,
   spawnApply,

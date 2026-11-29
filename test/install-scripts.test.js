@@ -39,6 +39,7 @@ test("Windows keep-alive guard restarts the server after any exit", () => {
   const script = require("fs").readFileSync(path.join(root, "scripts", "keep-alive.cmd"), "utf8");
   assert.match(script, /^:loop$/m);
   assert.match(script, /src\\server\.js/);
+  assert.match(script, /--with-daemon/);
   assert.match(script, /goto loop/);
 });
 
@@ -54,6 +55,34 @@ test("autostart registration reports failure instead of claiming success", () =>
 test("Windows installer has valid PowerShell syntax", (t) => {
   if (process.platform !== "win32") return t.skip("PowerShell parser test runs on Windows");
   const script = path.join(root, "scripts", "install-windows.ps1");
+  const check = spawnSync("powershell.exe", [
+    "-NoProfile",
+    "-Command",
+    `$errors = $null; [System.Management.Automation.Language.Parser]::ParseFile('${script.replace(/'/g, "''")}', [ref]$null, [ref]$errors) > $null; if ($errors.Count) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }`,
+  ], { encoding: "utf8" });
+  assert.equal(check.status, 0, check.stderr);
+});
+
+
+test("managed launchers use one process and remove the legacy daemon owner", () => {
+  const fs = require("fs");
+  const register = fs.readFileSync(path.join(root, "scripts", "register-autostart.ps1"), "utf8");
+  assert.match(register, /--with-daemon/);
+  assert.match(register, /Unregister-ScheduledTask -TaskName "doramonitor-daemon"/);
+  assert.doesNotMatch(register, /Register-ScheduledTask -TaskName "doramonitor-daemon"/);
+
+  const start = fs.readFileSync(path.join(root, "scripts", "start-windows.bat"), "utf8");
+  assert.doesNotMatch(start, /schtasks \/run \/tn doramonitor-daemon/);
+
+  const linux = fs.readFileSync(path.join(root, "scripts", "install-linux.sh"), "utf8");
+  assert.match(linux, /server\.js" --with-daemon/);
+  assert.match(linux, /disable --now doramonitor-daemon\.service/);
+  assert.doesNotMatch(linux, /systemctl --user start doramonitor-web\.service doramonitor-daemon\.service/);
+});
+
+test("autostart registration has valid PowerShell syntax", (t) => {
+  if (process.platform !== "win32") return t.skip("PowerShell parser test runs on Windows");
+  const script = path.join(root, "scripts", "register-autostart.ps1");
   const check = spawnSync("powershell.exe", [
     "-NoProfile",
     "-Command",
