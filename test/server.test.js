@@ -42,6 +42,8 @@ test("loopback server rejects rebinding and cross-site writes", () => {
   assert.equal(requestAllowed({ method: "GET", headers: { host: "evil.example" } }), false);
   assert.equal(requestAllowed({ method: "POST", headers: { host: "127.0.0.1:3847", origin: "https://evil.example" } }), false);
   assert.equal(requestAllowed({ method: "POST", headers: { host: "127.0.0.1:3847", origin: "http://127.0.0.1:3847" } }), true);
+  assert.equal(requestAllowed({ method: "POST", headers: { host: "127.0.0.1:3847", origin: "http://tauri.localhost" } }), true);
+  assert.equal(requestAllowed({ method: "POST", headers: { host: "127.0.0.1:3847", origin: "tauri://localhost" } }), true);
   assert.equal(requestAllowed({ method: "POST", headers: { host: "127.0.0.1:3847" } }), true);
   assert.equal(requestAllowed({ method: "POST", headers: { host: "192.168.1.20:3847" } }, "0.0.0.0"), true);
 });
@@ -54,6 +56,13 @@ test("HTTP server enforces the origin guard before running mutations", async (t)
   const base = `http://127.0.0.1:${port}`;
   const health = await fetch(`${base}/api/health`);
   assert.equal(health.status, 200);
+  const preflight = await fetch(`${base}/api/sync`, {
+    method: "OPTIONS",
+    headers: { Origin: "http://tauri.localhost", "Access-Control-Request-Method": "POST" },
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("access-control-allow-origin"), "http://tauri.localhost");
+  assert.notEqual(preflight.headers.get("access-control-allow-origin"), "*");
   const syncPage = await fetch(`${base}/sync`);
   assert.equal(syncPage.status, 200);
   const syncStatus = await fetch(`${base}/api/sync`);

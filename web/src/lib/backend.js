@@ -1,10 +1,10 @@
 /**
- * Data access layer for Kimi Code Dashboard.
- * Web: HTTP /api/* via Vite proxy or Node server.
- * Tauri: invoke Rust commands with the same camelCase payload shape.
+ * Data access layer for DoraMonitor.
+ * Browser: relative HTTP /api/*.
+ * Tauri: the same HTTP API through the owned or attached loopback backend.
  */
 
-function detectTauri() {
+export function detectTauri() {
   if (typeof window === "undefined") return false;
   return (
     "__TAURI_INTERNALS__" in window ||
@@ -13,28 +13,21 @@ function detectTauri() {
   );
 }
 
-let invokeFn = null;
-let invokeReady = null;
+let bootstrapPromise = null;
 
-async function getInvoke() {
-  if (!detectTauri()) return null;
-  if (invokeFn) return invokeFn;
-  if (!invokeReady) {
-    invokeReady = import("@tauri-apps/api/core")
-      .then((mod) => {
-        invokeFn = mod.invoke;
-        return invokeFn;
-      })
-      .catch(() => {
-        invokeFn = null;
-        return null;
-      });
+async function apiOrigin() {
+  if (!detectTauri()) return "";
+  if (!bootstrapPromise) {
+    bootstrapPromise = import("@tauri-apps/api/core")
+      .then((mod) => mod.invoke("desktop_bootstrap"))
+      .then((info) => String(info.apiOrigin || "").replace(/\/$/, ""));
   }
-  return invokeReady;
+  return bootstrapPromise;
 }
 
 async function httpJson(url, opts) {
-  const res = await fetch(url, opts);
+  const origin = await apiOrigin();
+  const res = await fetch(`${origin}${url}`, opts);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data.message || data.error || res.statusText || "request failed");
@@ -53,40 +46,21 @@ function withHome(params, home) {
 
 /** GET /api/catalog/prices — models.dev entry prices (price page online update) */
 export async function fetchCatalogPrices(qs = "") {
-  const invoke = await getInvoke();
-  if (invoke) return invoke("get_catalog_prices", { query: qs });
   return httpJson(`/api/catalog/prices?${qs}`);
 }
 
-/** GET /api/paths or invoke get_paths */
+/** GET /api/paths */
 export async function fetchPaths() {
-  const invoke = await getInvoke();
-  if (invoke) return invoke("get_paths");
   return httpJson("/api/paths");
 }
 
-/** GET /api/prices or invoke get_prices */
+/** GET /api/prices */
 export async function fetchPrices() {
-  const invoke = await getInvoke();
-  if (invoke) return invoke("get_prices");
   return httpJson("/api/prices");
 }
 
-/** GET /api/summary or invoke get_summary */
+/** GET /api/summary */
 export async function fetchSummary(home, range = "30d", refresh = false, tool = "all", device = "all") {
-  const invoke = await getInvoke();
-  if (invoke) {
-    // tool/device ride along so the Rust command can honor them once
-    // implemented — dropping them silently made the desktop shell always
-    // show the merged "all tools / all devices" view.
-    return invoke("get_summary", {
-      homeOverride: home || null,
-      range: range || "30d",
-      refresh: Boolean(refresh),
-      tool: tool || "all",
-      device: device || "all",
-    });
-  }
   const qs = withHome({ range }, home);
   if (refresh) qs.set("refresh", "1");
   if (tool && tool !== "all") qs.set("tool", tool);
@@ -103,7 +77,6 @@ export async function fetchQuota(refresh = false, tool = null, scope = null, acc
   if (scope) qs.set("scope", scope);
   if (accountKey) qs.set("accountKey", accountKey);
   if (deviceScope && deviceScope !== "all") qs.set("deviceScope", deviceScope);
-  // lite=1: windows only — skips capacity estimation (home limits strip).
   if (lite) qs.set("lite", "1");
   const q = qs.toString();
   return httpJson(`/api/quota${q ? `?${q}` : ""}`);
@@ -119,13 +92,12 @@ export async function fetchQuotaCapacityHistory({ tool, accountKey, scope, devic
   if (deviceScope && deviceScope !== "all") qs.set("deviceScope", deviceScope);
   if (cacheHitRate !== undefined) qs.set("cacheHitRate", String(cacheHitRate));
   if (minConfidenceScore !== undefined) qs.set("minConfidenceScore", String(minConfidenceScore));
-  return httpJson(`/api/quota/capacity/history?${qs}`);
+  return httpJson(`/api/quota/capacity/history?${qs.toString()}`);
 }
 
-export async function fetchQuotaSampleHistory({ tool, accountKey, window, limit = 20, offset = 0 }) {
-  const qs = new URLSearchParams({ tool, accountKey, changesOnly: "1", limit: String(limit), offset: String(offset) });
-  if (window) qs.set("window", window);
-  return httpJson(`/api/quota/samples?${qs}`);
+export async function fetchQuotaSampleHistory({ tool, accountKey, window, limit = 20, offset = 0, changesOnly = "1" }) {
+  const qs = new URLSearchParams({ tool, accountKey, window, limit: String(limit), offset: String(offset), changesOnly });
+  return httpJson(`/api/quota/samples?${qs.toString()}`);
 }
 
 export async function runQuotaCalibration(body) {
@@ -234,29 +206,14 @@ export async function fetchTools() {
   return httpJson("/api/tools");
 }
 
-/** GET /api/sessions or invoke list_sessions */
+/** GET /api/sessions */
 export async function fetchSessions(home, status = "active", workspace = null) {
-  const invoke = await getInvoke();
-  if (invoke) {
-    return invoke("list_sessions", {
-      homeOverride: home || null,
-      status: status || "active",
-      workspace: workspace || null,
-    });
-  }
   const qs = withHome({ status }, home);
   if (workspace) qs.set("workspace", workspace);
   return httpJson(`/api/sessions?${qs.toString()}`);
 }
 
-async function sessionPost(webPath, command, home, body) {
-  const invoke = await getInvoke();
-  if (invoke) {
-    return invoke(command, {
-      homeOverride: home || null,
-      ...body,
-    });
-  }
+async function sessionPost(webPath, home, body) {
   const qs = withHome({}, home);
   return httpJson(`/api/sessions/${webPath}?${qs.toString()}`, {
     method: "POST",
@@ -266,21 +223,15 @@ async function sessionPost(webPath, command, home, body) {
 }
 
 export async function archiveSession(home, workspaceId, sessionId) {
-  return sessionPost("archive", "archive_session", home, {
-    workspaceId,
-    sessionId,
-  });
+  return sessionPost("archive", home, { workspaceId, sessionId });
 }
 
 export async function unarchiveSession(home, workspaceId, sessionId) {
-  return sessionPost("unarchive", "unarchive_session", home, {
-    workspaceId,
-    sessionId,
-  });
+  return sessionPost("unarchive", home, { workspaceId, sessionId });
 }
 
 export async function deleteSession(home, workspaceId, sessionId, status) {
-  return sessionPost("delete", "delete_session", home, {
+  return sessionPost("delete", home, {
     workspaceId,
     sessionId,
     status: status || null,
@@ -289,15 +240,6 @@ export async function deleteSession(home, workspaceId, sessionId, status) {
 }
 
 export async function deleteWorkspace(home, workspaceId) {
-  const invoke = await getInvoke();
-  if (invoke) {
-    return invoke("delete_workspace", {
-      homeOverride: home || null,
-      workspaceId,
-      confirm: true,
-      force: null,
-    });
-  }
   const qs = withHome({}, home);
   return httpJson(`/api/workspaces/delete?${qs.toString()}`, {
     method: "POST",
@@ -306,123 +248,86 @@ export async function deleteWorkspace(home, workspaceId) {
   });
 }
 
-/** GET /api/sessions/preview or invoke get_session_preview */
+/** GET /api/sessions/preview */
 export async function fetchSessionPreview(home, workspaceId, sessionId, status) {
-  const invoke = await getInvoke();
-  if (invoke) {
-    return invoke("get_session_preview", {
-      homeOverride: home || null,
-      workspaceId,
-      sessionId,
-      status: status || null,
-    });
-  }
-  const qs = withHome(
-    {
-      workspaceId,
-      sessionId,
-    },
-    home
-  );
+  const qs = withHome({ workspaceId, sessionId }, home);
   if (status) qs.set("status", status);
   return httpJson(`/api/sessions/preview?${qs.toString()}`);
 }
 
-// ---------------------------------------------------------------------------
-// Model configuration (config.toml) + provider catalog
-// ---------------------------------------------------------------------------
+// Model configuration (config.toml) + provider catalog.
 
-/** GET /api/config or invoke get_config */
+/** GET /api/config */
 export async function fetchConfig(home) {
-  const invoke = await getInvoke();
-  if (invoke) return invoke("get_config", { homeOverride: home || null });
   const qs = withHome({}, home);
   return httpJson(`/api/config?${qs.toString()}`);
 }
 
-/** POST /api/config/providers or invoke save_provider */
+/** POST /api/config/providers */
 export async function saveProvider(home, body) {
-  const invoke = await getInvoke();
-  if (invoke) return invoke("save_provider", { homeOverride: home || null, ...body });
   return httpJson("/api/config/providers", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ home: home || "", ...body }),
   });
 }
 
-/** DELETE /api/config/providers/<id> or invoke delete_provider */
+/** DELETE /api/config/providers/<id> */
 export async function deleteProvider(home, providerId) {
-  const invoke = await getInvoke();
-  if (invoke) return invoke("delete_provider", { homeOverride: home || null, providerId });
   const qs = withHome({}, home);
   return httpJson(`/api/config/providers/${encodeURIComponent(providerId)}?${qs.toString()}`, {
     method: "DELETE",
   });
 }
 
-/** POST /api/config/providers/<id>/models or invoke save_model */
+/** POST /api/config/providers/<id>/models */
 export async function saveModel(home, providerId, body) {
-  const invoke = await getInvoke();
-  if (invoke) return invoke("save_model", { homeOverride: home || null, providerId, ...body });
   return httpJson(`/api/config/providers/${encodeURIComponent(providerId)}/models`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ home: home || "", ...body }),
   });
 }
 
-/** DELETE /api/config/models/<alias> or invoke delete_model */
+/** DELETE /api/config/models/<alias> */
 export async function deleteModel(home, alias) {
-  const invoke = await getInvoke();
-  if (invoke) return invoke("delete_model", { homeOverride: home || null, alias });
   const qs = withHome({}, home);
   return httpJson(`/api/config/models/${encodeURIComponent(alias)}?${qs.toString()}`, {
     method: "DELETE",
   });
 }
 
-/** POST /api/config/default-model or invoke set_default_model */
+/** POST /api/config/default-model */
 export async function setDefaultModel(home, alias) {
-  const invoke = await getInvoke();
-  if (invoke) return invoke("set_default_model", { homeOverride: home || null, alias });
   return httpJson("/api/config/default-model", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ alias }),
+    body: JSON.stringify({ home: home || "", alias }),
   });
 }
 
-/** POST /api/config/secondary-model or invoke set_secondary_model */
+/** POST /api/config/secondary-model */
 export async function setSecondaryModel(home, body) {
-  const invoke = await getInvoke();
-  if (invoke) return invoke("set_secondary_model", { homeOverride: home || null, ...body });
   return httpJson("/api/config/secondary-model", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ home: home || "", ...body }),
   });
 }
 
-/** GET /api/catalog or invoke get_catalog (builtin fallback when offline) */
+/** GET /api/catalog */
 export async function fetchCatalog(home, refresh = false) {
-  const invoke = await getInvoke();
-  if (invoke) {
-    return invoke("get_catalog", { homeOverride: home || null, refresh: Boolean(refresh) });
-  }
   const qs = withHome({}, home);
   if (refresh) qs.set("refresh", "1");
   return httpJson(`/api/catalog?${qs.toString()}`);
 }
 
-/** POST /api/catalog/import or invoke import_catalog */
+/** POST /api/catalog/import */
 export async function importCatalog(home, body) {
-  const invoke = await getInvoke();
-  if (invoke) return invoke("import_catalog", { homeOverride: home || null, ...body });
   return httpJson("/api/catalog/import", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ home: home || "", ...body }),
   });
 }
 
@@ -436,8 +341,8 @@ export async function openExternal(url) {
       const { open } = await import("@tauri-apps/plugin-shell");
       await open(url);
       return;
-    } catch (e) {
-      // fall through to window.open when the plugin is unavailable
+    } catch {
+      // Fall through to window.open when the plugin is unavailable.
     }
   }
   window.open(url, "_blank", "noopener,noreferrer");

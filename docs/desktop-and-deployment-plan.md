@@ -675,3 +675,84 @@ npm run desktop:smoke
 6. 不为了包体牺牲签名验证、CSP、Origin 校验和优雅退出；
 7. 不自动 push、打 tag、发布 npm 或 GitHub Release；对外发布需要维护者另行明确执行；
 8. 阶段中如发现预算不切实际，记录实测数据和原因，再调整方案，不隐藏回退。
+
+
+---
+
+## 15. 实施记录与已知问题
+
+本节记录实际开发中遇到的问题，供后续维护和跨平台开发参考。只有完成验证的项目才标记为“已解决”；仍处于验证中的问题不得写成成功结论。
+
+### 15.1 已完成阶段的验证基线
+
+- C1–C7 均已按独立 commit 保存；Node.js 完整测试从 409 项增至 426 项，后续桌面配置测试继续增加；
+- 生产 runtime 实测约 4.02 MiB，Windows x64 Node.js Sidecar 实测约 87.45 MiB；
+- 首个 NSIS 安装包约 24.7 MiB，但最终启动与安装验收仍以最新构建为准；
+- Windows PowerShell 5.1 解析含中文脚本时，文件需要保留 UTF-8 BOM，避免无 BOM 编码被误读后产生引号/语法错误。
+
+### 15.2 crates.io index 长时间停滞
+
+**现象**：第一次 `cargo test` 长时间停留在 `Updating crates.io index`，依赖缓存有增长但十余分钟未进入编译。
+
+**处理**：停止该次解析但保留 Cargo 缓存，随后使用：
+
+```bash
+CARGO_HTTP_MULTIPLEXING=false CARGO_NET_RETRY=2 cargo test
+```
+
+**结果**：依赖解析立即恢复，424 个包成功下载并完成编译。此问题与当前网络/proxy 对 HTTP multiplexing 的兼容性有关；只作为构建环境参数，不写入应用代码或强制所有用户修改全局 Cargo 配置。
+
+### 15.3 Tauri JS 与 Rust 包版本不一致
+
+**现象**：`tauri build` 拒绝继续，提示 `tauri (v2.13.0)` 与 `@tauri-apps/api (v2.11.1)`、`tauri-plugin-shell (v2.6.0)` 与 `@tauri-apps/plugin-shell (v2.3.5)` 的 minor 版本不一致。
+
+**解决**：对齐 JS 依赖到 `2.13.0` 和 `2.6.0`，不跳过 Tauri 的版本检查。后续升级 Tauri 时必须同时检查 `package.json`、Cargo 依赖和 lockfile，不能只升级一侧。
+
+### 15.4 打包资源目录被扁平化
+
+**现象**：使用资源 glob 或省略目录末尾 `/` 时，构建目录中的 `src/`、`dist/` 和 `node_modules/` 内容被展开到 runtime 根目录，`runtime/src/server.js` 不存在。
+
+**解决**：资源配置使用带末尾 `/` 的完整目录：
+
+```json
+"resources": ["resources/runtime/", "resources/licenses/"]
+```
+
+Tauri 保留原始相对结构，因此 Rust 中的脚本位置为：
+
+```text
+<resource_dir>/resources/runtime/src/server.js
+```
+
+每次修改资源映射后都要检查真实构建目录，不能只依据 `tauri.conf.json` 推断打包结果。
+
+### 15.5 Windows Sidecar 脚本路径只剩盘符
+
+**现象**：Node.js Sidecar 启动后立即退出，错误为 `EISDIR: illegal operation on a directory, lstat 'D:'`，说明脚本参数被截成了 `D:`。
+
+**处理过程**：原生反斜杠路径和改成正斜杠的绝对路径均复现。随后改为由 Rust 设置 Sidecar `current_dir(resource_dir)`，脚本参数固定使用相对路径：
+
+```text
+resources/runtime/src/server.js
+```
+
+**结果（已解决）**：Sidecar 使用相对路径后存活正常，`/api/health` 返回正确产品/API 版本；调用 `CloseMainWindow()` 后桌面主进程和 Node.js Sidecar 均退出，无进程残留。绝对路径或仅改正斜杠不能替代此项验证。
+
+### 15.6 下载 Sidecar 在 Windows 临时目录写文件被拒绝
+
+**现象**：官方 Node.js Sidecar 在 `%TEMP%` 下创建 `.doramonitor` 或写 `daemon.pid` 时返回 `EPERM`，同一个二进制在 `D:\DoraMonitor\.tmp` 可以正常写入，系统 Node.js 则不受此限制。
+
+**排查**：下载文件没有 `Zone.Identifier` 标记；将 Sidecar 重命名为 `node.exe` 也不改变结果，因此不是简单的 MOTW 或文件名问题，更可能是本机安全软件/目录策略。
+
+**处理**：隔离 smoke 的 HOME 放到项目 `.tmp` 下，不降低系统安全策略，也不把 EPERM 当作业务代码错误吞掉。安装版还需在真实用户 HOME 下再次验证数据写入。
+
+### 15.7 Windows 构建命令兼容性
+
+- Node.js 24 在 Windows 直接 `spawn` `npm.cmd` 可能返回 `EINVAL`；生产 runtime 构建经 `cmd.exe /d /c npm ...` 调用，不使用 `shell: true`；
+- Node.js 的 V8 参数必须位于脚本路径前，例如 `dora-node.exe --max-old-space-size=192 .../server.js`，放错位置不会限制堆；
+- `Dirent` 没有 `size` 字段，包体统计必须 `fs.statSync(full).size`；
+- 含中文 PowerShell 脚本需要同时用 Windows PowerShell 5.1 和 PowerShell 7 检查，不能只验证其中一个。
+
+### 15.8 内存优化不能截断同步历史
+
+裁剪驻留 records 时，近期快照与全历史同步必须分开：`collect().records` 只保留近期窗口，`recordsForSync()` 从 store 分页读取完整记录。store 不可用时才回退到原有扫描/桶路径。对应回归测试覆盖 40 天前记录、工作区和缓存创建拆分，避免为降低内存而改变同步口径。

@@ -1,0 +1,30 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "DoraMonitor main window desktop integration",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "shell:allow-open",
+    {
+      "identifier": "shell:allow-execute",
+      "allow": [
+        {
+          "name": "binaries/dora-node",
+          "sidecar": true,
+          "args": [
+            "--max-old-space-size=192",
+            { "validator": "^[^\\r\\n]+$" },
+            "--managed",
+            "--with-daemon",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            { "validator": "^(0|3847)$" },
+            "--no-open"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -92,7 +92,18 @@ if (!fs.existsSync(path.join(PUBLIC, "index.html"))) {
 }
 
 const DEFAULT_HOST = "127.0.0.1";
+const DESKTOP_ORIGINS = new Set(["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"]);
 const pkg = require("../package.json");
+
+function applyDesktopCors(req, res) {
+  const origin = String(req.headers.origin || "").toLowerCase();
+  if (!DESKTOP_ORIGINS.has(origin)) return;
+  res.setHeader("Access-Control-Allow-Origin", origin);
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Max-Age", "600");
+  res.setHeader("Vary", "Origin");
+}
 
 function requestAllowed(req, bindHost = DEFAULT_HOST) {
   const host = String(req.headers.host || "").toLowerCase();
@@ -103,6 +114,8 @@ function requestAllowed(req, bindHost = DEFAULT_HOST) {
     if (!["127.0.0.1", "localhost", "::1"].includes(hostname)) return false;
   }
   if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && req.headers.origin) {
+    const origin = String(req.headers.origin).toLowerCase();
+    if (DESKTOP_ORIGINS.has(origin)) return true;
     try {
       if (new URL(req.headers.origin).host.toLowerCase() !== host) return false;
     } catch {
@@ -1531,6 +1544,12 @@ function createServer(cliHome, bindHost = DEFAULT_HOST) {
     }
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     if (url.pathname.startsWith("/api/")) {
+      applyDesktopCors(req, res);
+      if (req.method === "OPTIONS") {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
       Promise.resolve(handleApi(req, res, url, cliHome, bindHost)).catch((err) => {
         res.writeHead(500, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: String(err.message || err) }));
