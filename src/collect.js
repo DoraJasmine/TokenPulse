@@ -47,6 +47,7 @@ const cache = {
   stamps: new Map(),
   /** snapshot built for the current scannedAt generation (records sorted once) */
   snapshot: null,
+  storeComplete: false,
 };
 
 function stampsEqual(prev, files) {
@@ -120,6 +121,7 @@ function collect({ force = false } = {}) {
   const tools = listTools();
   const since = recordSince(now);
   const storeOn = STORE_ENABLED && store.open();
+  cache.storeComplete = Boolean(storeOn);
   const scanSince = storeOn ? 0 : since; // full records for the store, trimmed after ingest
   let reused = 0;
   let rescanned = 0;
@@ -165,13 +167,12 @@ function collect({ force = false } = {}) {
         });
         if (ingested && ingested.ok === false) {
           // 入库失败(典型:双进程写锁)时删除 stamps,强制下一次 collect 重扫重试。
+          cache.storeComplete = false;
           cache.stamps.delete(tool.id);
           console.warn(`[doramonitor] store ingest failed for ${tool.id}: ${ingested.error || "unknown"}`);
         }
-        // Bound resident memory to the recent window, as the pre-store path did.
-        if (BUCKET_TOOLS.has(tool.id)) {
-          out.records = (out.records || []).filter((r) => (r.time || 0) >= since);
-        }
+        out.records = (out.records || []).filter((r) => (r.time || 0) >= since);
+        if (out.records.length > RECORD_CAP) out.records.length = RECORD_CAP;
       }
       cache.byTool.set(tool.id, out);
       cache.stamps.set(tool.id, files);
@@ -237,9 +238,24 @@ function cachedSnapshot() {
     records.sort((a, b) => b.time - a.time);
     if (records.length > RECORD_CAP) records.length = RECORD_CAP;
     events.sort((a, b) => b.time - a.time);
-    cache.snapshot = { byTool, records, events, bucketsByTool, tools, scannedAt: cache.scannedAt };
+    cache.snapshot = { byTool, records, events, bucketsByTool, tools, scannedAt: cache.scannedAt, storeComplete: cache.storeComplete };
   }
   return cache.snapshot;
+}
+
+function recordsForSync(collected = collect()) {
+  if (!STORE_ENABLED || !store.isAvailable() || collected.storeComplete === false) {
+    return collected.records;
+  }
+  const records = [];
+  const limit = 500;
+  for (let offset = 0; ; offset += limit) {
+    const page = store.recordsPage({ limit, offset, forSync: true });
+    if (!page || page.rows.length === 0) break;
+    records.push(...page.rows);
+    if (records.length >= page.total || page.rows.length < page.limit) break;
+  }
+  return records;
 }
 
 /**
@@ -258,4 +274,4 @@ function invalidate() {
   }
 }
 
-module.exports = { collect, invalidate, COLLECT_TTL_MS, RECORD_WINDOW_DAYS, RECORD_CAP };
+module.exports = { collect, recordsForSync, invalidate, COLLECT_TTL_MS, RECORD_WINDOW_DAYS, RECORD_CAP };

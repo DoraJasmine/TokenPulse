@@ -1074,6 +1074,7 @@ function recordsPage({
   offset = 0,
   fxRate,
   customPrices,
+  forSync = false,
 }) {
   if (!open()) return null;
   const where = [];
@@ -1135,6 +1136,11 @@ function recordsPage({
         ttftApprox: r.ttft_approx == null ? null : Boolean(r.ttft_approx),
         speedApprox: r.speed_approx == null ? null : Boolean(r.speed_approx),
         nativeId: r.native_id,
+        ...(forSync ? {
+          inputCacheCreationShort: r.cs,
+          inputCacheCreationLong: r.cl,
+          project: r.workspace_key && !["__unknown__", "__legacy__"].includes(r.workspace_key) ? r.workspace_key : null,
+        } : {}),
         device: "local",
         peer: false,
       };

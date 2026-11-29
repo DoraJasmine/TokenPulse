@@ -26,7 +26,7 @@ if (require.main === module) {
 }
 
 const { resolveKimiHome, isKimiHome, defaultCandidates } = require("./paths");
-const { collect, invalidate: invalidateCollect } = require("./collect");
+const { collect, recordsForSync, invalidate: invalidateCollect } = require("./collect");
 const { listTools } = require("./tools");
 const { cursorHome, isCursorInstalled, wakeCursorRefresh } = require("./cursor-usage");
 const {
@@ -1253,7 +1253,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     try {
       const collected = collect({ force: true });
       const result = await runSync(
-        collected.records,
+        recordsForSync(collected),
         settings,
         collected.byTool.get("codex")?.quota
       );

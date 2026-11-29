@@ -985,10 +985,24 @@ function cacheDir() {
   return path.join(os.homedir(), CACHE_DIR);
 }
 
+const PEER_RECORDS_IDLE_MS = 60_000;
 let peerRecordsMemo = null;
 
 function invalidatePeerRecordsCache() {
+  if (peerRecordsMemo?.timer) clearTimeout(peerRecordsMemo.timer);
   peerRecordsMemo = null;
+}
+
+function retainPeerRecordsMemo(memo) {
+  if (memo.timer) clearTimeout(memo.timer);
+  memo.timer = setTimeout(() => {
+    if (peerRecordsMemo === memo) peerRecordsMemo = null;
+  }, PEER_RECORDS_IDLE_MS);
+  memo.timer.unref();
+}
+
+function peerRecordsCacheInfo() {
+  return { cached: Boolean(peerRecordsMemo), idleMs: PEER_RECORDS_IDLE_MS };
 }
 
 function peerCacheSignature() {
@@ -1202,15 +1216,21 @@ async function runSync(records, settings, codexQuota = null) {
  */
 function peerRecordsCached() {
   const sig = peerCacheSignature();
-  if (sig === null) return [];
+  if (sig === null) {
+    invalidatePeerRecordsCache();
+    return [];
+  }
   if (peerRecordsMemo && peerRecordsMemo.sig === sig) {
+    retainPeerRecordsMemo(peerRecordsMemo);
     return peerRecordsMemo.records.slice();
   }
+  invalidatePeerRecordsCache();
   const records = [];
   for (const peer of loadCachedPeers()) {
     records.push(...summaryToRecords(peer));
   }
-  peerRecordsMemo = { sig, records };
+  peerRecordsMemo = { sig, records, timer: null };
+  retainPeerRecordsMemo(peerRecordsMemo);
   return records.slice();
 }
 
@@ -1335,6 +1355,7 @@ module.exports = {
   quotaSamplesForSync,
   runSync,
   peerRecordsCached,
+  peerRecordsCacheInfo,
   peerRequestRecordsCached,
   peerQuotaUsageCached,
   newestCodexQuota,

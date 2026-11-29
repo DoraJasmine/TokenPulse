@@ -272,7 +272,7 @@ async function cmdDaemon(rest) {
 }
 
 async function cmdSync() {
-  const { collect } = require("./collect");
+  const { collect, recordsForSync } = require("./collect");
   const { runSync, syncEnabled } = require("./sync");
   const { loadSettings } = require("./settings");
   const settings = loadSettings();
@@ -282,7 +282,7 @@ async function cmdSync() {
   }
   const collected = collect({ force: true });
   console.log("同步中…");
-  const r = await runSync(collected.records, settings, collected.byTool.get("codex")?.quota);
+  const r = await runSync(recordsForSync(collected), settings, collected.byTool.get("codex")?.quota);
   if (r.uploaded) console.log("  本机用量已上传");
   else console.log(`  上传失败: ${r.uploadError || "未知错误"}`);
   if (r.downloaded) console.log(`  已拉取 ${r.peers.length} 台设备`);

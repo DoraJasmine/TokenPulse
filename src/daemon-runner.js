@@ -64,6 +64,7 @@ function startDaemonRunner({
     if (!syncCfg.enabled) return;
     if (Date.now() - lastSync < syncEvery) return;
     lastSync = Date.now();
+    const { recordsForSync } = require("./collect");
     const task = Promise.resolve()
       .then(() => {
         const { collect } = require("./collect");
@@ -75,7 +76,7 @@ function startDaemonRunner({
         ]);
       })
       .then(([collected, settings, run]) => run(
-        collected.records,
+        recordsForSync(collected),
         settings,
         collected.byTool.get("codex")?.quota
       ))
