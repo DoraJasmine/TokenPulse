@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-11-30
+
 ### 新增
 
 - **单文件 exe 打包**：`npm run dist` 一键构建 `dist-pkg/DoraMonitor.exe`（Node 22 运行时 + 前端静态资源 + 全部后端，约 60 MB，零外部依赖，免安装 Node）。经 `scripts/dist.js` 在干净暂存目录打包，避免开发目录里安全软件对构建产物的干扰。
