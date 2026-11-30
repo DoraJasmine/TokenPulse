@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **单文件 exe 打包**：`npm run dist` 一键构建 `dist-pkg/DoraMonitor.exe`（Node 22 运行时 + 前端静态资源 + 全部后端，约 60 MB，零外部依赖，免安装 Node）。经 `scripts/dist.js` 在干净暂存目录打包，避免开发目录里安全软件对构建产物的干扰。
+- **单进程模式**：打包版 exe 内嵌采集/同步/CC Switch 桥接调度器（原 daemon 循环的镜像：5s 节拍重读 `scan.interval` 采集、60s 同步节拍、30s 桥接节拍），启动 Web 服务即拥有一切，无需第二个守护进程；桌面版也可用 `doramonitor web --scheduler` 显式开启。调度器检测到独立 daemon 正在运行时会自动让位，不会双份采集。
+
+### 说明
+
+- exe 内为单进程架构：HTTP 服务、静态资源、定时采集、跨设备同步、配额采样都在同一进程；`daemon`/`status`/`sync`/`tools` 等子命令在 exe 内同样可用（daemon 仍保留给 WSL 无头场景）。打包版不支持 `-d` 后台分离（无 node 可派生），自动降级为前台运行。
+
 ## [2.4.0] - 2026-11-30
 
 ### 新增

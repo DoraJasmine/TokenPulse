@@ -233,6 +233,7 @@ function open(dbPathOverride) {
     return true;
   } catch (err) {
     console.warn(`[doramonitor] row store unavailable (${p}):`, err && err.message ? err.message : err);
+    if (process.env.DORAMONITOR_STORE_DEBUG) console.warn(err && err.stack ? err.stack : err);
     db = null;
     dbPath = null;
     return false;

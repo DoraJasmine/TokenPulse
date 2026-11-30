@@ -117,6 +117,7 @@ function parseArgs(argv) {
     else if (a === "--host") opts.host = argv[++i] || opts.host;
     else if (a === "--home" || a === "--dir") opts.home = argv[++i];
     else if (a === "--no-open") opts.open = false;
+    else if (a === "--scheduler") opts.scheduler = true;
     else if (a === "--help" || a === "-h") opts.help = true;
   }
   return opts;
@@ -141,6 +142,8 @@ Options:
   --port, -p <n>         Port (default: 3847)
   --host <host>          Bind host (default: 127.0.0.1)
   --no-open              Do not open browser
+  --scheduler            Run the collect/sync/bridge loop in-process
+                         (automatic when packaged as a single exe)
   -h, --help             Show help
 
 Privacy: only model name, time, and token counts from usage.record are read.
@@ -1475,6 +1478,110 @@ function openBrowser(url) {
   exec(cmd, () => {});
 }
 
+/**
+ * In-process replacement for the background daemon, so a packaged single exe
+ * (or `web --scheduler`) keeps the DB fresh, syncs across devices and bridges
+ * CC Switch without a second process. Cadences mirror runDaemon() in cli.js.
+ * Every step is guarded: failures are logged and never break the web server.
+ *
+ * Returns a stop() function. Steps defer to a running standalone daemon so a
+ * dev machine running both never double-collects.
+ */
+function startEmbeddedScheduler() {
+  const { isDaemonRunning } = require("./daemon-liveness");
+  const { loadSettings } = require("./settings");
+
+  let lastSync = 0;
+  let lastBridgeRun = 0;
+
+  const maybeSync = () => {
+    if (isDaemonRunning()) return; // the standalone daemon owns sync
+    try {
+      const syncCfg = loadSettings().sync || {};
+      const syncEvery = Math.max(60, Number(syncCfg.syncInterval) || 300) * 1000;
+      if (!syncCfg.enabled) return;
+      if (Date.now() - lastSync < syncEvery) return;
+      lastSync = Date.now();
+      // Async chain off the hot path; sync must never break the server.
+      Promise.resolve()
+        .then(() => {
+          const { runSync: run } = require("./sync");
+          return Promise.all([
+            Promise.resolve(collect()),
+            Promise.resolve(loadSettings()),
+            Promise.resolve(run),
+          ]);
+        })
+        .then(([collected, settings, run]) =>
+          run(collected.records, settings, collected.byTool.get("codex")?.quota)
+        )
+        .then((syncResult) => {
+          // Same post-sync CC Switch hook as the daemon (resets lastBridgeRun
+          // so the bridge timer never double-writes; runBridge is idempotent).
+          try {
+            const ccCfg = loadSettings().ccSwitch || {};
+            if (ccCfg.enabled) {
+              lastBridgeRun = Date.now();
+              const { runBridge } = require("./ccswitch-bridge");
+              runBridge();
+            }
+          } catch (e) {
+            console.error(`ccswitch 桥接失败: ${e && e.message ? e.message : e}`);
+          }
+          return syncResult;
+        })
+        .catch((e) => {
+          console.error(`sync 失败: ${e && e.message ? e.message : e}`);
+        });
+    } catch {
+      /* settings unreadable — retry on the next beat */
+    }
+  };
+
+  const maybeBridge = () => {
+    if (isDaemonRunning()) return;
+    try {
+      const ccCfg = loadSettings().ccSwitch || {};
+      if (!ccCfg.enabled) return;
+      const every = Math.max(30, Number(ccCfg.interval) || 60) * 1000;
+      if (Date.now() - lastBridgeRun < every) return;
+      lastBridgeRun = Date.now();
+      const { runBridge } = require("./ccswitch-bridge");
+      runBridge();
+    } catch (e) {
+      console.error(`ccswitch 桥接失败: ${e && e.message ? e.message : e}`);
+    }
+  };
+
+  // Local scan cadence (scan.interval, default 30s): a 5s scheduler re-reads
+  // the setting each beat, exactly like the daemon loop.
+  let lastScanAt = Date.now();
+  const scanTimer = setInterval(() => {
+    if (isDaemonRunning()) return;
+    try {
+      const scanCfg = loadSettings().scan || {};
+      const scanEvery = Math.max(10, Number(scanCfg.interval) || 30);
+      if (Date.now() - lastScanAt >= scanEvery * 1000) {
+        lastScanAt = Date.now();
+        collect();
+      }
+    } catch {
+      /* keep the previous cadence when settings are unreadable */
+    }
+  }, 5000);
+
+  const syncTimer = setInterval(maybeSync, 60_000);
+  const bridgeTimer = setInterval(maybeBridge, 30_000);
+  maybeSync();
+
+  const stop = () => {
+    clearInterval(scanTimer);
+    clearInterval(syncTimer);
+    clearInterval(bridgeTimer);
+  };
+  return stop;
+}
+
 function main() {
   const opts = parseArgs(process.argv);
   if (opts.help) {
@@ -1482,6 +1589,7 @@ function main() {
     process.exit(0);
   }
   const server = createServer(opts.home, opts.host);
+  if (process.pkg || opts.scheduler) startEmbeddedScheduler();
   startQuotaSampler(opts.home, { deferToDaemon: true });
   // Cursor's numbers come from an async HTTP call while collection is
   // synchronous — warm the disk cache so the first dashboard load has data.
@@ -1503,6 +1611,7 @@ function main() {
     console.log(`  Tools: ${tools}`);
     console.log(`  Privacy: usage metadata only — no prompts or code; Cursor's local`);
     console.log(`           session token is used only to call its own usage API`);
+    if (process.pkg || opts.scheduler) console.log(`  Scheduler: in-process collect/sync/bridge (no daemon needed)`);
     if (opts.open) openBrowser(url);
   });
 }
@@ -1511,4 +1620,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { createServer, parseArgs, urlHost, requestAllowed, settingsView, DEFAULT_HOST, mergePeerUsage, mergePeerWorkspaces, peerBucketsFromRecords };
+module.exports = { createServer, parseArgs, urlHost, requestAllowed, settingsView, DEFAULT_HOST, mergePeerUsage, mergePeerWorkspaces, peerBucketsFromRecords, startEmbeddedScheduler };

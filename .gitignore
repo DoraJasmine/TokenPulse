@@ -37,3 +37,4 @@ desktop/src-tauri/gen/
 
 # 本机 AI skill 管理器锁文件
 /skills-lock.json
+dist-pkg/

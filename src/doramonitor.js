@@ -38,6 +38,7 @@ Web options:
   --port <n>       监听端口 (默认 3847)
   --host <addr>    监听地址 (默认 127.0.0.1)
   --no-open        不自动打开浏览器
+  --scheduler      进程内运行采集/同步/桥接调度（打包成单文件 exe 时自动启用）
 
 Status / daemon options:
   --background, -d     daemon 后台运行并检查启动状态
@@ -78,19 +79,26 @@ function openBrowser(url) {
 }
 
 function cmdWeb(rest) {
-  const opts = { port: 3847, host: "127.0.0.1", open: true, background: false };
+  const opts = { port: 3847, host: "127.0.0.1", open: true, background: false, scheduler: false };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === "--port" || a === "-p") opts.port = Number(rest[++i]) || opts.port;
     else if (a === "--host") opts.host = rest[++i] || opts.host;
     else if (a === "--no-open") opts.open = false;
     else if (a === "--background" || a === "-d") opts.background = true;
+    else if (a === "--scheduler") opts.scheduler = true;
   }
-  if (opts.background) {
+  // A packaged exe cannot re-exec itself detached (no node binary to spawn);
+  // it stays a single foreground process that owns collect/sync/bridge itself.
+  if (opts.background && !process.pkg) {
     detachWebServer(opts);
     return;
   }
-  const { createServer, urlHost } = require("./server");
+  if (opts.background && process.pkg) {
+    console.log("打包版不支持后台分离运行，已在前台启动（关闭窗口即退出）。");
+    opts.background = false;
+  }
+  const { createServer, urlHost, startEmbeddedScheduler } = require("./server");
   const { listTools } = require("./tools");
   const server = createServer(null, opts.host);
   server.on("error", (err) => {
@@ -108,6 +116,10 @@ function cmdWeb(rest) {
       .map((t) => `${t.label}${t.available ? "" : "(未检测到)"}`)
       .join(", ");
     console.log(`  Tools: ${tools}`);
+    if (process.pkg || opts.scheduler) {
+      startEmbeddedScheduler();
+      console.log(`  调度器: 进程内 collect/sync/bridge（无需单独 daemon）`);
+    }
     console.log(`  Ctrl+C 退出`);
     if (opts.open) openBrowser(url);
   });
