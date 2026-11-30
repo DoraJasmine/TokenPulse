@@ -118,18 +118,21 @@ CREATE TABLE IF NOT EXISTS usage_daily_legacy (
   {
     version: 2,
     name: "request-timing",
-    sql: `
-ALTER TABLE usage_records ADD COLUMN latency_ms INTEGER;
-ALTER TABLE usage_records ADD COLUMN first_token_ms INTEGER;
-ALTER TABLE usage_records ADD COLUMN duration_ms INTEGER;
-`,
+    // Column-adding migrations must be guarded: real databases can carry a
+    // HIGHER user_version than MIGRATIONS.length (older builds bumped it
+    // further), which would otherwise skip these with a version gate.
+    run(db) {
+      addColumnIfMissing(db, "usage_records", "latency_ms", "ALTER TABLE usage_records ADD COLUMN latency_ms INTEGER");
+      addColumnIfMissing(db, "usage_records", "first_token_ms", "ALTER TABLE usage_records ADD COLUMN first_token_ms INTEGER");
+      addColumnIfMissing(db, "usage_records", "duration_ms", "ALTER TABLE usage_records ADD COLUMN duration_ms INTEGER");
+    },
   },
   {
     version: 3,
     name: "native-request-id",
-    sql: `
-ALTER TABLE usage_records ADD COLUMN native_id TEXT;
-`,
+    run(db) {
+      addColumnIfMissing(db, "usage_records", "native_id", "ALTER TABLE usage_records ADD COLUMN native_id TEXT");
+    },
   },
   {
     version: 4,
@@ -168,20 +171,23 @@ WHERE REPLACE(workspace_key, '\\', '/') GLOB '*.orca/bots/*'
   },
 ];
 
-/** Apply pending migrations (idempotent — CREATE IF NOT EXISTS keeps
- *  pre-migration databases created before this mechanism existed). */
+/** Guarded ALTER for idempotent column migrations. */
+function addColumnIfMissing(db, table, column, ddl) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === column)) db.exec(ddl);
+}
+
+/** Apply migrations. Every migration is idempotent, so ALL of them run on
+ *  every open — a version gate alone is unsafe because databases created by
+ *  older builds can carry a HIGHER user_version than MIGRATIONS.length, which
+ *  would silently skip late-added migrations. */
 function applyMigrations() {
-  const row = db.prepare("PRAGMA user_version").get();
-  let current = Number(row && row.user_version) || 0;
   for (const migration of MIGRATIONS) {
-    if (migration.version <= current) continue;
     try {
       db.exec("BEGIN");
       if (migration.sql) db.exec(migration.sql);
       if (typeof migration.run === "function") migration.run(db);
-      db.exec(`PRAGMA user_version = ${migration.version}`);
       db.exec("COMMIT");
-      current = migration.version;
     } catch (err) {
       try {
         db.exec("ROLLBACK");
@@ -191,6 +197,7 @@ function applyMigrations() {
       throw err;
     }
   }
+  db.exec(`PRAGMA user_version = ${MIGRATIONS.length}`);
 }
 
 /** Current applied schema version (0 when the store is closed). */
