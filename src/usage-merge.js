@@ -96,6 +96,7 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
   const byToolDay = new Map();
   const byHourPeer = new Map();
   const byToolHourPeer = new Map();
+  const byModelHourPeer = new Map();
 
   for (const r of rows) {
     const requests = Number.isFinite(Number(r.requests)) ? Number(r.requests) : 1;
@@ -120,6 +121,8 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
     }
 
     const day = dayKey(r.time);
+    // 与 store 路径同口径的模型定价键(大小写归并),小时桶与天桶共用
+    const mk = String(r.modelResolved || r.model || "").toLowerCase();
     if (!byDay.has(day)) byDay.set(day, zero());
     add(byDay.get(day));
 
@@ -138,9 +141,11 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
       const thk = `${r.tool}\u0000${day}\u0000${hh}`;
       if (!byToolHourPeer.has(thk)) byToolHourPeer.set(thk, zero());
       add(byToolHourPeer.get(thk));
+      const mhk = `${mk}\u0000${day}\u0000${hh}`;
+      if (!byModelHourPeer.has(mhk)) byModelHourPeer.set(mhk, zero());
+      add(byModelHourPeer.get(mhk));
     }
 
-    const mk = String(r.modelResolved || r.model || "").toLowerCase();
     if (!byModel.has(mk)) {
       byModel.set(mk, {
         model: r.model,
@@ -275,6 +280,42 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
         values: labels.map((l) => mm.tokens.get(l) || 0),
         valuesCost: labels.map((l) => mm.cost.get(l) || 0),
       })),
+    };
+  }
+
+  // 滚动窗口:hourlyByModel 与 hourlyByTool 同口径并入对端小时桶,
+  // 否则按模型趋势会漏掉对端设备(如 WSL)的用量。
+  if (sinceMs && byModelHourPeer.size) {
+    const labels = (result.hourly || []).map((h) => h.label);
+    const hbm = result.hourlyByModel || { labels: [], series: [] };
+    const map = new Map();
+    const meta = new Map();
+    for (const s of hbm.series || []) {
+      map.set(s.key, {
+        tokens: new Map((hbm.labels || []).map((l, i) => [l, s.values[i] || 0])),
+        cost: new Map((hbm.labels || []).map((l, i) => [l, (s.valuesCost || [])[i] || 0])),
+      });
+      meta.set(s.key, { label: s.label, modelDisplay: s.modelDisplay });
+    }
+    for (const [mhk, t] of byModelHourPeer) {
+      const [id, d, hh] = mhk.split("\u0000");
+      const label = `${d.slice(5)} ${hh}:00`;
+      if (!map.has(id)) map.set(id, { tokens: new Map(), cost: new Map() });
+      const mm = map.get(id);
+      mm.tokens.set(label, (mm.tokens.get(label) || 0) + t.totalTokens);
+      mm.cost.set(label, (mm.cost.get(label) || 0) + t.costCny);
+    }
+    result.hourlyByModel = {
+      labels,
+      series: [...map.entries()]
+        .map(([key, mm]) => ({
+          key,
+          label: meta.get(key)?.label,
+          modelDisplay: meta.get(key)?.modelDisplay,
+          values: labels.map((l) => mm.tokens.get(l) || 0),
+          valuesCost: labels.map((l) => mm.cost.get(l) || 0),
+        }))
+        .sort((a, b) => b.values.reduce((n, v) => n + v, 0) - a.values.reduce((n, v) => n + v, 0)),
     };
   }
 
