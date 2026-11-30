@@ -104,6 +104,8 @@ export function UsageFilterBar({
             ariaLabel={t("filterWorkspace")}
             triggerClassName="w-[200px]"
             searchable
+            searchPlaceholder={t("filterSearchPlaceholder")}
+            clearLabel={t("filterClear")}
             value={workspacesSel}
             onChange={(workspaces) => setFilterPrefs(patchFilterPrefs({ workspaces }))}
             options={wsOptions.map((w) => {
@@ -129,6 +131,8 @@ export function UsageFilterBar({
             ariaLabel={t("filterModel")}
             triggerClassName="w-[200px]"
             searchable
+            searchPlaceholder={t("filterSearchPlaceholder")}
+            clearLabel={t("filterClear")}
             value={modelsSel}
             onChange={(models) => setFilterPrefs(patchFilterPrefs({ models }))}
             options={modelOptions.map((m) => {

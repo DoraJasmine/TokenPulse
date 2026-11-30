@@ -718,7 +718,13 @@ export function UsageInsightsPage({
   const displayError = error || usageError;
 
   return (
-    <div className={cn("transition-opacity duration-200", (loading || usageLoading) && "opacity-60")}>
+    <div
+      className={cn("transition-opacity duration-200", (loading || usageLoading) && "opacity-60")}
+      aria-busy={loading || usageLoading || undefined}
+    >
+      {loading || usageLoading ? (
+        <span role="status" className="sr-only">{t("loading")}</span>
+      ) : null}
       {displayError ? (
         <div className="mb-5 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
           {displayError}
@@ -829,7 +835,7 @@ export function UsageInsightsPage({
       <div className="mb-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold tracking-tight">{t("insightChartsTitle")}</h3>
+            <h2 className="text-sm font-semibold tracking-tight">{t("insightChartsTitle")}</h2>
             <p className="t-caption mt-0.5">{t("insightChartsHint")}</p>
           </div>
           <span className="t-caption">{t(rangeLabelKey)}</span>
@@ -850,7 +856,7 @@ export function UsageInsightsPage({
               </div>
               <div className="flex min-w-0 flex-col border-t border-border/60 pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
                 <div className="mb-2.5 flex items-baseline justify-between gap-2">
-                  <h4 className="text-sm font-medium tracking-tight">{t("heatmap")}</h4>
+                  <h3 className="text-sm font-medium tracking-tight">{t("heatmap")}</h3>
                   <p className="t-caption">{t("heatmapHint")}</p>
                 </div>
                 <div className="min-h-0 flex-1">
@@ -875,7 +881,7 @@ export function UsageInsightsPage({
             <div className="border-t border-border/60 pt-4">
               <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-baseline gap-2">
-                  <h4 className="text-sm font-medium tracking-tight">{t("dailyTrend")}</h4>
+                  <h3 className="text-sm font-medium tracking-tight">{t("dailyTrend")}</h3>
                   <p className="t-caption">{t("dailyTrendHint")}</p>
                 </div>
                 <Tabs value={trendDim} onValueChange={setTrendDim}>

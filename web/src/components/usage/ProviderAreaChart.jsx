@@ -409,6 +409,9 @@ export function ProviderAreaChart({
     : resolution === "hour" ? t("homeHourlyTokensTitle") : t("homeDailyTokensTitle");
 
   const empty = !n || !allSeries.length;
+  // Stacked bands draw bottom-up (smallest total first); mirror that order in the
+  // legend so each swatch sits next to its layer and color↔label mapping is 1:1.
+  const legendSeries = stacked ? [...allSeries].reverse() : allSeries;
   const xLabelIndexes = empty ? [] : [0, Math.floor((n - 1) / 2), n - 1].filter((v, i, a) => a.indexOf(v) === i);
 
   const bandStyle = (key) => {
@@ -422,7 +425,7 @@ export function ProviderAreaChart({
       <div className="flex flex-wrap items-center justify-between gap-2">
         {!empty ? (
           <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
-            {allSeries.map((s) => {
+            {legendSeries.map((s) => {
               const off = hidden.has(s.key);
               const focused = focusKey === s.key;
               return (

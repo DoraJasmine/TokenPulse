@@ -282,6 +282,7 @@ export function PricesPage({ t, locale, onSaved }) {
               min="0.01"
               value={fxRate}
               onChange={(e) => setFxRate(e.target.value)}
+              aria-label={t("fxRateLabel")}
             />
           </div>
         </CardContent>
@@ -328,6 +329,7 @@ export function PricesPage({ t, locale, onSaved }) {
           <Input
             value={query}
             placeholder={t("onlinePricesPlaceholder")}
+            aria-label={t("onlineSearch")}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") searchCatalog(false);
@@ -351,7 +353,7 @@ export function PricesPage({ t, locale, onSaved }) {
                     <TableHead className="text-right">{t("priceInput")}</TableHead>
                     <TableHead className="text-right">{t("onlineCacheRead")}</TableHead>
                     <TableHead className="text-right">{t("priceOutput")}</TableHead>
-                    <TableHead className="w-[90px]" aria-label="" />
+                    <TableHead className="w-[90px]"><span className="sr-only">{t("onlineImport")}</span></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -426,7 +428,7 @@ export function PricesPage({ t, locale, onSaved }) {
                   <TableHead className="text-right">{t("priceInput")}</TableHead>
                   <TableHead className="text-right">{t("priceCacheHit")}</TableHead>
                   <TableHead className="text-right">{t("priceOutput")}</TableHead>
-                  <TableHead className="w-[60px]" aria-label="" />
+                  <TableHead className="w-[60px]"><span className="sr-only">{t("colActions")}</span></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -437,6 +439,7 @@ export function PricesPage({ t, locale, onSaved }) {
                         value={r.model}
                         placeholder="glm-5.3"
                         onChange={(e) => updateRow(idx, "model", e.target.value)}
+                        aria-label={t("priceModel")}
                       />
                     </TableCell>
                     <TableCell>
@@ -459,6 +462,7 @@ export function PricesPage({ t, locale, onSaved }) {
                         value={r.input}
                         placeholder="—"
                         onChange={(e) => updateRow(idx, "input", e.target.value)}
+                        aria-label={`${t("priceInput")} ${r.model || ""}`}
                       />
                     </TableCell>
                     <TableCell>
@@ -470,6 +474,7 @@ export function PricesPage({ t, locale, onSaved }) {
                         value={r.cacheHit}
                         placeholder="—"
                         onChange={(e) => updateRow(idx, "cacheHit", e.target.value)}
+                        aria-label={`${t("priceCacheHit")} ${r.model || ""}`}
                       />
                     </TableCell>
                     <TableCell>
@@ -481,6 +486,7 @@ export function PricesPage({ t, locale, onSaved }) {
                         value={r.output}
                         placeholder="—"
                         onChange={(e) => updateRow(idx, "output", e.target.value)}
+                        aria-label={`${t("priceOutput")} ${r.model || ""}`}
                       />
                     </TableCell>
                     <TableCell>

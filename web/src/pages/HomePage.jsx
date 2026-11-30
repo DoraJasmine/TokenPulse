@@ -408,7 +408,11 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
           visibilityDevice={visibilityDevice}
         />
       ) : (
-        <div className={cn("space-y-5 transition-opacity duration-200", loading && "pointer-events-none opacity-40")}>
+        <div
+          className={cn("space-y-5 transition-opacity duration-200", loading && "pointer-events-none opacity-40")}
+          aria-busy={loading || undefined}
+        >
+          {loading ? <span role="status" className="sr-only">{t("loading")}</span> : null}
           {/* 排行 + 面积图：窄屏上下堆叠，宽屏左右；图随容器伸缩 */}
           <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(220px,32%)_minmax(0,1fr)] lg:items-start lg:gap-6">
             <div className="min-w-0 space-y-4">

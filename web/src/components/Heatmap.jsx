@@ -23,7 +23,7 @@ function HeatCell({ cell, selected, interactive, onDayClick, onHover, onLeave, c
     <div
       role={interactive ? "button" : undefined}
       tabIndex={interactive ? 0 : undefined}
-      aria-label={cell.date}
+      aria-label={interactive ? `${cell.date} · ${fmtTokens(cell.totalTokens)}` : undefined}
       aria-pressed={interactive && selected ? true : undefined}
       onKeyDown={
         interactive
