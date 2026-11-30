@@ -29,6 +29,37 @@ function parseArgs(argv) {
   return opts;
 }
 
+/**
+ * Compile the Windows tray launcher (packaging/trayhost.cs) with the classic
+ * .NET Framework csc that ships with Windows — no extra toolchain needed.
+ * Skipped (with a warning) off-Windows or when csc is unavailable.
+ */
+function compileTrayHost(outDir) {
+  if (process.platform !== "win32") return;
+  const csc = path.join(
+    process.env.WINDIR || "C:\\Windows",
+    "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"
+  );
+  if (!fs.existsSync(csc)) {
+    console.warn(`warning: csc not found at ${csc}; skipping DoraMonitorTray.exe`);
+    return;
+  }
+  const out = path.join(outDir, "DoraMonitorTray.exe");
+  const r = spawnSync(
+    csc,
+    ["/nologo", "/target:winexe", "/platform:anycpu",
+      `/win32icon:${path.join(root, "assets", "doramonitor.ico")}`,
+      `/out:${out}`,
+      path.join(root, "packaging", "trayhost.cs")],
+    { stdio: "inherit" }
+  );
+  if (r.status !== 0) {
+    console.warn("warning: tray host compile failed; DoraMonitor.exe itself is unaffected");
+    return;
+  }
+  console.log(`built ${out} (tray launcher)`);
+}
+
 function copyDir(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
@@ -87,6 +118,8 @@ function main() {
     fs.copyFileSync(built, opts.output);
     const mb = (fs.statSync(opts.output).size / 1024 / 1024).toFixed(1);
     console.log(`built ${opts.output} (${mb} MB, target ${opts.target})`);
+
+    compileTrayHost(path.dirname(opts.output));
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }
