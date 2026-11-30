@@ -30,34 +30,68 @@ function parseArgs(argv) {
 }
 
 /**
- * Compile the Windows tray launcher (packaging/trayhost.cs) with the classic
- * .NET Framework csc that ships with Windows — no extra toolchain needed.
- * Skipped (with a warning) off-Windows or when csc is unavailable.
+ * Compile the Windows SFX stub (packaging/sfxstub.cs) with the classic .NET
+ * Framework csc that ships with Windows — no extra toolchain needed.
+ * Returns the stub exe path, or null when unavailable.
  */
-function compileTrayHost(outDir) {
-  if (process.platform !== "win32") return;
+function compileSfxStub(dir) {
+  if (process.platform !== "win32") return null;
   const csc = path.join(
     process.env.WINDIR || "C:\\Windows",
     "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"
   );
   if (!fs.existsSync(csc)) {
-    console.warn(`warning: csc not found at ${csc}; skipping DoraMonitorTray.exe`);
-    return;
+    console.warn(`warning: csc not found at ${csc}; falling back to plain pkg output`);
+    return null;
   }
-  const out = path.join(outDir, "DoraMonitorTray.exe");
+  const out = path.join(dir, "DoraMonitorSfx.exe");
   const r = spawnSync(
     csc,
     ["/nologo", "/target:winexe", "/platform:anycpu",
       `/win32icon:${path.join(root, "assets", "doramonitor.ico")}`,
       `/out:${out}`,
-      path.join(root, "packaging", "trayhost.cs")],
+      path.join(root, "packaging", "sfxstub.cs")],
     { stdio: "inherit" }
   );
   if (r.status !== 0) {
-    console.warn("warning: tray host compile failed; DoraMonitor.exe itself is unaffected");
-    return;
+    console.warn("warning: sfx stub compile failed; falling back to plain pkg output");
+    return null;
   }
-  console.log(`built ${out} (tray launcher)`);
+  return out;
+}
+
+/**
+ * Assemble the single distributable:
+ *   [sfx stub (GUI subsystem, tray/CLI host)]
+ *   [4-byte version length][version utf8][payload: pkg-built DoraMonitor.exe]
+ *   [4-byte payload length][16-byte marker]
+ * Falls back to copying the plain pkg exe when the stub cannot be built.
+ */
+function buildSingleFile(payloadExe, version, output) {
+  fs.mkdirSync(path.dirname(output), { recursive: true });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doramonitor-sfx-"));
+  try {
+    const stub = compileSfxStub(dir);
+    if (!stub) {
+      fs.copyFileSync(payloadExe, output);
+      console.log(`built ${output} (plain pkg output, no sfx stub)`);
+      return;
+    }
+    const marker = Buffer.from("DMPKG-END-9f3a1c".padEnd(16, ".").slice(0, 16), "ascii");
+    const versionBytes = Buffer.from(version, "utf8");
+    const head = Buffer.alloc(4);
+    head.writeUInt32LE(versionBytes.length, 0);
+    const payload = fs.readFileSync(payloadExe);
+    const tail = Buffer.alloc(4);
+    tail.writeUInt32LE(4 + versionBytes.length + payload.length, 0);
+    fs.writeFileSync(output, Buffer.concat([
+      fs.readFileSync(stub), head, versionBytes, payload, tail, marker,
+    ]));
+    const mb = (fs.statSync(output).size / 1024 / 1024).toFixed(1);
+    console.log(`built ${output} (${mb} MB, single-file sfx)`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function copyDir(src, dest) {
@@ -114,12 +148,11 @@ function main() {
       console.error(`pkg did not produce ${built}`);
       process.exit(1);
     }
-    fs.mkdirSync(path.dirname(opts.output), { recursive: true });
-    fs.copyFileSync(built, opts.output);
-    const mb = (fs.statSync(opts.output).size / 1024 / 1024).toFixed(1);
-    console.log(`built ${opts.output} (${mb} MB, target ${opts.target})`);
+    const mb = (fs.statSync(built).size / 1024 / 1024).toFixed(1);
+    console.log(`built ${built} (${mb} MB, target ${opts.target})`);
 
-    compileTrayHost(path.dirname(opts.output));
+    // Single-file SFX: [sfx stub (winexe)][version + payload][4-byte length][16-byte marker]
+    buildSingleFile(built, stagingPkg.version, opts.output);
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }

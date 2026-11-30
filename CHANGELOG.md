@@ -7,7 +7,7 @@
 ### 新增
 
 - **单文件 exe 打包**：`npm run dist` 一键构建 `dist-pkg/DoraMonitor.exe`（Node 22 运行时 + 前端静态资源 + 全部后端，约 60 MB，零外部依赖，免安装 Node）。经 `scripts/dist.js` 在干净暂存目录打包，避免开发目录里安全软件对构建产物的干扰。
-- **托盘启动器**：`dist-pkg/DoraMonitorTray.exe`（`packaging/trayhost.cs` 经系统自带 csc 编译，约 17 KB）——双击无控制台弹窗，后台启动 DoraMonitor.exe 并在系统托盘显示图标；菜单含「打开看板 / 重启服务 / 退出」，气泡提示启动结果。托盘宿主通过 Windows Job Object（KILL_ON_JOB_CLOSE）托管后端：托盘退出或被强杀时后端随之停止，启动时还会清理上次残留的后端进程；重复双击只会打开看板，不会多开。
+- **单文件自解压启动器（Windows）**：最终产物就是 `dist-pkg/DoraMonitor.exe` 一个文件。它是 GUI 子系统外壳（图标 + 系统托盘，双击无控制台弹窗）与完整后端（约 60 MB）的合体式打包——首次运行把后端解包到 `%LocalAppData%\DoraMonitor\bin`（按版本缓存，升级自动重解），托盘菜单含「打开看板 / 重启服务 / 退出」；通过 Windows Job Object（KILL_ON_JOB_CLOSE）托管后端，外壳退出或被强杀时后端随之停止，重复双击只打开看板不多开。带命令行参数运行时（如 `DoraMonitor.exe status --range today`）自动分配控制台、透传参数并把输出按 UTF-8 显示，退出码原样传递。
 - **单进程模式**：打包版 exe 内嵌采集/同步/CC Switch 桥接调度器（原 daemon 循环的镜像：5s 节拍重读 `scan.interval` 采集、60s 同步节拍、30s 桥接节拍），启动 Web 服务即拥有一切，无需第二个守护进程；桌面版也可用 `doramonitor web --scheduler` 显式开启。调度器检测到独立 daemon 正在运行时会自动让位，不会双份采集。
 
 ### 说明
