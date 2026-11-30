@@ -237,3 +237,22 @@ test("workspaces: Windows drive paths merge across casing and slash variants whi
     workspaceName: "demo-app",
   });
 });
+
+test("workspaces: kimi wm_<uuid> session dirs resolve like wd_* ids", () => {
+  const { normalizeWorkspace } = require("../src/workspaces");
+  const wmId = "wm_b3e7b7bc-c3d3-42c5-bed8-1a01df213555";
+  // Without a kimi home the raw id falls through unchanged.
+  assert.deepStrictEqual(normalizeWorkspace("kimi-code", { project: wmId }), {
+    workspaceKey: wmId,
+    workspaceName: wmId,
+  });
+  // With a home, the session state.json cwd becomes the real workspace.
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "dora-wmhome-"));
+  const sessDir = path.join(fakeHome, "sessions", wmId, "session_x1");
+  fs.mkdirSync(sessDir, { recursive: true });
+  fs.writeFileSync(path.join(sessDir, "state.json"), JSON.stringify({ cwd: "/home/dora/lyfLearn/3dGS/compareExp" }));
+  assert.deepStrictEqual(normalizeWorkspace("kimi-code", { project: wmId }, fakeHome), {
+    workspaceKey: "/home/dora/lyfLearn/3dGS/compareExp",
+    workspaceName: "compareExp",
+  });
+});

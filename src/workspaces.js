@@ -28,7 +28,12 @@ const LEGACY_KEY = "__legacy__";
 const UNKNOWN_NAME = "未知工作区";
 const LEGACY_NAME = "未分组（历史）";
 
-/** wd_* → { workDir, name } cache, keyed by kimi home. 60s TTL. */
+/** Kimi session-dir workspace ids: classic wd_<name>_<hash>, or the newer
+ *  wm_<uuid> scheme — both must go through the meta/state lookup, never be
+ *  displayed raw. */
+const KIMI_WS_ID_RE = /^(?:wd_[\w.-]+_[0-9a-f]+|wm_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
+
+/** wd_/wm_ ids → { workDir, name } cache, keyed by kimi home. 60s TTL. */
 const kimiCache = new Map();
 const KIMI_CACHE_TTL_MS = 60_000;
 
@@ -81,7 +86,7 @@ function kimiWorkspaceLookup(home, workspaceId) {
   try {
     for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
       if (!ent.isDirectory() || ent.name === ".kcd-archive") continue;
-      if (!/^wd_[\w.-]+_[0-9a-f]+$/.test(ent.name)) continue;
+      if (!KIMI_WS_ID_RE.test(ent.name)) continue;
       if (map.has(ent.name)) continue;
       const info = probeKimiWorkspaceDir(path.join(root, ent.name));
       if (info) map.set(ent.name, info);
@@ -165,7 +170,7 @@ function normalizeWorkspace(toolId, record, home) {
     return { workspaceKey: UNKNOWN_KEY, workspaceName: UNKNOWN_NAME };
   }
   if (toolId === "kimi-code") {
-    if (/^wd_[\w.-]+_[0-9a-f]+$/.test(project)) {
+    if (KIMI_WS_ID_RE.test(project)) {
       const hit = home ? kimiWorkspaceLookup(home, project) : null;
       if (hit && hit.workDir) {
         return { workspaceKey: hit.workDir, workspaceName: hit.name || baseName(hit.workDir) };

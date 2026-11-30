@@ -6,7 +6,7 @@ const { sessionsRoot } = require("./paths");
 
 const ARCHIVE_DIR = ".kcd-archive";
 const SESSION_RE = /^session_[0-9a-fA-F-]{8,}$/;
-const WORKSPACE_RE = /^wd_[A-Za-z0-9._-]+$/;
+const WORKSPACE_RE = /^(?:wd_[A-Za-z0-9._-]+|wm_[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$/;
 
 function workspacesJsonPath(home) {
   return path.join(home, "workspaces.json");
