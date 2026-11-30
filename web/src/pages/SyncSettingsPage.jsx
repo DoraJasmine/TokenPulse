@@ -64,6 +64,13 @@ function SyncStatus({ connection, t, locale }) {
         {connection.enabled && <p className="text-xs text-muted-foreground">{fill(t("syncSavedAs"), { device: connection.device, backend, interval: connection.syncInterval })}</p>}
         {failed && <p role="alert" className="text-xs text-destructive">{fill(t("syncLastAttemptFailed"), { reason: state.uploadError || state.error || t("syncFailedUnknown") })}</p>}
         {connection.enabled && <p className="text-xs text-muted-foreground">{peers.length ? fill(t("syncPeerDevices"), { devices: peers.join(", ") }) : t("syncNoPeers")}</p>}
+        {connection.enabled && peers.length > 0 && (() => {
+          const ident = connection.wsIdentity || {};
+          if (Number(ident.encryptedPeers) > 0) {
+            return <p className="text-xs text-muted-foreground">{fill(t("syncWsIdentityDecrypted"), { decrypted: ident.decrypted || 0, hashed: ident.hashedOnly || 0 })}</p>;
+          }
+          return <p className="text-xs text-muted-foreground">{t("syncWsIdentityPlain")}</p>;
+        })()}
         {connection.enabled && connection.configured && <p className="text-[11px] text-muted-foreground">{t("syncStatusHint")}</p>}
       </CardContent>
     </Card>

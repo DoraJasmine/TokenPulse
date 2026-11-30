@@ -22,8 +22,10 @@ function tmpDir() {
 }
 
 test("daemon folder resolves under .gemini/antigravity", () => {
-  assert.equal(daemonFolder("C:\\Users\\A\\.gemini"), path.join("C:\\Users\\A\\.gemini", "antigravity", "daemon"));
-  assert.equal(daemonFolder("C:\\Users\\A\\.gemini\\antigravity"), path.join("C:\\Users\\A\\.gemini\\antigravity", "daemon"));
+  // Platform-shaped home (path separators differ between Windows and POSIX).
+  const geminiHome = path.join(os.tmpdir(), "ag-quota-fake-home");
+  assert.equal(daemonFolder(geminiHome), path.join(geminiHome, "antigravity", "daemon"));
+  assert.equal(daemonFolder(path.join(geminiHome, "antigravity")), path.join(geminiHome, "antigravity", "daemon"));
 });
 
 test("readLanguageServers skips incomplete hub files", () => {
@@ -186,11 +188,21 @@ test("getAntigravityQuota talks to a live local hub", async () => {
 });
 
 test("getAntigravityQuota reports hub_not_running when pid is dead", async () => {
+  // A pid that does not exist on ANY platform (pid 1 is init on Linux).
+  let deadPid = 4_000_000;
+  for (let p = 2_000_000; p < 2_000_100; p += 1) {
+    try {
+      process.kill(p, 0);
+    } catch {
+      deadPid = p;
+      break;
+    }
+  }
   const root = tmpDir();
   const daemon = path.join(root, "antigravity", "daemon");
   fs.mkdirSync(daemon, { recursive: true });
   fs.writeFileSync(path.join(daemon, "hub_9.json"), JSON.stringify({
-    pid: 1,
+    pid: deadPid,
     httpsPort: 0,
     httpPort: 9,
     csrfToken: "dead",

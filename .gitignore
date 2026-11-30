@@ -31,3 +31,9 @@ desktop/src-tauri/gen/
 /.cursor/
 /.agents/
 /.kimi-code/
+
+# Tauri 桌面壳构建产物（实验性，仅本机）
+/src-tauri/
+
+# 本机 AI skill 管理器锁文件
+/skills-lock.json

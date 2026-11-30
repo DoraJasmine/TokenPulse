@@ -1303,6 +1303,49 @@ function peerQuotaUsageCached() {
   return records;
 }
 
+/**
+ * Workspace-identity decryption stats across cached peers — feeds the sync
+ * settings status line so the user can confirm the secret pairing worked.
+ * encryptedPeers: how many peers send encrypted identities at all;
+ * decrypted / hashedOnly: slot counts under the local workspaceSecret.
+ */
+function peerWsIdentityStats() {
+  const { deriveKey, decryptText } = require("./ws-crypt");
+  let cryptKey = null;
+  try {
+    cryptKey = deriveKey(require("./settings").loadSettings()?.sync?.workspaceSecret);
+  } catch {
+    cryptKey = null;
+  }
+  let encryptedPeers = 0;
+  let decrypted = 0;
+  let hashedOnly = 0;
+  for (const peer of loadCachedPeers()) {
+    if (!peer || !peer.wsDaily) continue;
+    const wsKeys = peer.wsKeys || {};
+    if (Object.keys(wsKeys).length) encryptedPeers += 1;
+    const nested = Number(peer.version) >= 4; // v4: day → tool → slot
+    const slots = new Set();
+    for (const buckets of Object.values(peer.wsDaily || {})) {
+      for (const [toolOrSlot, level] of Object.entries(buckets || {})) {
+        if (String(toolOrSlot).startsWith("__")) continue;
+        if (nested) {
+          for (const slot of Object.keys(level || {})) slots.add(String(slot));
+        } else {
+          slots.add(String(toolOrSlot));
+        }
+      }
+    }
+    for (const slot of slots) {
+      if (slot.startsWith("__")) continue;
+      const realKey = cryptKey ? decryptText(cryptKey, wsKeys[slot]) : null;
+      if (realKey) decrypted += 1;
+      else hashedOnly += 1;
+    }
+  }
+  return { encryptedPeers, decrypted, hashedOnly };
+}
+
 function newestCodexQuota(localQuota, peers, extraQuota) {
   let best = localQuota && localQuota.available ? localQuota : null;
   const quotas = (peers || []).map((peer) => peer && peer.codexQuota);
@@ -1343,6 +1386,7 @@ module.exports = {
   savePeersToCache,
   loadCachedPeers,
   peerWorkspaceSummaries,
+  peerWsIdentityStats,
   readWsSalt,
   dayKey,
 };
