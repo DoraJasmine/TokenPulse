@@ -160,11 +160,21 @@ function probeKimiWorkspaceDir(dir) {
   return { workDir, name: name || baseName(workDir) || "kimi" };
 }
 
+/** Orca bot dirs (~/.orca/bots/<name>) — tag the display name so bot
+ *  workspaces never masquerade as user projects of the same name. */
+const ORCA_BOT_RE = /[/\\]\.orca[/\\]bots[/\\][^/\\]+$/;
+function tagOrcaBot(row) {
+  if (row && ORCA_BOT_RE.test(row.workspaceKey) && !/ \(Orca\)$/.test(row.workspaceName)) {
+    return { ...row, workspaceName: `${row.workspaceName} (Orca)` };
+  }
+  return row;
+}
+
 /**
  * Normalize one usage record's project field into a workspace identity.
  * Returns { workspaceKey, workspaceName } — never null.
  */
-function normalizeWorkspace(toolId, record, home) {
+function normalizeWorkspaceBase(toolId, record, home) {
   const project = record && record.project ? String(record.project) : "";
   if (!project) {
     return { workspaceKey: UNKNOWN_KEY, workspaceName: UNKNOWN_NAME };
@@ -196,6 +206,11 @@ function normalizeWorkspace(toolId, record, home) {
   const cwd = fromCwd(project);
   if (cwd) return cwd;
   return { workspaceKey: UNKNOWN_KEY, workspaceName: UNKNOWN_NAME };
+}
+
+/** Normalize + Orca-bot tagging. */
+function normalizeWorkspace(toolId, record, home) {
+  return tagOrcaBot(normalizeWorkspaceBase(toolId, record, home));
 }
 
 /** Apply a display alias (settings.workspaceAliases) to a workspace row. */

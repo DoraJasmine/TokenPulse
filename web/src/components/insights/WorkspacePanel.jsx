@@ -104,6 +104,11 @@ export function WorkspacePanel({ workspaces, activeKey, onSelect, t, locale, onA
                     </button>
                   </div>
                 </div>
+                {w.workspaceKey !== "__unknown__" && !String(w.workspaceKey).startsWith("peer:") ? (
+                  <div className="mt-0.5 truncate font-mono text-[10px] leading-4 text-muted-foreground/70" title={w.workspaceKey}>
+                    {w.workspaceKey}
+                  </div>
+                ) : null}
                 <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-secondary">
                   <div className="h-full rounded-full" style={{ width: `${Math.max(1, share * 100)}%`, backgroundColor: colorFor(i) }} />
                 </div>

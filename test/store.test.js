@@ -238,6 +238,28 @@ test("workspaces: Windows drive paths merge across casing and slash variants whi
   });
 });
 
+test("workspaces: .orca/bots dirs get an (Orca) display suffix", () => {
+  const { normalizeWorkspace } = require("../src/workspaces");
+  assert.deepStrictEqual(normalizeWorkspace("antigravity", { project: "/home/dora/.orca/bots/carbon" }), {
+    workspaceKey: "/home/dora/.orca/bots/carbon",
+    workspaceName: "carbon (Orca)",
+  });
+  // Windows-style separators match too.
+  assert.deepStrictEqual(normalizeWorkspace("codex", { project: "C:\\Users\\dora\\.orca\\bots\\a" }), {
+    workspaceKey: "C:\\Users\\dora\\.orca\\bots\\a",
+    workspaceName: "a (Orca)",
+  });
+  // Plain project dirs are untouched, and the suffix never doubles up.
+  assert.deepStrictEqual(normalizeWorkspace("antigravity", { project: "/home/dora/carbon" }), {
+    workspaceKey: "/home/dora/carbon",
+    workspaceName: "carbon",
+  });
+  assert.deepStrictEqual(normalizeWorkspace("antigravity", { project: "/home/dora/.orca/bots/carbon (Orca)" }), {
+    workspaceKey: "/home/dora/.orca/bots/carbon (Orca)",
+    workspaceName: "carbon (Orca)",
+  });
+});
+
 test("workspaces: kimi wm_<uuid> session dirs resolve like wd_* ids", () => {
   const { normalizeWorkspace } = require("../src/workspaces");
   const wmId = "wm_b3e7b7bc-c3d3-42c5-bed8-1a01df213555";

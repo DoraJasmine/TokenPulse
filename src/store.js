@@ -131,6 +131,17 @@ ALTER TABLE usage_records ADD COLUMN duration_ms INTEGER;
 ALTER TABLE usage_records ADD COLUMN native_id TEXT;
 `,
   },
+  {
+    version: 4,
+    name: "orca-bot-display-names",
+    sql: `
+UPDATE usage_records
+SET workspace_name = workspace_name || ' (Orca)'
+WHERE REPLACE(workspace_key, '\\', '/') GLOB '*.orca/bots/*'
+  AND workspace_name IS NOT NULL
+  AND workspace_name NOT LIKE '% (Orca)';
+`,
+  },
 ];
 
 /** Apply pending migrations (idempotent — CREATE IF NOT EXISTS keeps

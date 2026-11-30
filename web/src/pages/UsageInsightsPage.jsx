@@ -137,9 +137,11 @@ export function UsageInsightsPage({
   const insightsActive = !!storeEnabled;
   const hasPeers = (data?.sync?.peers || 0) > 0;
 
+  // Must match the selected range exactly: the panel sums every daily cell in
+  // each peer row, so widening (e.g. today→7d) leaks out-of-range days
+  // into the current view (an 11-24 workspace showing up under "today").
   const peerFetchRange = useMemo(() => {
     if (range === "all") return "90d";
-    if (range === "24h" || range === "today") return "7d";
     return range;
   }, [range]);
 
