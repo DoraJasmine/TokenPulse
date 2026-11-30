@@ -379,7 +379,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {!isLimits && (
             <Tabs value={prefs.range} onValueChange={(v) => setPref({ range: v })}>
-              <TabsList className="h-8">
+              <TabsList className="h-9">
                 {RANGES.map((r) => (
                   <TabsTrigger key={r.value} value={r.value} className="px-2.5 text-xs">
                     {t(r.labelKey)}
@@ -389,7 +389,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
             </Tabs>
           )}
           <Tabs value={prefs.metric} onValueChange={(v) => setPref({ metric: v })}>
-            <TabsList className="h-8">
+            <TabsList className="h-9">
               {METRICS.map((m) => (
                 <TabsTrigger key={m.value} value={m.value} className="px-2.5 text-xs">
                   {t(m.labelKey)}
@@ -426,7 +426,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
           <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(220px,32%)_minmax(0,1fr)] lg:items-start lg:gap-6">
             <div className="min-w-0 space-y-4">
               <div>
-                <div className="num bg-gradient-to-b from-foreground to-foreground/60 bg-clip-text text-4xl font-bold tracking-tight text-transparent">
+                <div className="num text-4xl font-bold tracking-tight text-foreground">
                   {heroText}
                 </div>
                 <div className="mt-1 t-body text-muted-foreground">

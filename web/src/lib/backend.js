@@ -49,6 +49,15 @@ export async function fetchCatalogPrices(qs = "") {
   return httpJson(`/api/catalog/prices?${qs}`);
 }
 
+export async function fetchDesktopBootstrap() {
+  if (!detectTauri()) return null;
+  return import("@tauri-apps/api/core").then((mod) => mod.invoke("desktop_bootstrap"));
+}
+
+export async function fetchHealth() {
+  return httpJson("/api/health");
+}
+
 /** GET /api/paths */
 export async function fetchPaths() {
   return httpJson("/api/paths");

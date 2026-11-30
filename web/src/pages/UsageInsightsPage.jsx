@@ -54,8 +54,7 @@ import { toast } from "sonner";
 import {
   RANGE_PRESETS,
   CHART_MAX_DAYS,
-  chartDaysForRange,
-  fmtCustomRangeLabel,
+  responsiveHeatmapDays,
   sliceChartBundle,
   sliceDailyRows,
 } from "@/lib/time-range";
@@ -71,7 +70,6 @@ import {
   showRequestsUnknown,
 } from "@/lib/cursor-notes";
 
-const RANGE_KEYS = RANGE_PRESETS;
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
 
 /**
@@ -127,6 +125,14 @@ export function UsageInsightsPage({
       return "model";
     }
   });
+  const [heatmapWindowDays, setHeatmapWindowDays] = useState(() => (
+    typeof window === "undefined" ? CHART_MAX_DAYS : responsiveHeatmapDays(window.innerWidth)
+  ));
+  useEffect(() => {
+    const update = () => setHeatmapWindowDays(responsiveHeatmapDays(window.innerWidth));
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
   const [agoTick, setAgoTick] = useState(0);
   useEffect(() => {
     const id = setInterval(() => setAgoTick((v) => v + 1), 30_000);
@@ -372,8 +378,8 @@ export function UsageInsightsPage({
         : null,
     [range, customFrom, customToEffective, liveEnd]
   );
-  const insightHeatDays = Math.min(chartDaysForRange(range, customRangeSpec), CHART_MAX_DAYS);
-  const insightRange = insightHeatDays <= 7 ? "7d" : "30d";
+  const insightHeatDays = Math.min(heatmapWindowDays, CHART_MAX_DAYS);
+  const insightRange = insightHeatDays <= 7 ? "7d" : insightHeatDays <= 30 ? "30d" : "1y";
   const heatEndMs = customRangeSpec
     ? Math.max(customRangeSpec.from, (customRangeSpec.to || Date.now()) - 1)
     : Date.now();
@@ -582,12 +588,8 @@ export function UsageInsightsPage({
       : cursorVisible
         ? t("toolCursorNote")
         : null;
-  const rangeLabelKey = RANGE_KEYS.find((r) => r.value === range)?.labelKey || "rangeAll";
-  const rangeDisplayLabel =
-    range === "custom" && customFrom != null
-      ? fmtCustomRangeLabel(customFrom, customToEffective, { liveEnd, nowLabel: t("customRangeNow") }) ||
-        t("rangeCustom")
-      : t(rangeLabelKey);
+  const rangeLabelKey = RANGE_PRESETS.find((r) => r.value === range)?.labelKey || "rangeAll";
+  const rangeDisplayLabel = t(insightHeatDays === CHART_MAX_DAYS ? "range90d" : insightHeatDays === 30 ? "range30d" : "range7d");
 
   const scannedAgo = useMemo(() => {
     const at = Number(data?.scannedAt) || 0;
@@ -872,7 +874,7 @@ export function UsageInsightsPage({
           <span className="t-caption">{rangeDisplayLabel}</span>
         </div>
         <Card>
-          <CardContent className="space-y-5 pt-5 lg:grid lg:grid-cols-[minmax(220px,340px)_1fr] lg:gap-6 lg:space-y-0">
+          <CardContent className="space-y-5 pt-5">
             <div>
               <div className="mb-2.5 flex items-baseline justify-between gap-2">
                 <h4 className="text-sm font-medium tracking-tight">{t("heatmap")}</h4>
@@ -892,7 +894,7 @@ export function UsageInsightsPage({
                 }
               />
             </div>
-            <div className="border-t border-border/60 pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+            <div className="border-t border-border/60 pt-5">
               <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-baseline gap-2">
                   <h4 className="text-sm font-medium tracking-tight">{t("dailyTrend")}</h4>

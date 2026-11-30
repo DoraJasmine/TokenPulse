@@ -128,6 +128,10 @@
       radial-gradient(700px 360px at 100% 0%, hsla(220, 60%, 60%, 0.05), transparent 50%);
   }
 
+  html.desktop body {
+    background-image: none;
+  }
+
   /*
    * react-remove-scroll (used by Radix modal Select/Dialog) injects:
    *   overflow: hidden; padding-right: <scrollbar-width>px;

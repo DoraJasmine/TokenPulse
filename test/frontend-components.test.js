@@ -262,3 +262,58 @@ test("frontend components: CustomRangePicker renders presets, datetime inputs, a
   assert.ok(html.includes("结束时间跟随当前时刻"), html);
   assert.ok(html.includes("2026年11月"), html);
 });
+
+
+test("settings center renders every section and project/about information", () => {
+  const { messages } = bundleWebEntry("i18n.js");
+  const t = (key) => messages.zh[key] || key;
+  const SettingsPage = bundleWebEntry("pages/SettingsPage.jsx").default;
+  for (const [tab, expected] of [
+    ["general", messages.zh.displayTitle],
+    ["tools", messages.zh.toolsSettingsTitle],
+    ["prices", messages.zh.scanning],
+    ["sync", messages.zh.syncSettingsTitle],
+    ["about", messages.zh.connectionTitle],
+  ]) {
+    const html = renderToStaticMarkup(React.createElement(SettingsPage, {
+      t,
+      locale: "zh",
+      activeTab: tab,
+      theme: "dark",
+      onTabChange: () => {},
+      onSaved: () => {},
+      onPricingSaved: () => {},
+      onSyncSaved: () => {},
+      onCheckUpdate: () => {},
+      onThemeChange: () => {},
+      onLocaleChange: () => {},
+    }));
+    assert.ok(html.includes(expected), `${tab} should render ${expected}`);
+  }
+  const about = renderToStaticMarkup(React.createElement(SettingsPage, {
+    t,
+    locale: "zh",
+    activeTab: "about",
+    theme: "dark",
+  }));
+  assert.ok(about.includes(messages.zh.projectRepository));
+  assert.ok(about.includes(messages.zh.privacyTitle));
+  assert.ok(about.includes(messages.zh.licenseTitle));
+});
+
+test("legacy sync URL and Tauri desktop shell use the new navigation", () => {
+  global.window.location.pathname = "/sync";
+  global.window.location.search = "";
+  const App = bundleWebEntry("App.jsx").default;
+  const webHtml = renderToStaticMarkup(React.createElement(App));
+  assert.ok(webHtml.includes("设置"));
+  assert.ok(webHtml.includes("同步设置"));
+
+  global.window.__TAURI_INTERNALS__ = {};
+  const desktopHtml = renderToStaticMarkup(React.createElement(App));
+  assert.ok(desktopHtml.includes("flex h-12 shrink-0 items-center"));
+  assert.ok(desktopHtml.includes("flex h-screen flex-col overflow-hidden"));
+  assert.ok(desktopHtml.includes("h-screen min-w-0 flex-1 overflow-auto"));
+  delete global.window.__TAURI_INTERNALS__;
+  global.window.location.pathname = "/";
+});

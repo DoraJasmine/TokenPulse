@@ -13,6 +13,10 @@ export default [
       ".screenshots/**",
       ".graphflow/**",
       ".zcode/**",
+      "src-tauri/target/**",
+      "src-tauri/gen/**",
+      "src-tauri/binaries/**",
+      "src-tauri/resources/**",
     ],
   },
   {

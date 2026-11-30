@@ -173,65 +173,50 @@ export function Heatmap({
     );
   }
 
+  const denseCellPx = weekCount <= 2 ? 24 : weekCount <= 6 ? 20 : weekCount <= 12 ? 18 : 16;
+  const columnTemplate = dense
+    ? `28px repeat(${weekCount}, minmax(0, ${denseCellPx}px))`
+    : `28px repeat(${weekCount}, ${cellPx}px)`;
+
   return (
     <div className={cn("space-y-3", dense && "w-full max-w-none")}>
       <div className="overflow-x-auto thin-scroll pb-1">
-        <div className={cn("inline-block", dense && "min-w-0")}>
-          <div
-            className="mb-1 grid"
-            style={{
-              gap: gapPx,
-              gridTemplateColumns: `28px repeat(${weekCount}, ${cellPx}px)`,
-            }}
-          >
+        <div className={cn(dense ? "w-full" : "inline-block")}>
+          <div className="mb-1 grid" style={{ gap: gapPx, gridTemplateColumns: columnTemplate, justifyContent: "start" }}>
             <div />
             {Array.from({ length: weekCount }, (_, wi) => {
               const label = monthLabels.find((m) => m.weekIndex === wi);
               return (
-                <div
-                  key={wi}
-                  className="text-[10px] leading-none text-muted-foreground"
-                >
+                <div key={wi} className="truncate text-[10px] leading-none text-muted-foreground">
                   {label ? label.label : ""}
                 </div>
               );
             })}
           </div>
 
-          <div className="flex" style={{ gap: gapPx }}>
-            <div className="flex w-7 flex-col pr-1" style={{ gap: gapPx }}>
-              {dowLabels.map((d, i) => (
+          <div className="grid" style={{ gap: gapPx, gridTemplateColumns: columnTemplate, gridTemplateRows: "repeat(7, auto)", justifyContent: "start" }}>
+            {Array.from({ length: 7 }, (_, di) => (
+              <React.Fragment key={di}>
                 <div
-                  key={d}
-                  className={cn(
-                    "flex items-center text-[10px] text-muted-foreground",
-                    i % 2 === 1 ? "opacity-100" : "opacity-0"
-                  )}
-                  style={{ height: cellPx }}
+                  className={cn("flex items-center pr-1 text-[10px] text-muted-foreground", di % 2 === 1 ? "opacity-100" : "opacity-0")}
+                  style={dense ? undefined : { height: cellPx }}
                 >
-                  {d}
+                  {dowLabels[di]}
                 </div>
-              ))}
-            </div>
-
-            <div className="flex" style={{ gap: gapPx }}>
-              {grid.map((week, wi) => (
-                <div key={wi} className="flex flex-col" style={{ gap: gapPx }}>
-                  {week.map((cell, di) => (
-                    <HeatCell
-                      key={cell?.date || `${wi}-${di}`}
-                      cell={cell}
-                      selected={Boolean(cell && selectedDate && cell.date === selectedDate)}
-                      interactive={interactive}
-                      onDayClick={onDayClick}
-                      onHover={onHover}
-                      onLeave={onLeave}
-                      style={{ width: cellPx, height: cellPx }}
-                    />
-                  ))}
-                </div>
-              ))}
-            </div>
+                {grid.map((week, wi) => (
+                  <HeatCell
+                    key={week[di]?.date || `${wi}-${di}`}
+                    cell={week[di]}
+                    selected={Boolean(week[di] && selectedDate && week[di].date === selectedDate)}
+                    interactive={interactive}
+                    onDayClick={onDayClick}
+                    onHover={onHover}
+                    onLeave={onLeave}
+                    style={dense ? { width: "100%", aspectRatio: "1 / 1" } : { width: cellPx, height: cellPx }}
+                  />
+                ))}
+              </React.Fragment>
+            ))}
           </div>
         </div>
       </div>

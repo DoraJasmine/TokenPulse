@@ -12,6 +12,12 @@ export const RANGE_PRESETS = [
 /** 热力 / 每日趋势最多展示的本地日历日数（「全部」也封顶；KPI/三表不受此限）。 */
 export const CHART_MAX_DAYS = 90;
 
+export function responsiveHeatmapDays(width) {
+  if (width >= 1200) return CHART_MAX_DAYS;
+  if (width >= 768) return 30;
+  return 7;
+}
+
 const VALID = new Set([...RANGE_PRESETS.map((r) => r.value), "custom"]);
 
 /** Migrate legacy prefs (`90d` → `all`). */

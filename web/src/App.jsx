@@ -8,19 +8,16 @@ import {
   LayoutDashboard,
   Monitor,
   Moon,
-  Network,
   RefreshCw,
+  Settings2,
   Sun,
-  Tags,
-  Wrench,
 } from "lucide-react";
 import AppLogo from "@/components/AppLogo";
 import pkg from "../../package.json";
 import { HomePage } from "@/pages/HomePage";
-import { PricesPage } from "@/pages/PricesPage";
 import QuotaDetailsPage from "@/pages/QuotaDetailsPage";
-import SyncSettingsPage from "@/pages/SyncSettingsPage";
-import ToolsSettingsPage from "@/pages/ToolsSettingsPage";
+import SettingsPage from "@/pages/SettingsPage";
+import DesktopShell from "@/components/DesktopShell";
 import { UsageInsightsPage } from "@/pages/UsageInsightsPage";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,7 +28,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { detectBrowserLocale, fill, messages } from "@/i18n";
-import { fetchPaths, fetchSummary, fetchSettings, fetchVersionCheck, openExternal } from "@/lib/backend";
+import { detectTauri, fetchPaths, fetchSummary, fetchSettings, fetchVersionCheck, openExternal } from "@/lib/backend";
 import { cn } from "@/lib/utils";
 import { UpdateDialog } from "@/components/insights/UpdateDialog";
 import { normalizeRange } from "@/lib/time-range";
@@ -61,12 +58,21 @@ function writeStorage(key, value) {
   }
 }
 
+const SETTINGS_TABS = new Set(["general", "tools", "prices", "sync", "about"]);
+
+function settingsTabFromLocation(pathname, search = "") {
+  const requested = new URLSearchParams(search).get("tab");
+  if (SETTINGS_TABS.has(requested)) return requested;
+  if (String(pathname).startsWith("/tools")) return "tools";
+  if (String(pathname).startsWith("/prices")) return "prices";
+  if (String(pathname).startsWith("/sync")) return "sync";
+  return "general";
+}
+
 function parsePath(pathname) {
   const p = pathname || "/";
   if (p.startsWith("/quota")) return "quota";
-  if (p.startsWith("/prices")) return "prices";
-  if (p.startsWith("/tools")) return "tools";
-  if (p.startsWith("/sync")) return "sync";
+  if (["/prices", "/tools", "/sync", "/settings"].some((prefix) => p.startsWith(prefix))) return "settings";
   if (p.startsWith("/usage")) return "usage";
   return "home";
 }
@@ -212,6 +218,15 @@ export default function App() {
     writeStorage("kcd_page", "home");
     return "home";
   });
+  const [settingsTab, setSettingsTab] = useState(() => (
+    typeof window === "undefined" ? "general" : settingsTabFromLocation(window.location.pathname, window.location.search)
+  ));
+  const isDesktop = useMemo(() => detectTauri(), []);
+  useEffect(() => {
+    if (typeof document === "undefined") return undefined;
+    document.documentElement.classList.toggle("desktop", isDesktop);
+    return () => document.documentElement.classList.remove("desktop");
+  }, [isDesktop]);
   const rangeReady = useRef(false);
   const loadingRef = useRef(false);
   const loadSeq = useRef(0);
@@ -222,6 +237,7 @@ export default function App() {
     const onPopState = () => {
       const next = parsePath(window.location.pathname);
       setPage(next);
+      setSettingsTab(settingsTabFromLocation(window.location.pathname, window.location.search));
       writeStorage("kcd_page", next);
     };
     window.addEventListener("popstate", onPopState);
@@ -234,24 +250,34 @@ export default function App() {
     };
   }, []);
 
+  const goSettings = (tab = "general") => {
+    const nextTab = SETTINGS_TABS.has(tab) ? tab : "general";
+    setPage("settings");
+    setSettingsTab(nextTab);
+    writeStorage("kcd_page", "settings");
+    if (typeof window !== "undefined") {
+      const nextUrl = `/settings?tab=${nextTab}`;
+      if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+        window.history.pushState({}, "", nextUrl);
+      }
+    }
+  };
+
   const goPage = (next) => {
-    const PAGE_IDS = new Set(["home", "usage", "quota", "prices", "tools", "sync"]);
+    if (["prices", "tools", "sync"].includes(next)) {
+      goSettings(next);
+      return;
+    }
+    if (next === "settings") {
+      goSettings("general");
+      return;
+    }
+    const PAGE_IDS = new Set(["home", "usage", "quota"]);
     if (!PAGE_IDS.has(next)) return;
     setPage(next);
     writeStorage("kcd_page", next);
     if (typeof window !== "undefined") {
-      const path =
-        next === "quota"
-          ? "/quota"
-          : next === "prices"
-            ? "/prices"
-            : next === "tools"
-              ? "/tools"
-              : next === "sync"
-                ? "/sync"
-                : next === "usage"
-                  ? "/usage"
-                  : "/";
+      const path = next === "quota" ? "/quota" : next === "usage" ? "/usage" : "/";
       if (window.location.pathname !== path) {
         window.history.pushState({}, "", path);
       }
@@ -394,7 +420,23 @@ export default function App() {
   }, [settings.currency, settings.currencySymbol, settings.fxRate]);
 
   return (
-    <div className="mx-auto max-w-[1600px] px-4 py-6 pb-16 sm:px-6 xl:px-8 2xl:max-w-[1760px]">
+    <div className={isDesktop ? "flex h-screen flex-col overflow-hidden bg-background" : ""}>
+      {isDesktop ? (
+        <DesktopShell
+          t={t}
+          page={page}
+          goPage={goPage}
+          goSettings={goSettings}
+          onRefresh={() => {
+            setQuotaRefreshSignal((value) => value + 1);
+            if (page === "usage") loadSummary({ refresh: true });
+          }}
+          refreshing={refreshing}
+          refreshFlash={refreshFlash}
+        />
+      ) : null}
+      <div className={isDesktop ? "h-screen min-w-0 flex-1 overflow-auto px-4 py-5 pb-16 sm:px-6 xl:px-8" : "mx-auto max-w-[1600px] px-4 py-6 pb-16 sm:px-6 xl:px-8 2xl:max-w-[1760px]"}>
+      {!isDesktop ? (
       <header className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex items-center gap-3">
           <AppLogo size={40} className="shrink-0 rounded-[9px] shadow-panel ring-1 ring-white/10" />
@@ -457,30 +499,12 @@ export default function App() {
             </Button>
             <Button
               size="sm"
-              variant={page === "prices" ? "default" : "ghost"}
+              variant={page === "settings" ? "default" : "ghost"}
               className="gap-1.5"
-              onClick={() => goPage("prices")}
+              onClick={() => goPage("settings")}
             >
-              <Tags className="h-3.5 w-3.5" aria-hidden />
-              {t("navPrices")}
-            </Button>
-            <Button
-              size="sm"
-              variant={page === "tools" ? "default" : "ghost"}
-              className="gap-1.5"
-              onClick={() => goPage("tools")}
-            >
-              <Wrench className="h-3.5 w-3.5" aria-hidden />
-              {t("navTools")}
-            </Button>
-            <Button
-              size="sm"
-              variant={page === "sync" ? "default" : "ghost"}
-              className="gap-1.5"
-              onClick={() => goPage("sync")}
-            >
-              <Network className="h-3.5 w-3.5" aria-hidden />
-              {t("navSync")}
+              <Settings2 className="h-3.5 w-3.5" aria-hidden />
+              {t("settingsTitle")}
             </Button>
           </div>
           <Select value={locale} onValueChange={changeLocale}>
@@ -541,6 +565,7 @@ export default function App() {
           )}
         </div>
       </header>
+      ) : null}
 
       {page === "home" ? (
         <HomePage
@@ -562,14 +587,21 @@ export default function App() {
         />
       ) : null}
 
-      {page === "prices" ? <PricesPage t={t} locale={locale} onSaved={handlePricingSaved} /> : null}
-
-      {page === "tools" ? (
-        <ToolsSettingsPage t={t} onSaved={applySavedSettings} />
-      ) : null}
-
-      {page === "sync" ? (
-        <SyncSettingsPage t={t} locale={locale} onSaved={handleSyncSaved} onSynced={handleSyncSaved} />
+      {page === "settings" ? (
+        <SettingsPage
+          t={t}
+          locale={locale}
+          activeTab={settingsTab}
+          onTabChange={goSettings}
+          onSaved={applySavedSettings}
+          onPricingSaved={handlePricingSaved}
+          onSyncSaved={handleSyncSaved}
+          onCheckUpdate={() => setUpdateDialog(true)}
+          theme={theme}
+          onThemeChange={changeTheme}
+          onLocaleChange={changeLocale}
+          isDesktop={isDesktop}
+        />
       ) : null}
 
       {page === "usage" ? (
@@ -612,6 +644,7 @@ export default function App() {
         t={t}
         locale={locale}
       />
+      </div>
     </div>
   );
 }

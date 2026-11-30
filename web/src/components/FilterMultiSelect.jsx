@@ -103,7 +103,7 @@ export function FilterMultiSelect({
         size="sm"
         aria-label={ariaLabel || allLabel}
         aria-expanded={open}
-        className={cn("h-8 justify-between gap-1.5 px-2.5 text-xs font-normal", triggerClassName)}
+        className={cn("h-9 justify-between gap-1.5 px-2.5 text-xs font-normal", triggerClassName)}
         onClick={() => setOpen((v) => !v)}
       >
         <span className="truncate">{triggerText()}</span>

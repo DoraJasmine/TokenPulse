@@ -1569,7 +1569,8 @@ function createServer(cliHome, bindHost = DEFAULT_HOST) {
           rel === "/models" ||
           rel.startsWith("/models/") ||
           rel === "/prices" ||
-          rel === "/sync")
+          rel === "/sync" ||
+          rel === "/settings")
       ) {
         rel = "/index.html";
       }

@@ -44,7 +44,10 @@ test("frontend lib: heatmapFromDaily aligns weeks without DST drift", () => {
 });
 
 test("frontend lib: time-range normalizeRange, chartDaysForRange, sliceChartBundle, rangeBounds", () => {
-  const { normalizeRange, chartDaysForRange, sliceChartBundle, sliceDailyRows, rangeBounds } = loadWebModule("lib/time-range.js");
+  const { normalizeRange, chartDaysForRange, responsiveHeatmapDays, sliceChartBundle, sliceDailyRows, rangeBounds } = loadWebModule("lib/time-range.js");
+  assert.equal(responsiveHeatmapDays(1440), 90);
+  assert.equal(responsiveHeatmapDays(1024), 30);
+  assert.equal(responsiveHeatmapDays(390), 7);
   assert.equal(normalizeRange("90d"), "all");
   assert.equal(normalizeRange("invalid", "7d"), "7d");
   assert.equal(chartDaysForRange("today"), 7);

@@ -65,6 +65,8 @@ test("HTTP server enforces the origin guard before running mutations", async (t)
   assert.notEqual(preflight.headers.get("access-control-allow-origin"), "*");
   const syncPage = await fetch(`${base}/sync`);
   assert.equal(syncPage.status, 200);
+  const settingsPage = await fetch(`${base}/settings?tab=sync`);
+  assert.equal(settingsPage.status, 200);
   const syncStatus = await fetch(`${base}/api/sync`);
   assert.equal(syncStatus.status, 200);
   const syncBody = await syncStatus.json();
