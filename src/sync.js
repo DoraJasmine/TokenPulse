@@ -138,9 +138,13 @@ function wsHash(workspaceKey, salt) {
   return crypto.createHmac("sha256", salt).update(workspaceKey).digest("hex").slice(0, 16);
 }
 
-/** Daily per-workspace token totals, workspace keys hashed with the salt. */
-function buildWsDaily(records, salt) {
+/** Daily per-workspace token totals, workspace keys hashed with the salt.
+ *  When a crypt key is available (sync.workspaceSecret configured), the real
+ *  workspace key + display name travel encrypted (wsKeys/wsEncNames) and the
+ *  cleartext wsNames map is restricted to reserved (__*) slots. */
+function buildWsDaily(records, salt, cryptKey = null) {
   if (!salt) return null;
+  const { encryptText } = require("./ws-crypt");
   const homes = new Map();
   try {
     for (const t of require("./tools").listTools()) homes.set(t.id, t.home);
@@ -149,11 +153,22 @@ function buildWsDaily(records, salt) {
   }
   const wsDaily = {};
   const wsNames = {};
+  const wsKeys = {};
+  const wsEncNames = {};
   for (const r of records || []) {
     if (!r || !r.time || r.kind === "event") continue;
     const ws = normalizeWorkspace(r.tool, r, homes.get(r.tool) || null);
     const slot = wsHash(ws.workspaceKey, salt);
-    if (ws.workspaceKey && !ws.workspaceKey.startsWith("__")) wsNames[slot] = ws.workspaceName || ws.workspaceKey;
+    if (ws.workspaceKey && !ws.workspaceKey.startsWith("__")) {
+      if (cryptKey) {
+        const encKey = encryptText(cryptKey, ws.workspaceKey);
+        const encName = encryptText(cryptKey, ws.workspaceName || ws.workspaceKey);
+        if (encKey) wsKeys[slot] = encKey;
+        if (encName) wsEncNames[slot] = encName;
+      } else {
+        wsNames[slot] = ws.workspaceName || ws.workspaceKey;
+      }
+    }
     const day = dayKey(r.time);
     if (!wsDaily[day]) wsDaily[day] = {};
     if (!wsDaily[day][r.tool]) wsDaily[day][r.tool] = {};
@@ -166,11 +181,11 @@ function buildWsDaily(records, salt) {
     cell.req += Number.isFinite(Number(r.requests)) && Number(r.requests) >= 0 ? Number(r.requests) : 1;
     cell.credits += r.credits || 0;
   }
-  return { wsDaily, wsNames };
+  return { wsDaily, wsNames, wsKeys, wsEncNames };
 }
 
 /** Build the device summary from local usage records. */
-function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [], deviceId = null, wsSalt = null) {
+function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [], deviceId = null, wsSalt = null, wsCryptKey = null) {
   const days = {};
   const requests = [];
   const requestDaySet = new Set();
@@ -264,10 +279,12 @@ function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [],
     summary.requests = requests;
     summary.requestsDays = [...requestDaySet].sort();
   }
-  const wsDaily = buildWsDaily(records, wsSalt);
+  const wsDaily = buildWsDaily(records, wsSalt, wsCryptKey);
   if (wsDaily) {
     summary.wsDaily = wsDaily.wsDaily;
-    summary.wsNames = wsDaily.wsNames;
+    if (Object.keys(wsDaily.wsNames).length) summary.wsNames = wsDaily.wsNames;
+    if (Object.keys(wsDaily.wsKeys).length) summary.wsKeys = wsDaily.wsKeys;
+    if (Object.keys(wsDaily.wsEncNames).length) summary.wsEncNames = wsDaily.wsEncNames;
     summary.wsSalt = wsSalt;
   }
   if (codexQuota && codexQuota.available) summary.codexQuota = codexQuota;
@@ -491,16 +508,27 @@ function quotaUsageRecords(summary) {
  * day-aggregates. Costs are computed here with the local pricing settings
  * so peer tokens carry real cost figures like local records do.
  */
-function summaryToRecords(summary) {
+function summaryToRecords(summary, settingsOverride = null) {
   const records = [];
-  let settings = null;
-  try {
-    settings = require("./settings").loadSettings();
-  } catch {
-    settings = null;
+  let settings = settingsOverride;
+  if (!settings) {
+    try {
+      settings = require("./settings").loadSettings();
+    } catch {
+      settings = null;
+    }
   }
   const { costForUsage } = require("./pricing");
+  const { deriveKey, decryptText } = require("./ws-crypt");
   const device = String(summary.device || "peer");
+  const cryptKey = deriveKey(settings?.sync?.workspaceSecret);
+  const decWs = (slot) => {
+    if (!cryptKey || !slot) return { key: null, name: null };
+    return {
+      key: decryptText(cryptKey, (summary.wsKeys || {})[slot]),
+      name: decryptText(cryptKey, (summary.wsEncNames || {})[slot]),
+    };
+  };
   const days = summary.days || {};
   const requests = Array.isArray(summary.requests) ? summary.requests : [];
   const requestDays = new Set(
@@ -531,6 +559,7 @@ function summaryToRecords(summary) {
     const credits = Number(rq.e) || 0;
     const slot = rq.w != null && String(rq.w).trim() ? String(rq.w).trim().slice(0, 32) : null;
     const wsNames = summary.wsNames || {};
+    const dec = decWs(slot);
     records.push({
       tool,
       time: Number(rq.t) || 0,
@@ -554,7 +583,8 @@ function summaryToRecords(summary) {
       nativeId: rq.i ? String(rq.i).slice(0, 200) : null,
       project: null,
       workspaceKey: slot ? `peer:${slot}` : null,
-      workspaceName: slot ? wsNames[slot] || null : null,
+      workspaceName: slot ? dec.name || wsNames[slot] || null : null,
+      workspaceResolvedKey: dec.key,
       session: rq.s ? String(rq.s).slice(0, 300) : null,
       sessionHint: null,
       device,
@@ -1078,7 +1108,10 @@ async function runSync(records, settings, codexQuota = null) {
     wsSalt = crypto.randomBytes(16).toString("hex");
   }
   writeWsSalt(wsSalt);
-  const summary = buildSummary(deviceName, records, codexQuota, quotaSamplesForSync(readSamples()), deviceId, wsSalt);
+  // Optional workspace-identity encryption: same passphrase on all devices →
+  // real paths/names cross the channel encrypted; absent → legacy hash slots.
+  const wsCryptKey = require("./ws-crypt").deriveKey(cfg.workspaceSecret);
+  const summary = buildSummary(deviceName, records, codexQuota, quotaSamplesForSync(readSamples()), deviceId, wsSalt, wsCryptKey);
   try {
     summary.quotas = await collectQuotaSnapshots(codexQuota);
   } catch {
@@ -1169,6 +1202,13 @@ function peerWorkspaceSummaries(device = "all", filter = {}) {
   // Bare "local" is handled by the HTTP layer (empty rows).
   const deviceList = parseListParam(device);
   const peerIds = deviceList ? deviceList.filter((id) => id && id !== "local") : null;
+  const { deriveKey, decryptText } = require("./ws-crypt");
+  let cryptKey = null;
+  try {
+    cryptKey = deriveKey(require("./settings").loadSettings()?.sync?.workspaceSecret);
+  } catch {
+    cryptKey = null;
+  }
   const map = new Map();
   for (const peer of loadCachedPeers()) {
     if (!peer || !peer.wsDaily) continue;
@@ -1176,6 +1216,8 @@ function peerWorkspaceSummaries(device = "all", filter = {}) {
       if (!peerIds.length || !peerIds.includes(String(peer.device || ""))) continue;
     }
     const peerDevice = String(peer.device || "peer");
+    const peerEncKeys = cryptKey ? peer.wsKeys || {} : {};
+    const peerEncNames = cryptKey ? peer.wsEncNames || {} : {};
     const nested = Number(peer.version) >= 4; // v4: day → tool → slot;v3: day → slot
     for (const [rawDay, buckets] of Object.entries(peer.wsDaily || {})) {
       // 共享存储上的对端摘要不可信:保留前缀键(__proto__/constructor 等)一律跳过,
@@ -1206,6 +1248,18 @@ function peerWorkspaceSummaries(device = "all", filter = {}) {
           }
           const row = map.get(key);
           row.devices.add(peerDevice);
+          if (cryptKey) {
+            // Encrypted identity (sync.workspaceSecret on both ends): recover
+            // the real path/name locally; the slot stays the wire identity.
+            if (!row.resolvedKey) {
+              const rk = decryptText(cryptKey, peerEncKeys[slot]);
+              if (rk) row.resolvedKey = rk;
+            }
+            if (!row.wsName) {
+              const dn = decryptText(cryptKey, peerEncNames[slot]);
+              if (dn) row.wsName = dn;
+            }
+          }
           if (!row.wsName && peer.wsNames && peer.wsNames[slot]) row.wsName = peer.wsNames[slot];
           const d = row.daily[day] || (row.daily[day] = { i: 0, o: 0, cr: 0, cc: 0, c: 0, req: 0, credits: 0 });
           d.i += num(cell.i);
@@ -1231,6 +1285,7 @@ function peerWorkspaceSummaries(device = "all", filter = {}) {
   return [...map.values()].map((row) => ({
     key: row.key,
     workspaceKey: row.workspaceKey,
+    resolvedKey: row.resolvedKey || null,
     workspaceName: row.wsName || null,
     devices: [...row.devices],
     daily: row.daily,

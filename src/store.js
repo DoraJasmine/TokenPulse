@@ -142,6 +142,30 @@ WHERE REPLACE(workspace_key, '\\', '/') GLOB '*.orca/bots/*'
   AND workspace_name NOT LIKE '% (Orca)';
 `,
   },
+  {
+    version: 5,
+    name: "decode-legacy-kimi-wd-names",
+    // Old kimi-code rows ingested before wd_* name resolution carry the raw
+    // dir id ("wd_c_82179da17054") as display name — decode the human part.
+    run(db) {
+      const rows = db
+        .prepare("SELECT id, workspace_name FROM usage_records WHERE workspace_name GLOB 'wd_*'")
+        .all();
+      const upd = db.prepare("UPDATE usage_records SET workspace_name = ? WHERE id = ?");
+      for (const r of rows) {
+        const m = String(r.workspace_name || "").match(/^wd_(.+)_[0-9a-f]+$/);
+        if (!m) continue;
+        let decoded = m[1];
+        try {
+          decoded = decodeURIComponent(decoded);
+        } catch {
+          /* 非法百分号序列按原样使用 */
+        }
+        const name = decoded.replace(/_/g, " ").trim();
+        if (name && name !== r.workspace_name) upd.run(name, r.id);
+      }
+    },
+  },
 ];
 
 /** Apply pending migrations (idempotent — CREATE IF NOT EXISTS keeps
@@ -153,7 +177,8 @@ function applyMigrations() {
     if (migration.version <= current) continue;
     try {
       db.exec("BEGIN");
-      db.exec(migration.sql);
+      if (migration.sql) db.exec(migration.sql);
+      if (typeof migration.run === "function") migration.run(db);
       db.exec(`PRAGMA user_version = ${migration.version}`);
       db.exec("COMMIT");
       current = migration.version;

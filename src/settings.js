@@ -46,6 +46,11 @@ const DEFAULTS = {
     backend: "ssh", // "ssh" | "webdav" | "local"
     deviceName: "", // defaults to hostname
     syncInterval: 300, // daemon sync interval seconds
+    // Optional passphrase shared across YOUR devices. When set (same value on
+    // every device), workspace paths/names cross the sync channel encrypted
+    // (AES-256-GCM) and are decrypted locally; unset keeps the legacy
+    // hash-slot-only behavior. Never synced itself.
+    workspaceSecret: "",
     local: {
       path: "", // absolute shared directory; files live under ai-usage-monitor/
     },
@@ -166,6 +171,7 @@ function sanitizeSettings(raw) {
     outSync.deviceName = String(s.deviceName || "").trim().slice(0, 64);
     const interval = Number(s.syncInterval);
     if (Number.isFinite(interval) && interval >= 30) outSync.syncInterval = Math.floor(interval);
+    outSync.workspaceSecret = String(s.workspaceSecret || "").slice(0, 200);
     if (s.local && typeof s.local === "object") {
       outSync.local = { path: String(s.local.path || "").trim().slice(0, 500) };
     }

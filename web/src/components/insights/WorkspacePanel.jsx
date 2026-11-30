@@ -27,6 +27,14 @@ export function WorkspacePanel({ workspaces, activeKey, onSelect, t, locale, onA
   const hiddenCount = workspaces.length - rows.length;
   const colorFor = (i) => WS_COLORS[i % WS_COLORS.length];
   const nameOf = (w) => aliases?.[w.workspaceKey] || w.workspaceName || w.workspaceKey;
+  // Full path under the name: local rows show their key; hashed peer rows show
+  // the decrypted real path when both ends configured sync.workspaceSecret.
+  const pathOf = (w) => {
+    const key = String(w.workspaceKey || "");
+    if (key === "__unknown__") return null;
+    if (key.startsWith("peer:")) return w.resolvedKey || null;
+    return key;
+  };
   const machineOf = (w) => {
     const list = (w.devices || []).filter(Boolean);
     const isPeer = w.scope === "peer" || String(w.workspaceKey || "").startsWith("peer:");
@@ -104,9 +112,9 @@ export function WorkspacePanel({ workspaces, activeKey, onSelect, t, locale, onA
                     </button>
                   </div>
                 </div>
-                {w.workspaceKey !== "__unknown__" && !String(w.workspaceKey).startsWith("peer:") ? (
-                  <div className="mt-0.5 truncate font-mono text-[10px] leading-4 text-muted-foreground/70" title={w.workspaceKey}>
-                    {w.workspaceKey}
+                {pathOf(w) ? (
+                  <div className="mt-0.5 truncate font-mono text-[10px] leading-4 text-muted-foreground/70" title={pathOf(w)}>
+                    {pathOf(w)}
                   </div>
                 ) : null}
                 <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-secondary">

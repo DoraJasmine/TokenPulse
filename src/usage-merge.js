@@ -459,8 +459,10 @@ function mergePeerUsage(result, records, { device, startDay, endDay, sinceMs, to
 function mergePeerWorkspaces(result, rows) {
   if (!rows || !rows.length || !Array.isArray(result.workspaces)) return null;
   const byName = new Map();
+  const byKey = new Map();
   for (const w of result.workspaces) {
     if (w.workspaceName) byName.set(w.workspaceName, w);
+    if (w.workspaceKey) byKey.set(w.workspaceKey, w);
   }
   const devices = new Set();
   let merged = false;
@@ -470,10 +472,15 @@ function mergePeerWorkspaces(result, rows) {
     if (!tokens && !requests) continue;
     for (const d of row.devices || []) devices.add(d);
     const name = row.workspaceName || null;
-    let target = name ? byName.get(name) : null;
+    // Prefer the decrypted real path (sync.workspaceSecret on both ends):
+    // it merges a peer workspace into the same local row when the path
+    // exists on both machines; fall back to display-name matching.
+    let target = row.resolvedKey ? byKey.get(row.resolvedKey) : null;
+    if (!target && name) target = byName.get(name);
     if (!target) {
       target = {
         workspaceKey: row.workspaceKey,
+        resolvedKey: row.resolvedKey || null,
         workspaceName: name || `对端工作区 ${String(row.workspaceKey || "").slice(-8)}`,
         requests: 0,
         totalTokens: 0,
@@ -486,7 +493,10 @@ function mergePeerWorkspaces(result, rows) {
         tools: [],
       };
       result.workspaces.push(target);
-      if (name) byName.set(name, target);
+      if (name && !byName.has(name)) byName.set(name, target);
+      if (row.resolvedKey && !byKey.has(row.resolvedKey)) byKey.set(row.resolvedKey, target);
+    } else if (row.resolvedKey && !target.resolvedKey) {
+      target.resolvedKey = row.resolvedKey;
     }
     // Carry the peer's provenance into the merged row: without devices the
     // panel renders "?" and without tools the contributor list is blank — and a
