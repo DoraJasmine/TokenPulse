@@ -423,6 +423,13 @@ function cellTotals(cell) {
     durMs: cell.dur || 0,
     ftMs: cell.ft || 0,
     latMs: cell.lat || 0,
+    // Matched timing denominators (CC Switch population filtering at cell
+    // granularity): a non-null SUM means the cell carried timing, so every
+    // request in the cell counts; the speed numerator is the cell's output.
+    timedOut: cell.dur != null && cell.dur > 0 ? cell.o || 0 : 0,
+    durReqs: cell.dur != null && cell.dur > 0 ? cell.req || 0 : 0,
+    ftReqs: cell.ft != null && cell.ft > 0 ? cell.req || 0 : 0,
+    latReqs: cell.lat != null && cell.lat > 0 ? cell.req || 0 : 0,
   };
 }
 
@@ -439,6 +446,10 @@ function addTotals(target, src) {
   target.durMs = (target.durMs || 0) + (src.durMs || 0);
   target.ftMs = (target.ftMs || 0) + (src.ftMs || 0);
   target.latMs = (target.latMs || 0) + (src.latMs || 0);
+  target.timedOut = (target.timedOut || 0) + (src.timedOut || 0);
+  target.durReqs = (target.durReqs || 0) + (src.durReqs || 0);
+  target.ftReqs = (target.ftReqs || 0) + (src.ftReqs || 0);
+  target.latReqs = (target.latReqs || 0) + (src.latReqs || 0);
 }
 
 /** Cache-read savings for one cell in CNY: cached tokens are billed at the

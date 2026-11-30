@@ -181,6 +181,7 @@ export function InsightTables({
                     <TableHead className="text-right">{t("cacheHitCol")}</TableHead>
                     <TableHead className="text-right" title={t("avgSpeedHint")}>
                       {t("avgSpeed")}
+                      <span className="ml-1 text-[10px] font-normal text-muted-foreground">{t("speedUnit")}</span>
                     </TableHead>
                     <TableHead className="text-right" title={t("avgTtftHint")}>
                       {t("avgTtft")}

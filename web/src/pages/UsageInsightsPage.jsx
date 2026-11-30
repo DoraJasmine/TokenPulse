@@ -301,6 +301,7 @@ export function UsageInsightsPage({
     // still tag local-looking keys, and append hashed peer:* rows from peer-workspaces.
     const fromUsage = (localSrc || []).map((w) => ({
       ...w,
+      workspaceName: w.workspaceKey === "peer:unknown" ? t("peerUnknownWs") : w.workspaceName,
       scope: String(w.workspaceKey || "").startsWith("peer:") ? "peer" : "local",
     }));
     if (!mergedDeviceView && device === "local") return fromUsage.filter((w) => w.scope === "local");
@@ -951,7 +952,10 @@ export function UsageInsightsPage({
                     {showToolColumn ? <TableHead>{t("tool")}</TableHead> : null}
                     <TableHead className="text-right">{t("requests")}</TableHead>
                     <TableHead className="text-right">{t("tokens")}</TableHead>
-                    <TableHead className="text-right" title={t("avgSpeedHint")}>{t("avgSpeed")}</TableHead>
+                    <TableHead className="text-right" title={t("avgSpeedHint")}>
+                      {t("avgSpeed")}
+                      <span className="ml-1 text-[10px] font-normal text-muted-foreground">{t("speedUnit")}</span>
+                    </TableHead>
                     <TableHead className="text-right" title={t("avgTtftHint")}>{t("avgTtft")}</TableHead>
                     <TableHead className="text-right">{t("cacheHitRate")}</TableHead>
                     <TableHead className="text-right">{t("cost")}</TableHead>
@@ -1237,7 +1241,10 @@ export function UsageInsightsPage({
                     <TableHead className="text-right">{t("output")}</TableHead>
                     <TableHead className="text-right">{t("cacheRead")}</TableHead>
                     <TableHead className="text-right">{t("cacheCreate")}</TableHead>
-                    <TableHead className="text-right" title={t("avgSpeedHint")}>{t("avgSpeed")}</TableHead>
+                    <TableHead className="text-right" title={t("avgSpeedHint")}>
+                      {t("avgSpeed")}
+                      <span className="ml-1 text-[10px] font-normal text-muted-foreground">{t("speedUnit")}</span>
+                    </TableHead>
                     <TableHead className="text-right" title={t("avgTtftHint")}>{t("avgTtft")}</TableHead>
                     <TableHead className="text-right">{t("cost")}</TableHead>
                   </TableRow>

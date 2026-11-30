@@ -170,11 +170,16 @@ function emptyTotals() {
     costCny: 0,
     credits: 0,
     totalTokens: 0,
-    // Request-timing sums (ms). Zero = no timing data (old records/tools
-    // without timing) — averages render as "—" instead of a fake zero.
+    // Request-timing sums (ms) + matched denominators. Zero = no timing data
+    // (old records/tools without timing) — averages render as "—" instead of
+    // a fake zero.
     durMs: 0,
     ftMs: 0,
     latMs: 0,
+    timedOut: 0,
+    durReqs: 0,
+    ftReqs: 0,
+    latReqs: 0,
   };
 }
 
@@ -192,9 +197,13 @@ function addTo(t, r) {
   const lat = timingMs(r.latencyMs);
   const ft = timingMs(r.firstTokenMs);
   const dur = timingMs(r.durationMs) ?? (lat != null && ft != null ? Math.max(0, lat - ft) : null);
+  const n = requestCount(r);
   if (dur != null) t.durMs += dur;
+  if (dur != null && dur > 0) { t.durReqs += n; t.timedOut += r.output || 0; }
   if (ft != null) t.ftMs += ft;
+  if (ft != null && ft > 0) t.ftReqs += n;
   if (lat != null) t.latMs += lat;
+  if (lat != null && lat > 0) t.latReqs += n;
   t.totalTokens =
     t.inputOther + t.output + t.inputCacheRead + t.inputCacheCreation;
 }
@@ -206,16 +215,24 @@ function timingMs(value) {
 }
 
 /**
- * Weighted averages from timing sums. tok/s = Σoutput ÷ Σgeneration-time
- * (the true weighted mean); TTFT = Σttft ÷ Σrequests. null = no data.
+ * Weighted averages from matched timing sums. tok/s = ΣtimedOutput ÷
+ * Σgeneration-time; TTFT = Σttft ÷ Σrequests-with-ttft. Numerator and
+ * denominator always cover the SAME population of timed requests (CC Switch
+ * filters per request — output ≥100 tok, generation ≥100 ms, 2xx — here the
+ * cell/record granularity is the closest faithful match), so untimed requests
+ * never inflate speed nor drag TTFT down. null = no data.
  */
 function timingAverages(t) {
   const genMs = t.durMs || 0;
   const reqs = t.requests || 0;
+  const speedOut = t.timedOut != null ? t.timedOut : t.output;
+  const ftReqs = t.ftReqs != null ? t.ftReqs : reqs;
+  const latReqs = t.latReqs != null ? t.latReqs : reqs;
+  const hasSpeed = genMs > 0 && speedOut > 0;
   return {
-    avgSpeed: genMs > 0 ? t.output / (genMs / 1000) : null,
-    avgTtft: t.ftMs > 0 && reqs > 0 ? t.ftMs / reqs : null,
-    avgLatency: t.latMs > 0 && reqs > 0 ? t.latMs / reqs : null,
+    avgSpeed: hasSpeed ? speedOut / (genMs / 1000) : null,
+    avgTtft: t.ftMs > 0 && ftReqs > 0 ? t.ftMs / ftReqs : null,
+    avgLatency: t.latMs > 0 && latReqs > 0 ? t.latMs / latReqs : null,
   };
 }
 
@@ -366,6 +383,13 @@ function aggregateByTool(records, range, toolMeta, nowMs = Date.now()) {
         costCny: 0,
         credits: 0,
         totalTokens: 0,
+        durMs: 0,
+        ftMs: 0,
+        latMs: 0,
+        timedOut: 0,
+        durReqs: 0,
+        ftReqs: 0,
+        latReqs: 0,
       });
     }
     const t = byTool.get(id);
@@ -380,8 +404,11 @@ function aggregateByTool(records, range, toolMeta, nowMs = Date.now()) {
     const ft = timingMs(r.firstTokenMs);
     const dur = timingMs(r.durationMs) ?? (lat != null && ft != null ? Math.max(0, lat - ft) : null);
     if (dur != null) t.durMs += dur;
+    if (dur != null && dur > 0) { t.durReqs += 1; t.timedOut += r.output || 0; }
     if (ft != null) t.ftMs += ft;
+    if (ft != null && ft > 0) t.ftReqs += 1;
     if (lat != null) t.latMs += lat;
+    if (lat != null && lat > 0) t.latReqs += 1;
     t.totalTokens =
       t.inputOther + t.output + t.inputCacheRead + t.inputCacheCreation;
   }
@@ -625,9 +652,12 @@ function aggregateFromBuckets(buckets, options = {}) {
             totals.inputCacheCreation += cell.cc || 0;
             totals.costCny += cost;
             totals.credits += cell.credits || 0;
-            if (cell.lat != null) totals.latMs += cell.lat;
-            if (cell.ft != null) totals.ftMs += cell.ft;
-            if (cell.dur != null) totals.durMs += cell.dur;
+            if (cell.lat != null) { totals.latMs += cell.lat; totals.latReqs += cell.req || 0; }
+            if (cell.ft != null) { totals.ftMs += cell.ft; totals.ftReqs += cell.req || 0; }
+            if (cell.dur != null) {
+              totals.durMs += cell.dur;
+              if (cell.dur > 0) { totals.durReqs += cell.req || 0; totals.timedOut += cell.o || 0; }
+            }
 
             const dayRow = byDay.get(day);
             dayRow.requests += cell.req || 0;
@@ -637,9 +667,12 @@ function aggregateFromBuckets(buckets, options = {}) {
             dayRow.inputCacheCreation += cell.cc || 0;
             dayRow.costCny += cost;
             dayRow.credits += cell.credits || 0;
-            if (cell.lat != null) dayRow.latMs += cell.lat;
-            if (cell.ft != null) dayRow.ftMs += cell.ft;
-            if (cell.dur != null) dayRow.durMs += cell.dur;
+            if (cell.lat != null) { dayRow.latMs += cell.lat; dayRow.latReqs += cell.req || 0; }
+            if (cell.ft != null) { dayRow.ftMs += cell.ft; dayRow.ftReqs += cell.req || 0; }
+            if (cell.dur != null) {
+              dayRow.durMs += cell.dur;
+              if (cell.dur > 0) { dayRow.durReqs += cell.req || 0; dayRow.timedOut += cell.o || 0; }
+            }
 
             m.requests += cell.req || 0;
             m.inputOther += cell.i || 0;
@@ -648,9 +681,12 @@ function aggregateFromBuckets(buckets, options = {}) {
             m.inputCacheCreation += cell.cc || 0;
             m.costCny += cost;
             m.credits += cell.credits || 0;
-            if (cell.lat != null) m.latMs += cell.lat;
-            if (cell.ft != null) m.ftMs += cell.ft;
-            if (cell.dur != null) m.durMs += cell.dur;
+            if (cell.lat != null) { m.latMs += cell.lat; m.latReqs += cell.req || 0; }
+            if (cell.ft != null) { m.ftMs += cell.ft; m.ftReqs += cell.req || 0; }
+            if (cell.dur != null) {
+              m.durMs += cell.dur;
+              if (cell.dur > 0) { m.durReqs += cell.req || 0; m.timedOut += cell.o || 0; }
+            }
             modelEstReq += cell.estReq || 0;
             if (!m.priceId && price.id) m.priceId = price.id;
 
@@ -841,9 +877,12 @@ function byToolFromBuckets(buckets, range, toolMeta, nowMs = Date.now(), options
             row.inputCacheCreation += cell.cc || 0;
             row.costCny += cellCost(cell, price);
             row.credits += cell.credits || 0;
-            if (cell.lat != null) row.latMs += cell.lat;
-            if (cell.ft != null) row.ftMs += cell.ft;
-            if (cell.dur != null) row.durMs += cell.dur;
+            if (cell.lat != null) { row.latMs += cell.lat; row.latReqs += cell.req || 0; }
+            if (cell.ft != null) { row.ftMs += cell.ft; row.ftReqs += cell.req || 0; }
+            if (cell.dur != null) {
+              row.durMs += cell.dur;
+              if (cell.dur > 0) { row.durReqs += cell.req || 0; row.timedOut += cell.o || 0; }
+            }
           }
         }
       }
