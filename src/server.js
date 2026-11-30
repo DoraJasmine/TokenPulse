@@ -183,6 +183,10 @@ function settingsView(settings) {
     sync: {
       ...settings.sync,
       webdav: { ...webdav, password: undefined, hasPassword: Boolean(webdav.password) },
+      // Workspace sync secret is a secret: expose only a has* flag; the UI
+      // keeps the stored value when the field is left blank (same as WebDAV).
+      workspaceSecret: undefined,
+      hasWorkspaceSecret: Boolean(settings.sync?.workspaceSecret),
     },
   };
 }

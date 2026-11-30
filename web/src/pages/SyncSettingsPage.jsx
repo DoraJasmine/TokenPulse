@@ -15,6 +15,7 @@ function toForm(sync = {}, scan = {}) {
     deviceName: sync.deviceName || "",
     syncInterval: String(sync.syncInterval || 300),
     scanInterval: String(scan.interval || 30),
+    workspaceSecret: "", // never echoed back; blank = keep the stored secret
     local: { path: sync.local?.path || "" },
     ssh: {
       host: sync.ssh?.host || "",
@@ -271,6 +272,7 @@ function CcSwitchCard({ t, locale }) {
 export default function SyncSettingsPage({ t, locale, onSaved, onSynced }) {
   const [form, setForm] = useState(() => toForm());
   const [hasPassword, setHasPassword] = useState(false);
+  const [hasWsSecret, setHasWsSecret] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
@@ -284,6 +286,7 @@ export default function SyncSettingsPage({ t, locale, onSaved, onSynced }) {
       const [settings, current] = await Promise.all([fetchSettings(), fetchSyncStatus().catch(() => null)]);
       setForm(toForm(settings.sync, settings.scan));
       setHasPassword(settings.sync?.webdav?.hasPassword === true);
+      setHasWsSecret(settings.sync?.hasWorkspaceSecret === true);
       setConnection(current);
     } catch (e) {
       setError(e.message || t("settingsSaveFailed"));
@@ -321,11 +324,15 @@ export default function SyncSettingsPage({ t, locale, onSaved, onSynced }) {
       ssh: { ...form.ssh, port: Number(form.ssh.port) },
     };
     if (!sync.webdav.password && hasPassword) delete sync.webdav.password;
+    // Blank workspace secret = keep the stored one (same contract as the
+    // WebDAV password); a non-blank value replaces it.
+    if (!sync.workspaceSecret) delete sync.workspaceSecret;
     setBusy(withSync ? "sync" : "save");
     try {
       const saved = await saveSettings({ sync, scan: { interval: Number(scanInterval) } });
       setForm(toForm(saved.sync, saved.scan));
       setHasPassword(saved.sync?.webdav?.hasPassword === true);
+      setHasWsSecret(saved.sync?.hasWorkspaceSecret === true);
       const savedStatus = await fetchSyncStatus().catch(() => null);
       if (savedStatus) setConnection(savedStatus);
       onSaved?.(saved);
@@ -423,6 +430,24 @@ export default function SyncSettingsPage({ t, locale, onSaved, onSynced }) {
                     <Field label={t("syncWebdavPassword")} hint={hasPassword ? t("syncPasswordKeep") : null}><Input type="password" value={form.webdav.password} disabled={Boolean(busy)} autoComplete="new-password" onChange={(event) => updateNested("webdav", "password", event.target.value)} /></Field>
                   </div>
                 )}
+              </div>
+
+              <div className="border-t border-border/60 pt-5">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="sm:col-span-2">
+                    <Field label={t("syncWsSecret")} hint={hasWsSecret ? `${t("syncWsSecretKeep")} ${t("syncWsSecretHint")}` : t("syncWsSecretHint")}>
+                      <Input
+                        type="password"
+                        value={form.workspaceSecret}
+                        maxLength={200}
+                        disabled={Boolean(busy)}
+                        autoComplete="new-password"
+                        placeholder={hasWsSecret ? "••••••••" : undefined}
+                        onChange={(event) => update("workspaceSecret", event.target.value)}
+                      />
+                    </Field>
+                  </div>
+                </div>
               </div>
 
               {error && <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
