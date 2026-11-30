@@ -27,7 +27,15 @@ export function WorkspacePanel({ workspaces, activeKey, onSelect, t, locale, onA
   const hiddenCount = workspaces.length - rows.length;
   const colorFor = (i) => WS_COLORS[i % WS_COLORS.length];
   const nameOf = (w) => aliases?.[w.workspaceKey] || w.workspaceName || w.workspaceKey;
-  const machineOf = (w) => (w.scope === "peer" ? (w.devices || []).join("/") || "?" : t("wsScopeLocal"));
+  const machineOf = (w) => {
+    const list = (w.devices || []).filter(Boolean);
+    const isPeer = w.scope === "peer" || String(w.workspaceKey || "").startsWith("peer:");
+    // Merged rows (local row that also absorbed a same-name peer workspace)
+    // disclose both sides: 本机/wsl. Pure peer rows show their device; a peer
+    // row with no device metadata falls back to "?".
+    const parts = isPeer ? list : [t("wsScopeLocal"), ...list];
+    return parts.length ? parts.join("/") : isPeer ? "?" : t("wsScopeLocal");
+  };
   const toolNamesOf = (w) => {
     const list = w.tools || [];
     if (!list.length) return "";

@@ -128,6 +128,10 @@ test("mergePeerWorkspaces: 同名工作区并入同一行,工作区用量不再�
   assert.equal(result.workspaces.length, 1);
   assert.equal(result.workspaces[0].totalTokens, 37_767_000 + 100_200_000);
   assert.equal(result.workspaces[0].requests, 161 + 500);
+  // 元数据不丢:合并行必须带来源设备与贡献工具(否则界面显示 "?"/空工具)
+  assert.deepEqual(result.workspaces[0].devices, ["wsl"]);
+  const toolIds = result.workspaces[0].tools.map((x) => x.tool);
+  assert.ok(toolIds.includes("claude"));
 });
 
 test("mergePeerWorkspaces: 无同名工作区时作为对端工作区追加", () => {
@@ -138,8 +142,23 @@ test("mergePeerWorkspaces: 无同名工作区时作为对端工作区追加", ()
   assert.ok(peerRow);
   assert.equal(peerRow.workspaceName, "d:/other");
   assert.equal(peerRow.totalTokens, 100_200_000);
+  assert.deepEqual(peerRow.devices, ["wsl"]);
+  assert.deepEqual(peerRow.tools.map((x) => x.tool), ["claude"]);
   // 排序:对端行更大,排在第一
   assert.equal(result.workspaces[0].workspaceKey, "peer:beefcafe");
+});
+
+test("mergePeerWorkspaces: 多行同工具按 tool 合并 tools 数组", () => {
+  const result = localResult();
+  mergePeerWorkspaces(result, [
+    peerWsRow({ workspaceName: "d:/other", workspaceKey: "peer:aaa", tools: [{ tool: "codex", totalTokens: 10, requests: 1 }] }),
+    peerWsRow({ workspaceName: "d:/other2", workspaceKey: "peer:bbb", tools: [{ tool: "codex", totalTokens: 5, requests: 2 }] }),
+  ]);
+  const a = result.workspaces.find((w) => w.workspaceKey === "peer:aaa");
+  const b = result.workspaces.find((w) => w.workspaceKey === "peer:bbb");
+  assert.equal(a.tools.length, 1);
+  assert.equal(a.tools[0].totalTokens, 10);
+  assert.equal(b.tools[0].requests, 2);
 });
 
 test("mergePeerWorkspaces: 空数据返回 null", () => {

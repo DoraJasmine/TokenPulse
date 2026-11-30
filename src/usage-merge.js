@@ -482,10 +482,30 @@ function mergePeerWorkspaces(result, rows) {
         inputCacheRead: 0,
         inputCacheCreation: 0,
         credits: 0,
+        devices: [],
         tools: [],
       };
       result.workspaces.push(target);
       if (name) byName.set(name, target);
+    }
+    // Carry the peer's provenance into the merged row: without devices the
+    // panel renders "?" and without tools the contributor list is blank — and a
+    // same-name LOCAL row must disclose that it also contains peer tokens.
+    if (!Array.isArray(target.devices)) target.devices = [];
+    for (const d of row.devices || []) {
+      if (!target.devices.includes(d)) target.devices.push(d);
+    }
+    if (!Array.isArray(target.tools)) target.tools = [];
+    const toolIndex = new Map(target.tools.map((x, i) => [x.tool, i]));
+    for (const t of row.tools || []) {
+      const i = toolIndex.get(t.tool);
+      if (i == null) {
+        toolIndex.set(t.tool, target.tools.length);
+        target.tools.push({ ...t });
+      } else {
+        target.tools[i].totalTokens = (target.tools[i].totalTokens || 0) + (t.totalTokens || 0);
+        target.tools[i].requests = (target.tools[i].requests || 0) + (t.requests || 0);
+      }
     }
     target.requests += requests;
     target.totalTokens += tokens;
