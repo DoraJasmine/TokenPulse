@@ -94,8 +94,8 @@ export function ProviderMark({ tool, model: _model, label, color, size = 16, cla
         fill={fill}
         aria-hidden={!title}
         role={title ? "img" : undefined}
+        aria-label={title || undefined}
       >
-        {title ? <title>{title}</title> : null}
         <path d={path} />
       </svg>
     );

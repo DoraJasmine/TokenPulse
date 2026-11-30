@@ -20,75 +20,76 @@
 
 @layer base {
   :root {
-    /* Linear-inspired dark ops shell — teal accent (not indigo) */
-    --background: 220 14% 6%;
-    --foreground: 210 20% 96%;
-    --card: 220 12% 9%;
-    --card-foreground: 210 20% 96%;
-    --primary: 162 72% 42%;
-    --primary-foreground: 160 40% 6%;
-    --secondary: 220 10% 13%;
-    --secondary-foreground: 210 15% 88%;
-    --muted: 220 10% 14%;
-    --muted-foreground: 215 10% 58%;
-    --accent: 162 40% 16%;
-    --accent-foreground: 162 72% 72%;
-    --destructive: 0 62% 50%;
+    /* Cornflower（Better Design）暗色基底 — 冷蓝灰画布 + 矢车菊蓝主色 */
+    --background: 220 18% 9%;
+    --foreground: 215 13% 95%;
+    --card: 220 13% 13%;
+    --card-foreground: 215 13% 95%;
+    --primary: 222 91% 63%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 220 11% 16%;
+    --secondary-foreground: 215 7% 87%;
+    --muted: 220 11% 16%;
+    --muted-foreground: 216 5% 60%;
+    --accent: 220 30% 20%;
+    --accent-foreground: 216 100% 78%;
+    --destructive: 359 72% 55%;
     --destructive-foreground: 0 0% 98%;
-    --warning: 38 92% 62%;
-    --success: 162 72% 42%;
-    --popover: 220 12% 10%;
-    --popover-foreground: 210 20% 96%;
-    --border: 220 10% 16%;
-    --input: 220 10% 16%;
-    --ring: 162 72% 42%;
-    --radius: 0.625rem;
+    --warning: 39 78% 50%;
+    --success: 148 84% 34%;
+    --popover: 220 13% 13%;
+    --popover-foreground: 215 13% 95%;
+    --border: 220 10% 19%;
+    --input: 220 11% 16%;
+    --ring: 222 91% 63%;
+    --radius: 0.75rem;
 
-    /* Heatmap levels (teal scale) */
-    --heat-0: 220 10% 14%;
-    --heat-1: 162 35% 18%;
-    --heat-2: 162 45% 28%;
-    --heat-3: 162 55% 38%;
-    --heat-4: 162 72% 48%;
+    /* Heatmap levels（暗色：灰蓝底 → 亮蓝递进） */
+    --heat-0: 220 11% 17%;
+    --heat-1: 221 81% 68%;
+    --heat-2: 217 100% 74%;
+    --heat-3: 211 100% 78%;
+    --heat-4: 200 100% 82%;
 
     --shadow-panel:
-      0 0 0 1px rgba(255, 255, 255, 0.04), 0 12px 40px rgba(0, 0, 0, 0.35);
+      0 0 0 1px oklch(1 0 0 / 0.05), 0 12px 40px oklch(0 0 0 / 0.45);
   }
 
-  /* Linear/GitHub-style light theme: near-white canvas, pure-white cards,
-     soft gray borders, slightly deeper teal for AA contrast on white. */
+  /* Cornflower 亮色主题：近白冷灰画布、纯白卡片、矢车菊蓝主色 */
   :root.light {
-    --background: 210 20% 98%;
-    --foreground: 222 18% 14%;
+    --background: 215 21% 97%;
+    --foreground: 220 14% 12%;
     --card: 0 0% 100%;
-    --card-foreground: 222 18% 14%;
-    --primary: 166 76% 32%;
+    --card-foreground: 220 14% 12%;
+    --primary: 222 77% 56%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 210 18% 94%;
-    --secondary-foreground: 222 18% 24%;
-    --muted: 210 18% 94%;
-    --muted-foreground: 218 10% 42%;
-    --accent: 166 60% 92%;
-    --accent-foreground: 166 76% 26%;
-    --destructive: 0 72% 45%;
+    --secondary: 215 20% 96%;
+    --secondary-foreground: 220 10% 19%;
+    --muted: 215 20% 96%;
+    --muted-foreground: 217 5% 45%;
+    --accent: 220 80% 95%;
+    --accent-foreground: 223 64% 48%;
+    --destructive: 359 67% 52%;
     --destructive-foreground: 0 0% 98%;
-    --warning: 32 95% 30%;
-    --success: 166 76% 28%;
+    --warning: 39 78% 50%;
+    --success: 148 84% 34%;
     --popover: 0 0% 100%;
-    --popover-foreground: 222 18% 14%;
-    --border: 220 13% 90%;
-    --input: 220 13% 90%;
-    --ring: 166 76% 32%;
+    --popover-foreground: 220 14% 12%;
+    --border: 215 9% 90%;
+    --input: 215 37% 99%;
+    --ring: 222 77% 56%;
 
-    /* Heatmap levels (teal scale) — gray base, teal deepening */
-    --heat-0: 220 13% 91%;
-    --heat-1: 166 45% 82%;
-    --heat-2: 166 55% 62%;
-    --heat-3: 166 65% 44%;
-    --heat-4: 166 72% 30%;
+    /* Heatmap levels（亮色：浅灰底 → 深蓝递进） */
+    --heat-0: 215 20% 96%;
+    --heat-1: 213 100% 86%;
+    --heat-2: 220 100% 75%;
+    --heat-3: 222 68% 53%;
+    --heat-4: 224 83% 41%;
 
     --shadow-panel:
-      0 0 0 1px rgba(15, 23, 42, 0.04), 0 12px 32px rgba(15, 23, 42, 0.1);
+      0 0 0 1px oklch(0.5 0.05 264 / 0.08),
+      0 1px 2px oklch(0.45 0.05 264 / 0.06),
+      0 12px 32px oklch(0.45 0.05 264 / 0.1);
   }
 
   * {
@@ -116,15 +117,15 @@
     /* Always keep vertical scrollbar track so width never jumps. */
     overflow-y: scroll !important;
     background-image:
-      radial-gradient(900px 420px at 8% -8%, hsla(162, 72%, 42%, 0.08), transparent 55%),
-      radial-gradient(700px 360px at 100% 0%, hsla(220, 40%, 40%, 0.06), transparent 50%);
+      radial-gradient(900px 420px at 8% -8%, hsla(222, 91%, 63%, 0.1), transparent 55%),
+      radial-gradient(700px 360px at 100% 0%, hsla(220, 40%, 45%, 0.08), transparent 50%);
     background-attachment: fixed;
   }
 
-  /* Light theme: keep only a very faint teal wash instead of the dark glow. */
+  /* Light theme: faint cornflower wash instead of the dark glow. */
   html.light body {
     background-image:
-      radial-gradient(900px 420px at 8% -8%, hsla(166, 76%, 42%, 0.06), transparent 55%),
+      radial-gradient(900px 420px at 8% -8%, hsla(222, 77%, 56%, 0.07), transparent 55%),
       radial-gradient(700px 360px at 100% 0%, hsla(220, 60%, 60%, 0.05), transparent 50%);
   }
 
@@ -173,7 +174,7 @@
   }
 
   *::-webkit-scrollbar-thumb:hover {
-    background: hsl(162 40% 32% / 0.95);
+    background: hsl(222 50% 45% / 0.95);
     border: 2px solid transparent;
     background-clip: content-box;
   }
@@ -194,7 +195,7 @@
   }
 
   html.light *::-webkit-scrollbar-thumb:hover {
-    background: hsl(166 50% 45% / 0.95);
+    background: hsl(222 60% 55% / 0.95);
     border: 2px solid transparent;
     background-clip: content-box;
   }

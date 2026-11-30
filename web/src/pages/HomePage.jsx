@@ -530,13 +530,14 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
               </div>
 
               {detailMode === "model" ? (
-                <Table className="w-full table-fixed">
+                <div className="-mx-1 overflow-x-auto px-1">
+                <Table className="w-full min-w-[400px] table-fixed md:min-w-[520px]">
                   <TableHeader>
                     <TableRow>
                       <TableHead className="w-9">#</TableHead>
-                      <TableHead className="w-[30%]">{t("homeDetailModel")}</TableHead>
-                      <TableHead className="w-[12%] text-center">{t("homeDetailViaTool")}</TableHead>
-                      <TableHead className="w-[14%] text-right">{t("homeColCost")}</TableHead>
+                      <TableHead className="w-[34%]">{t("homeDetailModel")}</TableHead>
+                      <TableHead className="hidden w-[12%] text-center md:table-cell">{t("homeDetailViaTool")}</TableHead>
+                      <TableHead className="w-[16%] text-right">{t("homeColCost")}</TableHead>
                       <TableHead className="w-[12%] text-right">{t("homeColShare")}</TableHead>
                       <TableHead className="w-[14%] text-right">{t("homeColCacheHit")}</TableHead>
                       <TableHead className="w-[14%] text-right">{t("homeColTokens")}</TableHead>
@@ -578,7 +579,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
                               />
                             </div>
                           </TableCell>
-                          <TableCell className="text-center">
+                          <TableCell className="hidden text-center md:table-cell">
                             <span className="inline-flex flex-wrap items-center justify-center gap-1">
                               {viaTools.map((tid) => {
                                 const meta = providerMeta.get(tid);
@@ -609,6 +610,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
                     })}
                   </TableBody>
                 </Table>
+                </div>
               ) : (
                 <Table className="w-full table-fixed">
                   <TableHeader>

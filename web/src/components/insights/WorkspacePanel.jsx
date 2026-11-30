@@ -8,7 +8,7 @@ import { saveWorkspaceAlias } from "@/lib/backend";
 import { fmtInt, fmtTokens } from "@/format";
 import { cn } from "@/lib/utils";
 
-const WS_COLORS = ["#2dd4bf", "#60a5fa", "#a78bfa", "#f472b6", "#fbbf24", "#34d399", "#fb923c", "#94a3b8"];
+const WS_COLORS = ["#366AE5", "#5D8DF7", "#2753BF", "#81ACFF", "#7C3AED", "#DB2777", "#E19B1B", "#64748B"];
 /** Collapsed view shows this many workspace rows; 展开全部 reveals the rest. */
 const COLLAPSED_COUNT = 6;
 

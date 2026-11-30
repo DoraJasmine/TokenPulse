@@ -18,22 +18,22 @@ export const TOOL_COLORS = {
   cursor: "#E8710A",
 };
 
-/** 图表系列回退（模型名等非工具 id） */
+/** 图表系列回退（模型名等非工具 id）— Cornflower chart-1..5 派生 + 辅助色 */
 export const MODEL_FALLBACK = [
-  "#0D9488", // teal / primary-ish
+  "#366AE5", // cornflower primary
+  "#2753BF",
+  "#5D8DF7",
   "#0284C7",
   "#7C3AED",
   "#DB2777",
   "#EA580C",
-  "#059669",
-  "#4F46E5",
   "#64748B",
 ];
 
 export const TOKEN_TYPE_COLORS = {
   input: "#64748B",
-  cacheRead: "#0EA5E9",
-  cacheWrite: "#F59E0B",
+  cacheRead: "#366AE5",
+  cacheWrite: "#E19B1B",
   output: "#F97316",
 };
 

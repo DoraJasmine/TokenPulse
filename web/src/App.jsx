@@ -351,7 +351,7 @@ export default function App() {
     <div className="mx-auto max-w-[1600px] px-4 py-6 pb-16 sm:px-6 xl:px-8 2xl:max-w-[1760px]">
       <header className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex items-center gap-3">
-          <AppLogo size={40} className="shrink-0 rounded-[9px] shadow-panel ring-1 ring-white/10" />
+          <AppLogo size={40} className="shrink-0 rounded-[9px] ring-1 ring-black/10 dark:ring-white/10" />
           <div className="flex min-w-0 flex-col justify-center leading-tight">
             <div className="flex items-end gap-2.5">
               <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
@@ -439,7 +439,7 @@ export default function App() {
           </div>
           <Select value={locale} onValueChange={changeLocale}>
             <SelectTrigger className="w-[120px] text-xs font-medium" aria-label={t("language")}>
-              <Languages className="mr-1 h-3.5 w-3.5 opacity-70" aria-hidden />
+              <Languages className="h-3.5 w-3.5 opacity-70" aria-hidden />
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -449,7 +449,7 @@ export default function App() {
           </Select>
           <Select value={theme} onValueChange={changeTheme}>
             <SelectTrigger className="w-[128px] text-xs font-medium" aria-label={t("appearance")}>
-              <ThemeIcon className="mr-1 h-3.5 w-3.5 opacity-70" aria-hidden />
+              <ThemeIcon className="h-3.5 w-3.5 opacity-70" aria-hidden />
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

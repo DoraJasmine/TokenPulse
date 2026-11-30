@@ -93,7 +93,6 @@ export function ModelMark({ model, label, size = 16, className, title }) {
         aria-hidden
         title={tip}
       >
-        <title>{tip}</title>
         <path d={fam.path} />
       </svg>
     );
