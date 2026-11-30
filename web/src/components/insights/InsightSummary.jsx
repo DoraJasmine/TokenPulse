@@ -88,9 +88,9 @@ export function InsightSummary({ t, locale, moneyCfg, rows, sessions, loading = 
       </div>
       <div className="mt-3 min-w-0 flex-1">
         {columns.length ? (
-          <div className="flex flex-wrap items-start gap-x-6 gap-y-1">
+          <div className="flex flex-col gap-1 lg:flex-row lg:flex-wrap lg:items-start lg:gap-x-6">
             {columns.map((col, i) => (
-              <div key={i} className="min-w-[240px] max-w-[380px] flex-1 space-y-1">
+              <div key={i} className="min-w-0 space-y-1 lg:min-w-[260px] lg:max-w-[380px] lg:flex-1">
                 {col.map(renderRow)}
               </div>
             ))}

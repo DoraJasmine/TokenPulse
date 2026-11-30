@@ -116,6 +116,21 @@ export function UsageInsightsPage({
   });
 
   const storeEnabled = !!data?.storeEnabled;
+  // fit 模式依赖明确的容器高度，只在宽屏（lg+，左右分栏）下启用
+  const [isLg, setIsLg] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return undefined;
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onChange = () => setIsLg(mq.matches);
+    if (mq.addEventListener) mq.addEventListener("change", onChange);
+    else mq.addListener(onChange);
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener("change", onChange);
+      else mq.removeListener(onChange);
+    };
+  }, []);
   const wsActive = workspacesSel.length > 0;
   const peerSelected = workspacesSel.length > 0 && workspacesSel.every((w) => w.startsWith("peer:"));
   const modelActive = modelsSel.length > 0;
@@ -845,7 +860,7 @@ export function UsageInsightsPage({
                     t={t}
                     moneyCfg={moneyCfg}
                     dense
-                    fit
+                    fit={isLg}
                     selectedDate={dayFilter}
                     onDayClick={
                       storeEnabled
