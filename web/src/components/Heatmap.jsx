@@ -108,6 +108,8 @@ function HeatTooltip({ tip, t, moneyCfg }) {
 
 /**
  * GitHub-style heatmap. `dense` enlarges cells for short ranges.
+ * `fit` scales cells so the plot fills the container height (and width),
+ * keeping the legend at the bottom — used next to the summary panel.
  * Hover uses a controlled portal tooltip (native title is unreliable with scale).
  */
 export function Heatmap({
@@ -118,18 +120,40 @@ export function Heatmap({
   onDayClick,
   dense = false,
   selectedDate = null,
+  fit = false,
 }) {
   const cells = heatmap?.cells || [];
   const [tip, setTip] = useState(null);
   const leaveTimer = useRef(null);
+  const boxRef = useRef(null);
+  const [box, setBox] = useState(null);
+
+  useEffect(() => {
+    if (!fit) return undefined;
+    const el = boxRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver((entries) => {
+      const r = entries[0]?.contentRect;
+      if (r) setBox({ w: r.width, h: r.height });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [fit]);
 
   const weekCount = useMemo(() => {
     if (!cells.length) return 0;
     return Math.max(...cells.map((c) => c.weekIndex)) + 1;
   }, [cells]);
 
-  const cellPx = dense ? (weekCount <= 2 ? 16 : weekCount <= 6 ? 13 : 11) : 12;
-  const gapPx = dense ? 4 : 3;
+  const gapPx = dense || fit ? 5 : 3;
+  const MONTH_LABEL_H = 18;
+  const LEGEND_H = 26;
+  let cellPx = dense ? (weekCount <= 2 ? 18 : weekCount <= 6 ? 15 : weekCount <= 14 ? 13 : 12) : 13;
+  if (fit && box && weekCount > 0) {
+    const byHeight = Math.floor((box.h - MONTH_LABEL_H - LEGEND_H - 12 - 6 * gapPx) / 7);
+    const byWidth = Math.floor((box.w - 28 - (weekCount - 1) * gapPx) / weekCount);
+    cellPx = Math.max(9, Math.min(26, byHeight, byWidth));
+  }
 
   const grid = useMemo(() => {
     const cols = Array.from({ length: weekCount }, () => Array(7).fill(null));
@@ -174,8 +198,15 @@ export function Heatmap({
   }
 
   return (
-    <div className={cn("space-y-3", dense && "w-full max-w-none")}>
-      <div className="overflow-x-auto thin-scroll pb-1">
+    <div
+      ref={boxRef}
+      className={cn(
+        "space-y-3",
+        dense && "w-full max-w-none",
+        fit && "flex h-full flex-col space-y-0"
+      )}
+    >
+      <div className={cn("overflow-x-auto thin-scroll pb-1", fit && "flex min-h-0 flex-1 flex-col justify-center")}>
         <div className={cn("inline-block", dense && "min-w-0")}>
           <div
             className="mb-1 grid"

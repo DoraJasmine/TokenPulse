@@ -1,0 +1,107 @@
+import React, { useMemo } from "react";
+import { ProviderMark } from "@/components/usage/ProviderMark";
+import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "@/format";
+import { fill } from "@/i18n";
+
+/**
+ * 洞察页汇总面板：与总览页左侧排行同构——总 token、会话数、
+ * 按工具的 token / 占比 / 费用 / 缓存命中率排行。
+ * 数据由调用方按洞察页当前筛选（时间/工具/设备/工作区/模型）传入。
+ *
+ * 工具很多时按列优先分列：先从上往下排满 maxRows 个，再开新列，
+ * 列数以右侧热力图的高度为参考（maxRows 默认 4，与 90 天热力图同高）。
+ */
+export function InsightSummary({ t, locale, moneyCfg, rows, sessions, loading = false, maxRows = 4 }) {
+  const ranked = useMemo(
+    () =>
+      [...(rows || [])]
+        .filter((r) => (r.totalTokens || 0) > 0 || (r.cost || 0) > 0 || (r.credits || 0) > 0)
+        .sort((a, b) => (b.totalTokens || 0) - (a.totalTokens || 0)),
+    [rows]
+  );
+  const tokenTotal = ranked.reduce((n, r) => n + (r.totalTokens || 0), 0);
+  const sessionTotal = sessions?.total ?? 0;
+  const sessionsByTool = sessions?.byTool || {};
+
+  // 列优先：第 i 个工具 → 第 floor(i/maxRows) 列、第 i%maxRows 行
+  const columns = useMemo(() => {
+    const cap = Math.max(1, maxRows | 0);
+    const cols = [];
+    for (let i = 0; i < ranked.length; i++) {
+      const ci = Math.floor(i / cap);
+      if (!cols[ci]) cols[ci] = [];
+      cols[ci].push(ranked[i]);
+    }
+    return cols;
+  }, [ranked, maxRows]);
+
+  const renderRow = (p) => {
+    const value = fmtTokensCompact(p.totalTokens || 0);
+    const share = tokenTotal > 0 ? (p.totalTokens || 0) / tokenTotal : 0;
+    const sessions = sessionsByTool[p.tool] || 0;
+    const hitRate = typeof p.cacheHitRate === "number" ? p.cacheHitRate : null;
+    return (
+      <div
+        key={p.tool}
+        className="-mx-2 flex items-center justify-between gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-secondary/50"
+      >
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-2">
+            <ProviderMark
+              tool={p.tool}
+              label={p.label}
+              color={p.color}
+              size={16}
+              title={p.label || p.tool}
+            />
+            <span className="t-strong truncate">{p.label || p.tool}</span>
+            <span className="t-caption whitespace-nowrap">
+              {fill(t("homeProviderSessions"), { n: fmtInt(sessions, locale) })}
+            </span>
+          </div>
+          <div className="t-caption pl-[24px]">
+            {fill(t("homeProviderShare"), { pct: fmtPct(share) })} · {fmtMoney(p.cost || 0, moneyCfg)}
+            {hitRate != null ? (
+              <>
+                {" · "}
+                <span className="text-muted-foreground/80">{t("homeColCacheHit")}</span>{" "}
+                {fmtPct(hitRate)}
+                {p.tool === "cursor" ? (
+                  <span className="text-muted-foreground/70"> {t("homeCursorCacheAssumed")}</span>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        </div>
+        <span className="num t-strong whitespace-nowrap">{value}</span>
+      </div>
+    );
+  };
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="num bg-gradient-to-b from-foreground to-foreground/60 bg-clip-text text-3xl font-bold tracking-tight text-transparent">
+        {fmtTokensCompact(tokenTotal)}
+      </div>
+      <div className="t-body mt-1 text-muted-foreground">
+        {fill(t("homeSessions"), { n: fmtInt(sessionTotal, locale) })}
+      </div>
+      <div className="mt-3 min-w-0 flex-1">
+        {columns.length ? (
+          <div className="flex flex-wrap items-start gap-x-6 gap-y-1">
+            {columns.map((col, i) => (
+              <div key={i} className="min-w-[240px] max-w-[380px] flex-1 space-y-1">
+                {col.map(renderRow)}
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {!loading && !ranked.length ? (
+          <div className="rounded-lg border border-border/60 bg-secondary/30 px-4 py-6 text-center text-sm text-muted-foreground">
+            {t("homeEmpty")}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}

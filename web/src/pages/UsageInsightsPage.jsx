@@ -48,6 +48,7 @@ import {
 import { heatmapFromDaily } from "@/lib/heatmap-from-daily";
 import { WorkspacePanel } from "@/components/insights/WorkspacePanel";
 import { InsightTables } from "@/components/insights/InsightTables";
+import { InsightSummary } from "@/components/insights/InsightSummary";
 import { ModelDetailDialog } from "@/components/insights/ModelDetailDialog";
 import { downloadCsv } from "@/components/insights/csv";
 import { toast } from "sonner";
@@ -65,6 +66,8 @@ import { isTtftApprox, rowTtftApprox, showCacheAssumed, showRequestsUnknown } fr
 
 const RANGE_KEYS = RANGE_PRESETS;
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
+/** 热力图固定展示的天数：不受顶部筛选影响，类 GitHub 活动图 */
+const HEATMAP_DAYS = 90;
 
 /**
  * Insights page — only mounted on /usage so usageQuery / peer fetches
@@ -336,11 +339,37 @@ export function UsageInsightsPage({
     return { daily, dailyByModel: null };
   }, [peerSelected, peerWs, wsFilter, workspacesSel, insightHeatDays, settings.currency, settings.fxRate]);
 
+  // 固定近 90 天、不受顶部筛选影响的热力图数据（单独拉取，类 GitHub 活动图）
+  const heatSeq = useRef(0);
+  const [heatmapData, setHeatmapData] = useState(null);
+  useEffect(() => {
+    if (!insightsActive || !storeEnabled) {
+      setHeatmapData(null);
+      return undefined;
+    }
+    const seq = ++heatSeq.current;
+    fetchUsageQuery({
+      range: "90d",
+      tool: "all",
+      workspace: "all",
+      model: "all",
+      device: "all",
+      perRange: 1,
+    })
+      .then((d) => {
+        if (seq === heatSeq.current) setHeatmapData(d);
+      })
+      .catch(() => {
+        if (seq === heatSeq.current) setHeatmapData(null);
+      });
+    return undefined;
+  }, [insightsActive, storeEnabled, data?.scannedAt]);
+
   const heatmap = useMemo(() => {
-    const rawDaily = usageData?.daily?.length ? usageData.daily : peerDailyTrend?.daily || null;
-    const dailySrc = rawDaily ? sliceDailyRows(rawDaily, insightHeatDays) : null;
+    const rawDaily = heatmapData?.daily?.length ? heatmapData.daily : null;
+    const dailySrc = rawDaily ? sliceDailyRows(rawDaily, HEATMAP_DAYS) : null;
     if (dailySrc?.length) {
-      const built = heatmapFromDaily(dailySrc, insightHeatDays);
+      const built = heatmapFromDaily(dailySrc, HEATMAP_DAYS);
       built.cells = built.cells.map((c) => ({
         ...c,
         cost:
@@ -353,16 +382,7 @@ export function UsageInsightsPage({
       return built;
     }
     return data?.heatmaps?.[insightRange] || data?.heatmap || null;
-  }, [
-    peerDailyTrend,
-    usageData?.daily,
-    insightHeatDays,
-    insightRange,
-    data?.heatmaps,
-    data?.heatmap,
-    settings.currency,
-    settings.fxRate,
-  ]);
+  }, [heatmapData, insightRange, data?.heatmaps, data?.heatmap, settings.currency, settings.fxRate]);
 
   const dailyTrend = (usageData?.daily?.length
     ? {
@@ -474,6 +494,27 @@ export function UsageInsightsPage({
         : usageData?.tools || data?.byTool || [];
     return filterVisibleToolRows(rows, hiddenTools, { deviceId: visibilityDevice, multiDevice });
   }, [dayFilter, dayUsageData, wsActive, peerSelected, usageData, data?.byTool, hiddenTools, visibilityDevice, multiDevice]);
+
+  // 汇总面板数据：跟随洞察页顶部筛选（时间/工具/设备/工作区/模型），不随单击日期下钻。
+  // usageData.tools 的费用是 costCny，需按展示币种换算；旧版 data.byTool 已换算。
+  const insightSummary = useMemo(() => {
+    const srcRows = usageData?.tools?.length ? usageData.tools : data?.byTool || [];
+    const rows = filterVisibleToolRows(srcRows, hiddenTools, { deviceId: visibilityDevice, multiDevice }).map((r) => {
+      const fromUsage = r.costCny != null && r.cost == null;
+      const fx = Number(settings.fxRate) || 6.67;
+      return {
+        ...r,
+        tool: r.tool || r.id,
+        cost: fromUsage
+          ? settings.currency === "USD"
+            ? (r.costCny || 0) / fx
+            : r.costCny || 0
+          : r.cost || 0,
+      };
+    });
+    const sessions = usageData?.sessions || data?.sessions || { total: 0, byTool: {} };
+    return { rows, sessions };
+  }, [usageData, data?.byTool, data?.sessions, hiddenTools, visibilityDevice, multiDevice, settings.currency, settings.fxRate]);
   const devices = data?.devices || [];
   const syncInfo = {
     ...(data?.sync || { enabled: false }),
@@ -779,27 +820,44 @@ export function UsageInsightsPage({
           <span className="t-caption">{t(rangeLabelKey)}</span>
         </div>
         <Card>
-          <CardContent className="space-y-5 pt-5 lg:grid lg:grid-cols-[minmax(220px,340px)_1fr] lg:gap-6 lg:space-y-0">
-            <div>
-              <div className="mb-2.5 flex items-baseline justify-between gap-2">
-                <h4 className="text-sm font-medium tracking-tight">{t("heatmap")}</h4>
-                <p className="t-caption">{t("heatmapHint")}</p>
+          <CardContent className="space-y-5 pt-5">
+            {/* 第一行：汇总面板（左）+ 经典热力图（右），同高 */}
+            <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(340px,380px)] lg:gap-6">
+              <div className="min-w-0">
+                <InsightSummary
+                  t={t}
+                  locale={locale}
+                  moneyCfg={moneyCfg}
+                  rows={insightSummary.rows}
+                  sessions={insightSummary.sessions}
+                  loading={usageLoading || loading}
+                />
               </div>
-              <Heatmap
-                heatmap={heatmap}
-                locale={locale}
-                t={t}
-                moneyCfg={moneyCfg}
-                dense
-                selectedDate={dayFilter}
-                onDayClick={
-                  storeEnabled
-                    ? (cell) => setDayFilter((prev) => (prev === cell.date ? null : cell.date))
-                    : undefined
-                }
-              />
+              <div className="flex min-w-0 flex-col border-t border-border/60 pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+                <div className="mb-2.5 flex items-baseline justify-between gap-2">
+                  <h4 className="text-sm font-medium tracking-tight">{t("heatmap")}</h4>
+                  <p className="t-caption">{t("heatmapHint")}</p>
+                </div>
+                <div className="min-h-0 flex-1">
+                  <Heatmap
+                    heatmap={heatmap}
+                    locale={locale}
+                    t={t}
+                    moneyCfg={moneyCfg}
+                    dense
+                    fit
+                    selectedDate={dayFilter}
+                    onDayClick={
+                      storeEnabled
+                        ? (cell) => setDayFilter((prev) => (prev === cell.date ? null : cell.date))
+                        : undefined
+                    }
+                  />
+                </div>
+              </div>
             </div>
-            <div className="border-t border-border/60 pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+            {/* 第二行：每日趋势（整宽） */}
+            <div className="border-t border-border/60 pt-4">
               <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-baseline gap-2">
                   <h4 className="text-sm font-medium tracking-tight">{t("dailyTrend")}</h4>
