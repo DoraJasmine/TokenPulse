@@ -567,7 +567,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     if (range === "all") return null;
     if (range === "24h") return dayKey(nowMs - 24 * 3600_000);
     if (range === "today") return dayKey(nowMs);
-    const days = { "7d": 7, "30d": 30, "90d": 90 }[range];
+    const days = { "7d": 7, "14d": 14, "30d": 30, "90d": 90 }[range];
     return days ? dayKey(nowMs - (days - 1) * 24 * 3600_000) : null;
   }
 
@@ -644,14 +644,31 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const day = url.searchParams.get("day"); // FR-11: single-day drill-down
     const start = url.searchParams.get("start"); // custom range (YYYY-MM-DD)
     const end = url.searchParams.get("end");
+    const rawFrom = url.searchParams.get("from"); // custom range (epoch ms)
+    const rawTo = url.searchParams.get("to");
+    const fromMsParam = rawFrom !== null && rawFrom !== "" && Number.isFinite(Number(rawFrom)) && Number(rawFrom) >= 0 ? Number(rawFrom) : null;
+    const toMsParam = rawTo !== null && rawTo !== "" && Number.isFinite(Number(rawTo)) && Number(rawTo) > 0 ? Number(rawTo) : null;
     let startDay = null;
     let endDay = null;
     let singleDay = null;
     let sinceMs = null;
+    let untilMs = null;
     if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
       singleDay = day;
       startDay = day;
       endDay = day;
+      if (fromMsParam != null || toMsParam != null) {
+        const [y, m, d] = day.split("-").map(Number);
+        const dayStart = new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+        const dayEnd = dayStart + 86400_000;
+        sinceMs = fromMsParam != null ? Math.max(fromMsParam, dayStart) : dayStart;
+        untilMs = toMsParam != null ? Math.min(toMsParam, dayEnd) : dayEnd;
+      }
+    } else if (fromMsParam != null || toMsParam != null) {
+      sinceMs = fromMsParam > 0 ? fromMsParam : null;
+      untilMs = toMsParam;
+      startDay = sinceMs ? dayKey(sinceMs) : null;
+      endDay = untilMs ? dayKey(Math.max(0, untilMs - 1)) : dayKey(nowMs);
     } else if (start && /^\d{4}-\d{2}-\d{2}$/.test(start)) {
       startDay = start;
       endDay = end && /^\d{4}-\d{2}-\d{2}$/.test(end) ? end : dayKey(nowMs);
@@ -727,6 +744,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
           resolved,
           singleDay,
           sinceMs,
+          untilMs,
           perRange: url.searchParams.get("perRange") === "1",
           fxRate: settings.fxRate,
           customPrices: settings.customPrices,
@@ -740,6 +758,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         startDay,
         endDay,
         sinceMs,
+        toMs: untilMs || null,
         tool,
         model,
         resolved,
@@ -754,6 +773,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         startDay,
         endDay,
         sinceMs,
+        untilMs,
         tool,
         workspace: localWsParam,
         model,
@@ -902,9 +922,15 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const tool = toolResolved.tool;
     const respectHidden = parseListParam(toolParam) == null && hiddenToolsNow.length > 0;
     const range = url.searchParams.get("range") || "all";
-    const startDay = usageStartDay(range, Date.now());
+    const rawFrom = url.searchParams.get("from");
+    const rawTo = url.searchParams.get("to");
+    const fromMsParam = rawFrom !== null && rawFrom !== "" && Number.isFinite(Number(rawFrom)) && Number(rawFrom) > 0 ? Number(rawFrom) : null;
+    const toMsParam = rawTo !== null && rawTo !== "" && Number.isFinite(Number(rawTo)) && Number(rawTo) > 0 ? Number(rawTo) : null;
+    const startDay = fromMsParam != null ? dayKey(fromMsParam) : usageStartDay(range, Date.now());
+    const endDay = toMsParam != null ? dayKey(Math.max(0, toMsParam - 1)) : null;
     const rows = peerWorkspaceSummaries(deviceParam, {
       startDay,
+      endDay,
       tool,
       hiddenTools: respectHidden ? hiddenToolsNow : [],
     }).map((r) => ({

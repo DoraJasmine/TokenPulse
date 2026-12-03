@@ -278,3 +278,33 @@ test("workspaces: kimi wm_<uuid> session dirs resolve like wd_* ids", () => {
     workspaceName: "compareExp",
   });
 });
+
+test("usageQuery: custom [sinceMs, untilMs) window is exact to the minute and stays day-granular when long", () => {
+  assert.ok(store.open());
+  const cHome = path.join(tmp, "custom-window-home");
+  const at = (d, h, m) => new Date(2026, 10, d, h, m, 0, 0).getTime();
+  const mk = (time, model, inputOther, nativeId) =>
+    rec({ tool: "codex", time, model, modelResolved: model, inputOther, output: 1, session: `s-${nativeId}`, nativeId });
+  const ingest = (records) => store.ingestTool({ tool: "codex", home: cHome, records, events: [], force: true });
+  assert.ok(ingest([mk(at(23, 10, 0), "cw-early", 100, "a"), mk(at(25, 14, 30), "cw-mid", 200, "b"), mk(at(25, 18, 0), "cw-late", 400, "c")]).ok);
+  try {
+    const sinceMs = at(25, 0, 0);
+    const untilMs = at(25, 16, 0);
+    const q = store.usageQuery({ startDay: "2026-11-25", endDay: "2026-11-25", tool: "codex", sinceMs, untilMs });
+    assert.strictEqual(q.totals.requests, 1);
+    assert.strictEqual(q.totals.inputOther, 200);
+    assert.deepStrictEqual(q.models.map((m) => m.model), ["cw-mid"]);
+    // 短窗口(<=48h)按小时补零：00:00..15:00 共 16 个小时点
+    assert.strictEqual(q.hourly.length, 16);
+
+    // 长窗口(>48h)保持按天，不展开成成百上千个小时点
+    const long = store.usageQuery({
+      startDay: "2026-11-20", endDay: "2026-11-26", tool: "codex", sinceMs: at(20, 0, 0), untilMs: at(27, 0, 0),
+    });
+    assert.strictEqual(long.totals.requests, 3);
+    assert.strictEqual(long.hourly.length, 0);
+    assert.deepStrictEqual(long.daily.map((d) => d.date), ["2026-11-23", "2026-11-25"]);
+  } finally {
+    ingest([]); // 清理，避免影响同文件后续用例
+  }
+});
