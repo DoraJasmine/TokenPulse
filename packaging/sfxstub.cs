@@ -40,6 +40,8 @@ namespace DoraMonitorSfx
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DoraMonitor", "bin");
         private static string backendPath;
 
+        private static Mutex singleton;
+        private static EventWaitHandle showEvent;
         private static NotifyIcon tray;
         private static Process child;
         private static IntPtr jobHandle = IntPtr.Zero;
@@ -148,10 +150,18 @@ namespace DoraMonitorSfx
 
         private static int RunTray()
         {
+            // Keep the mutex alive for the whole process: disposing it right away
+            // (as before) made the "already running" check useless.
             bool created;
-            using (var mutex = new Mutex(true, "DoraMonitorTray-" + port, out created))
+            singleton = new Mutex(true, "DoraMonitorTray-" + port, out created);
+            if (!created)
             {
-                if (!created) { OpenDashboard(); return 0; }
+                // A tray is already running: ask it to show a notice. Opening the
+                // browser here would pop Edge's "elevated instance" prompt whenever
+                // an elevated Edge window exists.
+                try { EventWaitHandle.OpenExisting("DoraMonitorShow-" + port).Set(); }
+                catch { /* the running tray is gone; nothing to show */ }
+                return 0;
             }
 
             if (IsHealthy())
@@ -192,6 +202,21 @@ namespace DoraMonitorSfx
                         ok ? "已在后台运行：" + Url : "服务启动中…（若长时间无响应请用「重启服务」）",
                         ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
                 }, null);
+            });
+
+            // Second launches signal this event (see above) instead of opening a browser.
+            showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "DoraMonitorShow-" + port);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                while (showEvent.WaitOne())
+                {
+                    sync.Post(delegate
+                    {
+                        tray.ShowBalloonTip(2500, "DoraMonitor",
+                            "DoraMonitor 已在后台运行。双击托盘图标可打开看板。",
+                            ToolTipIcon.Info);
+                    }, null);
+                }
             });
 
             Application.Run(new ApplicationContext());
