@@ -15,7 +15,14 @@ const DEFAULTS = {
   models: [],
   day: null,
   homeMetric: "tokens",
+  customFrom: null, // epoch ms，自定义区间起点（含）
+  customTo: null, // epoch ms，自定义区间终点（不含）
+  customLiveEnd: false, // 终点跟随当前时刻
 };
+
+function asEpoch(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
+}
 
 function asStringArray(v) {
   if (Array.isArray(v)) {
@@ -90,11 +97,15 @@ export function loadFilterPrefs() {
     workspaces: asStringArray(workspaces),
     models: asStringArray(models),
     day: typeof raw.day === "string" ? raw.day : null,
+    customFrom: asEpoch(raw.customFrom),
+    customTo: asEpoch(raw.customTo),
+    customLiveEnd: Boolean(raw.customLiveEnd),
     homeMetric: ["cost", "tokens", "limits"].includes(raw.homeMetric || home.metric)
       ? raw.homeMetric || home.metric
       : DEFAULTS.homeMetric,
     version: PREFS_VERSION,
   };
+  if (merged.range === "custom" && merged.customFrom == null) merged.range = DEFAULTS.range;
 
   if (rawVersion < PREFS_VERSION) {
     try {
@@ -124,6 +135,11 @@ export function patchFilterPrefs(partial) {
   if (partial.day !== undefined) {
     next.day = typeof partial.day === "string" ? partial.day : null;
   }
+  if (partial.customFrom !== undefined) next.customFrom = asEpoch(partial.customFrom);
+  if (partial.customTo !== undefined) next.customTo = asEpoch(partial.customTo);
+  if (partial.customLiveEnd !== undefined) next.customLiveEnd = Boolean(partial.customLiveEnd);
+  // 没有有效起点的 custom 不成立：回落到 7d，避免出现「自定义」但无区间的状态。
+  if (next.range === "custom" && next.customFrom == null) next.range = DEFAULTS.range;
   try {
     localStorage.setItem(FILTER_PREFS_KEY, JSON.stringify(next));
   } catch {

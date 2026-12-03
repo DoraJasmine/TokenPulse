@@ -27,7 +27,7 @@ import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "@/format";
 import { TOKEN_TYPE_COLORS } from "@/lib/palette";
 import { fill } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { RANGE_PRESETS } from "@/lib/time-range";
+import { RANGE_PRESETS, presetRangeOr } from "@/lib/time-range";
 import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs } from "@/lib/filter-prefs";
 import { FilterCombobox } from "@/components/FilterCombobox";
 import { QuotaWindowBar } from "@/components/quota/QuotaWindowBar";
@@ -90,7 +90,7 @@ async function loadLimitsEntries(t) {
 function prefsFromShared(shared) {
   return {
     metric: shared.homeMetric || "tokens",
-    range: shared.range || "7d",
+    range: presetRangeOr(shared.range || "7d", "7d"), // 首页不支持自定义区间
     devices: shared.devices || [],
     tools: shared.tools || [],
   };

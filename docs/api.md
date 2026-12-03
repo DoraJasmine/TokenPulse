@@ -341,7 +341,7 @@ body：`{ "providerId", "apiKey", "baseUrl", "defaultModel }`。
 
 ## 24. GET /api/usage/query（v1.1.0 新增）
 
-行存与同步对端的多维聚合。参数（均可选）：`range`（today/**24h**/7d/30d/90d/all，默认 30d；`today`/`7d`/`30d` 为**本地日历日**窗口（含今天共 N 日）；`24h` 为滚动最近 24 小时，按记录时间过滤并填充小时序列）、`start`/`end`（`YYYY-MM-DD` 自定义区间，优先于 range）、`day`（单日，等价 start=end 并填充 hourly；洞察页用其筛选下方三表而不再弹当日明细层）、`device`（`local` 默认 / `all` / 具体对端设备名；**逗号分隔多选**，如 `local,box`）、`tool` / `workspace` / `model` / `resolved`（均可 **逗号分隔多值**，维内 OR）。`tool=all` 时：单设备按该设备的 `hiddenTools` 收窄 `tool=`；合并/多设备则本机用 `local:` 排除、对端合并按各 peer 键过滤（`usage-merge` 的 `hiddenTools` 参数）。`tool=__hidden__` 或剥光后空列表 → 空结果，禁止回落全库。`perRange=1`（同时返回 today/7d/30d/all 四组 totals）。
+行存与同步对端的多维聚合。参数（均可选）：`range`（today/**24h**/7d/**14d**/30d/90d/all，默认 30d；`today`/`7d`/`14d`/`30d` 为**本地日历日**窗口（含今天共 N 日）；`24h` 为滚动最近 24 小时，按记录时间过滤并填充小时序列）、`from`/`to`（**epoch 毫秒**的精确自定义窗口 `[from, to)`，精确到分钟，优先于 `range`/`start`；窗口 ≤48 小时时返回按小时序列（`hourly` / `hourlyByTool` / `hourlyByModel`），更长则保持按天；与 `day` 同传时取交集）、`start`/`end`（`YYYY-MM-DD` 自定义区间，优先于 range）、`day`（单日，等价 start=end 并填充 hourly；洞察页用其筛选下方三表而不再弹当日明细层）、`device`（`local` 默认 / `all` / 具体对端设备名；**逗号分隔多选**，如 `local,box`）、`tool` / `workspace` / `model` / `resolved`（均可 **逗号分隔多值**，维内 OR）。`tool=all` 时：单设备按该设备的 `hiddenTools` 收窄 `tool=`；合并/多设备则本机用 `local:` 排除、对端合并按各 peer 键过滤（`usage-merge` 的 `hiddenTools` 参数）。`tool=__hidden__` 或剥光后空列表 → 空结果，禁止回落全库。`perRange=1`（同时返回 today/7d/30d/all 四组 totals）。
 
 响应：`totals`、`perRange?`、`daily[]`、`hourly[]`（本机单日下钻，或 `today`/`24h` 小时窗；行含 `hour`/`day?`/`label`，轴从窗口起点零填充至当前小时）、`dailyByTool`（`{ dates[], totals[], series[] }`——连续日期零填充，**日期轴最多 90 个本地日历日**，供热力/趋势；`series[].values` 为每工具 token 序列、`valuesCost` 为费用序列）、`dailyByModel`（同形，按模型 Top 序列 +「其他」；洞察趋势「按模型」）、`hourlyByTool?` / `hourlyByModel?`（`today` 为当地 0 点→现在，`24h` 为滚动窗；`{ labels[], series[] }`，与 `hourly` 的 `label` 轴对齐）、`tools[]`（每工具聚合：`tool`/`label`/`color`、token 四分、`cost`、`cacheHitRate`、`cacheSaved`）、`sessions`（`{ total, byTool }`，按工具去重 session id；对端仅请求窗口内有 session 明细）、`models[]`（按 `modelResolved` 跨工具合并；含 `tool` 主工具、`tools[]` 全部使用工具、`cacheHitRate`、`cost`、`cacheSaved`）、`workspaces[]`（含 `tools[]` 贡献工具拆分）、`peerMerged?`（含 `requestDetail` 时表示对端工作区由 v7 请求级聚合）。`range=all` 时 `totals` / `daily[]` / `tools[]` / `models[]` 等仍为**全历史**；仅 `dailyByTool` / `dailyByModel` 日期轴封顶 90 天。金额字段同时提供内部 `costCny` 与展示币种 `cost`；`totals.cacheSaved` 与 `tools[].cacheSaved` 为**缓存节省**（缓存读取 × (输入价 − 缓存价)，查询时按 resolved 计价身份计算，对端请求级记录按 std 档估算）。
 
@@ -353,7 +353,7 @@ body：`{ "providerId", "apiKey", "baseUrl", "defaultModel }`。
 
 ## 26. GET /api/usage/peer-workspaces（v1.1.0 新增）
 
-对端工作区日汇总（同步协议 v4 的 `wsDaily` 聚合）。参数：`device`（`all` 或对端设备名；`local` 返回空数组）、`tool`（`all` 或具体工具 id）、`range`（`today`/`7d`/`30d`/`90d`/`all`，默认 `all`，按与 `/api/usage/query` 一致的本地日历起点过滤）。响应：`rows[]`，每行含 `key`（`peer:<hash>`）、`workspaceName`（对端真实目录名，v4 `wsNames`）、`daily`（含 `i/o/cr/cc/c/req/credits`）、`tools[]`、`totalTokens`、`requests`、`costCny`、`cost`。
+对端工作区日汇总（同步协议 v4 的 `wsDaily` 聚合）。参数：`device`（`all` 或对端设备名；`local` 返回空数组）、`tool`（`all` 或具体工具 id）、`range`（`today`/`7d`/`14d`/`30d`/`90d`/`all`，默认 `all`，按与 `/api/usage/query` 一致的本地日历起点过滤）、`from`/`to`（epoch 毫秒，按其所在本地日历日过滤，优先于 `range`）。响应：`rows[]`，每行含 `key`（`peer:<hash>`）、`workspaceName`（对端真实目录名，v4 `wsNames`）、`daily`（含 `i/o/cr/cc/c/req/credits`）、`tools[]`、`totalTokens`、`requests`、`costCny`、`cost`。
 
 ## 27. GET/POST /api/workspace-aliases（v1.1.0 新增）
 

@@ -1,20 +1,11 @@
 import React from "react";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { FilterCombobox } from "@/components/FilterCombobox";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { ModelMark } from "@/components/usage/ModelMark";
+import { RangePicker } from "@/components/usage/RangePicker";
 import { fill } from "@/i18n";
-import { RANGE_PRESETS } from "@/lib/time-range";
 import { patchFilterPrefs } from "@/lib/filter-prefs";
-
-const RANGE_KEYS = RANGE_PRESETS;
 
 /**
  * Insights top filter strip: tool / device / range / workspace / model,
@@ -22,8 +13,13 @@ const RANGE_KEYS = RANGE_PRESETS;
  */
 export function UsageFilterBar({
   t,
+  locale = "zh",
   range,
   setRange,
+  customFrom,
+  customTo,
+  liveEnd,
+  setCustomRange,
   toolsSel,
   devicesSel,
   workspacesSel,
@@ -84,18 +80,16 @@ export function UsageFilterBar({
         />
       ) : null}
 
-      <Select value={range} onValueChange={setRange}>
-        <SelectTrigger className="w-[120px]" aria-label={t("filterRange")}>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {RANGE_KEYS.map((r) => (
-            <SelectItem key={r.value} value={r.value}>
-              {t(r.labelKey)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <RangePicker
+        t={t}
+        locale={locale}
+        range={range}
+        customFrom={customFrom}
+        customTo={customTo}
+        liveEnd={liveEnd}
+        setRange={setRange}
+        setCustomRange={setCustomRange}
+      />
 
       {storeEnabled ? (
         <>

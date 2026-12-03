@@ -16,7 +16,7 @@ import { modelLabel } from "@/lib/labels";
 /**
  * FR-12 单模型明细弹层:当前范围内该模型的汇总、按日趋势与全历史逐请求分页。
  */
-export function ModelDetailDialog({ model, queryModel = null, resolved = null, range = "all", device = "local", tool = "all", workspace = "all", open, onOpenChange, t, locale, moneyCfg, showToolColumn, toolById, note }) {
+export function ModelDetailDialog({ model, queryModel = null, resolved = null, range = "all", bounds = null, device = "local", tool = "all", workspace = "all", open, onOpenChange, t, locale, moneyCfg, showToolColumn, toolById, note }) {
   const [query, setQuery] = useState(null);
   const [rows, setRows] = useState([]);
   const [total, setTotal] = useState(0);
@@ -28,7 +28,8 @@ export function ModelDetailDialog({ model, queryModel = null, resolved = null, r
 
   // 合并行用 model_resolved 查询;原始单模型回退到 model 精确匹配。
   const modelParams = resolved ? { resolved } : { model: queryModel || model };
-  const rangeParams = { range: range || "all", ...modelParams };
+  // bounds = { from, to }（自定义区间的精确毫秒窗口）优先于预设 range
+  const rangeParams = { ...(bounds || { range: range || "all" }), ...modelParams };
 
   useEffect(() => {
     if (!open || !model) return;
@@ -54,7 +55,7 @@ export function ModelDetailDialog({ model, queryModel = null, resolved = null, r
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, model, queryModel, resolved, tool, workspace, range, device]);
+  }, [open, model, queryModel, resolved, tool, workspace, range, bounds?.from, bounds?.to, device]);
 
   const loadMore = async () => {
     setLoadingMore(true);

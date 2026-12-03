@@ -34,7 +34,7 @@ import { detectBrowserLocale, fill, messages } from "@/i18n";
 import { fetchPaths, fetchSummary, fetchSettings, fetchVersionCheck, openExternal } from "@/lib/backend";
 import { cn } from "@/lib/utils";
 import { UpdateDialog } from "@/components/insights/UpdateDialog";
-import { normalizeRange } from "@/lib/time-range";
+import { normalizeRange, presetRangeOr } from "@/lib/time-range";
 import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs, toApiList } from "@/lib/filter-prefs";
 import {
   buildUsageQueryParams,
@@ -117,6 +117,11 @@ export default function App() {
   const [home, setHome] = useState(() => localStorage.getItem("kcd_home") || "");
   const [filterPrefs, setFilterPrefs] = useState(() => loadFilterPrefs());
   const range = filterPrefs.range || "all";
+  const customFrom = filterPrefs.customFrom ?? null;
+  const customTo = filterPrefs.customTo ?? null;
+  const liveEnd = Boolean(filterPrefs.customLiveEnd);
+  // /api/summary 只认预设；自定义区间的精确数据走 /api/usage/query，摘要用较宽的 30d 兜底。
+  const summaryRange = presetRangeOr(range, "30d");
   const toolsSel = filterPrefs.tools || [];
   const devicesSel = filterPrefs.devices || [];
   const workspacesSel = filterPrefs.workspaces || [];
@@ -125,6 +130,10 @@ export default function App() {
   const wsFilter = toApiList(workspacesSel);
   const modelFilter = toApiList(modelsSel);
   const setRange = (v) => setFilterPrefs(patchFilterPrefs({ range: normalizeRange(v, range) }));
+  const setCustomRange = ({ from, to, liveEnd: live }) =>
+    setFilterPrefs(
+      patchFilterPrefs({ range: "custom", customFrom: from, customTo: to, customLiveEnd: Boolean(live) })
+    );
   const setWsFilter = (v) =>
     setFilterPrefs(patchFilterPrefs({ workspaces: v === "all" || !v ? [] : Array.isArray(v) ? v : [v] }));
   const setModelFilter = (v) =>
@@ -220,7 +229,7 @@ export default function App() {
       const {
         refresh = false,
         nextHome = home,
-        nextRange = range,
+        nextRange = summaryRange,
         nextTool = tool,
         nextDevice = device,
       } = opts;
@@ -257,7 +266,7 @@ export default function App() {
         setRefreshing(false);
       }
     },
-    [home, range, tool, device, t]
+    [home, summaryRange, tool, device, t]
   );
 
   useEffect(() => {
@@ -281,9 +290,9 @@ export default function App() {
 
   useEffect(() => {
     if (!rangeReady.current) return;
-    loadSummary({ refresh: false, nextRange: range });
+    loadSummary({ refresh: false, nextRange: summaryRange });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [range]);
+  }, [summaryRange]);
 
   useEffect(() => {
     if (multiDevice) return;
@@ -539,6 +548,10 @@ export default function App() {
             error={error}
             range={range}
             setRange={setRange}
+            customFrom={customFrom}
+            customTo={customTo}
+            liveEnd={liveEnd}
+            setCustomRange={setCustomRange}
             tool={tool}
             device={device}
             toolsSel={toolsSel}

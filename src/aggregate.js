@@ -154,7 +154,7 @@ function rangeStart(range, nowMs) {
   const d = new Date(nowMs);
   d.setHours(0, 0, 0, 0);
   if (range === "today") return d.getTime();
-  const days = range === "7d" ? 7 : range === "30d" ? 30 : range === "90d" ? 90 : 0;
+  const days = { "7d": 7, "14d": 14, "30d": 30, "90d": 90 }[range] || 0;
   if (!days) return d.getTime();
   d.setDate(d.getDate() - (days - 1));
   return d.getTime();
@@ -561,7 +561,7 @@ function calendarStartDay(range, nowMs) {
   if (range === "all") return null;
   if (range === "24h") return dayKey(nowMs - 24 * 3600_000);
   if (range === "today") return dayKey(nowMs);
-  const days = range === "7d" ? 7 : range === "30d" ? 30 : range === "90d" ? 90 : 0;
+  const days = { "7d": 7, "14d": 14, "30d": 30, "90d": 90 }[range] || 0;
   if (!days) return null;
   return dayKey(nowMs - (days - 1) * 24 * 3600_000);
 }

@@ -3,7 +3,7 @@ import { fetchUsageQuery } from "@/lib/backend";
 
 /** Canonical identity of a usage query (ignores perRange/day etc.). */
 export function facetKey(p) {
-  return JSON.stringify([p?.range, p?.tool, p?.workspace, p?.model, p?.device]);
+  return JSON.stringify([p?.range, p?.from, p?.to, p?.tool, p?.workspace, p?.model, p?.device]);
 }
 
 /**
