@@ -58,6 +58,8 @@ git tag vX.Y.Z && git push origin vX.Y.Z
 gh release create vX.Y.Z --title "vX.Y.Z" --notes "变更摘要"
 ```
 
+GitHub Release **不上传** `DoraMonitor.exe`。对外安装渠道是 npm（`npm install -g doramonitor`）和源码部署（`npm run deploy`）。`npm run dist` 只在本机构建单文件包，产物留在 `dist-pkg/`，不进 Release，也不进 npm tarball。
+
 发布后在旧版本实例上验证 `GET /api/version-check?force=1` 返回 `updateAvailable: true`（运行中的进程在 require 缓存里仍是旧版本号，磁盘 bump 不影响其"当前版本"判定），再从看板触发一键更新走完全链路。tag 与 Release 均不触发 npm 发布（CI 仅跑测试），正式 npm 发布见下节。
 
 ## 5. 正式发布（需要维护者明确执行）

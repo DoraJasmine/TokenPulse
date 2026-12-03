@@ -25,6 +25,7 @@
 ### 说明
 
 - 前端依赖（含 `kubai-icons-react`、`motion`、`cmdk`）均为 devDependencies，构建时打进 `dist/`；`npm install -g doramonitor` 不会额外安装它们。
+- 本版 GitHub Release 不附带 exe。安装用 `npm install -g doramonitor`，或克隆后 `npm run deploy`。
 
 ## [2.5.0] - 2026-11-30
 

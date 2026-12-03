@@ -40,8 +40,10 @@ function runNpm(args) {
 }
 
 function main(argv) {
-  const major = Number(process.versions.node.split(".")[0]);
-  if (major < 18) throw new Error(`Node.js 18 or newer is required; current version is ${process.version}`);
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (major < 22 || (major === 22 && minor < 13)) {
+    throw new Error(`Node.js 22.13 or newer is required (node:sqlite); current version is ${process.version}`);
+  }
   const opts = parseArgs(argv);
   if (opts.help) {
     console.log(`DoraMonitor source deployment

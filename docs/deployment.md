@@ -81,7 +81,7 @@ systemctl --user daemon-reload
 npm run deploy
 ```
 
-脚本检查 Node 22.13+，执行 `npm ci` 和前端构建，但不会自动启动或打开浏览器。常用选项：
+脚本拒绝低于 22.13 的 Node（`node:sqlite` 需要这个版本），然后执行 `npm ci` 和前端构建，但不会自动启动或打开浏览器。常用选项：
 
 ```bash
 npm run deploy -- --skip-install       # 复用 node_modules，仅构建
