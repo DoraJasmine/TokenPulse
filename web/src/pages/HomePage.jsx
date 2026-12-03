@@ -28,7 +28,7 @@ import { fill } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { RANGE_PRESETS } from "@/lib/time-range";
 import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs } from "@/lib/filter-prefs";
-import { FilterMultiSelect } from "@/components/FilterMultiSelect";
+import { FilterCombobox } from "@/components/FilterCombobox";
 import { QuotaWindowBar } from "@/components/quota/QuotaWindowBar";
 import { reasonText, sortWindows, QUOTA_TOOLS } from "@/lib/quota-shared";
 import { loadQuotaLiteOverview } from "@/lib/quota-lite-overview";
@@ -361,7 +361,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
       {/* 顶部筛选条 */}
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="mr-1 text-sm font-semibold tracking-tight">{t("navHome")}</h2>
-        <FilterMultiSelect
+        <FilterCombobox
           allLabel={t("homeDeviceAll")}
           ariaLabel={t("homeDevice")}
           triggerClassName="w-[190px]"
@@ -372,7 +372,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
             label: d.label + (d.peer ? ` ·${t("homePeer")}` : ""),
           }))}
         />
-        <FilterMultiSelect
+        <FilterCombobox
           allLabel={t("homeProviderAll")}
           ariaLabel={t("homeProvider")}
           triggerClassName="w-[200px]"

@@ -7,7 +7,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { FilterMultiSelect } from "@/components/FilterMultiSelect";
+import { FilterCombobox } from "@/components/FilterCombobox";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { ModelMark } from "@/components/usage/ModelMark";
 import { fill } from "@/i18n";
@@ -52,7 +52,7 @@ export function UsageFilterBar({
   return (
     <div className="mb-4 flex flex-wrap items-center gap-2">
       {availableTools.length > 0 ? (
-        <FilterMultiSelect
+        <FilterCombobox
           allLabel={t("toolAll")}
           ariaLabel={t("tool")}
           triggerClassName="w-[180px]"
@@ -71,7 +71,7 @@ export function UsageFilterBar({
       ) : null}
 
       {syncInfo.enabled && devices.length > 0 ? (
-        <FilterMultiSelect
+        <FilterCombobox
           allLabel={t("homeDeviceAll")}
           ariaLabel={t("device")}
           triggerClassName="w-[160px]"
@@ -99,7 +99,7 @@ export function UsageFilterBar({
 
       {storeEnabled ? (
         <>
-          <FilterMultiSelect
+          <FilterCombobox
             allLabel={t("wsAll")}
             ariaLabel={t("filterWorkspace")}
             triggerClassName="w-[200px]"
@@ -126,7 +126,7 @@ export function UsageFilterBar({
               };
             })}
           />
-          <FilterMultiSelect
+          <FilterCombobox
             allLabel={t("allModels")}
             ariaLabel={t("filterModel")}
             triggerClassName="w-[200px]"
