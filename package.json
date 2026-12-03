@@ -66,6 +66,7 @@
   },
   "dependencies": {
     "fzstd": "^0.1.1",
+    "kubai-icons-react": "^0.21.0",
     "smol-toml": "^1.7.1"
   },
   "devDependencies": {

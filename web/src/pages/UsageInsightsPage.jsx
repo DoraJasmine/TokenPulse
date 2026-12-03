@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, FolderOpen } from "lucide-react";
+import { ChevronDown } from "lucide-react";
+import { FolderOpen } from "@/components/icons";
 import {
   Card,
   CardContent,

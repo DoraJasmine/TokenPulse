@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Github } from "lucide-react";
 import {
   Activity,
   ArrowUpCircle,
   Gauge,
-  Github,
   Languages,
   LayoutDashboard,
   Monitor,
@@ -13,7 +13,7 @@ import {
   Sun,
   Tags,
   Wrench,
-} from "lucide-react";
+} from "@/components/icons";
 import AppLogo from "@/components/AppLogo";
 import pkg from "../../package.json";
 import { HomePage } from "@/pages/HomePage";

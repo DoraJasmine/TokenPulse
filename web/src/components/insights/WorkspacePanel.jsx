@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { ChevronDown, ChevronUp, FolderOpen, Pencil } from "lucide-react";
+import { ChevronDown, ChevronUp } from "lucide-react";
+import { FolderOpen, Pencil } from "@/components/icons";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

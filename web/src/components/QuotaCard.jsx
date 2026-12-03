@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Gauge, Play, RefreshCw, Square, X } from "lucide-react";
+import { ChevronDown, ChevronRight, X } from "lucide-react";
+import { Gauge, Play, RefreshCw, Square } from "@/components/icons";
 import {
   Card,
   CardContent,

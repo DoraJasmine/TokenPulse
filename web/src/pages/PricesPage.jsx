@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download, ExternalLink, Loader2, Plus, RefreshCw, Save, Search, Trash2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
+import { Download, ExternalLink, Plus, RefreshCw, Save, Search, Trash2 } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
