@@ -254,6 +254,19 @@
   }
 }
 
+/* Popper entrance (Select / Tooltip / combobox panel): opacity + 4px lift.
+   Transform is safe here because Radix positions the wrapper, not this element. */
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 @keyframes dialog-fade-out {
   from {
     opacity: 1;

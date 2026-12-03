@@ -36,7 +36,7 @@ const SelectContent = React.forwardRef(
       <SelectPrimitive.Content
         ref={ref}
         className={cn(
-          "relative z-[120] max-h-96 min-w-[8rem] overflow-hidden rounded-md border border-border bg-card text-foreground shadow-panel data-[state=open]:animate-in data-[state=closed]:animate-out",
+          "relative z-[120] max-h-96 min-w-[8rem] overflow-hidden rounded-md border border-border bg-card text-foreground shadow-panel data-[state=open]:animate-[pop-in_180ms_cubic-bezier(0.16,1,0.3,1)]",
           position === "popper" &&
             "data-[side=bottom]:translate-y-1 data-[side=top]:-translate-y-1",
           className
