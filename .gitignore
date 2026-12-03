@@ -38,3 +38,6 @@ desktop/src-tauri/gen/
 # 本机 AI skill 管理器锁文件
 /skills-lock.json
 dist-pkg/
+
+# 根目录放置的打包产物副本（正式产物在 dist-pkg/）
+/DoraMonitor.exe
