@@ -25,7 +25,7 @@ export function windowKey(w, index = 0) {
 
 export function sortWindows(windows) {
   const rank = (w) => (w?.kind === "session" ? 0 : w?.kind === "weekly" ? 1 : 2);
-  return [...(windows || [])].sort(
+  return (windows || []).toSorted(
     (a, b) => rank(a) - rank(b) || String(a?.label || "").localeCompare(String(b?.label || ""))
   );
 }

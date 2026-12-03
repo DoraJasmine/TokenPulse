@@ -205,6 +205,9 @@
 （默认 50，最大 200）和 `offset`，返回 `{ "samples": [...], "total", "limit", "offset", "tool" }`。
 旧 `provider` 的兼容与冲突规则同历史接口。原始额度样本每 60 秒记录并保留 90 天；
 `changesOnly` 仅在界面查询时过滤重复百分比和重复重置时间，不减少原始采样。
+趋势图可传 `range=24h` 或 `range=7d`。此模式返回 `{ start, end, samples, tool }`，
+其中 `start`、`end` 是毫秒时间戳，`samples` 按时间升序包含该范围的原始采样点，
+保留百分比相同的样本以判断采样中断。此模式忽略 `changesOnly`、`limit` 和 `offset`。
 
 `POST /api/quota/capacity/calibration` body：
 `{ "action": "start|end|cancel", "tool": "kimi-code|codex", "accountKey": "...",

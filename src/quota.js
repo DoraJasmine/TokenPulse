@@ -74,15 +74,12 @@ async function refreshAccessToken(home) {
     client_id: OAUTH_CLIENT_ID,
   });
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     const resp = await fetch(TOKEN_URL, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: body.toString(),
-      signal: controller.signal,
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
-    clearTimeout(timer);
     if (!resp.ok) {
       return { ok: false, reason: `refresh_http_${resp.status}` };
     }
@@ -243,13 +240,10 @@ function parseUsageBody(body) {
  */
 async function fetchQuotaWithApiKey(apiKey, base) {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     const resp = await fetch(USAGES_URL, {
       headers: { Authorization: `Bearer ${apiKey}` },
-      signal: controller.signal,
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
-    clearTimeout(timer);
     if (!resp.ok) return { ...base, available: false, reason: `http_${resp.status}`, source: "api-key", windows: [] };
     const body = await resp.json();
     const windows = parseUsageBody(body);
@@ -290,13 +284,10 @@ async function fetchQuota(home, { force = false, accountKey = "kimi:default", ap
   }
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     const resp = await fetch(USAGES_URL, {
       headers: { Authorization: `Bearer ${creds.token}` },
-      signal: controller.signal,
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
-    clearTimeout(timer);
     if (!resp.ok) return store({ ...base, available: false, reason: `http_${resp.status}`, windows: [] });
     const body = await resp.json();
     const windows = parseUsageBody(body);

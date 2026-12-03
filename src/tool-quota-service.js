@@ -2,8 +2,7 @@
 
 const { collect } = require("./collect");
 const { codexAccountKey } = require("./codex-quota");
-const { fetchQuota } = require("./quota");
-const { persistQuota, persistCodexEntry, ensureCodexBackfill } = require("./quota-sampler");
+
 const {
   getCapacityForProvider,
   getCapacityHistory,
@@ -17,7 +16,7 @@ const { startCalibration, finishCalibration, cancelCalibration, listCalibrations
 const { loadSettings } = require("./settings");
 const { syncEnabled, loadCachedPeers, newestCodexQuota, quotaUsageRecords } = require("./sync");
 const { quotaProviderForTool, resolveQuotaAccount, getQuotaIntegration } = require("./quota-tool");
-const { listToolQuotaAccounts, resolveKimiQuotaAccount } = require("./quota-accounts");
+const { listToolQuotaAccounts, resolveKimiQuotaAccount, fetchKimiQuotaForAccount } = require("./quota-accounts");
 
 function withCalibrations(capacity, quotaProvider, accountKey, usageScope, tool, root) {
   // Public DTO is tool-oriented; quotaProvider stays inside the quota domain.
@@ -59,11 +58,9 @@ async function loadToolQuota(tool, cliHome, force = false, requestedAccountKey) 
       peers: syncEnabled(settings) ? loadCachedPeers() : [],
     };
   }
-  const account = resolveKimiQuotaAccount(cliHome, requestedAccountKey);
-  // Per-account key wins; falls back to the global Kimi OpenPlatform key.
   const settings = loadSettings();
-  const apiKey = account.apiKey || settings.kimiApiKey || null;
-  const quota = await fetchQuota(account.home, { force, accountKey: account.accountKey, apiKey });
+  const account = resolveKimiQuotaAccount(cliHome, requestedAccountKey, settings);
+  const quota = await fetchKimiQuotaForAccount(account, settings, { force });
   if (force) persistQuota(quota, quotaProvider, "kimi-api");
   return { quota, accountKey: account.accountKey, collected: null, peers: syncEnabled(settings) ? loadCachedPeers() : [] };
 }
@@ -120,12 +117,13 @@ function getToolCapacityHistory({ tool, accountKey, scope, deviceScope, window, 
   }, root, options);
 }
 
-function getToolSampleHistory({ tool, accountKey, window, changesOnly, limit, offset }, root) {
+function getToolSampleHistory({ tool, accountKey, window, range, changesOnly, limit, offset }, root) {
   const quotaProvider = quotaProviderForTool(tool);
   return getQuotaSampleHistory({
     provider: quotaProvider,
     accountKey: accountKey || `${quotaProvider}:default`,
     window: window || undefined,
+    range,
     changesOnly,
     limit: limit || undefined,
     offset: offset || undefined,

@@ -221,7 +221,7 @@ function sh(cmd, args, opts = {}) {
     const tail = String(err.stderr || err.stdout || "").trim().slice(-280);
     if (tail) appendLog(`${cmd} stderr: ${tail.replace(/\s+/g, " ")}`);
     const detail = tail ? `${err.message} (${tail.split(/\r?\n/).pop()})` : err.message;
-    throw new Error(detail);
+    throw new Error(detail, { cause: err });
   }
 }
 
@@ -446,7 +446,7 @@ function preflightSourceUpdate(repoDir, runGit = (args) => execText("git", args,
   try {
     porcelain = String(runGit(["status", "--porcelain", "--untracked-files=no"]) || "");
   } catch (err) {
-    throw new Error(`git status 失败:${err.message}`);
+    throw new Error(`git status 失败:${err.message}`, { cause: err });
   }
   if (porcelain.trim()) {
     throw new Error("本地有未提交修改,已中止更新(请先提交或暂存)");
@@ -466,7 +466,7 @@ function preflightSourceUpdate(repoDir, runGit = (args) => execText("git", args,
     try {
       diff = String(runGit(["diff", "--stat", "HEAD", target.upstream]) || "");
     } catch (err) {
-      throw new Error(`git diff 失败:${err.message}`);
+      throw new Error(`git diff 失败:${err.message}`, { cause: err });
     }
     if (diff.trim()) {
       throw new Error(`本地分支与 ${target.upstream} 存在实际代码差异,已中止更新(请手动处理)`);

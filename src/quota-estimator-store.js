@@ -128,6 +128,17 @@ function readSamplePage(query, root = DEFAULT_ROOT) {
     (!query.accountKey || sample.accountKey === query.accountKey) &&
     (!query.window || sample.window === query.window)
   );
+  if (query.range === "24h" || query.range === "7d") {
+    const end = Date.now();
+    const start = end - (query.range === "7d" ? 7 : 1) * 86_400_000;
+    const samples = rows.flatMap(({ window, sampledAt, usedPercent, resetsAt }) => {
+      const time = Date.parse(sampledAt);
+      return time >= start && time <= end && Number.isFinite(usedPercent)
+        ? [{ window, sampledAt, usedPercent, resetsAt }]
+        : [];
+    });
+    return { start, end, samples };
+  }
   if (query.changesOnly) {
     const previous = new Map();
     rows = rows.filter((sample) => {

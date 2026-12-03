@@ -185,7 +185,7 @@ export function ProviderAreaChart({
   const visibleSeries = useMemo(() => allSeries.filter((s) => !hidden.has(s.key)), [allSeries, hidden]);
   // 堆叠：小总量在下；非堆叠：大总量先画（垫底），小的后画（置顶便于点选）
   const drawOrder = useMemo(
-    () => (stacked ? [...visibleSeries].sort((a, b) => a.total - b.total) : [...visibleSeries].sort((a, b) => b.total - a.total)),
+    () => (stacked ? visibleSeries.toSorted((a, b) => a.total - b.total) : visibleSeries.toSorted((a, b) => b.total - a.total)),
     [visibleSeries, stacked]
   );
 
@@ -411,7 +411,7 @@ export function ProviderAreaChart({
   const empty = !n || !allSeries.length;
   // Stacked bands draw bottom-up (smallest total first); mirror that order in the
   // legend so each swatch sits next to its layer and color↔label mapping is 1:1.
-  const legendSeries = stacked ? [...allSeries].reverse() : allSeries;
+  const legendSeries = stacked ? allSeries.toReversed() : allSeries;
   const xLabelIndexes = empty ? [] : [0, Math.floor((n - 1) / 2), n - 1].filter((v, i, a) => a.indexOf(v) === i);
 
   const bandStyle = (key) => {

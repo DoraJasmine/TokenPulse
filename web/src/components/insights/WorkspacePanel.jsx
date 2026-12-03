@@ -162,7 +162,11 @@ export function WorkspacePanel({ workspaces, activeKey, onSelect, t, locale, onA
               placeholder={editing?.name || ""}
               onChange={(e) => setEditing((prev) => (prev ? { ...prev, value: e.target.value } : prev))}
               onKeyDown={(e) => {
-                if (e.key === "Enter") save();
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  save();
+                }
               }}
             />
             <div className="text-[11px] text-muted-foreground">{t("aliasHint")}</div>

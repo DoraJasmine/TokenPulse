@@ -7,6 +7,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -20,6 +22,7 @@ import { fill } from "@/i18n";
 import { fmtTokens } from "@/format";
 import { cn } from "@/lib/utils";
 import { QuotaWindowBar } from "@/components/quota/QuotaWindowBar";
+import { QuotaTrend } from "@/components/quota/QuotaTrend";
 import { formatCny, reasonText, sortWindows } from "@/lib/quota-shared";
 
 const CALIBRATION_ERROR_KEY = {
@@ -353,7 +356,7 @@ function QuotaSampleHistory({ quota, locale, t }) {
   );
 }
 
-function CapacitySection({ capacity, quota, locale, t, onChanged }) {
+function CapacitySection({ capacity, locale, t, onChanged }) {
   const [expanded, setExpanded] = useState(false);
   if (!capacity || !Array.isArray(capacity.targets)) return null;
 
@@ -423,7 +426,6 @@ function CapacitySection({ capacity, quota, locale, t, onChanged }) {
       </div>
       {expanded && <p className="t-caption mt-2">{t("capacityHint")}</p>}
       {expanded && capacity.usageScope === "kimi-code-only" && <div className="mt-2 text-[11px] text-warning">{t("capacityScopeWarning")}</div>}
-      {expanded && quota?.available ? <QuotaSampleHistory quota={quota} locale={locale} t={t} /> : null}
     </section>
   );
 }
@@ -452,6 +454,7 @@ export function QuotaCard({
   const [hasKey, setHasKey] = useState(false);
   const [keySaving, setKeySaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState(null); // { ok, text } — validation result after saving a key
+  const [trendRevision, setTrendRevision] = useState(0);
   const [, forceTick] = useState(0);
   const requestSeq = useRef(0);
   const cardId = `${tool}:${accountKey || "default"}`;
@@ -519,6 +522,7 @@ export function QuotaCard({
     const refresh = refreshSignal !== previousRefreshSignal.current;
     previousRefreshSignal.current = refreshSignal;
     load(refresh);
+    if (refresh) setTrendRevision((revision) => revision + 1);
   }, [load, refreshSignal]);
   useEffect(() => {
     const timer = setInterval(() => forceTick((x) => x + 1), 60_000);
@@ -634,7 +638,10 @@ export function QuotaCard({
                 </Select>
               </>
             ) : null}
-            <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-muted-foreground" disabled={loading} onClick={() => load(true)} aria-label={t("refresh")}>
+            <Button variant="ghost" size="sm" className="size-7 p-0 text-muted-foreground" disabled={loading} onClick={() => {
+              load(true);
+              setTrendRevision((revision) => revision + 1);
+            }} aria-label={t("refresh")}>
               <RefreshCw className={cn("h-3.5 w-3.5", loading && "icon-spin")} />
             </Button>
           </div>
@@ -642,12 +649,10 @@ export function QuotaCard({
         {detail && (
           <div className="flex items-center justify-end">
             <label className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
-              <input
-                type="checkbox"
-                className="h-3.5 w-3.5 accent-primary"
+              <Switch
                 checked={showOnHome}
                 disabled={homeSaving}
-                onChange={(event) => changeHomeVisibility(event.target.checked)}
+                onCheckedChange={changeHomeVisibility}
               />
               {t("quotaShowOnHome")}
             </label>
@@ -676,13 +681,20 @@ export function QuotaCard({
             </div>
           )}
         </div>
+        {detail && quota?.tool === tool && quota.accountKey && (
+          <QuotaTrend key={`${tool}:${quota.accountKey}`} tool={tool} accountKey={quota.accountKey}
+            refreshSignal={trendRevision} locale={locale} t={t}>
+            <QuotaSampleHistory quota={quota} locale={locale} t={t} />
+          </QuotaTrend>
+        )}
         {detail && tool === "kimi-code" && (
           <div className="mt-4 space-y-1.5 border-t border-border/70 pt-4">
             <div className="text-xs font-medium text-foreground">{t("quotaCredentialsSection")}</div>
             <div className="flex flex-wrap items-center gap-2">
-              <input
+              <Input
                 type="password"
                 className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs"
+                aria-label={t("apiKey")}
                 placeholder={hasKey ? t("kimiApiKeyReplace") : t("kimiApiKeyPlaceholder")}
                 value={apiKey}
                 onChange={(event) => setApiKey(event.target.value)}
@@ -707,7 +719,7 @@ export function QuotaCard({
         )}
         {detail && quota && (
           quota.capacity
-            ? <CapacitySection capacity={quota.capacity} quota={quota} locale={locale} t={t} onChanged={() => load(true)} />
+            ? <CapacitySection capacity={quota.capacity} locale={locale} t={t} onChanged={() => load(true)} />
             : quota.available
               ? <div className="mt-4 border-t border-border/70 pt-4 text-[11px] text-muted-foreground">{t("capacityLoading")}</div>
               : null

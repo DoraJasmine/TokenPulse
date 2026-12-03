@@ -49,6 +49,7 @@ test("HTTP quota routes reject unknown and conflicting identities before reading
     ["/api/quota?tool=unknown", "unsupported_tool"],
     ["/api/quota/capacity/history?tool=codex&provider=kimi", "conflicting_tool_provider"],
     ["/api/quota/samples?tool=unknown", "unsupported_tool"],
+    ["/api/quota/samples?tool=codex&range=30d", "invalid_range"],
   ];
   for (const [path, code] of cases) {
     const response = await fetch(`${base}${path}`);

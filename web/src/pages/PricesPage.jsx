@@ -332,7 +332,11 @@ export function PricesPage({ t, locale, onSaved }) {
             aria-label={t("onlineSearch")}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") searchCatalog(false);
+              if (e.key === "Enter") {
+                e.preventDefault();
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                searchCatalog(false);
+              }
             }}
           />
           {catalogError ? (

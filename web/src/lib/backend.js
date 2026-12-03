@@ -122,10 +122,17 @@ export async function fetchQuotaCapacityHistory({ tool, accountKey, scope, devic
   return httpJson(`/api/quota/capacity/history?${qs}`);
 }
 
-export async function fetchQuotaSampleHistory({ tool, accountKey, window, limit = 20, offset = 0 }) {
-  const qs = new URLSearchParams({ tool, accountKey, changesOnly: "1", limit: String(limit), offset: String(offset) });
+export async function fetchQuotaSampleHistory({ tool, accountKey, window, range, signal, limit = 20, offset = 0 }) {
+  const qs = new URLSearchParams({ tool, accountKey });
+  if (range) {
+    qs.set("range", range);
+  } else {
+    qs.set("changesOnly", "1");
+    qs.set("limit", String(limit));
+    qs.set("offset", String(offset));
+  }
   if (window) qs.set("window", window);
-  return httpJson(`/api/quota/samples?${qs}`);
+  return httpJson(`/api/quota/samples?${qs}`, { signal });
 }
 
 export async function runQuotaCalibration(body) {

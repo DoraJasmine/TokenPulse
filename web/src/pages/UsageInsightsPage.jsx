@@ -37,7 +37,9 @@ import {
 } from "@/lib/backend";
 import { cn } from "@/lib/utils";
 import { MODEL_FALLBACK, TOOL_COLORS } from "@/lib/palette";
+import { facetKey, useFacetUsage } from "@/lib/use-facet-usage";
 import {
+  buildUsageQueryParams,
   filterVisibleSeries,
   filterVisibleToolRows,
   filterVisibleTools,
@@ -99,6 +101,7 @@ export function UsageInsightsPage({
 }) {
   const [aliases, setAliases] = useState({});
   const [usageData, setUsageData] = useState(null);
+  const [usageDataKey, setUsageDataKey] = useState(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageError, setUsageError] = useState(null);
   const [dayFilter, setDayFilter] = useState(null);
@@ -108,7 +111,6 @@ export function UsageInsightsPage({
   const [pageSize, setPageSize] = useState(20);
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState(null);
-  const [wsRangeData, setWsRangeData] = useState(null);
   const [peerWs, setPeerWs] = useState(null);
   const [trendDim, setTrendDim] = useState(() => {
     const raw = localStorage.getItem("kcd_trend_dim");
@@ -185,9 +187,13 @@ export function UsageInsightsPage({
     const seq = ++usageSeq.current;
     setUsageLoading(true);
     setUsageError(null);
-    fetchUsageQuery({ range, tool: effectiveTool, workspace: wsFilter, model: modelFilter, device, perRange: 1 })
+    const mainParams = { range, tool: effectiveTool, workspace: wsFilter, model: modelFilter, device };
+    fetchUsageQuery({ ...mainParams, perRange: 1 })
       .then((d) => {
-        if (seq === usageSeq.current) setUsageData(d);
+        if (seq === usageSeq.current) {
+          setUsageData(d);
+          setUsageDataKey(facetKey(mainParams));
+        }
       })
       .catch((e) => {
         if (seq === usageSeq.current) {
@@ -245,22 +251,39 @@ export function UsageInsightsPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storeEnabled, peerDeviceParam, mergedDeviceView, device, effectiveTool, peerFetchRange, data?.scannedAt]);
 
-  useEffect(() => {
-    // Local workspace list for panel when a workspace filter is active.
-    // Merged / local views need the unfiltered-by-ws usage payload.
-    if (!storeEnabled || (!mergedDeviceView && device !== "local") || !wsActive) {
-      setWsRangeData(null);
-      return undefined;
-    }
-    let alive = true;
-    fetchUsageQuery({ range, tool: effectiveTool, workspace: "all", model: modelFilter, device })
-      .then((d) => alive && setWsRangeData(d))
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storeEnabled, device, mergedDeviceView, range, effectiveTool, modelFilter, wsActive, data?.scannedAt]);
+  // Filter-menu facets: each menu's usage numbers ignore its OWN selection (so
+  // picking one tool/workspace/model never hides the others' usage) and stay
+  // visible while a narrowed query reloads.
+  const registryToolIds = useMemo(
+    () => (data?.tools || []).map((x) => x.id).filter(Boolean),
+    [data?.tools]
+  );
+  const toolFacetParam = useMemo(
+    () => buildUsageQueryParams({ range, tools: [], devices: devicesSel, hiddenTools, registryToolIds }).tool,
+    [range, devicesSel, hiddenTools, registryToolIds]
+  );
+  const toolFacet = useFacetUsage({
+    enabled: storeEnabled && insightsActive,
+    params: { range, tool: toolFacetParam, workspace: wsFilter, model: modelFilter, device },
+    fallback: usageData,
+    fallbackKey: usageDataKey,
+    refreshKey: data?.scannedAt,
+  });
+  // Local workspace list for the menu/panel; merged & local views only.
+  const wsFacet = useFacetUsage({
+    enabled: storeEnabled && (mergedDeviceView || device === "local"),
+    params: { range, tool: effectiveTool, workspace: "all", model: modelFilter, device },
+    fallback: usageData,
+    fallbackKey: usageDataKey,
+    refreshKey: data?.scannedAt,
+  });
+  const modelFacet = useFacetUsage({
+    enabled: storeEnabled && insightsActive,
+    params: { range, tool: effectiveTool, workspace: wsFilter, model: "all", device },
+    fallback: usageData,
+    fallbackKey: usageDataKey,
+    refreshKey: data?.scannedAt,
+  });
 
   const fmtDay = (ms) => {
     const d = new Date(ms);
@@ -298,7 +321,7 @@ export function UsageInsightsPage({
   }, [peerWs, t]);
 
   const panelWorkspaces = useMemo(() => {
-    const localSrc = wsActive ? wsRangeData?.workspaces : (usageData?.workspaces || wsRangeData?.workspaces);
+    const localSrc = wsFacet?.workspaces;
     // usageQuery already merges peer rows into workspaces when device=all / multi;
     // still tag local-looking keys, and append hashed peer:* rows from peer-workspaces.
     const fromUsage = (localSrc || []).map((w) => ({
@@ -317,7 +340,7 @@ export function UsageInsightsPage({
     }
     return merged.sort((a, b) => b.totalTokens - a.totalTokens);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wsActive, wsRangeData, usageData, peerRows, device, mergedDeviceView]);
+  }, [wsFacet, peerRows, device, mergedDeviceView]);
 
   const stats = data?.stats || { daily: [], models: [], recent: [] };
   const meta = data?.meta || {};
@@ -584,11 +607,9 @@ export function UsageInsightsPage({
       for (const m of stats.models || []) add(m);
       for (const r of stats.recent || []) add(r);
     }
-    if (usageData?.models) {
-      for (const m of usageData.models) add(m);
-    }
+    for (const m of modelFacet?.models || usageData?.models || []) add(m);
     return [...set].sort((a, b) => a.localeCompare(b));
-  }, [allModels, stats.models, stats.recent, usageData?.models]);
+  }, [allModels, stats.models, stats.recent, usageData?.models, modelFacet?.models]);
 
   const openModelHistory = (rowOrId) => {
     const row = typeof rowOrId === "object" && rowOrId ? rowOrId : null;
@@ -745,8 +766,8 @@ export function UsageInsightsPage({
         setFilterPrefs={setFilterPrefs}
         availableTools={availableTools}
         byTool={byTool}
-        usageTools={usageData?.tools}
-        usageModels={usageData?.models}
+        usageTools={toolFacet?.tools}
+        usageModels={modelFacet?.models}
         statsModels={stats.models}
         modelOptions={modelOptions}
         devices={devices}

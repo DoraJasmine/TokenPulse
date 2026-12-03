@@ -171,3 +171,34 @@ test("self-update: git upstream resolution and preflight guards", () => {
   assert.equal(plan.upstream, "origin/main");
   assert.equal(plan.needsHardReset, true);
 });
+
+test("self-update: preflight preserves git status failure cause", () => {
+  const cause = new Error("status exploded");
+  assert.throws(
+    () => preflightSourceUpdate("/repo", () => { throw cause; }),
+    (err) => {
+      assert.match(err.message, /git status 失败/);
+      assert.equal(err.cause, cause);
+      return true;
+    }
+  );
+});
+
+test("self-update: preflight preserves git diff failure cause", () => {
+  const cause = new Error("diff exploded");
+  assert.throws(
+    () => preflightSourceUpdate("/repo", (args) => {
+      if (args[0] === "status") return "";
+      if (args[0] === "symbolic-ref") return "main";
+      if (args[0] === "rev-parse") return "origin/main";
+      if (args[0] === "merge-base") throw new Error("not ancestor");
+      if (args[0] === "diff") throw cause;
+      return "";
+    }),
+    (err) => {
+      assert.match(err.message, /git diff 失败/);
+      assert.equal(err.cause, cause);
+      return true;
+    }
+  );
+});

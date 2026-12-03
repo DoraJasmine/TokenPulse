@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fetchTools, fetchUsageQuery } from "@/lib/backend";
+import { facetKey, useFacetUsage } from "@/lib/use-facet-usage";
 import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "@/format";
 import { TOKEN_TYPE_COLORS } from "@/lib/palette";
 import { fill } from "@/i18n";
@@ -98,6 +99,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
   const [prefs, setPrefs] = useState(() => prefsFromShared(loadFilterPrefs()));
   const [toolsMeta, setToolsMeta] = useState(null);
   const [data, setData] = useState(null);
+  const [dataKey, setDataKey] = useState(null);
   const [fetchError, setFetchError] = useState(null);
   const [loading, setLoading] = useState(true);
   const seq = useRef(0);
@@ -164,6 +166,27 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
       }),
     [prefs.range, prefs.tools, prefs.devices, hiddenTools, registryToolIds]
   );
+  // Tool menu usage ignores the tool selection itself (all tools keep their numbers).
+  const toolFacetParams = useMemo(
+    () =>
+      buildUsageQueryParams({
+        range: prefs.range,
+        tools: [],
+        devices: prefs.devices,
+        hiddenTools,
+        registryToolIds,
+        workspaceOverride: "all",
+        modelOverride: "all",
+      }).params,
+    [prefs.range, prefs.devices, hiddenTools, registryToolIds]
+  );
+  const toolFacet = useFacetUsage({
+    enabled: true,
+    params: toolFacetParams,
+    fallback: data,
+    fallbackKey: dataKey,
+    refreshKey: quotaRefreshSignal,
+  });
   const visibleToolMeta = useMemo(
     () =>
       multiDevice
@@ -186,6 +209,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
     const cached = usageQueryCache.get(key);
     if (cached) {
       setData(cached);
+      setDataKey(facetKey(params));
       setLoading(false);
     } else {
       // Keep previous payload visible (soft load) instead of blanking the page.
@@ -198,6 +222,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
         usageQueryCache.set(key, d);
         if (seq.current !== s) return;
         setData(d);
+        setDataKey(facetKey(params));
         setFetchError(null);
         setLoading(false);
       })
@@ -267,7 +292,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
   const rankedProviders = useMemo(() => {
     const rows = tools.filter((row) => row.totalTokens > 0 || row.cost > 0);
     const key = prefs.metric === "cost" ? "cost" : "totalTokens";
-    return [...rows].sort((a, b) => (b[key] || 0) - (a[key] || 0));
+    return rows.toSorted((a, b) => (b[key] || 0) - (a[key] || 0));
   }, [tools, prefs.metric]);
 
   const tokenTotal = totals?.totalTokens || 0;
@@ -315,7 +340,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
     const rows = filterVisibleToolRows(data?.models || [], hiddenTools, { deviceId: visibilityDevice, multiDevice })
       .filter((m) => m.totalTokens > 0);
     const key = prefs.metric === "cost" ? "cost" : "totalTokens";
-    return [...rows].sort((a, b) => (b[key] || 0) - (a[key] || 0));
+    return rows.toSorted((a, b) => (b[key] || 0) - (a[key] || 0));
   }, [data, prefs.metric, hiddenTools, visibilityDevice, multiDevice]);
   const modelPeak = modelRows.length
     ? Math.max(...modelRows.map((m) => (prefs.metric === "cost" ? m.cost || 0 : m.totalTokens || 0)))
@@ -354,7 +379,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
           value={prefs.tools}
           onChange={(tools) => setPref({ tools })}
           options={visibleToolMeta.map((x) => {
-            const row = (data?.tools || []).find((r) => r.tool === x.id || r.id === x.id);
+            const row = (toolFacet?.tools || []).find((r) => r.tool === x.id || r.id === x.id);
             return {
               value: x.id,
               label: x.label,

@@ -93,6 +93,27 @@ test("quota sample history pages newest first and can hide repeated percentages"
   assert.deepEqual(changed.samples.map((sample) => sample.usedPercent), [11, 10]);
 });
 
+test("quota trend stays within its time range and account and retains unchanged samples", () => {
+  const root = tmpRoot();
+  const now = Date.now();
+  const row = { provider: "openai", accountKey: "openai:test", window: "session", usedPercent: 10, source: "test" };
+  function sample(age, fields) {
+    return { ...row, sampledAt: new Date(now - age).toISOString(), ...fields };
+  }
+  const older = sample(2 * 86_400_000);
+  const first = sample(120_000);
+  const second = sample(60_000);
+  appendSamples([older, second, first, sample(30_000, { accountKey: "openai:other" })], root, now);
+
+  const { getToolSampleHistory } = require("../src/tool-quota-service");
+  const query = { tool: "codex", accountKey: row.accountKey, window: "session", changesOnly: true, limit: 1 };
+  const day = getToolSampleHistory({ ...query, range: "24h" }, root);
+  const week = getToolSampleHistory({ ...query, range: "7d" }, root);
+  assert.equal(day.end - day.start, 86_400_000);
+  assert.deepEqual(day.samples.map((s) => s.sampledAt), [first.sampledAt, second.sampledAt]);
+  assert.deepEqual(week.samples.map((s) => s.sampledAt), [older.sampledAt, first.sampledAt, second.sampledAt]);
+});
+
 test("sync shares only recent quota milestones and manual anchors", () => {
   const { quotaSamplesForSync } = require("../src/sync");
   const now = Date.now();

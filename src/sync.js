@@ -813,17 +813,14 @@ function webdavRequest(cfg, method, relPath, body) {
   if (w.username) {
     headers.Authorization = `Basic ${Buffer.from(`${w.username}:${w.password || ""}`).toString("base64")}`;
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
   return fetch(url, {
     method,
     headers,
     body: body === undefined ? undefined : body,
-    signal: controller.signal,
+    signal: AbortSignal.timeout(15000),
   })
     .then((r) => r.text().then((text) => ({ status: r.status, text })))
-    .catch((err) => ({ status: 0, error: String((err && err.message) || err) }))
-    .finally(() => clearTimeout(timer));
+    .catch((err) => ({ status: 0, error: String((err && err.message) || err) }));
 }
 
 async function syncViaWebdav(summary, cfg) {

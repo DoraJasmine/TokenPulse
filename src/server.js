@@ -446,7 +446,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       : peerBucketsByDevice.has(deviceParam) ? [peerBucketsByDevice.get(deviceParam)]
       : [...localBuckets, ...peerBucketsByDevice.values()];
 
-    const hideKey = (hiddenToolsNow || []).slice().sort().join(",");
+    const hideKey = (hiddenToolsNow || []).toSorted().join(",");
     const deviceKey = `${deviceParam === "all" && !peerRecords.length ? "local" : `dev:${deviceParam}:${peerRecords.length}`}|hide:${hideKey}`;
     const cached = ensureAggregates(collected, deviceKey, aggRecords, tool, selectedBuckets, settingsNow);
     const perRange = cached.perRange;
@@ -1072,7 +1072,12 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     } catch (error) {
       return json(res, error.status, { error: error.code, message: error.message });
     }
+    const range = url.searchParams.get("range");
+    if (range !== null && range !== "24h" && range !== "7d") {
+      return json(res, 400, { error: "invalid_range" });
+    }
     const page = getToolSampleHistory({
+      range,
       tool,
       accountKey: url.searchParams.get("accountKey"),
       window: url.searchParams.get("window"),

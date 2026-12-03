@@ -296,7 +296,7 @@ class PricingCatalog {
     this.lookupCache = new Map();
 
     // Expect rows sorted by LENGTH(model_id), rowid just like CC Switch SQLite catalog load.
-    const sorted = [...rows].sort((a, b) => a.model_id.length - b.model_id.length);
+    const sorted = rows.toSorted((a, b) => a.model_id.length - b.model_id.length);
     for (const row of sorted) {
       const modelLower = String(row.model_id || "").toLowerCase();
       if (!modelLower) continue;

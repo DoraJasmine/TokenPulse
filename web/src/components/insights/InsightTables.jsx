@@ -102,11 +102,11 @@ export function InsightTables({
   const safePage = Math.min(page, logPages);
 
   const sortedTools = useMemo(
-    () => [...(tools || [])].sort((a, b) => (b.totalTokens || 0) - (a.totalTokens || 0)),
+    () => (tools || []).toSorted((a, b) => (b.totalTokens || 0) - (a.totalTokens || 0)),
     [tools]
   );
   const sortedModels = useMemo(
-    () => [...(models || [])].sort((a, b) => (b.totalTokens || 0) - (a.totalTokens || 0)),
+    () => (models || []).toSorted((a, b) => (b.totalTokens || 0) - (a.totalTokens || 0)),
     [models]
   );
 

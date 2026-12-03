@@ -4,9 +4,8 @@ const { collect } = require("./collect");
 const { getTool } = require("./tools");
 const { getCodexQuota } = require("./codex-quota");
 const { getAntigravityQuota } = require("./antigravity-quota");
-const { fetchQuota } = require("./quota");
 const { getQuotaIntegration, toolForQuotaProvider } = require("./quota-tool");
-const { listKimiQuotaAccounts } = require("./quota-accounts");
+const { listKimiQuotaAccounts, fetchKimiQuotaForAccount } = require("./quota-accounts");
 const { isDaemonRunning } = require("./daemon-liveness");
 const { loadSettings } = require("./settings");
 const { samplesFromQuota, readSamples, appendSamples, getCheckpoint, setCheckpoint } = require("./quota-estimator-store");
@@ -146,9 +145,10 @@ function startQuotaSampler(cliHome, { intervalMs = 60_000, root, deferToDaemon =
         ensureCodexBackfill(codex.home, root);
         persistQuota(await getCodexQuota(codex.home), "openai", "wham", root);
       }
-      for (const account of listKimiQuotaAccounts(cliHome)) {
+      const settings = loadSettings();
+      for (const account of listKimiQuotaAccounts(cliHome, settings)) {
         try {
-          const kimi = await fetchQuota(account.home, { accountKey: account.accountKey });
+          const kimi = await fetchKimiQuotaForAccount(account, settings);
           persistQuota(kimi, "kimi", "kimi-api", root);
         } catch {
           // One account failure must not block sampling for the others.
