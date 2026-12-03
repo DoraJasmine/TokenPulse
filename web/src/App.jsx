@@ -496,62 +496,65 @@ export default function App() {
         </div>
       </header>
 
-      {page === "home" ? (
-        <HomePage
-          t={t}
-          locale={locale}
-          moneyCfg={moneyCfg}
-          quotaRefreshSignal={quotaRefreshSignal}
-          hiddenQuotaCards={settings.dashboard?.hiddenQuotaCards || []}
-          hiddenTools={settings.dashboard?.hiddenTools || []}
-        />
-      ) : null}
+      {/* Keyed by page so each route fades in on switch (CSS only, see .page-enter). */}
+      <div key={page} className="page-enter">
+        {page === "home" ? (
+          <HomePage
+            t={t}
+            locale={locale}
+            moneyCfg={moneyCfg}
+            quotaRefreshSignal={quotaRefreshSignal}
+            hiddenQuotaCards={settings.dashboard?.hiddenQuotaCards || []}
+            hiddenTools={settings.dashboard?.hiddenTools || []}
+          />
+        ) : null}
 
-      {page === "quota" ? (
-        <QuotaDetailsPage
-          t={t}
-          locale={locale}
-          onSettingsChanged={applySavedSettings}
-          hiddenTools={settings.dashboard?.hiddenTools || []}
-        />
-      ) : null}
+        {page === "quota" ? (
+          <QuotaDetailsPage
+            t={t}
+            locale={locale}
+            onSettingsChanged={applySavedSettings}
+            hiddenTools={settings.dashboard?.hiddenTools || []}
+          />
+        ) : null}
 
-      {page === "prices" ? <PricesPage t={t} locale={locale} onSaved={handlePricingSaved} /> : null}
+        {page === "prices" ? <PricesPage t={t} locale={locale} onSaved={handlePricingSaved} /> : null}
 
-      {page === "tools" ? (
-        <ToolsSettingsPage t={t} onSaved={applySavedSettings} />
-      ) : null}
+        {page === "tools" ? (
+          <ToolsSettingsPage t={t} onSaved={applySavedSettings} />
+        ) : null}
 
-      {page === "sync" ? (
-        <SyncSettingsPage t={t} locale={locale} onSaved={handleSyncSaved} onSynced={handleSyncSaved} />
-      ) : null}
+        {page === "sync" ? (
+          <SyncSettingsPage t={t} locale={locale} onSaved={handleSyncSaved} onSynced={handleSyncSaved} />
+        ) : null}
 
-      {page === "usage" ? (
-        <UsageInsightsPage
-          data={data}
-          settings={settings}
-          moneyCfg={moneyCfg}
-          locale={locale}
-          t={t}
-          loading={loading}
-          error={error}
-          range={range}
-          setRange={setRange}
-          tool={tool}
-          device={device}
-          toolsSel={toolsSel}
-          devicesSel={devicesSel}
-          workspacesSel={workspacesSel}
-          modelsSel={modelsSel}
-          hiddenTools={settings.dashboard?.hiddenTools || []}
-          wsFilter={wsFilter}
-          modelFilter={modelFilter}
-          setWsFilter={setWsFilter}
-          setModelFilter={setModelFilter}
-          setFilterPrefs={setFilterPrefs}
-          loadSummary={loadSummary}
-        />
-      ) : null}
+        {page === "usage" ? (
+          <UsageInsightsPage
+            data={data}
+            settings={settings}
+            moneyCfg={moneyCfg}
+            locale={locale}
+            t={t}
+            loading={loading}
+            error={error}
+            range={range}
+            setRange={setRange}
+            tool={tool}
+            device={device}
+            toolsSel={toolsSel}
+            devicesSel={devicesSel}
+            workspacesSel={workspacesSel}
+            modelsSel={modelsSel}
+            hiddenTools={settings.dashboard?.hiddenTools || []}
+            wsFilter={wsFilter}
+            modelFilter={modelFilter}
+            setWsFilter={setWsFilter}
+            setModelFilter={setModelFilter}
+            setFilterPrefs={setFilterPrefs}
+            loadSummary={loadSummary}
+          />
+        ) : null}
+      </div>
 
       <UpdateDialog
         open={updateDialog}

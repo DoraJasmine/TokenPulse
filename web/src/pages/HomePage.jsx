@@ -22,6 +22,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fetchTools, fetchUsageQuery } from "@/lib/backend";
 import { facetKey, useFacetUsage } from "@/lib/use-facet-usage";
+import { CountUp } from "@/components/motion/CountUp";
 import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "@/format";
 import { TOKEN_TYPE_COLORS } from "@/lib/palette";
 import { fill } from "@/i18n";
@@ -351,10 +352,8 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
     return rows;
   }, [data]);
 
-  const heroText =
-    prefs.metric === "cost"
-      ? fmtMoneyCfg(totals?.cost || 0)
-      : fmtTokensCompact(totals?.totalTokens || 0);
+  const heroValue = prefs.metric === "cost" ? totals?.cost || 0 : totals?.totalTokens || 0;
+  const heroFormat = prefs.metric === "cost" ? fmtMoneyCfg : fmtTokensCompact;
 
   return (
     <div className="space-y-5">
@@ -443,7 +442,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
             <div className="min-w-0 space-y-4">
               <div>
                 <div className="num bg-gradient-to-b from-foreground to-foreground/60 bg-clip-text text-4xl font-bold tracking-tight text-transparent">
-                  {heroText}
+                  <CountUp value={heroValue} format={heroFormat} />
                 </div>
                 <div className="mt-1 t-body text-muted-foreground">
                   {fill(t("homeSessions"), { n: fmtInt(sessionTotal, locale) })}

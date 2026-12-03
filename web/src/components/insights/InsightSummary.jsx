@@ -2,6 +2,7 @@ import React, { useMemo } from "react";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "@/format";
 import { fill } from "@/i18n";
+import { CountUp } from "@/components/motion/CountUp";
 
 /**
  * 洞察页汇总面板：与总览页左侧排行同构——总 token、会话数、
@@ -81,7 +82,7 @@ export function InsightSummary({ t, locale, moneyCfg, rows, sessions, loading = 
   return (
     <div className="flex h-full flex-col">
       <div className="num bg-gradient-to-b from-foreground to-foreground/60 bg-clip-text text-3xl font-bold tracking-tight text-transparent">
-        {fmtTokensCompact(tokenTotal)}
+        <CountUp value={tokenTotal} format={fmtTokensCompact} />
       </div>
       <div className="t-body mt-1 text-muted-foreground">
         {fill(t("homeSessions"), { n: fmtInt(sessionTotal, locale) })}
