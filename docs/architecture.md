@@ -56,7 +56,7 @@
 | --- | --- | --- |
 | 后端 | 纯 Node.js（无 Express），`src/server.js` | 原生 `http.createServer`，路由手写 |
 | 前端 | React 19 + Vite 6 + Tailwind 3 | 源码在 `web/`，构建产物 `dist/` |
-| UI 基建 | Radix UI（Dialog/Select/Tabs/Slot）+ CVA + lucide 图标 + framer-motion | shadcn 风格 |
+| UI 基建 | Radix UI（Dialog/Select/Tabs/Popover/Tooltip/Slot）+ CVA + cmdk（可搜索筛选框）+ lucide 图标 + Kubai Icons（`components/icons.jsx`，导航/操作按钮的悬停动画图标，MIT）+ Motion（仅 `CountUp` 数字过渡，动态 import，不进主包） | shadcn 风格；其余动效为纯 CSS（`pop-in` / `page-in`），尊重 `prefers-reduced-motion` |
 | TOML | `smol-toml` | 读写 Kimi Code 的 `config.toml` |
 | 解压 | `zlib.zstd*`（Node 原生）→ `fzstd`（纯 JS 回退） | Codex `.zst` / dsh `.zstd` |
 | SQLite | `node:sqlite`（**Node 22.13+** 免实验 flag；更早 22.5+ 需 flag）→ `sqlite3` CLI shim 回退 | ZCode 等只读查询 |
@@ -189,7 +189,7 @@
 - `/api/summary` 的聚合缓存 key 含 `scannedAt|deviceKey|tool|hiddenTools`，一次算齐 4 个
   范围 + 热力图；同时返回 7d/30d/1y 热力图与 7d/30d 趋势数据，超过 32 条整体清空。
 - **筛选 / 工具显示（QuerySpec）**：
-  - 会话筛选：`web/src/lib/filter-prefs.js`（`doramonitor_filters_v1`）共享 range/tools/devices/workspaces/models；
+  - 会话筛选：`web/src/lib/filter-prefs.js`（`doramonitor_filters_v1`）共享 range/tools/devices/workspaces/models（自定义区间另存 `customFrom`/`customTo`/`customLiveEnd`，仅洞察页使用）；筛选菜单里各选项的用量数字由 `use-facet-usage.js` 按"忽略自身选择"的口径单独取数；
   - 持久默认排除：`settings.dashboard.hiddenTools`；前端 `buildUsageQueryParams` 与服务端 `resolveRequestToolParam` 对齐；
   - **单设备** `tool=all` → 排除该设备键下隐藏工具；**合并/多设备** → `tool=all` 保留，按 `(device, tool)` 过滤本机与 peer（不可把 `wsl:codex` 误当成全局去掉 Codex）；
   - 显式 `tool=` 覆盖排除；空/`__hidden__` 禁止回落全库。详见 [功能说明 · 工具页](./features.md)。

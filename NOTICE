@@ -9,3 +9,7 @@ The original project and DoraMonitor are distributed under the MIT License.
 The original copyright notice and license are retained in LICENSE.
 DoraMonitor includes substantial changes to supported tools, data collection,
 pricing, synchronization, quota estimation, session management, and the UI.
+
+The web UI bundles animated icons from Kubai Icons (MIT License):
+https://github.com/kubai087/kubai-icons
+Copyright (c) 2026 Kubai087 and the Kubai Icons contributors

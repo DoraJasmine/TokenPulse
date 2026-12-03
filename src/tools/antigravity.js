@@ -6,7 +6,7 @@ const path = require("path");
 const { n, emptyRecord, expandHome, openReadOnly } = require("./base");
 const { costForUsage } = require("../pricing");
 const { loadSettings } = require("../settings");
-const { protoFields, varintField, dataField, timestampMs, durationMs } = require("./protobuf-lite");
+const { varintField, dataField, timestampMs, durationMs } = require("./protobuf-lite");
 
 /**
  * Google Antigravity tool adapter — ONE tool that aggregates every local

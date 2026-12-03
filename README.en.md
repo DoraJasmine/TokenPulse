@@ -93,8 +93,8 @@ doramonitor --help                Show all options
 
 ## Features
 
-- **Overview homepage** (T3 Code style): five time ranges **today / past 24h / 7d / 30d / all** (shared cross-page filters with Insights), cost/token/limits metrics, per-tool ranking (brand icons + cache hit rates), stacked area chart, cache savings, and tokens-by-type bar.
-- **Insights**: multi-select tool/device/workspace/model; heatmap + daily trend (by model or by tool); click a day to filter request/tool/model tables; model-row drill-down and CSV export.
+- **Overview homepage** (T3 Code style): six time ranges **today / past 24h / 7d / 14d / 30d / all** (shared cross-page filters with Insights), cost/token/limits metrics, per-tool ranking (brand icons + cache hit rates), stacked area chart, cache savings, and tokens-by-type bar.
+- **Insights**: multi-select tool/device/workspace/model (searchable comboboxes); **custom time range** (start/end date + time to the minute, month calendar, "end time follows now"); heatmap + daily trend (by model or by tool); click a day to filter request/tool/model tables; model-row drill-down and CSV export.
 - **Chart window capped at 90 local calendar days**: on “all”, heat/trend show the latest 90 days; KPIs, tables, and overview totals stay full-history.
 - Input, output, cache-read, and cache-write tokens with per-model cache hit rates.
 - Official-price links, custom prices, USD/CNY display, and a single internal CNY ledger.

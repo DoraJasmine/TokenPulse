@@ -4,6 +4,28 @@
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-03
+
+### 新增
+
+- **洞察页自定义时间区间**：时间筛选新增「自定义」——起止日期 + 时间（精确到分钟）、月历点选、预设快捷按钮、「结束时间跟随当前时刻」。窗口语义 `[from, to)`，终点超出现在自动收敛，起点在未来或起止倒置会提示且无法确定；≤48 小时的窗口趋势图按小时。汇总、趋势、三表、请求日志、模型明细、筛选菜单用量和对端工作区全部使用同一窗口。
+- **近 14 天**预设（总览与洞察均可用）。
+- **API**：`/api/usage/query` 与 `/api/usage/peer-workspaces` 支持 `from` / `to`（epoch ms）；`/api/summary` 支持 `range=14d`（见 [docs/api.md](docs/api.md)）。
+- **可搜索筛选框**：设备/工具/工作区/模型的多选改为 cmdk + Popover 组合框，支持搜索与键盘操作；选项旁的用量数字不再随当前选择消失（按"忽略自身选择"的口径单独取数）。
+- **额度剩余趋势图**与采样记录；Kimi API key 额度落盘采样。
+- **动效**：总览/洞察的大数字 count-up 过渡、页面切换淡入（均尊重 `prefers-reduced-motion`；Motion 动态加载，不进主包）。
+- **Kubai 动画图标**：导航与操作按钮改用 Kubai Icons 线性动画图标（悬停触发，MIT），集中在 `web/src/components/icons.jsx`。
+
+### 修复
+
+- Select / Tooltip 入场动画引用了不存在的 keyframes，现改为真实定义。
+- 额度采样器的模块引用错误；`.gitattributes` 强制 `*.sh` 使用 LF，避免 Windows 检出后脚本无法执行。
+- 清理多处未使用的导入与临时文件。
+
+### 说明
+
+- 前端依赖（含 `kubai-icons-react`、`motion`、`cmdk`）均为 devDependencies，构建时打进 `dist/`；`npm install -g doramonitor` 不会额外安装它们。
+
 ## [2.5.0] - 2026-11-30
 
 ### 新增

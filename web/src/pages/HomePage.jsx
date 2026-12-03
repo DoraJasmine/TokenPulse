@@ -2,15 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ProviderAreaChart } from "@/components/usage/ProviderAreaChart";
 import { ShareBar } from "@/components/usage/ShareBar";
 import { ProviderMark } from "@/components/usage/ProviderMark";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   Table,
   TableBody,

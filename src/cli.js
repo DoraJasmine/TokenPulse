@@ -18,7 +18,6 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { collect } = require("./collect");
-const { toolMeta } = require("./tools/base");
 const { daemonPidFile, processIsRunning } = require("./daemon-liveness");
 const { loadSettings, toDisplay } = require("./settings");
 

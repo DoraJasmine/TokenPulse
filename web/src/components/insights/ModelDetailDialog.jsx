@@ -11,8 +11,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge";
 import { fetchUsageQuery, fetchUsageRecords } from "@/lib/backend";
 import { fmtInt, fmtMoney, fmtPct, fmtTime, fmtTokens } from "@/format";
-import { modelLabel } from "@/lib/labels";
-
 /**
  * FR-12 单模型明细弹层:当前范围内该模型的汇总、按日趋势与全历史逐请求分页。
  */

@@ -30,7 +30,6 @@ const { rateKeyFor, priceForCell, RATE_KEYS, cellCostCny } = require("./pricing"
 const { dayKey, timingAverages } = require("./aggregate");
 const { normalizeWorkspace } = require("./workspaces");
 const { validateRecord } = require("./record-schema");
-const { loadSettings } = require("./settings");
 const { assumedCacheModelKeys, rewriteCellAssumedCache } = require("./assumed-cache");
 
 function tryRequireSqlite() {
