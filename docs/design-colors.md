@@ -48,7 +48,7 @@
 | `antigravity` | `#1A73E8` | |
 | `omp` | `#D946EF` | |
 | `cursor` | `#E8710A` | |
-| `minimax-code` | `#E11D48` | |
+| `minimax-code` | `#E2167F` | MiniMax 品牌渐变起点 |
 
 总览 / 洞察折线：**图例色 = 面积/描边色**；非堆叠默认、堆叠可选。
 

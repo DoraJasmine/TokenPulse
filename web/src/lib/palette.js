@@ -16,7 +16,7 @@ export const TOOL_COLORS = {
   antigravity: "#1A73E8",
   omp: "#D946EF",
   cursor: "#E8710A",
-  "minimax-code": "#E11D48",
+  "minimax-code": "#E2167F",
 };
 
 /** 图表系列回退（模型名等非工具 id）— Cornflower chart-1..5 派生 + 辅助色 */

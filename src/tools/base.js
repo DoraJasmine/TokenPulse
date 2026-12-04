@@ -28,7 +28,7 @@ const TOOL_META = {
   antigravity: { label: "Antigravity", color: "#1A73E8" },
   omp: { label: "Oh My Pi", color: "#D946EF" },
   cursor: { label: "Cursor", color: "#E8710A" },
-  "minimax-code": { label: "MiniMax Code", color: "#E11D48" },
+  "minimax-code": { label: "MiniMax Code", color: "#E2167F" },
 };
 
 function toolMeta(id) {
