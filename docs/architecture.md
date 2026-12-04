@@ -15,6 +15,7 @@
  │  Antigravity      ~/.gemini/{antigravity,antigravity-cli}/conversations │
  │  dsh              ~/.dsh/sessions/**  (.jsonl.zstd 多帧)               │
  │  Cursor           cursor.com 账号用量接口（登录态解密，仅 Win）         │
+ │  MiniMax Code     ~/.minimax/v2/sqlite/runtime-state.sqlite（只读）   │
  └──────────────────────────────┬────────────────────────────────────────┘
                                 │ tools/*.scan(home)  只读元数据
                                 ▼
@@ -80,6 +81,7 @@
 | `tools/base.js` | ~170 | 共享基础：记录形状、工具元数据、home 展开、SQLite 后端 |
 | `tools/kimi-code.js` | ~240 | Kimi Code：wire.jsonl 解析、fork 去重、tool.call 事件 |
 | `tools/zcode.js` | ~140 | ZCode：SQLite `model_usage` 表 → 记录 |
+| `tools/minimax-code.js` | ~180 | MiniMax Code：`local_runtime_token_usage` 逐请求，不含额度 |
 | `tools/codex.js` | ~310 | Codex：rollout 文件（含 zst）、response_id 去重、rate_limits 快照 |
 | `tools/claude-code.js` | ~170 | Claude Code：projects/*.jsonl、message.id 去重 |
 | `tools/dsh.js` | ~230 | dsh：多帧 zstd、session 头、message.id 去重 |

@@ -101,6 +101,7 @@ DoraMonitor 有三类配置：**自身设置**（`~/.doramonitor/config.json`）
 | `ANTIGRAVITY_INCLUDE_WSL` | Antigravity | 设为 `1` 时即使 WSL 对端已上报仍强制扫描 `\\wsl.localhost` |
 | `PI_CODING_AGENT_DIR` | Oh My Pi | `~/.omp/agent`（回退 `~/.pi/agent`） |
 | `CURSOR_HOME` | Cursor | Windows `%APPDATA%\Cursor` |
+| `MINIMAX_DATA_DIR` | MiniMax Code | `~/.minimax`（未设置时再看 `MAVIS_DATA_DIR`） |
 
 Kimi 数据目录的完整优先级（`paths.js`）：
 

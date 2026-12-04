@@ -11,6 +11,7 @@ const dsh = require("./dsh");
 const omp = require("./omp");
 const cursor = require("./cursor");
 const antigravity = require("./antigravity");
+const minimaxCode = require("./minimax-code");
 
 /**
  * Tool registry.
@@ -19,7 +20,7 @@ const antigravity = require("./antigravity");
  * Adding a tool = adding a module here; aggregation, pricing, and UI consume
  * the registry without knowing tool internals.
  */
-const TOOLS = [kimiCode, zcode, codex, claudeCode, dsh, omp, cursor, antigravity];
+const TOOLS = [kimiCode, zcode, codex, claudeCode, dsh, omp, cursor, antigravity, minimaxCode];
 
 /** Resolve each tool's data home and availability. */
 function listTools() {

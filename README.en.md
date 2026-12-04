@@ -22,6 +22,7 @@
 | ZCode | `~/.zcode/cli/db/db.sqlite` | Tokens, estimated cost |
 | dsh | `~/.dsh/sessions/**` | Tokens and cost |
 | Cursor | cursor.com account usage API (local Cursor sign-in) | Tokens (account-level daily totals only; Windows) |
+| MiniMax Code | `~/.minimax/v2/sqlite/runtime-state.sqlite` (`MINIMAX_DATA_DIR`) | Tokens, cost, per request |
 
 Missing tools are reported as unavailable without preventing other tools from loading. SQLite databases are opened read-only.
 

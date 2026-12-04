@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **MiniMax Code**：只读 `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runtime_token_usage`，一行一条请求（新鲜输入、输出含思考 token、缓存读写、工作区、耗时与首字）。模型按官方价目计价，补上 MiniMax-M4。不采集额度。
+
 ## [2.6.0] - 2026-12-03
 
 ### 新增

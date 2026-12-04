@@ -22,6 +22,7 @@
 | ZCode | `~/.zcode/cli/db/db.sqlite` | Token、费用 |
 | dsh | `~/.dsh/sessions/**` | Token、费用 |
 | Cursor | cursor.com 账号用量接口（本机 Cursor 登录态） | Token（仅账号级每日总量，需 Windows） |
+| MiniMax Code | `~/.minimax/v2/sqlite/runtime-state.sqlite`（`MINIMAX_DATA_DIR`） | Token、费用、逐请求 |
 
 某个工具不存在或数据损坏时，不影响其他工具。SQLite 均以只读方式打开。
 

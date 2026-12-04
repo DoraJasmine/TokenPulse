@@ -63,7 +63,7 @@ K: 12.3M ¥45.60 2.10x 命中:87% | Z: 3.1M ¥2.20 | codex: 1.2M ¥8.00
 ### 渲染细节
 
 - 每工具一段：`<短标签>: <tokens> <费用> [<credits>] [<杠杆>x] [命中:<pct>%]`。
-  短标签映射：kimi-code→`K`、zcode→`Z`、claude-code→`CC`、dsh→`dsh`；
+  短标签映射：kimi-code→`K`、zcode→`Z`、claude-code→`CC`、dsh→`dsh`、minimax-code→`MM`；
   codex 无缩写，显示原 id。
 - 货币符号优先级：CLI flag > settings.currencySymbol >
   `~/.kimi-code/kimi-status.toml` 的 `currency_symbol` > `"$"`。

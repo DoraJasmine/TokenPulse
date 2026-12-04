@@ -555,11 +555,22 @@ const QWEN_PRICES = [
 ];
 
 /**
- * MiniMax list prices, used by QoderCN's "mmodel" code. M3 uses the official
- * China rate (CNY); M2.7 retains the published international USD rate.
- * Source: https://platform.minimaxi.com/document/Price
+ * MiniMax list prices. M4 and M3.1-Flash are the current international USD
+ * rates (https://platform.minimax.io/docs/pricing/overview). M3 keeps the
+ * published China CNY rate; M2.x keep their published international USD rates
+ * (https://platform.minimaxi.com/document/Price). Cache-write is omitted where
+ * the price page only meters cache reads.
  */
 const MINIMAX_PRICES = [
+  {
+    id: "minimax-m4",
+    patterns: [/^minimax[-_ ]?m4$/i],
+    cacheHit: 0.05,
+    input: 0.8,
+    output: 3.1,
+    context: 1_000_000,
+    currency: "USD",
+  },
   {
     id: "minimax-m3.1-flash",
     patterns: [/^minimax[-_ ]?m3\.1[-_ ]?flash$/i],
@@ -1659,6 +1670,7 @@ function priceSourceUrl(p) {
   if (ZHIPU_PRICES.includes(p)) return "https://docs.bigmodel.cn/cn/guide/models";
   if (GOOGLE_PRICES.includes(p)) return "https://ai.google.dev/gemini-api/docs/pricing";
   if (QWEN_PRICES.includes(p)) return "https://www.alibabacloud.com/help/en/model-studio/model-pricing";
+  if (p.id === "minimax-m4" || p.id === "minimax-m3.1-flash") return "https://platform.minimax.io/docs/pricing/overview";
   if (MINIMAX_PRICES.includes(p)) return "https://platform.minimaxi.com/document/Price";
   if (p.id === "hy3" || p.id === "hy4") return `https://models.dev/models/tencent/${p.id}`;
   if (p.id.startsWith("step-")) return "https://platform.stepfun.com/";

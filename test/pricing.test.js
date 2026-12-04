@@ -261,6 +261,12 @@ describe("pricing", () => {
     assert.equal(prices.find((p) => p.id === "qwen3.6-flash").output, 1.5 * 7.2);
     assert.equal(prices.find((p) => p.id === "qwen3.5-plus").input, 0.4 * 7.2);
     assert.equal(prices.find((p) => p.id === "qwen3.5-plus").output, 2.4 * 7.2);
+    const minimaxM4 = prices.find((p) => p.id === "minimax-m4");
+    assert.equal(minimaxM4.nativeCurrency, "USD");
+    assert.equal(minimaxM4.input, 0.8 * 7.2);
+    assert.equal(minimaxM4.cacheHit, 0.05 * 7.2);
+    assert.equal(minimaxM4.output, 3.1 * 7.2);
+    assert.equal(minimaxM4.sourceUrl, "https://platform.minimax.io/docs/pricing/overview");
     const minimaxM3 = prices.find((p) => p.id === "minimax-m3");
     assert.equal(minimaxM3.nativeCurrency, "CNY");
     assert.equal(minimaxM3.input, 2.1);
