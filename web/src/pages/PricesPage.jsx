@@ -38,8 +38,9 @@ import { fill } from "@/i18n";
  *   first, then substring, longest pattern wins; blank components inherit
  *   the official row).
  * - Online update: search the models.dev catalog (7584 priced entries) and
- *   import any entry as a custom price row. Catalog costs are USD per 1M
- *   tokens at each provider ENTRY — the provider column says which.
+ *   import any entry as a custom price row. Catalog costs arrive as USD per
+ *   1M tokens at each provider ENTRY; the table and the import follow the
+ *   page currency setting (CNY multiplies by the FX rate).
  */
 
 const EMPTY_ROW = { model: "", input: "", cacheHit: "", output: "", currency: "CNY" };
@@ -48,6 +49,16 @@ function toNum(v) {
   if (v === "" || v === null || v === undefined) return null;
   const n = Number(v);
   return Number.isFinite(n) && n >= 0 ? n : NaN;
+}
+
+/** models.dev costs are USD/1M; convert for display/import when the page is CNY. */
+function catalogAmount(usd, currency, fxRate) {
+  const n = Number(usd);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  if (currency !== "CNY") return n;
+  const fx = Number(fxRate);
+  const rate = Number.isFinite(fx) && fx > 0 ? fx : 6.67;
+  return Math.round(n * rate * 1000) / 1000;
 }
 
 export function PricesPage({ t, locale, onSaved }) {
@@ -224,10 +235,10 @@ export function PricesPage({ t, locale, onSaved }) {
         ...kept,
         {
           model: entry.modelId,
-          input: entry.input,
-          cacheHit: entry.cacheRead,
-          output: entry.output,
-          currency: "USD",
+          input: catalogAmount(entry.input, currency, fxRate),
+          cacheHit: catalogAmount(entry.cacheRead, currency, fxRate),
+          output: catalogAmount(entry.output, currency, fxRate),
+          currency,
         },
       ];
     });
@@ -368,9 +379,9 @@ export function PricesPage({ t, locale, onSaved }) {
                       <TableCell className="text-xs text-muted-foreground">
                         {p.providerName}
                       </TableCell>
-                      <TableCell className="text-right num">{fmtMoney(p.input, { currency: "USD", symbol: "$" })}</TableCell>
-                      <TableCell className="text-right num">{fmtMoney(p.cacheRead, { currency: "USD", symbol: "$" })}</TableCell>
-                      <TableCell className="text-right num">{fmtMoney(p.output, { currency: "USD", symbol: "$" })}</TableCell>
+                      <TableCell className="text-right num">{fmtMoney(catalogAmount(p.input, currency, fxRate), moneyCfg)}</TableCell>
+                      <TableCell className="text-right num">{fmtMoney(catalogAmount(p.cacheRead, currency, fxRate), moneyCfg)}</TableCell>
+                      <TableCell className="text-right num">{fmtMoney(catalogAmount(p.output, currency, fxRate), moneyCfg)}</TableCell>
                       <TableCell>
                         <Button
                           variant="ghost"

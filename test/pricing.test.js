@@ -483,7 +483,7 @@ describe("pricing", () => {
       ["composer-2.5-fast", 3 * 7.2, 15 * 7.2, false]);
 
     const glm54 = matchPrice("glm-5.4", { fxRate: 7.2 });
-    assert.deepEqual([glm54.id, glm54.input, glm54.output, glm54.estimated], ["glm-5.4", 8, 28, true]);
+    assert.deepEqual([glm54.id, glm54.input, glm54.cacheHit, glm54.output, glm54.estimated], ["glm-5.4", 8, 2, 28, false]);
     const glm53x = matchPrice("glm-5.3-flashx", { fxRate: 7.2 });
     assert.deepEqual([glm53x.id, glm53x.input, glm53x.output, glm53x.estimated], ["glm-5.3-flashx", 2, 7, false]);
     const glm47 = matchPrice("glm-4.7", { fxRate: 7.2 });

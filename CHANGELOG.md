@@ -7,6 +7,12 @@
 ### 新增
 
 - **MiniMax Code**：只读 `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runtime_token_usage`，一行一条请求（新鲜输入、输出含思考 token、缓存读写、工作区、耗时与首字）。模型按官方价目计价，补上 MiniMax-M4。不采集额度。
+- **CC Switch 桥接**：`minimax-code` → `app_type=mcode`。
+
+### 变更
+
+- **联网更新价目**：目录查询结果与导入金额跟随本页货币设置；CNY 时按汇率把 models.dev 的 USD/百万 tokens 换算后再显示/写入。
+- **GLM-5.4**：官方按量价已发布（¥8 / ¥28 / ¥2），去掉估算标记。
 
 ## [2.6.0] - 2026-12-03
 

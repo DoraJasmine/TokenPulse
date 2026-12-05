@@ -329,9 +329,8 @@ const GOOGLE_PRICES = [
  */
 const ZHIPU_PRICES = [
   {
-    // Released 2026-11-23 (Loop Transformer flagship). Pay-as-you-go Model API
-    // pending public price sheet; billed via Coding Plan (~GLM-5.3 credits) and
-    // Tencent Token Plan (¥8 / ¥28 / ¥2), so flagged estimated until published.
+    // Official BigModel list price (published 2026-12-02): same as GLM-5.3.
+    // https://docs.bigmodel.cn/cn/guide/start/pricing
     id: "glm-5.4",
     patterns: [/glm[-_. ]?5[.-]4/i],
     cacheHit: 2.0,
@@ -339,7 +338,6 @@ const ZHIPU_PRICES = [
     input: 8.0,
     output: 28.0,
     context: 1_000_000,
-    estimated: true,
     currency: "CNY",
   },
   {
@@ -1667,7 +1665,7 @@ function priceSourceUrl(p) {
   if (CURSOR_PRICES.includes(p)) return "https://cursor.com/docs/models";
   if (p.offPeakMultiplier) return "https://api-docs.deepseek.com/quick_start/pricing/";
   if (CLAUDE_PRICES.includes(p)) return "https://platform.claude.com/docs/en/docs/about-claude/models/overview";
-  if (ZHIPU_PRICES.includes(p)) return "https://docs.bigmodel.cn/cn/guide/models";
+  if (ZHIPU_PRICES.includes(p)) return "https://docs.bigmodel.cn/cn/guide/start/pricing";
   if (GOOGLE_PRICES.includes(p)) return "https://ai.google.dev/gemini-api/docs/pricing";
   if (QWEN_PRICES.includes(p)) return "https://www.alibabacloud.com/help/en/model-studio/model-pricing";
   if (p.id === "minimax-m4" || p.id === "minimax-m3.1-flash") return "https://platform.minimax.io/docs/pricing/overview";
