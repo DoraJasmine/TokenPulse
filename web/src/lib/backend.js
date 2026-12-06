@@ -241,6 +241,43 @@ export async function fetchTools() {
   return httpJson("/api/tools");
 }
 
+/** GET /api/mcp — local MCP hub matrix */
+export async function fetchMcpHub() {
+  return httpJson("/api/mcp");
+}
+
+/** POST /api/mcp — upsert one MCP server (optional live apply) */
+export async function saveMcpServer(server, { apply = true } = {}) {
+  return httpJson("/api/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ server, apply }),
+  });
+}
+
+/** POST /api/mcp/delete */
+export async function deleteMcpServer(id, { apply = true } = {}) {
+  return httpJson("/api/mcp/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, apply }),
+  });
+}
+
+/** POST /api/mcp/import — pull from live app configs */
+export async function importMcpFromApps(apps = null) {
+  return httpJson("/api/mcp/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ apps }),
+  });
+}
+
+/** POST /api/mcp/apply — rewrite live configs from hub matrix */
+export async function applyMcpMatrix() {
+  return httpJson("/api/mcp/apply", { method: "POST" });
+}
+
 /** GET /api/sessions or invoke list_sessions */
 export async function fetchSessions(home, status = "active", workspace = null) {
   const invoke = await getInvoke();

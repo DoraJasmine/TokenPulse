@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Network, Puzzle, Server, Shield, Tags, Wrench } from "@/components/icons";
 import { PricesPage } from "@/pages/PricesPage";
+import McpSettingsPanel from "@/pages/McpSettingsPanel";
 import PrivacySettingsPanel from "@/pages/PrivacySettingsPanel";
 import SyncSettingsPage from "@/pages/SyncSettingsPage";
 import ToolsSettingsPage from "@/pages/ToolsSettingsPage";
@@ -26,7 +27,7 @@ function sectionFromHash() {
 }
 
 /**
- * Unified settings: prices / tools / sync / privacy; MCP / Skills placeholders.
+ * Unified settings: prices / tools / sync / privacy / MCP; Skills placeholder.
  */
 export function SettingsPage({
   t,
@@ -78,6 +79,8 @@ export function SettingsPage({
     );
   } else if (section === "privacy") {
     body = <PrivacySettingsPanel t={t} />;
+  } else if (section === "mcp") {
+    body = <McpSettingsPanel t={t} />;
   } else {
     body = (
       <Card>
