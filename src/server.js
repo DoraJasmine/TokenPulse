@@ -45,6 +45,7 @@ const { resolveQuotaTool } = require("./quota-tool");
 const { getToolQuota, getToolCapacityHistory, getToolSampleHistory, runToolCalibration, listToolQuotaAccounts } = require("./tool-quota-service");
 const { loadSettings, saveSettings, toDisplay } = require("./settings");
 const { authorizeSessionAccess, sessionNodeView, newToken, isLocalCaller } = require("./session-node");
+const mcpHub = require("./mcp-hub");
 const { runSync, peerRecordsCached, peerRequestRecordsCached, syncEnabled, syncConfigured, readSyncState, loadCachedPeers, peerWorkspaceSummaries, peerWsIdentityStats } = require("./sync");
 const { runBridge, bridgeStatus } = require("./ccswitch-bridge");
 const { toolMeta } = require("./tools/base");
@@ -1239,6 +1240,58 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     }
     const result = runBridge({ force: false });
     return json(res, result.ok ? 200 : 409, result);
+  }
+
+  // --- MCP hub (local multi-app matrix; adapters ported from CC Switch) ---
+  if (url.pathname === "/api/mcp" && req.method === "GET") {
+    return json(res, 200, mcpHub.list());
+  }
+
+  if (url.pathname === "/api/mcp" && req.method === "POST") {
+    try {
+      const body = await readBody(req);
+      const out = mcpHub.upsert(body.server || body, { apply: body.apply !== false });
+      return json(res, 200, out);
+    } catch (err) {
+      const status = err.code === "mcp_validation" ? 400 : 500;
+      return json(res, status, { error: err.code || "error", message: String(err.message || err) });
+    }
+  }
+
+  if (url.pathname === "/api/mcp/delete" && req.method === "POST") {
+    try {
+      const body = await readBody(req);
+      const id = String(body.id || "").trim();
+      if (!id) return json(res, 400, { error: "id_required" });
+      const out = mcpHub.remove(id, { apply: body.apply !== false });
+      return json(res, 200, out);
+    } catch (err) {
+      const status = err.code === "mcp_not_found" ? 404 : 500;
+      return json(res, status, { error: err.code || "error", message: String(err.message || err) });
+    }
+  }
+
+  if (url.pathname === "/api/mcp/import" && req.method === "POST") {
+    try {
+      const body = await readBody(req);
+      const out = mcpHub.importFromApps({ apps: Array.isArray(body.apps) ? body.apps : null });
+      return json(res, 200, out);
+    } catch (err) {
+      return json(res, 500, { error: err.code || "error", message: String(err.message || err) });
+    }
+  }
+
+  if (url.pathname === "/api/mcp/apply" && req.method === "POST") {
+    try {
+      const out = mcpHub.applyAll();
+      return json(res, 200, out);
+    } catch (err) {
+      return json(res, 500, { error: err.code || "error", message: String(err.message || err) });
+    }
+  }
+
+  if (url.pathname === "/api/mcp/manifest" && req.method === "GET") {
+    return json(res, 200, mcpHub.sanitizeForSync());
   }
 
   // --- Session management (workspace-isolated) ---
