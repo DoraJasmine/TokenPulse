@@ -9,9 +9,11 @@ const fs = require("fs");
 const path = require("path");
 const claudeTool = require("../tools/claude-code");
 const { PREVIEW_MAX_MESSAGES, pushPreviewMessage } = require("./preview-util");
+const { pickSessionTitle, truncateTitle } = require("./meta-util");
 
 const id = "claude-code";
 const label = "Claude Code";
+const META_SCAN_MAX_LINES = 800;
 
 function defaultHome() {
   return claudeTool.defaultHome();
@@ -57,11 +59,79 @@ function listTranscriptFiles(root) {
   return out;
 }
 
+function extractText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
+  }
+  return parts.join("\n");
+}
+
+/** ASV-style custom title + first user message (see append_custom_title /jsonl parser). */
+function extractTranscriptMeta(text, sessionId) {
+  let customTitle = null;
+  let firstUserText = null;
+  let lines = 0;
+
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    lines += 1;
+    if (lines > META_SCAN_MAX_LINES) break;
+
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      continue;
+    }
+
+    const type = obj.type;
+    if (type === "custom-title" || type === "custom_title") {
+      const t =
+        (typeof obj.title === "string" && obj.title) ||
+        (typeof obj.customTitle === "string" && obj.customTitle) ||
+        (typeof obj.data?.title === "string" && obj.data.title) ||
+        "";
+      if (t.trim()) customTitle = t.trim();
+      continue;
+    }
+
+    if (type === "queue-operation" && obj.operation === "set_title") {
+      const t = typeof obj.title === "string" ? obj.title : "";
+      if (t.trim()) customTitle = t.trim();
+      continue;
+    }
+
+    if (typeof obj.displayTitle === "string" && obj.displayTitle.trim() && !customTitle) {
+      customTitle = obj.displayTitle.trim();
+    }
+
+    const msg = obj.message || obj;
+    const role = msg.role || (type === "user" ? "user" : null);
+    if (role === "user") {
+      const raw = extractText(msg.content);
+      if (raw.trim() && firstUserText == null) firstUserText = raw.trim();
+    }
+  }
+
+  const title = pickSessionTitle({
+    customTitle,
+    firstUserText,
+    fallbackId: sessionId,
+  });
+
+  return { title, customTitle, firstUserText };
+}
+
 function list(options = {}) {
   const home = options.home || defaultHome();
   if (!isAvailable(home)) {
     return { tool: id, home, sessions: [], workspaces: [], available: false };
   }
+  const workspaceFilter = options.workspace || null;
   const root = path.join(home, "projects");
   const files = listTranscriptFiles(root);
   const sessions = [];
@@ -69,6 +139,7 @@ function list(options = {}) {
 
   for (const file of files) {
     const projectDir = path.basename(path.dirname(file));
+    if (workspaceFilter && projectDir !== workspaceFilter) continue;
     const sessionId = path.basename(file, ".jsonl");
     let st;
     try {
@@ -77,6 +148,15 @@ function list(options = {}) {
       continue;
     }
     const projectPath = decodeProjectDir(projectDir);
+
+    let title = sessionId;
+    try {
+      const text = fs.readFileSync(file, "utf8");
+      title = extractTranscriptMeta(text, sessionId).title;
+    } catch {
+      /* stat-only fallback */
+    }
+
     if (!workspaceMap.has(projectDir)) {
       workspaceMap.set(projectDir, {
         id: projectDir,
@@ -92,7 +172,7 @@ function list(options = {}) {
     sessions.push({
       tool: id,
       id: sessionId,
-      title: sessionId,
+      title,
       projectPath,
       updatedAt: new Date(st.mtimeMs).toISOString(),
       createdAt: new Date(st.birthtimeMs || st.mtimeMs).toISOString(),
@@ -113,17 +193,6 @@ function list(options = {}) {
     workspaces: [...workspaceMap.values()],
     sessions,
   };
-}
-
-function extractText(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const parts = [];
-  for (const block of content) {
-    if (!block || typeof block !== "object") continue;
-    if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
-  }
-  return parts.join("\n");
 }
 
 function preview(options = {}) {
@@ -151,6 +220,8 @@ function preview(options = {}) {
   } catch {
     text = "";
   }
+  const meta = extractTranscriptMeta(text, sessionId);
+
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
     if (messages.length >= PREVIEW_MAX_MESSAGES) {
@@ -188,7 +259,7 @@ function preview(options = {}) {
     home,
     id: sessionId,
     workspaceId,
-    title: sessionId,
+    title: meta.title,
     projectPath: decodeProjectDir(workspaceId),
     status: "active",
     createdAt: st ? new Date(st.birthtimeMs || st.mtimeMs).toISOString() : null,
@@ -212,4 +283,5 @@ module.exports = {
   list,
   preview,
   supportsWrite,
+  extractTranscriptMeta,
 };

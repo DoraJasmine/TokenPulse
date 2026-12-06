@@ -12,9 +12,17 @@ const {
   PREVIEW_MAX_MESSAGES,
   pushPreviewMessage,
 } = require("./preview-util");
+const {
+  baseName,
+  encodeProjectDirId,
+  normalizeProjectPath,
+  pickSessionTitle,
+} = require("./meta-util");
 
 const id = "codex";
 const label = "Codex";
+const UNROOTED_WORKSPACE = "__codex_unrooted__";
+const META_SCAN_MAX_LINES = 800;
 
 const ROLLOUT_SUFFIXES = [".jsonl.zst", ".jsonl.zstd", ".jsonl"];
 
@@ -90,12 +98,110 @@ function readRolloutText(file) {
   return fs.readFileSync(file, "utf8");
 }
 
+function rolloutUserText(obj) {
+  if (!obj || typeof obj !== "object") return "";
+  if (obj.type === "response_item") {
+    const p = obj.payload || {};
+    if (p.type === "message" && p.role === "user") {
+      const raw = p.content;
+      if (typeof raw === "string") return raw;
+      if (Array.isArray(raw)) {
+        return raw
+          .map((c) => (c && typeof c === "object" ? c.text || c.content || "" : ""))
+          .filter(Boolean)
+          .join("\n");
+      }
+    }
+    return "";
+  }
+
+  const kind = obj.type || obj.payload?.type;
+  if (kind === "user_message" || obj.payload?.type === "user_message") {
+    const payload = obj.payload || obj;
+    const raw = payload.message || payload.text || payload.content || "";
+    return typeof raw === "string" ? raw : "";
+  }
+  return "";
+}
+
+/**
+ * Scan rollout head for cwd/title (turn_context + session_meta + first user turn).
+ * Mirrors src/tools/codex.js turn_context handling.
+ */
+function extractRolloutMeta(text, fallbackId) {
+  let lastCwd = null;
+  let firstUserText = null;
+  let customTitle = null;
+  let lines = 0;
+
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    lines += 1;
+    if (lines > META_SCAN_MAX_LINES) break;
+
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      continue;
+    }
+
+    if (obj.type === "session_meta") {
+      const p = obj.payload || {};
+      if (p.cwd) lastCwd = String(p.cwd);
+      if (typeof p.title === "string" && p.title.trim()) customTitle = p.title.trim();
+      continue;
+    }
+
+    if (obj.type === "turn_context") {
+      const p = obj.payload || {};
+      if (p.cwd) lastCwd = String(p.cwd);
+      continue;
+    }
+
+    const userText = rolloutUserText(obj);
+    if (userText.trim() && firstUserText == null) firstUserText = userText.trim();
+
+    if (!customTitle && obj.type === "event_msg") {
+      const p = obj.payload || {};
+      if (typeof p.title === "string" && p.title.trim()) customTitle = p.title.trim();
+    }
+  }
+
+  const projectPath = normalizeProjectPath(lastCwd);
+  const workspaceId = projectPath
+    ? encodeProjectDirId(projectPath) || UNROOTED_WORKSPACE
+    : UNROOTED_WORKSPACE;
+
+  const title = pickSessionTitle({
+    customTitle,
+    firstUserText,
+    fallbackId: fallbackId,
+  });
+
+  return { title, projectPath, workspaceId };
+}
+
+function workspaceEntry(workspaceId, projectPath) {
+  const name = projectPath ? baseName(projectPath) || projectPath : workspaceId;
+  return {
+    id: workspaceId,
+    name,
+    root: projectPath,
+    tool: id,
+    activeCount: 0,
+    archivedCount: 0,
+    empty: false,
+  };
+}
+
 function list(options = {}) {
   const home = options.home || defaultHome();
   if (!isAvailable(home)) {
     return { tool: id, home, sessions: [], workspaces: [], available: false };
   }
   const statusFilter = options.status || "active";
+  const workspaceFilter = options.workspace || null;
   const files = listRolloutFiles(home);
   const sessions = [];
   const workspaceMap = new Map();
@@ -113,33 +219,33 @@ function list(options = {}) {
       continue;
     }
     const sid = rolloutId(file);
-    // Group by day folder when present: sessions/YYYY/MM/DD/...
-    const rel = path.relative(home, path.dirname(file));
-    const workspaceId = rel.split(path.sep).slice(0, 4).join("/") || "sessions";
-    if (!workspaceMap.has(workspaceId)) {
-      workspaceMap.set(workspaceId, {
-        id: workspaceId,
-        name: workspaceId,
-        root: null,
-        tool: id,
-        activeCount: 0,
-        archivedCount: 0,
-        empty: false,
-      });
+
+    let meta = { title: sid, projectPath: null, workspaceId: UNROOTED_WORKSPACE };
+    try {
+      const text = readRolloutText(file);
+      meta = extractRolloutMeta(text, sid);
+    } catch {
+      /* keep stat-only fallback */
     }
-    const ws = workspaceMap.get(workspaceId);
+
+    if (workspaceFilter && meta.workspaceId !== workspaceFilter) continue;
+
+    if (!workspaceMap.has(meta.workspaceId)) {
+      workspaceMap.set(meta.workspaceId, workspaceEntry(meta.workspaceId, meta.projectPath));
+    }
+    const ws = workspaceMap.get(meta.workspaceId);
     if (status === "active") ws.activeCount += 1;
     else ws.archivedCount += 1;
 
     sessions.push({
       tool: id,
       id: sid,
-      title: sid,
-      projectPath: null,
+      title: meta.title,
+      projectPath: meta.projectPath,
       updatedAt: new Date(st.mtimeMs).toISOString(),
       createdAt: new Date(st.birthtimeMs || st.mtimeMs).toISOString(),
       status,
-      workspaceId,
+      workspaceId: meta.workspaceId,
       bytes: st.size,
       files: 1,
       home,
@@ -191,6 +297,8 @@ function preview(options = {}) {
   } catch {
     text = "";
   }
+
+  const meta = extractRolloutMeta(text, sessionId);
 
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -255,9 +363,9 @@ function preview(options = {}) {
     tool: id,
     home,
     id: sessionId,
-    workspaceId: options.workspaceId || null,
-    title: sessionId,
-    projectPath: null,
+    workspaceId: options.workspaceId || meta.workspaceId,
+    title: meta.title,
+    projectPath: meta.projectPath,
     status: archived ? "archived" : "active",
     createdAt: st ? new Date(st.birthtimeMs || st.mtimeMs).toISOString() : null,
     updatedAt: st ? new Date(st.mtimeMs).toISOString() : null,
@@ -280,4 +388,7 @@ module.exports = {
   list,
   preview,
   supportsWrite,
+  // test hooks
+  extractRolloutMeta,
+  encodeProjectDirId,
 };

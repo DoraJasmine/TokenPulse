@@ -53,16 +53,51 @@ test("claude-code lists jsonl transcripts and previews user/assistant text", () 
   assert.equal(listed.sessions.length, 1);
   assert.equal(listed.sessions[0].id, sid);
   assert.equal(listed.sessions[0].tool, "claude-code");
+  assert.equal(listed.sessions[0].title, "hello claude");
+  assert.notEqual(listed.sessions[0].title, sid);
 
   const preview = claudeSource.preview({
     home,
     workspaceId: "-Users-demo-work",
     sessionId: sid,
   });
+  assert.equal(preview.title, "hello claude");
   assert.equal(preview.messages[0].role, "user");
   assert.match(preview.messages[0].text, /hello claude/);
   assert.equal(preview.messages[1].role, "assistant");
   assert.match(preview.messages[2].text, /redacted/);
+});
+
+test("claude-code prefers custom title and honors workspace filter", () => {
+  const home = tmp();
+  const wsA = "-Users-a-proj";
+  const wsB = "-Users-b-proj";
+  fs.mkdirSync(path.join(home, "projects", wsA), { recursive: true });
+  fs.mkdirSync(path.join(home, "projects", wsB), { recursive: true });
+  const sid = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+  fs.writeFileSync(
+    path.join(home, "projects", wsA, `${sid}.jsonl`),
+    [
+      JSON.stringify({ type: "custom-title", title: "Ship billing fix" }),
+      JSON.stringify({
+        type: "user",
+        message: { role: "user", content: [{ type: "text", text: "ignored for title" }] },
+      }),
+    ].join("\n")
+  );
+  fs.writeFileSync(
+    path.join(home, "projects", wsB, "other.jsonl"),
+    JSON.stringify({
+      type: "user",
+      message: { role: "user", content: [{ type: "text", text: "other ws" }] },
+    })
+  );
+
+  const onlyA = claudeSource.list({ home, workspace: wsA });
+  assert.equal(onlyA.sessions.length, 1);
+  assert.equal(onlyA.sessions[0].title, "Ship billing fix");
+  assert.equal(onlyA.sessions[0].workspaceId, wsA);
+  assert.notEqual(onlyA.sessions[0].title, sid);
 });
 
 test("codex lists rollout files under sessions/", () => {
@@ -73,6 +108,16 @@ test("codex lists rollout files under sessions/", () => {
   fs.writeFileSync(
     file,
     [
+      JSON.stringify({
+        timestamp: "2026-03-01T11:59:00.000Z",
+        type: "session_meta",
+        payload: { session_id: "sess-demo", cwd: "D:\\DoraMonitor" },
+      }),
+      JSON.stringify({
+        timestamp: "2026-03-01T12:00:00.000Z",
+        type: "turn_context",
+        payload: { turn_id: "t1", model: "gpt-5", cwd: "D:\\DoraMonitor" },
+      }),
       JSON.stringify({
         timestamp: "2026-03-01T12:00:00.000Z",
         payload: { type: "user_message", message: "ping codex" },
@@ -87,12 +132,24 @@ test("codex lists rollout files under sessions/", () => {
   const listed = codexSource.list({ home });
   assert.equal(listed.sessions.length, 1);
   assert.equal(listed.sessions[0].id, "rollout-demo-session");
+  assert.equal(listed.sessions[0].title, "ping codex");
+  assert.equal(listed.sessions[0].projectPath, "D:\\DoraMonitor");
+  assert.match(listed.sessions[0].workspaceId, /^-D:/);
+  assert.ok(!listed.sessions[0].workspaceId.includes("2026"));
+
+  const wsId = listed.sessions[0].workspaceId;
+  const filtered = codexSource.list({ home, workspace: wsId });
+  assert.equal(filtered.sessions.length, 1);
+  const empty = codexSource.list({ home, workspace: "-Z-nope" });
+  assert.equal(empty.sessions.length, 0);
 
   const preview = codexSource.preview({
     home,
     sessionId: "rollout-demo-session",
     sourcePath: file,
   });
+  assert.equal(preview.title, "ping codex");
+  assert.equal(preview.projectPath, "D:\\DoraMonitor");
   assert.equal(preview.messages.length, 2);
   assert.equal(preview.messages[0].text, "ping codex");
   assert.equal(preview.messages[1].text, "pong");
