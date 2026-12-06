@@ -315,18 +315,25 @@ export async function applySkillsMatrix() {
   return httpJson("/api/skills/apply", { method: "POST" });
 }
 
-/** GET /api/sessions or invoke list_sessions */
-export async function fetchSessions(home, status = "active", workspace = null) {
+/** GET /api/sessions/sources — available session tools */
+export async function fetchSessionSources() {
+  return httpJson("/api/sessions/sources");
+}
+
+/** GET /api/sessions — unified multi-tool list (`tool` optional) */
+export async function fetchSessions(home, status = "active", workspace = null, tool = null) {
   const invoke = await getInvoke();
   if (invoke) {
     return invoke("list_sessions", {
       homeOverride: home || null,
       status: status || "active",
       workspace: workspace || null,
+      tool: tool || null,
     });
   }
   const qs = withHome({ status }, home);
   if (workspace) qs.set("workspace", workspace);
+  if (tool) qs.set("tool", tool);
   return httpJson(`/api/sessions?${qs.toString()}`);
 }
 
@@ -346,26 +353,29 @@ async function sessionPost(webPath, command, home, body) {
   });
 }
 
-export async function archiveSession(home, workspaceId, sessionId) {
+export async function archiveSession(home, workspaceId, sessionId, tool = "kimi-code") {
   return sessionPost("archive", "archive_session", home, {
     workspaceId,
     sessionId,
+    tool,
   });
 }
 
-export async function unarchiveSession(home, workspaceId, sessionId) {
+export async function unarchiveSession(home, workspaceId, sessionId, tool = "kimi-code") {
   return sessionPost("unarchive", "unarchive_session", home, {
     workspaceId,
     sessionId,
+    tool,
   });
 }
 
-export async function deleteSession(home, workspaceId, sessionId, status) {
+export async function deleteSession(home, workspaceId, sessionId, status, tool = "kimi-code") {
   return sessionPost("delete", "delete_session", home, {
     workspaceId,
     sessionId,
     status: status || null,
     confirm: true,
+    tool,
   });
 }
 
@@ -387,8 +397,14 @@ export async function deleteWorkspace(home, workspaceId) {
   });
 }
 
-/** GET /api/sessions/preview or invoke get_session_preview */
-export async function fetchSessionPreview(home, workspaceId, sessionId, status) {
+/** GET /api/sessions/preview — unified preview (`tool` defaults to kimi-code) */
+export async function fetchSessionPreview(
+  home,
+  workspaceId,
+  sessionId,
+  status,
+  { tool = "kimi-code", sourcePath = null } = {}
+) {
   const invoke = await getInvoke();
   if (invoke) {
     return invoke("get_session_preview", {
@@ -396,16 +412,20 @@ export async function fetchSessionPreview(home, workspaceId, sessionId, status) 
       workspaceId,
       sessionId,
       status: status || null,
+      tool,
+      sourcePath,
     });
   }
   const qs = withHome(
     {
       workspaceId,
       sessionId,
+      tool,
     },
     home
   );
   if (status) qs.set("status", status);
+  if (sourcePath) qs.set("sourcePath", sourcePath);
   return httpJson(`/api/sessions/preview?${qs.toString()}`);
 }
 

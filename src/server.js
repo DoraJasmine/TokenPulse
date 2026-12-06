@@ -62,14 +62,13 @@ const {
   EMPTY_TOOL_SENTINEL,
 } = require("./tool-visibility");
 const { detectLocale, messages } = require("./i18n");
+const { deleteWorkspace } = require("./sessions");
 const {
-  listSessions,
-  archiveSession,
-  unarchiveSession,
-  deleteSession,
-  deleteWorkspace,
-  getSessionPreview,
-} = require("./sessions");
+  listAllSessions,
+  listSources: listSessionSources,
+  previewSession,
+  getSource: getSessionSource,
+} = require("./session-sources");
 const {
   getConfigView,
   saveProvider,
@@ -1352,28 +1351,38 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     return json(res, 200, skillsHub.sanitizeForSync());
   }
 
-  // --- Session management (workspace-isolated) ---
+  // --- Session management (unified sources + sessionNode gate) ---
+  if (url.pathname === "/api/sessions/sources" && req.method === "GET") {
+    const gate = authorizeSessionAccess(req, loadSettings(), { write: false });
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
+    return json(res, 200, { sources: listSessionSources() });
+  }
+
   if (url.pathname === "/api/sessions" && req.method === "GET") {
     const gate = authorizeSessionAccess(req, loadSettings(), { write: false });
     if (!gate.ok) return json(res, gate.status, { error: gate.error });
-    if (!isKimiHome(home)) {
-      return json(res, 400, { error: "invalid_home", home });
-    }
     const status = url.searchParams.get("status") || "active";
     const workspace = url.searchParams.get("workspace") || null;
-    const result = listSessions(home, { status, workspace });
-    if (result.error) return json(res, 400, result);
+    const tool = url.searchParams.get("tool") || null;
+    const result = listAllSessions({ status, workspace, tool });
     return json(res, 200, result);
   }
 
   if (url.pathname === "/api/sessions/archive" && req.method === "POST") {
     const gate = authorizeSessionAccess(req, loadSettings(), { write: true });
     if (!gate.ok) return json(res, gate.status, { error: gate.error });
-    if (!isKimiHome(home)) return json(res, 400, { error: "invalid_home", home });
     try {
       const body = await readBody(req);
-      const out = archiveSession(home, body.workspaceId, body.sessionId);
-      // Invalidate usage cache — files moved
+      const tool = body.tool || "kimi-code";
+      const source = getSessionSource(tool);
+      if (!source || !source.supportsWrite()) {
+        return json(res, 400, { error: "write_unsupported", tool });
+      }
+      const out = source.archive({
+        home: body.home || home,
+        workspaceId: body.workspaceId,
+        sessionId: body.sessionId,
+      });
       invalidateCollect();
       return json(res, 200, out);
     } catch (err) {
@@ -1387,10 +1396,18 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   if (url.pathname === "/api/sessions/unarchive" && req.method === "POST") {
     const gate = authorizeSessionAccess(req, loadSettings(), { write: true });
     if (!gate.ok) return json(res, gate.status, { error: gate.error });
-    if (!isKimiHome(home)) return json(res, 400, { error: "invalid_home", home });
     try {
       const body = await readBody(req);
-      const out = unarchiveSession(home, body.workspaceId, body.sessionId);
+      const tool = body.tool || "kimi-code";
+      const source = getSessionSource(tool);
+      if (!source || !source.supportsWrite()) {
+        return json(res, 400, { error: "write_unsupported", tool });
+      }
+      const out = source.unarchive({
+        home: body.home || home,
+        workspaceId: body.workspaceId,
+        sessionId: body.sessionId,
+      });
       invalidateCollect();
       return json(res, 200, out);
     } catch (err) {
@@ -1404,7 +1421,6 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   if (url.pathname === "/api/sessions/delete" && req.method === "POST") {
     const gate = authorizeSessionAccess(req, loadSettings(), { write: true });
     if (!gate.ok) return json(res, gate.status, { error: gate.error });
-    if (!isKimiHome(home)) return json(res, 400, { error: "invalid_home", home });
     try {
       const body = await readBody(req);
       if (body.confirm !== true) {
@@ -1413,12 +1429,17 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
           message: "Pass confirm:true to permanently delete a session",
         });
       }
-      const out = deleteSession(
-        home,
-        body.workspaceId,
-        body.sessionId,
-        body.status || null
-      );
+      const tool = body.tool || "kimi-code";
+      const source = getSessionSource(tool);
+      if (!source || !source.supportsWrite()) {
+        return json(res, 400, { error: "write_unsupported", tool });
+      }
+      const out = source.remove({
+        home: body.home || home,
+        workspaceId: body.workspaceId,
+        sessionId: body.sessionId,
+        status: body.status || null,
+      });
       invalidateCollect();
       return json(res, 200, out);
     } catch (err) {
@@ -1432,12 +1453,20 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   if (url.pathname === "/api/sessions/preview" && req.method === "GET") {
     const gate = authorizeSessionAccess(req, loadSettings(), { write: false });
     if (!gate.ok) return json(res, gate.status, { error: gate.error });
-    if (!isKimiHome(home)) return json(res, 400, { error: "invalid_home", home });
     try {
+      const tool = url.searchParams.get("tool") || "kimi-code";
       const workspaceId = url.searchParams.get("workspaceId");
       const sessionId = url.searchParams.get("sessionId");
       const status = url.searchParams.get("status") || null;
-      const out = getSessionPreview(home, workspaceId, sessionId, status);
+      const sourcePath = url.searchParams.get("sourcePath") || null;
+      const out = previewSession({
+        tool,
+        home: tool === "kimi-code" ? home : undefined,
+        workspaceId,
+        sessionId,
+        status,
+        sourcePath,
+      });
       return json(res, 200, out);
     } catch (err) {
       return json(res, mapSessionError(err), {
