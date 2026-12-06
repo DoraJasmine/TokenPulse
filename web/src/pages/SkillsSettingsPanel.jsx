@@ -12,6 +12,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import HubDeviceBar from "@/components/HubDeviceBar";
+import { ProviderMark } from "@/components/usage/ProviderMark";
 import {
   applyConfigManifest,
   applySkillsMatrix,
@@ -24,6 +25,7 @@ import {
   setSkillsSyncMethod,
   syncConfigManifest,
 } from "@/lib/backend";
+import { isToolHidden } from "@/lib/tool-visibility";
 import { cn } from "@/lib/utils";
 
 const emptyForm = () => ({
@@ -47,7 +49,7 @@ function formFromSkill(skill) {
 /**
  * Skills enable matrix — parity with MCP: import / add / edit / delete / syncMethod.
  */
-export default function SkillsSettingsPanel({ t }) {
+export default function SkillsSettingsPanel({ t, hiddenTools = [] }) {
   const [apps, setApps] = useState([]);
   const [skills, setSkills] = useState([]);
   const [unmanaged, setUnmanaged] = useState([]);
@@ -95,6 +97,11 @@ export default function SkillsSettingsPanel({ t }) {
       alive = false;
     };
   }, [reload]);
+
+  const visibleApps = useMemo(() => {
+    const visibilityDevice = device === "local" ? "local" : device;
+    return (apps || []).filter((a) => a?.id && !isToolHidden(hiddenTools, visibilityDevice, a.id));
+  }, [apps, device, hiddenTools]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -337,14 +344,21 @@ export default function SkillsSettingsPanel({ t }) {
                   >
                     {t("skillsColSkill")}
                   </th>
-                  {apps.map((a) => (
+                  {visibleApps.map((a) => (
                     <th
                       key={a.id}
                       scope="col"
                       className="h-10 min-w-[5.5rem] px-3 text-center text-xs font-medium text-muted-foreground"
                     >
-                      <span className={a.present ? "" : "text-muted-foreground/70"} title={a.skillsDir || ""}>
-                        {a.label}
+                      <span
+                        className={cn(
+                          "inline-flex items-center justify-center gap-1",
+                          !a.present && "text-muted-foreground/70"
+                        )}
+                        title={a.skillsDir || a.label}
+                      >
+                        <ProviderMark tool={a.id} label={a.label} size={14} />
+                        <span className="sr-only sm:not-sr-only sm:inline">{a.label}</span>
                       </span>
                     </th>
                   ))}
@@ -356,7 +370,7 @@ export default function SkillsSettingsPanel({ t }) {
               <tbody>
                 {filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={2 + apps.length} className="p-3 text-muted-foreground">
+                    <td colSpan={2 + visibleApps.length} className="p-3 text-muted-foreground">
                       {t("skillsEmpty")}
                     </td>
                   </tr>
@@ -377,7 +391,7 @@ export default function SkillsSettingsPanel({ t }) {
                           {skill.description || skill.directory}
                         </div>
                       </th>
-                      {apps.map((a) => (
+                      {visibleApps.map((a) => (
                         <td key={a.id} className="p-3 text-center align-middle">
                           <Switch
                             checked={skill.apps?.[a.id] === true}
@@ -500,12 +514,15 @@ export default function SkillsSettingsPanel({ t }) {
               <fieldset className="flex flex-col gap-2">
                 <legend className="text-sm font-medium">{t("skillsFieldApps")}</legend>
                 <div className="grid gap-2 sm:grid-cols-2">
-                  {apps.map((a) => (
+                  {visibleApps.map((a) => (
                     <label
                       key={a.id}
                       className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1.5 text-sm"
                     >
-                      <span className={!a.present ? "text-muted-foreground" : ""}>{a.label}</span>
+                      <span className={cn("inline-flex items-center gap-1.5", !a.present && "text-muted-foreground")}>
+                        <ProviderMark tool={a.id} label={a.label} size={14} />
+                        {a.label}
+                      </span>
                       <Switch
                         checked={editor.form.apps?.[a.id] === true}
                         disabled={!a.present}
