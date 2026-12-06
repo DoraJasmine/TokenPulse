@@ -121,6 +121,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
   const [apps, setApps] = useState([]);
   const [servers, setServers] = useState([]);
   const [scopedServers, setScopedServers] = useState([]);
+  const [unmanaged, setUnmanaged] = useState([]);
   const [projects, setProjects] = useState([]);
   const [peers, setPeers] = useState([]);
   const [device, setDevice] = useState("local");
@@ -137,6 +138,15 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
   const [error, setError] = useState(null);
   const [editor, setEditor] = useState(null); // null | { mode: 'add'|'edit', form }
 
+  const applyPayload = useCallback((payload) => {
+    setApps(payload.apps || []);
+    setServers(payload.servers || []);
+    setScopedServers(payload.scopedServers || []);
+    setUnmanaged(payload.unmanaged || []);
+    setProjects(payload.projects || []);
+    setReadOnly(payload.readOnly === true);
+  }, []);
+
   const reload = useCallback(async () => {
     const peerPayload = await fetchHubPeers().catch(() => ({ peers: [] }));
     const peerList = peerPayload.peers || [];
@@ -150,38 +160,25 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
           : peerMode;
       if (effectiveMode !== peerMode) setPeerMode(effectiveMode);
       if (peerMeta && effectiveMode === "manifest" && !peerMeta.hasManifest) {
-        setApps([]);
-        setServers([]);
-        setScopedServers([]);
-        setProjects([]);
-        setReadOnly(true);
+        applyPayload({ apps: [], servers: [], scopedServers: [], unmanaged: [], projects: [], readOnly: true });
         return null;
       }
       if (peerMeta && effectiveMode === "live" && !peerMeta.hasLive) {
-        setApps([]);
-        setServers([]);
-        setScopedServers([]);
-        setProjects([]);
-        setReadOnly(true);
+        applyPayload({ apps: [], servers: [], scopedServers: [], unmanaged: [], projects: [], readOnly: true });
         return null;
       }
       const payload = await fetchMcpHub({ device, mode: effectiveMode });
-      setApps(payload.apps || []);
-      setServers(payload.servers || []);
-      setScopedServers(payload.scopedServers || []);
-      setProjects(payload.projects || []);
-      setReadOnly(effectiveMode === "manifest" || payload.readOnly === true);
+      applyPayload({
+        ...payload,
+        readOnly: effectiveMode === "manifest" || payload.readOnly === true,
+      });
       return payload;
     }
 
     const payload = await fetchMcpHub({ device: "local" });
-    setApps(payload.apps || []);
-    setServers(payload.servers || []);
-    setScopedServers(payload.scopedServers || []);
-    setProjects(payload.projects || []);
-    setReadOnly(payload.readOnly === true);
+    applyPayload({ ...payload, readOnly: payload.readOnly === true });
     return payload;
-  }, [device, peerMode]);
+  }, [applyPayload, device, peerMode]);
 
   useEffect(() => {
     let alive = true;
@@ -291,10 +288,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
     try {
       const out = await fn();
       if (out?.servers) {
-        setApps(out.apps || apps);
-        setServers(out.servers);
-        if (Array.isArray(out.scopedServers)) setScopedServers(out.scopedServers);
-        if (Array.isArray(out.projects)) setProjects(out.projects);
+        applyPayload({ ...out, readOnly: false });
       } else {
         await reload();
       }
@@ -508,6 +502,25 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
             </div>
             <span className="t-caption">{t("mcpOverwriteHint")}</span>
           </div>
+
+          {!readOnly && unmanaged.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/50 px-3.5 py-2 text-xs">
+              <span className="text-foreground/90">
+                {t("mcpUnmanagedHint")
+                  .replace("{n}", String(unmanaged.length))
+                  .replace("{ids}", unmanaged.slice(0, 4).map((u) => u.id).join(", "))}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => run(() => importMcpFromApps(null, { device }), "mcpImported")}
+              >
+                {t("mcpUnmanagedImport")}
+              </Button>
+            </div>
+          ) : null}
 
           {(() => {
             const renderMatrix = (rows, emptyLabel, hideTopBorder = false) => {
@@ -813,23 +826,22 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
                   </Badge>
                 ) : (
                   <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                    <Select
                       value={editor.form.scope}
-                      onChange={(e) =>
+                      onValueChange={(nextScope) =>
                         setEditor((prev) =>
                           prev
                             ? {
                                 ...prev,
                                 form: {
                                   ...prev.form,
-                                  scope: e.target.value,
+                                  scope: nextScope,
                                   projectPath:
-                                    e.target.value === "project"
+                                    nextScope === "project"
                                       ? prev.form.projectPath || projects[0]?.path || ""
                                       : "",
                                   projectName:
-                                    e.target.value === "project"
+                                    nextScope === "project"
                                       ? prev.form.projectName || projects[0]?.name || ""
                                       : "",
                                 },
@@ -838,22 +850,28 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
                         )
                       }
                     >
-                      <option value="global">{t("hubScopeGlobal")}</option>
-                      {projects.length > 0 ? <option value="project">{t("hubScopeProject")}</option> : null}
-                    </select>
+                      <SelectTrigger className="h-8 w-32 text-xs" aria-label={t("hubScopeLabel")}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="global">{t("hubScopeGlobal")}</SelectItem>
+                        {projects.length > 0 ? (
+                          <SelectItem value="project">{t("hubScopeProject")}</SelectItem>
+                        ) : null}
+                      </SelectContent>
+                    </Select>
                     {editor.form.scope === "project" && projects.length > 0 ? (
-                      <select
-                        className="h-8 max-w-[14rem] rounded-md border border-input bg-background px-2 text-xs"
+                      <Select
                         value={editor.form.projectPath}
-                        onChange={(e) => {
-                          const p = projects.find((x) => x.path === e.target.value);
+                        onValueChange={(nextPath) => {
+                          const p = projects.find((x) => x.path === nextPath);
                           setEditor((prev) =>
                             prev
                               ? {
                                   ...prev,
                                   form: {
                                     ...prev.form,
-                                    projectPath: e.target.value,
+                                    projectPath: nextPath,
                                     projectName: p?.name || "",
                                   },
                                 }
@@ -861,12 +879,17 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
                           );
                         }}
                       >
-                        {projects.map((p) => (
-                          <option key={p.path} value={p.path}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </select>
+                        <SelectTrigger className="h-8 w-52 text-xs" aria-label={t("hubFieldProject")}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {projects.map((p) => (
+                            <SelectItem key={p.path} value={p.path}>
+                              {p.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
                     ) : null}
                   </div>
                 )}
@@ -894,22 +917,26 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
                   }
                 />
               </label>
-              <label className="flex flex-col gap-1 text-sm">
+              <div className="flex flex-col gap-1 text-sm">
                 <span>{t("mcpFieldType")}</span>
-                <select
-                  className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                <Select
                   value={editor.form.type}
-                  onChange={(e) =>
+                  onValueChange={(nextType) =>
                     setEditor((prev) =>
-                      prev ? { ...prev, form: { ...prev.form, type: e.target.value } } : prev
+                      prev ? { ...prev, form: { ...prev.form, type: nextType } } : prev
                     )
                   }
                 >
-                  <option value="stdio">stdio</option>
-                  <option value="http">http</option>
-                  <option value="sse">sse</option>
-                </select>
-              </label>
+                  <SelectTrigger className="h-9 text-sm" aria-label={t("mcpFieldType")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="stdio">stdio</SelectItem>
+                    <SelectItem value="http">http</SelectItem>
+                    <SelectItem value="sse">sse</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
               {editor.form.type === "stdio" ? (
                 <>
                   <label className="flex flex-col gap-1 text-sm">

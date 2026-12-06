@@ -78,7 +78,7 @@
 | `collect.js` | ~130 | 采集调度：15s TTL 增量缓存、文件戳探测、单 provider 故障隔离 |
 | `tools/index.js` | ~140 | 工具注册表、可用性探测、增量缓存用的源文件清单 |
 | `tools/base.js` | ~155 | 共享基础：记录形状、工具元数据、home 展开、SQLite 后端 |
-| `tool-roots.js` | ~180 | 纯底层工具目录探测、锁库副本只读打开、多帧 zstd 解压与时间戳归一化（供 `tools/` 与 `session-sources/` 向下复用） |
+| `tool-roots.js` | ~220 | 纯底层工具目录探测、锁库副本只读打开、多帧 zstd 解压、时间戳归一化与 Antigravity 内置/禁用插件判断（供采集、会话与 Hub 向下复用） |
 | `tools/kimi-code.js` | ~240 | Kimi Code：wire.jsonl 解析、fork 去重、tool.call 事件 |
 | `tools/zcode.js` | ~140 | ZCode：SQLite `model_usage` 表 → 记录 |
 | `tools/codex.js` | ~310 | Codex：rollout 文件（含 zst）、response_id 去重、rate_limits 快照 |
@@ -87,14 +87,14 @@
 | `tools/omp.js` | ~270 | Oh My Pi：`~/.omp/agent/sessions/**` JSONL 解析 |
 | `tools/cursor.js` / `cursor-usage.js` | ~460 | Cursor：DPAPI 解密登录态、`cursor.com` 每日账号用量接口、异步缓存刷新 |
 | `tools/antigravity.js` / `protobuf-lite.js` | ~530 | Antigravity：SQLite 只读/锁库副本、protobuf 解码、App/CLI/WSL 聚合与对端去重 |
-| `mcp-hub.js` / `mcp/*` | ~900 | MCP 中心注册表（SSOT）、9 工具配置适配器、校验与初始化 |
-| `skills-hub.js` / `skills/*` | ~750 | Skills 中心库（SSOT）、9 工具同步、前置元信息与仓库来源解析 |
-| `session-sources/*` | ~1100 | 7 工具统一会话列表/预览、Harness 注入清洗、单文件缓存与 30s 聚合快照缓存 |
-| `config-manifest-sync.js` / `session-peer.js` | ~600 | 跨设备 MCP/Skills 脱敏清单同步与会话/Hub 只读代理 |
+| `mcp-hub.js` / `mcp/*` | ~1100 | MCP 中心注册表（SSOT）、9 工具全局/项目级配置适配器、实时状态对账、`projectDrafts` 全关保留与 JSON-RPC 握手探活 |
+| `skills-hub.js` / `skills/*` | ~950 | Skills 中心库（SSOT）、9 工具全局/项目级同步、目录状态对账、多行 YAML 解析、嵌套子技能与内置/`.system` 过滤 |
+| `session-sources/*` | ~1200 | 7 工具统一会话列表/预览、占位记录与子代理过滤、单文件缓存、30s 快照缓存与行存 Token 附带 |
+| `config-manifest-sync.js` / `session-peer.js` | ~700 | 跨设备 MCP/Skills 脱敏清单同步、会话只读代理与经 `authorizeConfigWrite` 鉴权的对端配置实时写代理 |
 | `antigravity-quota.js` | ~280 | Antigravity 本机 hub RPC 额度（CSRF + GetUserStatus / RetrieveUserQuotaSummary）；Gemini 窗供估算 |
 | `aggregate.js` | ~420 | 范围过滤、模型分组、每日趋势（top6+others）、热力图、工具聚合 |
 | `summary-service.js` | ~90 | `/api/summary` 聚合服务（整理层）：`ensureAggregates` + 价目指纹缓存；`server.js` 只编排 |
-| `store.js` | ~880 | SQLite 行存端口（`node:sqlite`）：入库、bucketView 适配、usage 查询（含按工具聚合 / 每工具日序列 / 会话去重 / 缓存节省 / 24h 滚动窗口）、逐请求分页、legacy 导入、版本化迁移。**费用在查询时按 `pricing.cellCostCny` 计算**；采集器写入的 `costCny` 仅兼容旧 summary/peer 路径 |
+| `store.js` | ~960 | SQLite 行存端口（`node:sqlite`）：入库、bucketView 适配、usage 查询（含按工具聚合 / 每工具日序列 / 会话去重 / 缓存节省 / 24h 滚动窗口）、逐请求分页、`sessionTokenLookup()`（带 `(tool,session)` 索引与 `PRAGMA data_version` 缓存）、legacy 导入、版本化迁移。**费用在查询时按 `pricing.cellCostCny` 计算**；采集器写入的 `costCny` 仅兼容旧 summary/peer 路径 |
 | `usage-merge.js` | ~750 | 对端用量合并（数据整理层）：`mergePeerUsage`/`mergePeerWorkspaces`/`mergePeerRequestDetail`/`mergeRecordsPage` 把同步摘要并入 store 查询骨架；支持 `hiddenTools` 按 `(device, tool)` 过滤。`server.js` 只做路由编排与显示货币转换 |
 | `list-filter.js` | ~60 | 逗号多值筛选解析、`sqlIn`、`resolveDeviceScope`（本机/peer 合并范围） |
 | `tool-visibility.js` | ~170 | UI 默认排除：键 `local:`/`<peer>:`；`resolveRequestToolParam`、按设备过滤记录/日桶；采集与同步不读此模块 |
@@ -130,6 +130,7 @@
 | `recordsPage({ fromMs, toMs, tool, workspace, model, resolved, limit, offset })` | 全历史逐请求分页 |
 | `workspaceOptions()` | 工作区下拉选项 |
 | `importLegacyBuckets(entries)` | 旧按日聚合桶一次性导入(仅源文件已删除的桶) |
+| `sessionTokenLookup()` | 返回 `(tool, sessionId)` Token 合计 O(1) 查询器（基于 `idx_rec_tool_session` 索引与 `PRAGMA data_version` 内存缓存），供 `/api/sessions` 零磁盘扫描附带各会话 Token |
 | `stats()` / `schemaVersion()` / `open()` / `close()` / `isAvailable()` | 生命周期与诊断 |
 
 配套纪律:
@@ -207,7 +208,7 @@
   统一「设置」页（`/settings#prices|tools|sync|privacy`）承接价目、工具、同步、隐私；MCP / Skills 为顶栏独立页（`/mcp` `/skills`），设置内仅保留入口卡片。
 - 静态托管：Vite 内容哈希 → `Cache-Control: immutable`；>1KB 的 js/css/html/svg/json 自动 gzip；
   `/usage`、`/quota`、`/settings`、`/sessions`、`/mcp`、`/skills`、`/models` 等 SPA 回退到 `index.html`。
-  会话走 `session-sources`（Kimi/Claude/Codex，ASV 式工作区→会话）；MCP/Skills 本机中枢参考 CC Switch，对端经清单或 live 只读。
+  会话走 `session-sources`（7 工具工作区→会话 + 行存缓存 Token）；MCP/Skills 本机支持全局与项目级原位管理（自动过滤智能体内置/`.system` 项并实时对账各工具启用状态），对端在 `live` 模式下经 `authorizeConfigWrite` 支持跨端写操作，在 `manifest` 模式下维持只读。
 
 ### 4.5 等效额度测算（quota-*.js）
 

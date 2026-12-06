@@ -555,17 +555,66 @@ function codexAdapter(opts = {}) {
     atomicWriteText(p, body === "" ? "" : `${body}\n`);
   }
 
+  function isBuiltinCodexEntry(id, entry) {
+    if (id === "node_repl" && typeof entry?.command === "string") {
+      return /OpenAI\.Codex_/i.test(entry.command) || /cua_node/i.test(entry.command);
+    }
+    return false;
+  }
+
+  function fallbackCollectCodexFromText(text) {
+    const out = {};
+    let curId = null;
+    let cur = null;
+    for (const rawLine of String(text || "").split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      const hdr = line.match(/^\[([^\]]+)\]$/);
+      if (hdr) {
+        const sec = hdr[1].trim();
+        const m = sec.match(/^mcp_servers\.([A-Za-z0-9_.-]+|"[^"]+"|'[^']+')$/);
+        if (m) {
+          curId = m[1].replace(/^['"]|['"]$/g, "");
+          if (!out[curId]) out[curId] = {};
+          cur = out[curId];
+        } else {
+          curId = null;
+          cur = null;
+        }
+        continue;
+      }
+      if (!cur) continue;
+      const kv = line.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/);
+      if (!kv) continue;
+      const [, k, vRaw] = kv;
+      const v = vRaw.trim();
+      if (k === "command" || k === "url" || k === "type" || k === "cwd") {
+        if (cur[k] === undefined) cur[k] = v.replace(/^['"]|['"]$/g, "");
+      } else if (k === "enabled") {
+        if (cur.enabled === undefined) cur.enabled = v !== "false";
+      } else if (k === "args" && cur.args === undefined) {
+        try {
+          cur.args = JSON.parse(v.replace(/'/g, '"'));
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    return out;
+  }
+
   function collectServers(doc) {
     const out = {};
     const add = (tbl) => {
       if (!tbl || typeof tbl !== "object") return;
       for (const [id, entry] of Object.entries(tbl)) {
         if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+        if (isBuiltinCodexEntry(id, entry)) continue;
         const spec = codexEntryToJson(entry);
         if (!spec) continue;
         const check = validateServerSpec(spec);
         if (!check.ok) continue;
-        out[id] = spec;
+        out[id] = { spec, enabled: entry.enabled !== false };
       }
     };
     add(doc.mcp_servers);
@@ -579,12 +628,21 @@ function codexAdapter(opts = {}) {
     configPath,
     shouldSync: () => fs.existsSync(home()),
     importEntries() {
-      if (!fs.existsSync(configPath())) return [];
-      const doc = loadDoc();
-      return Object.entries(collectServers(doc)).map(([id, server]) => ({
+      const p = configPath();
+      if (!fs.existsSync(p)) return [];
+      let doc;
+      try {
+        doc = loadDoc();
+      } catch {
+        // Fallback read-only parse if user's config.toml has a stray duplicate line,
+        // while keeping sync() strict so writes never silently drop user TOML content.
+        const rawText = fs.readFileSync(p, "utf8");
+        doc = { mcp_servers: fallbackCollectCodexFromText(rawText) };
+      }
+      return Object.entries(collectServers(doc)).map(([id, item]) => ({
         id,
-        server,
-        enabled: true,
+        server: item.spec,
+        enabled: item.enabled,
       }));
     },
     sync(id, spec) {

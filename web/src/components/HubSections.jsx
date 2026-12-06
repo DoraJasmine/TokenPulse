@@ -90,7 +90,7 @@ export function HubGlobalSection({
               type="button"
               size="sm"
               variant="outline"
-              className="h-7 gap-1 px-2.5 text-xs"
+              className="gap-1.5"
               disabled={busy}
               onClick={onAdd}
             >
@@ -145,7 +145,7 @@ export function HubProjectSection({
         <div className="flex flex-wrap items-center gap-2">
           {allGroups.length > 1 ? (
             <Select value={projectFilter} onValueChange={onProjectFilterChange}>
-              <SelectTrigger className="h-7 w-48 text-xs" aria-label={t("hubAllProjects")}>
+              <SelectTrigger className="h-8 w-48 text-xs" aria-label={t("hubAllProjects")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -166,7 +166,7 @@ export function HubProjectSection({
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="h-7 px-2 text-xs text-muted-foreground"
+                className="text-muted-foreground"
                 onClick={onExpandAll}
               >
                 {t("hubExpandAll")}
@@ -175,7 +175,7 @@ export function HubProjectSection({
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="h-7 px-2 text-xs text-muted-foreground"
+                className="text-muted-foreground"
                 onClick={onCollapseAll}
               >
                 {t("hubCollapseAll")}
@@ -187,7 +187,7 @@ export function HubProjectSection({
               type="button"
               size="sm"
               variant="outline"
-              className="h-7 gap-1 px-2.5 text-xs"
+              className="gap-1.5"
               disabled={busy}
               onClick={onAddProject}
             >
@@ -255,7 +255,7 @@ export function HubProjectSection({
                       type="button"
                       size="sm"
                       variant="ghost"
-                      className="h-7 shrink-0 gap-1 px-2 text-xs"
+                      className="shrink-0 gap-1.5"
                       disabled={busy}
                       onClick={(e) => {
                         e.stopPropagation();

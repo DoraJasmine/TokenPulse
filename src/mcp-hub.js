@@ -41,24 +41,7 @@ function createHub(options = {}) {
     options.includePlugins !== undefined ? Boolean(options.includePlugins) : !isCustomHub;
 
   function emptyStore() {
-    return { version: HUB_VERSION, servers: {} };
-  }
-
-  function load() {
-    if (!fs.existsSync(hubPath)) return emptyStore();
-    try {
-      const raw = readJsonObject(hubPath, { missing: emptyStore() });
-      return normalizeStore(raw);
-    } catch {
-      return emptyStore();
-    }
-  }
-
-  function save(store) {
-    const normalized = normalizeStore(store);
-    fs.mkdirSync(path.dirname(hubPath), { recursive: true });
-    atomicWriteJson(hubPath, normalized);
-    return normalized;
+    return { version: HUB_VERSION, servers: {}, projectDrafts: {} };
   }
 
   function normalizeStore(raw) {
@@ -68,6 +51,23 @@ function createHub(options = {}) {
     for (const [id, entry] of Object.entries(servers)) {
       const server = normalizeServer(id, entry);
       if (server) out.servers[server.id] = server;
+    }
+    const drafts =
+      raw.projectDrafts && typeof raw.projectDrafts === "object" ? raw.projectDrafts : {};
+    for (const [key, entry] of Object.entries(drafts)) {
+      if (!entry || typeof entry !== "object") continue;
+      const id = String(entry.id || "").trim();
+      const projectPath = String(entry.projectPath || "").trim();
+      if (!id || !projectPath) continue;
+      if (!entry.server || !validateServerSpec(entry.server).ok) continue;
+      out.projectDrafts[`${projectPath}::${id}`] = {
+        id,
+        name: String(entry.name || id).trim().slice(0, 128) || id,
+        server: { ...entry.server },
+        projectPath,
+        projectName:
+          String(entry.projectName || path.basename(projectPath.replace(/[\\/]+$/, "")) || projectPath),
+      };
     }
     return out;
   }
@@ -101,7 +101,43 @@ function createHub(options = {}) {
     };
   }
 
-  function discoverScopedServers() {
+  function load() {
+    if (!fs.existsSync(hubPath)) return emptyStore();
+    try {
+      const raw = readJsonObject(hubPath, { missing: emptyStore() });
+      return normalizeStore(raw);
+    } catch {
+      return emptyStore();
+    }
+  }
+
+  function save(store) {
+    const normalized = normalizeStore(store);
+    fs.mkdirSync(path.dirname(hubPath), { recursive: true });
+    atomicWriteJson(hubPath, normalized);
+    return normalized;
+  }
+
+  function collectLiveSnapshot() {
+    const liveByApp = new Map();
+    const appErrors = {};
+    for (const adapter of adapters) {
+      try {
+        const entries = adapter.importEntries();
+        const m = new Map();
+        for (const e of entries) {
+          m.set(e.id, e);
+        }
+        liveByApp.set(adapter.id, m);
+      } catch (err) {
+        liveByApp.set(adapter.id, new Map());
+        appErrors[adapter.id] = String((err && err.message) || err);
+      }
+    }
+    return { liveByApp, appErrors };
+  }
+
+  function discoverScopedServers(store = null) {
     const out = [];
     const seen = new Set();
     const pushScoped = (entry) => {
@@ -239,6 +275,30 @@ function createHub(options = {}) {
       } catch {
         /* ignore malformed ~/.claude.json projects */
       }
+      // Disabled project MCP drafts (preserved when user toggles all apps off in a project)
+      const drafts = (store && store.projectDrafts) || {};
+      for (const draft of Object.values(drafts)) {
+        if (!draft.projectPath || !fs.existsSync(draft.projectPath)) continue;
+        const key = `${draft.projectPath}::${draft.id}`;
+        if (byProjAndId.has(key)) continue;
+        pushScoped({
+          scopedId: `project::${draft.projectPath}::${draft.id}`,
+          id: draft.id,
+          name: draft.name || draft.id,
+          server: draft.server,
+          enabled: false,
+          apps: emptyApps(),
+          scope: "project",
+          appId: null,
+          appIds: [],
+          sourceLabel: draft.projectName,
+          projectPath: draft.projectPath,
+          projectName: draft.projectName,
+          livePath: null,
+          livePaths: [],
+          readOnly: false,
+        });
+      }
     }
 
     return out.sort((a, b) =>
@@ -259,6 +319,54 @@ function createHub(options = {}) {
 
   function list() {
     const store = load();
+    const { liveByApp, appErrors } = collectLiveSnapshot();
+    const unmanagedMap = new Map();
+
+    const servers = Object.values(store.servers)
+      .map((s) => {
+        const apps = { ...s.apps };
+        for (const adapter of adapters) {
+          if (appErrors[adapter.id]) continue;
+          const liveMap = liveByApp.get(adapter.id);
+          const entry = liveMap ? liveMap.get(s.id) : null;
+          if (entry) {
+            apps[adapter.id] = entry.enabled !== false;
+          } else {
+            let cfgExists = false;
+            try {
+              cfgExists = fs.existsSync(adapter.configPath());
+            } catch {
+              cfgExists = false;
+            }
+            if (cfgExists) apps[adapter.id] = false;
+          }
+        }
+        return { ...s, apps, scope: "global", projectPath: null, projectName: null };
+      })
+      .sort((a, b) => a.id.localeCompare(b.id));
+
+    for (const adapter of adapters) {
+      if (appErrors[adapter.id]) continue;
+      const liveMap = liveByApp.get(adapter.id);
+      if (!liveMap) continue;
+      for (const entry of liveMap.values()) {
+        if (store.servers[entry.id]) continue;
+        let item = unmanagedMap.get(entry.id);
+        if (!item) {
+          item = {
+            id: entry.id,
+            name: entry.id,
+            server: entry.server,
+            apps: emptyApps(),
+            appIds: [],
+          };
+          unmanagedMap.set(entry.id, item);
+        }
+        item.apps[adapter.id] = entry.enabled !== false;
+        if (!item.appIds.includes(adapter.id)) item.appIds.push(adapter.id);
+      }
+    }
+
     return {
       apps: APP_META.map((a) => {
         const adapter = byId.get(a.id);
@@ -270,12 +378,11 @@ function createHub(options = {}) {
         } catch {
           livePath = null;
         }
-        return { ...a, livePath, present };
+        return { ...a, livePath, present, error: appErrors[a.id] || null };
       }),
-      servers: Object.values(store.servers)
-        .map((s) => ({ ...s, scope: "global", projectPath: null, projectName: null }))
-        .sort((a, b) => a.id.localeCompare(b.id)),
-      scopedServers: discoverScopedServers(),
+      servers,
+      unmanaged: [...unmanagedMap.values()].sort((a, b) => a.id.localeCompare(b.id)),
+      scopedServers: discoverScopedServers(store),
       projects: listProjectRoots(),
       hubPath,
     };
@@ -305,6 +412,24 @@ function createHub(options = {}) {
       throw err;
     }
     const appsMap = raw.apps && typeof raw.apps === "object" ? raw.apps : {};
+    const anyAppWanted = APP_META.some((a) => appsMap[a.id] === true);
+    const projectName = path.basename(projectPath.replace(/[\\/]+$/, "")) || projectPath;
+    const store = load();
+    const draftKey = `${projectPath}::${id}`;
+    if (!anyAppWanted) {
+      store.projectDrafts[draftKey] = {
+        id,
+        name: String(raw.name || id).trim() || id,
+        server: spec,
+        projectPath,
+        projectName,
+      };
+      save(store);
+    } else if (store.projectDrafts[draftKey]) {
+      delete store.projectDrafts[draftKey];
+      save(store);
+    }
+
     const targets = projectMcpTargets(projectPath);
     const applyResults = [];
     for (const t of targets) {
@@ -325,7 +450,7 @@ function createHub(options = {}) {
         apps: appsMap,
         scope: "project",
         projectPath,
-        projectName: path.basename(projectPath.replace(/[\\/]+$/, "")) || projectPath,
+        projectName,
       },
       applyResults,
       ...list(),
@@ -337,6 +462,12 @@ function createHub(options = {}) {
       const err = new Error("mcp_not_found");
       err.code = "mcp_not_found";
       throw err;
+    }
+    const store = load();
+    const draftKey = `${projectPath}::${id}`;
+    if (store.projectDrafts[draftKey]) {
+      delete store.projectDrafts[draftKey];
+      save(store);
     }
     const applyResults = [];
     for (const t of projectMcpTargets(projectPath)) {
@@ -423,13 +554,15 @@ function createHub(options = {}) {
     return { imported, skipped, perApp, ...list() };
   }
 
-  function applyServer(store, server, previousApps = null) {
+  function applyServer(store, server, previousApps = null, liveByApp = null) {
     const results = [];
     const prev = previousApps || emptyApps();
+    const live = liveByApp || collectLiveSnapshot().liveByApp;
     for (const adapter of adapters) {
       const want = server.apps[adapter.id] === true;
       const was = prev[adapter.id] === true;
-      if (!want && !was) continue;
+      const liveHas = live.get(adapter.id)?.has(server.id) === true;
+      if (!want && !was && !liveHas) continue;
       try {
         const out = adapter.sync(server.id, want ? server.server : null);
         results.push({
@@ -536,7 +669,7 @@ function createHub(options = {}) {
 
   function sanitizeForSync() {
     const store = load();
-    const scopedServers = discoverScopedServers().map((s) => {
+    const scopedServers = discoverScopedServers(store).map((s) => {
       const sanitized = sanitizeServer({
         id: s.id,
         name: s.name,

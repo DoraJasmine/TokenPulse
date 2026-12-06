@@ -175,8 +175,21 @@ function createSkillsHub(options = {}) {
           : repoOwner && repoName
             ? `${repoOwner}/${repoName}`
             : skill.source || "local";
+    // Reconcile per-app flags against actual directories on disk so UI never shows stale toggles.
+    const liveApps = { ...(skill.apps || emptyApps()) };
+    for (const appMeta of APP_META) {
+      const destRoot = appSkillsDir(appMeta.id, options);
+      if (!destRoot || pathsAlias(destRoot, ssotDir)) continue;
+      if (!appPresent(appMeta.id, options)) {
+        liveApps[appMeta.id] = false;
+        continue;
+      }
+      const dest = path.join(destRoot, skill.directory);
+      liveApps[appMeta.id] = fs.existsSync(dest) || isSymlink(dest);
+    }
     return {
       ...skill,
+      apps: liveApps,
       scope: "global",
       projectPath: null,
       projectName: null,
@@ -547,19 +560,20 @@ function createSkillsHub(options = {}) {
     for (const meta of APP_META) {
       const want = skill.apps[meta.id] === true;
       const was = prev[meta.id] === true;
-      if (!want && !was) continue;
       const destRoot = appSkillsDir(meta.id, options);
       if (!destRoot) continue;
       if (pathsAlias(destRoot, ssotDir)) {
-        results.push({ app: meta.id, ok: false, error: "skills_dir_aliases_ssot" });
+        if (want || was) results.push({ app: meta.id, ok: false, error: "skills_dir_aliases_ssot" });
         continue;
       }
+      const dest = path.join(destRoot, skill.directory);
+      const existsOnDisk = fs.existsSync(dest) || isSymlink(dest);
+      if (!want && !was && !existsOnDisk) continue;
       if (!appPresent(meta.id, options) && !want) continue;
       if (!appPresent(meta.id, options) && want) {
         results.push({ app: meta.id, ok: true, skipped: true, reason: "app_missing" });
         continue;
       }
-      const dest = path.join(destRoot, skill.directory);
       try {
         if (want) {
           const out = syncSkillToApp(source, dest, method);

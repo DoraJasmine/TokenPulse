@@ -249,13 +249,16 @@ body 可空。未启用同步 → `400 { "ok": false, "error": "sync_disabled" }
                     "activeCount": 3, "archivedCount": 0 } ],
   "sessions": [ { "tool": "claude-code", "id": "...", "workspaceId": "...",
                   "title": "...", "projectPath": "...", "createdAt": "...", "updatedAt": "...",
-                  "status": "active" } ]
+                  "status": "active",
+                  "tokens": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0, "requests": 0 } } ]
 }
 ```
 
-**绝不返回** `lastPrompt` 或任何未脱敏消息正文（正文仅经 `/preview`）。
+**绝不返回** `lastPrompt` 或任何未脱敏消息正文（正文仅经 `/preview`）。`tokens` 由 `store.sessionTokenLookup()` 从 SQLite 缓存聚合，未命中行存记录时省略。
 
-另：`GET /api/mcp?device=&mode=`、`GET /api/skills?device=&mode=`（`mode=manifest|live`）、`GET /api/hub-peers`；MCP/Skills **写**接口仅本机。
+另：MCP/Skills 端点支持作用域与对端实时配置：
+- `GET /api/mcp?device=&mode=`、`GET /api/skills?device=&mode=`（`mode=manifest|live`）及 `GET /api/hub-peers`；返回按全局（`scope: "global"`）、项目级（`scope: "project"` 含 `projectPath`/`projectName`）与插件/子技能分组，自动过滤工具内置与 `.system` 系统技能，并对账实时开关状态。
+- 写接口（`POST /api/mcp*`、`POST /api/skills*`）支持携带 `scope`（`"global" | "project"`）、`projectPath` 与 `?device=<peer>`：本机回环写入始终放行，跨主机对端写入受 `sessionNode.allowRemoteRead && sessionNode.allowRemoteConfigWrite` + `X-Dora-Session-Token` 双重门禁保护；`manifest` 快照模式维持只读。
 
 ## 11. POST /api/sessions/archive 与 /api/sessions/unarchive
 

@@ -428,3 +428,107 @@ test("tool-roots: isDisabledOrBuiltinPlugin excludes disabled and built-in plugi
   assert.equal(isDisabledOrBuiltinPlugin(pluginsDir, "mobbin", states), false);
   assert.equal(isDisabledOrBuiltinPlugin(pluginsDir, "agy-fast", states), false);
 });
+
+test("mcp-hub: reconciles live app states, removes stale entries on disable, and keeps project drafts", () => {
+  const root = tmpRoot();
+  const cursorHome = path.join(root, ".cursor");
+  const codexHome = path.join(root, ".codex");
+  const projectDir = path.join(root, "proj-draft");
+  fs.mkdirSync(cursorHome, { recursive: true });
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.mkdirSync(projectDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(cursorHome, "mcp.json"),
+    JSON.stringify({ mcpServers: { blender: { command: "uvx", args: ["mcp-for-blender"] } } })
+  );
+  fs.writeFileSync(
+    path.join(codexHome, "config.toml"),
+    [
+      "[mcp_servers.node_repl]",
+      'command = "C:\\\\Program Files\\\\WindowsApps\\\\OpenAI.Codex_1.0\\\\cua_node\\\\bin\\\\node_repl.exe"',
+      "",
+      "[mcp_servers.blender]",
+      'command = "uvx"',
+      'args = ["mcp-for-blender"]',
+      "enabled = false",
+      "",
+    ].join("\n")
+  );
+  fs.writeFileSync(
+    path.join(projectDir, ".mcp.json"),
+    JSON.stringify({ mcpServers: { projmcp: { url: "https://proj.example/mcp" } } })
+  );
+
+  const hub = createHub({
+    hubPath: path.join(root, "mcp-hub.json"),
+    includeProjects: true,
+    useStore: false,
+    projectRoots: [projectDir],
+    claudeDir: path.join(root, "no-claude"),
+    claudeJsonPath: path.join(root, "no-claude.json"),
+    kimiHome: path.join(root, "no-kimi"),
+    geminiDir: path.join(root, "no-gemini"),
+    geminiSettingsPath: path.join(root, "no-gemini", "settings.json"),
+    zcodeHome: path.join(root, "no-zcode"),
+    antigravityHome: path.join(root, "no-agy"),
+    ompAgentDir: path.join(root, "no-omp"),
+    dshHome: path.join(root, "no-dsh"),
+    cursorHome,
+    codexHome,
+  });
+
+  // Before import: node_repl builtin excluded, blender appears in unmanaged with cursor=true, codex=false
+  const before = hub.list();
+  assert.equal(before.unmanaged.some((u) => u.id === "node_repl"), false);
+  const unmBlender = before.unmanaged.find((u) => u.id === "blender");
+  assert.ok(unmBlender);
+  assert.equal(unmBlender.apps.cursor, true);
+  assert.equal(unmBlender.apps.codex, false);
+
+  hub.importFromApps();
+  // Simulate external deletion in cursor/mcp.json: list() reconciles immediately to cursor=false
+  fs.writeFileSync(path.join(cursorHome, "mcp.json"), JSON.stringify({ mcpServers: {} }));
+  const afterExternalDelete = hub.list();
+  assert.equal(afterExternalDelete.servers.find((s) => s.id === "blender").apps.cursor, false);
+
+  // Re-add external leftover in cursor while store has cursor=false, then disable -> removes leftover
+  fs.writeFileSync(
+    path.join(cursorHome, "mcp.json"),
+    JSON.stringify({ mcpServers: { blender: { command: "uvx", args: ["mcp-for-blender"] } } })
+  );
+  hub.upsert({
+    id: "blender",
+    server: { type: "stdio", command: "uvx", args: ["mcp-for-blender"] },
+    apps: { cursor: false, codex: false },
+  });
+  const cursorAfter = JSON.parse(fs.readFileSync(path.join(cursorHome, "mcp.json"), "utf8"));
+  assert.equal(cursorAfter.mcpServers.blender, undefined);
+
+  // Toggling all apps off in a project keeps disabled project draft visible instead of losing it
+  hub.upsert({
+    id: "projmcp",
+    scope: "project",
+    projectPath: projectDir,
+    server: { type: "http", url: "https://proj.example/mcp" },
+    apps: {},
+  });
+  const projDisabled = hub.list().scopedServers.find(
+    (s) => s.scope === "project" && s.projectPath === projectDir && s.id === "projmcp"
+  );
+  assert.ok(projDisabled);
+  assert.equal(projDisabled.enabled, false);
+  const projJson = JSON.parse(fs.readFileSync(path.join(projectDir, ".mcp.json"), "utf8"));
+  assert.equal(projJson.mcpServers.projmcp, undefined);
+
+  // Toggling back on restores it cleanly
+  hub.upsert({
+    id: "projmcp",
+    scope: "project",
+    projectPath: projectDir,
+    server: { type: "http", url: "https://proj.example/mcp" },
+    apps: { "claude-code": true },
+  });
+  const projRestored = JSON.parse(fs.readFileSync(path.join(projectDir, ".mcp.json"), "utf8"));
+  assert.equal(projRestored.mcpServers.projmcp.url, "https://proj.example/mcp");
+});

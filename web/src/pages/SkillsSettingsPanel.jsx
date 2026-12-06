@@ -439,20 +439,23 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
               <CardDescription className="mt-1">{t("skillsSubtitle")}</CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <span>{t("skillsSyncMethod")}</span>
-                <select
-                  className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                <Select
                   value={syncMethod}
                   disabled={busy || readOnly}
-                  onChange={(e) => onSyncMethod(e.target.value)}
-                  aria-label={t("skillsSyncMethod")}
+                  onValueChange={onSyncMethod}
                 >
-                  <option value="copy">copy</option>
-                  <option value="symlink">symlink</option>
-                  <option value="auto">auto</option>
-                </select>
-              </label>
+                  <SelectTrigger className="h-8 w-28 text-xs text-foreground" aria-label={t("skillsSyncMethod")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="copy">copy</SelectItem>
+                    <SelectItem value="symlink">symlink</SelectItem>
+                    <SelectItem value="auto">auto</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
               <Button
                 type="button"
                 size="sm"
@@ -1089,23 +1092,22 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                     </Badge>
                   ) : (
                     <div className="flex flex-wrap items-center gap-2">
-                      <select
-                        className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                      <Select
                         value={editor.form.scope}
-                        onChange={(e) =>
+                        onValueChange={(nextScope) =>
                           setEditor((prev) =>
                             prev
                               ? {
                                   ...prev,
                                   form: {
                                     ...prev.form,
-                                    scope: e.target.value,
+                                    scope: nextScope,
                                     projectPath:
-                                      e.target.value === "project"
+                                      nextScope === "project"
                                         ? prev.form.projectPath || projects[0]?.path || ""
                                         : "",
                                     projectName:
-                                      e.target.value === "project"
+                                      nextScope === "project"
                                         ? prev.form.projectName || projects[0]?.name || ""
                                         : "",
                                   },
@@ -1114,22 +1116,28 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                           )
                         }
                       >
-                        <option value="global">{t("hubScopeGlobal")}</option>
-                        {projects.length > 0 ? <option value="project">{t("hubScopeProject")}</option> : null}
-                      </select>
+                        <SelectTrigger className="h-8 w-32 text-xs" aria-label={t("hubScopeLabel")}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="global">{t("hubScopeGlobal")}</SelectItem>
+                          {projects.length > 0 ? (
+                            <SelectItem value="project">{t("hubScopeProject")}</SelectItem>
+                          ) : null}
+                        </SelectContent>
+                      </Select>
                       {editor.form.scope === "project" && projects.length > 0 ? (
-                        <select
-                          className="h-8 max-w-[14rem] rounded-md border border-input bg-background px-2 text-xs"
+                        <Select
                           value={editor.form.projectPath}
-                          onChange={(e) => {
-                            const p = projects.find((x) => x.path === e.target.value);
+                          onValueChange={(nextPath) => {
+                            const p = projects.find((x) => x.path === nextPath);
                             setEditor((prev) =>
                               prev
                                 ? {
                                     ...prev,
                                     form: {
                                       ...prev.form,
-                                      projectPath: e.target.value,
+                                      projectPath: nextPath,
                                       projectName: p?.name || "",
                                     },
                                   }
@@ -1137,12 +1145,17 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                             );
                           }}
                         >
-                          {projects.map((p) => (
-                            <option key={p.path} value={p.path}>
-                              {p.name}
-                            </option>
-                          ))}
-                        </select>
+                          <SelectTrigger className="h-8 w-52 text-xs" aria-label={t("hubFieldProject")}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {projects.map((p) => (
+                              <SelectItem key={p.path} value={p.path}>
+                                {p.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
                       ) : null}
                     </div>
                   )}
