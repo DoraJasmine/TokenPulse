@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Network, Puzzle, Server, Shield, Tags, Wrench } from "@/components/icons";
 import { PricesPage } from "@/pages/PricesPage";
+import PrivacySettingsPanel from "@/pages/PrivacySettingsPanel";
 import SyncSettingsPage from "@/pages/SyncSettingsPage";
 import ToolsSettingsPage from "@/pages/ToolsSettingsPage";
 import { Button } from "@/components/ui/button";
@@ -25,7 +26,7 @@ function sectionFromHash() {
 }
 
 /**
- * Unified settings: prices / tools / sync migrated; privacy / MCP / Skills placeholders.
+ * Unified settings: prices / tools / sync / privacy; MCP / Skills placeholders.
  */
 export function SettingsPage({
   t,
@@ -75,6 +76,8 @@ export function SettingsPage({
     body = (
       <SyncSettingsPage t={t} locale={locale} onSaved={onSyncSaved} onSynced={onSynced} />
     );
+  } else if (section === "privacy") {
+    body = <PrivacySettingsPanel t={t} />;
   } else {
     body = (
       <Card>

@@ -44,6 +44,7 @@ const { startQuotaSampler } = require("./quota-sampler");
 const { resolveQuotaTool } = require("./quota-tool");
 const { getToolQuota, getToolCapacityHistory, getToolSampleHistory, runToolCalibration, listToolQuotaAccounts } = require("./tool-quota-service");
 const { loadSettings, saveSettings, toDisplay } = require("./settings");
+const { authorizeSessionAccess, sessionNodeView, newToken, isLocalCaller } = require("./session-node");
 const { runSync, peerRecordsCached, peerRequestRecordsCached, syncEnabled, syncConfigured, readSyncState, loadCachedPeers, peerWorkspaceSummaries, peerWsIdentityStats } = require("./sync");
 const { runBridge, bridgeStatus } = require("./ccswitch-bridge");
 const { toolMeta } = require("./tools/base");
@@ -191,6 +192,7 @@ function settingsView(settings) {
       workspaceSecret: undefined,
       hasWorkspaceSecret: Boolean(settings.sync?.workspaceSecret),
     },
+    sessionNode: sessionNodeView(settings.sessionNode),
   };
 }
 
@@ -1002,6 +1004,22 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         ccSwitch: body.ccSwitch
           ? { ...current.ccSwitch, ...body.ccSwitch }
           : current.ccSwitch,
+        sessionNode: body.sessionNode
+          ? (() => {
+              const { rotateToken: _rotate, revealToken: _reveal, ...patch } = body.sessionNode;
+              return {
+                ...current.sessionNode,
+                ...patch,
+                // Omitted / blank token keeps the stored secret; rotate mints a new one.
+                token:
+                  body.sessionNode.rotateToken === true
+                    ? newToken()
+                    : typeof body.sessionNode.token === "string" && body.sessionNode.token.trim()
+                      ? body.sessionNode.token.trim()
+                      : current.sessionNode?.token || "",
+              };
+            })()
+          : current.sessionNode,
         scan: body.scan
           ? { ...current.scan, ...body.scan }
           : current.scan,
@@ -1011,7 +1029,15 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       // setting takes effect through the same refresh path.
       invalidateCollect();
       collect({ force: true });
-      return json(res, 200, settingsView(saved));
+      const view = settingsView(saved);
+      // One-shot local reveal after rotate / explicit reveal — never for remote callers.
+      const wantReveal =
+        body.sessionNode &&
+        (body.sessionNode.rotateToken === true || body.sessionNode.revealToken === true);
+      if (wantReveal && isLocalCaller(req) && saved.sessionNode?.token) {
+        view.sessionNode = { ...view.sessionNode, token: saved.sessionNode.token };
+      }
+      return json(res, 200, view);
     } catch (err) {
       return json(res, 400, {
         error: "invalid_settings",
@@ -1217,6 +1243,8 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
 
   // --- Session management (workspace-isolated) ---
   if (url.pathname === "/api/sessions" && req.method === "GET") {
+    const gate = authorizeSessionAccess(req, loadSettings(), { write: false });
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
     if (!isKimiHome(home)) {
       return json(res, 400, { error: "invalid_home", home });
     }
@@ -1228,6 +1256,8 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/sessions/archive" && req.method === "POST") {
+    const gate = authorizeSessionAccess(req, loadSettings(), { write: true });
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
     if (!isKimiHome(home)) return json(res, 400, { error: "invalid_home", home });
     try {
       const body = await readBody(req);
@@ -1244,6 +1274,8 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/sessions/unarchive" && req.method === "POST") {
+    const gate = authorizeSessionAccess(req, loadSettings(), { write: true });
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
     if (!isKimiHome(home)) return json(res, 400, { error: "invalid_home", home });
     try {
       const body = await readBody(req);
@@ -1259,6 +1291,8 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/sessions/delete" && req.method === "POST") {
+    const gate = authorizeSessionAccess(req, loadSettings(), { write: true });
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
     if (!isKimiHome(home)) return json(res, 400, { error: "invalid_home", home });
     try {
       const body = await readBody(req);
@@ -1285,6 +1319,8 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/sessions/preview" && req.method === "GET") {
+    const gate = authorizeSessionAccess(req, loadSettings(), { write: false });
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
     if (!isKimiHome(home)) return json(res, 400, { error: "invalid_home", home });
     try {
       const workspaceId = url.searchParams.get("workspaceId");
@@ -1301,6 +1337,8 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/workspaces/delete" && req.method === "POST") {
+    const gate = authorizeSessionAccess(req, loadSettings(), { write: true });
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
     if (!isKimiHome(home)) return json(res, 400, { error: "invalid_home", home });
     try {
       const body = await readBody(req);

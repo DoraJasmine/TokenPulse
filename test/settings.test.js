@@ -66,6 +66,37 @@ test("kimi api keys are trimmed, length-capped and stored per account", () => {
   assert.equal(settings.quotaAccounts[1].apiKey, ""); // non-string becomes empty
 });
 
+test("sessionNode defaults deny remote read and keep an empty token until needed", () => {
+  const settings = sanitizeSettings({});
+  assert.deepEqual(settings.sessionNode, {
+    enabled: true,
+    allowRemoteRead: false,
+    token: "",
+  });
+});
+
+test("sessionNode mints a token when remote read is enabled without one", () => {
+  const settings = sanitizeSettings({
+    sessionNode: { enabled: true, allowRemoteRead: true, token: "" },
+  });
+  assert.equal(settings.sessionNode.allowRemoteRead, true);
+  assert.match(settings.sessionNode.token, /^[a-f0-9]{48}$/i);
+});
+
+test("sessionNode preserves an existing token and ignores unknown flags", () => {
+  const settings = sanitizeSettings({
+    sessionNode: {
+      enabled: false,
+      allowRemoteRead: true,
+      token: "aabbccddeeff00112233445566778899aabbccddeeff0011",
+      rotateToken: true,
+    },
+  });
+  assert.equal(settings.sessionNode.enabled, false);
+  assert.equal(settings.sessionNode.token, "aabbccddeeff00112233445566778899aabbccddeeff0011");
+  assert.equal(settings.sessionNode.rotateToken, undefined);
+});
+
 test('scan and ccSwitch intervals are clamped to sane ranges', () => {
   const s = sanitizeSettings({ scan: { interval: 5 }, ccSwitch: { interval: 9999 } });
   assert.equal(s.scan.interval, 10, 'scan clamps low at 10s');

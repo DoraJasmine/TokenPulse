@@ -73,6 +73,13 @@ const DEFAULTS = {
     includeLocal: false, // also write THIS machine's usage (duplicates CC Switch's own collector — off by default)
     interval: 60, // standalone bridge write cadence (seconds); each sync round also writes immediately
   },
+  // Session list/preview over the same web port. Remote read is off by default
+  // (peer must present X-Dora-Session-Token). Token never goes into sync JSON.
+  sessionNode: {
+    enabled: true,
+    allowRemoteRead: false,
+    token: "",
+  },
   scan: {
     interval: 30, // local usage scan cadence (seconds) — daemon tick; collect is incremental & cached
   },
@@ -201,6 +208,16 @@ function sanitizeSettings(raw) {
       includeLocal: c.includeLocal === true,
       interval: clampInt(c.interval, 30, 3600, DEFAULTS.ccSwitch.interval),
     };
+  }
+  {
+    const { newToken } = require("./session-node");
+    const sn = raw.sessionNode && typeof raw.sessionNode === "object" ? raw.sessionNode : {};
+    const enabled = sn.enabled === undefined ? DEFAULTS.sessionNode.enabled : sn.enabled === true;
+    const allowRemoteRead = sn.allowRemoteRead === true;
+    let token = String(sn.token || "").trim().slice(0, 128);
+    // Mint a token when remote read is on so peers can authenticate; local-only may stay empty until rotate.
+    if (allowRemoteRead && !token) token = newToken();
+    out.sessionNode = { enabled, allowRemoteRead, token };
   }
   if (raw.scan && typeof raw.scan === "object") {
     out.scan = {
