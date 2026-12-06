@@ -47,6 +47,11 @@ const { loadSettings, saveSettings, toDisplay } = require("./settings");
 const { authorizeSessionAccess, sessionNodeView, newToken, isLocalCaller } = require("./session-node");
 const mcpHub = require("./mcp-hub");
 const skillsHub = require("./skills-hub");
+const {
+  proxyPeerSessions,
+  proxyPeerPreview,
+  sessionPeersView,
+} = require("./session-peer");
 const { runSync, peerRecordsCached, peerRequestRecordsCached, syncEnabled, syncConfigured, readSyncState, loadCachedPeers, peerWorkspaceSummaries, peerWsIdentityStats } = require("./sync");
 const { runBridge, bridgeStatus } = require("./ccswitch-bridge");
 const { toolMeta } = require("./tools/base");
@@ -194,6 +199,7 @@ function settingsView(settings) {
       hasWorkspaceSecret: Boolean(settings.sync?.workspaceSecret),
     },
     sessionNode: sessionNodeView(settings.sessionNode),
+    sessionPeers: sessionPeersView(settings.sessionPeers),
   };
 }
 
@@ -1021,6 +1027,18 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
               };
             })()
           : current.sessionNode,
+        sessionPeers: Array.isArray(body.sessionPeers)
+          ? body.sessionPeers.map((peer) => {
+              const prior = (current.sessionPeers || []).find(
+                (p) => p && p.device === peer.device
+              );
+              const token =
+                typeof peer.token === "string" && peer.token.trim()
+                  ? peer.token.trim()
+                  : prior?.token || "";
+              return { ...peer, token };
+            })
+          : current.sessionPeers,
         scan: body.scan
           ? { ...current.scan, ...body.scan }
           : current.scan,
@@ -1364,8 +1382,23 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const status = url.searchParams.get("status") || "active";
     const workspace = url.searchParams.get("workspace") || null;
     const tool = url.searchParams.get("tool") || null;
+    const device = url.searchParams.get("device") || "local";
+    if (device && device !== "local") {
+      try {
+        const settings = loadSettings();
+        const result = await proxyPeerSessions(settings, device, { status, workspace, tool });
+        return json(res, 200, result);
+      } catch (err) {
+        const statusCode = err.status || (err.code === "peer_not_configured" ? 404 : 502);
+        return json(res, statusCode, {
+          error: err.code || "peer_error",
+          message: String(err.message || err),
+          body: err.body || undefined,
+        });
+      }
+    }
     const result = listAllSessions({ status, workspace, tool });
-    return json(res, 200, result);
+    return json(res, 200, { ...result, device: "local", peer: false });
   }
 
   if (url.pathname === "/api/sessions/archive" && req.method === "POST") {
@@ -1459,6 +1492,18 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       const sessionId = url.searchParams.get("sessionId");
       const status = url.searchParams.get("status") || null;
       const sourcePath = url.searchParams.get("sourcePath") || null;
+      const device = url.searchParams.get("device") || "local";
+      if (device && device !== "local") {
+        const settings = loadSettings();
+        const out = await proxyPeerPreview(settings, device, {
+          tool,
+          workspaceId,
+          sessionId,
+          status,
+          sourcePath,
+        });
+        return json(res, 200, { ...out, device, peer: true });
+      }
       const out = previewSession({
         tool,
         home: tool === "kimi-code" ? home : undefined,
@@ -1469,11 +1514,23 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       });
       return json(res, 200, out);
     } catch (err) {
-      return json(res, mapSessionError(err), {
+      const statusCode = err.status || mapSessionError(err);
+      return json(res, statusCode, {
         error: err.code || "error",
         message: String(err.message || err),
+        body: err.body || undefined,
       });
     }
+  }
+
+  if (url.pathname === "/api/sessions/peers" && req.method === "GET") {
+    const gate = authorizeSessionAccess(req, loadSettings(), { write: false });
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
+    const settings = loadSettings();
+    return json(res, 200, {
+      peers: sessionPeersView(settings.sessionPeers),
+      local: { device: "local", label: "local" },
+    });
   }
 
   if (url.pathname === "/api/workspaces/delete" && req.method === "POST") {

@@ -9,7 +9,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { fetchSessionPreview, fetchSessions, fetchSessionSources } from "@/lib/backend";
+import {
+  fetchSessionPeers,
+  fetchSessionPreview,
+  fetchSessions,
+  fetchSessionSources,
+} from "@/lib/backend";
 import { cn } from "@/lib/utils";
 
 function formatWhen(iso, locale) {
@@ -34,6 +39,8 @@ function formatWhen(iso, locale) {
  */
 export default function SessionsPage({ t, locale }) {
   const [sources, setSources] = useState([]);
+  const [peers, setPeers] = useState([]);
+  const [device, setDevice] = useState("local");
   const [tool, setTool] = useState("all");
   const [status, setStatus] = useState("active");
   const [query, setQuery] = useState("");
@@ -48,18 +55,23 @@ export default function SessionsPage({ t, locale }) {
     setBusy(true);
     setError(null);
     try {
-      const [src, list] = await Promise.all([
+      const [src, peerPayload, list] = await Promise.all([
         fetchSessionSources().catch(() => ({ sources: [] })),
-        fetchSessions(null, status, null, tool === "all" ? null : tool),
+        fetchSessionPeers().catch(() => ({ peers: [] })),
+        fetchSessions(null, status, null, tool === "all" ? null : tool, device),
       ]);
       setSources(src.sources || []);
+      setPeers(peerPayload.peers || []);
       setSessions(list.sessions || []);
+      setSelected(null);
+      setPreview(null);
     } catch (e) {
       setError(e?.message || String(e));
+      setSessions([]);
     } finally {
       setBusy(false);
     }
-  }, [status, tool]);
+  }, [status, tool, device]);
 
   useEffect(() => {
     reload();
@@ -83,6 +95,7 @@ export default function SessionsPage({ t, locale }) {
       const out = await fetchSessionPreview(null, row.workspaceId, row.id, row.status, {
         tool: row.tool,
         sourcePath: row.sourcePath || null,
+        device,
       });
       setPreview(out);
     } catch (e) {
@@ -102,6 +115,19 @@ export default function SessionsPage({ t, locale }) {
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+              <Select value={device} onValueChange={setDevice}>
+                <SelectTrigger className="w-full sm:w-44" aria-label={t("sessionsFilterDevice")}>
+                  <SelectValue placeholder={t("sessionsFilterDevice")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="local">{t("sessionsDeviceLocal")}</SelectItem>
+                  {peers.map((p) => (
+                    <SelectItem key={p.device} value={p.device}>
+                      {p.device}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
               <Select value={tool} onValueChange={setTool}>
                 <SelectTrigger className="w-full sm:w-44" aria-label={t("sessionsFilterTool")}>
                   <SelectValue placeholder={t("sessionsFilterTool")} />

@@ -80,6 +80,8 @@ const DEFAULTS = {
     allowRemoteRead: false,
     token: "",
   },
+  // Local-only peer DoraMonitor endpoints for session preview (token never synced).
+  sessionPeers: [],
   scan: {
     interval: 30, // local usage scan cadence (seconds) — daemon tick; collect is incremental & cached
   },
@@ -218,6 +220,10 @@ function sanitizeSettings(raw) {
     // Mint a token when remote read is on so peers can authenticate; local-only may stay empty until rotate.
     if (allowRemoteRead && !token) token = newToken();
     out.sessionNode = { enabled, allowRemoteRead, token };
+  }
+  {
+    const { sanitizeSessionPeers } = require("./session-peer");
+    out.sessionPeers = sanitizeSessionPeers(raw.sessionPeers);
   }
   if (raw.scan && typeof raw.scan === "object") {
     out.scan = {

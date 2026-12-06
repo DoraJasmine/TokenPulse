@@ -320,8 +320,14 @@ export async function fetchSessionSources() {
   return httpJson("/api/sessions/sources");
 }
 
-/** GET /api/sessions — unified multi-tool list (`tool` optional) */
-export async function fetchSessions(home, status = "active", workspace = null, tool = null) {
+/** GET /api/sessions — unified multi-tool list (`tool` / `device` optional) */
+export async function fetchSessions(
+  home,
+  status = "active",
+  workspace = null,
+  tool = null,
+  device = "local"
+) {
   const invoke = await getInvoke();
   if (invoke) {
     return invoke("list_sessions", {
@@ -329,12 +335,19 @@ export async function fetchSessions(home, status = "active", workspace = null, t
       status: status || "active",
       workspace: workspace || null,
       tool: tool || null,
+      device: device || "local",
     });
   }
   const qs = withHome({ status }, home);
   if (workspace) qs.set("workspace", workspace);
   if (tool) qs.set("tool", tool);
+  if (device && device !== "local") qs.set("device", device);
   return httpJson(`/api/sessions?${qs.toString()}`);
+}
+
+/** GET /api/sessions/peers — configured peer session nodes */
+export async function fetchSessionPeers() {
+  return httpJson("/api/sessions/peers");
 }
 
 async function sessionPost(webPath, command, home, body) {
@@ -403,7 +416,7 @@ export async function fetchSessionPreview(
   workspaceId,
   sessionId,
   status,
-  { tool = "kimi-code", sourcePath = null } = {}
+  { tool = "kimi-code", sourcePath = null, device = "local" } = {}
 ) {
   const invoke = await getInvoke();
   if (invoke) {
@@ -414,6 +427,7 @@ export async function fetchSessionPreview(
       status: status || null,
       tool,
       sourcePath,
+      device,
     });
   }
   const qs = withHome(
@@ -426,6 +440,7 @@ export async function fetchSessionPreview(
   );
   if (status) qs.set("status", status);
   if (sourcePath) qs.set("sourcePath", sourcePath);
+  if (device && device !== "local") qs.set("device", device);
   return httpJson(`/api/sessions/preview?${qs.toString()}`);
 }
 

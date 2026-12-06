@@ -13,6 +13,8 @@ export default function PrivacySettingsPanel({ t }) {
   const [allowRemoteRead, setAllowRemoteRead] = useState(false);
   const [hasToken, setHasToken] = useState(false);
   const [revealedToken, setRevealedToken] = useState("");
+  const [peers, setPeers] = useState([]);
+  const [draftPeer, setDraftPeer] = useState({ device: "", baseUrl: "", token: "" });
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
   const [error, setError] = useState(null);
@@ -25,6 +27,14 @@ export default function PrivacySettingsPanel({ t }) {
     if (typeof sn.token === "string" && sn.token) {
       setRevealedToken(sn.token);
     }
+    setPeers(
+      (settings.sessionPeers || []).map((p) => ({
+        device: p.device,
+        baseUrl: p.baseUrl,
+        token: "",
+        hasToken: p.hasToken === true,
+      }))
+    );
   }, []);
 
   const reload = useCallback(async () => {
@@ -57,6 +67,30 @@ export default function PrivacySettingsPanel({ t }) {
       });
       applyView(next);
       if (noteKey) setNote(t(noteKey));
+      return next;
+    } catch (e) {
+      setError(e?.message || String(e));
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const persistPeers = async (list) => {
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      const next = await saveSettings({
+        sessionPeers: list.map((p) => ({
+          device: p.device,
+          baseUrl: p.baseUrl,
+          // Blank keeps stored token on the server.
+          token: p.token || "",
+        })),
+      });
+      applyView(next);
+      setNote(t("privacyPeersSaved"));
       return next;
     } catch (e) {
       setError(e?.message || String(e));
@@ -193,6 +227,95 @@ export default function PrivacySettingsPanel({ t }) {
           </div>
           {note ? <p className="text-xs text-muted-foreground">{note}</p> : null}
           {error ? <p className="text-xs text-destructive">{error}</p> : null}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle>{t("privacyPeersTitle")}</CardTitle>
+          <CardDescription>{t("privacyPeersHint")}</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <ul className="flex flex-col gap-2">
+            {peers.length === 0 ? (
+              <li className="text-xs text-muted-foreground">{t("privacyPeersEmpty")}</li>
+            ) : (
+              peers.map((p) => (
+                <li
+                  key={p.device}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1.5 text-sm"
+                >
+                  <span className="min-w-0 truncate">
+                    <span className="font-medium">{p.device}</span>
+                    <span className="ml-2 text-xs text-muted-foreground">{p.baseUrl}</span>
+                    {p.hasToken ? (
+                      <span className="ml-2 text-[11px] text-muted-foreground">{t("privacyPeerHasToken")}</span>
+                    ) : null}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="text-destructive"
+                    disabled={busy}
+                    onClick={async () => {
+                      const next = peers.filter((x) => x.device !== p.device);
+                      setPeers(next);
+                      try {
+                        await persistPeers(next);
+                      } catch {
+                        await reload().catch(() => {});
+                      }
+                    }}
+                  >
+                    {t("privacyPeerRemove")}
+                  </Button>
+                </li>
+              ))
+            )}
+          </ul>
+          <div className="grid gap-2 sm:grid-cols-3">
+            <Input
+              placeholder={t("privacyPeerDevice")}
+              value={draftPeer.device}
+              onChange={(e) => setDraftPeer((d) => ({ ...d, device: e.target.value }))}
+            />
+            <Input
+              placeholder={t("privacyPeerBaseUrl")}
+              value={draftPeer.baseUrl}
+              onChange={(e) => setDraftPeer((d) => ({ ...d, baseUrl: e.target.value }))}
+            />
+            <Input
+              placeholder={t("privacyPeerToken")}
+              value={draftPeer.token}
+              onChange={(e) => setDraftPeer((d) => ({ ...d, token: e.target.value }))}
+            />
+          </div>
+          <div>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy || !draftPeer.device.trim() || !draftPeer.baseUrl.trim()}
+              onClick={async () => {
+                const row = {
+                  device: draftPeer.device.trim(),
+                  baseUrl: draftPeer.baseUrl.trim(),
+                  token: draftPeer.token.trim(),
+                  hasToken: Boolean(draftPeer.token.trim()),
+                };
+                const next = [...peers.filter((p) => p.device !== row.device), row];
+                setPeers(next);
+                setDraftPeer({ device: "", baseUrl: "", token: "" });
+                try {
+                  await persistPeers(next);
+                } catch {
+                  await reload().catch(() => {});
+                }
+              }}
+            >
+              {t("privacyPeerAdd")}
+            </Button>
+          </div>
         </CardContent>
       </Card>
     </div>
