@@ -237,24 +237,25 @@ body 可空。未启用同步 → `400 { "ok": false, "error": "sync_disabled" }
 
 ## 10. GET /api/sessions
 
-参数：`status`（`active` 默认 / `archived`）、`workspace`（工作区 id，可选）。
+参数：`status`（`active` 默认 / `archived` / `all`）、`workspace`（工作区 id，可选）、`tool`（可选）、`device`（`local` 默认或 peer 名）。
 
-- Kimi 数据目录非法 → `400 { "error": "invalid_home", "home": "..." }`
-- →
+- 须通过 `sessionNode` 门禁；`device≠local` 时本机代理对端只读。
+- → 统一形状：
 
 ```json
 {
-  "home": "...", "archiveRoot": ".kcd-archive",
-  "workspaces": [ { "id": "wd_demo_a1b2", "name": "demo", "root": "...",
-                    "createdAt": "...", "lastOpenedAt": "...",
-                    "activeCount": 3, "archivedCount": 0, "empty": false } ],
-  "sessions": [ { "id": "session_021d...", "workspaceId": "wd_demo_a1b2",
-                  "title": "...", "workDir": "...", "createdAt": "...", "updatedAt": "...",
-                  "status": "active", "sizeBytes": 0, "fileCount": 0 } ]
+  "device": "local", "peer": false,
+  "workspaces": [ { "id": "...", "name": "...", "root": "...", "tool": "claude-code",
+                    "activeCount": 3, "archivedCount": 0 } ],
+  "sessions": [ { "tool": "claude-code", "id": "...", "workspaceId": "...",
+                  "title": "...", "projectPath": "...", "createdAt": "...", "updatedAt": "...",
+                  "status": "active" } ]
 }
 ```
 
-**绝不返回** `lastPrompt` 或任何消息正文。
+**绝不返回** `lastPrompt` 或任何未脱敏消息正文（正文仅经 `/preview`）。
+
+另：`GET /api/mcp?device=&mode=`、`GET /api/skills?device=&mode=`（`mode=manifest|live`）、`GET /api/hub-peers`；MCP/Skills **写**接口仅本机。
 
 ## 11. POST /api/sessions/archive 与 /api/sessions/unarchive
 

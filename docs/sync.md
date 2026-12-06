@@ -31,7 +31,8 @@ DoraMonitor 支持把本机用量摘要同步到 SSH 服务器、WebDAV 网盘�
 
 - 含 MCP 服务器规范与应用启用矩阵、Skills 元数据与启用矩阵；
 - `env` / `headers` 值为 `***`；不含会话正文、不含 `sessionNode.token`；
-- 对端差异在「设置 → 同步」的配置清单卡片中预览，确认后才应用到本机（先写 `~/.doramonitor/backups/`）。
+- 含 `sessionNode` 广告字段：`sessionPort` / `allowRemoteRead` / `version`；
+- 对端矩阵可在 **MCP / Skills 独立页** 以「同步清单」模式浏览，并确认应用到本机（先写 `~/.doramonitor/backups/`）；「设置 → 同步」仍保留清单同步入口。
 
 ## 2. 摘要格式（日汇总 + 测算元数据）
 

@@ -112,10 +112,15 @@ HTTP 入口见 [API 参考](./api.md)。
 
 ## 5. 统一多工具列表
 
-- `GET /api/sessions?tool=&status=&device=`：`tool` 可筛；`device=local`（默认）或已配置的对端设备名。
+- `GET /api/sessions?tool=&status=&workspace=&device=`：`tool` / `workspace` 可筛；`device=local`（默认）或已配置的对端设备名。
 - 统一记录：`{ tool, id, title, projectPath, updatedAt, status, workspaceId, … }`。
+  - Claude：标题优先自定义 title / 首条用户消息；`projectPath` 来自项目目录解码。
+  - Codex：标题与 `cwd` 来自 rollout `session_meta` / `turn_context`；`workspaceId` 按项目编码，非日期目录。
+- UI：左侧工作区 → 右侧会话列表 → 点击进入 `/sessions/detail` 全文预览（纯文本）。
 - 预览：`GET /api/sessions/preview?tool=&…`；响应 `messages[]` 为脱敏纯文本，前端禁止原样灌入 HTML。
+- 设备列表：`sessionPeers` ∪ 同步清单中的 sessionNode 广告；对端需 `allowRemoteRead` + Token。
 - Claude/Codex 为只读；Kimi 写操作须 `sessionNode` 本机鉴权通过。
+- 工具筛选项遵守 `settings.dashboard.hiddenTools`（仅 UI）。
 
 ## 6. 与采集层联动
 

@@ -6,12 +6,12 @@
 
 ### 新增
 
-- **统一设置页**（`/settings`）：价目 / 工具 / 同步 / 隐私与节点 / MCP / Skills 分区；旧路由跳转对应 hash。
-- **sessionNode 隐私门禁**：本机会话 API 可关；对端只读默认关，需 `X-Dora-Session-Token`；写操作仅本机。
-- **MCP hub**：多应用启用矩阵（Claude/Codex/Gemini/Kimi/MiniMax），适配逻辑参考 CC Switch；设置页矩阵 UI。
-- **Skills hub**：`~/.doramonitor/skills` SSOT，默认 copy 同步到各工具 skills 目录；未托管导入横幅。
-- **统一会话页**：Kimi/Claude/Codex 列表与脱敏文本预览；对端只读代理 + 设备切换。
-- **MCP/Skills 脱敏清单同步**：`<device>.mcp-skills.json` 与用量并列（本地目录后端）；差异确认后应用。
+- **统一设置页**（`/settings`）：价目 / 工具 / 同步 / 隐私与节点；MCP / Skills 改为顶栏独立页入口。
+- **sessionNode 隐私门禁**：本机会话 / MCP / Skills 只读 API 可关；对端只读默认关，需 `X-Dora-Session-Token`；写操作仅本机。
+- **MCP / Skills 独立页**（`/mcp` `/skills`）：多应用矩阵、工具图标、遵守 `hiddenTools`；Skills 支持增删改、目录导入与 `syncMethod`。
+- **MCP/Skills 双通道多端**：同步脱敏清单只读浏览 + 一键应用到本机；或经 `sessionPeers` 实时 HTTP 只读代理。
+- **统一会话页**：按工作区分组；Codex/Claude 解析标题与 `projectPath`；点击进入 `/sessions/detail`；设备列表合并 Privacy peers 与清单广告。
+- **MCP/Skills 脱敏清单同步**：`<device>.mcp-skills.json` 与用量并列；清单内含 `sessionNode` 广告（port / allowRemoteRead，无 Token）。
 - **MiniMax Code**：只读 `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runtime_token_usage`，一行一条请求（新鲜输入、输出含思考 token、缓存读写、工作区、耗时与首字）。模型按官方价目计价，补上 MiniMax-M4。不采集额度。
 - **CC Switch 桥接**：`minimax-code` → `app_type=mcode`。
 
