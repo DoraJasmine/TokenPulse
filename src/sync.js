@@ -1156,6 +1156,24 @@ async function runSync(records, settings, codexQuota = null) {
     }
   }
 
+  // MCP/Skills sanitized manifests ride beside usage sync; failures never
+  // block the usage channel (ASV-style config boundary).
+  let configManifest = null;
+  try {
+    const { syncManifestsWithUsage } = require("./config-manifest-sync");
+    configManifest = syncManifestsWithUsage(settings, {
+      uploaded: uploaded.ok === true,
+      downloaded: fetched.ok,
+    });
+  } catch (err) {
+    configManifest = {
+      uploaded: false,
+      downloaded: false,
+      peers: [],
+      error: String((err && err.message) || err).slice(0, 200),
+    };
+  }
+
   const result = {
     enabled: true,
     device: deviceName,
@@ -1166,6 +1184,7 @@ async function runSync(records, settings, codexQuota = null) {
     peers,
     fromCache,
     error: fetched.ok ? null : fetched.reason,
+    configManifest,
   };
   recordSyncState(result);
   return result;

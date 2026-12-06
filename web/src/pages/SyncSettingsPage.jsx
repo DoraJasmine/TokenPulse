@@ -4,9 +4,140 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ccSwitchSyncNow, fetchCcSwitchStatus, fetchSettings, fetchSyncStatus, saveSettings, syncNow } from "@/lib/backend";
+import {
+  applyConfigManifest,
+  ccSwitchSyncNow,
+  fetchCcSwitchStatus,
+  fetchConfigManifest,
+  fetchConfigManifestDiff,
+  fetchSettings,
+  fetchSyncStatus,
+  saveSettings,
+  syncConfigManifest,
+  syncNow,
+} from "@/lib/backend";
 import { fill } from "@/i18n";
 import { cn } from "@/lib/utils";
+
+function ConfigManifestCard({ t }) {
+  const [peers, setPeers] = useState([]);
+  const [diff, setDiff] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState(null);
+  const [error, setError] = useState(null);
+
+  const reload = async () => {
+    const payload = await fetchConfigManifest();
+    setPeers(payload.peers || []);
+    return payload;
+  };
+
+  useEffect(() => {
+    reload().catch((e) => setError(e?.message || String(e)));
+  }, []);
+
+  const run = async (fn, okKey) => {
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      const out = await fn();
+      if (okKey) setNote(t(okKey));
+      await reload().catch(() => {});
+      return out;
+    } catch (e) {
+      setError(e?.message || String(e));
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle>{t("configManifestTitle")}</CardTitle>
+        <CardDescription>{t("configManifestDesc")}</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => run(() => syncConfigManifest(), "configManifestSynced")}
+          >
+            {t("configManifestSync")}
+          </Button>
+        </div>
+        {peers.length === 0 ? (
+          <p className="text-xs text-muted-foreground">{t("configManifestEmpty")}</p>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {peers.map((p) => (
+              <li
+                key={p.device}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1.5 text-sm"
+              >
+                <span>
+                  {p.device}
+                  <span className="ml-2 text-[11px] text-muted-foreground">{p.exportedAt || ""}</span>
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        const d = await fetchConfigManifestDiff(p.device);
+                        setDiff(d);
+                        return d;
+                      }, "configManifestDiffReady")
+                    }
+                  >
+                    {t("configManifestDiff")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => {
+                      if (!window.confirm(t("configManifestApplyConfirm").replace("{device}", p.device))) return;
+                      return run(() => applyConfigManifest(p.device), "configManifestApplied");
+                    }}
+                  >
+                    {t("configManifestApply")}
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        {diff ? (
+          <pre className="max-h-40 overflow-auto thin-scroll rounded-md bg-secondary/40 p-2 text-[11px] text-muted-foreground">
+            {JSON.stringify(
+              {
+                device: diff.device,
+                mcpAdded: (diff.mcpAdded || []).map((s) => s.id),
+                mcpChanged: (diff.mcpChanged || []).map((s) => s.id),
+                skillsAdded: (diff.skillsAdded || []).map((s) => s.directory),
+                skillsChanged: (diff.skillsChanged || []).map((s) => s.directory),
+                empty: diff.empty,
+              },
+              null,
+              2
+            )}
+          </pre>
+        ) : null}
+        {note ? <p className="text-xs text-muted-foreground">{note}</p> : null}
+        {error ? <p className="text-xs text-destructive">{error}</p> : null}
+      </CardContent>
+    </Card>
+  );
+}
 
 function toForm(sync = {}, scan = {}) {
   return {
@@ -476,6 +607,7 @@ export default function SyncSettingsPage({ t, locale, onSaved, onSynced }) {
           )}
         </CardContent>
       </Card>
+      <ConfigManifestCard t={t} />
       <CcSwitchCard t={t} locale={locale} />
     </div>
   );

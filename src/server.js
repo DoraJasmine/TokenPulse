@@ -52,6 +52,13 @@ const {
   proxyPeerPreview,
   sessionPeersView,
 } = require("./session-peer");
+const {
+  buildLocalManifest,
+  loadCachedManifests,
+  diffManifests,
+  applyPeerManifest,
+  syncManifestsWithUsage,
+} = require("./config-manifest-sync");
 const { runSync, peerRecordsCached, peerRequestRecordsCached, syncEnabled, syncConfigured, readSyncState, loadCachedPeers, peerWorkspaceSummaries, peerWsIdentityStats } = require("./sync");
 const { runBridge, bridgeStatus } = require("./ccswitch-bridge");
 const { toolMeta } = require("./tools/base");
@@ -1531,6 +1538,51 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       peers: sessionPeersView(settings.sessionPeers),
       local: { device: "local", label: "local" },
     });
+  }
+
+  // --- MCP/Skills config manifests (sanitized; confirm before apply) ---
+  if (url.pathname === "/api/config-manifest" && req.method === "GET") {
+    return json(res, 200, {
+      local: buildLocalManifest(loadSettings()),
+      peers: loadCachedManifests(),
+    });
+  }
+
+  if (url.pathname === "/api/config-manifest/sync" && req.method === "POST") {
+    const settings = loadSettings();
+    if (!settings.sync?.enabled) {
+      return json(res, 400, { error: "sync_disabled" });
+    }
+    const out = syncManifestsWithUsage(settings, { uploaded: true, downloaded: true });
+    return json(res, 200, out);
+  }
+
+  if (url.pathname === "/api/config-manifest/diff" && req.method === "GET") {
+    const device = url.searchParams.get("device");
+    const peers = loadCachedManifests();
+    const peer = peers.find((p) => p.device === device);
+    if (!peer) return json(res, 404, { error: "peer_manifest_not_found" });
+    const local = buildLocalManifest(loadSettings());
+    return json(res, 200, diffManifests(local, peer));
+  }
+
+  if (url.pathname === "/api/config-manifest/apply" && req.method === "POST") {
+    try {
+      const body = await readBody(req);
+      if (body.confirm !== true) {
+        return json(res, 400, { error: "confirm_required" });
+      }
+      const peers = loadCachedManifests();
+      const peer = peers.find((p) => p.device === body.device);
+      if (!peer) return json(res, 404, { error: "peer_manifest_not_found" });
+      const out = applyPeerManifest(peer, { confirm: true });
+      return json(res, 200, out);
+    } catch (err) {
+      return json(res, err.code === "confirm_required" ? 400 : 500, {
+        error: err.code || "error",
+        message: String(err.message || err),
+      });
+    }
   }
 
   if (url.pathname === "/api/workspaces/delete" && req.method === "POST") {

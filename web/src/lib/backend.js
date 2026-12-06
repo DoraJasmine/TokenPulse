@@ -315,6 +315,31 @@ export async function applySkillsMatrix() {
   return httpJson("/api/skills/apply", { method: "POST" });
 }
 
+/** GET /api/config-manifest — local + cached peer MCP/Skills manifests */
+export async function fetchConfigManifest() {
+  return httpJson("/api/config-manifest");
+}
+
+/** POST /api/config-manifest/sync — push/pull sanitized manifests */
+export async function syncConfigManifest() {
+  return httpJson("/api/config-manifest/sync", { method: "POST" });
+}
+
+/** GET /api/config-manifest/diff?device= */
+export async function fetchConfigManifestDiff(device) {
+  const qs = new URLSearchParams({ device });
+  return httpJson(`/api/config-manifest/diff?${qs.toString()}`);
+}
+
+/** POST /api/config-manifest/apply — confirm apply peer matrix locally */
+export async function applyConfigManifest(device) {
+  return httpJson("/api/config-manifest/apply", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ device, confirm: true }),
+  });
+}
+
 /** GET /api/sessions/sources — available session tools */
 export async function fetchSessionSources() {
   return httpJson("/api/sessions/sources");
