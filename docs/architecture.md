@@ -200,9 +200,10 @@
   页脚显示"上次扫描 N 前"。额度卡内部有 60s 的本地倒计时 tick。
   `settings.dashboard` 存 `hiddenQuotaCards` / `hiddenTools` 等，切换图表不触发重扫。
 - 首页「限制」只保留官方额度与高置信度测算摘要；`/quota` 为账号级官方条 + 按 deviceScope/usageScope 的测算详情；
-  `/tools` 管安装状态与显示开关；`/prices` 官方价目；`/sync` 多设备连接。
+  统一「设置」页（`/settings#prices|tools|sync|privacy|mcp|skills`）承接价目、工具、同步、隐私、MCP/Skills；旧 `/prices` `/tools` `/sync` 跳转对应分区。
 - 静态托管：Vite 内容哈希 → `Cache-Control: immutable`；>1KB 的 js/css/html/svg/json 自动 gzip；
-  `/usage`、`/quota`、`/tools`、`/prices`、`/sync`、`/sessions`、`/models` 等 SPA 回退到 `index.html`。
+  `/usage`、`/quota`、`/settings`、`/sessions`、`/models` 等 SPA 回退到 `index.html`。
+  会话走 `session-sources`（Kimi/Claude/Codex）；MCP/Skills 本机中枢参考 CC Switch 适配器写回各工具配置。
 
 ### 4.5 等效额度测算（quota-*.js）
 
