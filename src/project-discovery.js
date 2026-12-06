@@ -36,12 +36,21 @@ function discoverProjectRoots(options = {}) {
 
   if (Array.isArray(options.projectRoots)) {
     for (const p of options.projectRoots) add(p);
+  } else {
+    add(process.cwd());
   }
 
   try {
-    if (options.useStore !== false && store.isAvailable && store.isAvailable()) {
-      for (const w of store.workspaceOptions()) {
-        add(w && (w.workspaceKey || w.root || w.path));
+    if (options.useStore !== false) {
+      if (store.open && (!store.isAvailable || !store.isAvailable())) {
+        try {
+          store.open();
+        } catch {}
+      }
+      if (store.isAvailable && store.isAvailable()) {
+        for (const w of store.workspaceOptions()) {
+          add(w && (w.workspaceKey || w.root || w.path));
+        }
       }
     }
   } catch {
