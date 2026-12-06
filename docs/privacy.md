@@ -96,13 +96,27 @@ DoraMonitor 自身**没有**遥测、上报，也不会上传任何本地数据�
 v1.1.0 起的**新版本探测**：对 GitHub Releases API 的只读 GET（不发任何本地数据，
 服务端缓存 6 小时，可在 `config.json` 中以 `updates.check: false` 关闭）。
 
-## 6. 审计提示
+## 6. 会话节点与对端预览
+
+- `settings.sessionNode.enabled`：关闭后本机与对端都无法调用 `/api/sessions*`。
+- `allowRemoteRead` **默认 false**：对端必须携带 `X-Dora-Session-Token`；写操作永远仅本机。
+- 令牌只存在 `~/.doramonitor/config.json`，**不进入用量同步、不进入 MCP/Skills 清单**。
+- 本机可在「设置 → 隐私与节点」配置 `sessionPeers`（设备名、baseUrl、令牌），会话页切换设备后由本机代理只读拉取。
+
+## 7. MCP / Skills 配置清单
+
+- 跨机同步的是**脱敏清单**（`*.mcp-skills.json`）：MCP 的 `env`/`headers` 值替换为 `***`，不含会话正文。
+- 应用对端清单前必须确认；应用前写入 `~/.doramonitor/backups/`；密钥需在本机自行补全。
+
+## 8. 审计提示
 
 想自行验证以上声明，推荐阅读顺序：
 
 1. `src/tools/base.js` — 记录形状（读什么字段的最终清单）；
 2. `src/tools/*.js` — 每个工具采集器实际 parse 的行；
-3. `src/model-map.js:40-51` — 密钥行剥离；
-4. `src/config-store.js:246-307` — 掩码视图；
-5. `src/sessions.js:437-509` — 预览脱敏与净化；
-6. 出站实现位于 `quota.js`、`codex-quota.js`、`catalog.js` 和显式启用后的 `sync.js`。
+3. `src/model-map.js` — 密钥行剥离；
+4. `src/config-store.js` — 掩码视图；
+5. `src/sessions.js` / `src/session-sources/` — 预览脱敏与统一会话源；
+6. `src/session-node.js` / `src/session-peer.js` — 会话节点鉴权与对端代理；
+7. `src/config-manifest-sync.js` — MCP/Skills 脱敏清单；
+8. 出站实现位于 `quota.js`、`codex-quota.js`、`catalog.js` 和显式启用后的 `sync.js`。

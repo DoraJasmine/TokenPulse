@@ -25,6 +25,14 @@ DoraMonitor 支持把本机用量摘要同步到 SSH 服务器、WebDAV 网盘�
 - 每次手动或后台同步都会原子更新 `~/.doramonitor/sync.state`。其中 `lastAttemptAt`
   是最近尝试，`lastSync` 是最近上传成功；失败不会抹掉上次成功时间。
 
+### MCP / Skills 脱敏清单（并列通道）
+
+用量同步成功后，会尽力写入同目录下的 `<device>.mcp-skills.json`（本地目录后端完整支持；失败**不阻断**用量同步）。清单由 `src/config-manifest-sync.js` 生成：
+
+- 含 MCP 服务器规范与应用启用矩阵、Skills 元数据与启用矩阵；
+- `env` / `headers` 值为 `***`；不含会话正文、不含 `sessionNode.token`；
+- 对端差异在「设置 → 同步」的配置清单卡片中预览，确认后才应用到本机（先写 `~/.doramonitor/backups/`）。
+
 ## 2. 摘要格式（日汇总 + 测算元数据）
 
 每个设备在远端就是一个 `<device>.json`：

@@ -1,9 +1,12 @@
 # 会话管理
 
 会话管理是 DoraMonitor 中唯一会**修改** Kimi Code 数据的功能（归档/恢复/删除），
-也是隐私要求最严格的部分（预览功能直接面对会话内容）。本文说明其全部行为与
-安全设计。实现位于 `src/sessions.js`（约 710 行），HTTP 入口见
-[API 参考](./api.md)第 10–14 节。
+也是隐私要求最严格的部分（预览功能直接面对会话内容）。
+
+自统一 `session-sources` 起：列表/预览覆盖 **Kimi Code / Claude Code / Codex**；
+写操作（归档/恢复/删除）仍仅 Kimi。实现：`src/sessions.js`（Kimi）、
+`src/session-sources/`（聚合）、`src/session-node.js`（鉴权）、`src/session-peer.js`（对端代理）。
+HTTP 入口见 [API 参考](./api.md)。
 
 ## 1. 目录模型
 
@@ -107,7 +110,14 @@
 }
 ```
 
-## 5. 与采集层联动
+## 5. 统一多工具列表
+
+- `GET /api/sessions?tool=&status=&device=`：`tool` 可筛；`device=local`（默认）或已配置的对端设备名。
+- 统一记录：`{ tool, id, title, projectPath, updatedAt, status, workspaceId, … }`。
+- 预览：`GET /api/sessions/preview?tool=&…`；响应 `messages[]` 为脱敏纯文本，前端禁止原样灌入 HTML。
+- Claude/Codex 为只读；Kimi 写操作须 `sessionNode` 本机鉴权通过。
+
+## 6. 与采集层联动
 
 任何会话写操作（归档/恢复/删除/删工作区）成功后，服务端调用
 `invalidateCollect()`——下次 `/api/summary` 会全量重扫，保证会话移动后用量统计
