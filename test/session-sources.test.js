@@ -541,3 +541,82 @@ test("antigravity session source reads summaries + transcript with USER_REQUEST 
   assert.equal(prev.messages[1].text, "Looks clean.");
   invalidateAll();
 });
+
+test("antigravity skips step_count=0 empty shells and excludes subagent brain folders", () => {
+  const home = tmp();
+  const root = path.join(home, "antigravity");
+  const subLogs = path.join(root, "brain", "sub-1", ".system_generated", "logs");
+  fs.mkdirSync(subLogs, { recursive: true });
+  const db = new DatabaseSync(path.join(root, "conversation_summaries.db"));
+  db.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT,
+      preview TEXT,
+      step_count INTEGER,
+      last_modified_time TEXT,
+      workspace_uris TEXT,
+      parent_conversation_id TEXT
+    );
+  `);
+  // Empty unstarted placeholder with 0001-01-01 timestamp
+  db.prepare(`INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+    "empty-0",
+    "",
+    "",
+    0,
+    "0001-01-01 00:00:00+00:00",
+    JSON.stringify(["file:///d%3A/Proj"]),
+    ""
+  );
+  // Subagent row with parent_conversation_id
+  db.prepare(`INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+    "sub-1",
+    "",
+    "",
+    5,
+    "2026-12-06 10:00:00+00:00",
+    JSON.stringify(["file:///d%3A/Proj"]),
+    "parent-1"
+  );
+  // Real parent session
+  db.prepare(`INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+    "parent-1",
+    "Real Session",
+    "Real Session",
+    3,
+    "2026-12-06 10:05:00+00:00",
+    JSON.stringify(["file:///d%3A/Proj"]),
+    ""
+  );
+  db.close();
+  fs.writeFileSync(
+    path.join(subLogs, "transcript.jsonl"),
+    JSON.stringify({
+      type: "PLANNER_RESPONSE",
+      created_at: "2026-12-06T10:00:01Z",
+      content: "subagent work",
+    }) + "\n"
+  );
+
+  const listed = antigravitySource.list({ home: root });
+  assert.deepEqual(
+    listed.sessions.map((s) => s.id),
+    ["parent-1"]
+  );
+});
+
+test("claude-code skips metadata-only transcripts without user or assistant turns", () => {
+  const home = tmp();
+  const project = path.join(home, "projects", "-tmp-meta");
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(
+    path.join(project, "empty-meta.jsonl"),
+    [
+      JSON.stringify({ type: "mode", mode: "default" }),
+      JSON.stringify({ type: "cost-state", cost: 0 }),
+    ].join("\n")
+  );
+  const listed = claudeSource.list({ home });
+  assert.equal(listed.sessions.length, 0);
+});

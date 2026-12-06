@@ -87,7 +87,7 @@ function dbSignature(dbPath) {
 function readSummaryRows(homeDir) {
   const dbPath = path.join(homeDir, "conversation_summaries.db");
   const sig = dbSignature(dbPath);
-  if (!sig) return [];
+  if (!sig) return { rows: [], excludedIds: new Set() };
 
   const cached = summaryCache.get(dbPath);
   if (
@@ -96,30 +96,32 @@ function readSummaryRows(homeDir) {
     cached.size === sig.size &&
     cached.walMtimeMs === sig.walMtimeMs
   ) {
-    return cached.rows;
+    return { rows: cached.rows, excludedIds: cached.excludedIds };
   }
 
   let db;
   try {
     db = dbReader.openDb(dbPath);
-    if (!db) return [];
+    if (!db) return { rows: [], excludedIds: new Set() };
     const raw = db
       .prepare(
         `SELECT conversation_id, title, preview, step_count, last_modified_time,
                 workspace_uris, parent_conversation_id
          FROM conversation_summaries
-         WHERE parent_conversation_id IS NULL OR parent_conversation_id = ''
          ORDER BY last_modified_time DESC`
       )
       .all();
 
     const rows = [];
+    const excludedIds = new Set();
     for (const row of raw) {
       const cid = String(row.conversation_id || "").trim();
       if (!cid) continue;
-      const projectPath = normalizeProjectPath(
-        firstWorkspaceUriToPath(row.workspace_uris)
-      );
+      if (row.parent_conversation_id && String(row.parent_conversation_id).trim()) {
+        excludedIds.add(cid);
+        continue;
+      }
+
       const transcriptPath = path.join(
         homeDir,
         "brain",
@@ -128,31 +130,65 @@ function readSummaryRows(homeDir) {
         "logs",
         "transcript.jsonl"
       );
-      const updatedMs = parseTimestamp(row.last_modified_time) || Math.round(sig.mtimeMs);
+      const hasTranscript = fs.existsSync(transcriptPath);
+      const stepCount = Number(row.step_count) || 0;
       const customTitle = row.title && String(row.title).trim() ? String(row.title).trim() : null;
       const previewText =
         row.preview && String(row.preview).trim() ? String(row.preview).trim() : null;
-      const title = pickSessionTitle({
-        customTitle: customTitle || previewText,
-        fallbackId: cid,
-      });
+
+      // Drop unstarted empty placeholder rows (step_count=0, no title/preview, no transcript)
+      if (!customTitle && !previewText && stepCount === 0 && !hasTranscript) {
+        excludedIds.add(cid);
+        continue;
+      }
+
+      let fallbackMeta = null;
+      if (!customTitle && !previewText && hasTranscript) {
+        fallbackMeta = readTranscriptFallbackMeta(transcriptPath, cid, homeDir);
+        if (!fallbackMeta) {
+          excludedIds.add(cid);
+          continue;
+        }
+      }
+
+      const projectPath = normalizeProjectPath(
+        firstWorkspaceUriToPath(row.workspace_uris)
+      );
+      let transcriptMtime = null;
+      if (hasTranscript) {
+        try {
+          transcriptMtime = Math.round(fs.statSync(transcriptPath).mtimeMs || 0) || null;
+        } catch {}
+      }
+      const updatedMs =
+        parseTimestamp(row.last_modified_time) ||
+        fallbackMeta?.updatedMs ||
+        transcriptMtime ||
+        Math.round(sig.mtimeMs);
+      const title =
+        fallbackMeta?.title ||
+        pickSessionTitle({
+          customTitle: customTitle || previewText,
+          fallbackId: cid,
+        });
 
       rows.push({
         id: cid,
         title,
-        firstMessage: previewText ? previewText.slice(0, 120) : null,
+        firstMessage:
+          fallbackMeta?.firstMessage || (previewText ? previewText.slice(0, 120) : null),
         projectPath,
         updatedMs,
-        createdMs: updatedMs,
+        createdMs: fallbackMeta?.createdMs || updatedMs,
         transcriptPath,
-        sourcePath: fs.existsSync(transcriptPath) ? transcriptPath : dbPath,
+        sourcePath: hasTranscript ? transcriptPath : dbPath,
         homeDir,
       });
     }
-    summaryCache.set(dbPath, { ...sig, rows });
-    return rows;
+    summaryCache.set(dbPath, { ...sig, rows, excludedIds });
+    return { rows, excludedIds };
   } catch {
-    return [];
+    return { rows: [], excludedIds: new Set() };
   } finally {
     if (db) {
       try {
@@ -216,7 +252,7 @@ function readTranscriptFallbackMeta(transcriptPath, cid, homeDir) {
     }
   }
 
-  if (userTurns === 0 && assistantTurns === 0) {
+  if (userTurns === 0) {
     transcriptMetaCache.set(transcriptPath, { mtimeMs: st.mtimeMs, size: st.size, meta: null });
     return null;
   }
@@ -251,8 +287,11 @@ function list(options = {}) {
   }
 
   const byId = new Map();
+  const excludedIds = new Set();
   for (const homeDir of homes) {
-    for (const row of readSummaryRows(homeDir)) {
+    const summaryResult = readSummaryRows(homeDir);
+    for (const eid of summaryResult.excludedIds) excludedIds.add(eid);
+    for (const row of summaryResult.rows) {
       const prev = byId.get(row.id);
       if (!prev || row.updatedMs > prev.updatedMs) {
         byId.set(row.id, row);
@@ -268,7 +307,7 @@ function list(options = {}) {
     }
     for (const ent of entries) {
       if (!ent.isDirectory()) continue;
-      if (byId.has(ent.name)) continue;
+      if (byId.has(ent.name) || excludedIds.has(ent.name)) continue;
       const tp = path.join(brainDir, ent.name, ".system_generated", "logs", "transcript.jsonl");
       const meta = readTranscriptFallbackMeta(tp, ent.name, homeDir);
       if (meta) byId.set(meta.id, meta);

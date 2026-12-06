@@ -80,6 +80,7 @@ function extractText(content) {
 function extractTranscriptMeta(text, sessionId) {
   let customTitle = null;
   let firstUserText = null;
+  let hasAssistant = false;
   let cwd = null;
   let lines = 0;
 
@@ -125,6 +126,8 @@ function extractTranscriptMeta(text, sessionId) {
     if (role === "user" && !obj.isMeta) {
       const raw = cleanUserPromptText(extractText(msg.content));
       if (raw && firstUserText == null) firstUserText = raw;
+    } else if (role === "assistant") {
+      if (extractText(msg.content).trim()) hasAssistant = true;
     }
   }
 
@@ -134,7 +137,13 @@ function extractTranscriptMeta(text, sessionId) {
     fallbackId: sessionId,
   });
 
-  return { title, customTitle, firstUserText, cwd };
+  return {
+    title,
+    customTitle,
+    firstUserText,
+    cwd,
+    hasConversation: Boolean(customTitle || firstUserText || hasAssistant),
+  };
 }
 
 function list(options = {}) {
@@ -161,15 +170,18 @@ function list(options = {}) {
     let projectPath = decodeProjectDir(projectDir);
 
     let title = sessionId;
+    let hasConversation = true;
     const cached = fileMetaCache.get(file);
     if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
       title = cached.meta.title;
+      hasConversation = cached.meta.hasConversation !== false;
       if (cached.meta.cwd) projectPath = cached.meta.cwd;
     } else {
       try {
         const text = fs.readFileSync(file, "utf8");
         const meta = extractTranscriptMeta(text, sessionId);
         title = meta.title;
+        hasConversation = meta.hasConversation !== false;
         if (meta.cwd) projectPath = meta.cwd;
         if (fileMetaCache.size > 4000) fileMetaCache.clear();
         fileMetaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta });
@@ -177,6 +189,7 @@ function list(options = {}) {
         /* stat-only fallback */
       }
     }
+    if (!hasConversation) continue;
 
     if (!workspaceMap.has(projectDir)) {
       workspaceMap.set(projectDir, {
