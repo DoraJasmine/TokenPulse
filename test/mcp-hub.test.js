@@ -391,3 +391,40 @@ test("mcp-hub: project-scoped upsert and remove preserve project scope without m
   );
   assert.ok(afterRemove.servers.find((s) => s.id === "global-tool"));
 });
+
+test("tool-roots: isDisabledOrBuiltinPlugin excludes disabled and built-in plugins while keeping user plugins", () => {
+  const { readGeminiPluginStates, isDisabledOrBuiltinPlugin } = require("../src/tool-roots");
+  const root = tmpRoot();
+  const cfgDir = path.join(root, ".gemini", "config");
+  const pluginsDir = path.join(cfgDir, "plugins");
+  fs.mkdirSync(path.join(pluginsDir, "agy-monitor"), { recursive: true });
+  fs.mkdirSync(path.join(pluginsDir, "agy-powertools"), { recursive: true });
+  fs.mkdirSync(path.join(pluginsDir, "mobbin"), { recursive: true });
+  fs.mkdirSync(path.join(pluginsDir, "agy-fast"), { recursive: true });
+
+  fs.writeFileSync(
+    path.join(pluginsDir, "agy-monitor", "plugin.json"),
+    JSON.stringify({ name: "agy-monitor", version: "1.0.0" })
+  );
+  fs.writeFileSync(
+    path.join(pluginsDir, "agy-fast", "plugin.json"),
+    JSON.stringify({ name: "agy-fast", repository: "https://github.com/INK-Q/agy-fast" })
+  );
+  fs.writeFileSync(
+    path.join(cfgDir, "config.json"),
+    JSON.stringify({
+      plugins: {
+        "agy-monitor": { enabled: false },
+        "agy-powertools": { enabled: true },
+        mobbin: { installedFrom: { id: "antigravity-plugins-partners/plugin/mobbin" } },
+        "agy-fast": { enabled: true },
+      },
+    })
+  );
+
+  const states = readGeminiPluginStates(pluginsDir);
+  assert.equal(isDisabledOrBuiltinPlugin(pluginsDir, "agy-monitor", states), true);
+  assert.equal(isDisabledOrBuiltinPlugin(pluginsDir, "agy-powertools", states), true);
+  assert.equal(isDisabledOrBuiltinPlugin(pluginsDir, "mobbin", states), false);
+  assert.equal(isDisabledOrBuiltinPlugin(pluginsDir, "agy-fast", states), false);
+});

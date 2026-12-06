@@ -96,40 +96,12 @@ function agentsSkillsDir(opts = {}) {
   return opts.agentsSkillsDir || resolveHome(".agents", "skills");
 }
 
-/** Additional built-in, plugin, and slash-command skill roots on this user home. */
+/** Additional plugin and slash-command skill roots on this user home (excludes agent built-ins). */
 function extraGlobalSkillRoots(opts = {}) {
   const agHome = antigravityHome(opts);
   const gemHome = path.dirname(agHome);
   const claudeDir = path.dirname(appSkillsDir("claude-code", opts));
-  const curHome = cursorHome(opts);
   return [
-    {
-      appId: "cursor",
-      dir: path.join(curHome, "skills-cursor"),
-      scope: "builtin",
-      kind: "builtin",
-      sourceLabel: "Cursor Built-in",
-      maxDepth: 3,
-      requireSkillMd: true,
-    },
-    {
-      appId: "antigravity",
-      dir: path.join(agHome, "builtin", "skills"),
-      scope: "builtin",
-      kind: "builtin",
-      sourceLabel: "Antigravity Built-in",
-      maxDepth: 2,
-      requireSkillMd: true,
-    },
-    {
-      appId: "antigravity",
-      dir: path.join(gemHome, "antigravity-cli", "builtin", "skills"),
-      scope: "builtin",
-      kind: "builtin",
-      sourceLabel: "Antigravity CLI Built-in",
-      maxDepth: 2,
-      requireSkillMd: true,
-    },
     {
       appId: "antigravity",
       dir: path.join(gemHome, "config", "plugins"),

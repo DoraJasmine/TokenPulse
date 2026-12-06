@@ -1559,6 +1559,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         });
       }
     }
+    if (!BUCKETS_DISABLED) store.open();
     const result = listAllSessions({ status, workspace, tool, refresh });
     return json(res, 200, { ...result, device: "local", peer: false });
   }

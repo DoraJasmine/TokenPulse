@@ -308,3 +308,43 @@ test("usageQuery: custom [sinceMs, untilMs) window is exact to the minute and st
     ingest([]); // 清理，避免影响同文件后续用例
   }
 });
+
+test("store: sessionTokenLookup aggregates per session with suffix match and invalidates on ingest", () => {
+  assert.ok(store.open());
+  const sHome = path.join(tmp, "session-tok-home");
+  const uuid = "11112222-3333-4444-8555-666677778888";
+  const ingest = (records) =>
+    store.ingestTool({ tool: "codex", home: sHome, records, events: [], force: true });
+  assert.ok(
+    ingest([
+      rec({ tool: "codex", time: Date.now() - 1000, model: "gpt-5", modelResolved: "gpt-5", inputOther: 120, output: 30, inputCacheRead: 50, inputCacheCreation: 0, session: uuid, nativeId: "t1" }),
+      rec({ tool: "codex", time: Date.now(), model: "gpt-5", modelResolved: "gpt-5", inputOther: 80, output: 20, inputCacheRead: 0, inputCacheCreation: 10, session: uuid, nativeId: "t2" }),
+    ]).ok
+  );
+  try {
+    const lookup1 = store.sessionTokenLookup();
+    assert.ok(lookup1);
+    const exact = lookup1("codex", uuid);
+    assert.deepStrictEqual(exact, {
+      input: 200,
+      output: 50,
+      cacheRead: 50,
+      cacheWrite: 10,
+      total: 310,
+      requests: 2,
+    });
+    const suffix = lookup1("codex", `rollout-2026-12-06T12-00-00-${uuid}`);
+    assert.strictEqual(suffix.total, 310);
+
+    // Re-ingest updates cache automatically
+    assert.ok(
+      ingest([
+        rec({ tool: "codex", time: Date.now(), model: "gpt-5", modelResolved: "gpt-5", inputOther: 500, output: 100, inputCacheRead: 0, inputCacheCreation: 0, session: uuid, nativeId: "t3" }),
+      ]).ok
+    );
+    const lookup2 = store.sessionTokenLookup();
+    assert.strictEqual(lookup2("codex", uuid).total, 600);
+  } finally {
+    ingest([]);
+  }
+});

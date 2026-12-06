@@ -246,6 +246,48 @@ function createCopiedDbReader(prefix = "doramonitor-db-") {
   return { openDb, clearCopiedDbs };
 }
 
+/**
+ * Read Antigravity `config.json` plugin state map (`~/.gemini/config/config.json`)
+ * so internal/disabled built-in plugins (like `agy-monitor`, `agy-powertools`,
+ * `swarm`) can be filtered out uniformly across MCP and Skills discovery.
+ */
+function readGeminiPluginStates(pluginsRootDir) {
+  if (!pluginsRootDir) return null;
+  const cfgPath = path.join(path.dirname(pluginsRootDir), "config.json");
+  if (!fs.existsSync(cfgPath)) return null;
+  try {
+    const doc = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    return doc && typeof doc.plugins === "object" ? doc.plugins : null;
+  } catch {
+    return null;
+  }
+}
+
+function isDisabledOrBuiltinPlugin(pluginRootDir, pluginName, pluginStates) {
+  if (!pluginStates) return false;
+  const st = pluginStates[pluginName];
+  if (!st || typeof st !== "object") return false;
+  if (st.enabled === false) return true;
+  if (st.installedFrom || st.installProvenance) return false;
+
+  // Present in config.json without marketplace provenance — treat as built-in
+  // unless its manifest explicitly identifies an external third-party plugin.
+  for (const rel of [
+    path.join(".claude-plugin", "plugin.json"),
+    "plugin.json",
+  ]) {
+    const mf = path.join(pluginRootDir, pluginName, rel);
+    if (!fs.existsSync(mf)) continue;
+    try {
+      const meta = JSON.parse(fs.readFileSync(mf, "utf8"));
+      if (meta && (meta.repository || meta.homepage)) return false;
+    } catch {
+      /* ignore */
+    }
+  }
+  return true;
+}
+
 module.exports = {
   ANTIGRAVITY_FLAVORS,
   dshDefaultHome,
@@ -261,4 +303,6 @@ module.exports = {
   listFilesBySuffix,
   normalizeEpochMs,
   createCopiedDbReader,
+  readGeminiPluginStates,
+  isDisabledOrBuiltinPlugin,
 };

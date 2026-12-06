@@ -12,6 +12,7 @@ const dsh = require("./dsh");
 const omp = require("./omp");
 const zcode = require("./zcode");
 const antigravity = require("./antigravity");
+const store = require("../store");
 
 const SOURCES = [kimiCode, claudeCode, codex, dsh, omp, zcode, antigravity];
 
@@ -101,6 +102,20 @@ function listAllSessions(options = {}) {
     const tb = Date.parse(b.updatedAt || b.createdAt || 0) || 0;
     return tb - ta;
   });
+
+  const lookupTokens =
+    typeof options.tokenLookup === "function"
+      ? options.tokenLookup
+      : store.sessionTokenLookup();
+  if (lookupTokens) {
+    for (let i = 0; i < sessions.length; i += 1) {
+      const s = sessions[i];
+      const tok = lookupTokens(s.tool, s.id);
+      if (tok && tok.total > 0) {
+        sessions[i] = { ...s, tokens: tok };
+      }
+    }
+  }
 
   const payload = {
     sources: listSources(),

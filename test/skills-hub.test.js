@@ -210,7 +210,7 @@ test("parseFrontmatter supports multi-line YAML scalars, BOM, metadata maps, and
   assert.equal(meta.hasSkillMd, true);
 });
 
-test("discovers nested sub-skills, .system packs, and project-level skills with installToProject", () => {
+test("discovers nested sub-skills, excludes built-in/.system packs, and supports installToProject", () => {
   const root = tmp();
   const agentsDir = path.join(root, ".agents", "skills");
   const codexHome = path.join(root, ".codex");
@@ -232,11 +232,28 @@ test("discovers nested sub-skills, .system packs, and project-level skills with 
     "---\nname: should-ignore\n---\n"
   );
 
-  // Hidden .system pack skill
+  // Hidden .system pack skill (built-in Codex system skill must NOT appear)
   fs.mkdirSync(path.join(codexHome, "skills", ".system", "skill-creator"), { recursive: true });
+  fs.writeFileSync(
+    path.join(codexHome, "skills", ".system", ".codex-system-skills.marker"),
+    "marker\n"
+  );
   fs.writeFileSync(
     path.join(codexHome, "skills", ".system", "skill-creator", "SKILL.md"),
     "---\nname: Skill Creator\ndescription: Codex system helper\n---\n"
+  );
+  // Built-in Cursor & Antigravity skills must NOT appear
+  fs.mkdirSync(path.join(root, ".cursor", "skills-cursor", "builtin-helper"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, ".cursor", "skills-cursor", "builtin-helper", "SKILL.md"),
+    "---\nname: Builtin Helper\ndescription: Builtin\n---\n"
+  );
+  fs.mkdirSync(path.join(root, ".gemini", "antigravity", "builtin", "skills", "agy-guide"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(root, ".gemini", "antigravity", "builtin", "skills", "agy-guide", "SKILL.md"),
+    "---\nname: AGY Guide\ndescription: Builtin\n---\n"
   );
 
   // Project-level skill & command
@@ -263,16 +280,16 @@ test("discovers nested sub-skills, .system packs, and project-level skills with 
     dshHome: path.join(root, "no-dsh"),
     ompAgentDir: path.join(root, "no-omp"),
     zcodeHome: path.join(root, "no-zcode"),
-    antigravityHome: path.join(root, "no-agy"),
-    cursorHome: path.join(root, "no-cursor"),
-    geminiSkillsDir: path.join(root, "no-gemini", "skills"),
+    antigravityHome: path.join(root, ".gemini", "antigravity"),
+    cursorHome: path.join(root, ".cursor"),
+    geminiSkillsDir: path.join(root, ".gemini", "skills"),
     codexHome,
     agentsSkillsDir: agentsDir,
   });
 
   const imported = hub.importUnmanaged();
   assert.ok(imported.skills.find((s) => s.directory === "kubai-icons"));
-  assert.ok(imported.skills.find((s) => s.directory === "skill-creator"));
+  assert.equal(imported.skills.some((s) => s.directory === "skill-creator"), false);
 
   const listed = hub.list();
   assert.ok(
@@ -282,6 +299,12 @@ test("discovers nested sub-skills, .system packs, and project-level skills with 
   );
   assert.equal(
     listed.scopedSkills.some((s) => s.name === "should-ignore"),
+    false
+  );
+  assert.equal(
+    listed.scopedSkills.some(
+      (s) => s.scope === "builtin" || s.directory === "builtin-helper" || s.directory === "agy-guide"
+    ),
     false
   );
   assert.ok(

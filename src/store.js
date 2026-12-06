@@ -168,6 +168,13 @@ WHERE REPLACE(workspace_key, '\\', '/') GLOB '*.orca/bots/*'
       }
     },
   },
+  {
+    version: 6,
+    name: "session-token-index",
+    sql: `
+CREATE INDEX IF NOT EXISTS idx_rec_tool_session ON usage_records(tool, session);
+`,
+  },
 ];
 
 /** Guarded ALTER for idempotent column migrations. */
@@ -212,6 +219,7 @@ function defaultDbPath() {
 
 let db = null;
 let dbPath = null;
+let sessionTokenCache = null; // { dbPath, dataVersion, byExact, bySuffix }
 
 /** Open (or reuse) the store. Returns false when unavailable.
  *  First successful open wins — later calls reuse it (tests pass an
@@ -253,6 +261,7 @@ function close() {
   }
   db = null;
   dbPath = null;
+  sessionTokenCache = null;
 }
 
 function getMeta(key) {
@@ -427,6 +436,7 @@ function ingestTool({ tool, home, records, events, force = false }) {
     }
     setMeta(`fp12:${tool}`, fp);
     db.exec("COMMIT");
+    sessionTokenCache = null;
     return { ok: true, rows, invalid };
   } catch (err) {
     try {
@@ -1297,6 +1307,86 @@ function stats() {
   return { records, legacyCells: legacy, events, dbPath };
 }
 
+const SESSION_UUID_SUFFIX_RE =
+  /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+function normalizeSessionSuffix(sessionId) {
+  const s = String(sessionId || "").trim();
+  if (!s) return "";
+  const stripped = s.replace(/^(?:session-|sess_)/i, "");
+  const m = SESSION_UUID_SUFFIX_RE.exec(stripped);
+  return (m ? m[1] : stripped).toLowerCase();
+}
+
+/**
+ * Return an O(1) lookup function `(tool, sessionId) -> { input, output, cacheRead, cacheWrite, total, requests } | null`.
+ * Guarded by `PRAGMA data_version` so repeated `/api/sessions` calls hit memory unless DB changed.
+ * Never calls `open()` by itself so pure unit tests without a store do not bind global paths.
+ */
+function sessionTokenLookup() {
+  if (!isAvailable()) return null;
+  let dataVersion = 0;
+  try {
+    const dv = db.prepare("PRAGMA data_version").get();
+    dataVersion = dv ? Number(dv.data_version) || 0 : 0;
+  } catch {
+    dataVersion = 0;
+  }
+
+  if (
+    !sessionTokenCache ||
+    sessionTokenCache.dbPath !== dbPath ||
+    sessionTokenCache.dataVersion !== dataVersion
+  ) {
+    const byExact = new Map();
+    const bySuffix = new Map();
+    const rows = db
+      .prepare(
+        `SELECT tool, session,
+                COALESCE(SUM(i), 0) AS input,
+                COALESCE(SUM(o), 0) AS output,
+                COALESCE(SUM(cr), 0) AS cacheRead,
+                COALESCE(SUM(cc), 0) AS cacheWrite,
+                COALESCE(SUM(req), 0) AS requests
+         FROM usage_records
+         WHERE session IS NOT NULL AND session != ''
+         GROUP BY tool, session`
+      )
+      .all();
+    for (const r of rows) {
+      const input = Number(r.input) || 0;
+      const output = Number(r.output) || 0;
+      const cacheRead = Number(r.cacheRead) || 0;
+      const cacheWrite = Number(r.cacheWrite) || 0;
+      const total = input + output + cacheRead + cacheWrite;
+      const entry = {
+        input,
+        output,
+        cacheRead,
+        cacheWrite,
+        total,
+        requests: Number(r.requests) || 0,
+      };
+      byExact.set(`${r.tool}\u0000${r.session}`, entry);
+      const suf = normalizeSessionSuffix(r.session);
+      if (suf) {
+        const sk = `${r.tool}\u0000${suf}`;
+        if (!bySuffix.has(sk)) bySuffix.set(sk, entry);
+      }
+    }
+    sessionTokenCache = { dbPath, dataVersion, byExact, bySuffix };
+  }
+
+  const cache = sessionTokenCache;
+  return (tool, sessionId) => {
+    if (!tool || !sessionId) return null;
+    const exact = cache.byExact.get(`${tool}\u0000${sessionId}`);
+    if (exact) return exact;
+    const suf = normalizeSessionSuffix(sessionId);
+    return suf ? cache.bySuffix.get(`${tool}\u0000${suf}`) || null : null;
+  };
+}
+
 module.exports = {
   open,
   close,
@@ -1310,6 +1400,7 @@ module.exports = {
   recordsPage,
   workspaceOptions,
   importLegacyBuckets,
+  sessionTokenLookup,
   stats,
   defaultDbPath,
 };

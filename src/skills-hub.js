@@ -12,6 +12,7 @@ const { atomicWriteJson, readJsonObject } = require("./mcp/util");
 const {
   APP_META,
   emptyApps,
+  codexHome,
   appSkillsDir,
   agentsSkillsDir,
   extraGlobalSkillRoots,
@@ -25,6 +26,7 @@ const {
   discoverSkillsInRoot,
 } = require("./skills/parse");
 const { discoverProjectRoots } = require("./project-discovery");
+const { readGeminiPluginStates, isDisabledOrBuiltinPlugin } = require("./tool-roots");
 const {
   copyDirRecursive,
   syncSkillToApp,
@@ -197,9 +199,33 @@ function createSkillsHub(options = {}) {
     });
   }
 
+  function codexSystemSkillSet() {
+    const sysDir = path.join(codexHome(options), "skills", ".system");
+    const names = new Set();
+    if (!fs.existsSync(sysDir)) return names;
+    try {
+      for (const ent of fs.readdirSync(sysDir, { withFileTypes: true })) {
+        if (ent.isDirectory()) names.add(ent.name);
+      }
+    } catch {
+      /* ignore */
+    }
+    return names;
+  }
+
+  function isCodexSystemOnlySkill(skill, sysNames) {
+    if (!skill || !sysNames.has(skill.directory)) return false;
+    if (skill.repoOwner && skill.repoName) return false;
+    const sharedDir = path.join(agentsSkillsDir(options), skill.directory);
+    if (fs.existsSync(sharedDir)) return false;
+    return Object.entries(skill.apps || {}).every(([appId, on]) => !on || appId === "codex");
+  }
+
   function list() {
     const store = load();
+    const sysNames = codexSystemSkillSet();
     const skills = Object.values(store.skills)
+      .filter((s) => !isCodexSystemOnlySkill(s, sysNames))
       .map(enrich)
       .sort((a, b) => a.directory.localeCompare(b.directory));
     return {
@@ -304,16 +330,24 @@ function createSkillsHub(options = {}) {
       }
     }
 
-    // 2. Built-in / plugin / commands skill roots
+    // 2. User-installed plugin & slash-command skill roots (built-in agent skills excluded)
     if (includeExtraGlobal) {
       for (const root of extraGlobalSkillRoots(options)) {
         if (!fs.existsSync(root.dir)) continue;
+        const pluginStates =
+          root.scope === "plugin" && root.appId === "antigravity"
+            ? readGeminiPluginStates(root.dir)
+            : null;
         const foundList = discoverSkillsInRoot(root.dir, {
           maxDepth: root.maxDepth ?? 3,
           requireSkillMd: root.requireSkillMd !== false,
           includeCommands: root.includeCommands === true,
         });
         for (const found of foundList) {
+          if (pluginStates) {
+            const topDir = String(found.relPath || "").split(/[\\/]/)[0];
+            if (topDir && isDisabledOrBuiltinPlugin(root.dir, topDir, pluginStates)) continue;
+          }
           const meta = readSkillMeta(found.dir, {
             filePath: found.filePath,
             directory: found.directory,

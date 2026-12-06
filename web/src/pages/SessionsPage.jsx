@@ -35,6 +35,7 @@ import {
   unarchiveSession,
 } from "@/lib/backend";
 import { isToolHidden } from "@/lib/tool-visibility";
+import { fmtInt, fmtTokensCompact } from "@/format";
 import { cn } from "@/lib/utils";
 
 function formatWhen(iso, locale) {
@@ -93,6 +94,15 @@ function resumeCommandFor(row) {
   if (row.tool === "antigravity") return `agy --resume ${row.id}`;
   if (row.tool === "dsh") return `dsh --resume ${row.id}`;
   return row.id;
+}
+
+function tokenBreakdownTitle(tok, t, locale) {
+  if (!tok || !(tok.total > 0)) return "";
+  return t("sessionsTokensBreakdown")
+    .replace("{i}", fmtInt(tok.input || 0, locale))
+    .replace("{o}", fmtInt(tok.output || 0, locale))
+    .replace("{cr}", fmtInt(tok.cacheRead || 0, locale))
+    .replace("{cc}", fmtInt(tok.cacheWrite || 0, locale));
 }
 
 function readDetailQuery() {
@@ -271,11 +281,19 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
           path: displayPath,
           latestAt: row.updatedAt || row.createdAt || null,
           latestMs: timeMs,
+          tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
           sessions: [],
         });
       }
       const g = groups.get(normKey);
       g.sessions.push(row);
+      if (row.tokens && row.tokens.total > 0) {
+        g.tokens.input += row.tokens.input || 0;
+        g.tokens.output += row.tokens.output || 0;
+        g.tokens.cacheRead += row.tokens.cacheRead || 0;
+        g.tokens.cacheWrite += row.tokens.cacheWrite || 0;
+        g.tokens.total += row.tokens.total || 0;
+      }
       if (timeMs > g.latestMs) {
         g.latestMs = timeMs;
         g.latestAt = row.updatedAt || row.createdAt || null;
@@ -496,6 +514,15 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
             {tocTurns.length > 0 ? (
               <span className="num">{tocTurns.length} {t("messages")}</span>
             ) : null}
+            {detailRow.tokens?.total > 0 ? (
+              <Badge
+                variant="secondary"
+                className="num"
+                title={tokenBreakdownTitle(detailRow.tokens, t, locale)}
+              >
+                {t("sessionsTokensLabel").replace("{tokens}", fmtTokensCompact(detailRow.tokens.total))}
+              </Badge>
+            ) : null}
           </div>
 
           <div className="inline-flex rounded-md border border-border bg-secondary/50 p-0.5 text-xs">
@@ -677,27 +704,34 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
 
               {/* 2. TOOL WITH COUNTS */}
               <Select value={tool} onValueChange={setTool}>
-                <SelectTrigger className="w-full sm:w-48" aria-label={t("sessionsFilterTool")}>
+                <SelectTrigger
+                  className="w-full sm:w-52 [&>span]:!flex [&>span]:flex-1 [&>span]:min-w-0 [&>span]:items-center"
+                  aria-label={t("sessionsFilterTool")}
+                >
                   <SelectValue placeholder={t("sessionsFilterTool")} />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="min-w-[14rem]">
                   <SelectItem value="all">
-                    <span className="inline-flex items-center gap-2">
-                      <span>{t("sessionsToolAll")}</span>
-                      <span className="num text-xs text-muted-foreground">{visibleSessions.length}</span>
+                    <span className="flex w-full items-center justify-between gap-3">
+                      <span className="truncate">{t("sessionsToolAll")}</span>
+                      <span className="num ml-auto shrink-0 text-right text-xs text-muted-foreground tabular-nums">
+                        {visibleSessions.length}
+                      </span>
                     </span>
                   </SelectItem>
                   {visibleSources.map((s) => (
                     <SelectItem key={s.id} value={s.id} disabled={!s.available && !(countsByTool[s.id] > 0)}>
-                      <span className="inline-flex items-center gap-1.5">
-                        <ProviderMark tool={s.id} size={14} />
-                        <span>{s.label}</span>
-                        <span className="num text-xs text-muted-foreground">
+                      <span className="flex w-full items-center justify-between gap-3">
+                        <span className="inline-flex min-w-0 items-center gap-1.5">
+                          <ProviderMark tool={s.id} size={14} />
+                          <span className="truncate">{s.label}</span>
+                          {!s.available && !(countsByTool[s.id] > 0) ? (
+                            <span className="text-[11px] text-muted-foreground">({t("sessionsUnavailable")})</span>
+                          ) : null}
+                        </span>
+                        <span className="num ml-auto shrink-0 text-right text-xs text-muted-foreground tabular-nums">
                           {countsByTool[s.id] ?? 0}
                         </span>
-                        {!s.available && !(countsByTool[s.id] > 0) ? (
-                          <span className="text-[11px] text-muted-foreground">({t("sessionsUnavailable")})</span>
-                        ) : null}
                       </span>
                     </SelectItem>
                   ))}
@@ -814,10 +848,21 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                               </span>
                             ) : null}
                           </div>
-                          <span className="num shrink-0 text-xs text-muted-foreground">
-                            {t("sessionsGroupCount").replace("{n}", String(group.sessions.length))} ·{" "}
-                            {formatRelative(group.latestAt, locale)}
-                          </span>
+                          <div className="flex shrink-0 items-center gap-2">
+                            {group.tokens?.total > 0 ? (
+                              <Badge
+                                variant="secondary"
+                                className="num font-normal"
+                                title={tokenBreakdownTitle(group.tokens, t, locale)}
+                              >
+                                {t("sessionsTokensLabel").replace("{tokens}", fmtTokensCompact(group.tokens.total))}
+                              </Badge>
+                            ) : null}
+                            <span className="num text-xs text-muted-foreground">
+                              {t("sessionsGroupCount").replace("{n}", String(group.sessions.length))} ·{" "}
+                              {formatRelative(group.latestAt, locale)}
+                            </span>
+                          </div>
                         </button>
 
                         {isOpen ? (
@@ -834,13 +879,23 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                                     className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
                                     onClick={() => openDetail(row)}
                                   >
-                                    <div className="flex items-center gap-2 min-w-0">
-                                      <ProviderMark tool={row.tool} size={14} />
-                                      <span className="truncate text-sm font-medium text-foreground">
-                                        {row.title || row.id}
-                                      </span>
-                                      {row.status && row.status !== "active" ? (
-                                        <Badge variant="secondary">{row.status}</Badge>
+                                    <div className="flex items-center justify-between gap-2 min-w-0">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <ProviderMark tool={row.tool} size={14} />
+                                        <span className="truncate text-sm font-medium text-foreground">
+                                          {row.title || row.id}
+                                        </span>
+                                        {row.status && row.status !== "active" ? (
+                                          <Badge variant="secondary">{row.status}</Badge>
+                                        ) : null}
+                                      </div>
+                                      {row.tokens?.total > 0 ? (
+                                        <span
+                                          className="num shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                                          title={tokenBreakdownTitle(row.tokens, t, locale)}
+                                        >
+                                          {t("sessionsTokensLabel").replace("{tokens}", fmtTokensCompact(row.tokens.total))}
+                                        </span>
                                       ) : null}
                                     </div>
                                     <div className="flex flex-wrap items-center gap-x-2 pl-5 text-[11px] text-muted-foreground">
@@ -914,9 +969,19 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                                 <Badge variant="secondary">{row.status}</Badge>
                               ) : null}
                             </span>
-                            <span className="num shrink-0 text-[11px] text-muted-foreground">
-                              {formatWhen(row.updatedAt, locale)}
-                            </span>
+                            <div className="flex shrink-0 items-center gap-2">
+                              {row.tokens?.total > 0 ? (
+                                <span
+                                  className="num rounded bg-secondary/80 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                                  title={tokenBreakdownTitle(row.tokens, t, locale)}
+                                >
+                                  {t("sessionsTokensLabel").replace("{tokens}", fmtTokensCompact(row.tokens.total))}
+                                </span>
+                              ) : null}
+                              <span className="num text-[11px] text-muted-foreground">
+                                {formatWhen(row.updatedAt, locale)}
+                              </span>
+                            </div>
                           </div>
                           <div className="flex flex-wrap gap-x-2 pl-5 text-[11px] text-muted-foreground">
                             <span>{row.tool}</span>

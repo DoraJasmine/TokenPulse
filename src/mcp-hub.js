@@ -22,6 +22,7 @@ const {
   writeProjectMcpEntry,
 } = require("./mcp/adapters");
 const { discoverProjectRoots } = require("./project-discovery");
+const { readGeminiPluginStates, isDisabledOrBuiltinPlugin } = require("./tool-roots");
 
 const HUB_VERSION = 1;
 
@@ -116,6 +117,8 @@ function createHub(options = {}) {
       ];
       for (const root of pluginRoots) {
         if (!fs.existsSync(root.dir)) continue;
+        const pluginStates =
+          root.appId === "antigravity" ? readGeminiPluginStates(root.dir) : null;
         let ents = [];
         try {
           ents = fs.readdirSync(root.dir, { withFileTypes: true });
@@ -124,6 +127,7 @@ function createHub(options = {}) {
         }
         for (const ent of ents) {
           if (!ent.isDirectory()) continue;
+          if (isDisabledOrBuiltinPlugin(root.dir, ent.name, pluginStates)) continue;
           for (const fname of ["mcp_config.json", ".mcp.json"]) {
             const cfg = path.join(root.dir, ent.name, fname);
             if (!fs.existsSync(cfg)) continue;

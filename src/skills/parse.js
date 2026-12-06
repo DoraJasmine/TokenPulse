@@ -17,7 +17,7 @@ const RESOURCE_DIRS = new Set([
   "test",
   "tests",
 ]);
-const ALLOWED_HIDDEN_DIRS = new Set([".system", ".kits"]);
+const ALLOWED_HIDDEN_DIRS = new Set([]);
 
 function unquoteScalar(val) {
   const s = String(val || "").trim();
@@ -443,6 +443,7 @@ function discoverSkillsInRoot(root, opts = {}) {
       if (ent.name.startsWith(".") && !ALLOWED_HIDDEN_DIRS.has(ent.name)) continue;
 
       const full = path.join(dir, ent.name);
+      if (fs.existsSync(path.join(full, ".codex-system-skills.marker"))) continue;
       let isDir = ent.isDirectory();
       if (!isDir) {
         try {

@@ -22,6 +22,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import HubDeviceBar from "@/components/HubDeviceBar";
+import { HubGlobalSection, HubProjectSection, HubScopeTabs } from "@/components/HubSections";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import {
   applyConfigManifest,
@@ -94,6 +95,8 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
   const [query, setQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [scopeFilter, setScopeFilter] = useState("all");
+  const [projectFilter, setProjectFilter] = useState("all");
+  const [expandedProjects, setExpandedProjects] = useState(null); // null => auto expand <= 3 projects
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [dismissedUnmanaged, setDismissedUnmanaged] = useState(false);
   const [unmanagedModal, setUnmanagedModal] = useState(null); // null | Set<string>
@@ -162,70 +165,102 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
     return (apps || []).filter((a) => a?.id && !isToolHidden(hiddenTools, visibilityDevice, a.id));
   }, [apps, device, hiddenTools]);
 
-  const matrixRows = useMemo(() => {
-    const globalRows = (skills || []).map((s) => ({ ...s, scope: "global", readOnly: false }));
-    const projectRows = (scopedSkills || []).filter(
-      (s) => s.scope === "project" && !s.readOnly
-    );
-    return [...globalRows, ...projectRows];
-  }, [skills, scopedSkills]);
+  const globalRows = useMemo(
+    () => (skills || []).map((s) => ({ ...s, scope: "global", readOnly: false })),
+    [skills]
+  );
 
-  const enabledCountsByApp = useMemo(() => {
-    const counts = {};
-    for (const a of visibleApps) counts[a.id] = 0;
-    for (const skill of matrixRows) {
-      for (const a of visibleApps) {
-        if (skill.apps?.[a.id] === true) counts[a.id] += 1;
-      }
-    }
-    return counts;
-  }, [matrixRows, visibleApps]);
+  const projectRows = useMemo(
+    () => (scopedSkills || []).filter((s) => s.scope === "project" && !s.readOnly),
+    [scopedSkills]
+  );
 
-  const filtered = useMemo(() => {
-    if (scopeFilter === "nested" || scopeFilter === "builtin") {
-      return [];
-    }
-    const q = query.trim().toLowerCase();
-    return matrixRows.filter((s) => {
-      if (scopeFilter === "global" && s.scope !== "global") return false;
-      if (scopeFilter === "project" && s.scope !== "project") return false;
+  const extraScopedRows = useMemo(
+    () =>
+      (scopedSkills || []).filter(
+        (s) => !(s.scope === "project" && !s.readOnly) && s.scope !== "builtin"
+      ),
+    [scopedSkills]
+  );
+
+  const matchesSkillFilters = useCallback(
+    (s) => {
+      const q = query.trim().toLowerCase();
       const enabledAny = visibleApps.some((a) => s.apps?.[a.id] === true);
       if (sourceFilter === "local" && isRepoSkill(s)) return false;
       if (sourceFilter === "repo" && !isRepoSkill(s)) return false;
       if (sourceFilter === "enabled" && !enabledAny) return false;
       if (sourceFilter === "disabled" && enabledAny) return false;
       if (!q) return true;
-      const hay = `${s.directory} ${s.name || ""} ${s.description || ""} ${s.projectName || ""} ${s.projectPath || ""} ${s.source || ""} ${s.repoOwner || ""}/${s.repoName || ""}`.toLowerCase();
+      const hay = `${s.directory} ${s.name || ""} ${s.description || ""} ${s.projectName || ""} ${s.projectPath || ""} ${s.parentDirectory || ""} ${s.sourceLabel || ""} ${s.source || ""} ${s.repoOwner || ""}/${s.repoName || ""}`.toLowerCase();
       return hay.includes(q);
-    });
-  }, [matrixRows, query, sourceFilter, scopeFilter, visibleApps]);
+    },
+    [query, sourceFilter, visibleApps]
+  );
+
+  const globalFiltered = useMemo(
+    () => globalRows.filter(matchesSkillFilters),
+    [globalRows, matchesSkillFilters]
+  );
+
+  const groupByProject = useCallback((rows) => {
+    const map = new Map();
+    for (const s of rows) {
+      const pKey = s.projectPath || s.projectName || "__unknown__";
+      if (!map.has(pKey)) {
+        map.set(pKey, {
+          projectPath: pKey,
+          projectName: s.projectName || pKey,
+          items: [],
+        });
+      }
+      map.get(pKey).items.push(s);
+    }
+    return [...map.values()].sort((a, b) => a.projectName.localeCompare(b.projectName));
+  }, []);
+
+  const allProjectGroups = useMemo(() => groupByProject(projectRows), [projectRows, groupByProject]);
+
+  const visibleProjectGroups = useMemo(() => {
+    const matched = projectRows.filter(matchesSkillFilters);
+    const grouped = groupByProject(matched);
+    if (projectFilter === "all") return grouped;
+    return grouped.filter((g) => g.projectPath === projectFilter);
+  }, [projectRows, matchesSkillFilters, groupByProject, projectFilter]);
 
   const filteredScoped = useMemo(() => {
-    if (scopeFilter === "global") return [];
+    if (scopeFilter === "global" || scopeFilter === "project") return [];
     const q = query.trim().toLowerCase();
-    return scopedSkills.filter((s) => {
-      if (s.scope === "project" && !s.readOnly) return false;
-      if (scopeFilter === "project" && s.scope !== "project") return false;
+    return extraScopedRows.filter((s) => {
       if (scopeFilter === "nested" && s.kind !== "nested") return false;
-      if (
-        scopeFilter === "builtin" &&
-        s.scope !== "builtin" &&
-        s.scope !== "plugin" &&
-        s.kind !== "command"
-      ) {
-        return false;
-      }
+      if (scopeFilter === "plugin" && s.scope !== "plugin" && s.kind !== "command") return false;
       if (sourceFilter === "local" && isRepoSkill(s)) return false;
       if (sourceFilter === "repo" && !isRepoSkill(s)) return false;
       if (!q) return true;
       const hay = `${s.directory} ${s.name || ""} ${s.description || ""} ${s.projectName || ""} ${s.parentDirectory || ""} ${s.sourceLabel || ""} ${s.source || ""}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [scopedSkills, query, sourceFilter, scopeFilter]);
+  }, [extraScopedRows, query, sourceFilter, scopeFilter]);
 
-  const globalFiltered = useMemo(
-    () => filtered.filter((s) => s.scope !== "project"),
-    [filtered]
+  const effectiveExpandedProjects = useMemo(() => {
+    if (expandedProjects !== null) return expandedProjects;
+    const auto = new Set();
+    for (const g of visibleProjectGroups.slice(0, 3)) {
+      auto.add(g.projectPath);
+    }
+    return auto;
+  }, [expandedProjects, visibleProjectGroups]);
+
+  const toggleProjectGroup = useCallback(
+    (projectPath) => {
+      setExpandedProjects((prev) => {
+        const base = prev !== null ? new Set(prev) : new Set(effectiveExpandedProjects);
+        if (base.has(projectPath)) base.delete(projectPath);
+        else base.add(projectPath);
+        return base;
+      });
+    },
+    [effectiveExpandedProjects]
   );
 
   const allFilteredSelected =
@@ -264,11 +299,19 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
     }
   };
 
-  const openAdd = () => {
+  const openAdd = (presetScope = "global", presetPath = null, presetName = null) => {
     if (readOnly) return;
     const appsMap = {};
     for (const a of apps) appsMap[a.id] = false;
-    setEditor({ mode: "add", form: { ...emptyForm(projects), apps: appsMap } });
+    const base = emptyForm(projects);
+    if (presetScope === "project") {
+      base.scope = "project";
+      if (presetPath) {
+        base.projectPath = presetPath;
+        base.projectName = presetName || presetPath;
+      }
+    }
+    setEditor({ mode: "add", form: { ...base, apps: appsMap } });
   };
 
   const openImportPath = () => {
@@ -437,7 +480,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                 size="sm"
                 className="gap-1.5"
                 disabled={busy || readOnly}
-                onClick={openAdd}
+                onClick={() => openAdd(scopeFilter === "project" ? "project" : "global")}
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden />
                 {t("skillsAdd")}
@@ -457,6 +500,8 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
             onOpenSettings={onOpenSettings}
             onDeviceChange={(next) => {
               setDevice(next);
+              setProjectFilter("all");
+              setExpandedProjects(null);
               setError(null);
               setNote(null);
               if (next !== "local") {
@@ -473,16 +518,18 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
             <TabsList>
               <TabsTrigger value="installed">
                 {t("skillsTabInstalled")}{" "}
-                <span className="ml-1 num text-[11px] opacity-80">{skills.length + scopedSkills.length}</span>
+                <span className="ml-1 num text-[11px] opacity-80">
+                  {globalRows.length + projectRows.length + extraScopedRows.length}
+                </span>
               </TabsTrigger>
               <TabsTrigger value="repos">{t("skillsTabRepos")}</TabsTrigger>
               <TabsTrigger value="skillssh">{t("skillsTabSkillsSh")}</TabsTrigger>
             </TabsList>
 
             <TabsContent value="installed" className="flex flex-col gap-3">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <div className="relative w-full sm:w-72">
+                  <div className="relative w-full sm:w-64">
                     <Search
                       className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
                       aria-hidden
@@ -495,20 +542,23 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                       aria-label={t("skillsSearchPlaceholder")}
                     />
                   </div>
-                  <Select value={scopeFilter} onValueChange={setScopeFilter}>
-                    <SelectTrigger className="h-9 w-40 text-xs" aria-label={t("hubScopeAll")}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">{t("hubScopeAll")} ({skills.length + scopedSkills.length})</SelectItem>
-                      <SelectItem value="global">{t("hubScopeGlobal")} ({skills.length})</SelectItem>
-                      <SelectItem value="project">{t("hubScopeProject")} ({scopedSkills.filter((s) => s.scope === "project").length})</SelectItem>
-                      <SelectItem value="nested">{t("skillsScopeNested")} ({scopedSkills.filter((s) => s.kind === "nested").length})</SelectItem>
-                      <SelectItem value="builtin">{t("hubScopePlugin")} ({scopedSkills.filter((s) => s.scope === "builtin" || s.scope === "plugin" || s.kind === "command").length})</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <HubScopeTabs
+                    value={scopeFilter}
+                    onChange={setScopeFilter}
+                    tabs={[
+                      { value: "all", label: t("hubScopeAll"), count: globalRows.length + projectRows.length + extraScopedRows.length },
+                      { value: "global", label: t("hubScopeGlobal"), count: globalRows.length },
+                      { value: "project", label: t("hubScopeProject"), count: projectRows.length },
+                      ...(extraScopedRows.some((s) => s.kind === "nested")
+                        ? [{ value: "nested", label: t("skillsScopeNested"), count: extraScopedRows.filter((s) => s.kind === "nested").length }]
+                        : []),
+                      ...(extraScopedRows.some((s) => s.scope === "plugin" || s.kind === "command")
+                        ? [{ value: "plugin", label: t("hubScopePlugin"), count: extraScopedRows.filter((s) => s.scope === "plugin" || s.kind === "command").length }]
+                        : []),
+                    ]}
+                  />
                   <Select value={sourceFilter} onValueChange={setSourceFilter}>
-                    <SelectTrigger className="h-9 w-36 text-xs" aria-label={t("skillsFilterAll")}>
+                    <SelectTrigger className="h-8 w-36 text-xs" aria-label={t("skillsFilterAll")}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -519,9 +569,6 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                       <SelectItem value="disabled">{t("skillsFilterDisabled")}</SelectItem>
                     </SelectContent>
                   </Select>
-                  <span className="t-caption num whitespace-nowrap">
-                    {t("skillsCountLabel").replace("{n}", String(filtered.length + filteredScoped.length))}
-                  </span>
                 </div>
 
                 {!readOnly && selectedIds.size > 0 ? (
@@ -585,272 +632,337 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                 </div>
               ) : null}
 
-              {scopeFilter !== "nested" && scopeFilter !== "builtin" ? (
-                <div
-                  className="max-w-full overflow-auto thin-scroll rounded-lg border border-border bg-card"
-                  role="region"
-                  aria-label={t("skillsMatrixLabel")}
-                tabIndex={0}
-              >
-                <table className="w-full caption-bottom border-separate border-spacing-0 text-sm">
-                  <thead className="sticky top-0 z-[2]">
-                    <tr className="border-b border-border bg-secondary/95 backdrop-blur-sm">
-                      {!readOnly ? (
-                        <th scope="col" className="sticky left-0 z-[3] w-10 bg-secondary/95 pl-3.5 pr-1 py-2.5 text-left">
-                          <input
-                            type="checkbox"
-                            className="h-4 w-4 rounded border-border accent-primary"
-                            checked={allFilteredSelected}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setSelectedIds(new Set(globalFiltered.map((s) => s.id)));
-                              } else {
-                                setSelectedIds(new Set());
-                              }
-                            }}
-                            aria-label={t("selectAll")}
-                          />
-                        </th>
-                      ) : null}
-                      <th
-                        scope="col"
-                        className={cn(
-                          "sticky z-[3] min-w-[16rem] bg-secondary/95 px-3 py-2.5 text-left text-xs font-medium text-muted-foreground",
-                          readOnly ? "left-0" : "left-10"
-                        )}
-                      >
-                        {t("skillsColSkill")}
-                      </th>
-                      {visibleApps.map((a) => (
-                        <th
-                          key={a.id}
-                          scope="col"
-                          className="min-w-[4.25rem] px-2.5 py-2 text-center text-xs font-medium text-muted-foreground"
-                          title={a.skillsDir || a.label}
-                        >
-                          <div className="inline-flex flex-col items-center justify-center gap-1">
-                            <span className={cn("inline-flex items-center justify-center", !a.present && "opacity-55")}>
-                              <ProviderMark tool={a.id} label={a.label} size={15} title={a.label} />
-                            </span>
-                            <span className="num text-[11px] font-medium leading-none text-muted-foreground">
-                              {enabledCountsByApp[a.id] ?? 0}
-                            </span>
-                          </div>
-                        </th>
-                      ))}
-                      <th
-                        scope="col"
-                        className="min-w-[5.5rem] px-3 py-2.5 text-right text-xs font-medium text-muted-foreground"
-                      >
-                        {t("skillsColActions")}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filtered.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={(readOnly ? 2 : 3) + visibleApps.length}
-                          className="p-4 text-sm text-muted-foreground"
-                        >
-                          {t("skillsEmpty")}
-                        </td>
-                      </tr>
-                    ) : (
-                      filtered.map((skill) => {
-                        const enabledAny = visibleApps.some((a) => skill.apps?.[a.id] === true);
-                        const srcText = sourceLabel(skill, t);
-                        const checked = selectedIds.has(skill.id);
-                        return (
-                          <tr
-                            key={skill.id}
-                            className="border-b border-border/70 transition-colors hover:bg-secondary/35"
-                          >
-                            {!readOnly ? (
-                              <td className="sticky left-0 z-[1] w-10 bg-card pl-3.5 pr-1 py-3 align-middle">
+              {(() => {
+                const renderSkillsMatrix = (rows, { selectable = false, emptyLabel = t("skillsEmpty"), hideTopBorder = false } = {}) => {
+                  const colCounts = {};
+                  for (const a of visibleApps) colCounts[a.id] = 0;
+                  for (const skill of rows) {
+                    for (const a of visibleApps) {
+                      if (skill.apps?.[a.id] === true) colCounts[a.id] += 1;
+                    }
+                  }
+                  const showCheckCol = selectable && !readOnly;
+                  return (
+                    <div
+                      className={cn(
+                        "max-w-full overflow-auto thin-scroll bg-card",
+                        hideTopBorder ? "border-t border-border/70" : "rounded-lg border border-border"
+                      )}
+                      role="region"
+                      aria-label={t("skillsMatrixLabel")}
+                      tabIndex={0}
+                    >
+                      <table className="w-full caption-bottom border-separate border-spacing-0 text-sm">
+                        <thead className="sticky top-0 z-[2]">
+                          <tr className="border-b border-border bg-secondary/95 backdrop-blur-sm">
+                            {showCheckCol ? (
+                              <th scope="col" className="sticky left-0 z-[3] w-10 bg-secondary/95 pl-3.5 pr-1 py-2 text-left">
                                 <input
                                   type="checkbox"
                                   className="h-4 w-4 rounded border-border accent-primary"
-                                  disabled={skill.scope === "project"}
-                                  checked={checked}
+                                  checked={allFilteredSelected}
                                   onChange={(e) => {
-                                    if (skill.scope === "project") return;
-                                    setSelectedIds((prev) => {
-                                      const next = new Set(prev);
-                                      if (e.target.checked) next.add(skill.id);
-                                      else next.delete(skill.id);
-                                      return next;
-                                    });
+                                    if (e.target.checked) {
+                                      setSelectedIds(new Set(globalFiltered.map((s) => s.id)));
+                                    } else {
+                                      setSelectedIds(new Set());
+                                    }
                                   }}
-                                  aria-label={skill.name || skill.directory}
+                                  aria-label={t("selectAll")}
                                 />
-                              </td>
+                              </th>
                             ) : null}
                             <th
-                              scope="row"
+                              scope="col"
                               className={cn(
-                                "sticky z-[1] max-w-[26rem] bg-card px-3 py-3 text-left font-normal",
-                                "shadow-[1px_0_0_0_hsl(var(--border)/0.7)]",
-                                readOnly ? "left-0" : "left-10"
+                                "sticky z-[3] min-w-[16rem] bg-secondary/95 px-3 py-2 text-left text-xs font-medium text-muted-foreground",
+                                showCheckCol ? "left-10" : "left-0"
                               )}
                             >
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span
-                                  className="truncate text-sm font-medium text-foreground"
-                                  title={skill.directory}
-                                >
-                                  {skill.name || skill.directory}
-                                </span>
-                                {skill.scope === "project" ? (
-                                  <Badge variant="default" title={skill.projectPath || skill.projectName}>
-                                    {t("hubProjectTag")} · {skill.projectName}
-                                  </Badge>
-                                ) : (
-                                  <Badge variant="secondary">{t("hubGlobalBadge")}</Badge>
-                                )}
-                                {skill.sharedAgents ? (
-                                  <Badge variant="outline">{t("skillsSharedAgents")}</Badge>
-                                ) : null}
-                                {isRepoSkill(skill) ? (
-                                  <Badge variant="outline">{srcText}</Badge>
-                                ) : null}
-                                {!enabledAny && !skill.sharedAgents ? (
-                                  <Badge variant="outline">{t("skillsStatusDisabled")}</Badge>
-                                ) : null}
-                              </div>
-                              <div
-                                className="mt-1 truncate text-xs text-muted-foreground"
-                                title={skill.description || skill.directory}
-                              >
-                                {skill.description || skill.directory}
-                              </div>
+                              {t("skillsColSkill")}
                             </th>
                             {visibleApps.map((a) => (
-                              <td key={a.id} className="px-2.5 py-3 text-center align-middle">
-                                <Switch
-                                  checked={skill.apps?.[a.id] === true}
-                                  disabled={busy || readOnly || (skill.scope !== "project" && !a.present)}
-                                  onCheckedChange={(v) => toggleApp(skill, a.id, v)}
-                                  aria-label={`${skill.directory} → ${a.label}`}
-                                />
-                              </td>
-                            ))}
-                            <td className="px-3 py-3 text-right align-middle">
-                              {readOnly ? (
-                                <span className="text-xs text-muted-foreground">—</span>
-                              ) : (
-                                <div className="inline-flex items-center justify-end gap-1">
-                                  <Button
-                                    type="button"
-                                    size="icon"
-                                    variant="ghost"
-                                    className="h-8 w-8"
-                                    disabled={busy}
-                                    onClick={() => openEdit(skill)}
-                                    aria-label={`${t("skillsEdit")} ${skill.directory}`}
-                                    title={t("skillsEdit")}
-                                  >
-                                    <Pencil className="h-3.5 w-3.5" aria-hidden />
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="icon"
-                                    variant="ghost"
-                                    className="h-8 w-8 text-destructive hover:text-destructive"
-                                    disabled={busy}
-                                    onClick={() => onDelete(skill)}
-                                    aria-label={`${t("skillsDelete")} ${skill.directory}`}
-                                    title={t("skillsDelete")}
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" aria-hidden />
-                                  </Button>
+                              <th
+                                key={a.id}
+                                scope="col"
+                                className="min-w-[4.25rem] px-2.5 py-2 text-center text-xs font-medium text-muted-foreground"
+                                title={a.skillsDir || a.label}
+                              >
+                                <div className="inline-flex flex-col items-center justify-center gap-1">
+                                  <span className={cn("inline-flex items-center justify-center", !a.present && "opacity-55")}>
+                                    <ProviderMark tool={a.id} label={a.label} size={15} title={a.label} />
+                                  </span>
+                                  <span className="num text-[11px] font-medium leading-none text-muted-foreground">
+                                    {colCounts[a.id] ?? 0}
+                                  </span>
                                 </div>
-                              )}
-                            </td>
+                              </th>
+                            ))}
+                            <th
+                              scope="col"
+                              className="min-w-[5.5rem] px-3 py-2 text-right text-xs font-medium text-muted-foreground"
+                            >
+                              {t("skillsColActions")}
+                            </th>
                           </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              ) : null}
-
-              {filteredScoped.length > 0 ? (
-                <div className="flex flex-col gap-2 rounded-lg border border-border bg-secondary/20 p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="text-xs font-medium text-foreground">{t("skillsScopedTitle")}</span>
-                      <p className="t-caption mt-0.5">{t("skillsScopedHint")}</p>
+                        </thead>
+                        <tbody>
+                          {rows.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={(showCheckCol ? 3 : 2) + visibleApps.length}
+                                className="p-4 text-xs text-muted-foreground"
+                              >
+                                {emptyLabel}
+                              </td>
+                            </tr>
+                          ) : (
+                            rows.map((skill) => {
+                              const enabledAny = visibleApps.some((a) => skill.apps?.[a.id] === true);
+                              const srcText = sourceLabel(skill, t);
+                              const checked = showCheckCol && selectedIds.has(skill.id);
+                              return (
+                                <tr
+                                  key={skill.id}
+                                  className="border-b border-border/70 transition-colors hover:bg-secondary/35"
+                                >
+                                  {showCheckCol ? (
+                                    <td className="sticky left-0 z-[1] w-10 bg-card pl-3.5 pr-1 py-2.5 align-middle">
+                                      <input
+                                        type="checkbox"
+                                        className="h-4 w-4 rounded border-border accent-primary"
+                                        checked={checked}
+                                        onChange={(e) => {
+                                          setSelectedIds((prev) => {
+                                            const next = new Set(prev);
+                                            if (e.target.checked) next.add(skill.id);
+                                            else next.delete(skill.id);
+                                            return next;
+                                          });
+                                        }}
+                                        aria-label={skill.name || skill.directory}
+                                      />
+                                    </td>
+                                  ) : null}
+                                  <th
+                                    scope="row"
+                                    className={cn(
+                                      "sticky z-[1] max-w-[24rem] bg-card px-3 py-2.5 text-left font-normal",
+                                      "shadow-[1px_0_0_0_hsl(var(--border)/0.7)]",
+                                      showCheckCol ? "left-10" : "left-0"
+                                    )}
+                                  >
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span
+                                        className="truncate text-sm font-medium text-foreground"
+                                        title={skill.directory}
+                                      >
+                                        {skill.name || skill.directory}
+                                      </span>
+                                      {skill.sharedAgents ? (
+                                        <Badge variant="outline">{t("skillsSharedAgents")}</Badge>
+                                      ) : null}
+                                      {isRepoSkill(skill) ? (
+                                        <Badge variant="outline">{srcText}</Badge>
+                                      ) : null}
+                                      {!enabledAny && !skill.sharedAgents ? (
+                                        <Badge variant="outline">{t("skillsStatusDisabled")}</Badge>
+                                      ) : null}
+                                    </div>
+                                    <div
+                                      className="mt-1 truncate text-xs text-muted-foreground"
+                                      title={skill.description || skill.directory}
+                                    >
+                                      {skill.description || skill.directory}
+                                    </div>
+                                  </th>
+                                  {visibleApps.map((a) => (
+                                    <td key={a.id} className="px-2.5 py-2.5 text-center align-middle">
+                                      <Switch
+                                        checked={skill.apps?.[a.id] === true}
+                                        disabled={busy || readOnly || (skill.scope !== "project" && !a.present)}
+                                        onCheckedChange={(v) => toggleApp(skill, a.id, v)}
+                                        aria-label={`${skill.directory} → ${a.label}`}
+                                      />
+                                    </td>
+                                  ))}
+                                  <td className="px-3 py-2.5 text-right align-middle">
+                                    {readOnly ? (
+                                      <span className="text-xs text-muted-foreground">—</span>
+                                    ) : (
+                                      <div className="inline-flex items-center justify-end gap-1">
+                                        <Button
+                                          type="button"
+                                          size="icon"
+                                          variant="ghost"
+                                          className="h-8 w-8"
+                                          disabled={busy}
+                                          onClick={() => openEdit(skill)}
+                                          aria-label={`${t("skillsEdit")} ${skill.directory}`}
+                                          title={t("skillsEdit")}
+                                        >
+                                          <Pencil className="h-3.5 w-3.5" aria-hidden />
+                                        </Button>
+                                        <Button
+                                          type="button"
+                                          size="icon"
+                                          variant="ghost"
+                                          className="h-8 w-8 text-destructive hover:text-destructive"
+                                          disabled={busy}
+                                          onClick={() => onDelete(skill)}
+                                          aria-label={`${t("skillsDelete")} ${skill.directory}`}
+                                          title={t("skillsDelete")}
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                                        </Button>
+                                      </div>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
                     </div>
-                    <span className="t-caption num">{filteredScoped.length}</span>
-                  </div>
-                  <div className="max-h-[26rem] overflow-auto thin-scroll divide-y divide-border/70 rounded-md border border-border bg-card">
-                    {filteredScoped.map((s) => (
-                      <div
-                        key={s.id}
-                        className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                  );
+                };
+
+                return (
+                  <div className="flex flex-col gap-4">
+                    {scopeFilter === "all" || scopeFilter === "global" ? (
+                      <HubGlobalSection
+                        title={t("hubSectionGlobalSkills")}
+                        subtitle={t("hubSectionGlobalSkillsDesc")}
+                        count={globalFiltered.length}
+                        badgeLabel={t("hubGlobalBadge")}
+                        addLabel={t("hubAddGlobal")}
+                        onAdd={() => openAdd("global")}
+                        readOnly={readOnly}
+                        busy={busy}
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="truncate text-sm font-medium text-foreground" title={s.sourcePath || s.directory}>
-                              {s.name || s.directory}
-                            </span>
-                            {s.scope === "project" ? (
-                              <Badge variant="default">
-                                {t("hubProjectTag")}: {s.projectName}
-                              </Badge>
-                            ) : s.scope === "plugin" ? (
-                              <Badge variant="secondary">
-                                {t("hubPluginTag")}: {s.sourceLabel || s.appId}
-                              </Badge>
-                            ) : s.scope === "builtin" ? (
-                              <Badge variant="secondary">
-                                {t("hubBuiltinTag")}: {s.sourceLabel || s.appId}
-                              </Badge>
-                            ) : null}
-                            {s.kind === "nested" && s.parentDirectory ? (
-                              <Badge variant="outline">
-                                {t("skillsNestedTag")} · {s.parentDirectory}
-                              </Badge>
-                            ) : null}
-                            {s.appId ? <Badge variant="outline">{s.appId}</Badge> : null}
-                            {s.version ? <span className="text-[11px] text-muted-foreground">v{s.version}</span> : null}
+                        {renderSkillsMatrix(globalFiltered, {
+                          selectable: true,
+                          emptyLabel: t("skillsEmpty"),
+                          hideTopBorder: true,
+                        })}
+                      </HubGlobalSection>
+                    ) : null}
+
+                    {scopeFilter === "all" || scopeFilter === "project" ? (
+                      <HubProjectSection
+                        t={t}
+                        title={t("hubSectionProjectSkills")}
+                        groups={visibleProjectGroups}
+                        allGroups={allProjectGroups}
+                        totalItems={projectRows.length}
+                        projectFilter={projectFilter}
+                        onProjectFilterChange={setProjectFilter}
+                        expandedProjects={effectiveExpandedProjects}
+                        onToggleProject={toggleProjectGroup}
+                        onExpandAll={() =>
+                          setExpandedProjects(new Set(allProjectGroups.map((g) => g.projectPath)))
+                        }
+                        onCollapseAll={() => setExpandedProjects(new Set())}
+                        forceExpanded={query.trim().length > 0 || projectFilter !== "all"}
+                        onAddProject={() => openAdd("project")}
+                        onAddToProject={(projPath, projName) =>
+                          openAdd("project", projPath, projName)
+                        }
+                        emptyText={t("hubProjectSkillsEmpty")}
+                        addProjectLabel={t("hubAddProject")}
+                        readOnly={readOnly}
+                        busy={busy}
+                        renderGroupContent={(group) =>
+                          renderSkillsMatrix(group.items, {
+                            selectable: false,
+                            emptyLabel: t("skillsEmpty"),
+                            hideTopBorder: true,
+                          })
+                        }
+                      />
+                    ) : null}
+
+                    {(scopeFilter === "all" || scopeFilter === "nested" || scopeFilter === "plugin") &&
+                    filteredScoped.length > 0 ? (
+                      <div className="flex flex-col gap-2 rounded-lg border border-border bg-secondary/20 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                          <div>
+                            <span className="text-sm font-medium text-foreground">{t("skillsScopedTitle")}</span>
+                            <p className="t-caption mt-0.5">{t("skillsScopedHint")}</p>
                           </div>
-                          <p
-                            className="mt-1 line-clamp-2 text-xs text-muted-foreground"
-                            title={s.description || s.sourcePath || s.directory}
-                          >
-                            {s.description || s.directory}
-                          </p>
+                          <span className="t-caption num">{filteredScoped.length}</span>
                         </div>
-                        {!readOnly && s.sourcePath && s.kind !== "command" && s.kind !== "nested" ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={busy}
-                            onClick={() =>
-                              run(
-                                () =>
-                                  importSkillFromPath(s.sourcePath, {
-                                    directory: s.nestedId || s.directory,
-                                    apps: s.apps || (s.appId ? { [s.appId]: true } : {}),
-                                    apply: false,
-                                    device,
-                                  }),
-                                "skillsImported"
-                              )
-                            }
-                          >
-                            {t("hubPromoteGlobal")}
-                          </Button>
-                        ) : null}
+                        <div className="max-h-[26rem] overflow-auto thin-scroll divide-y divide-border/70 rounded-md border border-border bg-card">
+                          {filteredScoped.map((s) => (
+                            <div
+                              key={s.id}
+                              className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span
+                                    className="truncate text-sm font-medium text-foreground"
+                                    title={s.sourcePath || s.directory}
+                                  >
+                                    {s.name || s.directory}
+                                  </span>
+                                  {s.scope === "project" ? (
+                                    <Badge variant="default">
+                                      {t("hubProjectTag")}: {s.projectName}
+                                    </Badge>
+                                  ) : s.scope === "plugin" ? (
+                                    <Badge variant="secondary">
+                                      {t("hubPluginTag")}: {s.sourceLabel || s.appId}
+                                    </Badge>
+                                  ) : null}
+                                  {s.kind === "nested" && s.parentDirectory ? (
+                                    <Badge variant="outline">
+                                      {t("skillsNestedTag")} · {s.parentDirectory}
+                                    </Badge>
+                                  ) : null}
+                                  {s.appId ? <Badge variant="outline">{s.appId}</Badge> : null}
+                                  {s.version ? (
+                                    <span className="text-[11px] text-muted-foreground">v{s.version}</span>
+                                  ) : null}
+                                </div>
+                                <p
+                                  className="mt-1 line-clamp-2 text-xs text-muted-foreground"
+                                  title={s.description || s.sourcePath || s.directory}
+                                >
+                                  {s.description || s.directory}
+                                </p>
+                              </div>
+                              {!readOnly && s.sourcePath && s.kind !== "command" && s.kind !== "nested" ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    run(
+                                      () =>
+                                        importSkillFromPath(s.sourcePath, {
+                                          directory: s.nestedId || s.directory,
+                                          apps: s.apps || (s.appId ? { [s.appId]: true } : {}),
+                                          apply: false,
+                                          device,
+                                        }),
+                                      "skillsImported"
+                                    )
+                                  }
+                                >
+                                  {t("hubPromoteGlobal")}
+                                </Button>
+                              ) : null}
+                            </div>
+                          ))}
+                        </div>
                       </div>
-                    ))}
+                    ) : null}
                   </div>
-                </div>
-              ) : null}
+                );
+              })()}
             </TabsContent>
 
             <TabsContent value="repos">
