@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Network, Puzzle, Server, Shield, Tags, Wrench } from "@/components/icons";
+import { PricesPage } from "@/pages/PricesPage";
+import SyncSettingsPage from "@/pages/SyncSettingsPage";
+import ToolsSettingsPage from "@/pages/ToolsSettingsPage";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
@@ -22,10 +25,18 @@ function sectionFromHash() {
 }
 
 /**
- * Settings shell (C01): section nav + placeholders.
- * Prices / tools / sync bodies land in the next commit.
+ * Unified settings: prices / tools / sync migrated; privacy / MCP / Skills placeholders.
  */
-export function SettingsPage({ t, section: sectionProp, onSectionChange }) {
+export function SettingsPage({
+  t,
+  locale,
+  section: sectionProp,
+  onSectionChange,
+  onPricingSaved,
+  onToolsSaved,
+  onSyncSaved,
+  onSynced,
+}) {
   const [section, setSection] = useState(() => sectionProp || sectionFromHash());
 
   useEffect(() => {
@@ -55,10 +66,33 @@ export function SettingsPage({ t, section: sectionProp, onSectionChange }) {
     [section]
   );
 
+  let body = null;
+  if (section === "prices") {
+    body = <PricesPage t={t} locale={locale} onSaved={onPricingSaved} />;
+  } else if (section === "tools") {
+    body = <ToolsSettingsPage t={t} onSaved={onToolsSaved} />;
+  } else if (section === "sync") {
+    body = (
+      <SyncSettingsPage t={t} locale={locale} onSaved={onSyncSaved} onSynced={onSynced} />
+    );
+  } else {
+    body = (
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle>{t(meta.labelKey)}</CardTitle>
+          <CardDescription>{t("settingsSectionPlaceholderHint")}</CardDescription>
+        </CardHeader>
+        <CardContent className="text-sm text-muted-foreground">
+          {t("settingsSectionPlaceholderBody")}
+        </CardContent>
+      </Card>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-4 pb-8 lg:flex-row lg:items-start">
       <nav
-        className="flex shrink-0 gap-1 overflow-x-auto thin-scroll rounded-lg border border-border bg-secondary/40 p-1 lg:w-52 lg:flex-col"
+        className="flex shrink-0 gap-1 overflow-x-auto thin-scroll rounded-lg border border-border bg-secondary/40 p-1 lg:sticky lg:top-3 lg:w-52 lg:flex-col"
         aria-label={t("settingsNavLabel")}
       >
         {SETTINGS_SECTIONS.map((s) => {
@@ -80,17 +114,7 @@ export function SettingsPage({ t, section: sectionProp, onSectionChange }) {
         })}
       </nav>
 
-      <div className="min-w-0 flex-1">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle>{t(meta.labelKey)}</CardTitle>
-            <CardDescription>{t("settingsSectionPlaceholderHint")}</CardDescription>
-          </CardHeader>
-          <CardContent className="text-sm text-muted-foreground">
-            {t("settingsSectionPlaceholderBody")}
-          </CardContent>
-        </Card>
-      </div>
+      <div className="min-w-0 flex-1">{body}</div>
     </div>
   );
 }

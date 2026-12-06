@@ -543,8 +543,13 @@ export default function App() {
         {page === "settings" ? (
           <SettingsPage
             t={t}
+            locale={locale}
             section={settingsSection}
             onSectionChange={setSettingsSection}
+            onPricingSaved={handlePricingSaved}
+            onToolsSaved={applySavedSettings}
+            onSyncSaved={handleSyncSaved}
+            onSynced={handleSyncSaved}
           />
         ) : null}
 
