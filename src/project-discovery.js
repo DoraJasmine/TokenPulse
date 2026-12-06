@@ -14,6 +14,9 @@ function discoverProjectRoots(options = {}) {
   const seen = new Set();
   const roots = [];
 
+  const homeNorm = normalizeProjectPath(os.homedir()) || path.resolve(os.homedir());
+  const homeKey = process.platform === "win32" ? homeNorm.toLowerCase() : homeNorm;
+
   const add = (rawPath) => {
     const raw = String(rawPath || "").trim();
     if (!raw) return;
@@ -21,6 +24,7 @@ function discoverProjectRoots(options = {}) {
     if (raw.startsWith("\\\\")) return;
     const norm = normalizeProjectPath(raw) || path.resolve(raw);
     const dedupKey = process.platform === "win32" ? norm.toLowerCase() : norm;
+    if (dedupKey === homeKey) return;
     if (seen.has(dedupKey)) return;
     try {
       if (!fs.existsSync(norm) || !fs.statSync(norm).isDirectory()) return;
