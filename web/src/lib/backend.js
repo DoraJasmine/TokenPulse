@@ -391,7 +391,8 @@ export async function fetchSessions(
   status = "active",
   workspace = null,
   tool = null,
-  device = "local"
+  device = "local",
+  refresh = false
 ) {
   const invoke = await getInvoke();
   if (invoke) {
@@ -407,6 +408,7 @@ export async function fetchSessions(
   if (workspace) qs.set("workspace", workspace);
   if (tool) qs.set("tool", tool);
   if (device && device !== "local") qs.set("device", device);
+  if (refresh) qs.set("refresh", "1");
   return httpJson(`/api/sessions?${qs.toString()}`);
 }
 

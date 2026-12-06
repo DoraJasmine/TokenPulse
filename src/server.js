@@ -84,6 +84,7 @@ const {
   listSources: listSessionSources,
   previewSession,
   getSource: getSessionSource,
+  invalidateAll: invalidateSessionsCache,
 } = require("./session-sources");
 const {
   getConfigView,
@@ -1556,10 +1557,12 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const workspace = url.searchParams.get("workspace") || null;
     const tool = url.searchParams.get("tool") || null;
     const device = url.searchParams.get("device") || "local";
+    const refresh =
+      url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
     if (device && device !== "local") {
       try {
         const settings = loadSettings();
-        const result = await proxyPeerSessions(settings, device, { status, workspace, tool });
+        const result = await proxyPeerSessions(settings, device, { status, workspace, tool, refresh });
         return json(res, 200, result);
       } catch (err) {
         const statusCode = err.status || (err.code === "peer_not_configured" ? 404 : 502);
@@ -1570,7 +1573,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         });
       }
     }
-    const result = listAllSessions({ status, workspace, tool });
+    const result = listAllSessions({ status, workspace, tool, refresh });
     return json(res, 200, { ...result, device: "local", peer: false });
   }
 
@@ -1590,6 +1593,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         sessionId: body.sessionId,
       });
       invalidateCollect();
+      invalidateSessionsCache();
       return json(res, 200, out);
     } catch (err) {
       return json(res, mapSessionError(err), {
@@ -1615,6 +1619,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         sessionId: body.sessionId,
       });
       invalidateCollect();
+      invalidateSessionsCache();
       return json(res, 200, out);
     } catch (err) {
       return json(res, mapSessionError(err), {
@@ -1647,6 +1652,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         status: body.status || null,
       });
       invalidateCollect();
+      invalidateSessionsCache();
       return json(res, 200, out);
     } catch (err) {
       return json(res, mapSessionError(err), {
@@ -1770,6 +1776,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         force: body.force === true,
       });
       invalidateCollect();
+      invalidateSessionsCache();
       return json(res, 200, out);
     } catch (err) {
       const status = err.code === "not_empty" ? 409 : mapSessionError(err);
@@ -2080,6 +2087,16 @@ function main() {
   if (opts.help) {
     printHelp();
     process.exit(0);
+  }
+  try {
+    if (!fs.existsSync(mcpHub.defaultHubPath())) mcpHub.importFromApps();
+  } catch {
+    /* non-fatal hub bootstrap */
+  }
+  try {
+    if (!fs.existsSync(skillsHub.defaultHubPath())) skillsHub.importUnmanaged();
+  } catch {
+    /* non-fatal hub bootstrap */
   }
   const server = createServer(opts.home, opts.host);
   if (process.pkg || opts.scheduler) startEmbeddedScheduler();

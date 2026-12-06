@@ -31,6 +31,8 @@ function pushPreviewMessage(messages, msg) {
   if (!msg || !msg.role) return;
   const text = sanitizeText(msg.text || "");
   if (!text.trim()) return;
+  const prev = messages[messages.length - 1];
+  if (prev && prev.role === msg.role && prev.text === text) return;
   messages.push({
     role: msg.role,
     time: msg.time || null,

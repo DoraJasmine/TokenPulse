@@ -16,7 +16,6 @@ export const TOOL_COLORS = {
   antigravity: "#1A73E8",
   omp: "#D946EF",
   cursor: "#E8710A",
-  "minimax-code": "#E2167F",
   gemini: "#4285F4",
 };
 

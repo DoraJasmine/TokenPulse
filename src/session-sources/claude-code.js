@@ -9,11 +9,12 @@ const fs = require("fs");
 const path = require("path");
 const claudeTool = require("../tools/claude-code");
 const { PREVIEW_MAX_MESSAGES, pushPreviewMessage } = require("./preview-util");
-const { pickSessionTitle, truncateTitle } = require("./meta-util");
+const { cleanUserPromptText, pickSessionTitle, truncateTitle } = require("./meta-util");
 
 const id = "claude-code";
 const label = "Claude Code";
 const META_SCAN_MAX_LINES = 800;
+const fileMetaCache = new Map();
 
 function defaultHome() {
   return claudeTool.defaultHome();
@@ -121,9 +122,9 @@ function extractTranscriptMeta(text, sessionId) {
 
     const msg = obj.message || obj;
     const role = msg.role || (type === "user" ? "user" : null);
-    if (role === "user") {
-      const raw = extractText(msg.content);
-      if (raw.trim() && firstUserText == null) firstUserText = raw.trim();
+    if (role === "user" && !obj.isMeta) {
+      const raw = cleanUserPromptText(extractText(msg.content));
+      if (raw && firstUserText == null) firstUserText = raw;
     }
   }
 
@@ -160,13 +161,21 @@ function list(options = {}) {
     let projectPath = decodeProjectDir(projectDir);
 
     let title = sessionId;
-    try {
-      const text = fs.readFileSync(file, "utf8");
-      const meta = extractTranscriptMeta(text, sessionId);
-      title = meta.title;
-      if (meta.cwd) projectPath = meta.cwd;
-    } catch {
-      /* stat-only fallback */
+    const cached = fileMetaCache.get(file);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      title = cached.meta.title;
+      if (cached.meta.cwd) projectPath = cached.meta.cwd;
+    } else {
+      try {
+        const text = fs.readFileSync(file, "utf8");
+        const meta = extractTranscriptMeta(text, sessionId);
+        title = meta.title;
+        if (meta.cwd) projectPath = meta.cwd;
+        if (fileMetaCache.size > 4000) fileMetaCache.clear();
+        fileMetaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta });
+      } catch {
+        /* stat-only fallback */
+      }
     }
 
     if (!workspaceMap.has(projectDir)) {
@@ -249,13 +258,15 @@ function preview(options = {}) {
     const msg = obj.message || obj;
     const role = msg.role || obj.type;
     if (role !== "user" && role !== "assistant") continue;
+    if (role === "user" && obj.isMeta) continue;
     const raw = extractText(msg.content);
-    if (!raw.trim()) continue;
+    const cleaned = role === "user" ? cleanUserPromptText(raw) : raw.trim();
+    if (!cleaned) continue;
     // Skip pure tool-result noise when content is only tool_use blocks
     pushPreviewMessage(messages, {
       role: role === "user" ? "user" : "assistant",
       time: obj.timestamp || null,
-      text: raw,
+      text: cleaned,
     });
   }
 

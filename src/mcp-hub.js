@@ -3,8 +3,8 @@
 /**
  * Local MCP hub — DoraMonitor's source of truth for multi-app MCP enablement.
  *
- * Adapters are ports of CC Switch `src-tauri/src/mcp/*` (json_file / claude /
- * gemini / kimi / mcode / codex). Secrets stay in the local hub file; sync
+ * Adapters cover DoraMonitor's supported CLI apps (claude / codex / gemini /
+ * kimi / dsh / omp / zcode / antigravity / cursor). Secrets stay in the local hub file; sync
  * manifests use sanitizeForSync().
  */
 

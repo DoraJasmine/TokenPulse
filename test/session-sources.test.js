@@ -5,18 +5,36 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { listAllSessions, previewSession, listSources } = require("../src/session-sources");
+const {
+  listAllSessions,
+  previewSession,
+  listSources,
+  invalidateAll,
+} = require("../src/session-sources");
+const { DatabaseSync } = require("node:sqlite");
 const kimiSource = require("../src/session-sources/kimi-code");
 const claudeSource = require("../src/session-sources/claude-code");
 const codexSource = require("../src/session-sources/codex");
+const dshSource = require("../src/session-sources/dsh");
+const ompSource = require("../src/session-sources/omp");
+const zcodeSource = require("../src/session-sources/zcode");
+const antigravitySource = require("../src/session-sources/antigravity");
 
 function tmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "doramonitor-sess-"));
 }
 
-test("listSources exposes kimi, claude-code, and codex", () => {
+test("listSources exposes all 7 session tools", () => {
   const ids = listSources().map((s) => s.id).sort();
-  assert.deepEqual(ids, ["claude-code", "codex", "kimi-code"]);
+  assert.deepEqual(ids, [
+    "antigravity",
+    "claude-code",
+    "codex",
+    "dsh",
+    "kimi-code",
+    "omp",
+    "zcode",
+  ]);
 });
 
 test("claude-code lists jsonl transcripts and previews user/assistant text", () => {
@@ -187,4 +205,339 @@ test("claude-code extracts cwd from transcript as projectPath", () => {
   );
   const listed = claudeSource.list({ home });
   assert.equal(listed.sessions[0].projectPath, "D:\\DoraMonitor");
+});
+
+test("claude-code skips isMeta and harness injected wrappers in title and preview", () => {
+  const home = tmp();
+  const project = path.join(home, "projects", "-tmp-clean");
+  fs.mkdirSync(project, { recursive: true });
+  const file = path.join(project, "s-clean.jsonl");
+  fs.writeFileSync(
+    file,
+    [
+      JSON.stringify({
+        type: "user",
+        isMeta: true,
+        message: { role: "user", content: "<local-command-caveat>caveat</local-command-caveat>" },
+      }),
+      JSON.stringify({
+        type: "user",
+        message: { role: "user", content: "<system-reminder>ignored</system-reminder>" },
+      }),
+      JSON.stringify({
+        type: "user",
+        message: { role: "user", content: "Fix navbar responsive overflow" },
+      }),
+    ].join("\n")
+  );
+  const listed = claudeSource.list({ home });
+  assert.equal(listed.sessions[0].title, "Fix navbar responsive overflow");
+  const prev = claudeSource.preview({
+    home,
+    workspaceId: "-tmp-clean",
+    sessionId: "s-clean",
+  });
+  assert.equal(prev.messages.length, 1);
+  assert.equal(prev.messages[0].text, "Fix navbar responsive overflow");
+});
+
+test("codex parses response_item messages, skips AGENTS.md injected prompts, and deduplicates", () => {
+  const home = tmp();
+  const day = path.join(home, "sessions", "2026", "04", "01");
+  fs.mkdirSync(day, { recursive: true });
+  const file = path.join(day, "rollout-resp-item.jsonl");
+  fs.writeFileSync(
+    file,
+    [
+      JSON.stringify({
+        type: "session_meta",
+        payload: { id: "codex-1", cwd: "D:\\Work\\App" },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "# AGENTS.md instructions for D:\\Work\\App" }],
+        },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "<environment_context><cwd>x</cwd></environment_context>" }],
+        },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "Explain the cache key" }],
+        },
+      }),
+      JSON.stringify({
+        type: "event_msg",
+        payload: { type: "user_message", message: "Explain the cache key" },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "It hashes the normalized path." }],
+        },
+      }),
+    ].join("\n")
+  );
+  const listed = codexSource.list({ home });
+  assert.equal(listed.sessions.length, 1);
+  assert.equal(listed.sessions[0].title, "Explain the cache key");
+  const prev = codexSource.preview({
+    home,
+    sessionId: "rollout-resp-item",
+    sourcePath: file,
+  });
+  assert.equal(prev.messages.length, 2);
+  assert.equal(prev.messages[0].role, "user");
+  assert.equal(prev.messages[0].text, "Explain the cache key");
+  assert.equal(prev.messages[1].role, "assistant");
+  assert.equal(prev.messages[1].text, "It hashes the normalized path.");
+});
+
+test("dsh session source parses transcripts and filters injected user blocks", () => {
+  const home = tmp();
+  const sdir = path.join(home, "sessions", "proj", "session-dsh-1");
+  fs.mkdirSync(sdir, { recursive: true });
+  const file = path.join(sdir, "session.v4.jsonl");
+  fs.writeFileSync(
+    file,
+    [
+      JSON.stringify({ type: "session", id: "session-dsh-1", cwd: "D:\\App", createdAt: 1770000000000 }),
+      JSON.stringify({
+        type: "user/message",
+        time: 1770000001000,
+        data: {
+          source: { kind: "time-context" },
+          content: [{ type: "text", text: "Time sampled while preparing turn 1" }],
+        },
+      }),
+      JSON.stringify({
+        type: "user/message",
+        time: 1770000002000,
+        data: {
+          source: { kind: "user" },
+          content: [{ type: "text", text: "Inspect failing unit test" }],
+        },
+      }),
+      JSON.stringify({
+        type: "assistant/message",
+        time: 1770000003000,
+        data: {
+          message: {
+            role: "assistant",
+            content: [
+              { type: "reasoning", text: "internal thinking" },
+              { type: "text", text: "Running node --test now." },
+            ],
+          },
+        },
+      }),
+    ].join("\n")
+  );
+
+  const listed = dshSource.list({ home });
+  assert.equal(listed.available, true);
+  assert.equal(listed.sessions.length, 1);
+  assert.equal(listed.sessions[0].title, "Inspect failing unit test");
+  const prev = dshSource.preview({ home, sessionId: "session-dsh-1" });
+  assert.equal(prev.messages.length, 2);
+  assert.equal(prev.messages[0].text, "Inspect failing unit test");
+  assert.equal(prev.messages[1].text, "Running node --test now.");
+});
+
+test("omp session source ignores artifact files and parses title & messages", () => {
+  const home = tmp();
+  const bucket = path.join(home, "sessions", "--D--App--");
+  fs.mkdirSync(bucket, { recursive: true });
+  fs.writeFileSync(
+    path.join(bucket, "2026-04-01_s1.jsonl"),
+    [
+      JSON.stringify({ type: "title", title: "Refactor router" }),
+      JSON.stringify({ type: "session", version: 3, id: "omp-1", timestamp: "2026-04-01T00:00:00Z", cwd: "D:\\App" }),
+      JSON.stringify({
+        type: "message",
+        timestamp: 1770000001000,
+        message: { role: "user", content: [{ type: "text", text: "Split routes cleanly" }] },
+      }),
+      JSON.stringify({
+        type: "message",
+        timestamp: 1770000002000,
+        message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
+      }),
+    ].join("\n")
+  );
+  fs.writeFileSync(
+    path.join(bucket, "artifact-only.jsonl"),
+    JSON.stringify({ note: "not a session" }) + "\n"
+  );
+
+  const listed = ompSource.list({ home });
+  assert.equal(listed.sessions.length, 1);
+  assert.equal(listed.sessions[0].title, "Refactor router");
+  const prev = ompSource.preview({ home, sessionId: "omp-1" });
+  assert.equal(prev.messages.length, 2);
+});
+
+test("zcode session source reads sqlite active/archived sessions and previews parts", () => {
+  const home = tmp();
+  const dbPath = path.join(home, "cli", "db", "db.sqlite");
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE session (
+      id TEXT PRIMARY KEY,
+      parent_id TEXT,
+      directory TEXT,
+      owner_project_path TEXT,
+      title TEXT,
+      time_created INTEGER,
+      time_updated INTEGER,
+      time_archived INTEGER,
+      time_deleted INTEGER
+    );
+    CREATE TABLE message (
+      id TEXT PRIMARY KEY,
+      session_id TEXT,
+      time_created INTEGER,
+      data TEXT,
+      sequence INTEGER
+    );
+    CREATE TABLE part (
+      id TEXT PRIMARY KEY,
+      message_id TEXT,
+      session_id TEXT,
+      data TEXT,
+      sequence INTEGER
+    );
+  `);
+  db.prepare(`INSERT INTO session VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    "zc-1",
+    null,
+    "D:\\Repo",
+    "D:\\Repo",
+    "ZCode Debug",
+    1770000000000,
+    1770000005000,
+    null,
+    null
+  );
+  db.prepare(`INSERT INTO session VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    "zc-child",
+    "zc-1",
+    "D:\\Repo",
+    "D:\\Repo",
+    "Subagent",
+    1770000001000,
+    1770000002000,
+    null,
+    null
+  );
+  db.prepare(`INSERT INTO message VALUES (?, ?, ?, ?, ?)`).run(
+    "m1",
+    "zc-1",
+    1770000001000,
+    JSON.stringify({ role: "user" }),
+    1
+  );
+  db.prepare(`INSERT INTO part VALUES (?, ?, ?, ?, ?)`).run(
+    "p1",
+    "m1",
+    "zc-1",
+    JSON.stringify({ type: "text", text: "Check build" }),
+    1
+  );
+  db.prepare(`INSERT INTO message VALUES (?, ?, ?, ?, ?)`).run(
+    "m2",
+    "zc-1",
+    1770000002000,
+    JSON.stringify({ role: "assistant" }),
+    2
+  );
+  db.prepare(`INSERT INTO part VALUES (?, ?, ?, ?, ?)`).run(
+    "p2",
+    "m2",
+    "zc-1",
+    JSON.stringify({ type: "text", text: "Build green." }),
+    1
+  );
+  db.close();
+
+  const listed = zcodeSource.list({ home, status: "active" });
+  assert.equal(listed.available, true);
+  assert.equal(listed.sessions.length, 1);
+  assert.equal(listed.sessions[0].id, "zc-1");
+  assert.equal(listed.sessions[0].title, "ZCode Debug");
+  const prev = zcodeSource.preview({ home, sessionId: "zc-1" });
+  assert.equal(prev.messages.length, 2);
+  assert.equal(prev.messages[0].text, "Check build");
+  assert.equal(prev.messages[1].text, "Build green.");
+});
+
+test("antigravity session source reads summaries + transcript with USER_REQUEST cleanup", () => {
+  const home = tmp();
+  const root = path.join(home, "antigravity");
+  const logDir = path.join(root, "brain", "ag-1", ".system_generated", "logs");
+  fs.mkdirSync(logDir, { recursive: true });
+  const db = new DatabaseSync(path.join(root, "conversation_summaries.db"));
+  db.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT,
+      preview TEXT,
+      step_count INTEGER,
+      last_modified_time TEXT,
+      workspace_uris TEXT,
+      parent_conversation_id TEXT
+    );
+  `);
+  db.prepare(`INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+    "ag-1",
+    "Design Review",
+    "Design Review",
+    2,
+    "2026-12-06 10:00:00+00:00",
+    JSON.stringify(["file:///d%3A/DoraMonitor"]),
+    null
+  );
+  db.close();
+
+  fs.writeFileSync(
+    path.join(logDir, "transcript.jsonl"),
+    [
+      JSON.stringify({
+        type: "USER_INPUT",
+        created_at: "2026-12-06T10:00:00Z",
+        content: "<USER_REQUEST>\nReview PR diff\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>",
+      }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-06T10:00:02Z",
+        content: "Looks clean.",
+      }),
+    ].join("\n")
+  );
+
+  const listed = antigravitySource.list({ home: root });
+  assert.equal(listed.available, true);
+  assert.equal(listed.sessions.length, 1);
+  assert.equal(listed.sessions[0].projectPath, "D:\\DoraMonitor");
+  assert.equal(listed.sessions[0].title, "Design Review");
+
+  const prev = antigravitySource.preview({ home: root, sessionId: "ag-1" });
+  assert.equal(prev.messages.length, 2);
+  assert.equal(prev.messages[0].text, "Review PR diff");
+  assert.equal(prev.messages[1].text, "Looks clean.");
+  invalidateAll();
 });

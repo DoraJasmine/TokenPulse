@@ -320,4 +320,8 @@ function walk(dir, out) {
   }
 }
 
+tool.decompressMultiFrame = decompressMultiFrame;
+tool.listTranscriptFiles = listTranscriptFiles;
+tool.dshTimeMs = dshTimeMs;
+
 module.exports = tool;

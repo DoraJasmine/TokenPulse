@@ -17,7 +17,6 @@ const TOOL_ASSETS = {
   dsh: "tools/dsh.png",
   cursor: "tools/cursor.png",
   antigravity: "tools/antigravity.png",
-  "minimax-code": "tools/minimax-code.svg",
 };
 
 function toolAssetUrl(tool) {

@@ -3,6 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const { sessionsRoot } = require("./paths");
+const { cleanUserPromptText } = require("./session-sources/meta-util");
 
 const ARCHIVE_DIR = ".kcd-archive";
 const SESSION_RE = /^session_[0-9a-fA-F-]{8,}$/;
@@ -645,13 +646,14 @@ function getSessionPreview(home, workspaceId, sessionId, statusHint) {
         const role = msg.role || "unknown";
         if (role === "tool") return false;
         const raw = extractTextParts(msg.content);
-        if (!raw.trim()) return false;
+        const cleaned = role === "user" ? cleanUserPromptText(raw) : raw;
+        if (!cleaned.trim()) return false;
         pushPreviewMessage(messages, {
           role,
           time: obj.time || null,
-          text: looksLikeSecret(raw)
+          text: looksLikeSecret(cleaned)
             ? "[redacted: possible secret content]"
-            : raw,
+            : cleaned,
         });
         return false;
       }
@@ -659,14 +661,15 @@ function getSessionPreview(home, workspaceId, sessionId, statusHint) {
       if (type === "turn.steer" || type === "turn.prompt") {
         // Only use as user fallback; dedupe will drop if append_message already added it.
         const raw = extractTurnInputText(obj.input);
-        if (!raw.trim()) return false;
+        const cleaned = cleanUserPromptText(raw);
+        if (!cleaned.trim()) return false;
         // Prefer not to interrupt assistant reconstruction mid-step unless empty
         pushPreviewMessage(messages, {
           role: "user",
           time: obj.time || null,
-          text: looksLikeSecret(raw)
+          text: looksLikeSecret(cleaned)
             ? "[redacted: possible secret content]"
-            : raw,
+            : cleaned,
         });
         return false;
       }

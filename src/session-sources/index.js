@@ -8,8 +8,19 @@
 const kimiCode = require("./kimi-code");
 const claudeCode = require("./claude-code");
 const codex = require("./codex");
+const dsh = require("./dsh");
+const omp = require("./omp");
+const zcode = require("./zcode");
+const antigravity = require("./antigravity");
 
-const SOURCES = [kimiCode, claudeCode, codex];
+const SOURCES = [kimiCode, claudeCode, codex, dsh, omp, zcode, antigravity];
+
+const SNAPSHOT_TTL_MS = 30 * 1000;
+const snapshotCache = new Map();
+
+function invalidateAll() {
+  snapshotCache.clear();
+}
 
 function listSources() {
   return SOURCES.map((s) => ({
@@ -33,9 +44,26 @@ function getSource(toolId) {
 
 /**
  * Aggregate sessions across sources.
- * @param {{ tool?: string, status?: string, workspace?: string }} options
+ * @param {{ tool?: string, status?: string, workspace?: string, refresh?: boolean, useSnapshotCache?: boolean }} options
  */
 function listAllSessions(options = {}) {
+  const canUseSnapshot =
+    !options.refresh && (!options.home || options.useSnapshotCache === true);
+  const cacheKey = canUseSnapshot
+    ? JSON.stringify({
+        tool: options.tool || null,
+        status: options.status || "active",
+        workspace: options.workspace || null,
+        home: options.home || null,
+      })
+    : null;
+  if (cacheKey) {
+    const hit = snapshotCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < SNAPSHOT_TTL_MS) {
+      return hit.value;
+    }
+  }
+
   const toolFilter = options.tool || null;
   const sources = toolFilter
     ? SOURCES.filter((s) => s.id === toolFilter)
@@ -74,12 +102,16 @@ function listAllSessions(options = {}) {
     return tb - ta;
   });
 
-  return {
+  const payload = {
     sources: listSources(),
     sessions,
     workspaces,
     perTool,
   };
+  if (cacheKey) {
+    snapshotCache.set(cacheKey, { at: Date.now(), value: payload });
+  }
+  return payload;
 }
 
 function previewSession(options = {}) {
@@ -99,4 +131,5 @@ module.exports = {
   getSource,
   listAllSessions,
   previewSession,
+  invalidateAll,
 };

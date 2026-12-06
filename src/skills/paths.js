@@ -14,8 +14,11 @@ const APP_META = [
   { id: "codex", label: "Codex" },
   { id: "gemini", label: "Gemini CLI" },
   { id: "kimi-code", label: "Kimi Code" },
-  { id: "minimax-code", label: "MiniMax Code" },
   { id: "dsh", label: "dsh" },
+  { id: "omp", label: "Oh My Pi" },
+  { id: "zcode", label: "ZCode" },
+  { id: "antigravity", label: "Antigravity" },
+  { id: "cursor", label: "Cursor" },
 ];
 
 function resolveHome(...parts) {
@@ -29,20 +32,40 @@ function kimiHome(opts = {}) {
   return resolveHome(".kimi-code");
 }
 
-function minimaxHome(opts = {}) {
-  if (opts.minimaxHome) return opts.minimaxHome;
-  const explicit = [process.env.MINIMAX_DATA_DIR, process.env.MAVIS_DATA_DIR]
-    .map((v) => (v || "").trim())
-    .find(Boolean);
-  if (explicit) return path.resolve(expandHome(explicit));
-  return resolveHome(".minimax");
-}
-
 function dshHome(opts = {}) {
   if (opts.dshHome) return opts.dshHome;
   const env = (process.env.DSH_HOME || "").trim();
   if (env) return path.resolve(expandHome(env));
   return resolveHome(".dsh");
+}
+
+function ompAgentDir(opts = {}) {
+  if (opts.ompAgentDir) return opts.ompAgentDir;
+  const piDir = (process.env.PI_CODING_AGENT_DIR || "").trim();
+  if (piDir) return path.resolve(expandHome(piDir));
+  const cfgDir = (process.env.PI_CONFIG_DIR || "").trim() || ".omp";
+  const primary = resolveHome(cfgDir, "agent");
+  if (fs.existsSync(primary)) return primary;
+  const legacy = resolveHome(".pi", "agent");
+  if (fs.existsSync(legacy)) return legacy;
+  return primary;
+}
+
+function zcodeHome(opts = {}) {
+  if (opts.zcodeHome) return opts.zcodeHome;
+  const env = (process.env.ZCODE_HOME || "").trim();
+  if (env) return path.resolve(expandHome(env));
+  return resolveHome(".zcode");
+}
+
+function antigravityHome(opts = {}) {
+  if (opts.antigravityHome) return opts.antigravityHome;
+  return resolveHome(".gemini", "antigravity");
+}
+
+function cursorHome(opts = {}) {
+  if (opts.cursorHome) return opts.cursorHome;
+  return resolveHome(".cursor");
 }
 
 function codexHome(opts = {}) {
@@ -62,10 +85,16 @@ function appSkillsDir(appId, opts = {}) {
       return opts.geminiSkillsDir || resolveHome(".gemini", "skills");
     case "kimi-code":
       return path.join(kimiHome(opts), "skills");
-    case "minimax-code":
-      return path.join(minimaxHome(opts), "skills");
     case "dsh":
       return path.join(dshHome(opts), "skills");
+    case "omp":
+      return path.join(ompAgentDir(opts), "skills");
+    case "zcode":
+      return path.join(zcodeHome(opts), "skills");
+    case "antigravity":
+      return path.join(antigravityHome(opts), "skills");
+    case "cursor":
+      return opts.cursorSkillsDir || path.join(cursorHome(opts), "skills");
     default:
       return null;
   }

@@ -74,7 +74,11 @@ test("hub upsert writes Claude live mcpServers and strips secrets in manifest", 
     claudeDir,
     claudeJsonPath: claudeJson,
     kimiHome: path.join(root, ".kimi-code"),
-    minimaxHome: path.join(root, ".minimax"),
+    dshHome: path.join(root, ".dsh"),
+    ompAgentDir: path.join(root, ".omp", "agent"),
+    zcodeHome: path.join(root, ".zcode"),
+    antigravityHome: path.join(root, ".gemini", "antigravity"),
+    cursorHome: path.join(root, ".cursor"),
     geminiDir: path.join(root, ".gemini"),
     geminiSettingsPath: path.join(root, ".gemini", "settings.json"),
     codexHome: path.join(root, ".codex"),
@@ -123,7 +127,11 @@ test("hub import enables app flag without overwriting conflicting transport", ()
     claudeDir,
     claudeJsonPath: claudeJson,
     kimiHome: path.join(root, "missing-kimi"),
-    minimaxHome: path.join(root, "missing-mcode"),
+    dshHome: path.join(root, "missing-dsh"),
+    ompAgentDir: path.join(root, "missing-omp"),
+    zcodeHome: path.join(root, "missing-zcode"),
+    antigravityHome: path.join(root, "missing-agy"),
+    cursorHome: path.join(root, "missing-cursor"),
     geminiDir: path.join(root, "missing-gemini"),
     geminiSettingsPath: path.join(root, "missing-gemini", "settings.json"),
     codexHome: path.join(root, "missing-codex"),
@@ -155,7 +163,11 @@ test("codex adapter writes mcp_servers without type field", () => {
     claudeDir: path.join(root, "no-claude"),
     claudeJsonPath: path.join(root, "no-claude.json"),
     kimiHome: path.join(root, "no-kimi"),
-    minimaxHome: path.join(root, "no-mcode"),
+    dshHome: path.join(root, "no-dsh"),
+    ompAgentDir: path.join(root, "no-omp"),
+    zcodeHome: path.join(root, "no-zcode"),
+    antigravityHome: path.join(root, "no-agy"),
+    cursorHome: path.join(root, "no-cursor"),
     geminiDir: path.join(root, "no-gemini"),
     geminiSettingsPath: path.join(root, "no-gemini", "settings.json"),
     codexHome,
@@ -172,4 +184,61 @@ test("codex adapter writes mcp_servers without type field", () => {
   assert.match(text, /\[mcp_servers\.docs\]/);
   assert.match(text, /command\s*=\s*"npx"/);
   assert.doesNotMatch(text, /type\s*=/);
+});
+
+test("zcode, antigravity, omp, dsh, cursor adapters import and sync cleanly", () => {
+  const root = tmpRoot();
+  const zcodeHome = path.join(root, ".zcode");
+  const agyHome = path.join(root, ".gemini", "antigravity");
+  const ompDir = path.join(root, ".omp", "agent");
+  const dshHome = path.join(root, ".dsh");
+  const cursorHome = path.join(root, ".cursor");
+  fs.mkdirSync(path.join(zcodeHome, "cli"), { recursive: true });
+  fs.mkdirSync(agyHome, { recursive: true });
+  fs.mkdirSync(ompDir, { recursive: true });
+  fs.mkdirSync(dshHome, { recursive: true });
+  fs.mkdirSync(cursorHome, { recursive: true });
+  fs.writeFileSync(
+    path.join(zcodeHome, "cli", "config.json"),
+    JSON.stringify({ mcp: { servers: { cg: { type: "stdio", command: "codegraph", args: ["serve"], enabled: true } } } })
+  );
+  fs.writeFileSync(
+    path.join(agyHome, "mcp_config.json"),
+    JSON.stringify({ mcpServers: { web: { serverUrl: "https://example.test/mcp", disabled: false } } })
+  );
+  fs.writeFileSync(
+    path.join(cursorHome, "mcp.json"),
+    JSON.stringify({ mcpServers: { blender: { command: "uvx", args: ["mcp-for-blender"] } } })
+  );
+
+  const hub = createHub({
+    hubPath: path.join(root, "mcp-hub.json"),
+    claudeDir: path.join(root, "no-claude"),
+    claudeJsonPath: path.join(root, "no-claude.json"),
+    kimiHome: path.join(root, "no-kimi"),
+    geminiDir: path.join(root, "no-gemini"),
+    geminiSettingsPath: path.join(root, "no-gemini", "settings.json"),
+    codexHome: path.join(root, "no-codex"),
+    zcodeHome,
+    antigravityHome: agyHome,
+    ompAgentDir: ompDir,
+    dshHome,
+    cursorHome,
+  });
+
+  const imported = hub.importFromApps();
+  assert.equal(imported.servers.find((s) => s.id === "cg").apps.zcode, true);
+  assert.equal(imported.servers.find((s) => s.id === "web").apps.antigravity, true);
+  assert.equal(imported.servers.find((s) => s.id === "web").server.url, "https://example.test/mcp");
+  assert.equal(imported.servers.find((s) => s.id === "blender").apps.cursor, true);
+
+  hub.upsert({
+    id: "cg",
+    server: { type: "stdio", command: "codegraph", args: ["serve"] },
+    apps: { zcode: true, omp: true, dsh: true },
+  });
+  const ompJson = JSON.parse(fs.readFileSync(path.join(ompDir, "mcp.json"), "utf8"));
+  assert.equal(ompJson.mcpServers.cg.command, "codegraph");
+  const dshJson = JSON.parse(fs.readFileSync(path.join(dshHome, "mcp.json"), "utf8"));
+  assert.equal(dshJson.mcpServers.cg.command, "codegraph");
 });

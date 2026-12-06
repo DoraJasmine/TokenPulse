@@ -57,7 +57,6 @@ const APP_TYPE_BY_TOOL = {
   omp: "omp",
   antigravity: "agy",
   zcode: "zcode",
-  "minimax-code": "mcode",
 };
 
 const REQUIRED_LOG_COLUMNS = [

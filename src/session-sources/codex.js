@@ -14,6 +14,7 @@ const {
 } = require("./preview-util");
 const {
   baseName,
+  cleanUserPromptText,
   encodeProjectDirId,
   normalizeProjectPath,
   pickSessionTitle,
@@ -23,6 +24,9 @@ const id = "codex";
 const label = "Codex";
 const UNROOTED_WORKSPACE = "__codex_unrooted__";
 const META_SCAN_MAX_LINES = 800;
+
+/** Per-file (mtimeMs, size) metadata cache so unchanged .zst/.jsonl rollouts never re-decompress. */
+const fileMetaCache = new Map();
 
 const ROLLOUT_SUFFIXES = [".jsonl.zst", ".jsonl.zstd", ".jsonl"];
 
@@ -98,19 +102,26 @@ function readRolloutText(file) {
   return fs.readFileSync(file, "utf8");
 }
 
+function rolloutMessageText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((c) => {
+      if (!c || typeof c !== "object") return "";
+      if (typeof c.text === "string") return c.text;
+      if (typeof c.content === "string") return c.content;
+      return "";
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
 function rolloutUserText(obj) {
   if (!obj || typeof obj !== "object") return "";
   if (obj.type === "response_item") {
     const p = obj.payload || {};
     if (p.type === "message" && p.role === "user") {
-      const raw = p.content;
-      if (typeof raw === "string") return raw;
-      if (Array.isArray(raw)) {
-        return raw
-          .map((c) => (c && typeof c === "object" ? c.text || c.content || "" : ""))
-          .filter(Boolean)
-          .join("\n");
-      }
+      return rolloutMessageText(p.content);
     }
     return "";
   }
@@ -119,7 +130,7 @@ function rolloutUserText(obj) {
   if (kind === "user_message" || obj.payload?.type === "user_message") {
     const payload = obj.payload || obj;
     const raw = payload.message || payload.text || payload.content || "";
-    return typeof raw === "string" ? raw : "";
+    return typeof raw === "string" ? raw : rolloutMessageText(raw);
   }
   return "";
 }
@@ -159,8 +170,8 @@ function extractRolloutMeta(text, fallbackId) {
       continue;
     }
 
-    const userText = rolloutUserText(obj);
-    if (userText.trim() && firstUserText == null) firstUserText = userText.trim();
+    const userText = cleanUserPromptText(rolloutUserText(obj));
+    if (userText && firstUserText == null) firstUserText = userText;
 
     if (!customTitle && obj.type === "event_msg") {
       const p = obj.payload || {};
@@ -221,11 +232,18 @@ function list(options = {}) {
     const sid = rolloutId(file);
 
     let meta = { title: sid, projectPath: null, workspaceId: UNROOTED_WORKSPACE };
-    try {
-      const text = readRolloutText(file);
-      meta = extractRolloutMeta(text, sid);
-    } catch {
-      /* keep stat-only fallback */
+    const cached = fileMetaCache.get(file);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      meta = cached.meta;
+    } else {
+      try {
+        const text = readRolloutText(file);
+        meta = extractRolloutMeta(text, sid);
+        if (fileMetaCache.size > 4000) fileMetaCache.clear();
+        fileMetaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta });
+      } catch {
+        /* keep stat-only fallback */
+      }
     }
 
     if (workspaceFilter && meta.workspaceId !== workspaceFilter) continue;
@@ -315,19 +333,33 @@ function preview(options = {}) {
     const kind = obj.type || obj.payload?.type;
     const ts = obj.timestamp || null;
 
+    if (obj.type === "response_item") {
+      const p = obj.payload || {};
+      if (p.type === "message") {
+        const role = p.role === "user" ? "user" : p.role === "assistant" ? "assistant" : null;
+        if (role) {
+          const raw = rolloutMessageText(p.content);
+          const cleaned = role === "user" ? cleanUserPromptText(raw) : raw.trim();
+          if (cleaned) pushPreviewMessage(messages, { role, time: ts, text: cleaned });
+        }
+      }
+      continue;
+    }
+
     if (kind === "user_message" || (obj.payload && obj.payload.type === "user_message")) {
       const payload = obj.payload || obj;
       const raw = payload.message || payload.text || payload.content || "";
-      const body = typeof raw === "string" ? raw : JSON.stringify(raw);
-      pushPreviewMessage(messages, { role: "user", time: ts, text: body });
+      const body = typeof raw === "string" ? raw : rolloutMessageText(raw);
+      const cleaned = cleanUserPromptText(body);
+      if (cleaned) pushPreviewMessage(messages, { role: "user", time: ts, text: cleaned });
       continue;
     }
 
     if (kind === "agent_message" || kind === "assistant_message" || kind === "message") {
       const payload = obj.payload || obj;
-      const raw = payload.message || payload.text || "";
+      const raw = payload.message || payload.text || rolloutMessageText(payload.content) || "";
       if (typeof raw === "string" && raw.trim()) {
-        pushPreviewMessage(messages, { role: "assistant", time: ts, text: raw });
+        pushPreviewMessage(messages, { role: "assistant", time: ts, text: raw.trim() });
       }
       continue;
     }
@@ -336,11 +368,8 @@ function preview(options = {}) {
     if (obj.payload && typeof obj.payload === "object") {
       const p = obj.payload;
       if (p.type === "user_message" && (p.message || p.text)) {
-        pushPreviewMessage(messages, {
-          role: "user",
-          time: ts,
-          text: String(p.message || p.text),
-        });
+        const cleaned = cleanUserPromptText(String(p.message || p.text));
+        if (cleaned) pushPreviewMessage(messages, { role: "user", time: ts, text: cleaned });
       } else if (p.type === "agent_message" && (p.message || p.text)) {
         pushPreviewMessage(messages, {
           role: "assistant",

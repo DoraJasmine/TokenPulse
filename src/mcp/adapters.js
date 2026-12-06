@@ -145,13 +145,40 @@ function kimiDataDir(opts = {}) {
   return resolveHomePath(".kimi-code");
 }
 
-function minimaxDataDir(opts = {}) {
-  if (opts.minimaxHome) return opts.minimaxHome;
-  const explicit = [process.env.MINIMAX_DATA_DIR, process.env.MAVIS_DATA_DIR]
-    .map((v) => (v || "").trim())
-    .find(Boolean);
-  if (explicit) return path.resolve(expandHome(explicit));
-  return resolveHomePath(".minimax");
+function dshHome(opts = {}) {
+  if (opts.dshHome) return opts.dshHome;
+  const env = (process.env.DSH_HOME || "").trim();
+  if (env) return path.resolve(expandHome(env));
+  return resolveHomePath(".dsh");
+}
+
+function ompAgentDir(opts = {}) {
+  if (opts.ompAgentDir) return opts.ompAgentDir;
+  const piDir = (process.env.PI_CODING_AGENT_DIR || "").trim();
+  if (piDir) return path.resolve(expandHome(piDir));
+  const cfgDir = (process.env.PI_CONFIG_DIR || "").trim() || ".omp";
+  const primary = resolveHomePath(cfgDir, "agent");
+  if (fs.existsSync(primary)) return primary;
+  const legacy = resolveHomePath(".pi", "agent");
+  if (fs.existsSync(legacy)) return legacy;
+  return primary;
+}
+
+function zcodeHome(opts = {}) {
+  if (opts.zcodeHome) return opts.zcodeHome;
+  const env = (process.env.ZCODE_HOME || "").trim();
+  if (env) return path.resolve(expandHome(env));
+  return resolveHomePath(".zcode");
+}
+
+function antigravityHome(opts = {}) {
+  if (opts.antigravityHome) return opts.antigravityHome;
+  return resolveHomePath(".gemini", "antigravity");
+}
+
+function cursorHome(opts = {}) {
+  if (opts.cursorHome) return opts.cursorHome;
+  return resolveHomePath(".cursor");
 }
 
 function wrapJsonFileAdapter(file) {
@@ -182,14 +209,173 @@ function kimiAdapter(opts = {}) {
   return wrapJsonFileAdapter(file);
 }
 
-function minimaxAdapter(opts = {}) {
+function dshAdapter(opts = {}) {
   const file = createJsonMcpFile({
-    label: "MiniMax Code",
-    appId: "minimax-code",
-    pathFn: () => path.join(minimaxDataDir(opts), "mcp.json"),
+    label: "dsh",
+    appId: "dsh",
+    pathFn: () => path.join(dshHome(opts), "mcp.json"),
     transportKey: false,
   });
   return wrapJsonFileAdapter(file);
+}
+
+function ompAdapter(opts = {}) {
+  const file = createJsonMcpFile({
+    label: "Oh My Pi",
+    appId: "omp",
+    pathFn: () => path.join(ompAgentDir(opts), "mcp.json"),
+    transportKey: false,
+  });
+  return wrapJsonFileAdapter(file);
+}
+
+function zcodeAdapter(opts = {}) {
+  const home = () => zcodeHome(opts);
+  const configPath = () => path.join(home(), "cli", "config.json");
+  const readDoc = () => {
+    const p = configPath();
+    if (!fs.existsSync(p)) return {};
+    return readJsonObject(p, { missing: {} });
+  };
+  return {
+    id: "zcode",
+    label: "ZCode",
+    configPath,
+    shouldSync: () => fs.existsSync(home()) || fs.existsSync(configPath()),
+    importEntries() {
+      if (!fs.existsSync(configPath())) return [];
+      const doc = readDoc();
+      const map = doc?.mcp?.servers && typeof doc.mcp.servers === "object" ? doc.mcp.servers : {};
+      const out = [];
+      for (const [id, raw] of Object.entries(map)) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+        const enabled = raw.enabled !== false;
+        const cleaned = stripUiFields({ ...raw });
+        if (!cleaned.type && cleaned.url) cleaned.type = "http";
+        if (!cleaned.type && cleaned.command) cleaned.type = "stdio";
+        const check = validateServerSpec(cleaned);
+        if (!check.ok) continue;
+        out.push({ id, server: cleaned, enabled });
+      }
+      return out;
+    },
+    sync(id, spec) {
+      if (!fs.existsSync(home()) && !fs.existsSync(configPath()) && !spec) return { skipped: true };
+      const p = configPath();
+      const doc = readDoc();
+      if (!doc.mcp || typeof doc.mcp !== "object" || Array.isArray(doc.mcp)) doc.mcp = {};
+      if (!doc.mcp.servers || typeof doc.mcp.servers !== "object" || Array.isArray(doc.mcp.servers)) {
+        doc.mcp.servers = {};
+      }
+      if (spec) {
+        const cleaned = stripUiFields({ ...spec });
+        if (!cleaned.type) cleaned.type = specTransportType(cleaned);
+        const check = validateServerSpec(cleaned);
+        if (!check.ok) {
+          const err = new Error(check.error);
+          err.code = "mcp_validation";
+          throw err;
+        }
+        doc.mcp.servers[id] = { ...cleaned, enabled: true };
+      } else {
+        delete doc.mcp.servers[id];
+      }
+      atomicWriteJson(p, doc);
+      return { ok: true };
+    },
+  };
+}
+
+function antigravityAdapter(opts = {}) {
+  const home = () => antigravityHome(opts);
+  const configPath = () => path.join(home(), "mcp_config.json");
+  const readDoc = () => {
+    const p = configPath();
+    if (!fs.existsSync(p)) return { mcpServers: {} };
+    const text = fs.readFileSync(p, "utf8");
+    if (!text.trim()) return { mcpServers: {} };
+    const doc = JSON.parse(text);
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+      const err = new Error("Invalid Antigravity MCP JSON");
+      err.code = "invalid_config";
+      throw err;
+    }
+    return doc;
+  };
+  const unify = (native) => {
+    const obj = { ...native };
+    if (obj.serverUrl && !obj.url) obj.url = obj.serverUrl;
+    delete obj.serverUrl;
+    if (obj.type === "streamable-http" || (!obj.type && obj.url)) obj.type = "http";
+    else if (!obj.type && obj.command) obj.type = "stdio";
+    return obj;
+  };
+  return {
+    id: "antigravity",
+    label: "Antigravity",
+    configPath,
+    shouldSync: () => fs.existsSync(home()) || fs.existsSync(configPath()),
+    importEntries() {
+      if (!fs.existsSync(configPath())) return [];
+      const doc = readDoc();
+      const map = doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {};
+      const out = [];
+      for (const [id, native] of Object.entries(map)) {
+        if (!native || typeof native !== "object" || Array.isArray(native)) continue;
+        const enabled = native.disabled !== true;
+        const spec = stripUiFields(unify(native));
+        delete spec.disabled;
+        const check = validateServerSpec(spec);
+        if (!check.ok) continue;
+        out.push({ id, server: spec, enabled });
+      }
+      return out;
+    },
+    sync(id, spec) {
+      if (!fs.existsSync(home()) && !fs.existsSync(configPath()) && !spec) return { skipped: true };
+      const doc = readDoc();
+      if (!doc.mcpServers || typeof doc.mcpServers !== "object" || Array.isArray(doc.mcpServers)) {
+        doc.mcpServers = {};
+      }
+      if (spec) {
+        const unified = unify(spec);
+        const check = validateServerSpec(unified);
+        if (!check.ok) {
+          const err = new Error(check.error);
+          err.code = "mcp_validation";
+          throw err;
+        }
+        if (unified.type === "sse") {
+          const err = new Error("Antigravity supports stdio and http, not SSE");
+          err.code = "mcp_validation";
+          throw err;
+        }
+        const prev = doc.mcpServers[id] && typeof doc.mcpServers[id] === "object" ? { ...doc.mcpServers[id] } : {};
+        for (const k of ["command", "args", "env", "url", "headers", "type", "serverUrl", "enabled"]) delete prev[k];
+        const clean = stripUiFields(unified);
+        delete clean.type;
+        Object.assign(prev, clean);
+        prev.disabled = false;
+        doc.mcpServers[id] = prev;
+      } else {
+        delete doc.mcpServers[id];
+      }
+      atomicWriteJson(configPath(), doc);
+      return { ok: true };
+    },
+  };
+}
+
+function cursorAdapter(opts = {}) {
+  const home = () => cursorHome(opts);
+  const configPath = () => opts.cursorMcpPath || path.join(home(), "mcp.json");
+  return makeJsonMapAdapter({
+    appId: "cursor",
+    label: "Cursor",
+    configPath,
+    shouldSync: () => fs.existsSync(home()) || fs.existsSync(configPath()),
+    wrapWindows: false,
+  });
 }
 
 function codexHome(opts = {}) {
@@ -345,8 +531,12 @@ function createAdapters(opts = {}) {
     claudeAdapter(opts),
     geminiAdapter(opts),
     kimiAdapter(opts),
-    minimaxAdapter(opts),
     codexAdapter(opts),
+    dshAdapter(opts),
+    ompAdapter(opts),
+    zcodeAdapter(opts),
+    antigravityAdapter(opts),
+    cursorAdapter(opts),
   ];
 }
 
@@ -355,7 +545,11 @@ const APP_META = [
   { id: "codex", label: "Codex" },
   { id: "gemini", label: "Gemini CLI" },
   { id: "kimi-code", label: "Kimi Code" },
-  { id: "minimax-code", label: "MiniMax Code" },
+  { id: "dsh", label: "dsh" },
+  { id: "omp", label: "Oh My Pi" },
+  { id: "zcode", label: "ZCode" },
+  { id: "antigravity", label: "Antigravity" },
+  { id: "cursor", label: "Cursor" },
 ];
 
 function emptyApps() {
@@ -371,6 +565,10 @@ module.exports = {
   claudeAdapter,
   geminiAdapter,
   kimiAdapter,
-  minimaxAdapter,
   codexAdapter,
+  dshAdapter,
+  ompAdapter,
+  zcodeAdapter,
+  antigravityAdapter,
+  cursorAdapter,
 };

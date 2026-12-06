@@ -125,7 +125,6 @@ const SHORT_LABEL = {
   zcode: "Z",
   "claude-code": "CC",
   dsh: "dsh",
-  "minimax-code": "MM",
 };
 
 function renderLine(totals, opts) {

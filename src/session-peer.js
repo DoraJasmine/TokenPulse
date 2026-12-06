@@ -86,7 +86,7 @@ function peerHttpGet(baseUrl, pathAndQuery, token, { timeoutMs = 12000 } = {}) {
   });
 }
 
-async function proxyPeerSessions(settings, device, { status, workspace, tool } = {}) {
+async function proxyPeerSessions(settings, device, { status, workspace, tool, refresh } = {}) {
   const peer = findPeer(settings, device);
   if (!peer) {
     throw Object.assign(new Error("peer_not_configured"), { code: "peer_not_configured" });
@@ -100,6 +100,7 @@ async function proxyPeerSessions(settings, device, { status, workspace, tool } =
   if (status) qs.set("status", status);
   if (workspace) qs.set("workspace", workspace);
   if (tool) qs.set("tool", tool);
+  if (refresh) qs.set("refresh", "1");
   const path = `/api/sessions?${qs.toString()}`;
   try {
     const body = await peerHttpGet(baseUrl, path, token);

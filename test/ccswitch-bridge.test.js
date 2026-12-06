@@ -157,38 +157,6 @@ test("bridge rows: tokens, costs, timing averages and deterministic ids", () => 
   assert.equal(row.totalCostUsd, String(1000 + 500 + 2000 + 100));
 });
 
-test("minimax-code bridges as CC Switch app_type mcode with fresh input semantics", () => {
-  const catalog = {
-    calculateCostColumns({ inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, cacheCreation1hTokens }) {
-      const total = inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens + cacheCreation1hTokens;
-      return {
-        inputCostUsd: String(inputTokens),
-        outputCostUsd: String(outputTokens),
-        cacheReadCostUsd: String(cacheReadTokens),
-        cacheCreationCostUsd: String(cacheCreationTokens),
-        totalCostUsd: String(total),
-      };
-    },
-  };
-  const { rows, skippedTools } = bridge.rowsFromSummary(
-    {
-      device: "GPU-01",
-      deviceId: "dev-uuid-1",
-      days: { "2026-11-25": { "minimax-code": { "MiniMax-M3": kimiDay({ i: 1000, o: 500, cr: 2000, cc: 100 }) } } },
-    },
-    catalog
-  );
-  assert.deepEqual(skippedTools, {});
-  assert.equal(rows.length, 1);
-  const row = rows[0];
-  assert.equal(row.appType, "mcode");
-  assert.equal(row.providerId, "GPU-01 · MiniMax Code");
-  // MiniMax Code input_tokens is fresh input (cache reported separately), so the
-  // cache-inclusive subtraction must not apply.
-  assert.equal(row.inputTokens, 1000);
-  assert.equal(row.cacheReadTokens, 2000);
-});
-
 test("runBridge end-to-end: insert, idempotence, update, prune-protection, reset-reconcile", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dora-cc-bridge-"));
   const iso = isolate(t, root);

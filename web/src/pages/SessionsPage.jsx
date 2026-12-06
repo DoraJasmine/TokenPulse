@@ -89,6 +89,9 @@ function resumeCommandFor(row) {
   if (row.tool === "kimi-code") return `kimi --session ${row.id}`;
   if (row.tool === "claude-code") return `claude --resume ${row.id}`;
   if (row.tool === "codex") return `codex resume ${row.id}`;
+  if (row.tool === "omp") return `omp --resume ${row.id}`;
+  if (row.tool === "antigravity") return `agy --resume ${row.id}`;
+  if (row.tool === "dsh") return `dsh --resume ${row.id}`;
   return row.id;
 }
 
@@ -156,6 +159,7 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
 
   const streamRef = useRef(null);
   const msgRefs = useRef(new Map());
+  const listCacheRef = useRef(new Map());
 
   const visibilityDevice = device === "local" ? "local" : device;
   const selectedPeerMeta = useMemo(
@@ -166,7 +170,17 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
     device !== "local" && selectedPeerMeta && !selectedPeerMeta.hasLive && !selectedPeerMeta.baseUrl
   );
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (forceRefresh = false) => {
+    const cacheKey = `${device}::${status}`;
+    const cached = !forceRefresh ? listCacheRef.current.get(cacheKey) : null;
+    if (cached) {
+      setPeers(cached.peers);
+      setSources(cached.sources);
+      setWorkspaces(cached.workspaces);
+      setSessions(cached.sessions);
+      return;
+    }
+
     setBusy(true);
     setError(null);
     try {
@@ -187,10 +201,19 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
 
       // Fetch all tools for (device, status) so dropdown tool counts stay exact
       // and switching tool filter in the dropdown is instantaneous.
-      const list = await fetchSessions(null, status, null, null, device);
-      setSources(list.sources || src.sources || []);
-      setWorkspaces(list.workspaces || []);
-      setSessions(list.sessions || []);
+      const list = await fetchSessions(null, status, null, null, device, Boolean(forceRefresh));
+      const nextSources = list.sources || src.sources || [];
+      const nextWorkspaces = list.workspaces || [];
+      const nextSessions = list.sessions || [];
+      setSources(nextSources);
+      setWorkspaces(nextWorkspaces);
+      setSessions(nextSessions);
+      listCacheRef.current.set(cacheKey, {
+        peers: peerList,
+        sources: nextSources,
+        workspaces: nextWorkspaces,
+        sessions: nextSessions,
+      });
     } catch (e) {
       setError(e?.message || String(e));
       setSessions([]);
@@ -201,7 +224,7 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
   }, [status, device]);
 
   useEffect(() => {
-    if (view === "list") reload();
+    if (view === "list") reload(false);
   }, [reload, view]);
 
   const visibleSources = useMemo(
@@ -351,7 +374,8 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
       } else {
         await archiveSession(null, row.workspaceId, row.id, row.tool);
       }
-      await reload();
+      listCacheRef.current.clear();
+      await reload(true);
     } catch (err) {
       setError(err?.message || String(err));
     } finally {
@@ -366,7 +390,8 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
     try {
       setBusy(true);
       await deleteSession(null, row.workspaceId, row.id, row.status, row.tool);
-      await reload();
+      listCacheRef.current.clear();
+      await reload(true);
     } catch (err) {
       setError(err?.message || String(err));
     } finally {
@@ -636,7 +661,7 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
               <CardDescription className="mt-1">{t("sessionsSubtitle")}</CardDescription>
             </div>
             <div className="flex items-center gap-2">
-              <Button type="button" size="sm" variant="outline" className="gap-1.5" disabled={busy} onClick={reload}>
+              <Button type="button" size="sm" variant="outline" className="gap-1.5" disabled={busy} onClick={() => reload(true)}>
                 <RefreshCw className={cn("h-3.5 w-3.5", busy && "icon-spin")} aria-hidden />
                 {busy ? t("sessionsLoading") : t("sessionsRefresh")}
               </Button>
