@@ -1,34 +1,64 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import {
   applySkillsMatrix,
   deleteSkill,
   fetchSkillsHub,
+  importSkillFromPath,
   importSkills,
   saveSkill,
+  setSkillsSyncMethod,
 } from "@/lib/backend";
 import { cn } from "@/lib/utils";
 
+const emptyForm = () => ({
+  directory: "",
+  name: "",
+  description: "",
+  sourceDir: "",
+  apps: {},
+});
+
+function formFromSkill(skill) {
+  return {
+    directory: skill.directory || skill.id || "",
+    name: skill.name || skill.directory || "",
+    description: skill.description || "",
+    sourceDir: "",
+    apps: { ...(skill.apps || {}) },
+  };
+}
+
 /**
- * Skills enable matrix — same interaction model as MCP; unmanaged banner for
- * skills found in app dirs but not yet in the DoraMonitor SSOT.
+ * Skills enable matrix — parity with MCP: import / add / edit / delete / syncMethod.
  */
 export default function SkillsSettingsPanel({ t }) {
   const [apps, setApps] = useState([]);
   const [skills, setSkills] = useState([]);
   const [unmanaged, setUnmanaged] = useState([]);
+  const [syncMethod, setSyncMethod] = useState("copy");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
   const [error, setError] = useState(null);
+  const [editor, setEditor] = useState(null); // null | { mode: 'add'|'edit'|'importPath', form }
 
   const applyPayload = useCallback((payload) => {
     setApps(payload.apps || []);
     setSkills(payload.skills || []);
     setUnmanaged(payload.unmanaged || []);
+    if (payload.syncMethod) setSyncMethod(payload.syncMethod);
   }, []);
 
   const reload = useCallback(async () => {
@@ -84,9 +114,74 @@ export default function SkillsSettingsPanel({ t }) {
     }
   };
 
+  const openAdd = () => {
+    const appsMap = {};
+    for (const a of apps) appsMap[a.id] = false;
+    setEditor({ mode: "add", form: { ...emptyForm(), apps: appsMap } });
+  };
+
+  const openImportPath = () => {
+    const appsMap = {};
+    for (const a of apps) appsMap[a.id] = false;
+    setEditor({ mode: "importPath", form: { ...emptyForm(), apps: appsMap } });
+  };
+
+  const openEdit = (skill) => {
+    setEditor({ mode: "edit", form: formFromSkill(skill) });
+  };
+
+  const saveEditor = async () => {
+    if (!editor) return;
+    const form = editor.form;
+    if (editor.mode === "importPath") {
+      if (!form.sourceDir.trim()) {
+        setError(t("skillsSourceDirRequired"));
+        return;
+      }
+      await run(
+        () =>
+          importSkillFromPath(form.sourceDir.trim(), {
+            directory: form.directory.trim() || null,
+            apps: form.apps,
+            apply: true,
+          }),
+        "skillsImported"
+      );
+      setEditor(null);
+      return;
+    }
+    const directory = form.directory.trim();
+    if (!directory) {
+      setError(t("skillsDirectoryRequired"));
+      return;
+    }
+    const payload = {
+      id: directory,
+      directory,
+      name: (form.name || directory).trim(),
+      description: (form.description || "").trim(),
+      apps: form.apps,
+      createIfMissing: editor.mode === "add",
+    };
+    await run(
+      () => saveSkill(payload, { createIfMissing: editor.mode === "add" }),
+      "skillsSaved"
+    );
+    setEditor(null);
+  };
+
   const onDelete = async (skill) => {
     if (!window.confirm(t("skillsDeleteConfirm").replace("{id}", skill.directory))) return;
     await run(() => deleteSkill(skill.id, { deleteSsot: true }), "skillsDeleted");
+  };
+
+  const onSyncMethod = async (next) => {
+    setSyncMethod(next);
+    try {
+      await run(() => setSkillsSyncMethod(next), "skillsSyncMethodSaved");
+    } catch {
+      await reload().catch(() => {});
+    }
   };
 
   return (
@@ -107,9 +202,7 @@ export default function SkillsSettingsPanel({ t }) {
                   <span className="text-muted-foreground/80"> · {u.apps.join(", ")}</span>
                 </li>
               ))}
-              {unmanaged.length > 12 ? (
-                <li>… +{unmanaged.length - 12}</li>
-              ) : null}
+              {unmanaged.length > 12 ? <li>… +{unmanaged.length - 12}</li> : null}
             </ul>
             <div>
               <Button
@@ -139,7 +232,33 @@ export default function SkillsSettingsPanel({ t }) {
               className="sm:max-w-xs"
               aria-label={t("skillsSearchPlaceholder")}
             />
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span>{t("skillsSyncMethod")}</span>
+                <select
+                  className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                  value={syncMethod}
+                  disabled={busy}
+                  onChange={(e) => onSyncMethod(e.target.value)}
+                  aria-label={t("skillsSyncMethod")}
+                >
+                  <option value="copy">copy</option>
+                  <option value="symlink">symlink</option>
+                  <option value="auto">auto</option>
+                </select>
+              </label>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => run(() => importSkills(), "skillsImported")}
+              >
+                {t("skillsImport")}
+              </Button>
+              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={openImportPath}>
+                {t("skillsImportPath")}
+              </Button>
               <Button
                 type="button"
                 size="sm"
@@ -148,6 +267,9 @@ export default function SkillsSettingsPanel({ t }) {
                 onClick={() => run(() => applySkillsMatrix(), "skillsApplied")}
               >
                 {t("skillsApply")}
+              </Button>
+              <Button type="button" size="sm" disabled={busy} onClick={openAdd}>
+                {t("skillsAdd")}
               </Button>
             </div>
           </div>
@@ -178,7 +300,7 @@ export default function SkillsSettingsPanel({ t }) {
                       </span>
                     </th>
                   ))}
-                  <th scope="col" className="h-10 min-w-[5rem] px-3 text-left text-xs font-medium text-muted-foreground">
+                  <th scope="col" className="h-10 min-w-[7rem] px-3 text-left text-xs font-medium text-muted-foreground">
                     {t("skillsColActions")}
                   </th>
                 </tr>
@@ -218,16 +340,21 @@ export default function SkillsSettingsPanel({ t }) {
                         </td>
                       ))}
                       <td className="p-3 align-middle">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          className="text-destructive"
-                          disabled={busy}
-                          onClick={() => onDelete(skill)}
-                        >
-                          {t("skillsDelete")}
-                        </Button>
+                        <div className="flex flex-wrap gap-1">
+                          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => openEdit(skill)}>
+                            {t("skillsEdit")}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="text-destructive"
+                            disabled={busy}
+                            onClick={() => onDelete(skill)}
+                          >
+                            {t("skillsDelete")}
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -240,6 +367,120 @@ export default function SkillsSettingsPanel({ t }) {
           {error ? <p className="text-xs text-destructive">{error}</p> : null}
         </CardContent>
       </Card>
+
+      <Dialog open={!!editor} onOpenChange={(open) => !open && setEditor(null)}>
+        <DialogContent className="w-[min(32rem,calc(100vw-2rem))]" closeLabel={t("cancel")}>
+          <DialogHeader>
+            <DialogTitle>
+              {editor?.mode === "edit"
+                ? t("skillsEditTitle")
+                : editor?.mode === "importPath"
+                  ? t("skillsImportPathTitle")
+                  : t("skillsAddTitle")}
+            </DialogTitle>
+            <DialogDescription>
+              {editor?.mode === "importPath" ? t("skillsImportPathHint") : t("skillsEditorHint")}
+            </DialogDescription>
+          </DialogHeader>
+          {editor ? (
+            <div className="flex flex-col gap-3">
+              {editor.mode === "importPath" ? (
+                <label className="flex flex-col gap-1 text-sm">
+                  <span>{t("skillsFieldSourceDir")}</span>
+                  <Input
+                    value={editor.form.sourceDir}
+                    onChange={(e) =>
+                      setEditor((prev) =>
+                        prev ? { ...prev, form: { ...prev.form, sourceDir: e.target.value } } : prev
+                      )
+                    }
+                    placeholder={t("skillsFieldSourceDirPlaceholder")}
+                  />
+                </label>
+              ) : null}
+              <label className="flex flex-col gap-1 text-sm">
+                <span>{t("skillsFieldDirectory")}</span>
+                <Input
+                  value={editor.form.directory}
+                  disabled={editor.mode === "edit"}
+                  onChange={(e) =>
+                    setEditor((prev) =>
+                      prev ? { ...prev, form: { ...prev.form, directory: e.target.value } } : prev
+                    )
+                  }
+                  placeholder={editor.mode === "importPath" ? t("skillsFieldDirectoryOptional") : undefined}
+                />
+              </label>
+              {editor.mode !== "importPath" ? (
+                <>
+                  <label className="flex flex-col gap-1 text-sm">
+                    <span>{t("skillsFieldName")}</span>
+                    <Input
+                      value={editor.form.name}
+                      onChange={(e) =>
+                        setEditor((prev) =>
+                          prev ? { ...prev, form: { ...prev.form, name: e.target.value } } : prev
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-sm">
+                    <span>{t("skillsFieldDescription")}</span>
+                    <Input
+                      value={editor.form.description}
+                      onChange={(e) =>
+                        setEditor((prev) =>
+                          prev
+                            ? { ...prev, form: { ...prev.form, description: e.target.value } }
+                            : prev
+                        )
+                      }
+                    />
+                  </label>
+                </>
+              ) : null}
+              <fieldset className="flex flex-col gap-2">
+                <legend className="text-sm font-medium">{t("skillsFieldApps")}</legend>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {apps.map((a) => (
+                    <label
+                      key={a.id}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1.5 text-sm"
+                    >
+                      <span className={!a.present ? "text-muted-foreground" : ""}>{a.label}</span>
+                      <Switch
+                        checked={editor.form.apps?.[a.id] === true}
+                        disabled={!a.present}
+                        onCheckedChange={(v) =>
+                          setEditor((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  form: {
+                                    ...prev.form,
+                                    apps: { ...prev.form.apps, [a.id]: v },
+                                  },
+                                }
+                              : prev
+                          )
+                        }
+                      />
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setEditor(null)}>
+              {t("cancel")}
+            </Button>
+            <Button type="button" size="sm" disabled={busy} onClick={saveEditor}>
+              {t("save")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

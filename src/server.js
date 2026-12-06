@@ -1327,7 +1327,11 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   if (url.pathname === "/api/skills" && req.method === "POST") {
     try {
       const body = await readBody(req);
-      const out = skillsHub.upsert(body.skill || body, { apply: body.apply !== false });
+      const skill = body.skill || body;
+      const out = skillsHub.upsert(skill, {
+        apply: body.apply !== false,
+        createIfMissing: body.createIfMissing === true || skill.createIfMissing === true,
+      });
       return json(res, 200, out);
     } catch (err) {
       const status =
@@ -1355,10 +1359,28 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   if (url.pathname === "/api/skills/import" && req.method === "POST") {
     try {
       const body = await readBody(req);
+      if (body.sourceDir) {
+        const out = skillsHub.importFromPath(body.sourceDir, {
+          directory: body.directory || null,
+          apps: body.apps || null,
+          apply: body.apply === true,
+        });
+        return json(res, 200, out);
+      }
       const out = skillsHub.importUnmanaged({
         directories: Array.isArray(body.directories) ? body.directories : null,
       });
       return json(res, 200, out);
+    } catch (err) {
+      const status = err.code === "skill_validation" ? 400 : 500;
+      return json(res, status, { error: err.code || "error", message: String(err.message || err) });
+    }
+  }
+
+  if (url.pathname === "/api/skills/sync-method" && req.method === "POST") {
+    try {
+      const body = await readBody(req);
+      return json(res, 200, skillsHub.setSyncMethod(body.syncMethod || body.method));
     } catch (err) {
       return json(res, 500, { error: err.code || "error", message: String(err.message || err) });
     }

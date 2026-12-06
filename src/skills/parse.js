@@ -45,6 +45,29 @@ function readSkillMeta(dir) {
   return { directory, name, description, hasSkillMd: fs.existsSync(skillMd) };
 }
 
+/** Write or refresh SKILL.md frontmatter (keeps body when file already exists). */
+function writeSkillMd(dir, { name, description, body } = {}) {
+  fs.mkdirSync(dir, { recursive: true });
+  const skillMd = path.join(dir, "SKILL.md");
+  let rest = typeof body === "string" ? body : "\n";
+  if (fs.existsSync(skillMd) && body == null) {
+    try {
+      const text = fs.readFileSync(skillMd, "utf8");
+      const m = text.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?([\s\S]*)$/);
+      rest = m ? m[1] : text;
+    } catch {
+      rest = "\n";
+    }
+  }
+  if (!rest.startsWith("\n") && rest.length) rest = `\n${rest}`;
+  if (!rest.endsWith("\n")) rest = `${rest}\n`;
+  const safeName = String(name || path.basename(dir)).replace(/[\r\n]+/g, " ").trim() || path.basename(dir);
+  const safeDesc = String(description || "").replace(/[\r\n]+/g, " ").trim();
+  const content = `---\nname: ${safeName}\ndescription: ${safeDesc}\n---${rest}`;
+  fs.writeFileSync(skillMd, content, "utf8");
+  return skillMd;
+}
+
 function listSkillDirs(root) {
   if (!root || !fs.existsSync(root)) return [];
   let entries;
@@ -73,4 +96,4 @@ function listSkillDirs(root) {
   return out;
 }
 
-module.exports = { parseFrontmatter, readSkillMeta, listSkillDirs };
+module.exports = { parseFrontmatter, readSkillMeta, writeSkillMd, listSkillDirs };

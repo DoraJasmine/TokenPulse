@@ -107,3 +107,36 @@ test("hub upsert toggles app enable and removes on disable", () => {
   });
   assert.equal(fs.existsSync(path.join(claudeSkills, "toggle-me")), false);
 });
+
+test("hub upsert createIfMissing writes stub SKILL.md and setSyncMethod persists", () => {
+  const root = tmp();
+  const hub = createSkillsHub({
+    hubPath: path.join(root, "skills-hub.json"),
+    ssotDir: path.join(root, "ssot-skills"),
+    syncMethod: "copy",
+    claudeSkillsDir: path.join(root, "no-claude", "skills"),
+    kimiHome: path.join(root, "no-kimi"),
+    minimaxHome: path.join(root, "no-mcode"),
+    dshHome: path.join(root, "no-dsh"),
+    geminiSkillsDir: path.join(root, "no-gemini", "skills"),
+    codexHome: path.join(root, "no-codex"),
+    agentsSkillsDir: path.join(root, "no-agents"),
+  });
+
+  const created = hub.upsert(
+    {
+      id: "brand-new",
+      directory: "brand-new",
+      name: "Brand New",
+      description: "created in hub",
+      apps: {},
+    },
+    { apply: false, createIfMissing: true }
+  );
+  assert.ok(fs.existsSync(path.join(root, "ssot-skills", "brand-new", "SKILL.md")));
+  assert.equal(created.skill.name, "Brand New");
+
+  const next = hub.setSyncMethod("symlink");
+  assert.equal(next.syncMethod, "symlink");
+  assert.equal(hub.list().syncMethod, "symlink");
+});

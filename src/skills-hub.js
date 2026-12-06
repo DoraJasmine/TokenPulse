@@ -17,7 +17,7 @@ const {
   defaultSsotDir,
   appPresent,
 } = require("./skills/paths");
-const { readSkillMeta, listSkillDirs } = require("./skills/parse");
+const { readSkillMeta, writeSkillMd, listSkillDirs } = require("./skills/parse");
 const {
   copyDirRecursive,
   syncSkillToApp,
@@ -251,26 +251,41 @@ function createSkillsHub(options = {}) {
     return results;
   }
 
-  function upsert(raw, { apply = true } = {}) {
+  function upsert(raw, { apply = true, createIfMissing = false } = {}) {
     const store = load();
     ensureSsot();
-    const previous = store.skills[raw.id || raw.directory] || null;
+    const previous = store.skills[raw.id || raw.directory] || store.skills[raw.directory] || null;
     const skill = normalizeSkill(raw.id || raw.directory, raw);
     if (!skill) {
       const err = new Error("invalid_skill");
       err.code = "skill_validation";
       throw err;
     }
-    if (!fs.existsSync(ssotSkillPath(skill.directory))) {
-      const err = new Error(`Skill not in SSOT: ${skill.directory}`);
-      err.code = "ssot_missing";
-      throw err;
+    const dest = ssotSkillPath(skill.directory);
+    if (!fs.existsSync(dest)) {
+      if (!createIfMissing && raw.createIfMissing !== true) {
+        const err = new Error(`Skill not in SSOT: ${skill.directory}`);
+        err.code = "ssot_missing";
+        throw err;
+      }
+      writeSkillMd(dest, { name: skill.name, description: skill.description });
+    } else if (raw.name != null || raw.description != null) {
+      writeSkillMd(dest, { name: skill.name, description: skill.description });
     }
     store.skills[skill.id] = skill;
     save(store);
     let applyResults = [];
     if (apply) applyResults = applySkill(store, skill, previous ? previous.apps : null);
     return { skill: enrich(skill), applyResults, ...list() };
+  }
+
+  function setSyncMethod(method) {
+    const store = load();
+    if (method === "symlink" || method === "auto" || method === "copy") {
+      store.syncMethod = method;
+      save(store);
+    }
+    return list();
   }
 
   function remove(id, { apply = true, deleteSsot = false } = {}) {
@@ -326,9 +341,15 @@ function createSkillsHub(options = {}) {
     };
   }
 
-  /** Test/helper: drop a skill folder into SSOT. */
-  function stageSkillFromDir(sourceDir, directory = path.basename(sourceDir)) {
-    const dir = safeDirectoryName(directory);
+  /** Import an existing skill folder into SSOT (public; used by API + tests). */
+  function importFromPath(sourceDir, { directory = null, apps = null, apply = false } = {}) {
+    const src = path.resolve(String(sourceDir || ""));
+    if (!src || !fs.existsSync(src) || !fs.statSync(src).isDirectory()) {
+      const err = new Error("invalid_source_dir");
+      err.code = "skill_validation";
+      throw err;
+    }
+    const dir = safeDirectoryName(directory || path.basename(src));
     if (!dir) {
       const err = new Error("invalid_directory");
       err.code = "skill_validation";
@@ -336,15 +357,31 @@ function createSkillsHub(options = {}) {
     }
     ensureSsot();
     const dest = ssotSkillPath(dir);
-    copyDirRecursive(sourceDir, dest);
+    if (path.resolve(dest) !== src) {
+      copyDirRecursive(src, dest);
+    }
     const meta = readSkillMeta(dest);
-    return upsert({
-      id: dir,
-      directory: dir,
-      name: meta.name,
-      description: meta.description,
-      apps: emptyApps(),
-    }, { apply: false });
+    const appFlags = emptyApps();
+    if (apps && typeof apps === "object") {
+      for (const metaApp of APP_META) {
+        if (apps[metaApp.id] === true) appFlags[metaApp.id] = true;
+      }
+    }
+    return upsert(
+      {
+        id: dir,
+        directory: dir,
+        name: meta.name,
+        description: meta.description,
+        apps: appFlags,
+      },
+      { apply, createIfMissing: false }
+    );
+  }
+
+  /** @deprecated alias — prefer importFromPath */
+  function stageSkillFromDir(sourceDir, directory = path.basename(sourceDir)) {
+    return importFromPath(sourceDir, { directory, apply: false });
   }
 
   return {
@@ -354,6 +391,8 @@ function createSkillsHub(options = {}) {
     upsert,
     remove,
     importUnmanaged,
+    importFromPath,
+    setSyncMethod,
     applyAll,
     sanitizeForSync,
     stageSkillFromDir,
@@ -372,6 +411,9 @@ module.exports = {
   upsert: (...args) => defaultHub.upsert(...args),
   remove: (...args) => defaultHub.remove(...args),
   importUnmanaged: (...args) => defaultHub.importUnmanaged(...args),
+  importFromPath: (...args) => defaultHub.importFromPath(...args),
+  setSyncMethod: (...args) => defaultHub.setSyncMethod(...args),
   applyAll: (...args) => defaultHub.applyAll(...args),
   sanitizeForSync: (...args) => defaultHub.sanitizeForSync(...args),
+  stageSkillFromDir: (...args) => defaultHub.stageSkillFromDir(...args),
 };

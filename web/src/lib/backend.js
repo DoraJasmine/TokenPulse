@@ -283,12 +283,12 @@ export async function fetchSkillsHub() {
   return httpJson("/api/skills");
 }
 
-/** POST /api/skills — upsert skill enable matrix */
-export async function saveSkill(skill, { apply = true } = {}) {
+/** POST /api/skills — upsert skill enable matrix (createIfMissing writes stub SKILL.md) */
+export async function saveSkill(skill, { apply = true, createIfMissing = false } = {}) {
   return httpJson("/api/skills", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ skill, apply }),
+    body: JSON.stringify({ skill, apply, createIfMissing }),
   });
 }
 
@@ -301,12 +301,30 @@ export async function deleteSkill(id, { apply = true, deleteSsot = false } = {})
   });
 }
 
-/** POST /api/skills/import — pull unmanaged app skills into SSOT */
+/** POST /api/skills/import — unmanaged apps and/or sourceDir into SSOT */
 export async function importSkills(directories = null) {
   return httpJson("/api/skills/import", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ directories }),
+  });
+}
+
+/** POST /api/skills/import with sourceDir — stage a folder into SSOT */
+export async function importSkillFromPath(sourceDir, { directory = null, apps = null, apply = false } = {}) {
+  return httpJson("/api/skills/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sourceDir, directory, apps, apply }),
+  });
+}
+
+/** POST /api/skills/sync-method */
+export async function setSkillsSyncMethod(syncMethod) {
+  return httpJson("/api/skills/sync-method", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ syncMethod }),
   });
 }
 
