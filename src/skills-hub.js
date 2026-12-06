@@ -88,12 +88,34 @@ function createSkillsHub(options = {}) {
     const apps = emptyApps();
     const rawApps = entry.apps && typeof entry.apps === "object" ? entry.apps : {};
     for (const meta of APP_META) apps[meta.id] = rawApps[meta.id] === true;
+    const repoOwner =
+      typeof entry.repoOwner === "string" && entry.repoOwner.trim()
+        ? entry.repoOwner.trim().slice(0, 128)
+        : null;
+    const repoName =
+      typeof entry.repoName === "string" && entry.repoName.trim()
+        ? entry.repoName.trim().slice(0, 128)
+        : null;
+    const source =
+      typeof entry.source === "string" && entry.source.trim()
+        ? entry.source.trim().slice(0, 200)
+        : repoOwner && repoName
+          ? `${repoOwner}/${repoName}`
+          : "local";
+    const readmeUrl =
+      typeof entry.readmeUrl === "string" && entry.readmeUrl.trim()
+        ? entry.readmeUrl.trim().slice(0, 500)
+        : null;
     return {
       id,
       directory,
       name: String(entry.name || directory).trim().slice(0, 128) || directory,
       description:
         typeof entry.description === "string" ? entry.description.slice(0, 800) : "",
+      source,
+      repoOwner,
+      repoName,
+      readmeUrl,
       apps,
     };
   }
@@ -120,10 +142,24 @@ function createSkillsHub(options = {}) {
   function enrich(skill) {
     const dir = ssotSkillPath(skill.directory);
     const meta = fs.existsSync(dir) ? readSkillMeta(dir) : null;
+    const repoOwner = skill.repoOwner || meta?.repoOwner || null;
+    const repoName = skill.repoName || meta?.repoName || null;
+    const source =
+      skill.source && skill.source !== "local"
+        ? skill.source
+        : meta?.source && meta.source !== "local"
+          ? meta.source
+          : repoOwner && repoName
+            ? `${repoOwner}/${repoName}`
+            : skill.source || "local";
     return {
       ...skill,
       name: meta?.name || skill.name,
       description: meta?.description || skill.description,
+      source,
+      repoOwner,
+      repoName,
+      readmeUrl: skill.readmeUrl || meta?.readmeUrl || null,
       installed: !!(meta && meta.hasSkillMd) || fs.existsSync(dir),
       ssotPath: dir,
     };
@@ -174,6 +210,9 @@ function createSkillsHub(options = {}) {
             directory,
             name: meta.name,
             description: meta.description,
+            source: meta.source || "local",
+            repoOwner: meta.repoOwner || null,
+            repoName: meta.repoName || null,
             path: full,
             apps: [root.appId],
           });
@@ -205,6 +244,10 @@ function createSkillsHub(options = {}) {
         directory: item.directory,
         name: meta.name,
         description: meta.description,
+        source: meta.source || "local",
+        repoOwner: meta.repoOwner || null,
+        repoName: meta.repoName || null,
+        readmeUrl: meta.readmeUrl || null,
         apps,
       });
       imported += 1;
@@ -330,13 +373,20 @@ function createSkillsHub(options = {}) {
       syncMethod: store.syncMethod,
       apps: APP_META.map((a) => a.id),
       skills: Object.values(store.skills)
-        .map((s) => ({
-          id: s.id,
-          directory: s.directory,
-          name: s.name,
-          description: s.description,
-          apps: { ...s.apps },
-        }))
+        .map((s) => {
+          const enriched = enrich(s);
+          return {
+            id: enriched.id,
+            directory: enriched.directory,
+            name: enriched.name,
+            description: enriched.description,
+            source: enriched.source || "local",
+            repoOwner: enriched.repoOwner || null,
+            repoName: enriched.repoName || null,
+            readmeUrl: enriched.readmeUrl || null,
+            apps: { ...enriched.apps },
+          };
+        })
         .sort((a, b) => a.directory.localeCompare(b.directory)),
     };
   }
@@ -373,6 +423,10 @@ function createSkillsHub(options = {}) {
         directory: dir,
         name: meta.name,
         description: meta.description,
+        source: meta.source || "local",
+        repoOwner: meta.repoOwner || null,
+        repoName: meta.repoName || null,
+        readmeUrl: meta.readmeUrl || null,
         apps: appFlags,
       },
       { apply, createIfMissing: false }

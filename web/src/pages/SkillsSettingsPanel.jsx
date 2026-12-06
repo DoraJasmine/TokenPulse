@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { FolderOpen, Pencil, Plus, RefreshCw, Search, Trash2 } from "@/components/icons";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -10,7 +12,15 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import HubDeviceBar from "@/components/HubDeviceBar";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import {
@@ -34,6 +44,7 @@ const emptyForm = () => ({
   description: "",
   sourceDir: "",
   apps: {},
+  baseSkill: null,
 });
 
 function formFromSkill(skill) {
@@ -43,13 +54,26 @@ function formFromSkill(skill) {
     description: skill.description || "",
     sourceDir: "",
     apps: { ...(skill.apps || {}) },
+    baseSkill: skill,
   };
 }
 
+function sourceLabel(skill, t) {
+  if (skill?.repoOwner && skill?.repoName) return `${skill.repoOwner}/${skill.repoName}`;
+  if (skill?.source && skill.source !== "local") return skill.source;
+  return t("skillsSourceLocal");
+}
+
+function isRepoSkill(skill) {
+  return Boolean((skill?.repoOwner && skill?.repoName) || (skill?.source && skill.source !== "local"));
+}
+
 /**
- * Skills enable matrix — parity with MCP: import / add / edit / delete / syncMethod.
+ * Skills enable matrix — CC Switch-style Installed/Repos/skills.sh tabs, compact
+ * unmanaged bar with selectable import modal, source pills, per-app icon counts,
+ * and full add/edit/import/delete/syncMethod parity with MCP.
  */
-export default function SkillsSettingsPanel({ t, hiddenTools = [] }) {
+export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSettings }) {
   const [apps, setApps] = useState([]);
   const [skills, setSkills] = useState([]);
   const [unmanaged, setUnmanaged] = useState([]);
@@ -58,7 +82,12 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [] }) {
   const [peerMode, setPeerMode] = useState("manifest");
   const [readOnly, setReadOnly] = useState(false);
   const [syncMethod, setSyncMethod] = useState("copy");
+  const [activeTab, setActiveTab] = useState("installed");
   const [query, setQuery] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("all");
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [dismissedUnmanaged, setDismissedUnmanaged] = useState(false);
+  const [unmanagedModal, setUnmanagedModal] = useState(null); // null | Set<string>
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
   const [error, setError] = useState(null);
@@ -73,23 +102,38 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [] }) {
   }, []);
 
   const reload = useCallback(async () => {
-    const [payload, peerPayload] = await Promise.all([
-      fetchSkillsHub({
-        device,
-        mode: device === "local" ? null : peerMode,
-      }),
-      fetchHubPeers().catch(() => ({ peers: [] })),
-    ]);
-    applyPayload({
-      ...payload,
-      readOnly: payload.readOnly === true || device !== "local",
-    });
-    setPeers(peerPayload.peers || []);
+    const peerPayload = await fetchHubPeers().catch(() => ({ peers: [] }));
+    const peerList = peerPayload.peers || [];
+    setPeers(peerList);
+
+    if (device !== "local") {
+      const peerMeta = peerList.find((p) => p.device === device);
+      const effectiveMode =
+        peerMode === "manifest" && peerMeta && !peerMeta.hasManifest && peerMeta.hasLive
+          ? "live"
+          : peerMode;
+      if (effectiveMode !== peerMode) setPeerMode(effectiveMode);
+      if (peerMeta && effectiveMode === "manifest" && !peerMeta.hasManifest) {
+        applyPayload({ apps: [], skills: [], unmanaged: [], readOnly: true });
+        return null;
+      }
+      if (peerMeta && effectiveMode === "live" && !peerMeta.hasLive) {
+        applyPayload({ apps: [], skills: [], unmanaged: [], readOnly: true });
+        return null;
+      }
+      const payload = await fetchSkillsHub({ device, mode: effectiveMode });
+      applyPayload({ ...payload, readOnly: true });
+      return payload;
+    }
+
+    const payload = await fetchSkillsHub({ device: "local" });
+    applyPayload({ ...payload, readOnly: payload.readOnly === true });
     return payload;
   }, [applyPayload, device, peerMode]);
 
   useEffect(() => {
     let alive = true;
+    setSelectedIds(new Set());
     reload().catch((e) => {
       if (alive) setError(e?.message || String(e));
     });
@@ -103,14 +147,33 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [] }) {
     return (apps || []).filter((a) => a?.id && !isToolHidden(hiddenTools, visibilityDevice, a.id));
   }, [apps, device, hiddenTools]);
 
+  const enabledCountsByApp = useMemo(() => {
+    const counts = {};
+    for (const a of visibleApps) counts[a.id] = 0;
+    for (const skill of skills) {
+      for (const a of visibleApps) {
+        if (skill.apps?.[a.id] === true) counts[a.id] += 1;
+      }
+    }
+    return counts;
+  }, [skills, visibleApps]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return skills;
     return skills.filter((s) => {
-      const hay = `${s.directory} ${s.name || ""} ${s.description || ""}`.toLowerCase();
+      const enabledAny = visibleApps.some((a) => s.apps?.[a.id] === true);
+      if (sourceFilter === "local" && isRepoSkill(s)) return false;
+      if (sourceFilter === "repo" && !isRepoSkill(s)) return false;
+      if (sourceFilter === "enabled" && !enabledAny) return false;
+      if (sourceFilter === "disabled" && enabledAny) return false;
+      if (!q) return true;
+      const hay = `${s.directory} ${s.name || ""} ${s.description || ""} ${s.source || ""} ${s.repoOwner || ""}/${s.repoName || ""}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [skills, query]);
+  }, [skills, query, sourceFilter, visibleApps]);
+
+  const allFilteredSelected =
+    !readOnly && filtered.length > 0 && filtered.every((s) => selectedIds.has(s.id));
 
   const run = async (fn, okKey) => {
     setBusy(true);
@@ -118,7 +181,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [] }) {
     setNote(null);
     try {
       const out = await fn();
-      if (out?.skills) applyPayload(out);
+      if (out?.skills) applyPayload({ ...out, readOnly: device !== "local" });
       else await reload();
       if (okKey) setNote(t(okKey));
       return out;
@@ -185,11 +248,16 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [] }) {
       setError(t("skillsDirectoryRequired"));
       return;
     }
+    const base = form.baseSkill || {};
     const payload = {
       id: directory,
       directory,
       name: (form.name || directory).trim(),
       description: (form.description || "").trim(),
+      ...(base.source ? { source: base.source } : {}),
+      ...(base.repoOwner ? { repoOwner: base.repoOwner } : {}),
+      ...(base.repoName ? { repoName: base.repoName } : {}),
+      ...(base.readmeUrl ? { readmeUrl: base.readmeUrl } : {}),
       apps: form.apps,
       createIfMissing: editor.mode === "add",
     };
@@ -203,6 +271,25 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [] }) {
   const onDelete = async (skill) => {
     if (!window.confirm(t("skillsDeleteConfirm").replace("{id}", skill.directory))) return;
     await run(() => deleteSkill(skill.id, { deleteSsot: true }), "skillsDeleted");
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.delete(skill.id);
+      return next;
+    });
+  };
+
+  const onBatchDelete = async () => {
+    const ids = [...selectedIds];
+    if (!ids.length) return;
+    if (!window.confirm(t("skillsBatchDeleteConfirm").replace("{n}", String(ids.length)))) return;
+    await run(async () => {
+      let last = null;
+      for (const id of ids) {
+        last = await deleteSkill(id, { deleteSsot: true });
+      }
+      return last;
+    }, "skillsDeleted");
+    setSelectedIds(new Set());
   };
 
   const onSyncMethod = async (next) => {
@@ -214,73 +301,26 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [] }) {
     }
   };
 
-  return (
-    <div className="flex flex-col gap-4">
-      {!readOnly && unmanaged.length > 0 ? (
-        <Card className="border-amber-500/40">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">{t("skillsUnmanagedTitle")}</CardTitle>
-            <CardDescription>
-              {t("skillsUnmanagedHint").replace("{n}", String(unmanaged.length))}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            <ul className="max-h-28 overflow-y-auto thin-scroll text-xs text-muted-foreground">
-              {unmanaged.slice(0, 12).map((u) => (
-                <li key={u.directory} className="truncate">
-                  {u.name || u.directory}
-                  <span className="text-muted-foreground/80"> · {u.apps.join(", ")}</span>
-                </li>
-              ))}
-              {unmanaged.length > 12 ? <li>… +{unmanaged.length - 12}</li> : null}
-            </ul>
-            <div>
-              <Button
-                type="button"
-                size="sm"
-                disabled={busy}
-                onClick={() => run(() => importSkills(), "skillsImported")}
-              >
-                {t("skillsImportUnmanaged")}
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      ) : null}
+  const openUnmanagedDialog = () => {
+    setUnmanagedModal(new Set(unmanaged.map((u) => u.directory)));
+  };
 
+  const importSelectedUnmanaged = async () => {
+    const dirs = unmanagedModal ? [...unmanagedModal] : [];
+    if (!dirs.length) return;
+    await run(() => importSkills(dirs), "skillsImported");
+    setUnmanagedModal(null);
+  };
+
+  return (
+    <div className="flex flex-col gap-4 pb-8">
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle>{t("skillsTitle")}</CardTitle>
-          <CardDescription>{t("skillsSubtitle")}</CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          <HubDeviceBar
-            t={t}
-            device={device}
-            mode={peerMode}
-            peers={peers}
-            busy={busy}
-            readOnly={readOnly}
-            onDeviceChange={(next) => {
-              setDevice(next);
-              setError(null);
-              if (next !== "local") setPeerMode("manifest");
-            }}
-            onModeChange={setPeerMode}
-            onSyncManifests={() => run(() => syncConfigManifest(), "hubManifestsSynced")}
-            onApplyManifest={() => {
-              if (!window.confirm(t("hubApplyManifestConfirm").replace("{device}", device))) return;
-              return run(() => applyConfigManifest(device), "hubManifestApplied");
-            }}
-          />
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t("skillsSearchPlaceholder")}
-              className="sm:max-w-xs"
-              aria-label={t("skillsSearchPlaceholder")}
-            />
+        <CardHeader className="pb-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <CardTitle>{t("skillsTitle")}</CardTitle>
+              <CardDescription className="mt-1">{t("skillsSubtitle")}</CardDescription>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <span>{t("skillsSyncMethod")}</span>
@@ -300,146 +340,440 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [] }) {
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={busy || readOnly}
-                onClick={() => run(() => importSkills(), "skillsImported")}
-              >
-                {t("skillsImport")}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
+                className="gap-1.5"
                 disabled={busy || readOnly}
                 onClick={openImportPath}
               >
+                <FolderOpen className="h-3.5 w-3.5" aria-hidden />
                 {t("skillsImportPath")}
               </Button>
               <Button
                 type="button"
                 size="sm"
                 variant="secondary"
+                className="gap-1.5"
                 disabled={busy || readOnly}
                 onClick={() => run(() => applySkillsMatrix(), "skillsApplied")}
               >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden />
                 {t("skillsApply")}
               </Button>
-              <Button type="button" size="sm" disabled={busy || readOnly} onClick={openAdd}>
+              <Button
+                type="button"
+                size="sm"
+                className="gap-1.5"
+                disabled={busy || readOnly}
+                onClick={openAdd}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden />
                 {t("skillsAdd")}
               </Button>
             </div>
           </div>
+        </CardHeader>
 
-          <div
-            className="max-w-full overflow-auto thin-scroll rounded-md border border-border"
-            role="region"
-            aria-label={t("skillsMatrixLabel")}
-            tabIndex={0}
-          >
-            <table className="w-full caption-bottom border-separate border-spacing-0 text-sm">
-              <thead className="sticky top-0 z-[2]">
-                <tr className="border-b border-border bg-secondary/95 backdrop-blur-sm">
-                  <th
-                    scope="col"
-                    className="sticky left-0 z-[3] h-10 min-w-[10rem] bg-secondary/95 px-3 text-left text-xs font-medium text-muted-foreground"
-                  >
-                    {t("skillsColSkill")}
-                  </th>
-                  {visibleApps.map((a) => (
-                    <th
-                      key={a.id}
-                      scope="col"
-                      className="h-10 min-w-[5.5rem] px-3 text-center text-xs font-medium text-muted-foreground"
+        <CardContent className="flex flex-col gap-3">
+          <HubDeviceBar
+            t={t}
+            device={device}
+            mode={peerMode}
+            peers={peers}
+            busy={busy}
+            readOnly={readOnly}
+            onOpenSettings={onOpenSettings}
+            onDeviceChange={(next) => {
+              setDevice(next);
+              setError(null);
+              setNote(null);
+              if (next !== "local") {
+                const peerMeta = peers.find((p) => p.device === next);
+                setPeerMode(peerMeta && !peerMeta.hasManifest && peerMeta.hasLive ? "live" : "manifest");
+              }
+            }}
+            onModeChange={setPeerMode}
+            onSyncManifests={() => run(() => syncConfigManifest(), "hubManifestsSynced")}
+            onApplyManifest={() => run(() => applyConfigManifest(device), "hubManifestApplied")}
+          />
+
+          <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+            <TabsList>
+              <TabsTrigger value="installed">
+                {t("skillsTabInstalled")}{" "}
+                <span className="ml-1 num text-[11px] opacity-80">{skills.length}</span>
+              </TabsTrigger>
+              <TabsTrigger value="repos">{t("skillsTabRepos")}</TabsTrigger>
+              <TabsTrigger value="skillssh">{t("skillsTabSkillsSh")}</TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="installed" className="flex flex-col gap-3">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="relative w-full sm:w-72">
+                    <Search
+                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                      aria-hidden
+                    />
+                    <Input
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      placeholder={t("skillsSearchPlaceholder")}
+                      className="pl-8"
+                      aria-label={t("skillsSearchPlaceholder")}
+                    />
+                  </div>
+                  <Select value={sourceFilter} onValueChange={setSourceFilter}>
+                    <SelectTrigger className="h-9 w-36 text-xs" aria-label={t("skillsFilterAll")}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">{t("skillsFilterAll")}</SelectItem>
+                      <SelectItem value="local">{t("skillsFilterLocal")}</SelectItem>
+                      <SelectItem value="repo">{t("skillsFilterRepo")}</SelectItem>
+                      <SelectItem value="enabled">{t("skillsFilterEnabled")}</SelectItem>
+                      <SelectItem value="disabled">{t("skillsFilterDisabled")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <span className="t-caption num whitespace-nowrap">
+                    {t("skillsCountLabel").replace("{n}", String(filtered.length))}
+                  </span>
+                </div>
+
+                {!readOnly && selectedIds.size > 0 ? (
+                  <div className="flex items-center gap-2">
+                    <span className="t-caption num">
+                      {t("skillsBatchSelected").replace("{n}", String(selectedIds.size))}
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="destructive"
+                      disabled={busy}
+                      onClick={onBatchDelete}
                     >
-                      <span
-                        className={cn(
-                          "inline-flex items-center justify-center gap-1",
-                          !a.present && "text-muted-foreground/70"
-                        )}
-                        title={a.skillsDir || a.label}
-                      >
-                        <ProviderMark tool={a.id} label={a.label} size={14} />
-                        <span className="sr-only sm:not-sr-only sm:inline">{a.label}</span>
-                      </span>
-                    </th>
-                  ))}
-                  <th scope="col" className="h-10 min-w-[7rem] px-3 text-left text-xs font-medium text-muted-foreground">
-                    {t("skillsColActions")}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.length === 0 ? (
-                  <tr>
-                    <td colSpan={2 + visibleApps.length} className="p-3 text-muted-foreground">
-                      {t("skillsEmpty")}
-                    </td>
-                  </tr>
-                ) : (
-                  filtered.map((skill) => (
-                    <tr key={skill.id} className="border-b border-border/70 hover:bg-secondary/40">
+                      {t("skillsBatchDelete")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setSelectedIds(new Set())}
+                    >
+                      {t("skillsClearSelection")}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+
+              {!readOnly && unmanaged.length > 0 && !dismissedUnmanaged ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/50 px-3.5 py-2 text-xs">
+                  <div className="flex items-center gap-2 text-foreground/90">
+                    <span
+                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-muted-foreground/50 text-[10px] font-semibold text-muted-foreground"
+                      aria-hidden
+                    >
+                      i
+                    </span>
+                    <span>{t("skillsUnmanagedHint").replace("{n}", String(unmanaged.length))}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2.5 text-xs font-medium text-foreground"
+                      disabled={busy}
+                      onClick={openUnmanagedDialog}
+                    >
+                      {t("skillsUnmanagedViewImport")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs text-muted-foreground"
+                      onClick={() => setDismissedUnmanaged(true)}
+                    >
+                      {t("skillsUnmanagedDismiss")}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+
+              <div
+                className="max-w-full overflow-auto thin-scroll rounded-lg border border-border bg-card"
+                role="region"
+                aria-label={t("skillsMatrixLabel")}
+                tabIndex={0}
+              >
+                <table className="w-full caption-bottom border-separate border-spacing-0 text-sm">
+                  <thead className="sticky top-0 z-[2]">
+                    <tr className="border-b border-border bg-secondary/95 backdrop-blur-sm">
+                      {!readOnly ? (
+                        <th scope="col" className="sticky left-0 z-[3] w-10 bg-secondary/95 pl-3.5 pr-1 py-2.5 text-left">
+                          <input
+                            type="checkbox"
+                            className="h-4 w-4 rounded border-border accent-primary"
+                            checked={allFilteredSelected}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedIds(new Set(filtered.map((s) => s.id)));
+                              } else {
+                                setSelectedIds(new Set());
+                              }
+                            }}
+                            aria-label={t("selectAll")}
+                          />
+                        </th>
+                      ) : null}
                       <th
-                        scope="row"
+                        scope="col"
                         className={cn(
-                          "sticky left-0 z-[1] bg-card px-3 py-3 text-left font-medium",
-                          "shadow-[1px_0_0_0_hsl(var(--border)/0.7)]"
+                          "sticky z-[3] min-w-[16rem] bg-secondary/95 px-3 py-2.5 text-left text-xs font-medium text-muted-foreground",
+                          readOnly ? "left-0" : "left-10"
                         )}
                       >
-                        <div className="truncate" title={skill.directory}>
-                          {skill.name || skill.directory}
-                        </div>
-                        <div className="truncate text-[11px] font-normal text-muted-foreground">
-                          {skill.description || skill.directory}
-                        </div>
+                        {t("skillsColSkill")}
                       </th>
                       {visibleApps.map((a) => (
-                        <td key={a.id} className="p-3 text-center align-middle">
-                          <Switch
-                            checked={skill.apps?.[a.id] === true}
-                            disabled={busy || readOnly || !a.present}
-                            onCheckedChange={(v) => toggleApp(skill, a.id, v)}
-                            aria-label={`${skill.directory} → ${a.label}`}
-                          />
-                        </td>
-                      ))}
-                      <td className="p-3 align-middle">
-                        {readOnly ? (
-                          <span className="text-xs text-muted-foreground">—</span>
-                        ) : (
-                          <div className="flex flex-wrap gap-1">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              disabled={busy}
-                              onClick={() => openEdit(skill)}
-                            >
-                              {t("skillsEdit")}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="text-destructive"
-                              disabled={busy}
-                              onClick={() => onDelete(skill)}
-                            >
-                              {t("skillsDelete")}
-                            </Button>
+                        <th
+                          key={a.id}
+                          scope="col"
+                          className="min-w-[4.25rem] px-2.5 py-2 text-center text-xs font-medium text-muted-foreground"
+                          title={a.skillsDir || a.label}
+                        >
+                          <div className="inline-flex flex-col items-center justify-center gap-1">
+                            <span className={cn("inline-flex items-center justify-center", !a.present && "opacity-55")}>
+                              <ProviderMark tool={a.id} label={a.label} size={15} title={a.label} />
+                            </span>
+                            <span className="num text-[11px] font-medium leading-none text-muted-foreground">
+                              {enabledCountsByApp[a.id] ?? 0}
+                            </span>
                           </div>
-                        )}
-                      </td>
+                        </th>
+                      ))}
+                      <th
+                        scope="col"
+                        className="min-w-[5.5rem] px-3 py-2.5 text-right text-xs font-medium text-muted-foreground"
+                      >
+                        {t("skillsColActions")}
+                      </th>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+                  </thead>
+                  <tbody>
+                    {filtered.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={(readOnly ? 2 : 3) + visibleApps.length}
+                          className="p-4 text-sm text-muted-foreground"
+                        >
+                          {t("skillsEmpty")}
+                        </td>
+                      </tr>
+                    ) : (
+                      filtered.map((skill) => {
+                        const enabledAny = visibleApps.some((a) => skill.apps?.[a.id] === true);
+                        const srcText = sourceLabel(skill, t);
+                        const checked = selectedIds.has(skill.id);
+                        return (
+                          <tr
+                            key={skill.id}
+                            className="border-b border-border/70 transition-colors hover:bg-secondary/35"
+                          >
+                            {!readOnly ? (
+                              <td className="sticky left-0 z-[1] w-10 bg-card pl-3.5 pr-1 py-3 align-middle">
+                                <input
+                                  type="checkbox"
+                                  className="h-4 w-4 rounded border-border accent-primary"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    setSelectedIds((prev) => {
+                                      const next = new Set(prev);
+                                      if (e.target.checked) next.add(skill.id);
+                                      else next.delete(skill.id);
+                                      return next;
+                                    });
+                                  }}
+                                  aria-label={skill.name || skill.directory}
+                                />
+                              </td>
+                            ) : null}
+                            <th
+                              scope="row"
+                              className={cn(
+                                "sticky z-[1] max-w-[26rem] bg-card px-3 py-3 text-left font-normal",
+                                "shadow-[1px_0_0_0_hsl(var(--border)/0.7)]",
+                                readOnly ? "left-0" : "left-10"
+                              )}
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className="truncate text-sm font-medium text-foreground"
+                                  title={skill.directory}
+                                >
+                                  {skill.name || skill.directory}
+                                </span>
+                                <Badge variant={isRepoSkill(skill) ? "default" : "secondary"}>
+                                  {srcText}
+                                </Badge>
+                                {!enabledAny ? (
+                                  <Badge variant="outline">{t("skillsStatusDisabled")}</Badge>
+                                ) : null}
+                              </div>
+                              <div
+                                className="mt-1 truncate text-xs text-muted-foreground"
+                                title={skill.description || skill.directory}
+                              >
+                                {skill.description || skill.directory}
+                              </div>
+                            </th>
+                            {visibleApps.map((a) => (
+                              <td key={a.id} className="px-2.5 py-3 text-center align-middle">
+                                <Switch
+                                  checked={skill.apps?.[a.id] === true}
+                                  disabled={busy || readOnly || !a.present}
+                                  onCheckedChange={(v) => toggleApp(skill, a.id, v)}
+                                  aria-label={`${skill.directory} → ${a.label}`}
+                                />
+                              </td>
+                            ))}
+                            <td className="px-3 py-3 text-right align-middle">
+                              {readOnly ? (
+                                <span className="text-xs text-muted-foreground">—</span>
+                              ) : (
+                                <div className="inline-flex items-center justify-end gap-1">
+                                  <Button
+                                    type="button"
+                                    size="icon"
+                                    variant="ghost"
+                                    className="h-8 w-8"
+                                    disabled={busy}
+                                    onClick={() => openEdit(skill)}
+                                    aria-label={`${t("skillsEdit")} ${skill.directory}`}
+                                    title={t("skillsEdit")}
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" aria-hidden />
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="icon"
+                                    variant="ghost"
+                                    className="h-8 w-8 text-destructive hover:text-destructive"
+                                    disabled={busy}
+                                    onClick={() => onDelete(skill)}
+                                    aria-label={`${t("skillsDelete")} ${skill.directory}`}
+                                    title={t("skillsDelete")}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                                  </Button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </TabsContent>
+
+            <TabsContent value="repos">
+              <div className="rounded-lg border border-border bg-secondary/25 p-5">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-medium">{t("skillsTabRepos")}</span>
+                  <Badge variant="secondary">{t("skillsPhase2Title")}</Badge>
+                </div>
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                  {t("skillsPhase2ReposHint")}
+                </p>
+              </div>
+            </TabsContent>
+
+            <TabsContent value="skillssh">
+              <div className="rounded-lg border border-border bg-secondary/25 p-5">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-medium">{t("skillsTabSkillsSh")}</span>
+                  <Badge variant="secondary">{t("skillsPhase2Title")}</Badge>
+                </div>
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                  {t("skillsPhase2SkillsShHint")}
+                </p>
+              </div>
+            </TabsContent>
+          </Tabs>
 
           {note ? <p className="text-xs text-muted-foreground">{note}</p> : null}
           {error ? <p className="text-xs text-destructive">{error}</p> : null}
         </CardContent>
       </Card>
 
+      {/* Unmanaged skills review & selective import dialog */}
+      <Dialog open={!!unmanagedModal} onOpenChange={(open) => !open && setUnmanagedModal(null)}>
+        <DialogContent className="w-[min(34rem,calc(100vw-2rem))]" closeLabel={t("cancel")}>
+          <DialogHeader>
+            <DialogTitle>{t("skillsUnmanagedDialogTitle")}</DialogTitle>
+            <DialogDescription>{t("skillsUnmanagedDialogHint")}</DialogDescription>
+          </DialogHeader>
+          <div className="max-h-72 overflow-y-auto thin-scroll rounded-md border border-border divide-y divide-border/70">
+            {unmanaged.map((u) => {
+              const checked = unmanagedModal?.has(u.directory) === true;
+              return (
+                <label
+                  key={u.directory}
+                  className="flex items-start gap-3 px-3 py-2.5 text-sm hover:bg-secondary/35 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 h-4 w-4 rounded border-border accent-primary"
+                    checked={checked}
+                    onChange={(e) => {
+                      setUnmanagedModal((prev) => {
+                        const next = new Set(prev || []);
+                        if (e.target.checked) next.add(u.directory);
+                        else next.delete(u.directory);
+                        return next;
+                      });
+                    }}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-foreground">{u.name || u.directory}</span>
+                      <span className="inline-flex items-center gap-1">
+                        {u.apps.map((appId) => (
+                          <ProviderMark key={appId} tool={appId} size={13} title={appId} />
+                        ))}
+                      </span>
+                    </div>
+                    {u.description || u.path ? (
+                      <div className="mt-0.5 truncate text-xs text-muted-foreground" title={u.path}>
+                        {u.description || u.path}
+                      </div>
+                    ) : null}
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setUnmanagedModal(null)}>
+              {t("cancel")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy || !unmanagedModal || unmanagedModal.size === 0}
+              onClick={importSelectedUnmanaged}
+            >
+              {t("skillsUnmanagedImportSelected").replace(
+                "{n}",
+                String(unmanagedModal ? unmanagedModal.size : 0)
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add / Edit / Import-from-folder dialog */}
       <Dialog open={!!editor} onOpenChange={(open) => !open && setEditor(null)}>
         <DialogContent className="w-[min(32rem,calc(100vw-2rem))]" closeLabel={t("cancel")}>
           <DialogHeader>

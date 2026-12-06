@@ -151,3 +151,20 @@ test("sync status survives reloads and keeps the last success after a failed att
   assert.ok(Date.parse(failed.lastAttemptAt) >= Date.parse(successful.lastAttemptAt));
   assert.ok(failed.uploadError);
 });
+
+test("local sync ignores sibling .mcp-skills.json manifest files for duplicate checks", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dora-sync-manifest-ignore-"));
+  const shared = path.join(root, "shared");
+  const remoteDir = path.join(shared, "ai-usage-monitor");
+  fs.mkdirSync(remoteDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(remoteDir, "windows.mcp-skills.json"),
+    JSON.stringify({ kind: "doramonitor-mcp-skills", version: 1, device: "windows", mcp: {}, skills: {} })
+  );
+  t.mock.method(os, "homedir", () => path.join(root, "home"));
+
+  const res = await runSync([record("k3.1-pro")], settings(shared, "windows"));
+  assert.equal(res.uploaded, true);
+  assert.equal(res.uploadError, null);
+  assert.deepEqual(res.peers, []);
+});

@@ -171,3 +171,20 @@ test("listAllSessions merges tools and can filter by tool=", () => {
   assert.equal(kimiSource.supportsWrite(), true);
   assert.equal(claudeSource.supportsWrite(), false);
 });
+
+test("claude-code extracts cwd from transcript as projectPath", () => {
+  const home = tmp();
+  const project = path.join(home, "projects", "D--DoraMonitor");
+  fs.mkdirSync(project, { recursive: true });
+  const file = path.join(project, "sess-cwd.jsonl");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      type: "user",
+      cwd: "D:\\DoraMonitor",
+      message: { role: "user", content: "check cwd" },
+    })
+  );
+  const listed = claudeSource.list({ home });
+  assert.equal(listed.sessions[0].projectPath, "D:\\DoraMonitor");
+});

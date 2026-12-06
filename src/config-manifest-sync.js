@@ -8,11 +8,16 @@
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
+const { execFileSync } = require("child_process");
 const mcpHub = require("./mcp-hub");
 const skillsHub = require("./skills-hub");
+const { APP_META: SKILLS_APP_META } = require("./skills/paths");
 const { sessionNodeAdvertisement } = require("./session-peer");
+const whichOptional = require("./which-optional");
 
 const MANIFEST_SUFFIX = ".mcp-skills.json";
+const MCP_APP_LABELS = new Map(mcpHub.APP_META.map((a) => [a.id, a.label]));
+const SKILLS_APP_LABELS = new Map(SKILLS_APP_META.map((a) => [a.id, a.label]));
 
 function cacheDir() {
   return path.join(os.homedir(), ".doramonitor", "peer-config");
@@ -22,9 +27,23 @@ function localManifestName(device) {
   return `${String(device).replace(/[^a-zA-Z0-9_-]/g, "_")}${MANIFEST_SUFFIX}`;
 }
 
+function ownDeviceName(settings) {
+  const configured = String(settings?.sync?.deviceName || "").trim();
+  if (configured) return configured;
+  return os.hostname().replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+function isOwnDevice(device, settings) {
+  const d = String(device || "").trim();
+  if (!d) return false;
+  const own = ownDeviceName(settings);
+  if (d === own || localManifestName(d) === localManifestName(own)) return true;
+  if (!String(settings?.sync?.deviceName || "").trim() && d === os.hostname()) return true;
+  return false;
+}
+
 function buildLocalManifest(settings, { port = null } = {}) {
-  const device =
-    settings?.sync?.deviceName || os.hostname().replace(/[^a-zA-Z0-9_-]/g, "_");
+  const device = ownDeviceName(settings);
   return {
     kind: "doramonitor-mcp-skills",
     version: 1,
@@ -44,7 +63,7 @@ function manifestToMcpList(peerManifest) {
   return {
     apps: appIds.map((id) => ({
       id,
-      label: id,
+      label: MCP_APP_LABELS.get(id) || id,
       present: true,
       livePath: null,
     })),
@@ -65,7 +84,7 @@ function manifestToSkillsList(peerManifest) {
   return {
     apps: appIds.map((id) => ({
       id,
-      label: id,
+      label: SKILLS_APP_LABELS.get(id) || id,
       present: true,
       skillsDir: null,
     })),
@@ -81,29 +100,35 @@ function manifestToSkillsList(peerManifest) {
   };
 }
 
-/** Merge sessionPeers + cached manifests for hub / sessions device pickers. */
+/** Merge sessionPeers + cached manifests + known usage peers for hub / sessions device pickers. */
 function listHubPeerDevices(settings) {
   const configured = sessionPeersViewSafe(settings?.sessionPeers);
   const byDevice = new Map();
+  const ensure = (device) => {
+    if (!byDevice.has(device)) {
+      byDevice.set(device, {
+        device,
+        baseUrl: "",
+        hasToken: false,
+        hasLive: false,
+        hasManifest: false,
+        hasUsageSync: false,
+        allowRemoteRead: null,
+      });
+    }
+    return byDevice.get(device);
+  };
+
   for (const p of configured) {
-    byDevice.set(p.device, {
-      device: p.device,
-      baseUrl: p.baseUrl,
-      hasToken: p.hasToken,
-      hasLive: Boolean(p.baseUrl),
-      hasManifest: false,
-      allowRemoteRead: null,
-    });
+    if (isOwnDevice(p.device, settings)) continue;
+    const prev = ensure(p.device);
+    prev.baseUrl = p.baseUrl;
+    prev.hasToken = p.hasToken;
+    prev.hasLive = Boolean(p.baseUrl);
   }
-  for (const m of loadCachedManifests()) {
-    const prev = byDevice.get(m.device) || {
-      device: m.device,
-      baseUrl: "",
-      hasToken: false,
-      hasLive: false,
-      hasManifest: false,
-      allowRemoteRead: null,
-    };
+  for (const m of loadCachedManifests(settings)) {
+    if (isOwnDevice(m.device, settings)) continue;
+    const prev = ensure(m.device);
     prev.hasManifest = true;
     prev.exportedAt = m.exportedAt || null;
     if (m.sessionNode && typeof m.sessionNode === "object") {
@@ -112,7 +137,20 @@ function listHubPeerDevices(settings) {
         prev.suggestedPort = m.sessionNode.sessionPort;
       }
     }
-    byDevice.set(m.device, prev);
+  }
+  try {
+    const { readSyncState, loadCachedPeers } = require("./sync");
+    const state = readSyncState();
+    const known = new Set([
+      ...(Array.isArray(state?.peerNames) ? state.peerNames : []),
+      ...(loadCachedPeers() || []).map((p) => p?.device),
+    ]);
+    for (const dev of known) {
+      if (!dev || isOwnDevice(dev, settings)) continue;
+      ensure(String(dev)).hasUsageSync = true;
+    }
+  } catch {
+    /* sync state optional */
   }
   return [...byDevice.values()].sort((a, b) => a.device.localeCompare(b.device));
 }
@@ -145,14 +183,27 @@ function saveManifestToCache(manifest) {
   writeManifestFile(cacheDir(), manifest);
 }
 
-function loadCachedManifests() {
+function removeCachedManifestForDevice(device) {
+  if (!device) return;
+  try {
+    const file = path.join(cacheDir(), localManifestName(device));
+    if (fs.existsSync(file)) fs.rmSync(file, { force: true });
+  } catch {
+    /* ignore */
+  }
+}
+
+function loadCachedManifests(settings = null) {
   const out = [];
   try {
     for (const name of fs.readdirSync(cacheDir())) {
       if (!name.endsWith(MANIFEST_SUFFIX)) continue;
       try {
         const m = readManifestFile(path.join(cacheDir(), name));
-        if (m) out.push(m);
+        if (!m) continue;
+        if (settings && typeof settings === "object" && isOwnDevice(m.device, settings)) continue;
+        if (typeof settings === "string" && m.device === settings) continue;
+        out.push(m);
       } catch {
         /* skip */
       }
@@ -186,11 +237,157 @@ function listManifestsInDir(dir, ownDevice) {
   return peers;
 }
 
+async function syncManifestsViaWebdav(settings, cfg, device, manifest) {
+  const result = { uploaded: false, downloaded: false, peers: [], error: null };
+  const { webdavRequest, REMOTE_DIR } = require("./sync");
+  const fileName = localManifestName(device);
+  try {
+    const mk = await webdavRequest(cfg, "MKCOL", REMOTE_DIR);
+    if (mk.status && ![201, 204, 405].includes(mk.status)) {
+      result.error = `webdav mkcol ${mk.status}`;
+    } else {
+      const put = await webdavRequest(
+        cfg,
+        "PUT",
+        `${REMOTE_DIR}/${fileName}`,
+        JSON.stringify(manifest, null, 1)
+      );
+      if (put.status && [200, 201, 204].includes(put.status)) {
+        result.uploaded = true;
+      } else {
+        result.error = `webdav put ${put.status || put.error || "failed"}`;
+      }
+    }
+  } catch (err) {
+    result.error = String(err.message || err).slice(0, 200);
+  }
+
+  try {
+    const propfind = await webdavRequest(
+      cfg,
+      "PROPFIND",
+      REMOTE_DIR,
+      '<?xml version="1.0"?><propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>'
+    );
+    if (!propfind.status || ![200, 207].includes(propfind.status)) {
+      result.error = result.error || `webdav propfind ${propfind.status || propfind.error || "failed"}`;
+      result.peers = loadCachedManifests(settings);
+      return result;
+    }
+    const names = [
+      ...new Set(
+        [...String(propfind.text || "").matchAll(/<D?:?href[^>]*>([^<]+)<\/D?:?href>/gi)]
+          .map((m) => {
+            try {
+              return decodeURIComponent(m[1] || "");
+            } catch {
+              return m[1] || "";
+            }
+          })
+          .map((href) => href.split("/").filter(Boolean).pop())
+          .filter((n) => n && n.endsWith(MANIFEST_SUFFIX))
+      ),
+    ];
+    const peers = [];
+    for (const name of names) {
+      if (name === fileName) continue;
+      const get = await webdavRequest(cfg, "GET", `${REMOTE_DIR}/${name}`);
+      if (get.status !== 200) continue;
+      try {
+        const parsed = JSON.parse(get.text);
+        if (!parsed || parsed.kind !== "doramonitor-mcp-skills") continue;
+        if (isOwnDevice(parsed.device, settings)) continue;
+        saveManifestToCache(parsed);
+        peers.push(parsed);
+      } catch {
+        /* skip broken peer manifest */
+      }
+    }
+    result.peers = peers;
+    result.downloaded = true;
+  } catch (err) {
+    result.error = result.error || String(err.message || err).slice(0, 200);
+    result.peers = loadCachedManifests(settings);
+  }
+  return result;
+}
+
+async function syncManifestsViaSsh(settings, cfg, device, manifest) {
+  const result = { uploaded: false, downloaded: false, peers: [], error: null };
+  const { sshRemote, sshBaseArgs, resolveRemoteBase, REMOTE_DIR } = require("./sync");
+  const sshCfg = cfg.ssh || {};
+  const host = sshRemote(sshCfg);
+  const ssh = whichOptional("ssh");
+  const scp = whichOptional("scp");
+  if (!host || !ssh || !scp) {
+    result.error = !host ? "ssh host not configured" : "ssh/scp not installed";
+    result.peers = loadCachedManifests(settings);
+    return result;
+  }
+  const base = resolveRemoteBase(sshCfg, host);
+  const remoteDir = `${base}/${REMOTE_DIR}`;
+  const fileName = localManifestName(device);
+  const tmpUp = path.join(os.tmpdir(), `dora-manifest-${process.pid}.json`);
+  try {
+    execFileSync(ssh, [...sshBaseArgs(sshCfg), host, `mkdir -p ${remoteDir}`], { timeout: 30000 });
+    fs.writeFileSync(tmpUp, JSON.stringify(manifest, null, 1), "utf8");
+    execFileSync(scp, [...sshBaseArgs(sshCfg), tmpUp, `${host}:${remoteDir}/${fileName}`], {
+      timeout: 60000,
+    });
+    result.uploaded = true;
+  } catch (err) {
+    result.error = String(err.message || err).slice(0, 200);
+  } finally {
+    try {
+      fs.rmSync(tmpUp, { force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dora-manifest-peers-"));
+  try {
+    const listing = execFileSync(
+      ssh,
+      [...sshBaseArgs(sshCfg), host, `ls -1 ${remoteDir}/*${MANIFEST_SUFFIX} 2>/dev/null || true`],
+      { encoding: "utf8", timeout: 30000 }
+    );
+    const files = listing.split("\n").map((s) => s.trim()).filter(Boolean);
+    const peers = [];
+    for (const remotePath of files) {
+      const name = path.basename(remotePath);
+      if (name === fileName) continue;
+      const localPath = path.join(tmpDir, name);
+      try {
+        execFileSync(scp, [...sshBaseArgs(sshCfg), `${host}:${remotePath}`, localPath], { timeout: 60000 });
+        const parsed = readManifestFile(localPath);
+        if (!parsed || isOwnDevice(parsed.device, settings)) continue;
+        saveManifestToCache(parsed);
+        peers.push(parsed);
+      } catch {
+        /* skip */
+      }
+    }
+    result.peers = peers;
+    result.downloaded = true;
+  } catch (err) {
+    result.error = result.error || String(err.message || err).slice(0, 200);
+    result.peers = loadCachedManifests(settings);
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+  return result;
+}
+
 /**
  * Best-effort parallel channel: never throws into runSync.
- * Currently writes/reads the shared local sync directory when backend=local.
+ * Synchronous for backend=local (preserves sync test callers); async for webdav/ssh.
  */
-function syncManifestsWithUsage(settings, usageSyncResult) {
+function syncManifestsWithUsage(settings, _usageSyncResult) {
   const result = {
     uploaded: false,
     downloaded: false,
@@ -200,19 +397,21 @@ function syncManifestsWithUsage(settings, usageSyncResult) {
   try {
     const cfg = settings?.sync || {};
     if (!cfg.enabled) return result;
-    const device =
-      cfg.deviceName || os.hostname().replace(/[^a-zA-Z0-9_-]/g, "_");
+    const device = ownDeviceName(settings);
+    removeCachedManifestForDevice(device);
     const manifest = buildLocalManifest(settings);
 
     if (cfg.backend === "local") {
-      const { localDirectory } = require("./sync");
-      // localDirectory is not exported — resolve path the same way
       const expanded = String(cfg.local?.path || "").trim();
       if (!expanded) {
         result.error = "local_path_missing";
         return result;
       }
       const home = require("./mcp/util").expandHome(expanded);
+      if (!path.isAbsolute(home)) {
+        result.error = "local_path_must_be_absolute";
+        return result;
+      }
       const dir = path.join(path.resolve(home), "ai-usage-monitor");
       try {
         writeManifestFile(dir, manifest);
@@ -221,24 +420,28 @@ function syncManifestsWithUsage(settings, usageSyncResult) {
         result.error = String(err.message || err).slice(0, 200);
       }
       try {
-        const peers = listManifestsInDir(dir, device);
+        const peers = listManifestsInDir(dir, device).filter((p) => !isOwnDevice(p.device, settings));
         for (const p of peers) saveManifestToCache(p);
         result.peers = peers;
         result.downloaded = true;
       } catch (err) {
         result.error = result.error || String(err.message || err).slice(0, 200);
-        result.peers = loadCachedManifests().filter((p) => p.device !== device);
+        result.peers = loadCachedManifests(settings);
       }
       return result;
     }
 
-    // Other backends: still refresh from cache; upload is local-cache only for now.
-    saveManifestToCache(manifest);
-    result.peers = loadCachedManifests().filter((p) => p.device !== device);
-    result.downloaded = result.peers.length > 0;
-    if (usageSyncResult && !usageSyncResult.uploaded) {
-      result.error = result.error || "manifest_upload_deferred";
+    if (cfg.backend === "webdav") {
+      return syncManifestsViaWebdav(settings, cfg, device, manifest);
     }
+
+    if (cfg.backend === "ssh") {
+      return syncManifestsViaSsh(settings, cfg, device, manifest);
+    }
+
+    result.peers = loadCachedManifests(settings);
+    result.downloaded = result.peers.length > 0;
+    result.error = `unknown_backend:${cfg.backend || "none"}`;
     return result;
   } catch (err) {
     result.error = String(err.message || err).slice(0, 200);

@@ -140,3 +140,32 @@ test("hub upsert createIfMissing writes stub SKILL.md and setSyncMethod persists
   assert.equal(next.syncMethod, "symlink");
   assert.equal(hub.list().syncMethod, "symlink");
 });
+
+test("readSkillMeta and sanitizeForSync preserve repo source metadata", () => {
+  const root = tmp();
+  const claudeSkills = path.join(root, ".claude", "skills");
+  const skillDir = path.join(claudeSkills, "find-skills");
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(skillDir, "SKILL.md"),
+    "---\nname: find-skills\ndescription: discover skills\nrepo: vercel-labs/skills\n---\n\nBody.\n"
+  );
+  const hub = createSkillsHub({
+    hubPath: path.join(root, "skills-hub.json"),
+    ssotDir: path.join(root, "ssot-skills"),
+    syncMethod: "copy",
+    claudeSkillsDir: claudeSkills,
+    kimiHome: path.join(root, "no-kimi"),
+    minimaxHome: path.join(root, "no-mcode"),
+    dshHome: path.join(root, "no-dsh"),
+    geminiSkillsDir: path.join(root, "no-gemini", "skills"),
+    codexHome: path.join(root, "no-codex"),
+    agentsSkillsDir: path.join(root, "no-agents"),
+  });
+  const imported = hub.importUnmanaged();
+  assert.equal(imported.skills[0].source, "vercel-labs/skills");
+  assert.equal(imported.skills[0].repoOwner, "vercel-labs");
+  assert.equal(imported.skills[0].repoName, "skills");
+  const manifest = hub.sanitizeForSync();
+  assert.equal(manifest.skills[0].source, "vercel-labs/skills");
+});

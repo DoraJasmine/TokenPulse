@@ -215,3 +215,18 @@ test("HTTP server update endpoints require confirm and enforce active-phase lock
     else fs.rmSync(selfUpdate.STATUS_FILE, { force: true });
   }
 });
+
+test("POST /api/mcp/check returns structured connectivity results", async (t) => {
+  const server = createServer(null);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const res = await fetch(`http://127.0.0.1:${port}/api/mcp/check`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(typeof body.results, "object");
+});

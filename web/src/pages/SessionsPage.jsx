@@ -1,4 +1,19 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Archive,
+  ArrowDown,
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Folder,
+  PanelRight,
+  RefreshCw,
+  RotateCcw,
+} from "lucide-react";
+import { FolderOpen, Search, Trash2 } from "@/components/icons";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -11,10 +26,13 @@ import {
 } from "@/components/ui/select";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import {
+  archiveSession,
+  deleteSession,
   fetchSessionPeers,
   fetchSessionPreview,
   fetchSessions,
   fetchSessionSources,
+  unarchiveSession,
 } from "@/lib/backend";
 import { isToolHidden } from "@/lib/tool-visibility";
 import { cn } from "@/lib/utils";
@@ -35,6 +53,45 @@ function formatWhen(iso, locale) {
   }
 }
 
+function formatRelative(iso, locale) {
+  if (!iso) return "—";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "—";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  const isZh = locale === "zh" || locale === "zh-CN";
+  if (diffSec < 60) return isZh ? "刚刚" : "just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return isZh ? `${diffMin} 分钟前` : `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return isZh ? `${diffHr} 小时前` : `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 14) return isZh ? `${diffDay} 天前` : `${diffDay}d ago`;
+  try {
+    return new Date(ms).toLocaleDateString(isZh ? "zh-CN" : "en-US", {
+      month: "short",
+      day: "numeric",
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function projectBaseName(p, fallback) {
+  const s = String(p || "").replace(/[\\/]+$/, "");
+  if (!s) return fallback;
+  const idx = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
+  if (idx >= 0 && idx < s.length - 1) return s.slice(idx + 1);
+  return s;
+}
+
+function resumeCommandFor(row) {
+  if (!row?.id) return "";
+  if (row.tool === "kimi-code") return `kimi --session ${row.id}`;
+  if (row.tool === "claude-code") return `claude --resume ${row.id}`;
+  if (row.tool === "codex") return `codex resume ${row.id}`;
+  return row.id;
+}
+
 function readDetailQuery() {
   if (typeof window === "undefined") return null;
   const p = window.location.pathname || "";
@@ -51,6 +108,7 @@ function readDetailQuery() {
     device: qs.get("device") || "local",
     sourcePath: qs.get("sourcePath") || null,
     title: qs.get("title") || id,
+    projectPath: qs.get("projectPath") || null,
   };
 }
 
@@ -64,14 +122,16 @@ function writeDetailUrl(row, device) {
   if (device && device !== "local") qs.set("device", device);
   if (row.sourcePath) qs.set("sourcePath", row.sourcePath);
   if (row.title) qs.set("title", row.title);
+  if (row.projectPath) qs.set("projectPath", row.projectPath);
   window.history.replaceState({}, "", `/sessions/detail?${qs.toString()}`);
 }
 
 /**
- * ASV-style workspace → sessions list, with detail route and peer device switch.
- * Preview / detail text is plain text only (no HTML injection).
+ * CC Switch-style multi-device Session manager:
+ * Device first -> Tool (with session counts) -> Status -> Search -> By time / By project.
+ * Detail route keeps strictly plain-text redacted preview + Conversation outline sidebar.
  */
-export default function SessionsPage({ t, locale, settings, onBackToList }) {
+export default function SessionsPage({ t, locale, settings, onBackToList, onOpenSettings }) {
   const hiddenTools = settings?.dashboard?.hiddenTools || [];
   const initialDetail = useMemo(() => readDetailQuery(), []);
   const [view, setView] = useState(initialDetail ? "detail" : "list");
@@ -82,38 +142,53 @@ export default function SessionsPage({ t, locale, settings, onBackToList }) {
   const [device, setDevice] = useState(initialDetail?.device || "local");
   const [tool, setTool] = useState("all");
   const [status, setStatus] = useState("active");
-  const [workspaceId, setWorkspaceId] = useState(null);
+  const [viewMode, setViewMode] = useState("project"); // 'project' | 'time'
+  const [expandedGroups, setExpandedGroups] = useState(() => new Set());
   const [query, setQuery] = useState("");
   const [sessions, setSessions] = useState([]);
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [showToc, setShowToc] = useState(true);
+  const [msgFilter, setMsgFilter] = useState("all"); // 'all' | 'user'
+  const [copiedResume, setCopiedResume] = useState(false);
+
+  const streamRef = useRef(null);
+  const msgRefs = useRef(new Map());
 
   const visibilityDevice = device === "local" ? "local" : device;
-
-  const visibleSources = useMemo(
-    () => (sources || []).filter((s) => s?.id && !isToolHidden(hiddenTools, visibilityDevice, s.id)),
-    [sources, hiddenTools, visibilityDevice]
+  const selectedPeerMeta = useMemo(
+    () => (device === "local" ? null : peers.find((p) => p.device === device) || null),
+    [device, peers]
+  );
+  const peerNeedsLive = Boolean(
+    device !== "local" && selectedPeerMeta && !selectedPeerMeta.hasLive && !selectedPeerMeta.baseUrl
   );
 
   const reload = useCallback(async () => {
     setBusy(true);
     setError(null);
     try {
-      const [src, peerPayload, list] = await Promise.all([
+      const [src, peerPayload] = await Promise.all([
         fetchSessionSources().catch(() => ({ sources: [] })),
         fetchSessionPeers().catch(() => ({ peers: [] })),
-        fetchSessions(
-          null,
-          status,
-          workspaceId || null,
-          tool === "all" ? null : tool,
-          device
-        ),
       ]);
-      setSources(src.sources || []);
-      setPeers(peerPayload.peers || []);
+      const peerList = peerPayload.peers || [];
+      setPeers(peerList);
+
+      const peerMeta = device !== "local" ? peerList.find((p) => p.device === device) : null;
+      if (device !== "local" && peerMeta && !peerMeta.hasLive && !peerMeta.baseUrl) {
+        setSources(src.sources || []);
+        setWorkspaces([]);
+        setSessions([]);
+        return;
+      }
+
+      // Fetch all tools for (device, status) so dropdown tool counts stay exact
+      // and switching tool filter in the dropdown is instantaneous.
+      const list = await fetchSessions(null, status, null, null, device);
+      setSources(list.sources || src.sources || []);
       setWorkspaces(list.workspaces || []);
       setSessions(list.sessions || []);
     } catch (e) {
@@ -123,11 +198,87 @@ export default function SessionsPage({ t, locale, settings, onBackToList }) {
     } finally {
       setBusy(false);
     }
-  }, [status, tool, device, workspaceId]);
+  }, [status, device]);
 
   useEffect(() => {
     if (view === "list") reload();
   }, [reload, view]);
+
+  const visibleSources = useMemo(
+    () => (sources || []).filter((s) => s?.id && !isToolHidden(hiddenTools, visibilityDevice, s.id)),
+    [sources, hiddenTools, visibilityDevice]
+  );
+
+  const visibleSessions = useMemo(
+    () => sessions.filter((s) => !isToolHidden(hiddenTools, visibilityDevice, s.tool)),
+    [sessions, hiddenTools, visibilityDevice]
+  );
+
+  const countsByTool = useMemo(() => {
+    const map = {};
+    for (const s of visibleSessions) {
+      map[s.tool] = (map[s.tool] || 0) + 1;
+    }
+    return map;
+  }, [visibleSessions]);
+
+  const workspaceLookup = useMemo(() => {
+    const map = new Map();
+    for (const w of workspaces || []) {
+      map.set(`${w.tool || ""}:${w.id}`, w);
+    }
+    return map;
+  }, [workspaces]);
+
+  const filteredSessions = useMemo(() => {
+    let rows = visibleSessions;
+    if (tool !== "all") {
+      rows = rows.filter((s) => s.tool === tool);
+    }
+    const q = query.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((s) => {
+      const ws = workspaceLookup.get(`${s.tool || ""}:${s.workspaceId || ""}`);
+      const hay = `${s.title || ""} ${s.id} ${s.projectPath || ""} ${ws?.name || ""} ${s.tool || ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [visibleSessions, tool, query, workspaceLookup]);
+
+  const projectGroups = useMemo(() => {
+    const groups = new Map();
+    for (const row of filteredSessions) {
+      const ws = workspaceLookup.get(`${row.tool || ""}:${row.workspaceId || ""}`);
+      const rawPath = row.projectPath || ws?.root || "";
+      const normKey = rawPath
+        ? rawPath.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
+        : row.workspaceId
+          ? `ws:${row.tool}:${row.workspaceId}`
+          : "__unrooted__";
+      const displayPath = rawPath || (row.workspaceId ? row.workspaceId : "");
+      const displayName = rawPath
+        ? projectBaseName(rawPath, t("sessionsUnrootedProject"))
+        : ws?.name || t("sessionsUnrootedProject");
+      const timeMs = Date.parse(row.updatedAt || row.createdAt || 0) || 0;
+
+      if (!groups.has(normKey)) {
+        groups.set(normKey, {
+          key: normKey,
+          name: displayName,
+          path: displayPath,
+          latestAt: row.updatedAt || row.createdAt || null,
+          latestMs: timeMs,
+          sessions: [],
+        });
+      }
+      const g = groups.get(normKey);
+      g.sessions.push(row);
+      if (timeMs > g.latestMs) {
+        g.latestMs = timeMs;
+        g.latestAt = row.updatedAt || row.createdAt || null;
+      }
+    }
+    return [...groups.values()].sort((a, b) => b.latestMs - a.latestMs);
+  }, [filteredSessions, workspaceLookup, t]);
 
   const loadDetail = useCallback(
     async (row, deviceOverride = device) => {
@@ -156,33 +307,11 @@ export default function SessionsPage({ t, locale, settings, onBackToList }) {
     }
   }, [view, detailRow, device, loadDetail]);
 
-  const filteredSessions = useMemo(() => {
-    let rows = sessions;
-    if (workspaceId) {
-      rows = rows.filter((s) => String(s.workspaceId || "") === String(workspaceId));
-    }
-    const q = query.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter((s) => {
-      const hay = `${s.title || ""} ${s.id} ${s.projectPath || ""} ${s.tool || ""}`.toLowerCase();
-      return hay.includes(q);
-    });
-  }, [sessions, query, workspaceId]);
-
-  const filteredWorkspaces = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    let list = workspaces || [];
-    if (tool !== "all") list = list.filter((w) => w.tool === tool || !w.tool);
-    if (!q) return list;
-    return list.filter((w) => {
-      const hay = `${w.name || ""} ${w.root || ""} ${w.id || ""}`.toLowerCase();
-      return hay.includes(q);
-    });
-  }, [workspaces, query, tool]);
-
   const openDetail = (row) => {
     setDetailRow(row);
     setView("detail");
+    setMsgFilter("all");
+    setCopiedResume(false);
     writeDetailUrl(row, device);
     loadDetail(row, device);
   };
@@ -197,160 +326,383 @@ export default function SessionsPage({ t, locale, settings, onBackToList }) {
     onBackToList?.();
   };
 
+  const toggleGroup = (key) => {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const canWriteRow = (row) => {
+    if (device !== "local") return false;
+    const src = sources.find((s) => s.id === row.tool);
+    return Boolean(src?.writable);
+  };
+
+  const onArchiveToggle = async (e, row) => {
+    e.stopPropagation();
+    if (!canWriteRow(row)) return;
+    try {
+      setBusy(true);
+      if (row.status === "archived") {
+        await unarchiveSession(null, row.workspaceId, row.id, row.tool);
+      } else {
+        await archiveSession(null, row.workspaceId, row.id, row.tool);
+      }
+      await reload();
+    } catch (err) {
+      setError(err?.message || String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDeleteRow = async (e, row) => {
+    e.stopPropagation();
+    if (!canWriteRow(row)) return;
+    if (!window.confirm(t("confirmDeleteSession"))) return;
+    try {
+      setBusy(true);
+      await deleteSession(null, row.workspaceId, row.id, row.status, row.tool);
+      await reload();
+    } catch (err) {
+      setError(err?.message || String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyResume = async (row) => {
+    const cmd = resumeCommandFor(row);
+    if (!cmd || !navigator?.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedResume(true);
+      setTimeout(() => setCopiedResume(false), 1800);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const visibleMessages = useMemo(() => {
+    const list = preview?.messages || [];
+    if (msgFilter === "user") return list.filter((m) => m.role === "user");
+    return list;
+  }, [preview, msgFilter]);
+
+  const tocTurns = useMemo(() => {
+    const out = [];
+    (preview?.messages || []).forEach((m, idx) => {
+      if (m.role === "user") {
+        out.push({ idx, time: m.time, text: m.text });
+      }
+    });
+    return out;
+  }, [preview]);
+
+  const scrollToTurn = (idx) => {
+    const el = msgRefs.current.get(idx);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
+  const scrollToLatest = () => {
+    if (streamRef.current) {
+      streamRef.current.scrollTo({ top: streamRef.current.scrollHeight, behavior: "smooth" });
+    }
+  };
+
   if (view === "detail" && detailRow) {
+    const title = preview?.title || detailRow.title || detailRow.id;
+    const projectPath = preview?.projectPath || detailRow.projectPath || "";
+    const createdAt = preview?.createdAt || detailRow.createdAt;
+    const updatedAt = preview?.updatedAt || detailRow.updatedAt;
+    const resumeCmd = resumeCommandFor(detailRow);
+
     return (
-      <div className="flex flex-col gap-4 pb-8">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="outline" onClick={backToList}>
-            {t("sessionsBack")}
-          </Button>
-          <div className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-            <ProviderMark tool={detailRow.tool} size={16} />
-            <span>{detailRow.tool}</span>
-            <span>·</span>
-            <span className="text-foreground font-medium">{detailRow.title || detailRow.id}</span>
+      <div className="flex flex-col gap-3 pb-8">
+        {/* Detail Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Button
+              type="button"
+              size="icon"
+              variant="outline"
+              className="h-8 w-8 shrink-0"
+              onClick={backToList}
+              aria-label={t("sessionsBack")}
+              title={t("sessionsBack")}
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden />
+            </Button>
+            <ProviderMark tool={detailRow.tool} size={18} />
+            <h1 className="min-w-0 truncate text-base font-semibold text-foreground" title={title}>
+              {title}
+            </h1>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {resumeCmd ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                className="gap-1.5"
+                onClick={() => copyResume(detailRow)}
+              >
+                {copiedResume ? (
+                  <Check className="h-3.5 w-3.5" aria-hidden />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" aria-hidden />
+                )}
+                {copiedResume ? t("sessionsResumeCopied") : t("sessionsCopyResume")}
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              size="icon"
+              variant={showToc ? "secondary" : "outline"}
+              className="h-8 w-8"
+              onClick={() => setShowToc((v) => !v)}
+              aria-label={t("sessionsTocTitle")}
+              title={t("sessionsTocTitle")}
+            >
+              <PanelRight className="h-4 w-4" aria-hidden />
+            </Button>
           </div>
         </div>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">{t("sessionsDetailTitle")}</CardTitle>
-            <CardDescription>
-              {[detailRow.projectPath, detailRow.workspaceId].filter(Boolean).join(" · ") ||
-                t("sessionsPreviewHint")}
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {previewBusy ? (
-              <p className="text-sm text-muted-foreground">{t("sessionsLoading")}</p>
-            ) : error ? (
-              <p className="text-sm text-destructive">{error}</p>
-            ) : !preview ? (
-              <p className="text-sm text-muted-foreground">{t("sessionsPreviewEmpty")}</p>
-            ) : (
-              <div className="flex max-h-[min(80vh,48rem)] flex-col gap-3 overflow-y-auto thin-scroll">
-                {preview.truncated ? (
-                  <p className="text-[11px] text-amber-700 dark:text-amber-400">
-                    {t("sessionsPreviewTruncated")}
-                  </p>
-                ) : null}
-                {(preview.messages || []).map((msg, i) => (
-                  <div
-                    key={`${msg.role}-${i}`}
-                    className="rounded-md border border-border/70 bg-secondary/20 px-3 py-2"
-                  >
-                    <div className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground">
-                      <span className="font-medium uppercase tracking-wide">{msg.role}</span>
-                      <span>{formatWhen(msg.time, locale)}</span>
-                    </div>
-                    <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-foreground">
-                      {msg.text}
-                    </pre>
-                  </div>
-                ))}
-                {(preview.messages || []).length === 0 ? (
-                  <p className="text-sm text-muted-foreground">{t("sessionsPreviewNoMessages")}</p>
-                ) : null}
-              </div>
-            )}
-          </CardContent>
-        </Card>
+
+        {/* Metadata + Message filter strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+            {projectPath ? (
+              <span className="inline-flex items-center gap-1.5 font-mono text-foreground/85" title={projectPath}>
+                <FolderOpen className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
+                <span className="max-w-[24rem] truncate">{projectPath}</span>
+              </span>
+            ) : null}
+            {createdAt || updatedAt ? (
+              <span className="num">
+                {formatWhen(createdAt, locale)} → {formatWhen(updatedAt, locale)}
+              </span>
+            ) : null}
+            {tocTurns.length > 0 ? (
+              <span className="num">{tocTurns.length} {t("messages")}</span>
+            ) : null}
+          </div>
+
+          <div className="inline-flex rounded-md border border-border bg-secondary/50 p-0.5 text-xs">
+            <button
+              type="button"
+              className={cn(
+                "rounded px-2.5 py-1 transition-colors",
+                msgFilter === "all" ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground"
+              )}
+              onClick={() => setMsgFilter("all")}
+            >
+              {t("sessionsFilterMessagesAll")}
+            </button>
+            <button
+              type="button"
+              className={cn(
+                "rounded px-2.5 py-1 transition-colors",
+                msgFilter === "user" ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground"
+              )}
+              onClick={() => setMsgFilter("user")}
+            >
+              {t("sessionsFilterMessagesUser")}
+            </button>
+          </div>
+        </div>
+
+        {/* Main stream + Right Conversation Outline */}
+        <div className="flex gap-4 items-start">
+          <Card className="relative min-w-0 flex-1">
+            <CardContent className="p-4">
+              {previewBusy ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">{t("sessionsLoading")}</p>
+              ) : error ? (
+                <p className="py-4 text-sm text-destructive">{error}</p>
+              ) : !preview ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">{t("sessionsPreviewEmpty")}</p>
+              ) : (
+                <div
+                  ref={streamRef}
+                  className="flex max-h-[min(72vh,46rem)] flex-col gap-3 overflow-y-auto thin-scroll pr-1"
+                >
+                  {preview.truncated ? (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                      {t("sessionsPreviewTruncated")}
+                    </p>
+                  ) : null}
+                  {visibleMessages.map((msg, i) => {
+                    const isUser = msg.role === "user";
+                    const origIdx = msgFilter === "all" ? i : (preview.messages || []).indexOf(msg);
+                    return (
+                      <div
+                        key={`${msg.role}-${origIdx}`}
+                        ref={(el) => {
+                          if (el) msgRefs.current.set(origIdx, el);
+                          else msgRefs.current.delete(origIdx);
+                        }}
+                        className={cn(
+                          "rounded-lg border px-3.5 py-2.5",
+                          isUser
+                            ? "ml-auto w-full max-w-[88%] border-primary/25 bg-primary/10"
+                            : "mr-auto w-full max-w-[94%] border-border/70 bg-secondary/25"
+                        )}
+                      >
+                        <div className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground">
+                          <span className="font-medium uppercase tracking-wide">{msg.role}</span>
+                          <span className="num">{formatWhen(msg.time, locale)}</span>
+                        </div>
+                        <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-foreground">
+                          {msg.text}
+                        </pre>
+                      </div>
+                    );
+                  })}
+                  {visibleMessages.length === 0 ? (
+                    <p className="py-6 text-center text-sm text-muted-foreground">{t("sessionsPreviewNoMessages")}</p>
+                  ) : null}
+                </div>
+              )}
+
+              {visibleMessages.length > 3 ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="absolute bottom-4 right-5 gap-1 shadow-md"
+                  onClick={scrollToLatest}
+                >
+                  <ArrowDown className="h-3.5 w-3.5" aria-hidden />
+                  {t("sessionsScrollLatest")}
+                </Button>
+              ) : null}
+            </CardContent>
+          </Card>
+
+          {showToc ? (
+            <Card className="hidden w-72 shrink-0 lg:block">
+              <CardHeader className="pb-2">
+                <CardTitle className="flex items-center justify-between text-xs font-medium text-muted-foreground">
+                  <span>{t("sessionsTocTitle")}</span>
+                  <span className="num">{tocTurns.length}</span>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-2 pt-0">
+                <div className="max-h-[min(66vh,42rem)] overflow-y-auto thin-scroll flex flex-col gap-1.5">
+                  {tocTurns.length === 0 ? (
+                    <p className="px-2 py-4 text-xs text-muted-foreground">{t("sessionsTocEmpty")}</p>
+                  ) : (
+                    tocTurns.map((turn) => (
+                      <button
+                        key={turn.idx}
+                        type="button"
+                        onClick={() => {
+                          if (msgFilter !== "all") setMsgFilter("all");
+                          setTimeout(() => scrollToTurn(turn.idx), 20);
+                        }}
+                        className="flex flex-col gap-1 rounded-md border border-transparent px-2.5 py-2 text-left transition-colors hover:border-border hover:bg-secondary/50"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                          <span className="font-medium">#{turn.idx + 1}</span>
+                          <span className="num">{formatWhen(turn.time, locale)}</span>
+                        </div>
+                        <p className="line-clamp-2 text-xs text-foreground/90">{turn.text}</p>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          ) : null}
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col gap-4 pb-8 lg:flex-row lg:items-start">
-      <Card className="min-w-0 w-full lg:max-w-xs lg:shrink-0">
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base">{t("sessionsWorkspacesTitle")}</CardTitle>
-          <CardDescription>{t("sessionsWorkspacesHint")}</CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-2">
-          <button
-            type="button"
-            className={cn(
-              "rounded-md border px-3 py-2 text-left text-sm transition-colors",
-              !workspaceId ? "border-primary bg-primary/10" : "border-border hover:bg-secondary/50"
-            )}
-            onClick={() => setWorkspaceId(null)}
-          >
-            {t("sessionsWorkspaceAll")}
-          </button>
-          <div className="max-h-[min(60vh,28rem)] overflow-auto thin-scroll">
-            <ul className="flex flex-col gap-1">
-              {filteredWorkspaces.length === 0 ? (
-                <li className="px-1 py-2 text-xs text-muted-foreground">{t("sessionsWorkspacesEmpty")}</li>
-              ) : (
-                filteredWorkspaces.map((w) => {
-                  const active = String(workspaceId || "") === String(w.id);
-                  return (
-                    <li key={`${w.tool || ""}:${w.id}`}>
-                      <button
-                        type="button"
-                        className={cn(
-                          "flex w-full flex-col gap-0.5 rounded-md border px-3 py-2 text-left transition-colors",
-                          active
-                            ? "border-primary bg-primary/10"
-                            : "border-transparent hover:border-border hover:bg-secondary/50"
-                        )}
-                        onClick={() => setWorkspaceId(w.id)}
-                      >
-                        <span className="truncate text-sm font-medium">{w.name || w.root || w.id}</span>
-                        <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                          {w.tool ? <ProviderMark tool={w.tool} size={12} /> : null}
-                          <span className="truncate">{w.root || w.id}</span>
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })
-              )}
-            </ul>
+    <div className="flex flex-col gap-4 pb-8">
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <CardTitle>{t("sessionsTitle")}</CardTitle>
+              <CardDescription className="mt-1">{t("sessionsSubtitle")}</CardDescription>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button type="button" size="sm" variant="outline" className="gap-1.5" disabled={busy} onClick={reload}>
+                <RefreshCw className={cn("h-3.5 w-3.5", busy && "icon-spin")} aria-hidden />
+                {busy ? t("sessionsLoading") : t("sessionsRefresh")}
+              </Button>
+            </div>
           </div>
-        </CardContent>
-      </Card>
+        </CardHeader>
 
-      <div className="min-w-0 flex-1 flex flex-col gap-3">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle>{t("sessionsTitle")}</CardTitle>
-            <CardDescription>{t("sessionsSubtitle")}</CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-              <Select value={device} onValueChange={setDevice}>
+        <CardContent className="flex flex-col gap-3">
+          {/* Filter Bar: 1. Device -> 2. Tool (with count) -> 3. Status -> 4. Search -> 5. By Time / By Project */}
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center flex-1">
+              {/* 1. DEVICE FIRST */}
+              <Select
+                value={device}
+                onValueChange={(next) => {
+                  setDevice(next);
+                  setTool("all");
+                  setExpandedGroups(new Set());
+                }}
+              >
                 <SelectTrigger className="w-full sm:w-44" aria-label={t("sessionsFilterDevice")}>
                   <SelectValue placeholder={t("sessionsFilterDevice")} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="local">{t("sessionsDeviceLocal")}</SelectItem>
                   {peers.map((p) => (
-                    <SelectItem key={p.device} value={p.device} disabled={!p.hasLive && !p.baseUrl}>
+                    <SelectItem key={p.device} value={p.device}>
                       {p.device}
                       {!p.hasLive && !p.baseUrl ? ` (${t("sessionsPeerManifestOnly")})` : ""}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
+
+              {/* 2. TOOL WITH COUNTS */}
               <Select value={tool} onValueChange={setTool}>
-                <SelectTrigger className="w-full sm:w-44" aria-label={t("sessionsFilterTool")}>
+                <SelectTrigger className="w-full sm:w-48" aria-label={t("sessionsFilterTool")}>
                   <SelectValue placeholder={t("sessionsFilterTool")} />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">{t("sessionsToolAll")}</SelectItem>
+                  <SelectItem value="all">
+                    <span className="inline-flex items-center gap-2">
+                      <span>{t("sessionsToolAll")}</span>
+                      <span className="num text-xs text-muted-foreground">{visibleSessions.length}</span>
+                    </span>
+                  </SelectItem>
                   {visibleSources.map((s) => (
-                    <SelectItem key={s.id} value={s.id} disabled={!s.available}>
+                    <SelectItem key={s.id} value={s.id} disabled={!s.available && !(countsByTool[s.id] > 0)}>
                       <span className="inline-flex items-center gap-1.5">
                         <ProviderMark tool={s.id} size={14} />
-                        {s.label}
-                        {!s.available ? ` (${t("sessionsUnavailable")})` : ""}
+                        <span>{s.label}</span>
+                        <span className="num text-xs text-muted-foreground">
+                          {countsByTool[s.id] ?? 0}
+                        </span>
+                        {!s.available && !(countsByTool[s.id] > 0) ? (
+                          <span className="text-[11px] text-muted-foreground">({t("sessionsUnavailable")})</span>
+                        ) : null}
                       </span>
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
+
+              {/* 3. STATUS */}
               <Select value={status} onValueChange={setStatus}>
-                <SelectTrigger className="w-full sm:w-36" aria-label={t("sessionsFilterStatus")}>
+                <SelectTrigger className="w-full sm:w-28" aria-label={t("sessionsFilterStatus")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -359,67 +711,262 @@ export default function SessionsPage({ t, locale, settings, onBackToList }) {
                   <SelectItem value="all">{t("sessionsStatusAll")}</SelectItem>
                 </SelectContent>
               </Select>
-              <Input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t("sessionsSearchPlaceholder")}
-                className="sm:max-w-xs"
-                aria-label={t("sessionsSearchPlaceholder")}
-              />
-              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={reload}>
-                {busy ? t("sessionsLoading") : t("sessionsRefresh")}
-              </Button>
+
+              {/* 4. SEARCH */}
+              <div className="relative w-full sm:flex-1 sm:min-w-[14rem] sm:max-w-md">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden
+                />
+                <Input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={t("sessionsSearchPlaceholder")}
+                  className="pl-8"
+                  aria-label={t("sessionsSearchPlaceholder")}
+                />
+              </div>
             </div>
 
-            {peers.length === 0 ? (
-              <p className="text-xs text-muted-foreground">{t("sessionsPeersEmptyHint")}</p>
-            ) : null}
+            {/* 5. BY TIME / BY PROJECT SWITCH */}
+            <div className="inline-flex shrink-0 items-center self-start rounded-lg border border-border bg-secondary/60 p-0.5 text-xs">
+              <button
+                type="button"
+                className={cn(
+                  "rounded-md px-3 py-1.5 transition-colors",
+                  viewMode === "time"
+                    ? "bg-background font-medium text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+                onClick={() => setViewMode("time")}
+              >
+                {t("sessionsViewByTime")}
+              </button>
+              <button
+                type="button"
+                className={cn(
+                  "rounded-md px-3 py-1.5 transition-colors",
+                  viewMode === "project"
+                    ? "bg-background font-medium text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+                onClick={() => setViewMode("project")}
+              >
+                {t("sessionsViewByProject")}
+              </button>
+            </div>
+          </div>
 
+          {peers.length === 0 ? (
+            <p className="t-caption">{t("sessionsPeersEmptyHint")}</p>
+          ) : null}
+
+          {peerNeedsLive ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3.5 py-2.5 text-xs">
+              <span className="text-muted-foreground">{t("sessionsPeerNeedLive")}</span>
+              {onOpenSettings ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onOpenSettings("privacy")}
+                >
+                  {t("sessionsOpenPrivacySettings")}
+                </Button>
+              ) : null}
+            </div>
+          ) : (
             <div
-              className="max-h-[min(70vh,40rem)] overflow-auto thin-scroll rounded-md border border-border"
+              className="max-h-[min(72vh,44rem)] overflow-auto thin-scroll rounded-lg border border-border bg-card"
               role="region"
               aria-label={t("sessionsListLabel")}
               tabIndex={0}
             >
-              <ul className="divide-y divide-border/70">
-                {filteredSessions.length === 0 ? (
-                  <li className="p-4 text-sm text-muted-foreground">{t("sessionsEmpty")}</li>
-                ) : (
-                  filteredSessions.map((row) => (
-                    <li key={`${row.tool}:${row.workspaceId || ""}:${row.id}`}>
-                      <button
-                        type="button"
-                        className="flex w-full flex-col gap-0.5 px-3 py-2.5 text-left transition-colors hover:bg-secondary/50"
-                        onClick={() => openDetail(row)}
+              {filteredSessions.length === 0 ? (
+                <div className="p-6 text-center text-sm text-muted-foreground">{t("sessionsEmpty")}</div>
+              ) : viewMode === "project" ? (
+                <ul className="divide-y divide-border/70">
+                  {projectGroups.map((group) => {
+                    const isOpen = query.trim().length > 0 || expandedGroups.has(group.key);
+                    return (
+                      <li key={group.key}>
+                        <button
+                          type="button"
+                          onClick={() => toggleGroup(group.key)}
+                          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-secondary/40"
+                          aria-expanded={isOpen}
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            {isOpen ? (
+                              <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                            ) : (
+                              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                            )}
+                            <Folder className="h-4 w-4 shrink-0 text-muted-foreground/80" aria-hidden />
+                            <span className="truncate text-sm font-medium text-foreground">{group.name}</span>
+                            {group.path ? (
+                              <span className="hidden truncate font-mono text-xs text-muted-foreground sm:inline" title={group.path}>
+                                {group.path}
+                              </span>
+                            ) : null}
+                          </div>
+                          <span className="num shrink-0 text-xs text-muted-foreground">
+                            {t("sessionsGroupCount").replace("{n}", String(group.sessions.length))} ·{" "}
+                            {formatRelative(group.latestAt, locale)}
+                          </span>
+                        </button>
+
+                        {isOpen ? (
+                          <ul className="border-t border-border/50 bg-secondary/15 divide-y divide-border/50">
+                            {group.sessions.map((row) => {
+                              const writable = canWriteRow(row);
+                              return (
+                                <li
+                                  key={`${row.tool}:${row.workspaceId || ""}:${row.id}`}
+                                  className="flex items-center justify-between gap-2 pl-10 pr-3 py-2.5 transition-colors hover:bg-secondary/45"
+                                >
+                                  <button
+                                    type="button"
+                                    className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
+                                    onClick={() => openDetail(row)}
+                                  >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <ProviderMark tool={row.tool} size={14} />
+                                      <span className="truncate text-sm font-medium text-foreground">
+                                        {row.title || row.id}
+                                      </span>
+                                      {row.status && row.status !== "active" ? (
+                                        <Badge variant="secondary">{row.status}</Badge>
+                                      ) : null}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-x-2 pl-5 text-[11px] text-muted-foreground">
+                                      <span>{row.tool}</span>
+                                      <span className="num">{formatWhen(row.updatedAt, locale)}</span>
+                                    </div>
+                                  </button>
+
+                                  {writable ? (
+                                    <div className="flex shrink-0 items-center gap-1">
+                                      <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="ghost"
+                                        className="h-7 w-7 text-muted-foreground"
+                                        disabled={busy}
+                                        onClick={(e) => onArchiveToggle(e, row)}
+                                        aria-label={row.status === "archived" ? t("unarchive") : t("archive")}
+                                        title={row.status === "archived" ? t("unarchive") : t("archive")}
+                                      >
+                                        {row.status === "archived" ? (
+                                          <RotateCcw className="h-3.5 w-3.5" aria-hidden />
+                                        ) : (
+                                          <Archive className="h-3.5 w-3.5" aria-hidden />
+                                        )}
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="ghost"
+                                        className="h-7 w-7 text-destructive hover:text-destructive"
+                                        disabled={busy}
+                                        onClick={(e) => onDeleteRow(e, row)}
+                                        aria-label={t("delete")}
+                                        title={t("delete")}
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                                      </Button>
+                                    </div>
+                                  ) : null}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <ul className="divide-y divide-border/70">
+                  {filteredSessions.map((row) => {
+                    const writable = canWriteRow(row);
+                    return (
+                      <li
+                        key={`${row.tool}:${row.workspaceId || ""}:${row.id}`}
+                        className="flex items-center justify-between gap-2 px-4 py-3 transition-colors hover:bg-secondary/40"
                       >
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="inline-flex min-w-0 items-center gap-1.5">
-                            <ProviderMark tool={row.tool} size={14} />
-                            <span className="truncate text-sm font-medium">{row.title || row.id}</span>
-                          </span>
-                          <span className="shrink-0 text-[11px] text-muted-foreground">
-                            {formatWhen(row.updatedAt, locale)}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
-                          <span>{row.tool}</span>
-                          {row.status && row.status !== "active" ? <span>{row.status}</span> : null}
-                          {row.projectPath ? (
-                            <span className="truncate" title={row.projectPath}>
-                              {row.projectPath}
+                        <button
+                          type="button"
+                          className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
+                          onClick={() => openDetail(row)}
+                        >
+                          <div className="flex items-baseline justify-between gap-3">
+                            <span className="inline-flex min-w-0 items-center gap-2">
+                              <ProviderMark tool={row.tool} size={14} />
+                              <span className="truncate text-sm font-medium text-foreground">
+                                {row.title || row.id}
+                              </span>
+                              {row.status && row.status !== "active" ? (
+                                <Badge variant="secondary">{row.status}</Badge>
+                              ) : null}
                             </span>
-                          ) : null}
-                        </div>
-                      </button>
-                    </li>
-                  ))
-                )}
-              </ul>
+                            <span className="num shrink-0 text-[11px] text-muted-foreground">
+                              {formatWhen(row.updatedAt, locale)}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-x-2 pl-5 text-[11px] text-muted-foreground">
+                            <span>{row.tool}</span>
+                            {row.projectPath ? (
+                              <span className="truncate font-mono" title={row.projectPath}>
+                                {row.projectPath}
+                              </span>
+                            ) : null}
+                          </div>
+                        </button>
+
+                        {writable ? (
+                          <div className="flex shrink-0 items-center gap-1">
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7 text-muted-foreground"
+                              disabled={busy}
+                              onClick={(e) => onArchiveToggle(e, row)}
+                              aria-label={row.status === "archived" ? t("unarchive") : t("archive")}
+                              title={row.status === "archived" ? t("unarchive") : t("archive")}
+                            >
+                              {row.status === "archived" ? (
+                                <RotateCcw className="h-3.5 w-3.5" aria-hidden />
+                              ) : (
+                                <Archive className="h-3.5 w-3.5" aria-hidden />
+                              )}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7 text-destructive hover:text-destructive"
+                              disabled={busy}
+                              onClick={(e) => onDeleteRow(e, row)}
+                              aria-label={t("delete")}
+                              title={t("delete")}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                            </Button>
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
-            {error ? <p className="text-xs text-destructive">{error}</p> : null}
-          </CardContent>
-        </Card>
-      </div>
+          )}
+
+          {error ? <p className="text-xs text-destructive">{error}</p> : null}
+        </CardContent>
+      </Card>
     </div>
   );
 }

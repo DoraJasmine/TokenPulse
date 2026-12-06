@@ -1291,11 +1291,84 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
           });
         }
       }
-      const peer = loadCachedManifests().find((p) => p.device === device);
+      const settingsNow = loadSettings();
+      const peer = loadCachedManifests(settingsNow).find((p) => p.device === device);
       if (!peer) return json(res, 404, { error: "peer_manifest_not_found" });
       return json(res, 200, manifestToMcpList(peer));
     }
     return json(res, 200, { ...mcpHub.list(), device: "local", peer: false, mode: "local", readOnly: false });
+  }
+
+  if (url.pathname === "/api/mcp/check" && req.method === "POST") {
+    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
+    try {
+      const body = await readBody(req).catch(() => ({}));
+      const targetId = body?.id ? String(body.id).trim() : null;
+      const servers = mcpHub.list().servers.filter((s) => !targetId || s.id === targetId);
+      const whichOptional = require("./which-optional");
+      const results = {};
+      await Promise.all(
+        servers.map(async (srv) => {
+          const spec = srv.server || {};
+          const type = spec.type || (spec.url ? "http" : "stdio");
+          const started = Date.now();
+          if (type === "stdio") {
+            const cmd = String(spec.command || "").trim();
+            if (!cmd) {
+              results[srv.id] = { ok: false, type, detail: "missing_command", latencyMs: 0 };
+              return;
+            }
+            const hasSep = cmd.includes("/") || cmd.includes("\\");
+            const found = hasSep ? fs.existsSync(cmd) : Boolean(whichOptional(cmd));
+            results[srv.id] = {
+              ok: found,
+              type,
+              detail: found ? "command_found" : "command_not_found",
+              latencyMs: Date.now() - started,
+            };
+            return;
+          }
+          const targetUrl = String(spec.url || "").trim();
+          if (!targetUrl) {
+            results[srv.id] = { ok: false, type, detail: "missing_url", latencyMs: 0 };
+            return;
+          }
+          try {
+            const headers =
+              spec.headers && typeof spec.headers === "object" ? { ...spec.headers } : undefined;
+            let resp = await fetch(targetUrl, {
+              method: "HEAD",
+              headers,
+              signal: AbortSignal.timeout(4000),
+            });
+            if (resp.status === 405 || resp.status === 501) {
+              resp = await fetch(targetUrl, {
+                method: "GET",
+                headers,
+                signal: AbortSignal.timeout(4000),
+              });
+            }
+            results[srv.id] = {
+              ok: resp.status < 500,
+              type,
+              status: resp.status,
+              detail: `http_${resp.status}`,
+              latencyMs: Date.now() - started,
+            };
+          } catch (err) {
+            results[srv.id] = {
+              ok: false,
+              type,
+              detail: String((err && err.name === "TimeoutError" ? "timeout" : err?.message) || "unreachable").slice(0, 120),
+              latencyMs: Date.now() - started,
+            };
+          }
+        })
+      );
+      return json(res, 200, { results });
+    } catch (err) {
+      return json(res, 500, { error: "mcp_check_failed", message: String(err.message || err) });
+    }
   }
 
   if (url.pathname === "/api/mcp" && req.method === "POST") {
@@ -1371,7 +1444,8 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
           });
         }
       }
-      const peer = loadCachedManifests().find((p) => p.device === device);
+      const settingsNow = loadSettings();
+      const peer = loadCachedManifests(settingsNow).find((p) => p.device === device);
       if (!peer) return json(res, 404, { error: "peer_manifest_not_found" });
       return json(res, 200, manifestToSkillsList(peer));
     }
@@ -1626,37 +1700,18 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const gate = authorizeSessionAccess(req, loadSettings(), { write: false });
     if (!gate.ok) return json(res, gate.status, { error: gate.error });
     const settings = loadSettings();
-    const configured = sessionPeersView(settings.sessionPeers);
-    const hubPeers = listHubPeerDevices(settings);
-    // Prefer configured live peers; still surface manifest-only devices for discovery.
-    const byDevice = new Map();
-    for (const p of configured) {
-      byDevice.set(p.device, { ...p, hasLive: true, hasManifest: false });
-    }
-    for (const p of hubPeers) {
-      const prev = byDevice.get(p.device);
-      if (prev) {
-        byDevice.set(p.device, {
-          ...prev,
-          hasManifest: p.hasManifest || prev.hasManifest,
-          allowRemoteRead: p.allowRemoteRead,
-          suggestedPort: p.suggestedPort,
-        });
-      } else {
-        byDevice.set(p.device, p);
-      }
-    }
     return json(res, 200, {
-      peers: [...byDevice.values()],
+      peers: listHubPeerDevices(settings),
       local: { device: "local", label: "local" },
     });
   }
 
   // --- MCP/Skills config manifests (sanitized; confirm before apply) ---
   if (url.pathname === "/api/config-manifest" && req.method === "GET") {
+    const settings = loadSettings();
     return json(res, 200, {
-      local: buildLocalManifest(loadSettings()),
-      peers: loadCachedManifests(),
+      local: buildLocalManifest(settings),
+      peers: loadCachedManifests(settings),
     });
   }
 
@@ -1665,16 +1720,17 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     if (!settings.sync?.enabled) {
       return json(res, 400, { error: "sync_disabled" });
     }
-    const out = syncManifestsWithUsage(settings, { uploaded: true, downloaded: true });
+    const out = await syncManifestsWithUsage(settings, { uploaded: true, downloaded: true });
     return json(res, 200, out);
   }
 
   if (url.pathname === "/api/config-manifest/diff" && req.method === "GET") {
     const device = url.searchParams.get("device");
-    const peers = loadCachedManifests();
+    const settings = loadSettings();
+    const peers = loadCachedManifests(settings);
     const peer = peers.find((p) => p.device === device);
     if (!peer) return json(res, 404, { error: "peer_manifest_not_found" });
-    const local = buildLocalManifest(loadSettings());
+    const local = buildLocalManifest(settings);
     return json(res, 200, diffManifests(local, peer));
   }
 
@@ -1684,7 +1740,8 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       if (body.confirm !== true) {
         return json(res, 400, { error: "confirm_required" });
       }
-      const peers = loadCachedManifests();
+      const settings = loadSettings();
+      const peers = loadCachedManifests(settings);
       const peer = peers.find((p) => p.device === body.device);
       if (!peer) return json(res, 404, { error: "peer_manifest_not_found" });
       const out = applyPeerManifest(peer, { confirm: true });

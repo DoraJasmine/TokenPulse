@@ -17,6 +17,7 @@ export const TOOL_COLORS = {
   omp: "#D946EF",
   cursor: "#E8710A",
   "minimax-code": "#E2167F",
+  gemini: "#4285F4",
 };
 
 /** 图表系列回退（模型名等非工具 id）— Cornflower chart-1..5 派生 + 辅助色 */

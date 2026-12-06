@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Activity, Download, Pencil, Plus, RefreshCw, Search, Trash2 } from "@/components/icons";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -16,6 +18,7 @@ import { ProviderMark } from "@/components/usage/ProviderMark";
 import {
   applyConfigManifest,
   applyMcpMatrix,
+  checkMcpConnectivity,
   deleteMcpServer,
   fetchHubPeers,
   fetchMcpHub,
@@ -25,6 +28,7 @@ import {
 } from "@/lib/backend";
 import { isToolHidden } from "@/lib/tool-visibility";
 import { cn } from "@/lib/utils";
+
 const emptyForm = () => ({
   id: "",
   name: "",
@@ -33,6 +37,7 @@ const emptyForm = () => ({
   argsText: "",
   url: "",
   apps: {},
+  baseServer: null,
 });
 
 function serverSummary(server) {
@@ -56,15 +61,19 @@ function formFromServer(server) {
     argsText: Array.isArray(spec.args) ? spec.args.join(" ") : "",
     url: spec.url || "",
     apps: { ...(server.apps || {}) },
+    baseServer: server,
   };
 }
 
 function buildPayload(form, appsMeta) {
   const apps = {};
   for (const a of appsMeta) apps[a.id] = form.apps?.[a.id] === true;
+  const prevSpec = form.baseServer?.server || {};
   const server =
     form.type === "stdio"
       ? {
+          ...(prevSpec.env ? { env: prevSpec.env } : {}),
+          ...(prevSpec.cwd ? { cwd: prevSpec.cwd } : {}),
           type: "stdio",
           command: form.command.trim(),
           args: form.argsText
@@ -73,10 +82,13 @@ function buildPayload(form, appsMeta) {
             .filter(Boolean),
         }
       : {
+          ...(prevSpec.headers ? { headers: prevSpec.headers } : {}),
           type: form.type,
           url: form.url.trim(),
         };
   return {
+    ...(form.baseServer?.description ? { description: form.baseServer.description } : {}),
+    ...(form.baseServer?.tags?.length ? { tags: form.baseServer.tags } : {}),
     id: form.id.trim(),
     name: (form.name || form.id).trim(),
     server,
@@ -85,10 +97,10 @@ function buildPayload(form, appsMeta) {
 }
 
 /**
- * MCP enable matrix — CC Switch-style multi-app toggles, DoraMonitor chrome.
- * Table scrolls horizontally on narrow viewports (modern-web-guidance responsive-table).
+ * MCP enable matrix — CC Switch-style layout (connectivity check, single Name+Summary
+ * column, per-app icon header with enabled counts), rendered with DoraMonitor chrome.
  */
-export default function McpSettingsPanel({ t, hiddenTools = [] }) {
+export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }) {
   const [apps, setApps] = useState([]);
   const [servers, setServers] = useState([]);
   const [peers, setPeers] = useState([]);
@@ -97,22 +109,47 @@ export default function McpSettingsPanel({ t, hiddenTools = [] }) {
   const [readOnly, setReadOnly] = useState(false);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [connectivity, setConnectivity] = useState({});
   const [note, setNote] = useState(null);
   const [error, setError] = useState(null);
   const [editor, setEditor] = useState(null); // null | { mode: 'add'|'edit', form }
 
   const reload = useCallback(async () => {
-    const [payload, peerPayload] = await Promise.all([
-      fetchMcpHub({
-        device,
-        mode: device === "local" ? null : peerMode,
-      }),
-      fetchHubPeers().catch(() => ({ peers: [] })),
-    ]);
+    const peerPayload = await fetchHubPeers().catch(() => ({ peers: [] }));
+    const peerList = peerPayload.peers || [];
+    setPeers(peerList);
+
+    if (device !== "local") {
+      const peerMeta = peerList.find((p) => p.device === device);
+      const effectiveMode =
+        peerMode === "manifest" && peerMeta && !peerMeta.hasManifest && peerMeta.hasLive
+          ? "live"
+          : peerMode;
+      if (effectiveMode !== peerMode) setPeerMode(effectiveMode);
+      if (peerMeta && effectiveMode === "manifest" && !peerMeta.hasManifest) {
+        setApps([]);
+        setServers([]);
+        setReadOnly(true);
+        return null;
+      }
+      if (peerMeta && effectiveMode === "live" && !peerMeta.hasLive) {
+        setApps([]);
+        setServers([]);
+        setReadOnly(true);
+        return null;
+      }
+      const payload = await fetchMcpHub({ device, mode: effectiveMode });
+      setApps(payload.apps || []);
+      setServers(payload.servers || []);
+      setReadOnly(true);
+      return payload;
+    }
+
+    const payload = await fetchMcpHub({ device: "local" });
     setApps(payload.apps || []);
     setServers(payload.servers || []);
-    setReadOnly(payload.readOnly === true || device !== "local");
-    setPeers(peerPayload.peers || []);
+    setReadOnly(payload.readOnly === true);
     return payload;
   }, [device, peerMode]);
 
@@ -130,6 +167,17 @@ export default function McpSettingsPanel({ t, hiddenTools = [] }) {
     const visibilityDevice = device === "local" ? "local" : device;
     return (apps || []).filter((a) => a?.id && !isToolHidden(hiddenTools, visibilityDevice, a.id));
   }, [apps, device, hiddenTools]);
+
+  const enabledCountsByApp = useMemo(() => {
+    const counts = {};
+    for (const a of visibleApps) counts[a.id] = 0;
+    for (const srv of servers) {
+      for (const a of visibleApps) {
+        if (srv.apps?.[a.id] === true) counts[a.id] += 1;
+      }
+    }
+    return counts;
+  }, [servers, visibleApps]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -159,6 +207,22 @@ export default function McpSettingsPanel({ t, hiddenTools = [] }) {
       throw e;
     } finally {
       setBusy(false);
+    }
+  };
+
+  const runConnectivityCheck = async (id = null) => {
+    if (readOnly) return;
+    setChecking(true);
+    setError(null);
+    setNote(null);
+    try {
+      const out = await checkMcpConnectivity(id);
+      setConnectivity((prev) => (id ? { ...prev, ...(out.results || {}) } : out.results || {}));
+      setNote(t("mcpCheckDone"));
+    } catch (e) {
+      setError(e?.message || String(e));
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -213,12 +277,62 @@ export default function McpSettingsPanel({ t, hiddenTools = [] }) {
   };
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4 pb-8">
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle>{t("mcpTitle")}</CardTitle>
-          <CardDescription>{t("mcpSubtitle")}</CardDescription>
+        <CardHeader className="pb-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <CardTitle>{t("mcpTitle")}</CardTitle>
+              <CardDescription className="mt-1">{t("mcpSubtitle")}</CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="gap-1.5"
+                disabled={busy || checking || readOnly || servers.length === 0}
+                onClick={() => runConnectivityCheck(null)}
+              >
+                <Activity className={cn("h-3.5 w-3.5", checking && "icon-spin")} aria-hidden />
+                {checking ? t("mcpChecking") : t("mcpCheckConnectivity")}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="gap-1.5"
+                disabled={busy || readOnly}
+                onClick={() => run(() => importMcpFromApps(), "mcpImported")}
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden />
+                {t("mcpImport")}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="gap-1.5"
+                disabled={busy || readOnly}
+                onClick={() => run(() => applyMcpMatrix(), "mcpApplied")}
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+                {t("mcpApply")}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                className="gap-1.5"
+                disabled={busy || readOnly}
+                onClick={openAdd}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden />
+                {t("mcpAdd")}
+              </Button>
+            </div>
+          </div>
         </CardHeader>
+
         <CardContent className="flex flex-col gap-3">
           <HubDeviceBar
             t={t}
@@ -227,53 +341,45 @@ export default function McpSettingsPanel({ t, hiddenTools = [] }) {
             peers={peers}
             busy={busy}
             readOnly={readOnly}
+            onOpenSettings={onOpenSettings}
             onDeviceChange={(next) => {
               setDevice(next);
               setError(null);
-              if (next !== "local") setPeerMode("manifest");
+              setNote(null);
+              if (next !== "local") {
+                const peerMeta = peers.find((p) => p.device === next);
+                setPeerMode(peerMeta && !peerMeta.hasManifest && peerMeta.hasLive ? "live" : "manifest");
+              }
             }}
             onModeChange={setPeerMode}
             onSyncManifests={() => run(() => syncConfigManifest(), "hubManifestsSynced")}
-            onApplyManifest={() => {
-              if (!window.confirm(t("hubApplyManifestConfirm").replace("{device}", device))) return;
-              return run(() => applyConfigManifest(device), "hubManifestApplied");
-            }}
+            onApplyManifest={() => run(() => applyConfigManifest(device), "hubManifestApplied")}
           />
+
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t("mcpSearchPlaceholder")}
-              className="sm:max-w-xs"
-              aria-label={t("mcpSearchPlaceholder")}
-            />
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={busy || readOnly}
-                onClick={() => run(() => importMcpFromApps(), "mcpImported")}
-              >
-                {t("mcpImport")}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                disabled={busy || readOnly}
-                onClick={() => run(() => applyMcpMatrix(), "mcpApplied")}
-              >
-                {t("mcpApply")}
-              </Button>
-              <Button type="button" size="sm" disabled={busy || readOnly} onClick={openAdd}>
-                {t("mcpAdd")}
-              </Button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative w-full sm:w-72">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden
+                />
+                <Input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={t("mcpSearchPlaceholder")}
+                  className="pl-8"
+                  aria-label={t("mcpSearchPlaceholder")}
+                />
+              </div>
+              <span className="t-caption num whitespace-nowrap">
+                {t("mcpCountLabel").replace("{n}", String(filtered.length))}
+              </span>
             </div>
+            <span className="t-caption">{t("mcpOverwriteHint")}</span>
           </div>
 
           <div
-            className="max-w-full overflow-auto thin-scroll rounded-md border border-border"
+            className="max-w-full overflow-auto thin-scroll rounded-lg border border-border bg-card"
             role="region"
             aria-label={t("mcpMatrixLabel")}
             tabIndex={0}
@@ -283,32 +389,31 @@ export default function McpSettingsPanel({ t, hiddenTools = [] }) {
                 <tr className="border-b border-border bg-secondary/95 backdrop-blur-sm">
                   <th
                     scope="col"
-                    className="sticky left-0 z-[3] h-10 min-w-[9rem] bg-secondary/95 px-3 text-left text-xs font-medium text-muted-foreground backdrop-blur-sm"
+                    className="sticky left-0 z-[3] min-w-[16rem] bg-secondary/95 px-4 py-2.5 text-left text-xs font-medium text-muted-foreground"
                   >
                     {t("mcpColServer")}
-                  </th>
-                  <th scope="col" className="h-10 min-w-[12rem] px-3 text-left text-xs font-medium text-muted-foreground">
-                    {t("mcpColTransport")}
                   </th>
                   {visibleApps.map((a) => (
                     <th
                       key={a.id}
                       scope="col"
-                      className="h-10 min-w-[5.5rem] px-3 text-center text-xs font-medium text-muted-foreground"
+                      className="min-w-[4.25rem] px-2.5 py-2 text-center text-xs font-medium text-muted-foreground"
+                      title={a.livePath || a.label}
                     >
-                      <span
-                        className={cn(
-                          "inline-flex items-center justify-center gap-1",
-                          !a.present && "text-muted-foreground/70"
-                        )}
-                        title={a.livePath || a.label}
-                      >
-                        <ProviderMark tool={a.id} label={a.label} size={14} />
-                        <span className="sr-only sm:not-sr-only sm:inline">{a.label}</span>
-                      </span>
+                      <div className="inline-flex flex-col items-center justify-center gap-1">
+                        <span className={cn("inline-flex items-center justify-center", !a.present && "opacity-55")}>
+                          <ProviderMark tool={a.id} label={a.label} size={15} title={a.label} />
+                        </span>
+                        <span className="num text-[11px] font-medium leading-none text-muted-foreground">
+                          {enabledCountsByApp[a.id] ?? 0}
+                        </span>
+                      </div>
                     </th>
                   ))}
-                  <th scope="col" className="h-10 min-w-[7rem] px-3 text-left text-xs font-medium text-muted-foreground">
+                  <th
+                    scope="col"
+                    className="min-w-[5.5rem] px-3 py-2.5 text-right text-xs font-medium text-muted-foreground"
+                  >
                     {t("mcpColActions")}
                   </th>
                 </tr>
@@ -316,68 +421,102 @@ export default function McpSettingsPanel({ t, hiddenTools = [] }) {
               <tbody>
                 {filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={3 + visibleApps.length} className="p-3 text-muted-foreground">
+                    <td colSpan={2 + visibleApps.length} className="p-4 text-sm text-muted-foreground">
                       {t("mcpEmpty")}
                     </td>
                   </tr>
                 ) : (
-                  filtered.map((server) => (
-                    <tr key={server.id} className="border-b border-border/70 hover:bg-secondary/40">
-                      <th
-                        scope="row"
-                        className={cn(
-                          "sticky left-0 z-[1] bg-card px-3 py-3 text-left font-medium",
-                          "shadow-[1px_0_0_0_hsl(var(--border)/0.7)]"
-                        )}
-                      >
-                        <div className="truncate" title={server.id}>
-                          {server.name || server.id}
-                        </div>
-                        {server.name && server.name !== server.id ? (
-                          <div className="truncate text-[11px] font-normal text-muted-foreground">{server.id}</div>
-                        ) : null}
-                      </th>
-                      <td className="p-3 align-middle">
-                        <div
-                          className="max-w-[16rem] truncate font-mono text-xs text-muted-foreground"
-                          title={serverSummary(server)}
+                  filtered.map((server) => {
+                    const enabledAny = visibleApps.some((a) => server.apps?.[a.id] === true);
+                    const check = connectivity[server.id];
+                    const dotColor = check
+                      ? check.ok
+                        ? "bg-success"
+                        : "bg-destructive"
+                      : enabledAny
+                        ? "bg-success"
+                        : "bg-muted-foreground/45";
+                    return (
+                      <tr key={server.id} className="border-b border-border/70 transition-colors hover:bg-secondary/35">
+                        <th
+                          scope="row"
+                          className={cn(
+                            "sticky left-0 z-[1] max-w-[26rem] bg-card px-4 py-3 text-left font-normal",
+                            "shadow-[1px_0_0_0_hsl(var(--border)/0.7)]"
+                          )}
                         >
-                          {serverSummary(server)}
-                        </div>
-                      </td>
-                      {visibleApps.map((a) => (
-                        <td key={a.id} className="p-3 text-center align-middle">
-                          <Switch
-                            checked={server.apps?.[a.id] === true}
-                            disabled={busy || readOnly || !a.present}
-                            onCheckedChange={(v) => toggleApp(server, a.id, v)}
-                            aria-label={`${server.id} → ${a.label}`}
-                          />
-                        </td>
-                      ))}
-                      <td className="p-3 align-middle">
-                        {readOnly ? (
-                          <span className="text-xs text-muted-foreground">—</span>
-                        ) : (
-                          <div className="flex flex-wrap gap-1">
-                            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => openEdit(server)}>
-                              {t("mcpEdit")}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="text-destructive"
-                              disabled={busy}
-                              onClick={() => onDelete(server)}
-                            >
-                              {t("mcpDelete")}
-                            </Button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={cn("h-2 w-2 shrink-0 rounded-full", dotColor)} aria-hidden />
+                            <span className="truncate text-sm font-medium text-foreground" title={server.id}>
+                              {server.name || server.id}
+                            </span>
+                            {!enabledAny ? (
+                              <Badge variant="secondary">{t("mcpStatusDisabled")}</Badge>
+                            ) : null}
+                            {check ? (
+                              <Badge variant={check.ok ? "success" : "warn"}>
+                                {check.type === "stdio"
+                                  ? check.ok
+                                    ? t("mcpStatusCmdOk")
+                                    : t("mcpStatusCmdMissing")
+                                  : check.ok
+                                    ? `${t("mcpStatusOk")}${check.latencyMs ? ` ${check.latencyMs}ms` : ""}`
+                                    : `${t("mcpStatusFail")}${check.detail ? ` (${check.detail})` : ""}`}
+                              </Badge>
+                            ) : null}
                           </div>
-                        )}
-                      </td>
-                    </tr>
-                  ))
+                          <div
+                            className="mt-1 truncate pl-4 font-mono text-xs text-muted-foreground"
+                            title={serverSummary(server)}
+                          >
+                            {serverSummary(server)}
+                          </div>
+                        </th>
+                        {visibleApps.map((a) => (
+                          <td key={a.id} className="px-2.5 py-3 text-center align-middle">
+                            <Switch
+                              checked={server.apps?.[a.id] === true}
+                              disabled={busy || readOnly || !a.present}
+                              onCheckedChange={(v) => toggleApp(server, a.id, v)}
+                              aria-label={`${server.id} → ${a.label}`}
+                            />
+                          </td>
+                        ))}
+                        <td className="px-3 py-3 text-right align-middle">
+                          {readOnly ? (
+                            <span className="text-xs text-muted-foreground">—</span>
+                          ) : (
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                className="h-8 w-8"
+                                disabled={busy}
+                                onClick={() => openEdit(server)}
+                                aria-label={`${t("mcpEdit")} ${server.id}`}
+                                title={t("mcpEdit")}
+                              >
+                                <Pencil className="h-3.5 w-3.5" aria-hidden />
+                              </Button>
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                className="h-8 w-8 text-destructive hover:text-destructive"
+                                disabled={busy}
+                                onClick={() => onDelete(server)}
+                                aria-label={`${t("mcpDelete")} ${server.id}`}
+                                title={t("mcpDelete")}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                              </Button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -477,7 +616,10 @@ export default function McpSettingsPanel({ t, hiddenTools = [] }) {
                 <legend className="text-sm font-medium">{t("mcpFieldApps")}</legend>
                 <div className="grid gap-2 sm:grid-cols-2">
                   {visibleApps.map((a) => (
-                    <label key={a.id} className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1.5 text-sm">
+                    <label
+                      key={a.id}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1.5 text-sm"
+                    >
                       <span className={cn("inline-flex items-center gap-1.5", !a.present && "text-muted-foreground")}>
                         <ProviderMark tool={a.id} label={a.label} size={14} />
                         {a.label}

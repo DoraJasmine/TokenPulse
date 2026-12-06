@@ -53,6 +53,8 @@ const TOOL_PATHS = {
   dsh: "M3.6 5.2h16.8A1.8 1.8 0 0 1 22.2 7v10a1.8 1.8 0 0 1-1.8 1.8H3.6A1.8 1.8 0 0 1 1.8 17V7A1.8 1.8 0 0 1 3.6 5.2Zm1.4 2.6v1.9l3.4 2.1-3.4 2.1v1.9l5.4-3.4v-.2L5 7.8Zm6.4 8.6h6.6v-1.8h-6.6v1.8Z",
   // Oh My Pi
   omp: "M5.2 6.4h13.6v2.4h-2.1v8.4c0 1.5-.9 2.4-2.4 2.4h-.4v-2.3h.2c.4 0 .6-.2.6-.6V8.8H9.9v9.8H7.5V8.8H5.2V6.4Z",
+  // Gemini CLI (4-point star)
+  gemini: "M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2Z",
 };
 
 function monogramChar(tool, label) {

@@ -754,6 +754,10 @@ function syncViaSsh(summary, cfg) {
   return { ok: true, remoteFile };
 }
 
+function isUsageSummaryFilename(name) {
+  return typeof name === "string" && name.endsWith(".json") && !name.endsWith(".mcp-skills.json");
+}
+
 function listPeerSummariesViaSsh(cfg) {
   const sshCfg = cfg.ssh || {};
   const host = sshRemote(sshCfg);
@@ -783,6 +787,7 @@ function listPeerSummariesViaSsh(cfg) {
   try {
     for (const remotePath of files) {
       const name = path.basename(remotePath);
+      if (!isUsageSummaryFilename(name)) continue;
       const peerDevice = name.replace(/\.json$/, "");
       if (peerDevice === device) continue;
       const localPath = path.join(tmpDir, name);
@@ -844,7 +849,7 @@ async function listPeerSummariesViaWebdav(cfg) {
   const names = [...String(propfind.text || "").matchAll(/<D?:?href[^>]*>([^<]+)<\/D?:?href>/gi)]
     .map((m) => decodeURIComponent(m[1] || ""))
     .map((href) => href.split("/").filter(Boolean).pop())
-    .filter((n) => n && n.endsWith(".json"));
+    .filter((n) => isUsageSummaryFilename(n));
   const peers = [];
   for (const name of names) {
     if (name === `${device}.json`) continue;
@@ -897,7 +902,7 @@ function localDeviceFile(device) {
 function hasDuplicateLocalDevice(dir, summary) {
   const ownPath = path.join(dir, localDeviceFile(summary.device));
   for (const name of fs.readdirSync(dir)) {
-    if (!name.endsWith(".json")) continue;
+    if (!isUsageSummaryFilename(name)) continue;
     const file = path.join(dir, name);
     let data;
     try {
@@ -969,7 +974,7 @@ function listPeerSummariesViaLocal(cfg, deviceId) {
     }
     const peers = [];
     for (const name of fs.readdirSync(target.dir)) {
-      if (!name.endsWith(".json") || name === localDeviceFile(device)) continue;
+      if (!isUsageSummaryFilename(name) || name === localDeviceFile(device)) continue;
       try {
         const data = JSON.parse(fs.readFileSync(path.join(target.dir, name), "utf8"));
         if (data && data.device === device) continue;
@@ -1009,7 +1014,7 @@ function loadCachedPeers() {
   const peers = [];
   try {
     for (const name of fs.readdirSync(cacheDir())) {
-      if (!name.endsWith(".json")) continue;
+      if (!isUsageSummaryFilename(name)) continue;
       try {
         const data = JSON.parse(fs.readFileSync(path.join(cacheDir(), name), "utf8"));
         if (data && data.days) peers.push(normalizePeerSummary(data));
@@ -1161,7 +1166,7 @@ async function runSync(records, settings, codexQuota = null) {
   let configManifest = null;
   try {
     const { syncManifestsWithUsage } = require("./config-manifest-sync");
-    configManifest = syncManifestsWithUsage(settings, {
+    configManifest = await syncManifestsWithUsage(settings, {
       uploaded: uploaded.ok === true,
       downloaded: fetched.ok,
     });
@@ -1405,4 +1410,10 @@ module.exports = {
   peerWsIdentityStats,
   readWsSalt,
   dayKey,
+  REMOTE_DIR,
+  webdavRequest,
+  sshRemote,
+  sshBaseArgs,
+  resolveRemoteBase,
+  isUsageSummaryFilename,
 };

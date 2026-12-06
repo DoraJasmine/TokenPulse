@@ -33,16 +33,54 @@ function readSkillMeta(dir) {
   const skillMd = path.join(dir, "SKILL.md");
   let name = directory;
   let description = "";
+  let repoOwner = null;
+  let repoName = null;
+  let source = "local";
+  let readmeUrl = null;
   if (fs.existsSync(skillMd)) {
     try {
       const fm = parseFrontmatter(fs.readFileSync(skillMd, "utf8"));
       if (fm.name) name = String(fm.name).trim() || name;
       if (fm.description) description = String(fm.description).trim();
+      const repoRaw = fm.repo || fm.repository || fm.source || "";
+      if (repoRaw && repoRaw !== "local" && repoRaw.includes("/")) {
+        const parts = repoRaw.replace(/^https?:\/\/[^/]+\//, "").split("/").filter(Boolean);
+        if (parts.length >= 2) {
+          repoOwner = parts[0];
+          repoName = parts[1].replace(/\.git$/, "");
+          source = `${repoOwner}/${repoName}`;
+        }
+      }
     } catch {
       /* keep defaults */
     }
   }
-  return { directory, name, description, hasSkillMd: fs.existsSync(skillMd) };
+  const sourceJson = path.join(dir, ".skill-source.json");
+  if (fs.existsSync(sourceJson)) {
+    try {
+      const s = JSON.parse(fs.readFileSync(sourceJson, "utf8"));
+      if (s && s.repoOwner && s.repoName) {
+        repoOwner = String(s.repoOwner).trim();
+        repoName = String(s.repoName).trim();
+        source = `${repoOwner}/${repoName}`;
+      } else if (typeof s?.source === "string" && s.source.trim()) {
+        source = s.source.trim();
+      }
+      if (typeof s?.readmeUrl === "string" && s.readmeUrl.trim()) readmeUrl = s.readmeUrl.trim();
+    } catch {
+      /* ignore */
+    }
+  }
+  return {
+    directory,
+    name,
+    description,
+    source,
+    repoOwner,
+    repoName,
+    readmeUrl,
+    hasSkillMd: fs.existsSync(skillMd),
+  };
 }
 
 /** Write or refresh SKILL.md frontmatter (keeps body when file already exists). */

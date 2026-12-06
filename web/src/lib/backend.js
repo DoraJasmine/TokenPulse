@@ -282,6 +282,15 @@ export async function applyMcpMatrix() {
   return httpJson("/api/mcp/apply", { method: "POST" });
 }
 
+/** POST /api/mcp/check — check stdio command / HTTP endpoint connectivity */
+export async function checkMcpConnectivity(id = null) {
+  return httpJson("/api/mcp/check", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(id ? { id } : {}),
+  });
+}
+
 /** GET /api/skills — local or peer skills hub matrix */
 export async function fetchSkillsHub({ device = "local", mode = null } = {}) {
   const qs = new URLSearchParams();

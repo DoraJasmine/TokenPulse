@@ -28,12 +28,17 @@ function isAvailable(home = defaultHome()) {
 }
 
 function decodeProjectDir(name) {
-  // Claude encodes absolute paths with leading - and - for separators.
-  try {
-    return decodeURIComponent(String(name || "").replace(/-/g, "%"));
-  } catch {
-    return name;
+  const raw = String(name || "");
+  if (!raw) return raw;
+  // Windows drive encoding like D--DoraMonitor or -D:-DoraMonitor
+  const winDrive = raw.match(/^-?([A-Za-z])[:%3A]?--(.+)$/);
+  if (winDrive) {
+    return `${winDrive[1].toUpperCase()}:\\${winDrive[2].replace(/--?/g, "\\")}`;
   }
+  if (raw.startsWith("-")) {
+    return "/" + raw.slice(1).replace(/-/g, "/");
+  }
+  return raw;
 }
 
 function listTranscriptFiles(root) {
@@ -74,6 +79,7 @@ function extractText(content) {
 function extractTranscriptMeta(text, sessionId) {
   let customTitle = null;
   let firstUserText = null;
+  let cwd = null;
   let lines = 0;
 
   for (const line of text.split(/\r?\n/)) {
@@ -86,6 +92,10 @@ function extractTranscriptMeta(text, sessionId) {
       obj = JSON.parse(line);
     } catch {
       continue;
+    }
+
+    if (typeof obj.cwd === "string" && obj.cwd.trim() && !cwd) {
+      cwd = obj.cwd.trim();
     }
 
     const type = obj.type;
@@ -123,7 +133,7 @@ function extractTranscriptMeta(text, sessionId) {
     fallbackId: sessionId,
   });
 
-  return { title, customTitle, firstUserText };
+  return { title, customTitle, firstUserText, cwd };
 }
 
 function list(options = {}) {
@@ -147,12 +157,14 @@ function list(options = {}) {
     } catch {
       continue;
     }
-    const projectPath = decodeProjectDir(projectDir);
+    let projectPath = decodeProjectDir(projectDir);
 
     let title = sessionId;
     try {
       const text = fs.readFileSync(file, "utf8");
-      title = extractTranscriptMeta(text, sessionId).title;
+      const meta = extractTranscriptMeta(text, sessionId);
+      title = meta.title;
+      if (meta.cwd) projectPath = meta.cwd;
     } catch {
       /* stat-only fallback */
     }
@@ -260,7 +272,7 @@ function preview(options = {}) {
     id: sessionId,
     workspaceId,
     title: meta.title,
-    projectPath: decodeProjectDir(workspaceId),
+    projectPath: meta.cwd || decodeProjectDir(workspaceId),
     status: "active",
     createdAt: st ? new Date(st.birthtimeMs || st.mtimeMs).toISOString() : null,
     updatedAt: st ? new Date(st.mtimeMs).toISOString() : null,

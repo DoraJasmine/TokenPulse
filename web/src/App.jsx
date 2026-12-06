@@ -606,6 +606,7 @@ export default function App() {
             locale={locale}
             settings={settings}
             onBackToList={() => goPage("sessions")}
+            onOpenSettings={(section) => goPage("settings", { section })}
           />
         ) : null}
 
