@@ -1,0 +1,215 @@
+"use strict";
+
+/**
+ * Claude Code sessions — list/preview from ~/.claude/projects/*.jsonl
+ * (layout used by DoraMonitor usage scanner and ASV Claude source).
+ */
+
+const fs = require("fs");
+const path = require("path");
+const claudeTool = require("../tools/claude-code");
+const { PREVIEW_MAX_MESSAGES, pushPreviewMessage } = require("./preview-util");
+
+const id = "claude-code";
+const label = "Claude Code";
+
+function defaultHome() {
+  return claudeTool.defaultHome();
+}
+
+function isAvailable(home = defaultHome()) {
+  try {
+    return !!home && claudeTool.isAvailable(home);
+  } catch {
+    return false;
+  }
+}
+
+function decodeProjectDir(name) {
+  // Claude encodes absolute paths with leading - and - for separators.
+  try {
+    return decodeURIComponent(String(name || "").replace(/-/g, "%"));
+  } catch {
+    return name;
+  }
+}
+
+function listTranscriptFiles(root) {
+  const out = [];
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (ent.name === "node_modules") continue;
+        walk(full);
+      } else if (ent.isFile() && ent.name.endsWith(".jsonl")) {
+        out.push(full);
+      }
+    }
+  };
+  walk(root);
+  return out;
+}
+
+function list(options = {}) {
+  const home = options.home || defaultHome();
+  if (!isAvailable(home)) {
+    return { tool: id, home, sessions: [], workspaces: [], available: false };
+  }
+  const root = path.join(home, "projects");
+  const files = listTranscriptFiles(root);
+  const sessions = [];
+  const workspaceMap = new Map();
+
+  for (const file of files) {
+    const projectDir = path.basename(path.dirname(file));
+    const sessionId = path.basename(file, ".jsonl");
+    let st;
+    try {
+      st = fs.statSync(file);
+    } catch {
+      continue;
+    }
+    const projectPath = decodeProjectDir(projectDir);
+    if (!workspaceMap.has(projectDir)) {
+      workspaceMap.set(projectDir, {
+        id: projectDir,
+        name: projectPath,
+        root: projectPath,
+        tool: id,
+        activeCount: 0,
+        archivedCount: 0,
+        empty: false,
+      });
+    }
+    workspaceMap.get(projectDir).activeCount += 1;
+    sessions.push({
+      tool: id,
+      id: sessionId,
+      title: sessionId,
+      projectPath,
+      updatedAt: new Date(st.mtimeMs).toISOString(),
+      createdAt: new Date(st.birthtimeMs || st.mtimeMs).toISOString(),
+      status: "active",
+      workspaceId: projectDir,
+      bytes: st.size,
+      files: 1,
+      home,
+      sourcePath: file,
+    });
+  }
+
+  sessions.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  return {
+    tool: id,
+    home,
+    available: true,
+    workspaces: [...workspaceMap.values()],
+    sessions,
+  };
+}
+
+function extractText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
+  }
+  return parts.join("\n");
+}
+
+function preview(options = {}) {
+  const home = options.home || defaultHome();
+  const workspaceId = options.workspaceId;
+  const sessionId = options.sessionId;
+  if (!workspaceId || !sessionId) {
+    throw Object.assign(new Error("workspaceId and sessionId required"), { code: "invalid_session" });
+  }
+  const file = path.join(home, "projects", workspaceId, `${sessionId}.jsonl`);
+  const resolved = path.resolve(file);
+  const root = path.resolve(path.join(home, "projects"));
+  if (!resolved.startsWith(root + path.sep)) {
+    throw Object.assign(new Error("path escape blocked"), { code: "path_escape" });
+  }
+  if (!fs.existsSync(resolved)) {
+    throw Object.assign(new Error("session not found"), { code: "not_found" });
+  }
+
+  const messages = [];
+  let truncated = false;
+  let text;
+  try {
+    text = fs.readFileSync(resolved, "utf8");
+  } catch {
+    text = "";
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    if (messages.length >= PREVIEW_MAX_MESSAGES) {
+      truncated = true;
+      break;
+    }
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const msg = obj.message || obj;
+    const role = msg.role || obj.type;
+    if (role !== "user" && role !== "assistant") continue;
+    const raw = extractText(msg.content);
+    if (!raw.trim()) continue;
+    // Skip pure tool-result noise when content is only tool_use blocks
+    pushPreviewMessage(messages, {
+      role: role === "user" ? "user" : "assistant",
+      time: obj.timestamp || null,
+      text: raw,
+    });
+  }
+
+  let st = null;
+  try {
+    st = fs.statSync(resolved);
+  } catch {
+    /* ignore */
+  }
+
+  return {
+    tool: id,
+    home,
+    id: sessionId,
+    workspaceId,
+    title: sessionId,
+    projectPath: decodeProjectDir(workspaceId),
+    status: "active",
+    createdAt: st ? new Date(st.birthtimeMs || st.mtimeMs).toISOString() : null,
+    updatedAt: st ? new Date(st.mtimeMs).toISOString() : null,
+    truncated,
+    messageCount: messages.length,
+    messages,
+    meta: { sourcePath: resolved },
+  };
+}
+
+function supportsWrite() {
+  return false;
+}
+
+module.exports = {
+  id,
+  label,
+  defaultHome,
+  isAvailable,
+  list,
+  preview,
+  supportsWrite,
+};
