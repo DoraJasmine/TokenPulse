@@ -1,16 +1,15 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Network, Puzzle, Server, Shield, Tags, Wrench } from "@/components/icons";
 import { PricesPage } from "@/pages/PricesPage";
-import McpSettingsPanel from "@/pages/McpSettingsPanel";
 import PrivacySettingsPanel from "@/pages/PrivacySettingsPanel";
-import SkillsSettingsPanel from "@/pages/SkillsSettingsPanel";
 import SyncSettingsPage from "@/pages/SyncSettingsPage";
 import ToolsSettingsPage from "@/pages/ToolsSettingsPage";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
-/** Settings sections — hash `#prices` etc. Old /prices /tools /sync redirect here. */
+/** Settings sections — hash `#prices` etc. Old /prices /tools /sync redirect here.
+ * MCP / Skills are top-level pages; settings only keeps short entry cards. */
 export const SETTINGS_SECTIONS = [
   { id: "prices", labelKey: "settingsSectionPrices", icon: Tags },
   { id: "tools", labelKey: "settingsSectionTools", icon: Wrench },
@@ -28,7 +27,8 @@ function sectionFromHash() {
 }
 
 /**
- * Unified settings: prices / tools / sync / privacy / MCP / Skills.
+ * Unified settings: prices / tools / sync / privacy.
+ * MCP / Skills sections are entry cards that navigate to top-level pages.
  */
 export function SettingsPage({
   t,
@@ -39,6 +39,7 @@ export function SettingsPage({
   onToolsSaved,
   onSyncSaved,
   onSynced,
+  onOpenPage,
 }) {
   const [section, setSection] = useState(() => sectionProp || sectionFromHash());
 
@@ -80,10 +81,32 @@ export function SettingsPage({
     );
   } else if (section === "privacy") {
     body = <PrivacySettingsPanel t={t} />;
-  } else if (section === "mcp") {
-    body = <McpSettingsPanel t={t} />;
-  } else if (section === "skills") {
-    body = <SkillsSettingsPanel t={t} />;
+  } else if (section === "mcp" || section === "skills") {
+    const pageId = section;
+    const Icon = section === "mcp" ? Server : Puzzle;
+    body = (
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="flex items-center gap-2">
+            <Icon className="h-4 w-4" aria-hidden />
+            {t(section === "mcp" ? "settingsSectionMcp" : "settingsSectionSkills")}
+          </CardTitle>
+          <CardDescription>
+            {t(section === "mcp" ? "settingsMcpMovedHint" : "settingsSkillsMovedHint")}
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button
+            type="button"
+            onClick={() => onOpenPage?.(pageId)}
+            className="gap-1.5"
+          >
+            <Icon className="h-3.5 w-3.5" aria-hidden />
+            {t(section === "mcp" ? "settingsOpenMcpPage" : "settingsOpenSkillsPage")}
+          </Button>
+        </CardContent>
+      </Card>
+    );
   } else {
     body = (
       <Card>

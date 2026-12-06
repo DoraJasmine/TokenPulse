@@ -9,16 +9,20 @@ import {
   Monitor,
   Moon,
   History,
+  Puzzle,
   RefreshCw,
+  Server,
   Settings,
   Sun,
 } from "@/components/icons";
 import AppLogo from "@/components/AppLogo";
 import pkg from "../../package.json";
 import { HomePage } from "@/pages/HomePage";
+import McpPage from "@/pages/McpPage";
 import QuotaDetailsPage from "@/pages/QuotaDetailsPage";
 import { SettingsPage, SETTINGS_SECTIONS } from "@/pages/SettingsPage";
 import SessionsPage from "@/pages/SessionsPage";
+import SkillsPage from "@/pages/SkillsPage";
 import { UsageInsightsPage } from "@/pages/UsageInsightsPage";
 import { Button } from "@/components/ui/button";
 import {
@@ -190,6 +194,8 @@ export default function App() {
       if (p.startsWith("/prices") || p.startsWith("/tools") || p.startsWith("/sync") || p.startsWith("/settings")) {
         return "settings";
       }
+      if (p.startsWith("/mcp")) return "mcp";
+      if (p.startsWith("/skills")) return "skills";
       if (p.startsWith("/sessions")) return "sessions";
       if (p.startsWith("/usage")) return "usage";
     }
@@ -212,7 +218,7 @@ export default function App() {
   }, []);
 
   const goPage = (next, opts = {}) => {
-    const PAGE_IDS = new Set(["home", "usage", "quota", "settings", "sessions"]);
+    const PAGE_IDS = new Set(["home", "usage", "quota", "settings", "sessions", "mcp", "skills"]);
     if (!PAGE_IDS.has(next)) return;
     setPage(next);
     localStorage.setItem("kcd_page", next);
@@ -220,7 +226,9 @@ export default function App() {
       let path = "/";
       if (next === "quota") path = "/quota";
       else if (next === "usage") path = "/usage";
-      else if (next === "sessions") path = "/sessions";
+      else if (next === "sessions") path = opts.detail ? "/sessions/detail" : "/sessions";
+      else if (next === "mcp") path = "/mcp";
+      else if (next === "skills") path = "/skills";
       else if (next === "settings") {
         const sec =
           opts.section && SETTINGS_SECTIONS.some((s) => s.id === opts.section)
@@ -452,6 +460,24 @@ export default function App() {
             </Button>
             <Button
               size="sm"
+              variant={page === "mcp" ? "default" : "ghost"}
+              className="gap-1.5"
+              onClick={() => goPage("mcp")}
+            >
+              <Server className="h-3.5 w-3.5" aria-hidden />
+              {t("navMcp")}
+            </Button>
+            <Button
+              size="sm"
+              variant={page === "skills" ? "default" : "ghost"}
+              className="gap-1.5"
+              onClick={() => goPage("skills")}
+            >
+              <Puzzle className="h-3.5 w-3.5" aria-hidden />
+              {t("navSkills")}
+            </Button>
+            <Button
+              size="sm"
               variant={page === "settings" ? "default" : "ghost"}
               className="gap-1.5"
               onClick={() => goPage("settings")}
@@ -551,10 +577,29 @@ export default function App() {
             onToolsSaved={applySavedSettings}
             onSyncSaved={handleSyncSaved}
             onSynced={handleSyncSaved}
+            onOpenPage={goPage}
           />
         ) : null}
 
-        {page === "sessions" ? <SessionsPage t={t} locale={locale} /> : null}
+        {page === "mcp" ? (
+          <McpPage
+            t={t}
+            locale={locale}
+            settings={settings}
+            onOpenSettings={(section) => goPage("settings", { section })}
+          />
+        ) : null}
+
+        {page === "skills" ? (
+          <SkillsPage
+            t={t}
+            locale={locale}
+            settings={settings}
+            onOpenSettings={(section) => goPage("settings", { section })}
+          />
+        ) : null}
+
+        {page === "sessions" ? <SessionsPage t={t} locale={locale} settings={settings} /> : null}
 
         {page === "usage" ? (
           <UsageInsightsPage

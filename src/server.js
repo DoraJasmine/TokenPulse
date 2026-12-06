@@ -1764,6 +1764,10 @@ function createServer(cliHome, bindHost = DEFAULT_HOST) {
           rel === "/tools" ||
           rel === "/sessions" ||
           rel.startsWith("/sessions/") ||
+          rel === "/mcp" ||
+          rel.startsWith("/mcp/") ||
+          rel === "/skills" ||
+          rel.startsWith("/skills/") ||
           rel === "/models" ||
           rel.startsWith("/models/") ||
           rel === "/prices" ||
