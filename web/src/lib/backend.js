@@ -278,6 +278,43 @@ export async function applyMcpMatrix() {
   return httpJson("/api/mcp/apply", { method: "POST" });
 }
 
+/** GET /api/skills — local skills hub matrix */
+export async function fetchSkillsHub() {
+  return httpJson("/api/skills");
+}
+
+/** POST /api/skills — upsert skill enable matrix */
+export async function saveSkill(skill, { apply = true } = {}) {
+  return httpJson("/api/skills", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ skill, apply }),
+  });
+}
+
+/** POST /api/skills/delete */
+export async function deleteSkill(id, { apply = true, deleteSsot = false } = {}) {
+  return httpJson("/api/skills/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, apply, deleteSsot }),
+  });
+}
+
+/** POST /api/skills/import — pull unmanaged app skills into SSOT */
+export async function importSkills(directories = null) {
+  return httpJson("/api/skills/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ directories }),
+  });
+}
+
+/** POST /api/skills/apply */
+export async function applySkillsMatrix() {
+  return httpJson("/api/skills/apply", { method: "POST" });
+}
+
 /** GET /api/sessions or invoke list_sessions */
 export async function fetchSessions(home, status = "active", workspace = null) {
   const invoke = await getInvoke();

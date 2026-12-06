@@ -3,6 +3,7 @@ import { Network, Puzzle, Server, Shield, Tags, Wrench } from "@/components/icon
 import { PricesPage } from "@/pages/PricesPage";
 import McpSettingsPanel from "@/pages/McpSettingsPanel";
 import PrivacySettingsPanel from "@/pages/PrivacySettingsPanel";
+import SkillsSettingsPanel from "@/pages/SkillsSettingsPanel";
 import SyncSettingsPage from "@/pages/SyncSettingsPage";
 import ToolsSettingsPage from "@/pages/ToolsSettingsPage";
 import { Button } from "@/components/ui/button";
@@ -27,7 +28,7 @@ function sectionFromHash() {
 }
 
 /**
- * Unified settings: prices / tools / sync / privacy / MCP; Skills placeholder.
+ * Unified settings: prices / tools / sync / privacy / MCP / Skills.
  */
 export function SettingsPage({
   t,
@@ -81,6 +82,8 @@ export function SettingsPage({
     body = <PrivacySettingsPanel t={t} />;
   } else if (section === "mcp") {
     body = <McpSettingsPanel t={t} />;
+  } else if (section === "skills") {
+    body = <SkillsSettingsPanel t={t} />;
   } else {
     body = (
       <Card>
