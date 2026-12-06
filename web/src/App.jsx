@@ -18,6 +18,7 @@ import pkg from "../../package.json";
 import { HomePage } from "@/pages/HomePage";
 import QuotaDetailsPage from "@/pages/QuotaDetailsPage";
 import { SettingsPage, SETTINGS_SECTIONS } from "@/pages/SettingsPage";
+import SessionsPage from "@/pages/SessionsPage";
 import { UsageInsightsPage } from "@/pages/UsageInsightsPage";
 import { Button } from "@/components/ui/button";
 import {
@@ -553,11 +554,7 @@ export default function App() {
           />
         ) : null}
 
-        {page === "sessions" ? (
-          <div className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground">
-            {t("sessionsPlaceholder")}
-          </div>
-        ) : null}
+        {page === "sessions" ? <SessionsPage t={t} locale={locale} /> : null}
 
         {page === "usage" ? (
           <UsageInsightsPage
