@@ -46,6 +46,7 @@ const { getToolQuota, getToolCapacityHistory, getToolSampleHistory, runToolCalib
 const { loadSettings, saveSettings, toDisplay } = require("./settings");
 const { authorizeSessionAccess, sessionNodeView, newToken, isLocalCaller } = require("./session-node");
 const mcpHub = require("./mcp-hub");
+const skillsHub = require("./skills-hub");
 const { runSync, peerRecordsCached, peerRequestRecordsCached, syncEnabled, syncConfigured, readSyncState, loadCachedPeers, peerWorkspaceSummaries, peerWsIdentityStats } = require("./sync");
 const { runBridge, bridgeStatus } = require("./ccswitch-bridge");
 const { toolMeta } = require("./tools/base");
@@ -1292,6 +1293,63 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
 
   if (url.pathname === "/api/mcp/manifest" && req.method === "GET") {
     return json(res, 200, mcpHub.sanitizeForSync());
+  }
+
+  // --- Skills hub (SSOT + multi-app enable; sync model from CC Switch) ---
+  if (url.pathname === "/api/skills" && req.method === "GET") {
+    return json(res, 200, skillsHub.list());
+  }
+
+  if (url.pathname === "/api/skills" && req.method === "POST") {
+    try {
+      const body = await readBody(req);
+      const out = skillsHub.upsert(body.skill || body, { apply: body.apply !== false });
+      return json(res, 200, out);
+    } catch (err) {
+      const status =
+        err.code === "skill_validation" || err.code === "ssot_missing" ? 400 : 500;
+      return json(res, status, { error: err.code || "error", message: String(err.message || err) });
+    }
+  }
+
+  if (url.pathname === "/api/skills/delete" && req.method === "POST") {
+    try {
+      const body = await readBody(req);
+      const id = String(body.id || "").trim();
+      if (!id) return json(res, 400, { error: "id_required" });
+      const out = skillsHub.remove(id, {
+        apply: body.apply !== false,
+        deleteSsot: body.deleteSsot === true,
+      });
+      return json(res, 200, out);
+    } catch (err) {
+      const status = err.code === "skill_not_found" ? 404 : 500;
+      return json(res, status, { error: err.code || "error", message: String(err.message || err) });
+    }
+  }
+
+  if (url.pathname === "/api/skills/import" && req.method === "POST") {
+    try {
+      const body = await readBody(req);
+      const out = skillsHub.importUnmanaged({
+        directories: Array.isArray(body.directories) ? body.directories : null,
+      });
+      return json(res, 200, out);
+    } catch (err) {
+      return json(res, 500, { error: err.code || "error", message: String(err.message || err) });
+    }
+  }
+
+  if (url.pathname === "/api/skills/apply" && req.method === "POST") {
+    try {
+      return json(res, 200, skillsHub.applyAll());
+    } catch (err) {
+      return json(res, 500, { error: err.code || "error", message: String(err.message || err) });
+    }
+  }
+
+  if (url.pathname === "/api/skills/manifest" && req.method === "GET") {
+    return json(res, 200, skillsHub.sanitizeForSync());
   }
 
   // --- Session management (workspace-isolated) ---
