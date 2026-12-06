@@ -6,6 +6,7 @@ import {
   ExternalLink as KExternalLink,
   FolderOpen as KFolderOpen,
   Gauge as KGauge,
+  History as KHistory,
   Languages as KLanguages,
   LayoutDashboard as KLayoutDashboard,
   Monitor as KMonitor,
@@ -14,8 +15,12 @@ import {
   Pencil as KPencil,
   Play as KPlay,
   Plus as KPlus,
+  Puzzle as KPuzzle,
   Save as KSave,
   Search as KSearch,
+  Server as KServer,
+  Settings as KSettings,
+  Shield as KShield,
   Square as KSquare,
   Sun as KSun,
   Sync as KSync,
@@ -45,6 +50,7 @@ export const Download = animated(KDownload, "Download");
 export const ExternalLink = animated(KExternalLink, "ExternalLink");
 export const FolderOpen = animated(KFolderOpen, "FolderOpen");
 export const Gauge = animated(KGauge, "Gauge");
+export const History = animated(KHistory, "History");
 export const Languages = animated(KLanguages, "Languages");
 export const LayoutDashboard = animated(KLayoutDashboard, "LayoutDashboard");
 export const Monitor = animated(KMonitor, "Monitor");
@@ -53,9 +59,13 @@ export const Network = animated(KNetwork, "Network");
 export const Pencil = animated(KPencil, "Pencil");
 export const Play = animated(KPlay, "Play");
 export const Plus = animated(KPlus, "Plus");
+export const Puzzle = animated(KPuzzle, "Puzzle");
 export const RefreshCw = animated(KSync, "RefreshCw");
 export const Save = animated(KSave, "Save");
 export const Search = animated(KSearch, "Search");
+export const Server = animated(KServer, "Server");
+export const Settings = animated(KSettings, "Settings");
+export const Shield = animated(KShield, "Shield");
 export const Square = animated(KSquare, "Square");
 export const Sun = animated(KSun, "Sun");
 export const Tags = animated(KTags, "Tags");

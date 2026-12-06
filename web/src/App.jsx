@@ -8,19 +8,16 @@ import {
   LayoutDashboard,
   Monitor,
   Moon,
-  Network,
+  History,
   RefreshCw,
+  Settings,
   Sun,
-  Tags,
-  Wrench,
 } from "@/components/icons";
 import AppLogo from "@/components/AppLogo";
 import pkg from "../../package.json";
 import { HomePage } from "@/pages/HomePage";
-import { PricesPage } from "@/pages/PricesPage";
 import QuotaDetailsPage from "@/pages/QuotaDetailsPage";
-import SyncSettingsPage from "@/pages/SyncSettingsPage";
-import ToolsSettingsPage from "@/pages/ToolsSettingsPage";
+import { SettingsPage, SETTINGS_SECTIONS } from "@/pages/SettingsPage";
 import { UsageInsightsPage } from "@/pages/UsageInsightsPage";
 import { Button } from "@/components/ui/button";
 import {
@@ -173,15 +170,26 @@ export default function App() {
   const [error, setError] = useState(null);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateDialog, setUpdateDialog] = useState(false);
+  const [settingsSection, setSettingsSection] = useState(() => {
+    if (typeof window === "undefined") return "prices";
+    const hash = (window.location.hash || "").replace(/^#/, "");
+    if (SETTINGS_SECTIONS.some((s) => s.id === hash)) return hash;
+    const p = window.location.pathname || "/";
+    if (p.startsWith("/prices")) return "prices";
+    if (p.startsWith("/tools")) return "tools";
+    if (p.startsWith("/sync")) return "sync";
+    return "prices";
+  });
   const [page, setPage] = useState(() => {
     // URL is the source of truth. `/` (and unknown paths) always open 总览.
     // Do not restore the last tab from localStorage on the default homepage.
     if (typeof window !== "undefined") {
       const p = window.location.pathname || "/";
       if (p.startsWith("/quota")) return "quota";
-      if (p.startsWith("/prices")) return "prices";
-      if (p.startsWith("/tools")) return "tools";
-      if (p.startsWith("/sync")) return "sync";
+      if (p.startsWith("/prices") || p.startsWith("/tools") || p.startsWith("/sync") || p.startsWith("/settings")) {
+        return "settings";
+      }
+      if (p.startsWith("/sessions")) return "sessions";
       if (p.startsWith("/usage")) return "usage";
     }
     try {
@@ -202,27 +210,41 @@ export default function App() {
     };
   }, []);
 
-  const goPage = (next) => {
-    const PAGE_IDS = new Set(["home", "usage", "quota", "prices", "tools", "sync"]);
+  const goPage = (next, opts = {}) => {
+    const PAGE_IDS = new Set(["home", "usage", "quota", "settings", "sessions"]);
     if (!PAGE_IDS.has(next)) return;
     setPage(next);
     localStorage.setItem("kcd_page", next);
     if (typeof window !== "undefined") {
-      const path =
-        next === "quota"
-          ? "/quota"
-          : next === "prices"
-            ? "/prices"
-            : next === "tools"
-              ? "/tools"
-              : next === "sync"
-                ? "/sync"
-                : next === "usage"
-                  ? "/usage"
-                  : "/";
+      let path = "/";
+      if (next === "quota") path = "/quota";
+      else if (next === "usage") path = "/usage";
+      else if (next === "sessions") path = "/sessions";
+      else if (next === "settings") {
+        const sec =
+          opts.section && SETTINGS_SECTIONS.some((s) => s.id === opts.section)
+            ? opts.section
+            : settingsSection || "prices";
+        setSettingsSection(sec);
+        path = `/settings#${sec}`;
+      }
       window.history.replaceState({}, "", path);
     }
   };
+
+  // Legacy bookmarks: /prices /tools /sync → /settings#…
+  useEffect(() => {
+    if (typeof window === "undefined" || page !== "settings") return;
+    const p = window.location.pathname || "/";
+    let sec = settingsSection;
+    if (p.startsWith("/prices")) sec = "prices";
+    else if (p.startsWith("/tools")) sec = "tools";
+    else if (p.startsWith("/sync")) sec = "sync";
+    if (p.startsWith("/prices") || p.startsWith("/tools") || p.startsWith("/sync")) {
+      setSettingsSection(sec);
+      window.history.replaceState({}, "", `/settings#${sec}`);
+    }
+  }, [page, settingsSection]);
 
   const loadSummary = useCallback(
     async (opts = {}) => {
@@ -420,30 +442,21 @@ export default function App() {
             </Button>
             <Button
               size="sm"
-              variant={page === "prices" ? "default" : "ghost"}
+              variant={page === "sessions" ? "default" : "ghost"}
               className="gap-1.5"
-              onClick={() => goPage("prices")}
+              onClick={() => goPage("sessions")}
             >
-              <Tags className="h-3.5 w-3.5" aria-hidden />
-              {t("navPrices")}
+              <History className="h-3.5 w-3.5" aria-hidden />
+              {t("navSessions")}
             </Button>
             <Button
               size="sm"
-              variant={page === "tools" ? "default" : "ghost"}
+              variant={page === "settings" ? "default" : "ghost"}
               className="gap-1.5"
-              onClick={() => goPage("tools")}
+              onClick={() => goPage("settings")}
             >
-              <Wrench className="h-3.5 w-3.5" aria-hidden />
-              {t("navTools")}
-            </Button>
-            <Button
-              size="sm"
-              variant={page === "sync" ? "default" : "ghost"}
-              className="gap-1.5"
-              onClick={() => goPage("sync")}
-            >
-              <Network className="h-3.5 w-3.5" aria-hidden />
-              {t("navSync")}
+              <Settings className="h-3.5 w-3.5" aria-hidden />
+              {t("navSettings")}
             </Button>
           </div>
           <Select value={locale} onValueChange={changeLocale}>
@@ -527,14 +540,18 @@ export default function App() {
           />
         ) : null}
 
-        {page === "prices" ? <PricesPage t={t} locale={locale} onSaved={handlePricingSaved} /> : null}
-
-        {page === "tools" ? (
-          <ToolsSettingsPage t={t} onSaved={applySavedSettings} />
+        {page === "settings" ? (
+          <SettingsPage
+            t={t}
+            section={settingsSection}
+            onSectionChange={setSettingsSection}
+          />
         ) : null}
 
-        {page === "sync" ? (
-          <SyncSettingsPage t={t} locale={locale} onSaved={handleSyncSaved} onSynced={handleSyncSaved} />
+        {page === "sessions" ? (
+          <div className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground">
+            {t("sessionsPlaceholder")}
+          </div>
         ) : null}
 
         {page === "usage" ? (
