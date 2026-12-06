@@ -197,6 +197,7 @@ export default function App() {
       if (p.startsWith("/mcp")) return "mcp";
       if (p.startsWith("/skills")) return "skills";
       if (p.startsWith("/sessions")) return "sessions";
+      // /sessions/detail handled inside SessionsPage via query string
       if (p.startsWith("/usage")) return "usage";
     }
     try {
@@ -599,7 +600,14 @@ export default function App() {
           />
         ) : null}
 
-        {page === "sessions" ? <SessionsPage t={t} locale={locale} settings={settings} /> : null}
+        {page === "sessions" ? (
+          <SessionsPage
+            t={t}
+            locale={locale}
+            settings={settings}
+            onBackToList={() => goPage("sessions")}
+          />
+        ) : null}
 
         {page === "usage" ? (
           <UsageInsightsPage
