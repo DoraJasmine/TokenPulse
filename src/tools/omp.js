@@ -4,6 +4,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { n, emptyRecord, expandHome } = require("./base");
+const { ompDefaultHome, ompSessionsRoot } = require("../tool-roots");
 const { scanFilesWithBuckets } = require("./file-scan");
 const { bucketFromRecords } = require("../buckets");
 const { costForUsage } = require("../pricing");
@@ -43,35 +44,14 @@ const { resolveModelIdentity } = require("../model-identity");
 /** home -> Map(file path -> { stamp, parsed, bucket, racy }) */
 const fileCaches = new Map();
 
-/** Directory holding the session buckets for a resolved agent home. */
-function sessionsRoot(home) {
-  const primary = path.join(home, "sessions");
-  if (fs.existsSync(primary)) return primary;
-  // XDG-migrated installs keep config in <agent> but data under XDG_DATA_HOME.
-  const xdg = process.env.XDG_DATA_HOME && process.env.XDG_DATA_HOME.trim();
-  if (xdg) {
-    const alt = path.join(path.resolve(expandHome(xdg)), "omp", "sessions");
-    if (fs.existsSync(alt)) return alt;
-  }
-  return primary;
-}
+const sessionsRoot = ompSessionsRoot;
 
 const tool = {
   id: "omp",
   label: "Oh My Pi",
 
   defaultHome() {
-    if (process.env.PI_CODING_AGENT_DIR && process.env.PI_CODING_AGENT_DIR.trim()) {
-      return path.resolve(expandHome(process.env.PI_CODING_AGENT_DIR.trim()));
-    }
-    const configDir =
-      (process.env.PI_CONFIG_DIR && process.env.PI_CONFIG_DIR.trim()) || ".omp";
-    const primary = path.join(os.homedir(), configDir, "agent");
-    if (fs.existsSync(sessionsRoot(primary))) return primary;
-    // Installs from before the .pi -> .omp rename (and upstream Pi itself).
-    const legacy = path.join(os.homedir(), ".pi", "agent");
-    if (fs.existsSync(sessionsRoot(legacy))) return legacy;
-    return primary;
+    return ompDefaultHome();
   },
 
   isAvailable(home) {

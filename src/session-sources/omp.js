@@ -2,7 +2,12 @@
 
 const fs = require("fs");
 const path = require("path");
-const ompTool = require("../tools/omp");
+const {
+  ompDefaultHome,
+  ompSessionsRoot,
+  listFilesBySuffix,
+  normalizeEpochMs: parseTimestamp,
+} = require("../tool-roots");
 const {
   normalizeProjectPath,
   cleanUserPromptText,
@@ -20,41 +25,16 @@ const label = "Oh My Pi";
 const fileMetaCache = new Map();
 
 function defaultHome() {
-  return ompTool.defaultHome();
+  return ompDefaultHome();
 }
 
 function defaultRoot(home) {
   const base = home ? path.resolve(home) : defaultHome();
-  return ompTool.sessionsRoot(base);
+  return ompSessionsRoot(base);
 }
 
 function isAvailable(home) {
   return fs.existsSync(defaultRoot(home));
-}
-
-function listJsonlFiles(dir, out = []) {
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const ent of entries) {
-    const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) {
-      listJsonlFiles(full, out);
-    } else if (ent.isFile() && ent.name.endsWith(".jsonl")) {
-      out.push(full);
-    }
-  }
-  return out;
-}
-
-function parseTimestamp(val) {
-  const x = Number(val);
-  if (Number.isFinite(x) && x > 0) return Math.floor(x < 1e12 ? x * 1000 : x);
-  const p = Date.parse(val);
-  return Number.isFinite(p) && p > 0 ? p : null;
 }
 
 function extractText(content) {
@@ -176,7 +156,7 @@ function list(options = {}) {
   }
 
   const byId = new Map();
-  for (const filePath of listJsonlFiles(root)) {
+  for (const filePath of listFilesBySuffix(root, [".jsonl"])) {
     let st;
     try {
       st = fs.statSync(filePath);

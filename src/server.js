@@ -2089,12 +2089,12 @@ function main() {
     process.exit(0);
   }
   try {
-    if (!fs.existsSync(mcpHub.defaultHubPath())) mcpHub.importFromApps();
+    mcpHub.ensureInitialized();
   } catch {
     /* non-fatal hub bootstrap */
   }
   try {
-    if (!fs.existsSync(skillsHub.defaultHubPath())) skillsHub.importUnmanaged();
+    skillsHub.ensureInitialized();
   } catch {
     /* non-fatal hub bootstrap */
   }

@@ -2,7 +2,15 @@
 
 const fs = require("fs");
 const path = require("path");
-const antigravityTool = require("../tools/antigravity");
+const {
+  geminiRoot,
+  antigravityLocalHomes,
+  firstWorkspaceUriToPath,
+  normalizeEpochMs: parseTimestamp,
+  createCopiedDbReader,
+} = require("../tool-roots");
+
+const dbReader = createCopiedDbReader("doramonitor-ag-sess-");
 const {
   normalizeProjectPath,
   cleanUserPromptText,
@@ -22,7 +30,7 @@ const summaryCache = new Map();
 const transcriptMetaCache = new Map();
 
 function defaultHome() {
-  return antigravityTool.geminiRoot();
+  return geminiRoot();
 }
 
 function resolveCandidateHomes(homeOverride) {
@@ -56,24 +64,10 @@ function resolveCandidateHomes(homeOverride) {
     }
     return out;
   }
-  for (const item of antigravityTool.allHomes()) {
-    add(item.home);
+  for (const h of antigravityLocalHomes()) {
+    add(h);
   }
   return out;
-}
-
-function parseTimestamp(val) {
-  if (val == null) return null;
-  if (typeof val === "number") {
-    return Number.isFinite(val) && val > 0
-      ? Math.floor(val < 1e12 ? val * 1000 : val)
-      : null;
-  }
-  const s = String(val).trim();
-  if (!s) return null;
-  const iso = s.includes(" ") && !s.includes("T") ? s.replace(" ", "T") : s;
-  const parsed = Date.parse(iso);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
 function dbSignature(dbPath) {
@@ -107,7 +101,7 @@ function readSummaryRows(homeDir) {
 
   let db;
   try {
-    db = antigravityTool.openConversation(dbPath);
+    db = dbReader.openDb(dbPath);
     if (!db) return [];
     const raw = db
       .prepare(
@@ -124,7 +118,7 @@ function readSummaryRows(homeDir) {
       const cid = String(row.conversation_id || "").trim();
       if (!cid) continue;
       const projectPath = normalizeProjectPath(
-        antigravityTool.firstWorkspacePath(row.workspace_uris)
+        firstWorkspaceUriToPath(row.workspace_uris)
       );
       const transcriptPath = path.join(
         homeDir,
@@ -165,7 +159,7 @@ function readSummaryRows(homeDir) {
         db.close();
       } catch {}
     }
-    antigravityTool.clearCopiedDbs();
+    dbReader.clearCopiedDbs();
   }
 }
 

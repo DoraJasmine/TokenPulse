@@ -2,7 +2,12 @@
 
 const fs = require("fs");
 const path = require("path");
-const dshTool = require("../tools/dsh");
+const {
+  dshDefaultHome,
+  decompressMultiFrame,
+  listFilesBySuffix,
+  normalizeEpochMs: dshTimeMs,
+} = require("../tool-roots");
 const {
   normalizeProjectPath,
   cleanUserPromptText,
@@ -27,7 +32,7 @@ try {
 const fileMetaCache = new Map();
 
 function defaultHome() {
-  return dshTool.defaultHome();
+  return dshDefaultHome();
 }
 
 function defaultRoot(home) {
@@ -43,7 +48,7 @@ function readTranscriptText(filePath) {
   const buf = fs.readFileSync(filePath);
   if (filePath.endsWith(".zstd")) {
     if (!fzstdDecompress) return "";
-    return dshTool.decompressMultiFrame(fzstdDecompress, buf);
+    return decompressMultiFrame(fzstdDecompress, buf);
   }
   return buf.toString("utf8");
 }
@@ -111,7 +116,7 @@ function parseTranscriptMeta(filePath, st) {
     if (obj.type === "session") {
       if (obj.id) sessionId = String(obj.id);
       if (obj.cwd && !projectPath) projectPath = normalizeProjectPath(obj.cwd);
-      const t = dshTool.dshTimeMs(obj.createdAt || obj.time);
+      const t = dshTimeMs(obj.createdAt || obj.time);
       if (t != null) createdAtMs = t;
       continue;
     }
@@ -122,7 +127,7 @@ function parseTranscriptMeta(filePath, st) {
       continue;
     }
 
-    const msgTime = dshTool.dshTimeMs(obj.time);
+    const msgTime = dshTimeMs(obj.time);
     if (obj.type === "user/message") {
       const cleaned = parseDshUserMessage(obj);
       if (!cleaned) continue;
@@ -183,7 +188,7 @@ function list(options = {}) {
   }
 
   const byId = new Map();
-  for (const filePath of dshTool.listTranscriptFiles(root)) {
+  for (const filePath of listFilesBySuffix(root, [".jsonl.zstd", ".jsonl"])) {
     let st;
     try {
       st = fs.statSync(filePath);
@@ -282,7 +287,7 @@ function preview(options = {}) {
       continue;
     }
     if (!obj || typeof obj !== "object") continue;
-    const tMs = dshTool.dshTimeMs(obj.time);
+    const tMs = dshTimeMs(obj.time);
     const timeIso = tMs != null ? new Date(tMs).toISOString() : null;
 
     if (obj.type === "user/message") {

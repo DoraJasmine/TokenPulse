@@ -438,6 +438,11 @@ function createSkillsHub(options = {}) {
     return importFromPath(sourceDir, { directory, apply: false });
   }
 
+  function ensureInitialized() {
+    if (fs.existsSync(hubPath)) return null;
+    return importUnmanaged();
+  }
+
   return {
     hubPath,
     ssotDir,
@@ -445,6 +450,7 @@ function createSkillsHub(options = {}) {
     upsert,
     remove,
     importUnmanaged,
+    ensureInitialized,
     importFromPath,
     setSyncMethod,
     applyAll,
@@ -465,6 +471,7 @@ module.exports = {
   upsert: (...args) => defaultHub.upsert(...args),
   remove: (...args) => defaultHub.remove(...args),
   importUnmanaged: (...args) => defaultHub.importUnmanaged(...args),
+  ensureInitialized: (...args) => defaultHub.ensureInitialized(...args),
   importFromPath: (...args) => defaultHub.importFromPath(...args),
   setSyncMethod: (...args) => defaultHub.setSyncMethod(...args),
   applyAll: (...args) => defaultHub.applyAll(...args),

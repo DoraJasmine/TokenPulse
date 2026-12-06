@@ -291,6 +291,11 @@ function createHub(options = {}) {
     };
   }
 
+  function ensureInitialized() {
+    if (fs.existsSync(hubPath)) return null;
+    return importFromApps();
+  }
+
   return {
     hubPath,
     list,
@@ -298,6 +303,7 @@ function createHub(options = {}) {
     upsert,
     remove,
     importFromApps,
+    ensureInitialized,
     applyAll,
     sanitizeForSync,
     adapters,
@@ -315,6 +321,7 @@ module.exports = {
   upsert: (...args) => defaultHub.upsert(...args),
   remove: (...args) => defaultHub.remove(...args),
   importFromApps: (...args) => defaultHub.importFromApps(...args),
+  ensureInitialized: (...args) => defaultHub.ensureInitialized(...args),
   applyAll: (...args) => defaultHub.applyAll(...args),
   sanitizeForSync: (...args) => defaultHub.sanitizeForSync(...args),
 };

@@ -159,7 +159,6 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
 
   const streamRef = useRef(null);
   const msgRefs = useRef(new Map());
-  const listCacheRef = useRef(new Map());
 
   const visibilityDevice = device === "local" ? "local" : device;
   const selectedPeerMeta = useMemo(
@@ -171,22 +170,13 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
   );
 
   const reload = useCallback(async (forceRefresh = false) => {
-    const cacheKey = `${device}::${status}`;
-    const cached = !forceRefresh ? listCacheRef.current.get(cacheKey) : null;
-    if (cached) {
-      setPeers(cached.peers);
-      setSources(cached.sources);
-      setWorkspaces(cached.workspaces);
-      setSessions(cached.sessions);
-      return;
-    }
-
     setBusy(true);
     setError(null);
     try {
+      const refresh = Boolean(forceRefresh);
       const [src, peerPayload] = await Promise.all([
-        fetchSessionSources().catch(() => ({ sources: [] })),
-        fetchSessionPeers().catch(() => ({ peers: [] })),
+        fetchSessionSources(refresh).catch(() => ({ sources: [] })),
+        fetchSessionPeers(refresh).catch(() => ({ peers: [] })),
       ]);
       const peerList = peerPayload.peers || [];
       setPeers(peerList);
@@ -201,19 +191,10 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
 
       // Fetch all tools for (device, status) so dropdown tool counts stay exact
       // and switching tool filter in the dropdown is instantaneous.
-      const list = await fetchSessions(null, status, null, null, device, Boolean(forceRefresh));
-      const nextSources = list.sources || src.sources || [];
-      const nextWorkspaces = list.workspaces || [];
-      const nextSessions = list.sessions || [];
-      setSources(nextSources);
-      setWorkspaces(nextWorkspaces);
-      setSessions(nextSessions);
-      listCacheRef.current.set(cacheKey, {
-        peers: peerList,
-        sources: nextSources,
-        workspaces: nextWorkspaces,
-        sessions: nextSessions,
-      });
+      const list = await fetchSessions(null, status, null, null, device, refresh);
+      setSources(list.sources || src.sources || []);
+      setWorkspaces(list.workspaces || []);
+      setSessions(list.sessions || []);
     } catch (e) {
       setError(e?.message || String(e));
       setSessions([]);
@@ -374,7 +355,6 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
       } else {
         await archiveSession(null, row.workspaceId, row.id, row.tool);
       }
-      listCacheRef.current.clear();
       await reload(true);
     } catch (err) {
       setError(err?.message || String(err));
@@ -390,7 +370,6 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
     try {
       setBusy(true);
       await deleteSession(null, row.workspaceId, row.id, row.status, row.tool);
-      listCacheRef.current.clear();
       await reload(true);
     } catch (err) {
       setError(err?.message || String(err));

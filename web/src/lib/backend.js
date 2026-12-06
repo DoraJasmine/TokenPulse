@@ -380,9 +380,28 @@ export async function applyConfigManifest(device) {
   });
 }
 
+const SESSION_CACHE_TTL_MS = 60 * 1000;
+const sessionListCache = new Map();
+let sessionSourcesCache = null;
+let sessionPeersCache = null;
+
+export function invalidateSessionCache() {
+  sessionListCache.clear();
+  sessionSourcesCache = null;
+}
+
 /** GET /api/sessions/sources — available session tools */
-export async function fetchSessionSources() {
-  return httpJson("/api/sessions/sources");
+export async function fetchSessionSources(refresh = false) {
+  if (
+    !refresh &&
+    sessionSourcesCache &&
+    Date.now() - sessionSourcesCache.at < SESSION_CACHE_TTL_MS
+  ) {
+    return sessionSourcesCache.data;
+  }
+  const data = await httpJson("/api/sessions/sources");
+  sessionSourcesCache = { at: Date.now(), data };
+  return data;
 }
 
 /** GET /api/sessions — unified multi-tool list (`tool` / `device` optional) */
@@ -394,43 +413,72 @@ export async function fetchSessions(
   device = "local",
   refresh = false
 ) {
+  const canCache = !refresh && !workspace && !tool;
+  const cacheKey = canCache
+    ? `${home || ""}::${status || "active"}::${device || "local"}`
+    : null;
+  if (cacheKey) {
+    const hit = sessionListCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < SESSION_CACHE_TTL_MS) {
+      return hit.data;
+    }
+  }
   const invoke = await getInvoke();
+  let data;
   if (invoke) {
-    return invoke("list_sessions", {
+    data = await invoke("list_sessions", {
       homeOverride: home || null,
       status: status || "active",
       workspace: workspace || null,
       tool: tool || null,
       device: device || "local",
     });
+  } else {
+    const qs = withHome({ status }, home);
+    if (workspace) qs.set("workspace", workspace);
+    if (tool) qs.set("tool", tool);
+    if (device && device !== "local") qs.set("device", device);
+    if (refresh) qs.set("refresh", "1");
+    data = await httpJson(`/api/sessions?${qs.toString()}`);
   }
-  const qs = withHome({ status }, home);
-  if (workspace) qs.set("workspace", workspace);
-  if (tool) qs.set("tool", tool);
-  if (device && device !== "local") qs.set("device", device);
-  if (refresh) qs.set("refresh", "1");
-  return httpJson(`/api/sessions?${qs.toString()}`);
+  if (cacheKey) {
+    sessionListCache.set(cacheKey, { at: Date.now(), data });
+  }
+  return data;
 }
 
 /** GET /api/sessions/peers — configured peer session nodes */
-export async function fetchSessionPeers() {
-  return httpJson("/api/sessions/peers");
+export async function fetchSessionPeers(refresh = false) {
+  if (
+    !refresh &&
+    sessionPeersCache &&
+    Date.now() - sessionPeersCache.at < SESSION_CACHE_TTL_MS
+  ) {
+    return sessionPeersCache.data;
+  }
+  const data = await httpJson("/api/sessions/peers");
+  sessionPeersCache = { at: Date.now(), data };
+  return data;
 }
 
 async function sessionPost(webPath, command, home, body) {
   const invoke = await getInvoke();
+  let res;
   if (invoke) {
-    return invoke(command, {
+    res = await invoke(command, {
       homeOverride: home || null,
       ...body,
     });
+  } else {
+    const qs = withHome({}, home);
+    res = await httpJson(`/api/sessions/${webPath}?${qs.toString()}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
   }
-  const qs = withHome({}, home);
-  return httpJson(`/api/sessions/${webPath}?${qs.toString()}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  invalidateSessionCache();
+  return res;
 }
 
 export async function archiveSession(home, workspaceId, sessionId, tool = "kimi-code") {
@@ -461,20 +509,24 @@ export async function deleteSession(home, workspaceId, sessionId, status, tool =
 
 export async function deleteWorkspace(home, workspaceId) {
   const invoke = await getInvoke();
+  let res;
   if (invoke) {
-    return invoke("delete_workspace", {
+    res = await invoke("delete_workspace", {
       homeOverride: home || null,
       workspaceId,
       confirm: true,
       force: null,
     });
+  } else {
+    const qs = withHome({}, home);
+    res = await httpJson(`/api/workspaces/delete?${qs.toString()}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceId, confirm: true }),
+    });
   }
-  const qs = withHome({}, home);
-  return httpJson(`/api/workspaces/delete?${qs.toString()}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspaceId, confirm: true }),
-  });
+  invalidateSessionCache();
+  return res;
 }
 
 /** GET /api/sessions/preview — unified preview (`tool` defaults to kimi-code) */

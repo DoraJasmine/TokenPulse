@@ -4,6 +4,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { n, openReadOnly, emptyRecord, expandHome } = require("./base");
+const { zcodeDefaultHome } = require("../tool-roots");
 const { costForUsage } = require("../pricing");
 const { loadSettings } = require("../settings");
 
@@ -85,12 +86,7 @@ const tool = {
   label: "ZCode",
 
   defaultHome() {
-    if (process.env.ZCODE_HOME && process.env.ZCODE_HOME.trim()) {
-      return path.resolve(
-        expandHome(process.env.ZCODE_HOME.trim())
-      );
-    }
-    return path.join(os.homedir(), ".zcode");
+    return zcodeDefaultHome();
   },
 
   isAvailable(home) {

@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const { openReadOnly } = require("../tools/base");
-const zcodeTool = require("../tools/zcode");
+const { zcodeDefaultHome, normalizeEpochMs } = require("../tool-roots");
 const {
   normalizeProjectPath,
   cleanUserPromptText,
@@ -21,7 +21,7 @@ const label = "ZCode";
 const dbListCache = new Map();
 
 function defaultHome() {
-  return zcodeTool.defaultHome();
+  return zcodeDefaultHome();
 }
 
 function defaultDbPath(home) {
@@ -54,12 +54,6 @@ function parseJsonSafe(raw) {
   } catch {
     return null;
   }
-}
-
-function normalizeEpochMs(val) {
-  const n = Number(val);
-  if (!Number.isFinite(n) || n <= 0) return null;
-  return n < 1e11 ? Math.floor(n * 1000) : Math.floor(n);
 }
 
 function readAllSessions(home) {

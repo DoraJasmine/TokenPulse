@@ -7,6 +7,17 @@ const { n, emptyRecord, expandHome, openReadOnly } = require("./base");
 const { costForUsage } = require("../pricing");
 const { loadSettings } = require("../settings");
 const { varintField, dataField, timestampMs, durationMs } = require("./protobuf-lite");
+const {
+  ANTIGRAVITY_FLAVORS: FLAVORS,
+  geminiRoot,
+  wslHomes,
+  firstWorkspaceUriToPath: firstWorkspacePath,
+  createCopiedDbReader,
+} = require("../tool-roots");
+
+const agDbReader = createCopiedDbReader("doramonitor-agy-");
+const openConversation = agDbReader.openDb;
+const clearCopiedDbs = agDbReader.clearCopiedDbs;
 
 /**
  * Google Antigravity tool adapter — ONE tool that aggregates every local
@@ -66,16 +77,7 @@ const { varintField, dataField, timestampMs, durationMs } = require("./protobuf-
  * Antigravity OAuth against remote internal endpoints (see docs/tools.md).
  */
 
-const FLAVORS = ["antigravity", "antigravity-cli"];
-
 // --- data roots -----------------------------------------------------------
-
-function geminiRoot() {
-  if (process.env.GEMINI_CLI_HOME && process.env.GEMINI_CLI_HOME.trim()) {
-    return path.resolve(expandHome(process.env.GEMINI_CLI_HOME.trim()));
-  }
-  return path.join(os.homedir(), ".gemini");
-}
 
 /**
  * Every readable Antigravity home. The two env overrides pin ONE explicit
@@ -173,104 +175,6 @@ function allHomes(aggregateHome) {
   return allHomesWithStatus(aggregateHome).homes;
 }
 
-/** Installed WSL distributions, read from the registry (Windows only). */
-function wslDistributions() {
-  if (process.platform !== "win32") return [];
-  try {
-    const { execFileSync } = require("child_process");
-    // reg.exe lists the subkey names; each holds a DistributionName value.
-    const out = execFileSync(
-      "reg.exe",
-      ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss", "/s", "/v", "DistributionName"],
-      { encoding: "utf8", timeout: 10_000, windowsHide: true }
-    );
-    const names = [];
-    for (const m of out.matchAll(/DistributionName\s+REG_SZ\s+(.+)\r?$/gim)) {
-      const name = m[1].trim();
-      if (name && !/^docker-desktop/i.test(name) && !/^rancher-desktop/i.test(name)) names.push(name);
-    }
-    return names;
-  } catch {
-    return [];
-  }
-}
-
-/** \\wsl.localhost\<distro>\<home> candidates: root plus every /home user. */
-function wslHomes() {
-  const homes = [];
-  for (const distro of wslDistributions()) {
-    const distroRoot = `\\\\wsl.localhost\\${distro}`;
-    const candidates = [path.join(distroRoot, "root")];
-    try {
-      const usersDir = path.join(distroRoot, "home");
-      for (const ent of fs.readdirSync(usersDir, { withFileTypes: true })) {
-        if (ent.isDirectory()) candidates.push(path.join(usersDir, ent.name));
-      }
-    } catch {
-      // A stopped or inaccessible distribution must not break local scanning.
-    }
-    for (const candidate of candidates) homes.push(candidate);
-  }
-  return homes;
-}
-
-// --- live-database fallback: copy db + -wal + -shm into temp, open the copy ---
-
-const COPIED_DBS = new Map(); // original path -> copied path
-
-function copyForRead(file) {
-  let tmp;
-  try {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "doramonitor-agy-"));
-  } catch {
-    return null;
-  }
-  const dst = path.join(tmp, "conversation.db");
-  try {
-    fs.copyFileSync(file, dst);
-    for (const ext of ["-wal", "-shm"]) {
-      try {
-        fs.copyFileSync(file + ext, dst + ext);
-      } catch {
-        // No sidecar is fine (checkpointed or closed db).
-      }
-    }
-    COPIED_DBS.set(file, dst);
-    return dst;
-  } catch {
-    return null;
-  }
-}
-
-/** Open a SQLite db read-only, copying it first when it is locked. */
-function openConversation(file) {
-  try {
-    const db = openReadOnly(file);
-    db.prepare("SELECT name FROM sqlite_master LIMIT 1").all();
-    return db;
-  } catch {
-    // fall through to the copy
-  }
-  const copied = copyForRead(file);
-  if (!copied) return null;
-  try {
-    const db = openReadOnly(copied);
-    db.prepare("SELECT name FROM sqlite_master LIMIT 1").all();
-    return db;
-  } catch {
-    return null;
-  }
-}
-
-function clearCopiedDbs() {
-  for (const p of COPIED_DBS.values()) {
-    try {
-      fs.rmSync(path.dirname(p), { recursive: true, force: true });
-    } catch {}
-  }
-  COPIED_DBS.clear();
-}
-
 // --- conversation_summaries.db: conversation_id → first workspace path ---
 
 function readSummaries(dbPath) {
@@ -297,29 +201,6 @@ function readSummaries(dbPath) {
     } catch {}
   }
   return out;
-}
-
-function firstWorkspacePath(workspaceUris) {
-  if (!workspaceUris) return null;
-  let arr;
-  try {
-    arr = JSON.parse(String(workspaceUris));
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(arr) || !arr.length) return null;
-  const uri = String(arr[0] || "");
-  const m = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(uri);
-  if (!m) return null;
-  let decoded;
-  try {
-    decoded = decodeURIComponent(m[1]);
-  } catch {
-    decoded = m[1];
-  }
-  // Windows file URIs arrive as /d%3A/... → /d:/... — strip the leading slash
-  // before a drive letter so the project label is a real path.
-  return decoded.replace(/^\/([a-zA-Z]:)/, "$1");
 }
 
 // --- model naming (ported from BrimDeck's AntigravityUsage.Name) ---

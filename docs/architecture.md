@@ -15,7 +15,6 @@
  │  Antigravity      ~/.gemini/{antigravity,antigravity-cli}/conversations │
  │  dsh              ~/.dsh/sessions/**  (.jsonl.zstd 多帧)               │
  │  Cursor           cursor.com 账号用量接口（登录态解密，仅 Win）         │
- │  MiniMax Code     ~/.minimax/v2/sqlite/runtime-state.sqlite（只读）   │
  └──────────────────────────────┬────────────────────────────────────────┘
                                 │ tools/*.scan(home)  只读元数据
                                 ▼
@@ -78,15 +77,20 @@
 | `server.js` | ~730 | HTTP 服务：全部 `/api/*` 端点（契约清单见 [api.md](./api.md)）、静态托管、SPA 回退、gzip、安全防护 |
 | `collect.js` | ~130 | 采集调度：15s TTL 增量缓存、文件戳探测、单 provider 故障隔离 |
 | `tools/index.js` | ~140 | 工具注册表、可用性探测、增量缓存用的源文件清单 |
-| `tools/base.js` | ~170 | 共享基础：记录形状、工具元数据、home 展开、SQLite 后端 |
+| `tools/base.js` | ~155 | 共享基础：记录形状、工具元数据、home 展开、SQLite 后端 |
+| `tool-roots.js` | ~180 | 纯底层工具目录探测、锁库副本只读打开、多帧 zstd 解压与时间戳归一化（供 `tools/` 与 `session-sources/` 向下复用） |
 | `tools/kimi-code.js` | ~240 | Kimi Code：wire.jsonl 解析、fork 去重、tool.call 事件 |
 | `tools/zcode.js` | ~140 | ZCode：SQLite `model_usage` 表 → 记录 |
-| `tools/minimax-code.js` | ~180 | MiniMax Code：`local_runtime_token_usage` 逐请求，不含额度 |
 | `tools/codex.js` | ~310 | Codex：rollout 文件（含 zst）、response_id 去重、rate_limits 快照 |
 | `tools/claude-code.js` | ~170 | Claude Code：projects/*.jsonl、message.id 去重 |
 | `tools/dsh.js` | ~230 | dsh：多帧 zstd、session 头、message.id 去重 |
+| `tools/omp.js` | ~270 | Oh My Pi：`~/.omp/agent/sessions/**` JSONL 解析 |
 | `tools/cursor.js` / `cursor-usage.js` | ~460 | Cursor：DPAPI 解密登录态、`cursor.com` 每日账号用量接口、异步缓存刷新 |
-| `tools/antigravity.js` / `protobuf-lite.js` | ~630 | Antigravity：SQLite 只读/锁库副本、protobuf 解码、App/CLI/WSL 聚合与对端去重 |
+| `tools/antigravity.js` / `protobuf-lite.js` | ~530 | Antigravity：SQLite 只读/锁库副本、protobuf 解码、App/CLI/WSL 聚合与对端去重 |
+| `mcp-hub.js` / `mcp/*` | ~900 | MCP 中心注册表（SSOT）、9 工具配置适配器、校验与初始化 |
+| `skills-hub.js` / `skills/*` | ~750 | Skills 中心库（SSOT）、9 工具同步、前置元信息与仓库来源解析 |
+| `session-sources/*` | ~1100 | 7 工具统一会话列表/预览、Harness 注入清洗、单文件缓存与 30s 聚合快照缓存 |
+| `config-manifest-sync.js` / `session-peer.js` | ~600 | 跨设备 MCP/Skills 脱敏清单同步与会话/Hub 只读代理 |
 | `antigravity-quota.js` | ~280 | Antigravity 本机 hub RPC 额度（CSRF + GetUserStatus / RetrieveUserQuotaSummary）；Gemini 窗供估算 |
 | `aggregate.js` | ~420 | 范围过滤、模型分组、每日趋势（top6+others）、热力图、工具聚合 |
 | `summary-service.js` | ~90 | `/api/summary` 聚合服务（整理层）：`ensureAggregates` + 价目指纹缓存；`server.js` 只编排 |

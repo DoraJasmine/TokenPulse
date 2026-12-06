@@ -4,6 +4,12 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { n, emptyRecord, expandHome } = require("./base");
+const {
+  dshDefaultHome,
+  decompressMultiFrame,
+  listFilesBySuffix,
+  normalizeEpochMs: dshTimeMs,
+} = require("../tool-roots");
 const { scanFilesWithBuckets } = require("./file-scan");
 const { bucketFromRecords } = require("../buckets");
 const { costForUsage } = require("../pricing");
@@ -48,10 +54,7 @@ const tool = {
   label: "dsh",
 
   defaultHome() {
-    if (process.env.DSH_HOME && process.env.DSH_HOME.trim()) {
-      return path.resolve(expandHome(process.env.DSH_HOME.trim()));
-    }
-    return path.join(os.homedir(), ".dsh");
+    return dshDefaultHome();
   },
 
   isAvailable(home) {
@@ -264,24 +267,6 @@ function parseTranscriptFile(file, Decompress, settings) {
   return parsed;
 }
 
-/** Decode a (possibly multi-frame) zstd buffer to utf8 text via fzstd. */
-function decompressMultiFrame(Decompress, buf) {
-  const chunks = [];
-  const d = new Decompress((chunk) => chunks.push(chunk));
-  d.push(buf, true);
-  return Buffer.concat(
-    chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))
-  ).toString("utf8");
-}
-
-/** Epoch-ms or ISO timestamp → ms, null when unusable. */
-function dshTimeMs(val) {
-  const x = Number(val);
-  if (Number.isFinite(x) && x > 0) return Math.floor(x < 1e12 ? x * 1000 : x);
-  const p = Date.parse(val);
-  return Number.isFinite(p) && p > 0 ? p : null;
-}
-
 /** Earliest stream entry timestamp — the first output token proxy. */
 function streamFirstTokenMs(stream) {
   if (!Array.isArray(stream)) return null;
@@ -297,27 +282,7 @@ function streamFirstTokenMs(stream) {
 }
 
 function listTranscriptFiles(root) {
-  const out = [];
-  walk(root, out);
-  return out;
-}
-
-function walk(dir, out) {
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return;
-  }
-  for (const ent of entries) {
-    const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) {
-      if (ent.name === "node_modules") continue;
-      walk(full, out);
-    } else if (ent.isFile() && (ent.name.endsWith(".jsonl.zstd") || ent.name.endsWith(".jsonl"))) {
-      out.push(full);
-    }
-  }
+  return listFilesBySuffix(root, [".jsonl.zstd", ".jsonl"]);
 }
 
 tool.decompressMultiFrame = decompressMultiFrame;
