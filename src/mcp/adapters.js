@@ -692,11 +692,113 @@ function readMcpMapFromFile(filePath, format = "auto") {
   }
 }
 
+function projectMcpTargets(projectDir) {
+  return [
+    { appId: "claude-code", file: path.join(projectDir, ".mcp.json"), fmt: "json", rootKey: "mcpServers" },
+    { appId: "cursor", file: path.join(projectDir, ".cursor", "mcp.json"), fmt: "json", rootKey: "mcpServers" },
+    { appId: "vscode", file: path.join(projectDir, ".vscode", "mcp.json"), fmt: "json", rootKey: "servers" },
+    { appId: "codex", file: path.join(projectDir, ".codex", "config.toml"), fmt: "toml" },
+    { appId: "gemini", file: path.join(projectDir, ".gemini", "settings.json"), fmt: "json", rootKey: "mcpServers" },
+    { appId: "kimi-code", file: path.join(projectDir, ".kimi-code", "mcp.json"), fmt: "json", rootKey: "mcpServers" },
+    { appId: "dsh", file: path.join(projectDir, ".dsh", "mcp.json"), fmt: "json", rootKey: "mcpServers" },
+    { appId: "omp", file: path.join(projectDir, ".omp", "agent", "mcp.json"), fmt: "json", rootKey: "mcpServers" },
+    { appId: "zcode", file: path.join(projectDir, ".zcode", "cli", "config.json"), fmt: "zcode" },
+    {
+      appId: "antigravity",
+      file: path.join(projectDir, ".gemini", "antigravity", "mcp_config.json"),
+      fmt: "antigravity",
+    },
+  ];
+}
+
+function writeProjectMcpEntry(target, serverId, specOrNull) {
+  const filePath = target.file;
+  if (!specOrNull && !fs.existsSync(filePath)) return { skipped: true };
+
+  if (target.fmt === "toml") {
+    let doc = {};
+    if (fs.existsSync(filePath)) {
+      const text = fs.readFileSync(filePath, "utf8");
+      if (text.trim()) doc = structuredClone(parseToml(text));
+    }
+    if (!doc.mcp_servers || typeof doc.mcp_servers !== "object" || Array.isArray(doc.mcp_servers)) {
+      doc.mcp_servers = {};
+    }
+    if (specOrNull) {
+      const check = validateServerSpec(specOrNull);
+      if (!check.ok) {
+        const err = new Error(check.error);
+        err.code = "mcp_validation";
+        throw err;
+      }
+      doc.mcp_servers[serverId] = jsonToCodexEntry(specOrNull);
+    } else {
+      delete doc.mcp_servers[serverId];
+    }
+    const body = stringifyToml(doc);
+    atomicWriteText(filePath, body === "" ? "" : `${body}\n`);
+    return { ok: true };
+  }
+
+  let doc = {};
+  if (fs.existsSync(filePath)) {
+    doc = readJsonObject(filePath, { missing: {} });
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) doc = {};
+
+  if (target.fmt === "zcode") {
+    if (!doc.mcp || typeof doc.mcp !== "object" || Array.isArray(doc.mcp)) doc.mcp = {};
+    if (!doc.mcp.servers || typeof doc.mcp.servers !== "object" || Array.isArray(doc.mcp.servers)) {
+      doc.mcp.servers = {};
+    }
+    if (specOrNull) {
+      const cleaned = normalizeNativeMcpSpec(specOrNull);
+      const check = validateServerSpec(cleaned);
+      if (!check.ok) {
+        const err = new Error(check.error);
+        err.code = "mcp_validation";
+        throw err;
+      }
+      doc.mcp.servers[serverId] = { ...cleaned, enabled: true };
+    } else {
+      delete doc.mcp.servers[serverId];
+    }
+    atomicWriteJson(filePath, doc);
+    return { ok: true };
+  }
+
+  const rootKey = target.rootKey || "mcpServers";
+  if (!doc[rootKey] || typeof doc[rootKey] !== "object" || Array.isArray(doc[rootKey])) {
+    doc[rootKey] = {};
+  }
+  if (specOrNull) {
+    const cleaned = normalizeNativeMcpSpec(specOrNull);
+    const check = validateServerSpec(cleaned);
+    if (!check.ok) {
+      const err = new Error(check.error);
+      err.code = "mcp_validation";
+      throw err;
+    }
+    if (target.fmt === "antigravity") {
+      delete cleaned.type;
+      doc[rootKey][serverId] = { ...cleaned, disabled: false };
+    } else {
+      doc[rootKey][serverId] = cleaned;
+    }
+  } else {
+    delete doc[rootKey][serverId];
+  }
+  atomicWriteJson(filePath, doc);
+  return { ok: true };
+}
+
 module.exports = {
   APP_META,
   emptyApps,
   createAdapters,
   readMcpMapFromFile,
+  projectMcpTargets,
+  writeProjectMcpEntry,
   claudeAdapter,
   geminiAdapter,
   kimiAdapter,

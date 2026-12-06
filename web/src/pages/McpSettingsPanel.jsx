@@ -36,13 +36,16 @@ import {
 import { isToolHidden } from "@/lib/tool-visibility";
 import { cn } from "@/lib/utils";
 
-const emptyForm = () => ({
+const emptyForm = (projects = []) => ({
   id: "",
   name: "",
   type: "stdio",
   command: "",
   argsText: "",
   url: "",
+  scope: "global",
+  projectPath: projects[0]?.path || "",
+  projectName: projects[0]?.name || "",
   apps: {},
   baseServer: null,
 });
@@ -67,6 +70,9 @@ function formFromServer(server) {
     command: spec.command || "",
     argsText: Array.isArray(spec.args) ? spec.args.join(" ") : "",
     url: spec.url || "",
+    scope: server.scope === "project" ? "project" : "global",
+    projectPath: server.projectPath || "",
+    projectName: server.projectName || "",
     apps: { ...(server.apps || {}) },
     baseServer: server,
   };
@@ -93,11 +99,14 @@ function buildPayload(form, appsMeta) {
           type: form.type,
           url: form.url.trim(),
         };
+  const scope = form.scope === "project" ? "project" : "global";
   return {
     ...(form.baseServer?.description ? { description: form.baseServer.description } : {}),
     ...(form.baseServer?.tags?.length ? { tags: form.baseServer.tags } : {}),
     id: form.id.trim(),
     name: (form.name || form.id).trim(),
+    scope,
+    ...(scope === "project" && form.projectPath ? { projectPath: form.projectPath } : {}),
     server,
     apps,
   };
@@ -111,6 +120,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
   const [apps, setApps] = useState([]);
   const [servers, setServers] = useState([]);
   const [scopedServers, setScopedServers] = useState([]);
+  const [projects, setProjects] = useState([]);
   const [peers, setPeers] = useState([]);
   const [device, setDevice] = useState("local");
   const [peerMode, setPeerMode] = useState("manifest");
@@ -140,6 +150,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
         setApps([]);
         setServers([]);
         setScopedServers([]);
+        setProjects([]);
         setReadOnly(true);
         return null;
       }
@@ -147,6 +158,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
         setApps([]);
         setServers([]);
         setScopedServers([]);
+        setProjects([]);
         setReadOnly(true);
         return null;
       }
@@ -154,7 +166,8 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
       setApps(payload.apps || []);
       setServers(payload.servers || []);
       setScopedServers(payload.scopedServers || []);
-      setReadOnly(true);
+      setProjects(payload.projects || []);
+      setReadOnly(effectiveMode === "manifest" || payload.readOnly === true);
       return payload;
     }
 
@@ -162,6 +175,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
     setApps(payload.apps || []);
     setServers(payload.servers || []);
     setScopedServers(payload.scopedServers || []);
+    setProjects(payload.projects || []);
     setReadOnly(payload.readOnly === true);
     return payload;
   }, [device, peerMode]);
@@ -181,32 +195,43 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
     return (apps || []).filter((a) => a?.id && !isToolHidden(hiddenTools, visibilityDevice, a.id));
   }, [apps, device, hiddenTools]);
 
+  const matrixRows = useMemo(() => {
+    const globalRows = (servers || []).map((s) => ({ ...s, scope: "global", readOnly: false }));
+    const projectRows = (scopedServers || []).filter(
+      (s) => s.scope === "project" && !s.readOnly
+    );
+    return [...globalRows, ...projectRows];
+  }, [servers, scopedServers]);
+
   const enabledCountsByApp = useMemo(() => {
     const counts = {};
     for (const a of visibleApps) counts[a.id] = 0;
-    for (const srv of servers) {
+    for (const srv of matrixRows) {
       for (const a of visibleApps) {
         if (srv.apps?.[a.id] === true) counts[a.id] += 1;
       }
     }
     return counts;
-  }, [servers, visibleApps]);
+  }, [matrixRows, visibleApps]);
 
   const filtered = useMemo(() => {
-    if (scopeFilter === "project" || scopeFilter === "plugin") return [];
+    if (scopeFilter === "plugin") return [];
     const q = query.trim().toLowerCase();
-    if (!q) return servers;
-    return servers.filter((s) => {
-      const hay = `${s.id} ${s.name || ""} ${serverSummary(s)}`.toLowerCase();
+    return matrixRows.filter((s) => {
+      if (scopeFilter === "global" && s.scope !== "global") return false;
+      if (scopeFilter === "project" && s.scope !== "project") return false;
+      if (!q) return true;
+      const hay = `${s.id} ${s.name || ""} ${s.projectName || ""} ${s.projectPath || ""} ${serverSummary(s)}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [servers, query, scopeFilter]);
+  }, [matrixRows, query, scopeFilter]);
 
   const filteredScoped = useMemo(() => {
-    if (scopeFilter === "global") return [];
+    if (scopeFilter === "global" || scopeFilter === "project") return [];
     const q = query.trim().toLowerCase();
     return scopedServers.filter((s) => {
-      if (scopeFilter === "project" && s.scope !== "project") return false;
+      // Editable project rows live in the main interactive matrix above.
+      if (s.scope === "project" && !s.readOnly) return false;
       if (scopeFilter === "plugin" && s.scope !== "plugin") return false;
       if (!q) return true;
       const hay = `${s.id} ${s.name || ""} ${s.projectName || ""} ${s.sourceLabel || ""} ${s.appId || ""} ${serverSummary(s)}`.toLowerCase();
@@ -224,6 +249,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
         setApps(out.apps || apps);
         setServers(out.servers);
         if (Array.isArray(out.scopedServers)) setScopedServers(out.scopedServers);
+        if (Array.isArray(out.projects)) setProjects(out.projects);
       } else {
         await reload();
       }
@@ -243,7 +269,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
     setError(null);
     setNote(null);
     try {
-      const out = await checkMcpConnectivity(id);
+      const out = await checkMcpConnectivity(id, { device });
       setConnectivity((prev) => (id ? { ...prev, ...(out.results || {}) } : out.results || {}));
       setNote(t("mcpCheckDone"));
     } catch (e) {
@@ -259,9 +285,15 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
       ...server,
       apps: { ...server.apps, [appId]: checked },
     };
-    setServers((prev) => prev.map((s) => (s.id === server.id ? next : s)));
+    if (server.scope === "project") {
+      setScopedServers((prev) =>
+        prev.map((s) => (s.scopedId === server.scopedId ? next : s))
+      );
+    } else {
+      setServers((prev) => prev.map((s) => (s.id === server.id ? next : s)));
+    }
     try {
-      await run(() => saveMcpServer(next), "mcpSaved");
+      await run(() => saveMcpServer(next, { device }), "mcpSaved");
     } catch {
       await reload().catch(() => {});
     }
@@ -271,7 +303,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
     if (readOnly) return;
     const appsMap = {};
     for (const a of apps) appsMap[a.id] = false;
-    setEditor({ mode: "add", form: { ...emptyForm(), apps: appsMap } });
+    setEditor({ mode: "add", form: { ...emptyForm(projects), apps: appsMap } });
   };
 
   const openEdit = (server) => {
@@ -294,13 +326,21 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
       setError(t("mcpUrlRequired"));
       return;
     }
-    await run(() => saveMcpServer(payload), "mcpSaved");
+    await run(() => saveMcpServer(payload, { device }), "mcpSaved");
     setEditor(null);
   };
 
   const onDelete = async (server) => {
     if (!window.confirm(t("mcpDeleteConfirm").replace("{id}", server.id))) return;
-    await run(() => deleteMcpServer(server.id), "mcpDeleted");
+    await run(
+      () =>
+        deleteMcpServer(server.id, {
+          scope: server.scope || "global",
+          projectPath: server.projectPath || null,
+          device,
+        }),
+      "mcpDeleted"
+    );
   };
 
   return (
@@ -318,7 +358,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
                 size="sm"
                 variant="outline"
                 className="gap-1.5"
-                disabled={busy || checking || readOnly || servers.length === 0}
+                disabled={busy || checking || readOnly || (matrixRows.length === 0 && scopedServers.length === 0)}
                 onClick={() => runConnectivityCheck(null)}
               >
                 <Activity className={cn("h-3.5 w-3.5", checking && "icon-spin")} aria-hidden />
@@ -330,7 +370,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
                 variant="outline"
                 className="gap-1.5"
                 disabled={busy || readOnly}
-                onClick={() => run(() => importMcpFromApps(), "mcpImported")}
+                onClick={() => run(() => importMcpFromApps(null, { device }), "mcpImported")}
               >
                 <Download className="h-3.5 w-3.5" aria-hidden />
                 {t("mcpImport")}
@@ -341,7 +381,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
                 variant="secondary"
                 className="gap-1.5"
                 disabled={busy || readOnly}
-                onClick={() => run(() => applyMcpMatrix(), "mcpApplied")}
+                onClick={() => run(() => applyMcpMatrix({ device }), "mcpApplied")}
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden />
                 {t("mcpApply")}
@@ -375,7 +415,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
               setNote(null);
               if (next !== "local") {
                 const peerMeta = peers.find((p) => p.device === next);
-                setPeerMode(peerMeta && !peerMeta.hasManifest && peerMeta.hasLive ? "live" : "manifest");
+                setPeerMode(peerMeta && peerMeta.hasLive ? "live" : "manifest");
               }
             }}
             onModeChange={setPeerMode}
@@ -416,7 +456,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
             <span className="t-caption">{t("mcpOverwriteHint")}</span>
           </div>
 
-          {scopeFilter === "all" || scopeFilter === "global" ? (
+          {scopeFilter !== "plugin" ? (
             <div
               className="max-w-full overflow-auto thin-scroll rounded-lg border border-border bg-card"
             role="region"
@@ -467,7 +507,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
                 ) : (
                   filtered.map((server) => {
                     const enabledAny = visibleApps.some((a) => server.apps?.[a.id] === true);
-                    const check = connectivity[server.id];
+                    const check = connectivity[server.scopedId || server.id];
                     const dotColor = check
                       ? check.ok
                         ? "bg-success"
@@ -476,7 +516,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
                         ? "bg-success"
                         : "bg-muted-foreground/45";
                     return (
-                      <tr key={server.id} className="border-b border-border/70 transition-colors hover:bg-secondary/35">
+                      <tr key={server.scopedId || `${server.scope || "global"}:${server.id}`} className="border-b border-border/70 transition-colors hover:bg-secondary/35">
                         <th
                           scope="row"
                           className={cn(
@@ -489,6 +529,13 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
                             <span className="truncate text-sm font-medium text-foreground" title={server.id}>
                               {server.name || server.id}
                             </span>
+                            {server.scope === "project" ? (
+                              <Badge variant="default" title={server.projectPath || server.projectName}>
+                                {t("hubProjectTag")} · {server.projectName}
+                              </Badge>
+                            ) : (
+                              <Badge variant="secondary">{t("hubGlobalBadge")}</Badge>
+                            )}
                             {!enabledAny ? (
                               <Badge variant="secondary">{t("mcpStatusDisabled")}</Badge>
                             ) : null}
@@ -519,7 +566,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
                           <td key={a.id} className="px-2.5 py-3 text-center align-middle">
                             <Switch
                               checked={server.apps?.[a.id] === true}
-                              disabled={busy || readOnly || !a.present}
+                              disabled={busy || readOnly || (server.scope !== "project" && !a.present)}
                               onCheckedChange={(v) => toggleApp(server, a.id, v)}
                               aria-label={`${server.id} → ${a.label}`}
                             />
@@ -652,6 +699,74 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
           </DialogHeader>
           {editor ? (
             <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-secondary/40 px-3 py-2 text-xs">
+                <span className="text-muted-foreground">{t("hubScopeLabel")}</span>
+                {editor.mode === "edit" ? (
+                  <Badge variant={editor.form.scope === "project" ? "default" : "secondary"}>
+                    {editor.form.scope === "project"
+                      ? `${t("hubProjectTag")} · ${editor.form.projectName || editor.form.projectPath}`
+                      : t("hubGlobalBadge")}
+                  </Badge>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                      value={editor.form.scope}
+                      onChange={(e) =>
+                        setEditor((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                form: {
+                                  ...prev.form,
+                                  scope: e.target.value,
+                                  projectPath:
+                                    e.target.value === "project"
+                                      ? prev.form.projectPath || projects[0]?.path || ""
+                                      : "",
+                                  projectName:
+                                    e.target.value === "project"
+                                      ? prev.form.projectName || projects[0]?.name || ""
+                                      : "",
+                                },
+                              }
+                            : prev
+                        )
+                      }
+                    >
+                      <option value="global">{t("hubScopeGlobal")}</option>
+                      {projects.length > 0 ? <option value="project">{t("hubScopeProject")}</option> : null}
+                    </select>
+                    {editor.form.scope === "project" && projects.length > 0 ? (
+                      <select
+                        className="h-8 max-w-[14rem] rounded-md border border-input bg-background px-2 text-xs"
+                        value={editor.form.projectPath}
+                        onChange={(e) => {
+                          const p = projects.find((x) => x.path === e.target.value);
+                          setEditor((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  form: {
+                                    ...prev.form,
+                                    projectPath: e.target.value,
+                                    projectName: p?.name || "",
+                                  },
+                                }
+                              : prev
+                          );
+                        }}
+                      >
+                        {projects.map((p) => (
+                          <option key={p.path} value={p.path}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
+                  </div>
+                )}
+              </div>
               <label className="flex flex-col gap-1 text-sm">
                 <span>{t("mcpFieldId")}</span>
                 <Input
@@ -743,7 +858,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
                       </span>
                       <Switch
                         checked={editor.form.apps?.[a.id] === true}
-                        disabled={!a.present}
+                        disabled={editor.form.scope !== "project" && !a.present}
                         onCheckedChange={(v) =>
                           setEditor((prev) =>
                             prev

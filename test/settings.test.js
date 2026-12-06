@@ -71,8 +71,20 @@ test("sessionNode defaults deny remote read and keep an empty token until needed
   assert.deepEqual(settings.sessionNode, {
     enabled: true,
     allowRemoteRead: false,
+    allowRemoteConfigWrite: false,
     token: "",
   });
+});
+
+test("sessionNode requires allowRemoteRead before allowRemoteConfigWrite takes effect", () => {
+  const denied = sanitizeSettings({
+    sessionNode: { enabled: true, allowRemoteRead: false, allowRemoteConfigWrite: true },
+  });
+  assert.equal(denied.sessionNode.allowRemoteConfigWrite, false);
+  const allowed = sanitizeSettings({
+    sessionNode: { enabled: true, allowRemoteRead: true, allowRemoteConfigWrite: true },
+  });
+  assert.equal(allowed.sessionNode.allowRemoteConfigWrite, true);
 });
 
 test("sessionNode mints a token when remote read is enabled without one", () => {

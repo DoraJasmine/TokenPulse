@@ -304,3 +304,84 @@ test("discovers nested sub-skills, .system packs, and project-level skills with 
   assert.equal(installed.ok, true);
   assert.ok(fs.existsSync(path.join(projectDir, ".agents", "skills", "kubai-icons", "SKILL.md")));
 });
+
+test("skills-hub: project-scoped upsert and remove preserve project scope without mutating global SSOT", () => {
+  const root = tmp();
+  const projectDir = path.join(root, "proj-skills");
+  fs.mkdirSync(path.join(projectDir, ".dsh", "skills", "repo-lint"), { recursive: true });
+  fs.writeFileSync(
+    path.join(projectDir, ".dsh", "skills", "repo-lint", "SKILL.md"),
+    "---\nname: repo-lint\ndescription: Initial project linter\n---\nBody text.\n"
+  );
+
+  const hub = createSkillsHub({
+    hubPath: path.join(root, "skills-hub.json"),
+    ssotDir: path.join(root, "ssot-skills"),
+    syncMethod: "copy",
+    includeProjects: true,
+    useStore: false,
+    projectRoots: [projectDir],
+    claudeSkillsDir: path.join(root, "no-claude", "skills"),
+    kimiHome: path.join(root, "no-kimi"),
+    dshHome: path.join(root, "no-dsh"),
+    ompAgentDir: path.join(root, "no-omp"),
+    zcodeHome: path.join(root, "no-zcode"),
+    antigravityHome: path.join(root, "no-agy"),
+    cursorHome: path.join(root, "no-cursor"),
+    geminiSkillsDir: path.join(root, "no-gemini", "skills"),
+    codexHome: path.join(root, "no-codex"),
+    agentsSkillsDir: path.join(root, "no-agents", "skills"),
+  });
+
+  const before = hub.list();
+  const projSkill = before.scopedSkills.find(
+    (s) => s.scope === "project" && s.projectPath === projectDir && s.directory === "repo-lint"
+  );
+  assert.ok(projSkill);
+  assert.equal(projSkill.readOnly, false);
+  assert.equal(projSkill.apps.dsh, true);
+  assert.equal(projSkill.apps.cursor, false);
+
+  // Edit metadata in-place and toggle apps inside projectDir only
+  hub.upsert({
+    id: projSkill.id,
+    directory: "repo-lint",
+    scope: "project",
+    projectPath: projectDir,
+    name: "repo-lint-v2",
+    description: "Updated project linter",
+    apps: { dsh: true, cursor: true },
+  });
+
+  assert.equal(hub.list().skills.some((s) => s.directory === "repo-lint"), false);
+  const dshCopy = fs.readFileSync(
+    path.join(projectDir, ".dsh", "skills", "repo-lint", "SKILL.md"),
+    "utf8"
+  );
+  assert.match(dshCopy, /Updated project linter/);
+  const cursorCopy = fs.readFileSync(
+    path.join(projectDir, ".cursor", "skills", "repo-lint", "SKILL.md"),
+    "utf8"
+  );
+  assert.match(cursorCopy, /Updated project linter/);
+
+  // Toggle all apps off: project keeps canonical .agents/skills entry so it isn't lost
+  hub.upsert({
+    id: projSkill.id,
+    directory: "repo-lint",
+    scope: "project",
+    projectPath: projectDir,
+    name: "repo-lint-v2",
+    description: "Updated project linter",
+    apps: { dsh: false, cursor: false },
+  });
+  assert.equal(fs.existsSync(path.join(projectDir, ".cursor", "skills", "repo-lint")), false);
+  assert.ok(fs.existsSync(path.join(projectDir, ".agents", "skills", "repo-lint", "SKILL.md")));
+
+  // Remove deletes project copies cleanly
+  hub.remove(projSkill.id, { scope: "project", projectPath: projectDir, directory: "repo-lint" });
+  assert.equal(
+    hub.list().scopedSkills.some((s) => s.scope === "project" && s.projectPath === projectDir && s.directory === "repo-lint"),
+    false
+  );
+});

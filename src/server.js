@@ -44,7 +44,13 @@ const { startQuotaSampler } = require("./quota-sampler");
 const { resolveQuotaTool } = require("./quota-tool");
 const { getToolQuota, getToolCapacityHistory, getToolSampleHistory, runToolCalibration, listToolQuotaAccounts } = require("./tool-quota-service");
 const { loadSettings, saveSettings, toDisplay } = require("./settings");
-const { authorizeSessionAccess, sessionNodeView, newToken, isLocalCaller } = require("./session-node");
+const {
+  authorizeSessionAccess,
+  authorizeConfigWrite,
+  sessionNodeView,
+  newToken,
+  isLocalCaller,
+} = require("./session-node");
 const mcpHub = require("./mcp-hub");
 const { checkMcpServers } = require("./mcp/health");
 const skillsHub = require("./skills-hub");
@@ -52,6 +58,7 @@ const {
   proxyPeerSessions,
   proxyPeerPreview,
   proxyPeerHubGet,
+  proxyPeerHubPost,
   sessionPeersView,
 } = require("./session-peer");
 const {
@@ -1298,19 +1305,57 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       if (!peer) return json(res, 404, { error: "peer_manifest_not_found" });
       return json(res, 200, manifestToMcpList(peer));
     }
-    return json(res, 200, { ...mcpHub.list(), device: "local", peer: false, mode: "local", readOnly: false });
+    const sNow = loadSettings();
+    return json(res, 200, {
+      ...mcpHub.list(),
+      device: "local",
+      peer: false,
+      mode: "local",
+      readOnly: false,
+      remoteWritable: sNow.sessionNode?.allowRemoteConfigWrite === true,
+    });
   }
 
-  if (url.pathname === "/api/mcp/check" && req.method === "POST") {
-    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
+  const handleHubWrite = async (fn) => {
+    const settingsNow = loadSettings();
+    const gate = authorizeConfigWrite(req, settingsNow);
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
     try {
       const body = await readBody(req).catch(() => ({}));
+      const targetDevice = url.searchParams.get("device") || body?.device || "local";
+      if (targetDevice && targetDevice !== "local") {
+        if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
+        const out = await proxyPeerHubPost(settingsNow, targetDevice, url.pathname, body);
+        return json(res, 200, out);
+      }
+      const out = await fn(body);
+      return json(res, 200, out);
+    } catch (err) {
+      const status =
+        err.status ||
+        (err.code === "mcp_validation" ||
+        err.code === "skill_validation" ||
+        err.code === "ssot_missing" ||
+        err.code === "id_required"
+          ? 400
+          : err.code === "mcp_not_found" ||
+              err.code === "skill_not_found" ||
+              err.code === "peer_not_configured"
+            ? 404
+            : 500);
+      return json(res, status, {
+        error: err.code || "error",
+        message: String(err.message || err),
+        body: err.body || undefined,
+      });
+    }
+  };
+
+  if (url.pathname === "/api/mcp/check" && req.method === "POST") {
+    return handleHubWrite(async (body) => {
       const targetId = body?.id ? String(body.id).trim() : null;
       const hub = mcpHub.list();
-      const allServers = [
-        ...(hub.servers || []),
-        ...(hub.scopedServers || []),
-      ];
+      const allServers = [...(hub.servers || []), ...(hub.scopedServers || [])];
       const byTarget = [];
       const seen = new Set();
       for (const srv of allServers) {
@@ -1323,57 +1368,45 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       const results = await checkMcpServers(byTarget, {
         handshake: body?.handshake !== false,
       });
-      return json(res, 200, { results });
-    } catch (err) {
-      return json(res, 500, { error: "mcp_check_failed", message: String(err.message || err) });
-    }
+      return { results };
+    });
   }
 
   if (url.pathname === "/api/mcp" && req.method === "POST") {
-    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
-    try {
-      const body = await readBody(req);
-      const out = mcpHub.upsert(body.server || body, { apply: body.apply !== false });
-      return json(res, 200, out);
-    } catch (err) {
-      const status = err.code === "mcp_validation" ? 400 : 500;
-      return json(res, status, { error: err.code || "error", message: String(err.message || err) });
-    }
+    return handleHubWrite((body) => {
+      const srv = body.server || body;
+      return mcpHub.upsert(srv, {
+        apply: body.apply !== false,
+        scope: body.scope || srv?.scope || "global",
+        projectPath: body.projectPath || srv?.projectPath || null,
+      });
+    });
   }
 
   if (url.pathname === "/api/mcp/delete" && req.method === "POST") {
-    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
-    try {
-      const body = await readBody(req);
+    return handleHubWrite((body) => {
       const id = String(body.id || "").trim();
-      if (!id) return json(res, 400, { error: "id_required" });
-      const out = mcpHub.remove(id, { apply: body.apply !== false });
-      return json(res, 200, out);
-    } catch (err) {
-      const status = err.code === "mcp_not_found" ? 404 : 500;
-      return json(res, status, { error: err.code || "error", message: String(err.message || err) });
-    }
+      if (!id) {
+        const err = new Error("id_required");
+        err.code = "id_required";
+        throw err;
+      }
+      return mcpHub.remove(id, {
+        apply: body.apply !== false,
+        scope: body.scope || "global",
+        projectPath: body.projectPath || null,
+      });
+    });
   }
 
   if (url.pathname === "/api/mcp/import" && req.method === "POST") {
-    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
-    try {
-      const body = await readBody(req);
-      const out = mcpHub.importFromApps({ apps: Array.isArray(body.apps) ? body.apps : null });
-      return json(res, 200, out);
-    } catch (err) {
-      return json(res, 500, { error: err.code || "error", message: String(err.message || err) });
-    }
+    return handleHubWrite((body) =>
+      mcpHub.importFromApps({ apps: Array.isArray(body.apps) ? body.apps : null })
+    );
   }
 
   if (url.pathname === "/api/mcp/apply" && req.method === "POST") {
-    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
-    try {
-      const out = mcpHub.applyAll();
-      return json(res, 200, out);
-    } catch (err) {
-      return json(res, 500, { error: err.code || "error", message: String(err.message || err) });
-    }
+    return handleHubWrite(() => mcpHub.applyAll());
   }
 
   if (url.pathname === "/api/mcp/manifest" && req.method === "GET") {
@@ -1407,99 +1440,78 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       if (!peer) return json(res, 404, { error: "peer_manifest_not_found" });
       return json(res, 200, manifestToSkillsList(peer));
     }
-    return json(res, 200, { ...skillsHub.list(), device: "local", peer: false, mode: "local", readOnly: false });
+    const sNow = loadSettings();
+    return json(res, 200, {
+      ...skillsHub.list(),
+      device: "local",
+      peer: false,
+      mode: "local",
+      readOnly: false,
+      remoteWritable: sNow.sessionNode?.allowRemoteConfigWrite === true,
+    });
   }
 
   if (url.pathname === "/api/skills" && req.method === "POST") {
-    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
-    try {
-      const body = await readBody(req);
+    return handleHubWrite((body) => {
       const skill = body.skill || body;
-      const out = skillsHub.upsert(skill, {
+      return skillsHub.upsert(skill, {
         apply: body.apply !== false,
         createIfMissing: body.createIfMissing === true || skill.createIfMissing === true,
+        scope: body.scope || skill?.scope || "global",
+        projectPath: body.projectPath || skill?.projectPath || null,
       });
-      return json(res, 200, out);
-    } catch (err) {
-      const status =
-        err.code === "skill_validation" || err.code === "ssot_missing" ? 400 : 500;
-      return json(res, status, { error: err.code || "error", message: String(err.message || err) });
-    }
+    });
   }
 
   if (url.pathname === "/api/skills/delete" && req.method === "POST") {
-    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
-    try {
-      const body = await readBody(req);
+    return handleHubWrite((body) => {
       const id = String(body.id || "").trim();
-      if (!id) return json(res, 400, { error: "id_required" });
-      const out = skillsHub.remove(id, {
+      if (!id) {
+        const err = new Error("id_required");
+        err.code = "id_required";
+        throw err;
+      }
+      return skillsHub.remove(id, {
         apply: body.apply !== false,
         deleteSsot: body.deleteSsot === true,
+        scope: body.scope || "global",
+        projectPath: body.projectPath || null,
+        directory: body.directory || null,
       });
-      return json(res, 200, out);
-    } catch (err) {
-      const status = err.code === "skill_not_found" ? 404 : 500;
-      return json(res, status, { error: err.code || "error", message: String(err.message || err) });
-    }
+    });
   }
 
   if (url.pathname === "/api/skills/import" && req.method === "POST") {
-    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
-    try {
-      const body = await readBody(req);
+    return handleHubWrite((body) => {
       if (body.sourceDir) {
-        const out = skillsHub.importFromPath(body.sourceDir, {
+        return skillsHub.importFromPath(body.sourceDir, {
           directory: body.directory || null,
           apps: body.apps || null,
           apply: body.apply === true,
         });
-        return json(res, 200, out);
       }
-      const out = skillsHub.importUnmanaged({
+      return skillsHub.importUnmanaged({
         directories: Array.isArray(body.directories) ? body.directories : null,
       });
-      return json(res, 200, out);
-    } catch (err) {
-      const status = err.code === "skill_validation" ? 400 : 500;
-      return json(res, status, { error: err.code || "error", message: String(err.message || err) });
-    }
+    });
   }
 
   if (url.pathname === "/api/skills/install-project" && req.method === "POST") {
-    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
-    try {
-      const body = await readBody(req);
-      const out = skillsHub.installToProject({
+    return handleHubWrite((body) =>
+      skillsHub.installToProject({
         directory: body.directory,
         projectPath: body.projectPath,
         appId: body.appId || "agents",
-      });
-      return json(res, 200, out);
-    } catch (err) {
-      const status =
-        err.code === "skill_validation" || err.code === "ssot_missing" ? 400 : 500;
-      return json(res, status, { error: err.code || "error", message: String(err.message || err) });
-    }
+      })
+    );
   }
 
   if (url.pathname === "/api/skills/sync-method" && req.method === "POST") {
-    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
-    try {
-      const body = await readBody(req);
-      return json(res, 200, skillsHub.setSyncMethod(body.syncMethod || body.method));
-    } catch (err) {
-      return json(res, 500, { error: err.code || "error", message: String(err.message || err) });
-    }
+    return handleHubWrite((body) => skillsHub.setSyncMethod(body.syncMethod || body.method));
   }
 
   if (url.pathname === "/api/skills/apply" && req.method === "POST") {
-    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
-    try {
-      return json(res, 200, skillsHub.applyAll());
-    } catch (err) {
-      return json(res, 500, { error: err.code || "error", message: String(err.message || err) });
-    }
+    return handleHubWrite(() => skillsHub.applyAll());
   }
 
   if (url.pathname === "/api/skills/manifest" && req.method === "GET") {

@@ -29,7 +29,7 @@ function findPeer(settings, device) {
   return list.find((p) => p && String(p.device || "").trim() === name) || null;
 }
 
-function peerHttpGet(baseUrl, pathAndQuery, token, { timeoutMs = 12000 } = {}) {
+function peerHttpRequest(baseUrl, pathAndQuery, token, { method = "GET", body = null, timeoutMs = 15000 } = {}) {
   return new Promise((resolve, reject) => {
     let url;
     try {
@@ -38,6 +38,12 @@ function peerHttpGet(baseUrl, pathAndQuery, token, { timeoutMs = 12000 } = {}) {
       reject(Object.assign(new Error("invalid_peer_url"), { code: "invalid_peer_url", cause: err }));
       return;
     }
+    const payload = body != null ? JSON.stringify(body) : null;
+    const headers = {
+      Accept: "application/json",
+      ...(payload != null ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) } : {}),
+      ...(token ? { [HEADER]: token } : {}),
+    };
     const lib = url.protocol === "https:" ? https : http;
     const req = lib.request(
       {
@@ -45,11 +51,8 @@ function peerHttpGet(baseUrl, pathAndQuery, token, { timeoutMs = 12000 } = {}) {
         hostname: url.hostname,
         port: url.port || (url.protocol === "https:" ? 443 : 80),
         path: `${url.pathname}${url.search}`,
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-          ...(token ? { [HEADER]: token } : {}),
-        },
+        method,
+        headers,
         timeout: timeoutMs,
       },
       (res) => {
@@ -57,21 +60,21 @@ function peerHttpGet(baseUrl, pathAndQuery, token, { timeoutMs = 12000 } = {}) {
         res.on("data", (c) => chunks.push(c));
         res.on("end", () => {
           const raw = Buffer.concat(chunks).toString("utf8");
-          let body = null;
+          let parsed = null;
           try {
-            body = raw ? JSON.parse(raw) : {};
+            parsed = raw ? JSON.parse(raw) : {};
           } catch {
-            body = { error: "invalid_json", raw: raw.slice(0, 200) };
+            parsed = { error: "invalid_json", raw: raw.slice(0, 200) };
           }
           if (res.statusCode >= 400) {
-            const err = new Error(body.error || body.message || `peer_http_${res.statusCode}`);
-            err.code = body.error || `peer_http_${res.statusCode}`;
+            const err = new Error(parsed.error || parsed.message || `peer_http_${res.statusCode}`);
+            err.code = parsed.error || `peer_http_${res.statusCode}`;
             err.status = res.statusCode;
-            err.body = body;
+            err.body = parsed;
             reject(err);
             return;
           }
-          resolve(body);
+          resolve(parsed);
         });
       }
     );
@@ -82,8 +85,13 @@ function peerHttpGet(baseUrl, pathAndQuery, token, { timeoutMs = 12000 } = {}) {
     req.on("error", (err) => {
       reject(Object.assign(err, { code: err.code || "peer_unreachable" }));
     });
+    if (payload != null) req.write(payload);
     req.end();
   });
+}
+
+function peerHttpGet(baseUrl, pathAndQuery, token, { timeoutMs = 12000 } = {}) {
+  return peerHttpRequest(baseUrl, pathAndQuery, token, { method: "GET", timeoutMs });
 }
 
 async function proxyPeerSessions(settings, device, { status, workspace, tool, refresh } = {}) {
@@ -142,7 +150,7 @@ async function proxyPeerPreview(settings, device, query = {}) {
   return peerHttpGet(baseUrl, path, token);
 }
 
-/** Live read-only GET of a peer hub path (mcp/skills). Forces device=local on peer. */
+/** Live GET of a peer hub path (mcp/skills). Forces device=local on peer. */
 async function proxyPeerHubGet(settings, device, apiPath) {
   const peer = findPeer(settings, device);
   if (!peer) {
@@ -156,11 +164,54 @@ async function proxyPeerHubGet(settings, device, apiPath) {
   const path = apiPath.includes("?") ? `${apiPath}&device=local` : `${apiPath}?device=local`;
   try {
     const body = await peerHttpGet(baseUrl, path, token);
-    return { ...body, device, peer: true, mode: "live", readOnly: true, baseUrl };
+    const hostname = new URL(baseUrl).hostname.replace(/^\[|\]$/g, "");
+    const isLoopback = hostname === "127.0.0.1" || hostname === "::1" || hostname === "localhost";
+    const writable = isLoopback || body.remoteWritable === true;
+    return { ...body, device, peer: true, mode: "live", readOnly: !writable, baseUrl };
   } catch (err) {
     if (err.code === "session_remote_denied" || err.status === 403) {
       throw Object.assign(new Error("peer_remote_denied"), {
         code: "peer_remote_denied",
+        status: err.status || 403,
+        body: err.body,
+      });
+    }
+    if (err.code === "session_unauthorized" || err.status === 401) {
+      throw Object.assign(new Error("peer_unauthorized"), {
+        code: "peer_unauthorized",
+        status: 401,
+        body: err.body,
+      });
+    }
+    throw err;
+  }
+}
+
+/** Live POST proxy to a peer hub path (mcp/skills edits/imports/checks). */
+async function proxyPeerHubPost(settings, device, apiPath, postBody = {}) {
+  const peer = findPeer(settings, device);
+  if (!peer) {
+    throw Object.assign(new Error("peer_not_configured"), { code: "peer_not_configured" });
+  }
+  const baseUrl = normalizeBaseUrl(peer.baseUrl);
+  if (!baseUrl) {
+    throw Object.assign(new Error("invalid_peer_url"), { code: "invalid_peer_url" });
+  }
+  const token = String(peer.token || "").trim();
+  const path = apiPath.includes("?") ? `${apiPath}&device=local` : `${apiPath}?device=local`;
+  const cleanBody =
+    postBody && typeof postBody === "object" ? { ...postBody, device: "local" } : {};
+  try {
+    const body = await peerHttpRequest(baseUrl, path, token, {
+      method: "POST",
+      body: cleanBody,
+      timeoutMs: 20000,
+    });
+    return { ...body, device, peer: true, mode: "live", readOnly: false, baseUrl };
+  } catch (err) {
+    if (err.code === "session_write_local_only" || err.code === "session_remote_denied" || err.status === 403) {
+      throw Object.assign(new Error(err.code || "peer_write_denied"), {
+        code: err.code || "peer_write_denied",
         status: err.status || 403,
         body: err.body,
       });
@@ -219,6 +270,7 @@ module.exports = {
   proxyPeerSessions,
   proxyPeerPreview,
   proxyPeerHubGet,
+  proxyPeerHubPost,
   sessionPeersView,
   sanitizeSessionPeers,
   sessionNodeAdvertisement,

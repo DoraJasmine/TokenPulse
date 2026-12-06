@@ -250,44 +250,56 @@ export async function fetchMcpHub({ device = "local", mode = null } = {}) {
   return httpJson(`/api/mcp${suffix}`);
 }
 
-/** POST /api/mcp — upsert one MCP server (optional live apply) */
-export async function saveMcpServer(server, { apply = true } = {}) {
-  return httpJson("/api/mcp", {
+/** POST /api/mcp — upsert one MCP server (local or live peer; supports global/project scope) */
+export async function saveMcpServer(server, { apply = true, device = "local" } = {}) {
+  const qs = device && device !== "local" ? `?device=${encodeURIComponent(device)}` : "";
+  return httpJson(`/api/mcp${qs}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ server, apply }),
+    body: JSON.stringify({ server, apply, device }),
   });
 }
 
 /** POST /api/mcp/delete */
-export async function deleteMcpServer(id, { apply = true } = {}) {
-  return httpJson("/api/mcp/delete", {
+export async function deleteMcpServer(
+  id,
+  { apply = true, scope = "global", projectPath = null, device = "local" } = {}
+) {
+  const qs = device && device !== "local" ? `?device=${encodeURIComponent(device)}` : "";
+  return httpJson(`/api/mcp/delete${qs}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id, apply }),
+    body: JSON.stringify({ id, apply, scope, projectPath, device }),
   });
 }
 
 /** POST /api/mcp/import — pull from live app configs */
-export async function importMcpFromApps(apps = null) {
-  return httpJson("/api/mcp/import", {
+export async function importMcpFromApps(apps = null, { device = "local" } = {}) {
+  const qs = device && device !== "local" ? `?device=${encodeURIComponent(device)}` : "";
+  return httpJson(`/api/mcp/import${qs}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ apps }),
+    body: JSON.stringify({ apps, device }),
   });
 }
 
 /** POST /api/mcp/apply — rewrite live configs from hub matrix */
-export async function applyMcpMatrix() {
-  return httpJson("/api/mcp/apply", { method: "POST" });
-}
-
-/** POST /api/mcp/check — check stdio command / HTTP endpoint connectivity */
-export async function checkMcpConnectivity(id = null) {
-  return httpJson("/api/mcp/check", {
+export async function applyMcpMatrix({ device = "local" } = {}) {
+  const qs = device && device !== "local" ? `?device=${encodeURIComponent(device)}` : "";
+  return httpJson(`/api/mcp/apply${qs}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(id ? { id } : {}),
+    body: JSON.stringify({ device }),
+  });
+}
+
+/** POST /api/mcp/check — check stdio handshake / HTTP endpoint connectivity */
+export async function checkMcpConnectivity(id = null, { device = "local" } = {}) {
+  const qs = device && device !== "local" ? `?device=${encodeURIComponent(device)}` : "";
+  return httpJson(`/api/mcp/check${qs}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...(id ? { id } : {}), device }),
   });
 }
 
@@ -305,63 +317,80 @@ export async function fetchHubPeers() {
   return httpJson("/api/hub-peers");
 }
 
-/** POST /api/skills — upsert skill enable matrix (createIfMissing writes stub SKILL.md) */
-export async function saveSkill(skill, { apply = true, createIfMissing = false } = {}) {
-  return httpJson("/api/skills", {
+/** POST /api/skills — upsert skill enable matrix (supports global/project scope & peer device) */
+export async function saveSkill(skill, { apply = true, createIfMissing = false, device = "local" } = {}) {
+  const qs = device && device !== "local" ? `?device=${encodeURIComponent(device)}` : "";
+  return httpJson(`/api/skills${qs}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ skill, apply, createIfMissing }),
+    body: JSON.stringify({ skill, apply, createIfMissing, device }),
   });
 }
 
 /** POST /api/skills/delete */
-export async function deleteSkill(id, { apply = true, deleteSsot = false } = {}) {
-  return httpJson("/api/skills/delete", {
+export async function deleteSkill(
+  id,
+  { apply = true, deleteSsot = false, scope = "global", projectPath = null, directory = null, device = "local" } = {}
+) {
+  const qs = device && device !== "local" ? `?device=${encodeURIComponent(device)}` : "";
+  return httpJson(`/api/skills/delete${qs}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id, apply, deleteSsot }),
+    body: JSON.stringify({ id, apply, deleteSsot, scope, projectPath, directory, device }),
   });
 }
 
 /** POST /api/skills/import — unmanaged apps and/or sourceDir into SSOT */
-export async function importSkills(directories = null) {
-  return httpJson("/api/skills/import", {
+export async function importSkills(directories = null, { device = "local" } = {}) {
+  const qs = device && device !== "local" ? `?device=${encodeURIComponent(device)}` : "";
+  return httpJson(`/api/skills/import${qs}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ directories }),
+    body: JSON.stringify({ directories, device }),
   });
 }
 
 /** POST /api/skills/install-project — install an SSOT skill into a project dir */
-export async function installSkillToProject(directory, projectPath, appId = "agents") {
-  return httpJson("/api/skills/install-project", {
+export async function installSkillToProject(directory, projectPath, appId = "agents", { device = "local" } = {}) {
+  const qs = device && device !== "local" ? `?device=${encodeURIComponent(device)}` : "";
+  return httpJson(`/api/skills/install-project${qs}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ directory, projectPath, appId }),
+    body: JSON.stringify({ directory, projectPath, appId, device }),
   });
 }
 
 /** POST /api/skills/import with sourceDir — stage a folder into SSOT */
-export async function importSkillFromPath(sourceDir, { directory = null, apps = null, apply = false } = {}) {
-  return httpJson("/api/skills/import", {
+export async function importSkillFromPath(
+  sourceDir,
+  { directory = null, apps = null, apply = false, device = "local" } = {}
+) {
+  const qs = device && device !== "local" ? `?device=${encodeURIComponent(device)}` : "";
+  return httpJson(`/api/skills/import${qs}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sourceDir, directory, apps, apply }),
+    body: JSON.stringify({ sourceDir, directory, apps, apply, device }),
   });
 }
 
 /** POST /api/skills/sync-method */
-export async function setSkillsSyncMethod(syncMethod) {
-  return httpJson("/api/skills/sync-method", {
+export async function setSkillsSyncMethod(syncMethod, { device = "local" } = {}) {
+  const qs = device && device !== "local" ? `?device=${encodeURIComponent(device)}` : "";
+  return httpJson(`/api/skills/sync-method${qs}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ syncMethod }),
+    body: JSON.stringify({ syncMethod, device }),
   });
 }
 
 /** POST /api/skills/apply */
-export async function applySkillsMatrix() {
-  return httpJson("/api/skills/apply", { method: "POST" });
+export async function applySkillsMatrix({ device = "local" } = {}) {
+  const qs = device && device !== "local" ? `?device=${encodeURIComponent(device)}` : "";
+  return httpJson(`/api/skills/apply${qs}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ device }),
+  });
 }
 
 /** GET /api/config-manifest — local + cached peer MCP/Skills manifests */

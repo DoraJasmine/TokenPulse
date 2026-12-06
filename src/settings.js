@@ -78,6 +78,7 @@ const DEFAULTS = {
   sessionNode: {
     enabled: true,
     allowRemoteRead: false,
+    allowRemoteConfigWrite: false,
     token: "",
   },
   // Local-only peer DoraMonitor endpoints for session preview (token never synced).
@@ -216,10 +217,11 @@ function sanitizeSettings(raw) {
     const sn = raw.sessionNode && typeof raw.sessionNode === "object" ? raw.sessionNode : {};
     const enabled = sn.enabled === undefined ? DEFAULTS.sessionNode.enabled : sn.enabled === true;
     const allowRemoteRead = sn.allowRemoteRead === true;
+    const allowRemoteConfigWrite = allowRemoteRead && sn.allowRemoteConfigWrite === true;
     let token = String(sn.token || "").trim().slice(0, 128);
     // Mint a token when remote read is on so peers can authenticate; local-only may stay empty until rotate.
     if (allowRemoteRead && !token) token = newToken();
-    out.sessionNode = { enabled, allowRemoteRead, token };
+    out.sessionNode = { enabled, allowRemoteRead, allowRemoteConfigWrite, token };
   }
   {
     const { sanitizeSessionPeers } = require("./session-peer");

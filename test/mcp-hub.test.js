@@ -313,3 +313,81 @@ process.stdin.on("data", (d) => {
   assert.equal(res.missing.ok, false);
   assert.equal(res.missing.detail, "command_not_found");
 });
+
+test("mcp-hub: project-scoped upsert and remove preserve project scope without mutating global SSOT", () => {
+  const root = tmpRoot();
+  const projectDir = path.join(root, "proj-scoped");
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(projectDir, ".mcp.json"),
+    JSON.stringify({ mcpServers: { docs: { command: "npx", args: ["-y", "docs-old"] } } })
+  );
+
+  const hubPath = path.join(root, "mcp-hub.json");
+  const hub = createHub({
+    hubPath,
+    includeProjects: true,
+    useStore: false,
+    projectRoots: [projectDir],
+    claudeDir: path.join(root, "no-claude"),
+    claudeJsonPath: path.join(root, "no-claude.json"),
+    kimiHome: path.join(root, "no-kimi"),
+    geminiDir: path.join(root, "no-gemini"),
+    geminiSettingsPath: path.join(root, "no-gemini", "settings.json"),
+    codexHome: path.join(root, "no-codex"),
+    zcodeHome: path.join(root, "no-zcode"),
+    antigravityHome: path.join(root, "no-agy"),
+    ompAgentDir: path.join(root, "no-omp"),
+    dshHome: path.join(root, "no-dsh"),
+    cursorHome: path.join(root, "no-cursor"),
+  });
+
+  // Global save first to check scope tagging & projects list
+  hub.upsert({
+    id: "global-tool",
+    name: "global-tool",
+    server: { type: "stdio", command: "node", args: ["g.js"] },
+    apps: { claude: false, cursor: false },
+  });
+
+  const before = hub.list();
+  assert.equal(before.servers.find((s) => s.id === "global-tool")?.scope, "global");
+  assert.ok(before.projects.find((p) => p.path === projectDir));
+  const initialProj = before.scopedServers.find(
+    (s) => s.scope === "project" && s.projectPath === projectDir && s.id === "docs"
+  );
+  assert.ok(initialProj);
+  assert.equal(initialProj.readOnly, false);
+  assert.equal(initialProj.apps["claude-code"], true);
+  assert.equal(initialProj.apps.cursor, false);
+
+  // Edit project-scoped server in-place and enable cursor inside that project
+  hub.upsert({
+    id: "docs",
+    scope: "project",
+    projectPath: projectDir,
+    server: { type: "stdio", command: "npx", args: ["-y", "docs-v2"] },
+    apps: { "claude-code": true, cursor: true },
+  });
+
+  const afterEdit = hub.list();
+  assert.equal(afterEdit.servers.some((s) => s.id === "docs"), false);
+  const editedProj = afterEdit.scopedServers.find(
+    (s) => s.scope === "project" && s.projectPath === projectDir && s.id === "docs"
+  );
+  assert.ok(editedProj);
+  assert.equal(editedProj.apps["claude-code"], true);
+  assert.equal(editedProj.apps.cursor, true);
+  assert.deepEqual(editedProj.server.args, ["-y", "docs-v2"]);
+  const cursorProjCfg = JSON.parse(fs.readFileSync(path.join(projectDir, ".cursor", "mcp.json"), "utf8"));
+  assert.deepEqual(cursorProjCfg.mcpServers.docs.args, ["-y", "docs-v2"]);
+
+  // Remove project-scoped server cleanly without touching global
+  hub.remove("docs", { scope: "project", projectPath: projectDir });
+  const afterRemove = hub.list();
+  assert.equal(
+    afterRemove.scopedServers.some((s) => s.scope === "project" && s.projectPath === projectDir && s.id === "docs"),
+    false
+  );
+  assert.ok(afterRemove.servers.find((s) => s.id === "global-tool"));
+});

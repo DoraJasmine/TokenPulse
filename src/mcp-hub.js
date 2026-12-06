@@ -18,6 +18,8 @@ const {
   emptyApps,
   createAdapters,
   readMcpMapFromFile,
+  projectMcpTargets,
+  writeProjectMcpEntry,
 } = require("./mcp/adapters");
 const { discoverProjectRoots } = require("./project-discovery");
 
@@ -153,33 +155,49 @@ function createHub(options = {}) {
         projectRoots: options.projectRoots,
         claudeConfigPath: options.claudeJsonPath,
       });
+      const byProjAndId = new Map();
+      const mergeProjectSrv = ({ projDir, projName, appId, srv, livePath }) => {
+        const key = `${projDir}::${srv.id}`;
+        let item = byProjAndId.get(key);
+        if (!item) {
+          const apps = emptyApps();
+          item = {
+            scopedId: `project::${projDir}::${srv.id}`,
+            id: srv.id,
+            name: srv.id,
+            server: srv.server,
+            enabled: srv.enabled,
+            apps,
+            scope: "project",
+            appId,
+            appIds: [],
+            sourceLabel: projName,
+            projectPath: projDir,
+            projectName: projName,
+            livePath,
+            livePaths: [],
+            readOnly: false,
+          };
+          byProjAndId.set(key, item);
+          pushScoped(item);
+        }
+        if (Object.prototype.hasOwnProperty.call(item.apps, appId)) {
+          item.apps[appId] = srv.enabled !== false;
+        }
+        if (!item.appIds.includes(appId)) item.appIds.push(appId);
+        if (livePath && !item.livePaths.includes(livePath)) item.livePaths.push(livePath);
+        if (srv.enabled) item.enabled = true;
+      };
+
       for (const proj of projects) {
-        const candidates = [
-          { appId: "claude-code", file: path.join(proj.path, ".mcp.json"), fmt: "json" },
-          { appId: "cursor", file: path.join(proj.path, ".cursor", "mcp.json"), fmt: "json" },
-          { appId: "vscode", file: path.join(proj.path, ".vscode", "mcp.json"), fmt: "json" },
-          { appId: "codex", file: path.join(proj.path, ".codex", "config.toml"), fmt: "toml" },
-          { appId: "gemini", file: path.join(proj.path, ".gemini", "settings.json"), fmt: "json" },
-          { appId: "dsh", file: path.join(proj.path, ".dsh", "mcp.json"), fmt: "json" },
-          { appId: "omp", file: path.join(proj.path, ".omp", "agent", "mcp.json"), fmt: "json" },
-          { appId: "zcode", file: path.join(proj.path, ".zcode", "cli", "config.json"), fmt: "json" },
-        ];
-        for (const c of candidates) {
+        for (const c of projectMcpTargets(proj.path)) {
           for (const srv of readMcpMapFromFile(c.file, c.fmt)) {
-            pushScoped({
-              scopedId: `project::${proj.name}::${c.appId}::${srv.id}`,
-              id: srv.id,
-              name: srv.id,
-              server: srv.server,
-              enabled: srv.enabled,
-              apps: { [c.appId]: srv.enabled },
-              scope: "project",
+            mergeProjectSrv({
+              projDir: proj.path,
+              projName: proj.name,
               appId: c.appId,
-              sourceLabel: proj.name,
-              projectPath: proj.path,
-              projectName: proj.name,
+              srv,
               livePath: c.file,
-              readOnly: true,
             });
           }
         }
@@ -204,20 +222,12 @@ function createHub(options = {}) {
               delete spec.enabled;
               if (!validateServerSpec(spec).ok) continue;
               const enabled = raw.disabled !== true && raw.enabled !== false;
-              pushScoped({
-                scopedId: `project::${projName}::claude-code::${srvId}`,
-                id: srvId,
-                name: srvId,
-                server: spec,
-                enabled,
-                apps: { "claude-code": enabled },
-                scope: "project",
+              mergeProjectSrv({
+                projDir,
+                projName,
                 appId: "claude-code",
-                sourceLabel: projName,
-                projectPath: projDir,
-                projectName: projName,
+                srv: { id: srvId, server: spec, enabled },
                 livePath: claudeJson,
-                readOnly: true,
               });
             }
           }
@@ -232,6 +242,15 @@ function createHub(options = {}) {
         `${b.scope}:${b.projectName || b.sourceLabel || ""}:${b.id}`
       )
     );
+  }
+
+  function listProjectRoots() {
+    if (!includeProjects) return [];
+    return discoverProjectRoots({
+      useStore: options.useStore,
+      projectRoots: options.projectRoots,
+      claudeConfigPath: options.claudeJsonPath,
+    });
   }
 
   function list() {
@@ -249,10 +268,82 @@ function createHub(options = {}) {
         }
         return { ...a, livePath, present };
       }),
-      servers: Object.values(store.servers).sort((a, b) => a.id.localeCompare(b.id)),
+      servers: Object.values(store.servers)
+        .map((s) => ({ ...s, scope: "global", projectPath: null, projectName: null }))
+        .sort((a, b) => a.id.localeCompare(b.id)),
       scopedServers: discoverScopedServers(),
+      projects: listProjectRoots(),
       hubPath,
     };
+  }
+
+  function upsertProjectServer(raw) {
+    const id = String(raw.id || "").trim();
+    const projectPath = String(raw.projectPath || "").trim();
+    if (!id || id.length > 128) {
+      const err = new Error("invalid_mcp_id");
+      err.code = "mcp_validation";
+      throw err;
+    }
+    if (!projectPath || !fs.existsSync(projectPath) || !fs.statSync(projectPath).isDirectory()) {
+      const err = new Error("invalid_project_path");
+      err.code = "mcp_validation";
+      throw err;
+    }
+    const spec =
+      raw.server && typeof raw.server === "object" && !Array.isArray(raw.server)
+        ? { ...raw.server }
+        : null;
+    const check = validateServerSpec(spec);
+    if (!check.ok) {
+      const err = new Error(check.error);
+      err.code = "mcp_validation";
+      throw err;
+    }
+    const appsMap = raw.apps && typeof raw.apps === "object" ? raw.apps : {};
+    const targets = projectMcpTargets(projectPath);
+    const applyResults = [];
+    for (const t of targets) {
+      if (t.appId === "vscode") continue;
+      const want = appsMap[t.appId] === true;
+      try {
+        const r = writeProjectMcpEntry(t, id, want ? spec : null);
+        applyResults.push({ app: t.appId, ok: true, skipped: Boolean(r && r.skipped) });
+      } catch (err) {
+        applyResults.push({ app: t.appId, ok: false, error: String(err.message || err) });
+      }
+    }
+    return {
+      server: {
+        id,
+        name: String(raw.name || id).trim() || id,
+        server: spec,
+        apps: appsMap,
+        scope: "project",
+        projectPath,
+        projectName: path.basename(projectPath.replace(/[\\/]+$/, "")) || projectPath,
+      },
+      applyResults,
+      ...list(),
+    };
+  }
+
+  function removeProjectServer(id, projectPath) {
+    if (!id || !projectPath || !fs.existsSync(projectPath)) {
+      const err = new Error("mcp_not_found");
+      err.code = "mcp_not_found";
+      throw err;
+    }
+    const applyResults = [];
+    for (const t of projectMcpTargets(projectPath)) {
+      try {
+        const r = writeProjectMcpEntry(t, id, null);
+        applyResults.push({ app: t.appId, ok: true, skipped: Boolean(r && r.skipped) });
+      } catch (err) {
+        applyResults.push({ app: t.appId, ok: false, error: String(err.message || err) });
+      }
+    }
+    return { removed: id, scope: "project", projectPath, applyResults, ...list() };
   }
 
   function transportEqual(a, b) {
@@ -353,7 +444,12 @@ function createHub(options = {}) {
     return results;
   }
 
-  function upsert(raw, { apply = true } = {}) {
+  function upsert(raw, { apply = true, scope = null, projectPath = null } = {}) {
+    const effScope = raw?.scope || scope || "global";
+    const effProj = raw?.projectPath || projectPath || null;
+    if (effScope === "project") {
+      return upsertProjectServer({ ...raw, scope: "project", projectPath: effProj });
+    }
     const store = load();
     const previous = store.servers[raw.id] || null;
     const server = normalizeServer(raw.id, raw);
@@ -378,7 +474,10 @@ function createHub(options = {}) {
     return { server, applyResults, ...list() };
   }
 
-  function remove(id, { apply = true } = {}) {
+  function remove(id, { apply = true, scope = "global", projectPath = null } = {}) {
+    if (scope === "project") {
+      return removeProjectServer(id, projectPath);
+    }
     const store = load();
     const previous = store.servers[id];
     if (!previous) {

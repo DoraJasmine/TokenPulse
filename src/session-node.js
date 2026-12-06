@@ -57,11 +57,30 @@ function authorizeSessionAccess(req, settings, { write = false } = {}) {
   return { ok: true, local: false };
 }
 
+function authorizeConfigWrite(req, settings) {
+  const node = settings?.sessionNode || {};
+  if (node.enabled !== true) {
+    return { ok: false, status: 403, error: "session_node_disabled" };
+  }
+  const local = isLocalCaller(req);
+  if (local) return { ok: true, local: true };
+  if (node.allowRemoteRead !== true || node.allowRemoteConfigWrite !== true) {
+    return { ok: false, status: 403, error: "session_write_local_only" };
+  }
+  const expected = String(node.token || "").trim();
+  const presented = readPresentedToken(req);
+  if (!expected || !presented || presented !== expected) {
+    return { ok: false, status: 401, error: "session_unauthorized" };
+  }
+  return { ok: true, local: false };
+}
+
 function sessionNodeView(node) {
   const n = node || {};
   return {
     enabled: n.enabled === true,
     allowRemoteRead: n.allowRemoteRead === true,
+    allowRemoteConfigWrite: n.allowRemoteConfigWrite === true,
     hasToken: Boolean(n.token),
     token: undefined,
   };
@@ -72,5 +91,6 @@ module.exports = {
   newToken,
   isLocalCaller,
   authorizeSessionAccess,
+  authorizeConfigWrite,
   sessionNodeView,
 };

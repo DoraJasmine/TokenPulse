@@ -133,6 +133,10 @@ export default function HubDeviceBar({
           <Badge variant="secondary" className="w-fit">
             {t("hubReadOnlyHint")}
           </Badge>
+        ) : device !== "local" && mode === "live" ? (
+          <Badge variant="outline" className="w-fit border-success/50 text-success">
+            {t("hubPeerLiveWritable").replace("{device}", device)}
+          </Badge>
         ) : null}
       </div>
 

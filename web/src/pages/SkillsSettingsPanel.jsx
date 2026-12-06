@@ -38,11 +38,14 @@ import {
 import { isToolHidden } from "@/lib/tool-visibility";
 import { cn } from "@/lib/utils";
 
-const emptyForm = () => ({
+const emptyForm = (projects = []) => ({
   directory: "",
   name: "",
   description: "",
   sourceDir: "",
+  scope: "global",
+  projectPath: projects[0]?.path || "",
+  projectName: projects[0]?.name || "",
   apps: {},
   baseSkill: null,
 });
@@ -53,6 +56,9 @@ function formFromSkill(skill) {
     name: skill.name || skill.directory || "",
     description: skill.description || "",
     sourceDir: "",
+    scope: skill.scope === "project" ? "project" : "global",
+    projectPath: skill.projectPath || "",
+    projectName: skill.projectName || "",
     apps: { ...(skill.apps || {}) },
     baseSkill: skill,
   };
@@ -77,6 +83,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
   const [apps, setApps] = useState([]);
   const [skills, setSkills] = useState([]);
   const [scopedSkills, setScopedSkills] = useState([]);
+  const [projects, setProjects] = useState([]);
   const [unmanaged, setUnmanaged] = useState([]);
   const [peers, setPeers] = useState([]);
   const [device, setDevice] = useState("local");
@@ -99,6 +106,8 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
     setApps(payload.apps || []);
     setSkills(payload.skills || []);
     setScopedSkills(payload.scopedSkills || []);
+    if (Array.isArray(payload.projects)) setProjects(payload.projects);
+    else if (payload.skills && !payload.projects) setProjects([]);
     setUnmanaged(payload.unmanaged || []);
     if (payload.syncMethod) setSyncMethod(payload.syncMethod);
     setReadOnly(payload.readOnly === true);
@@ -117,15 +126,18 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
           : peerMode;
       if (effectiveMode !== peerMode) setPeerMode(effectiveMode);
       if (peerMeta && effectiveMode === "manifest" && !peerMeta.hasManifest) {
-        applyPayload({ apps: [], skills: [], unmanaged: [], readOnly: true });
+        applyPayload({ apps: [], skills: [], scopedSkills: [], projects: [], unmanaged: [], readOnly: true });
         return null;
       }
       if (peerMeta && effectiveMode === "live" && !peerMeta.hasLive) {
-        applyPayload({ apps: [], skills: [], unmanaged: [], readOnly: true });
+        applyPayload({ apps: [], skills: [], scopedSkills: [], projects: [], unmanaged: [], readOnly: true });
         return null;
       }
       const payload = await fetchSkillsHub({ device, mode: effectiveMode });
-      applyPayload({ ...payload, readOnly: true });
+      applyPayload({
+        ...payload,
+        readOnly: effectiveMode === "manifest" || payload.readOnly === true,
+      });
       return payload;
     }
 
@@ -150,38 +162,49 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
     return (apps || []).filter((a) => a?.id && !isToolHidden(hiddenTools, visibilityDevice, a.id));
   }, [apps, device, hiddenTools]);
 
+  const matrixRows = useMemo(() => {
+    const globalRows = (skills || []).map((s) => ({ ...s, scope: "global", readOnly: false }));
+    const projectRows = (scopedSkills || []).filter(
+      (s) => s.scope === "project" && !s.readOnly
+    );
+    return [...globalRows, ...projectRows];
+  }, [skills, scopedSkills]);
+
   const enabledCountsByApp = useMemo(() => {
     const counts = {};
     for (const a of visibleApps) counts[a.id] = 0;
-    for (const skill of skills) {
+    for (const skill of matrixRows) {
       for (const a of visibleApps) {
         if (skill.apps?.[a.id] === true) counts[a.id] += 1;
       }
     }
     return counts;
-  }, [skills, visibleApps]);
+  }, [matrixRows, visibleApps]);
 
   const filtered = useMemo(() => {
-    if (scopeFilter === "project" || scopeFilter === "nested" || scopeFilter === "builtin") {
+    if (scopeFilter === "nested" || scopeFilter === "builtin") {
       return [];
     }
     const q = query.trim().toLowerCase();
-    return skills.filter((s) => {
+    return matrixRows.filter((s) => {
+      if (scopeFilter === "global" && s.scope !== "global") return false;
+      if (scopeFilter === "project" && s.scope !== "project") return false;
       const enabledAny = visibleApps.some((a) => s.apps?.[a.id] === true);
       if (sourceFilter === "local" && isRepoSkill(s)) return false;
       if (sourceFilter === "repo" && !isRepoSkill(s)) return false;
       if (sourceFilter === "enabled" && !enabledAny) return false;
       if (sourceFilter === "disabled" && enabledAny) return false;
       if (!q) return true;
-      const hay = `${s.directory} ${s.name || ""} ${s.description || ""} ${s.source || ""} ${s.repoOwner || ""}/${s.repoName || ""}`.toLowerCase();
+      const hay = `${s.directory} ${s.name || ""} ${s.description || ""} ${s.projectName || ""} ${s.projectPath || ""} ${s.source || ""} ${s.repoOwner || ""}/${s.repoName || ""}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [skills, query, sourceFilter, scopeFilter, visibleApps]);
+  }, [matrixRows, query, sourceFilter, scopeFilter, visibleApps]);
 
   const filteredScoped = useMemo(() => {
     if (scopeFilter === "global") return [];
     const q = query.trim().toLowerCase();
     return scopedSkills.filter((s) => {
+      if (s.scope === "project" && !s.readOnly) return false;
       if (scopeFilter === "project" && s.scope !== "project") return false;
       if (scopeFilter === "nested" && s.kind !== "nested") return false;
       if (
@@ -200,8 +223,13 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
     });
   }, [scopedSkills, query, sourceFilter, scopeFilter]);
 
+  const globalFiltered = useMemo(
+    () => filtered.filter((s) => s.scope !== "project"),
+    [filtered]
+  );
+
   const allFilteredSelected =
-    !readOnly && filtered.length > 0 && filtered.every((s) => selectedIds.has(s.id));
+    !readOnly && globalFiltered.length > 0 && globalFiltered.every((s) => selectedIds.has(s.id));
 
   const run = async (fn, okKey) => {
     setBusy(true);
@@ -209,7 +237,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
     setNote(null);
     try {
       const out = await fn();
-      if (out?.skills) applyPayload({ ...out, readOnly: device !== "local" });
+      if (out?.skills) applyPayload({ ...out, readOnly: false });
       else await reload();
       if (okKey) setNote(t(okKey));
       return out;
@@ -224,9 +252,13 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
   const toggleApp = async (skill, appId, checked) => {
     if (readOnly) return;
     const next = { ...skill, apps: { ...skill.apps, [appId]: checked } };
-    setSkills((prev) => prev.map((s) => (s.id === skill.id ? next : s)));
+    if (skill.scope === "project") {
+      setScopedSkills((prev) => prev.map((s) => (s.id === skill.id ? next : s)));
+    } else {
+      setSkills((prev) => prev.map((s) => (s.id === skill.id ? next : s)));
+    }
     try {
-      await run(() => saveSkill(next), "skillsSaved");
+      await run(() => saveSkill(next, { device }), "skillsSaved");
     } catch {
       await reload().catch(() => {});
     }
@@ -236,14 +268,14 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
     if (readOnly) return;
     const appsMap = {};
     for (const a of apps) appsMap[a.id] = false;
-    setEditor({ mode: "add", form: { ...emptyForm(), apps: appsMap } });
+    setEditor({ mode: "add", form: { ...emptyForm(projects), apps: appsMap } });
   };
 
   const openImportPath = () => {
     if (readOnly) return;
     const appsMap = {};
     for (const a of apps) appsMap[a.id] = false;
-    setEditor({ mode: "importPath", form: { ...emptyForm(), apps: appsMap } });
+    setEditor({ mode: "importPath", form: { ...emptyForm(projects), apps: appsMap } });
   };
 
   const openEdit = (skill) => {
@@ -265,6 +297,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
             directory: form.directory.trim() || null,
             apps: form.apps,
             apply: true,
+            device,
           }),
         "skillsImported"
       );
@@ -277,9 +310,12 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
       return;
     }
     const base = form.baseSkill || {};
+    const scope = form.scope === "project" ? "project" : "global";
     const payload = {
-      id: directory,
+      id: base.id || directory,
       directory,
+      scope,
+      ...(scope === "project" && form.projectPath ? { projectPath: form.projectPath } : {}),
       name: (form.name || directory).trim(),
       description: (form.description || "").trim(),
       ...(base.source ? { source: base.source } : {}),
@@ -290,7 +326,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
       createIfMissing: editor.mode === "add",
     };
     await run(
-      () => saveSkill(payload, { createIfMissing: editor.mode === "add" }),
+      () => saveSkill(payload, { createIfMissing: editor.mode === "add", device }),
       "skillsSaved"
     );
     setEditor(null);
@@ -298,7 +334,17 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
 
   const onDelete = async (skill) => {
     if (!window.confirm(t("skillsDeleteConfirm").replace("{id}", skill.directory))) return;
-    await run(() => deleteSkill(skill.id, { deleteSsot: true }), "skillsDeleted");
+    await run(
+      () =>
+        deleteSkill(skill.id, {
+          deleteSsot: skill.scope !== "project",
+          scope: skill.scope || "global",
+          projectPath: skill.projectPath || null,
+          directory: skill.directory,
+          device,
+        }),
+      "skillsDeleted"
+    );
     setSelectedIds((prev) => {
       const next = new Set(prev);
       next.delete(skill.id);
@@ -313,7 +359,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
     await run(async () => {
       let last = null;
       for (const id of ids) {
-        last = await deleteSkill(id, { deleteSsot: true });
+        last = await deleteSkill(id, { deleteSsot: true, device });
       }
       return last;
     }, "skillsDeleted");
@@ -323,7 +369,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
   const onSyncMethod = async (next) => {
     setSyncMethod(next);
     try {
-      await run(() => setSkillsSyncMethod(next), "skillsSyncMethodSaved");
+      await run(() => setSkillsSyncMethod(next, { device }), "skillsSyncMethodSaved");
     } catch {
       await reload().catch(() => {});
     }
@@ -336,7 +382,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
   const importSelectedUnmanaged = async () => {
     const dirs = unmanagedModal ? [...unmanagedModal] : [];
     if (!dirs.length) return;
-    await run(() => importSkills(dirs), "skillsImported");
+    await run(() => importSkills(dirs, { device }), "skillsImported");
     setUnmanagedModal(null);
   };
 
@@ -381,7 +427,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                 variant="secondary"
                 className="gap-1.5"
                 disabled={busy || readOnly}
-                onClick={() => run(() => applySkillsMatrix(), "skillsApplied")}
+                onClick={() => run(() => applySkillsMatrix({ device }), "skillsApplied")}
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden />
                 {t("skillsApply")}
@@ -415,7 +461,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
               setNote(null);
               if (next !== "local") {
                 const peerMeta = peers.find((p) => p.device === next);
-                setPeerMode(peerMeta && !peerMeta.hasManifest && peerMeta.hasLive ? "live" : "manifest");
+                setPeerMode(peerMeta && peerMeta.hasLive ? "live" : "manifest");
               }
             }}
             onModeChange={setPeerMode}
@@ -539,7 +585,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                 </div>
               ) : null}
 
-              {scopeFilter === "all" || scopeFilter === "global" ? (
+              {scopeFilter !== "nested" && scopeFilter !== "builtin" ? (
                 <div
                   className="max-w-full overflow-auto thin-scroll rounded-lg border border-border bg-card"
                   role="region"
@@ -557,7 +603,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                             checked={allFilteredSelected}
                             onChange={(e) => {
                               if (e.target.checked) {
-                                setSelectedIds(new Set(filtered.map((s) => s.id)));
+                                setSelectedIds(new Set(globalFiltered.map((s) => s.id)));
                               } else {
                                 setSelectedIds(new Set());
                               }
@@ -625,8 +671,10 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                                 <input
                                   type="checkbox"
                                   className="h-4 w-4 rounded border-border accent-primary"
+                                  disabled={skill.scope === "project"}
                                   checked={checked}
                                   onChange={(e) => {
+                                    if (skill.scope === "project") return;
                                     setSelectedIds((prev) => {
                                       const next = new Set(prev);
                                       if (e.target.checked) next.add(skill.id);
@@ -653,10 +701,20 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                                 >
                                   {skill.name || skill.directory}
                                 </span>
-                                <Badge variant={isRepoSkill(skill) ? "default" : "secondary"}>
-                                  {srcText}
-                                </Badge>
-                                {!enabledAny ? (
+                                {skill.scope === "project" ? (
+                                  <Badge variant="default" title={skill.projectPath || skill.projectName}>
+                                    {t("hubProjectTag")} · {skill.projectName}
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="secondary">{t("hubGlobalBadge")}</Badge>
+                                )}
+                                {skill.sharedAgents ? (
+                                  <Badge variant="outline">{t("skillsSharedAgents")}</Badge>
+                                ) : null}
+                                {isRepoSkill(skill) ? (
+                                  <Badge variant="outline">{srcText}</Badge>
+                                ) : null}
+                                {!enabledAny && !skill.sharedAgents ? (
                                   <Badge variant="outline">{t("skillsStatusDisabled")}</Badge>
                                 ) : null}
                               </div>
@@ -671,7 +729,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                               <td key={a.id} className="px-2.5 py-3 text-center align-middle">
                                 <Switch
                                   checked={skill.apps?.[a.id] === true}
-                                  disabled={busy || readOnly || !a.present}
+                                  disabled={busy || readOnly || (skill.scope !== "project" && !a.present)}
                                   onCheckedChange={(v) => toggleApp(skill, a.id, v)}
                                   aria-label={`${skill.directory} → ${a.label}`}
                                 />
@@ -766,7 +824,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                             {s.description || s.directory}
                           </p>
                         </div>
-                        {!readOnly && s.sourcePath && s.kind !== "command" ? (
+                        {!readOnly && s.sourcePath && s.kind !== "command" && s.kind !== "nested" ? (
                           <Button
                             type="button"
                             size="sm"
@@ -779,6 +837,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                                     directory: s.nestedId || s.directory,
                                     apps: s.apps || (s.appId ? { [s.appId]: true } : {}),
                                     apply: false,
+                                    device,
                                   }),
                                 "skillsImported"
                               )
@@ -907,6 +966,76 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
           </DialogHeader>
           {editor ? (
             <div className="flex flex-col gap-3">
+              {editor.mode !== "importPath" ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-secondary/40 px-3 py-2 text-xs">
+                  <span className="text-muted-foreground">{t("hubScopeLabel")}</span>
+                  {editor.mode === "edit" ? (
+                    <Badge variant={editor.form.scope === "project" ? "default" : "secondary"}>
+                      {editor.form.scope === "project"
+                        ? `${t("hubProjectTag")} · ${editor.form.projectName || editor.form.projectPath}`
+                        : t("hubGlobalBadge")}
+                    </Badge>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                        value={editor.form.scope}
+                        onChange={(e) =>
+                          setEditor((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  form: {
+                                    ...prev.form,
+                                    scope: e.target.value,
+                                    projectPath:
+                                      e.target.value === "project"
+                                        ? prev.form.projectPath || projects[0]?.path || ""
+                                        : "",
+                                    projectName:
+                                      e.target.value === "project"
+                                        ? prev.form.projectName || projects[0]?.name || ""
+                                        : "",
+                                  },
+                                }
+                              : prev
+                          )
+                        }
+                      >
+                        <option value="global">{t("hubScopeGlobal")}</option>
+                        {projects.length > 0 ? <option value="project">{t("hubScopeProject")}</option> : null}
+                      </select>
+                      {editor.form.scope === "project" && projects.length > 0 ? (
+                        <select
+                          className="h-8 max-w-[14rem] rounded-md border border-input bg-background px-2 text-xs"
+                          value={editor.form.projectPath}
+                          onChange={(e) => {
+                            const p = projects.find((x) => x.path === e.target.value);
+                            setEditor((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    form: {
+                                      ...prev.form,
+                                      projectPath: e.target.value,
+                                      projectName: p?.name || "",
+                                    },
+                                  }
+                                : prev
+                            );
+                          }}
+                        >
+                          {projects.map((p) => (
+                            <option key={p.path} value={p.path}>
+                              {p.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              ) : null}
               {editor.mode === "importPath" ? (
                 <label className="flex flex-col gap-1 text-sm">
                   <span>{t("skillsFieldSourceDir")}</span>
@@ -976,7 +1105,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                       </span>
                       <Switch
                         checked={editor.form.apps?.[a.id] === true}
-                        disabled={!a.present}
+                        disabled={editor.form.scope !== "project" && !a.present}
                         onCheckedChange={(v) =>
                           setEditor((prev) =>
                             prev

@@ -175,9 +175,11 @@ function projectSkillRootsForDir(projectDir) {
     { appId: "codex", dir: path.join(projectDir, ".codex", "skills"), kind: "skill" },
     { appId: "cursor", dir: path.join(projectDir, ".cursor", "skills"), kind: "skill" },
     { appId: "gemini", dir: path.join(projectDir, ".gemini", "skills"), kind: "skill" },
+    { appId: "kimi-code", dir: path.join(projectDir, ".kimi-code", "skills"), kind: "skill" },
     { appId: "dsh", dir: path.join(projectDir, ".dsh", "skills"), kind: "skill" },
     { appId: "omp", dir: path.join(projectDir, ".omp", "agent", "skills"), kind: "skill" },
     { appId: "zcode", dir: path.join(projectDir, ".zcode", "skills"), kind: "skill" },
+    { appId: "antigravity", dir: path.join(projectDir, ".gemini", "antigravity", "skills"), kind: "skill" },
     { appId: "github", dir: path.join(projectDir, ".github", "skills"), kind: "skill" },
   ];
 }

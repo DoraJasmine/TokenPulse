@@ -175,6 +175,9 @@ function createSkillsHub(options = {}) {
             : skill.source || "local";
     return {
       ...skill,
+      scope: "global",
+      projectPath: null,
+      projectName: null,
       name: meta?.name || skill.name,
       description: meta?.description || skill.description,
       source,
@@ -184,6 +187,14 @@ function createSkillsHub(options = {}) {
       installed: !!(meta && meta.hasSkillMd) || fs.existsSync(dir),
       ssotPath: dir,
     };
+  }
+
+  function listProjectRoots() {
+    if (!includeProjects) return [];
+    return discoverProjectRoots({
+      useStore: options.useStore,
+      projectRoots: options.projectRoots,
+    });
   }
 
   function list() {
@@ -196,6 +207,7 @@ function createSkillsHub(options = {}) {
       skills,
       unmanaged: listUnmanaged(store),
       scopedSkills: discoverScopedSkills(store),
+      projects: listProjectRoots(),
       syncMethod: store.syncMethod,
       ssotDir,
       hubPath,
@@ -358,13 +370,27 @@ function createSkillsHub(options = {}) {
             const groupKey = `${proj.path}::${found.directory}`;
             const existing = bySkillInProj.get(groupKey);
             if (existing) {
-              existing.apps[root.appId] = true;
+              if (Object.prototype.hasOwnProperty.call(existing.apps, root.appId)) {
+                existing.apps[root.appId] = true;
+              }
+              if (root.appId === "agents") existing.sharedAgents = true;
               if (!existing.appIds.includes(root.appId)) existing.appIds.push(root.appId);
+              if (found.dir && !existing.sourcePaths.includes(found.dir)) {
+                existing.sourcePaths.push(found.dir);
+              }
               continue;
             }
+            const appsMap = emptyApps();
+            if (Object.prototype.hasOwnProperty.call(appsMap, root.appId)) {
+              appsMap[root.appId] = true;
+            }
+            const dirName = path.basename(
+              found.filePath && found.kind === "command" ? found.directory : found.dir
+            );
+            const itemKind = found.isNested ? "nested" : found.kind;
             const item = {
-              id: `project::${proj.name}::${found.directory}::${root.appId}`,
-              directory: path.basename(found.filePath && found.kind === "command" ? found.directory : found.dir),
+              id: `project::${proj.path}::${found.directory}`,
+              directory: dirName,
               name: meta.name,
               description: meta.description,
               source: meta.source || "local",
@@ -374,16 +400,18 @@ function createSkillsHub(options = {}) {
               version: meta.version || null,
               license: meta.license || null,
               scope: "project",
-              kind: found.isNested ? "nested" : found.kind,
+              kind: itemKind,
               parentDirectory: found.parentDirectory || null,
               relPath: found.relPath,
+              sharedAgents: root.appId === "agents",
               appId: root.appId,
               appIds: [root.appId],
-              apps: { [root.appId]: true },
+              apps: appsMap,
               projectPath: proj.path,
               projectName: proj.name,
               sourcePath: found.filePath && found.kind === "command" ? found.filePath : found.dir,
-              readOnly: true,
+              sourcePaths: [found.dir],
+              readOnly: itemKind !== "skill",
             };
             bySkillInProj.set(groupKey, item);
             pushEntry(item);
@@ -513,7 +541,121 @@ function createSkillsHub(options = {}) {
     return results;
   }
 
-  function upsert(raw, { apply = true, createIfMissing = false } = {}) {
+  function upsertProjectSkill(raw, { createIfMissing = false } = {}) {
+    const projectPath = String(raw.projectPath || "").trim();
+    if (!projectPath || !fs.existsSync(projectPath) || !fs.statSync(projectPath).isDirectory()) {
+      const err = new Error("invalid_project_path");
+      err.code = "skill_validation";
+      throw err;
+    }
+    const dirName = safeDirectoryName(raw.directory || raw.id);
+    if (!dirName) {
+      const err = new Error("invalid_skill");
+      err.code = "skill_validation";
+      throw err;
+    }
+    const roots = projectSkillRootsForDir(projectPath);
+    const agentsSkillDir = path.join(projectPath, ".agents", "skills", dirName);
+    let canonicalSrc = fs.existsSync(agentsSkillDir) ? agentsSkillDir : null;
+    if (!canonicalSrc) {
+      for (const r of roots) {
+        if (r.includeCommands) continue;
+        const cand = path.join(r.dir, dirName);
+        if (fs.existsSync(cand)) {
+          canonicalSrc = cand;
+          break;
+        }
+      }
+    }
+    if (!canonicalSrc) {
+      if (!createIfMissing && raw.createIfMissing !== true) {
+        const err = new Error(`Skill not found in project: ${dirName}`);
+        err.code = "ssot_missing";
+        throw err;
+      }
+      writeSkillMd(agentsSkillDir, {
+        name: raw.name || dirName,
+        description: raw.description || "",
+      });
+      canonicalSrc = agentsSkillDir;
+    } else if (raw.name != null || raw.description != null) {
+      writeSkillMd(canonicalSrc, {
+        name: raw.name || dirName,
+        description: raw.description || "",
+      });
+    }
+
+    // Ensure removing all app copies keeps canonical copy in .agents/skills so project skill isn't lost.
+    const wantApps = raw.apps && typeof raw.apps === "object" ? raw.apps : {};
+    const anyAppWanted = APP_META.some((a) => wantApps[a.id] === true);
+    if (!anyAppWanted && !fs.existsSync(agentsSkillDir) && canonicalSrc !== agentsSkillDir) {
+      copyDirRecursive(canonicalSrc, agentsSkillDir);
+      canonicalSrc = agentsSkillDir;
+    }
+
+    const method = load().syncMethod || syncMethod;
+    const applyResults = [];
+    for (const a of APP_META) {
+      const rootEntry = roots.find((r) => r.appId === a.id && !r.includeCommands);
+      if (!rootEntry) continue;
+      const dest = path.join(rootEntry.dir, dirName);
+      const want = wantApps[a.id] === true;
+      const has = fs.existsSync(dest) || isSymlink(dest);
+      if (!want && !has) continue;
+      try {
+        if (want) {
+          if (pathsAlias(canonicalSrc, dest)) {
+            if (raw.name != null || raw.description != null) {
+              writeSkillMd(dest, { name: raw.name || dirName, description: raw.description || "" });
+            }
+            applyResults.push({ app: a.id, ok: true, method: "in-place" });
+          } else {
+            const out = syncSkillToApp(canonicalSrc, dest, method);
+            applyResults.push({ app: a.id, ok: true, method: out.method });
+          }
+        } else {
+          removeSkillFromApp(dest);
+          applyResults.push({ app: a.id, ok: true, removed: true });
+        }
+      } catch (err) {
+        applyResults.push({ app: a.id, ok: false, error: String(err.message || err) });
+      }
+    }
+
+    return { applyResults, ...list() };
+  }
+
+  function removeProjectSkill({ projectPath, directory }) {
+    const dirName = safeDirectoryName(directory);
+    if (!projectPath || !dirName || !fs.existsSync(projectPath)) {
+      const err = new Error("skill_not_found");
+      err.code = "skill_not_found";
+      throw err;
+    }
+    const roots = projectSkillRootsForDir(projectPath);
+    const applyResults = [];
+    for (const r of roots) {
+      if (r.includeCommands) continue;
+      const target = path.join(r.dir, dirName);
+      if (fs.existsSync(target) || isSymlink(target)) {
+        removeSkillFromApp(target);
+        applyResults.push({ app: r.appId, ok: true, removed: true });
+      }
+    }
+    if (!applyResults.length) {
+      const err = new Error("skill_not_found");
+      err.code = "skill_not_found";
+      throw err;
+    }
+    return { removed: dirName, scope: "project", projectPath, applyResults, ...list() };
+  }
+
+  function upsert(raw, { apply = true, createIfMissing = false, scope = null, projectPath = null } = {}) {
+    const effScope = raw?.scope || scope || "global";
+    const effProj = raw?.projectPath || projectPath || null;
+    if (effScope === "project") {
+      return upsertProjectSkill({ ...raw, scope: "project", projectPath: effProj }, { createIfMissing });
+    }
     const store = load();
     ensureSsot();
     const previous = store.skills[raw.id || raw.directory] || store.skills[raw.directory] || null;
@@ -550,7 +692,10 @@ function createSkillsHub(options = {}) {
     return list();
   }
 
-  function remove(id, { apply = true, deleteSsot = false } = {}) {
+  function remove(id, { apply = true, deleteSsot = false, scope = "global", projectPath = null, directory = null } = {}) {
+    if (scope === "project") {
+      return removeProjectSkill({ projectPath, directory: directory || id });
+    }
     const store = load();
     const previous = store.skills[id];
     if (!previous) {

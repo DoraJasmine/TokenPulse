@@ -11,6 +11,7 @@ import { fetchSettings, saveSettings } from "@/lib/backend";
 export default function PrivacySettingsPanel({ t }) {
   const [enabled, setEnabled] = useState(true);
   const [allowRemoteRead, setAllowRemoteRead] = useState(false);
+  const [allowRemoteConfigWrite, setAllowRemoteConfigWrite] = useState(false);
   const [hasToken, setHasToken] = useState(false);
   const [revealedToken, setRevealedToken] = useState("");
   const [peers, setPeers] = useState([]);
@@ -23,6 +24,7 @@ export default function PrivacySettingsPanel({ t }) {
     const sn = settings?.sessionNode || {};
     setEnabled(sn.enabled === true);
     setAllowRemoteRead(sn.allowRemoteRead === true);
+    setAllowRemoteConfigWrite(sn.allowRemoteConfigWrite === true);
     setHasToken(sn.hasToken === true);
     if (typeof sn.token === "string" && sn.token) {
       setRevealedToken(sn.token);
@@ -62,6 +64,7 @@ export default function PrivacySettingsPanel({ t }) {
         sessionNode: {
           enabled,
           allowRemoteRead,
+          allowRemoteConfigWrite,
           ...patch,
         },
       });
@@ -128,6 +131,15 @@ export default function PrivacySettingsPanel({ t }) {
     }
   };
 
+  const onAllowRemoteConfig = async (checked) => {
+    setAllowRemoteConfigWrite(checked);
+    try {
+      await persist({ allowRemoteConfigWrite: checked }, { noteKey: "privacySaved" });
+    } catch {
+      setAllowRemoteConfigWrite(!checked);
+    }
+  };
+
   const onRotate = async () => {
     setRevealedToken("");
     await persist({ rotateToken: true }, { noteKey: "privacyTokenRotated" });
@@ -182,6 +194,21 @@ export default function PrivacySettingsPanel({ t }) {
               disabled={busy || !enabled}
               onCheckedChange={onAllowRemote}
               aria-label={t("privacyAllowRemote")}
+            />
+          </label>
+
+          <label className="flex items-start justify-between gap-4">
+            <span className="min-w-0">
+              <span className="block text-sm font-medium">{t("privacyAllowRemoteConfig")}</span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">
+                {t("privacyAllowRemoteConfigHint")}
+              </span>
+            </span>
+            <Switch
+              checked={allowRemoteConfigWrite}
+              disabled={busy || !enabled || !allowRemoteRead}
+              onCheckedChange={onAllowRemoteConfig}
+              aria-label={t("privacyAllowRemoteConfig")}
             />
           </label>
         </CardContent>
