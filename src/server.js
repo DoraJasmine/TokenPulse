@@ -50,6 +50,7 @@ const skillsHub = require("./skills-hub");
 const {
   proxyPeerSessions,
   proxyPeerPreview,
+  proxyPeerHubGet,
   sessionPeersView,
 } = require("./session-peer");
 const {
@@ -58,6 +59,9 @@ const {
   diffManifests,
   applyPeerManifest,
   syncManifestsWithUsage,
+  manifestToMcpList,
+  manifestToSkillsList,
+  listHubPeerDevices,
 } = require("./config-manifest-sync");
 const { runSync, peerRecordsCached, peerRequestRecordsCached, syncEnabled, syncConfigured, readSyncState, loadCachedPeers, peerWorkspaceSummaries, peerWsIdentityStats } = require("./sync");
 const { runBridge, bridgeStatus } = require("./ccswitch-bridge");
@@ -1269,10 +1273,33 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
 
   // --- MCP hub (local multi-app matrix; adapters ported from CC Switch) ---
   if (url.pathname === "/api/mcp" && req.method === "GET") {
-    return json(res, 200, mcpHub.list());
+    const gate = authorizeSessionAccess(req, loadSettings(), { write: false });
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
+    const device = url.searchParams.get("device") || "local";
+    const mode = url.searchParams.get("mode") || (device === "local" ? "local" : "manifest");
+    if (device && device !== "local") {
+      if (mode === "live") {
+        try {
+          const out = await proxyPeerHubGet(loadSettings(), device, "/api/mcp");
+          return json(res, 200, out);
+        } catch (err) {
+          const statusCode = err.status || (err.code === "peer_not_configured" ? 404 : 502);
+          return json(res, statusCode, {
+            error: err.code || "peer_error",
+            message: String(err.message || err),
+            body: err.body || undefined,
+          });
+        }
+      }
+      const peer = loadCachedManifests().find((p) => p.device === device);
+      if (!peer) return json(res, 404, { error: "peer_manifest_not_found" });
+      return json(res, 200, manifestToMcpList(peer));
+    }
+    return json(res, 200, { ...mcpHub.list(), device: "local", peer: false, mode: "local", readOnly: false });
   }
 
   if (url.pathname === "/api/mcp" && req.method === "POST") {
+    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
     try {
       const body = await readBody(req);
       const out = mcpHub.upsert(body.server || body, { apply: body.apply !== false });
@@ -1284,6 +1311,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/mcp/delete" && req.method === "POST") {
+    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
     try {
       const body = await readBody(req);
       const id = String(body.id || "").trim();
@@ -1297,6 +1325,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/mcp/import" && req.method === "POST") {
+    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
     try {
       const body = await readBody(req);
       const out = mcpHub.importFromApps({ apps: Array.isArray(body.apps) ? body.apps : null });
@@ -1307,6 +1336,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/mcp/apply" && req.method === "POST") {
+    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
     try {
       const out = mcpHub.applyAll();
       return json(res, 200, out);
@@ -1316,15 +1346,40 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/mcp/manifest" && req.method === "GET") {
+    const gate = authorizeSessionAccess(req, loadSettings(), { write: false });
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
     return json(res, 200, mcpHub.sanitizeForSync());
   }
 
   // --- Skills hub (SSOT + multi-app enable; sync model from CC Switch) ---
   if (url.pathname === "/api/skills" && req.method === "GET") {
-    return json(res, 200, skillsHub.list());
+    const gate = authorizeSessionAccess(req, loadSettings(), { write: false });
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
+    const device = url.searchParams.get("device") || "local";
+    const mode = url.searchParams.get("mode") || (device === "local" ? "local" : "manifest");
+    if (device && device !== "local") {
+      if (mode === "live") {
+        try {
+          const out = await proxyPeerHubGet(loadSettings(), device, "/api/skills");
+          return json(res, 200, out);
+        } catch (err) {
+          const statusCode = err.status || (err.code === "peer_not_configured" ? 404 : 502);
+          return json(res, statusCode, {
+            error: err.code || "peer_error",
+            message: String(err.message || err),
+            body: err.body || undefined,
+          });
+        }
+      }
+      const peer = loadCachedManifests().find((p) => p.device === device);
+      if (!peer) return json(res, 404, { error: "peer_manifest_not_found" });
+      return json(res, 200, manifestToSkillsList(peer));
+    }
+    return json(res, 200, { ...skillsHub.list(), device: "local", peer: false, mode: "local", readOnly: false });
   }
 
   if (url.pathname === "/api/skills" && req.method === "POST") {
+    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
     try {
       const body = await readBody(req);
       const skill = body.skill || body;
@@ -1341,6 +1396,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/skills/delete" && req.method === "POST") {
+    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
     try {
       const body = await readBody(req);
       const id = String(body.id || "").trim();
@@ -1357,6 +1413,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/skills/import" && req.method === "POST") {
+    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
     try {
       const body = await readBody(req);
       if (body.sourceDir) {
@@ -1378,6 +1435,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/skills/sync-method" && req.method === "POST") {
+    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
     try {
       const body = await readBody(req);
       return json(res, 200, skillsHub.setSyncMethod(body.syncMethod || body.method));
@@ -1387,6 +1445,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/skills/apply" && req.method === "POST") {
+    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
     try {
       return json(res, 200, skillsHub.applyAll());
     } catch (err) {
@@ -1395,7 +1454,18 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/skills/manifest" && req.method === "GET") {
+    const gate = authorizeSessionAccess(req, loadSettings(), { write: false });
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
     return json(res, 200, skillsHub.sanitizeForSync());
+  }
+
+  if (url.pathname === "/api/hub-peers" && req.method === "GET") {
+    const gate = authorizeSessionAccess(req, loadSettings(), { write: false });
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
+    return json(res, 200, {
+      peers: listHubPeerDevices(loadSettings()),
+      local: { device: "local", label: "local" },
+    });
   }
 
   // --- Session management (unified sources + sessionNode gate) ---
@@ -1556,8 +1626,28 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const gate = authorizeSessionAccess(req, loadSettings(), { write: false });
     if (!gate.ok) return json(res, gate.status, { error: gate.error });
     const settings = loadSettings();
+    const configured = sessionPeersView(settings.sessionPeers);
+    const hubPeers = listHubPeerDevices(settings);
+    // Prefer configured live peers; still surface manifest-only devices for discovery.
+    const byDevice = new Map();
+    for (const p of configured) {
+      byDevice.set(p.device, { ...p, hasLive: true, hasManifest: false });
+    }
+    for (const p of hubPeers) {
+      const prev = byDevice.get(p.device);
+      if (prev) {
+        byDevice.set(p.device, {
+          ...prev,
+          hasManifest: p.hasManifest || prev.hasManifest,
+          allowRemoteRead: p.allowRemoteRead,
+          suggestedPort: p.suggestedPort,
+        });
+      } else {
+        byDevice.set(p.device, p);
+      }
+    }
     return json(res, 200, {
-      peers: sessionPeersView(settings.sessionPeers),
+      peers: [...byDevice.values()],
       local: { device: "local", label: "local" },
     });
   }

@@ -11,7 +11,17 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { applyMcpMatrix, deleteMcpServer, fetchMcpHub, importMcpFromApps, saveMcpServer } from "@/lib/backend";
+import HubDeviceBar from "@/components/HubDeviceBar";
+import {
+  applyConfigManifest,
+  applyMcpMatrix,
+  deleteMcpServer,
+  fetchHubPeers,
+  fetchMcpHub,
+  importMcpFromApps,
+  saveMcpServer,
+  syncConfigManifest,
+} from "@/lib/backend";
 import { cn } from "@/lib/utils";
 const emptyForm = () => ({
   id: "",
@@ -79,6 +89,10 @@ function buildPayload(form, appsMeta) {
 export default function McpSettingsPanel({ t }) {
   const [apps, setApps] = useState([]);
   const [servers, setServers] = useState([]);
+  const [peers, setPeers] = useState([]);
+  const [device, setDevice] = useState("local");
+  const [peerMode, setPeerMode] = useState("manifest");
+  const [readOnly, setReadOnly] = useState(false);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
@@ -86,11 +100,19 @@ export default function McpSettingsPanel({ t }) {
   const [editor, setEditor] = useState(null); // null | { mode: 'add'|'edit', form }
 
   const reload = useCallback(async () => {
-    const payload = await fetchMcpHub();
+    const [payload, peerPayload] = await Promise.all([
+      fetchMcpHub({
+        device,
+        mode: device === "local" ? null : peerMode,
+      }),
+      fetchHubPeers().catch(() => ({ peers: [] })),
+    ]);
     setApps(payload.apps || []);
     setServers(payload.servers || []);
+    setReadOnly(payload.readOnly === true || device !== "local");
+    setPeers(peerPayload.peers || []);
     return payload;
-  }, []);
+  }, [device, peerMode]);
 
   useEffect(() => {
     let alive = true;
@@ -134,6 +156,7 @@ export default function McpSettingsPanel({ t }) {
   };
 
   const toggleApp = async (server, appId, checked) => {
+    if (readOnly) return;
     const next = {
       ...server,
       apps: { ...server.apps, [appId]: checked },
@@ -147,12 +170,14 @@ export default function McpSettingsPanel({ t }) {
   };
 
   const openAdd = () => {
+    if (readOnly) return;
     const appsMap = {};
     for (const a of apps) appsMap[a.id] = false;
     setEditor({ mode: "add", form: { ...emptyForm(), apps: appsMap } });
   };
 
   const openEdit = (server) => {
+    if (readOnly) return;
     setEditor({ mode: "edit", form: formFromServer(server) });
   };
 
@@ -188,6 +213,25 @@ export default function McpSettingsPanel({ t }) {
           <CardDescription>{t("mcpSubtitle")}</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
+          <HubDeviceBar
+            t={t}
+            device={device}
+            mode={peerMode}
+            peers={peers}
+            busy={busy}
+            readOnly={readOnly}
+            onDeviceChange={(next) => {
+              setDevice(next);
+              setError(null);
+              if (next !== "local") setPeerMode("manifest");
+            }}
+            onModeChange={setPeerMode}
+            onSyncManifests={() => run(() => syncConfigManifest(), "hubManifestsSynced")}
+            onApplyManifest={() => {
+              if (!window.confirm(t("hubApplyManifestConfirm").replace("{device}", device))) return;
+              return run(() => applyConfigManifest(device), "hubManifestApplied");
+            }}
+          />
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <Input
               value={query}
@@ -201,7 +245,7 @@ export default function McpSettingsPanel({ t }) {
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={busy}
+                disabled={busy || readOnly}
                 onClick={() => run(() => importMcpFromApps(), "mcpImported")}
               >
                 {t("mcpImport")}
@@ -210,12 +254,12 @@ export default function McpSettingsPanel({ t }) {
                 type="button"
                 size="sm"
                 variant="secondary"
-                disabled={busy}
+                disabled={busy || readOnly}
                 onClick={() => run(() => applyMcpMatrix(), "mcpApplied")}
               >
                 {t("mcpApply")}
               </Button>
-              <Button type="button" size="sm" disabled={busy} onClick={openAdd}>
+              <Button type="button" size="sm" disabled={busy || readOnly} onClick={openAdd}>
                 {t("mcpAdd")}
               </Button>
             </div>
@@ -291,28 +335,32 @@ export default function McpSettingsPanel({ t }) {
                         <td key={a.id} className="p-3 text-center align-middle">
                           <Switch
                             checked={server.apps?.[a.id] === true}
-                            disabled={busy || !a.present}
+                            disabled={busy || readOnly || !a.present}
                             onCheckedChange={(v) => toggleApp(server, a.id, v)}
                             aria-label={`${server.id} → ${a.label}`}
                           />
                         </td>
                       ))}
                       <td className="p-3 align-middle">
-                        <div className="flex flex-wrap gap-1">
-                          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => openEdit(server)}>
-                            {t("mcpEdit")}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className="text-destructive"
-                            disabled={busy}
-                            onClick={() => onDelete(server)}
-                          >
-                            {t("mcpDelete")}
-                          </Button>
-                        </div>
+                        {readOnly ? (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => openEdit(server)}>
+                              {t("mcpEdit")}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="text-destructive"
+                              disabled={busy}
+                              onClick={() => onDelete(server)}
+                            >
+                              {t("mcpDelete")}
+                            </Button>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   ))

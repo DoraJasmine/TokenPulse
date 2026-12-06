@@ -241,9 +241,13 @@ export async function fetchTools() {
   return httpJson("/api/tools");
 }
 
-/** GET /api/mcp — local MCP hub matrix */
-export async function fetchMcpHub() {
-  return httpJson("/api/mcp");
+/** GET /api/mcp — local or peer MCP hub matrix */
+export async function fetchMcpHub({ device = "local", mode = null } = {}) {
+  const qs = new URLSearchParams();
+  if (device && device !== "local") qs.set("device", device);
+  if (mode && device !== "local") qs.set("mode", mode);
+  const suffix = qs.toString() ? `?${qs}` : "";
+  return httpJson(`/api/mcp${suffix}`);
 }
 
 /** POST /api/mcp — upsert one MCP server (optional live apply) */
@@ -278,9 +282,18 @@ export async function applyMcpMatrix() {
   return httpJson("/api/mcp/apply", { method: "POST" });
 }
 
-/** GET /api/skills — local skills hub matrix */
-export async function fetchSkillsHub() {
-  return httpJson("/api/skills");
+/** GET /api/skills — local or peer skills hub matrix */
+export async function fetchSkillsHub({ device = "local", mode = null } = {}) {
+  const qs = new URLSearchParams();
+  if (device && device !== "local") qs.set("device", device);
+  if (mode && device !== "local") qs.set("mode", mode);
+  const suffix = qs.toString() ? `?${qs}` : "";
+  return httpJson(`/api/skills${suffix}`);
+}
+
+/** GET /api/hub-peers — manifest + live peer device list */
+export async function fetchHubPeers() {
+  return httpJson("/api/hub-peers");
 }
 
 /** POST /api/skills — upsert skill enable matrix (createIfMissing writes stub SKILL.md) */

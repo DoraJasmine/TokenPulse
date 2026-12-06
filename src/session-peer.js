@@ -141,6 +141,40 @@ async function proxyPeerPreview(settings, device, query = {}) {
   return peerHttpGet(baseUrl, path, token);
 }
 
+/** Live read-only GET of a peer hub path (mcp/skills). Forces device=local on peer. */
+async function proxyPeerHubGet(settings, device, apiPath) {
+  const peer = findPeer(settings, device);
+  if (!peer) {
+    throw Object.assign(new Error("peer_not_configured"), { code: "peer_not_configured" });
+  }
+  const baseUrl = normalizeBaseUrl(peer.baseUrl);
+  if (!baseUrl) {
+    throw Object.assign(new Error("invalid_peer_url"), { code: "invalid_peer_url" });
+  }
+  const token = String(peer.token || "").trim();
+  const path = apiPath.includes("?") ? `${apiPath}&device=local` : `${apiPath}?device=local`;
+  try {
+    const body = await peerHttpGet(baseUrl, path, token);
+    return { ...body, device, peer: true, mode: "live", readOnly: true, baseUrl };
+  } catch (err) {
+    if (err.code === "session_remote_denied" || err.status === 403) {
+      throw Object.assign(new Error("peer_remote_denied"), {
+        code: "peer_remote_denied",
+        status: err.status || 403,
+        body: err.body,
+      });
+    }
+    if (err.code === "session_unauthorized" || err.status === 401) {
+      throw Object.assign(new Error("peer_unauthorized"), {
+        code: "peer_unauthorized",
+        status: 401,
+        body: err.body,
+      });
+    }
+    throw err;
+  }
+}
+
 function sessionPeersView(list) {
   if (!Array.isArray(list)) return [];
   return list
@@ -183,6 +217,7 @@ module.exports = {
   findPeer,
   proxyPeerSessions,
   proxyPeerPreview,
+  proxyPeerHubGet,
   sessionPeersView,
   sanitizeSessionPeers,
   sessionNodeAdvertisement,

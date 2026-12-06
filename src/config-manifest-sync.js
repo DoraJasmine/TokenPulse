@@ -10,6 +10,7 @@ const path = require("path");
 const os = require("os");
 const mcpHub = require("./mcp-hub");
 const skillsHub = require("./skills-hub");
+const { sessionNodeAdvertisement } = require("./session-peer");
 
 const MANIFEST_SUFFIX = ".mcp-skills.json";
 
@@ -21,7 +22,7 @@ function localManifestName(device) {
   return `${String(device).replace(/[^a-zA-Z0-9_-]/g, "_")}${MANIFEST_SUFFIX}`;
 }
 
-function buildLocalManifest(settings) {
+function buildLocalManifest(settings, { port = null } = {}) {
   const device =
     settings?.sync?.deviceName || os.hostname().replace(/[^a-zA-Z0-9_-]/g, "_");
   return {
@@ -31,11 +32,97 @@ function buildLocalManifest(settings) {
     exportedAt: new Date().toISOString(),
     mcp: mcpHub.sanitizeForSync(),
     skills: skillsHub.sanitizeForSync(),
-    sessionNode: {
-      allowRemoteRead: settings?.sessionNode?.allowRemoteRead === true,
-      // Port is runtime; peers configure baseUrl manually. No token.
-    },
+    // Sync ad: port + allowRemoteRead only — never the token.
+    sessionNode: sessionNodeAdvertisement(settings, { port }),
   };
+}
+
+/** Shape a cached peer MCP sanitize blob into the same list() shape the UI expects. */
+function manifestToMcpList(peerManifest) {
+  const mcp = peerManifest?.mcp || {};
+  const appIds = Array.isArray(mcp.apps) ? mcp.apps : [];
+  return {
+    apps: appIds.map((id) => ({
+      id,
+      label: id,
+      present: true,
+      livePath: null,
+    })),
+    servers: Array.isArray(mcp.servers) ? mcp.servers : [],
+    device: peerManifest.device,
+    peer: true,
+    mode: "manifest",
+    readOnly: true,
+    exportedAt: peerManifest.exportedAt || mcp.exportedAt || null,
+    sessionNode: peerManifest.sessionNode || null,
+  };
+}
+
+/** Shape a cached peer Skills sanitize blob into list() shape. */
+function manifestToSkillsList(peerManifest) {
+  const skills = peerManifest?.skills || {};
+  const appIds = Array.isArray(skills.apps) ? skills.apps : [];
+  return {
+    apps: appIds.map((id) => ({
+      id,
+      label: id,
+      present: true,
+      skillsDir: null,
+    })),
+    skills: Array.isArray(skills.skills) ? skills.skills : [],
+    unmanaged: [],
+    syncMethod: skills.syncMethod || "copy",
+    device: peerManifest.device,
+    peer: true,
+    mode: "manifest",
+    readOnly: true,
+    exportedAt: peerManifest.exportedAt || skills.exportedAt || null,
+    sessionNode: peerManifest.sessionNode || null,
+  };
+}
+
+/** Merge sessionPeers + cached manifests for hub / sessions device pickers. */
+function listHubPeerDevices(settings) {
+  const configured = sessionPeersViewSafe(settings?.sessionPeers);
+  const byDevice = new Map();
+  for (const p of configured) {
+    byDevice.set(p.device, {
+      device: p.device,
+      baseUrl: p.baseUrl,
+      hasToken: p.hasToken,
+      hasLive: Boolean(p.baseUrl),
+      hasManifest: false,
+      allowRemoteRead: null,
+    });
+  }
+  for (const m of loadCachedManifests()) {
+    const prev = byDevice.get(m.device) || {
+      device: m.device,
+      baseUrl: "",
+      hasToken: false,
+      hasLive: false,
+      hasManifest: false,
+      allowRemoteRead: null,
+    };
+    prev.hasManifest = true;
+    prev.exportedAt = m.exportedAt || null;
+    if (m.sessionNode && typeof m.sessionNode === "object") {
+      prev.allowRemoteRead = m.sessionNode.allowRemoteRead === true;
+      if (m.sessionNode.sessionPort && !prev.baseUrl) {
+        prev.suggestedPort = m.sessionNode.sessionPort;
+      }
+    }
+    byDevice.set(m.device, prev);
+  }
+  return [...byDevice.values()].sort((a, b) => a.device.localeCompare(b.device));
+}
+
+function sessionPeersViewSafe(list) {
+  try {
+    return require("./session-peer").sessionPeersView(list);
+  } catch {
+    return [];
+  }
 }
 
 function writeManifestFile(dir, manifest) {
@@ -310,4 +397,7 @@ module.exports = {
   applyPeerManifest,
   localManifestName,
   saveManifestToCache,
+  manifestToMcpList,
+  manifestToSkillsList,
+  listHubPeerDevices,
 };

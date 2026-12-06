@@ -11,14 +11,18 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import HubDeviceBar from "@/components/HubDeviceBar";
 import {
+  applyConfigManifest,
   applySkillsMatrix,
   deleteSkill,
+  fetchHubPeers,
   fetchSkillsHub,
   importSkillFromPath,
   importSkills,
   saveSkill,
   setSkillsSyncMethod,
+  syncConfigManifest,
 } from "@/lib/backend";
 import { cn } from "@/lib/utils";
 
@@ -47,6 +51,10 @@ export default function SkillsSettingsPanel({ t }) {
   const [apps, setApps] = useState([]);
   const [skills, setSkills] = useState([]);
   const [unmanaged, setUnmanaged] = useState([]);
+  const [peers, setPeers] = useState([]);
+  const [device, setDevice] = useState("local");
+  const [peerMode, setPeerMode] = useState("manifest");
+  const [readOnly, setReadOnly] = useState(false);
   const [syncMethod, setSyncMethod] = useState("copy");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
@@ -59,13 +67,24 @@ export default function SkillsSettingsPanel({ t }) {
     setSkills(payload.skills || []);
     setUnmanaged(payload.unmanaged || []);
     if (payload.syncMethod) setSyncMethod(payload.syncMethod);
+    setReadOnly(payload.readOnly === true);
   }, []);
 
   const reload = useCallback(async () => {
-    const payload = await fetchSkillsHub();
-    applyPayload(payload);
+    const [payload, peerPayload] = await Promise.all([
+      fetchSkillsHub({
+        device,
+        mode: device === "local" ? null : peerMode,
+      }),
+      fetchHubPeers().catch(() => ({ peers: [] })),
+    ]);
+    applyPayload({
+      ...payload,
+      readOnly: payload.readOnly === true || device !== "local",
+    });
+    setPeers(peerPayload.peers || []);
     return payload;
-  }, [applyPayload]);
+  }, [applyPayload, device, peerMode]);
 
   useEffect(() => {
     let alive = true;
@@ -105,6 +124,7 @@ export default function SkillsSettingsPanel({ t }) {
   };
 
   const toggleApp = async (skill, appId, checked) => {
+    if (readOnly) return;
     const next = { ...skill, apps: { ...skill.apps, [appId]: checked } };
     setSkills((prev) => prev.map((s) => (s.id === skill.id ? next : s)));
     try {
@@ -115,18 +135,21 @@ export default function SkillsSettingsPanel({ t }) {
   };
 
   const openAdd = () => {
+    if (readOnly) return;
     const appsMap = {};
     for (const a of apps) appsMap[a.id] = false;
     setEditor({ mode: "add", form: { ...emptyForm(), apps: appsMap } });
   };
 
   const openImportPath = () => {
+    if (readOnly) return;
     const appsMap = {};
     for (const a of apps) appsMap[a.id] = false;
     setEditor({ mode: "importPath", form: { ...emptyForm(), apps: appsMap } });
   };
 
   const openEdit = (skill) => {
+    if (readOnly) return;
     setEditor({ mode: "edit", form: formFromSkill(skill) });
   };
 
@@ -186,7 +209,7 @@ export default function SkillsSettingsPanel({ t }) {
 
   return (
     <div className="flex flex-col gap-4">
-      {unmanaged.length > 0 ? (
+      {!readOnly && unmanaged.length > 0 ? (
         <Card className="border-amber-500/40">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">{t("skillsUnmanagedTitle")}</CardTitle>
@@ -224,6 +247,25 @@ export default function SkillsSettingsPanel({ t }) {
           <CardDescription>{t("skillsSubtitle")}</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
+          <HubDeviceBar
+            t={t}
+            device={device}
+            mode={peerMode}
+            peers={peers}
+            busy={busy}
+            readOnly={readOnly}
+            onDeviceChange={(next) => {
+              setDevice(next);
+              setError(null);
+              if (next !== "local") setPeerMode("manifest");
+            }}
+            onModeChange={setPeerMode}
+            onSyncManifests={() => run(() => syncConfigManifest(), "hubManifestsSynced")}
+            onApplyManifest={() => {
+              if (!window.confirm(t("hubApplyManifestConfirm").replace("{device}", device))) return;
+              return run(() => applyConfigManifest(device), "hubManifestApplied");
+            }}
+          />
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <Input
               value={query}
@@ -238,7 +280,7 @@ export default function SkillsSettingsPanel({ t }) {
                 <select
                   className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
                   value={syncMethod}
-                  disabled={busy}
+                  disabled={busy || readOnly}
                   onChange={(e) => onSyncMethod(e.target.value)}
                   aria-label={t("skillsSyncMethod")}
                 >
@@ -251,24 +293,30 @@ export default function SkillsSettingsPanel({ t }) {
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={busy}
+                disabled={busy || readOnly}
                 onClick={() => run(() => importSkills(), "skillsImported")}
               >
                 {t("skillsImport")}
               </Button>
-              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={openImportPath}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy || readOnly}
+                onClick={openImportPath}
+              >
                 {t("skillsImportPath")}
               </Button>
               <Button
                 type="button"
                 size="sm"
                 variant="secondary"
-                disabled={busy}
+                disabled={busy || readOnly}
                 onClick={() => run(() => applySkillsMatrix(), "skillsApplied")}
               >
                 {t("skillsApply")}
               </Button>
-              <Button type="button" size="sm" disabled={busy} onClick={openAdd}>
+              <Button type="button" size="sm" disabled={busy || readOnly} onClick={openAdd}>
                 {t("skillsAdd")}
               </Button>
             </div>
@@ -333,28 +381,38 @@ export default function SkillsSettingsPanel({ t }) {
                         <td key={a.id} className="p-3 text-center align-middle">
                           <Switch
                             checked={skill.apps?.[a.id] === true}
-                            disabled={busy || !a.present}
+                            disabled={busy || readOnly || !a.present}
                             onCheckedChange={(v) => toggleApp(skill, a.id, v)}
                             aria-label={`${skill.directory} → ${a.label}`}
                           />
                         </td>
                       ))}
                       <td className="p-3 align-middle">
-                        <div className="flex flex-wrap gap-1">
-                          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => openEdit(skill)}>
-                            {t("skillsEdit")}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className="text-destructive"
-                            disabled={busy}
-                            onClick={() => onDelete(skill)}
-                          >
-                            {t("skillsDelete")}
-                          </Button>
-                        </div>
+                        {readOnly ? (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() => openEdit(skill)}
+                            >
+                              {t("skillsEdit")}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="text-destructive"
+                              disabled={busy}
+                              onClick={() => onDelete(skill)}
+                            >
+                              {t("skillsDelete")}
+                            </Button>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   ))

@@ -20,8 +20,35 @@ test("buildLocalManifest includes sanitized mcp/skills without tokens", () => {
   assert.equal(m.device, "DevBox");
   assert.equal(m.sessionNode.allowRemoteRead, true);
   assert.equal(m.sessionNode.token, undefined);
+  assert.ok(m.sessionNode.version);
   assert.ok(m.mcp);
   assert.ok(m.skills);
+});
+
+test("manifestToMcpList / SkillsList shape peer matrix for UI", () => {
+  const { manifestToMcpList, manifestToSkillsList } = require("../src/config-manifest-sync");
+  const peer = {
+    device: "Other",
+    exportedAt: "2026-01-01T00:00:00.000Z",
+    mcp: {
+      apps: ["claude-code", "codex"],
+      servers: [{ id: "s1", name: "S1", apps: { "claude-code": true } }],
+    },
+    skills: {
+      apps: ["claude-code"],
+      syncMethod: "copy",
+      skills: [{ id: "x", directory: "x", name: "X", apps: { "claude-code": true } }],
+    },
+  };
+  const mcp = manifestToMcpList(peer);
+  assert.equal(mcp.readOnly, true);
+  assert.equal(mcp.mode, "manifest");
+  assert.equal(mcp.servers.length, 1);
+  assert.equal(mcp.apps.length, 2);
+  const skills = manifestToSkillsList(peer);
+  assert.equal(skills.readOnly, true);
+  assert.equal(skills.skills.length, 1);
+  assert.equal(skills.unmanaged.length, 0);
 });
 
 test("diffManifests reports added mcp servers", () => {
