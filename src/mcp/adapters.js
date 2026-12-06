@@ -9,7 +9,12 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { parse: parseToml, stringify: stringifyToml } = require("smol-toml");
-const { validateServerSpec, specTransportType } = require("./validation");
+const {
+  validateServerSpec,
+  specTransportType,
+  normalizeTransportAlias,
+  resolveServerUrl,
+} = require("./validation");
 const {
   atomicWriteJson,
   atomicWriteText,
@@ -36,6 +41,22 @@ function stripUiFields(obj) {
     delete out[key];
   }
   return out;
+}
+
+function normalizeNativeMcpSpec(raw) {
+  const obj = { ...(raw && typeof raw === "object" ? raw : {}) };
+  const url = resolveServerUrl(obj);
+  if (url && !obj.url) obj.url = url;
+  delete obj.serverUrl;
+  delete obj.httpUrl;
+  const normType = normalizeTransportAlias(obj.type);
+  if (normType) obj.type = normType;
+  else delete obj.type;
+  if (!obj.type && obj.url) obj.type = "http";
+  else if (!obj.type && obj.command) obj.type = "stdio";
+  delete obj.disabled;
+  delete obj.enabled;
+  return stripUiFields(obj);
 }
 
 function makeJsonMapAdapter({
@@ -93,11 +114,12 @@ function makeJsonMapAdapter({
       const map = readMap();
       const out = [];
       for (const [id, spec] of Object.entries(map)) {
-        if (!spec || typeof spec !== "object") continue;
-        const cleaned = stripUiFields({ ...spec });
+        if (!spec || typeof spec !== "object" || Array.isArray(spec)) continue;
+        const enabled = spec.enabled !== false && spec.disabled !== true;
+        const cleaned = normalizeNativeMcpSpec(spec);
         const check = validateServerSpec(cleaned);
         if (!check.ok) continue;
-        out.push({ id, server: cleaned, enabled: true });
+        out.push({ id, server: cleaned, enabled });
       }
       return out;
     },
@@ -245,14 +267,22 @@ function zcodeAdapter(opts = {}) {
     importEntries() {
       if (!fs.existsSync(configPath())) return [];
       const doc = readDoc();
-      const map = doc?.mcp?.servers && typeof doc.mcp.servers === "object" ? doc.mcp.servers : {};
+      const map =
+        (doc?.mcp?.servers && typeof doc.mcp.servers === "object" && !Array.isArray(doc.mcp.servers)
+          ? doc.mcp.servers
+          : null) ||
+        (doc?.servers && typeof doc.servers === "object" && !Array.isArray(doc.servers)
+          ? doc.servers
+          : null) ||
+        (doc?.mcpServers && typeof doc.mcpServers === "object" && !Array.isArray(doc.mcpServers)
+          ? doc.mcpServers
+          : {}) ||
+        {};
       const out = [];
       for (const [id, raw] of Object.entries(map)) {
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-        const enabled = raw.enabled !== false;
-        const cleaned = stripUiFields({ ...raw });
-        if (!cleaned.type && cleaned.url) cleaned.type = "http";
-        if (!cleaned.type && cleaned.command) cleaned.type = "stdio";
+        const enabled = raw.enabled !== false && raw.disabled !== true;
+        const cleaned = normalizeNativeMcpSpec(raw);
         const check = validateServerSpec(cleaned);
         if (!check.ok) continue;
         out.push({ id, server: cleaned, enabled });
@@ -288,9 +318,24 @@ function zcodeAdapter(opts = {}) {
 
 function antigravityAdapter(opts = {}) {
   const home = () => antigravityHome(opts);
-  const configPath = () => path.join(home(), "mcp_config.json");
-  const readDoc = () => {
-    const p = configPath();
+  const candidateConfigPaths = () => {
+    if (opts.antigravityHome) {
+      return [path.join(home(), "mcp_config.json")];
+    }
+    return [
+      resolveHomePath(".gemini", "antigravity", "mcp_config.json"),
+      resolveHomePath(".gemini", "antigravity-cli", "mcp_config.json"),
+      resolveHomePath(".gemini", "config", "mcp_config.json"),
+    ];
+  };
+  const configPath = () => {
+    const candidates = candidateConfigPaths();
+    for (const p of candidates) {
+      if (fs.existsSync(p)) return p;
+    }
+    return candidates[0];
+  };
+  const readDocAt = (p) => {
     if (!fs.existsSync(p)) return { mcpServers: {} };
     const text = fs.readFileSync(p, "utf8");
     if (!text.trim()) return { mcpServers: {} };
@@ -304,9 +349,14 @@ function antigravityAdapter(opts = {}) {
   };
   const unify = (native) => {
     const obj = { ...native };
-    if (obj.serverUrl && !obj.url) obj.url = obj.serverUrl;
+    const url = resolveServerUrl(obj);
+    if (url && !obj.url) obj.url = url;
     delete obj.serverUrl;
-    if (obj.type === "streamable-http" || (!obj.type && obj.url)) obj.type = "http";
+    delete obj.httpUrl;
+    const normType = normalizeTransportAlias(obj.type);
+    if (normType) obj.type = normType;
+    else delete obj.type;
+    if (!obj.type && obj.url) obj.type = "http";
     else if (!obj.type && obj.command) obj.type = "stdio";
     return obj;
   };
@@ -314,29 +364,42 @@ function antigravityAdapter(opts = {}) {
     id: "antigravity",
     label: "Antigravity",
     configPath,
-    shouldSync: () => fs.existsSync(home()) || fs.existsSync(configPath()),
+    shouldSync: () =>
+      fs.existsSync(home()) || candidateConfigPaths().some((p) => fs.existsSync(p)),
     importEntries() {
-      if (!fs.existsSync(configPath())) return [];
-      const doc = readDoc();
-      const map = doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {};
-      const out = [];
-      for (const [id, native] of Object.entries(map)) {
-        if (!native || typeof native !== "object" || Array.isArray(native)) continue;
-        const enabled = native.disabled !== true;
-        const spec = stripUiFields(unify(native));
-        delete spec.disabled;
-        const check = validateServerSpec(spec);
-        if (!check.ok) continue;
-        out.push({ id, server: spec, enabled });
+      const merged = new Map();
+      for (const p of candidateConfigPaths()) {
+        if (!fs.existsSync(p)) continue;
+        let doc;
+        try {
+          doc = readDocAt(p);
+        } catch {
+          continue;
+        }
+        const map =
+          doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {};
+        for (const [id, native] of Object.entries(map)) {
+          if (!native || typeof native !== "object" || Array.isArray(native)) continue;
+          const enabled = native.disabled !== true && native.enabled !== false;
+          const spec = stripUiFields(unify(native));
+          delete spec.disabled;
+          delete spec.enabled;
+          const check = validateServerSpec(spec);
+          if (!check.ok) continue;
+          if (!merged.has(id) || enabled) {
+            merged.set(id, { id, server: spec, enabled });
+          }
+        }
       }
-      return out;
+      return [...merged.values()];
     },
     sync(id, spec) {
-      if (!fs.existsSync(home()) && !fs.existsSync(configPath()) && !spec) return { skipped: true };
-      const doc = readDoc();
-      if (!doc.mcpServers || typeof doc.mcpServers !== "object" || Array.isArray(doc.mcpServers)) {
-        doc.mcpServers = {};
+      const candidates = candidateConfigPaths();
+      const existing = candidates.filter((p) => fs.existsSync(p));
+      if (!fs.existsSync(home()) && !existing.length && !spec) {
+        return { skipped: true };
       }
+      const targets = existing.length ? existing : [candidates[0]];
       if (spec) {
         const unified = unify(spec);
         const check = validateServerSpec(unified);
@@ -350,17 +413,44 @@ function antigravityAdapter(opts = {}) {
           err.code = "mcp_validation";
           throw err;
         }
-        const prev = doc.mcpServers[id] && typeof doc.mcpServers[id] === "object" ? { ...doc.mcpServers[id] } : {};
-        for (const k of ["command", "args", "env", "url", "headers", "type", "serverUrl", "enabled"]) delete prev[k];
-        const clean = stripUiFields(unified);
-        delete clean.type;
-        Object.assign(prev, clean);
-        prev.disabled = false;
-        doc.mcpServers[id] = prev;
+        for (const p of targets) {
+          const doc = readDocAt(p);
+          if (!doc.mcpServers || typeof doc.mcpServers !== "object" || Array.isArray(doc.mcpServers)) {
+            doc.mcpServers = {};
+          }
+          const prev =
+            doc.mcpServers[id] && typeof doc.mcpServers[id] === "object"
+              ? { ...doc.mcpServers[id] }
+              : {};
+          for (const k of [
+            "command",
+            "args",
+            "env",
+            "url",
+            "headers",
+            "type",
+            "serverUrl",
+            "httpUrl",
+            "enabled",
+          ]) {
+            delete prev[k];
+          }
+          const clean = stripUiFields(unified);
+          delete clean.type;
+          Object.assign(prev, clean);
+          prev.disabled = false;
+          doc.mcpServers[id] = prev;
+          atomicWriteJson(p, doc);
+        }
       } else {
-        delete doc.mcpServers[id];
+        for (const p of targets) {
+          const doc = readDocAt(p);
+          if (doc.mcpServers && typeof doc.mcpServers === "object") {
+            delete doc.mcpServers[id];
+            atomicWriteJson(p, doc);
+          }
+        }
       }
-      atomicWriteJson(configPath(), doc);
       return { ok: true };
     },
   };
@@ -558,10 +648,55 @@ function emptyApps() {
   return apps;
 }
 
+function readMcpMapFromFile(filePath, format = "auto") {
+  if (!filePath || !fs.existsSync(filePath)) return [];
+  try {
+    if (format === "toml" || filePath.endsWith(".toml")) {
+      const doc = parseToml(fs.readFileSync(filePath, "utf8"));
+      const map =
+        (doc?.mcp_servers && typeof doc.mcp_servers === "object" ? doc.mcp_servers : null) ||
+        doc?.mcp?.servers ||
+        {};
+      const out = [];
+      for (const [id, entry] of Object.entries(map)) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+        const spec = codexEntryToJson(entry);
+        if (!spec || !validateServerSpec(spec).ok) continue;
+        out.push({ id, server: spec, enabled: entry.enabled !== false });
+      }
+      return out;
+    }
+    const doc = readJsonObject(filePath, { missing: {} });
+    const map =
+      (doc?.mcpServers && typeof doc.mcpServers === "object" && !Array.isArray(doc.mcpServers)
+        ? doc.mcpServers
+        : null) ||
+      (doc?.mcp?.servers && typeof doc.mcp.servers === "object" && !Array.isArray(doc.mcp.servers)
+        ? doc.mcp.servers
+        : null) ||
+      (doc?.servers && typeof doc.servers === "object" && !Array.isArray(doc.servers)
+        ? doc.servers
+        : null) ||
+      {};
+    const out = [];
+    for (const [id, raw] of Object.entries(map)) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const enabled = raw.enabled !== false && raw.disabled !== true;
+      const spec = normalizeNativeMcpSpec(raw);
+      if (!validateServerSpec(spec).ok) continue;
+      out.push({ id, server: spec, enabled });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 module.exports = {
   APP_META,
   emptyApps,
   createAdapters,
+  readMcpMapFromFile,
   claudeAdapter,
   geminiAdapter,
   kimiAdapter,

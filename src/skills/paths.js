@@ -1,13 +1,19 @@
 "use strict";
 
 /**
- * App skill directory paths — ported from CC Switch `SkillService::get_app_skills_dir`.
+ * App, global-extension, and project-level skill directory paths.
  */
 
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { expandHome } = require("../mcp/util");
+const {
+  dshDefaultHome,
+  ompDefaultHome,
+  zcodeDefaultHome,
+  geminiRoot,
+} = require("../tool-roots");
 
 const APP_META = [
   { id: "claude-code", label: "Claude Code" },
@@ -33,34 +39,20 @@ function kimiHome(opts = {}) {
 }
 
 function dshHome(opts = {}) {
-  if (opts.dshHome) return opts.dshHome;
-  const env = (process.env.DSH_HOME || "").trim();
-  if (env) return path.resolve(expandHome(env));
-  return resolveHome(".dsh");
+  return opts.dshHome || dshDefaultHome();
 }
 
 function ompAgentDir(opts = {}) {
-  if (opts.ompAgentDir) return opts.ompAgentDir;
-  const piDir = (process.env.PI_CODING_AGENT_DIR || "").trim();
-  if (piDir) return path.resolve(expandHome(piDir));
-  const cfgDir = (process.env.PI_CONFIG_DIR || "").trim() || ".omp";
-  const primary = resolveHome(cfgDir, "agent");
-  if (fs.existsSync(primary)) return primary;
-  const legacy = resolveHome(".pi", "agent");
-  if (fs.existsSync(legacy)) return legacy;
-  return primary;
+  return opts.ompAgentDir || ompDefaultHome();
 }
 
 function zcodeHome(opts = {}) {
-  if (opts.zcodeHome) return opts.zcodeHome;
-  const env = (process.env.ZCODE_HOME || "").trim();
-  if (env) return path.resolve(expandHome(env));
-  return resolveHome(".zcode");
+  return opts.zcodeHome || zcodeDefaultHome();
 }
 
 function antigravityHome(opts = {}) {
   if (opts.antigravityHome) return opts.antigravityHome;
-  return resolveHome(".gemini", "antigravity");
+  return path.join(geminiRoot(), "antigravity");
 }
 
 function cursorHome(opts = {}) {
@@ -82,7 +74,7 @@ function appSkillsDir(appId, opts = {}) {
     case "codex":
       return path.join(codexHome(opts), "skills");
     case "gemini":
-      return opts.geminiSkillsDir || resolveHome(".gemini", "skills");
+      return opts.geminiSkillsDir || path.join(geminiRoot(), "skills");
     case "kimi-code":
       return path.join(kimiHome(opts), "skills");
     case "dsh":
@@ -104,6 +96,92 @@ function agentsSkillsDir(opts = {}) {
   return opts.agentsSkillsDir || resolveHome(".agents", "skills");
 }
 
+/** Additional built-in, plugin, and slash-command skill roots on this user home. */
+function extraGlobalSkillRoots(opts = {}) {
+  const agHome = antigravityHome(opts);
+  const gemHome = path.dirname(agHome);
+  const claudeDir = path.dirname(appSkillsDir("claude-code", opts));
+  const curHome = cursorHome(opts);
+  return [
+    {
+      appId: "cursor",
+      dir: path.join(curHome, "skills-cursor"),
+      scope: "builtin",
+      kind: "builtin",
+      sourceLabel: "Cursor Built-in",
+      maxDepth: 3,
+      requireSkillMd: true,
+    },
+    {
+      appId: "antigravity",
+      dir: path.join(agHome, "builtin", "skills"),
+      scope: "builtin",
+      kind: "builtin",
+      sourceLabel: "Antigravity Built-in",
+      maxDepth: 2,
+      requireSkillMd: true,
+    },
+    {
+      appId: "antigravity",
+      dir: path.join(gemHome, "antigravity-cli", "builtin", "skills"),
+      scope: "builtin",
+      kind: "builtin",
+      sourceLabel: "Antigravity CLI Built-in",
+      maxDepth: 2,
+      requireSkillMd: true,
+    },
+    {
+      appId: "antigravity",
+      dir: path.join(gemHome, "config", "plugins"),
+      scope: "plugin",
+      kind: "plugin",
+      sourceLabel: "Antigravity Plugins",
+      maxDepth: 4,
+      requireSkillMd: true,
+    },
+    {
+      appId: "claude-code",
+      dir: path.join(claudeDir, "plugins"),
+      scope: "plugin",
+      kind: "plugin",
+      sourceLabel: "Claude Plugins",
+      maxDepth: 4,
+      requireSkillMd: true,
+    },
+    {
+      appId: "claude-code",
+      dir: path.join(claudeDir, "commands"),
+      scope: "global",
+      kind: "command",
+      sourceLabel: "Claude Commands",
+      maxDepth: 2,
+      includeCommands: true,
+      requireSkillMd: true,
+    },
+  ];
+}
+
+/** Standard project-level skill directories inside a repository root. */
+function projectSkillRootsForDir(projectDir) {
+  return [
+    { appId: "agents", dir: path.join(projectDir, ".agents", "skills"), kind: "skill" },
+    { appId: "claude-code", dir: path.join(projectDir, ".claude", "skills"), kind: "skill" },
+    {
+      appId: "claude-code",
+      dir: path.join(projectDir, ".claude", "commands"),
+      kind: "command",
+      includeCommands: true,
+    },
+    { appId: "codex", dir: path.join(projectDir, ".codex", "skills"), kind: "skill" },
+    { appId: "cursor", dir: path.join(projectDir, ".cursor", "skills"), kind: "skill" },
+    { appId: "gemini", dir: path.join(projectDir, ".gemini", "skills"), kind: "skill" },
+    { appId: "dsh", dir: path.join(projectDir, ".dsh", "skills"), kind: "skill" },
+    { appId: "omp", dir: path.join(projectDir, ".omp", "agent", "skills"), kind: "skill" },
+    { appId: "zcode", dir: path.join(projectDir, ".zcode", "skills"), kind: "skill" },
+    { appId: "github", dir: path.join(projectDir, ".github", "skills"), kind: "skill" },
+  ];
+}
+
 function defaultSsotDir() {
   return path.join(os.homedir(), ".doramonitor", "skills");
 }
@@ -117,17 +195,23 @@ function emptyApps() {
 function appPresent(appId, opts = {}) {
   const dir = appSkillsDir(appId, opts);
   if (!dir) return false;
-  // Present if the app home (parent of skills) exists — matching CC Switch
-  // "don't create when app missing" for parents that aren't the skills folder itself.
-  const parent = path.dirname(dir);
-  return fs.existsSync(parent) || fs.existsSync(dir);
+  return fs.existsSync(dir) || fs.existsSync(path.dirname(dir));
 }
 
 module.exports = {
   APP_META,
-  emptyApps,
+  kimiHome,
+  dshHome,
+  ompAgentDir,
+  zcodeHome,
+  antigravityHome,
+  cursorHome,
+  codexHome,
   appSkillsDir,
   agentsSkillsDir,
+  extraGlobalSkillRoots,
+  projectSkillRootsForDir,
   defaultSsotDir,
+  emptyApps,
   appPresent,
 };

@@ -332,6 +332,15 @@ export async function importSkills(directories = null) {
   });
 }
 
+/** POST /api/skills/install-project — install an SSOT skill into a project dir */
+export async function installSkillToProject(directory, projectPath, appId = "agents") {
+  return httpJson("/api/skills/install-project", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ directory, projectPath, appId }),
+  });
+}
+
 /** POST /api/skills/import with sourceDir — stage a folder into SSOT */
 export async function importSkillFromPath(sourceDir, { directory = null, apps = null, apply = false } = {}) {
   return httpJson("/api/skills/import", {

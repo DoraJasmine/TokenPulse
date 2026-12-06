@@ -1,7 +1,7 @@
 "use strict";
 
 const fs = require("fs");
-const { validateServerSpec } = require("./validation");
+const { validateServerSpec, normalizeTransportAlias, resolveServerUrl } = require("./validation");
 const { atomicWriteJson, readJsonObject } = require("./util");
 
 /**
@@ -27,14 +27,19 @@ function createJsonMcpFile({
       spec.type = spec.transport;
       delete spec.transport;
     }
-    if (
-      spec.type === "streamable-http" ||
-      (spec.type == null && typeof spec.url === "string" && spec.url)
-    ) {
+    const url = resolveServerUrl(spec);
+    if (url && !spec.url) spec.url = url;
+    delete spec.serverUrl;
+    delete spec.httpUrl;
+    const normType = normalizeTransportAlias(spec.type);
+    if (normType) spec.type = normType;
+    else delete spec.type;
+    if (spec.type == null && spec.url) {
       spec.type = "http";
     } else if (spec.type == null && typeof spec.command === "string" && spec.command) {
       spec.type = "stdio";
     }
+    delete spec.disabled;
     return spec;
   }
 
@@ -108,7 +113,7 @@ function createJsonMcpFile({
       delete unified.enabled;
       const check = validateServerSpec(unified);
       if (!check.ok) continue;
-      const enabled = native.enabled !== false;
+      const enabled = native.enabled !== false && native.disabled !== true;
       out.push({ id, server: unified, enabled });
     }
     return out;

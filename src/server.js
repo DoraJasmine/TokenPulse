@@ -46,6 +46,7 @@ const { getToolQuota, getToolCapacityHistory, getToolSampleHistory, runToolCalib
 const { loadSettings, saveSettings, toDisplay } = require("./settings");
 const { authorizeSessionAccess, sessionNodeView, newToken, isLocalCaller } = require("./session-node");
 const mcpHub = require("./mcp-hub");
+const { checkMcpServers } = require("./mcp/health");
 const skillsHub = require("./skills-hub");
 const {
   proxyPeerSessions,
@@ -1305,67 +1306,23 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     try {
       const body = await readBody(req).catch(() => ({}));
       const targetId = body?.id ? String(body.id).trim() : null;
-      const servers = mcpHub.list().servers.filter((s) => !targetId || s.id === targetId);
-      const whichOptional = require("./which-optional");
-      const results = {};
-      await Promise.all(
-        servers.map(async (srv) => {
-          const spec = srv.server || {};
-          const type = spec.type || (spec.url ? "http" : "stdio");
-          const started = Date.now();
-          if (type === "stdio") {
-            const cmd = String(spec.command || "").trim();
-            if (!cmd) {
-              results[srv.id] = { ok: false, type, detail: "missing_command", latencyMs: 0 };
-              return;
-            }
-            const hasSep = cmd.includes("/") || cmd.includes("\\");
-            const found = hasSep ? fs.existsSync(cmd) : Boolean(whichOptional(cmd));
-            results[srv.id] = {
-              ok: found,
-              type,
-              detail: found ? "command_found" : "command_not_found",
-              latencyMs: Date.now() - started,
-            };
-            return;
-          }
-          const targetUrl = String(spec.url || "").trim();
-          if (!targetUrl) {
-            results[srv.id] = { ok: false, type, detail: "missing_url", latencyMs: 0 };
-            return;
-          }
-          try {
-            const headers =
-              spec.headers && typeof spec.headers === "object" ? { ...spec.headers } : undefined;
-            let resp = await fetch(targetUrl, {
-              method: "HEAD",
-              headers,
-              signal: AbortSignal.timeout(4000),
-            });
-            if (resp.status === 405 || resp.status === 501) {
-              resp = await fetch(targetUrl, {
-                method: "GET",
-                headers,
-                signal: AbortSignal.timeout(4000),
-              });
-            }
-            results[srv.id] = {
-              ok: resp.status < 500,
-              type,
-              status: resp.status,
-              detail: `http_${resp.status}`,
-              latencyMs: Date.now() - started,
-            };
-          } catch (err) {
-            results[srv.id] = {
-              ok: false,
-              type,
-              detail: String((err && err.name === "TimeoutError" ? "timeout" : err?.message) || "unreachable").slice(0, 120),
-              latencyMs: Date.now() - started,
-            };
-          }
-        })
-      );
+      const hub = mcpHub.list();
+      const allServers = [
+        ...(hub.servers || []),
+        ...(hub.scopedServers || []),
+      ];
+      const byTarget = [];
+      const seen = new Set();
+      for (const srv of allServers) {
+        const key = srv.scopedId || srv.id;
+        if (targetId && srv.id !== targetId && key !== targetId) continue;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        byTarget.push({ ...srv, id: key });
+      }
+      const results = await checkMcpServers(byTarget, {
+        handshake: body?.handshake !== false,
+      });
       return json(res, 200, { results });
     } catch (err) {
       return json(res, 500, { error: "mcp_check_failed", message: String(err.message || err) });
@@ -1505,6 +1462,23 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       return json(res, 200, out);
     } catch (err) {
       const status = err.code === "skill_validation" ? 400 : 500;
+      return json(res, status, { error: err.code || "error", message: String(err.message || err) });
+    }
+  }
+
+  if (url.pathname === "/api/skills/install-project" && req.method === "POST") {
+    if (!isLocalCaller(req)) return json(res, 403, { error: "session_write_local_only" });
+    try {
+      const body = await readBody(req);
+      const out = skillsHub.installToProject({
+        directory: body.directory,
+        projectPath: body.projectPath,
+        appId: body.appId || "agents",
+      });
+      return json(res, 200, out);
+    } catch (err) {
+      const status =
+        err.code === "skill_validation" || err.code === "ssot_missing" ? 400 : 500;
       return json(res, status, { error: err.code || "error", message: String(err.message || err) });
     }
   }

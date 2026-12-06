@@ -181,3 +181,126 @@ test("readSkillMeta and sanitizeForSync preserve repo source metadata", () => {
   const manifest = hub.sanitizeForSync();
   assert.equal(manifest.skills[0].source, "vercel-labs/skills");
 });
+
+test("parseFrontmatter supports multi-line YAML scalars, BOM, metadata maps, and markdown fallback", () => {
+  const { parseFrontmatter, readSkillMeta } = require("../src/skills/parse");
+  const raw =
+    "\uFEFF---\n" +
+    "name: modern-web-guidance\n" +
+    "description: |\n" +
+    "  First line of guidance.\n" +
+    "  Second line of guidance.\n" +
+    "metadata:\n" +
+    "  author: google\n" +
+    "  repository: org/web-kit\n" +
+    "  version: 2.1.0\n" +
+    "---\n\n# Body\n";
+  const fm = parseFrontmatter(raw);
+  assert.equal(fm.name, "modern-web-guidance");
+  assert.equal(fm.description, "First line of guidance.\nSecond line of guidance.");
+  assert.equal(fm.metadata.author, "google");
+
+  const root = tmp();
+  const sdir = path.join(root, "plain-md");
+  fs.mkdirSync(sdir, { recursive: true });
+  fs.writeFileSync(path.join(sdir, "skill.md"), "# Plain Tool Skill\n\nHelps analyze logs quickly.\n");
+  const meta = readSkillMeta(sdir);
+  assert.equal(meta.name, "Plain Tool Skill");
+  assert.equal(meta.description, "Helps analyze logs quickly.");
+  assert.equal(meta.hasSkillMd, true);
+});
+
+test("discovers nested sub-skills, .system packs, and project-level skills with installToProject", () => {
+  const root = tmp();
+  const agentsDir = path.join(root, ".agents", "skills");
+  const codexHome = path.join(root, ".codex");
+  const projectDir = path.join(root, "repo-alpha");
+
+  // Parent skill with nested sub-skills + script resource dir (scripts must be skipped)
+  fs.mkdirSync(path.join(agentsDir, "kubai-icons", "styles", "duotone"), { recursive: true });
+  fs.mkdirSync(path.join(agentsDir, "kubai-icons", "scripts"), { recursive: true });
+  fs.writeFileSync(
+    path.join(agentsDir, "kubai-icons", "SKILL.md"),
+    "---\nname: Kubai Icons\ndescription: Main icon pack\n---\n"
+  );
+  fs.writeFileSync(
+    path.join(agentsDir, "kubai-icons", "styles", "duotone", "SKILL.md"),
+    "---\nname: Duotone Icons\ndescription: Duotone sub-style\n---\n"
+  );
+  fs.writeFileSync(
+    path.join(agentsDir, "kubai-icons", "scripts", "SKILL.md"),
+    "---\nname: should-ignore\n---\n"
+  );
+
+  // Hidden .system pack skill
+  fs.mkdirSync(path.join(codexHome, "skills", ".system", "skill-creator"), { recursive: true });
+  fs.writeFileSync(
+    path.join(codexHome, "skills", ".system", "skill-creator", "SKILL.md"),
+    "---\nname: Skill Creator\ndescription: Codex system helper\n---\n"
+  );
+
+  // Project-level skill & command
+  fs.mkdirSync(path.join(projectDir, ".agents", "skills", "repo-lint"), { recursive: true });
+  fs.mkdirSync(path.join(projectDir, ".claude", "commands"), { recursive: true });
+  fs.writeFileSync(
+    path.join(projectDir, ".agents", "skills", "repo-lint", "SKILL.md"),
+    "---\nname: Repo Lint\ndescription: Project specific lint rules\n---\n"
+  );
+  fs.writeFileSync(
+    path.join(projectDir, ".claude", "commands", "deploy-check.md"),
+    "# Deploy Check\n\nVerify checklist before ship.\n"
+  );
+
+  const hub = createSkillsHub({
+    hubPath: path.join(root, "skills-hub.json"),
+    ssotDir: path.join(root, "ssot-skills"),
+    syncMethod: "copy",
+    includeProjects: true,
+    useStore: false,
+    projectRoots: [projectDir],
+    claudeSkillsDir: path.join(root, ".claude", "skills"),
+    kimiHome: path.join(root, "no-kimi"),
+    dshHome: path.join(root, "no-dsh"),
+    ompAgentDir: path.join(root, "no-omp"),
+    zcodeHome: path.join(root, "no-zcode"),
+    antigravityHome: path.join(root, "no-agy"),
+    cursorHome: path.join(root, "no-cursor"),
+    geminiSkillsDir: path.join(root, "no-gemini", "skills"),
+    codexHome,
+    agentsSkillsDir: agentsDir,
+  });
+
+  const imported = hub.importUnmanaged();
+  assert.ok(imported.skills.find((s) => s.directory === "kubai-icons"));
+  assert.ok(imported.skills.find((s) => s.directory === "skill-creator"));
+
+  const listed = hub.list();
+  assert.ok(
+    listed.scopedSkills.find(
+      (s) => s.kind === "nested" && s.parentDirectory === "kubai-icons" && s.name === "Duotone Icons"
+    )
+  );
+  assert.equal(
+    listed.scopedSkills.some((s) => s.name === "should-ignore"),
+    false
+  );
+  assert.ok(
+    listed.scopedSkills.find(
+      (s) => s.scope === "project" && s.projectName === "repo-alpha" && s.directory === "repo-lint"
+    )
+  );
+  assert.ok(
+    listed.scopedSkills.find(
+      (s) => s.scope === "project" && s.kind === "command" && s.directory === "deploy-check"
+    )
+  );
+
+  // Install a global skill into the project
+  const installed = hub.installToProject({
+    directory: "kubai-icons",
+    projectPath: projectDir,
+    appId: "agents",
+  });
+  assert.equal(installed.ok, true);
+  assert.ok(fs.existsSync(path.join(projectDir, ".agents", "skills", "kubai-icons", "SKILL.md")));
+});

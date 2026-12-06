@@ -76,6 +76,7 @@ function isRepoSkill(skill) {
 export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSettings }) {
   const [apps, setApps] = useState([]);
   const [skills, setSkills] = useState([]);
+  const [scopedSkills, setScopedSkills] = useState([]);
   const [unmanaged, setUnmanaged] = useState([]);
   const [peers, setPeers] = useState([]);
   const [device, setDevice] = useState("local");
@@ -85,6 +86,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
   const [activeTab, setActiveTab] = useState("installed");
   const [query, setQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");
+  const [scopeFilter, setScopeFilter] = useState("all");
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [dismissedUnmanaged, setDismissedUnmanaged] = useState(false);
   const [unmanagedModal, setUnmanagedModal] = useState(null); // null | Set<string>
@@ -96,6 +98,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
   const applyPayload = useCallback((payload) => {
     setApps(payload.apps || []);
     setSkills(payload.skills || []);
+    setScopedSkills(payload.scopedSkills || []);
     setUnmanaged(payload.unmanaged || []);
     if (payload.syncMethod) setSyncMethod(payload.syncMethod);
     setReadOnly(payload.readOnly === true);
@@ -159,6 +162,9 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
   }, [skills, visibleApps]);
 
   const filtered = useMemo(() => {
+    if (scopeFilter === "project" || scopeFilter === "nested" || scopeFilter === "builtin") {
+      return [];
+    }
     const q = query.trim().toLowerCase();
     return skills.filter((s) => {
       const enabledAny = visibleApps.some((a) => s.apps?.[a.id] === true);
@@ -170,7 +176,29 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
       const hay = `${s.directory} ${s.name || ""} ${s.description || ""} ${s.source || ""} ${s.repoOwner || ""}/${s.repoName || ""}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [skills, query, sourceFilter, visibleApps]);
+  }, [skills, query, sourceFilter, scopeFilter, visibleApps]);
+
+  const filteredScoped = useMemo(() => {
+    if (scopeFilter === "global") return [];
+    const q = query.trim().toLowerCase();
+    return scopedSkills.filter((s) => {
+      if (scopeFilter === "project" && s.scope !== "project") return false;
+      if (scopeFilter === "nested" && s.kind !== "nested") return false;
+      if (
+        scopeFilter === "builtin" &&
+        s.scope !== "builtin" &&
+        s.scope !== "plugin" &&
+        s.kind !== "command"
+      ) {
+        return false;
+      }
+      if (sourceFilter === "local" && isRepoSkill(s)) return false;
+      if (sourceFilter === "repo" && !isRepoSkill(s)) return false;
+      if (!q) return true;
+      const hay = `${s.directory} ${s.name || ""} ${s.description || ""} ${s.projectName || ""} ${s.parentDirectory || ""} ${s.sourceLabel || ""} ${s.source || ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [scopedSkills, query, sourceFilter, scopeFilter]);
 
   const allFilteredSelected =
     !readOnly && filtered.length > 0 && filtered.every((s) => selectedIds.has(s.id));
@@ -399,7 +427,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
             <TabsList>
               <TabsTrigger value="installed">
                 {t("skillsTabInstalled")}{" "}
-                <span className="ml-1 num text-[11px] opacity-80">{skills.length}</span>
+                <span className="ml-1 num text-[11px] opacity-80">{skills.length + scopedSkills.length}</span>
               </TabsTrigger>
               <TabsTrigger value="repos">{t("skillsTabRepos")}</TabsTrigger>
               <TabsTrigger value="skillssh">{t("skillsTabSkillsSh")}</TabsTrigger>
@@ -421,6 +449,18 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                       aria-label={t("skillsSearchPlaceholder")}
                     />
                   </div>
+                  <Select value={scopeFilter} onValueChange={setScopeFilter}>
+                    <SelectTrigger className="h-9 w-40 text-xs" aria-label={t("hubScopeAll")}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">{t("hubScopeAll")} ({skills.length + scopedSkills.length})</SelectItem>
+                      <SelectItem value="global">{t("hubScopeGlobal")} ({skills.length})</SelectItem>
+                      <SelectItem value="project">{t("hubScopeProject")} ({scopedSkills.filter((s) => s.scope === "project").length})</SelectItem>
+                      <SelectItem value="nested">{t("skillsScopeNested")} ({scopedSkills.filter((s) => s.kind === "nested").length})</SelectItem>
+                      <SelectItem value="builtin">{t("hubScopePlugin")} ({scopedSkills.filter((s) => s.scope === "builtin" || s.scope === "plugin" || s.kind === "command").length})</SelectItem>
+                    </SelectContent>
+                  </Select>
                   <Select value={sourceFilter} onValueChange={setSourceFilter}>
                     <SelectTrigger className="h-9 w-36 text-xs" aria-label={t("skillsFilterAll")}>
                       <SelectValue />
@@ -434,7 +474,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                     </SelectContent>
                   </Select>
                   <span className="t-caption num whitespace-nowrap">
-                    {t("skillsCountLabel").replace("{n}", String(filtered.length))}
+                    {t("skillsCountLabel").replace("{n}", String(filtered.length + filteredScoped.length))}
                   </span>
                 </div>
 
@@ -499,10 +539,11 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                 </div>
               ) : null}
 
-              <div
-                className="max-w-full overflow-auto thin-scroll rounded-lg border border-border bg-card"
-                role="region"
-                aria-label={t("skillsMatrixLabel")}
+              {scopeFilter === "all" || scopeFilter === "global" ? (
+                <div
+                  className="max-w-full overflow-auto thin-scroll rounded-lg border border-border bg-card"
+                  role="region"
+                  aria-label={t("skillsMatrixLabel")}
                 tabIndex={0}
               >
                 <table className="w-full caption-bottom border-separate border-spacing-0 text-sm">
@@ -675,6 +716,82 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                   </tbody>
                 </table>
               </div>
+              ) : null}
+
+              {filteredScoped.length > 0 ? (
+                <div className="flex flex-col gap-2 rounded-lg border border-border bg-secondary/20 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-medium text-foreground">{t("skillsScopedTitle")}</span>
+                      <p className="t-caption mt-0.5">{t("skillsScopedHint")}</p>
+                    </div>
+                    <span className="t-caption num">{filteredScoped.length}</span>
+                  </div>
+                  <div className="max-h-[26rem] overflow-auto thin-scroll divide-y divide-border/70 rounded-md border border-border bg-card">
+                    {filteredScoped.map((s) => (
+                      <div
+                        key={s.id}
+                        className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate text-sm font-medium text-foreground" title={s.sourcePath || s.directory}>
+                              {s.name || s.directory}
+                            </span>
+                            {s.scope === "project" ? (
+                              <Badge variant="default">
+                                {t("hubProjectTag")}: {s.projectName}
+                              </Badge>
+                            ) : s.scope === "plugin" ? (
+                              <Badge variant="secondary">
+                                {t("hubPluginTag")}: {s.sourceLabel || s.appId}
+                              </Badge>
+                            ) : s.scope === "builtin" ? (
+                              <Badge variant="secondary">
+                                {t("hubBuiltinTag")}: {s.sourceLabel || s.appId}
+                              </Badge>
+                            ) : null}
+                            {s.kind === "nested" && s.parentDirectory ? (
+                              <Badge variant="outline">
+                                {t("skillsNestedTag")} · {s.parentDirectory}
+                              </Badge>
+                            ) : null}
+                            {s.appId ? <Badge variant="outline">{s.appId}</Badge> : null}
+                            {s.version ? <span className="text-[11px] text-muted-foreground">v{s.version}</span> : null}
+                          </div>
+                          <p
+                            className="mt-1 line-clamp-2 text-xs text-muted-foreground"
+                            title={s.description || s.sourcePath || s.directory}
+                          >
+                            {s.description || s.directory}
+                          </p>
+                        </div>
+                        {!readOnly && s.sourcePath && s.kind !== "command" ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() =>
+                              run(
+                                () =>
+                                  importSkillFromPath(s.sourcePath, {
+                                    directory: s.nestedId || s.directory,
+                                    apps: s.apps || (s.appId ? { [s.appId]: true } : {}),
+                                    apply: false,
+                                  }),
+                                "skillsImported"
+                              )
+                            }
+                          >
+                            {t("hubPromoteGlobal")}
+                          </Button>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </TabsContent>
 
             <TabsContent value="repos">

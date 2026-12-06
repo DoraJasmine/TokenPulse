@@ -242,3 +242,74 @@ test("zcode, antigravity, omp, dsh, cursor adapters import and sync cleanly", ()
   const dshJson = JSON.parse(fs.readFileSync(path.join(dshHome, "mcp.json"), "utf8"));
   assert.equal(dshJson.mcpServers.cg.command, "codegraph");
 });
+
+test("discovers project-level MCP (.mcp.json, .vscode/mcp.json) and probes stdio JSON-RPC handshake", async () => {
+  const { checkMcpServers } = require("../src/mcp/health");
+  const root = tmpRoot();
+  const projectDir = path.join(root, "proj-web");
+  fs.mkdirSync(path.join(projectDir, ".vscode"), { recursive: true });
+  fs.writeFileSync(
+    path.join(projectDir, ".mcp.json"),
+    JSON.stringify({ mcpServers: { docs: { url: "https://example.test/mcp" } } })
+  );
+  fs.writeFileSync(
+    path.join(projectDir, ".vscode", "mcp.json"),
+    JSON.stringify({ servers: { localnode: { command: process.execPath, args: ["-v"] } } })
+  );
+
+  const hub = createHub({
+    hubPath: path.join(root, "mcp-hub.json"),
+    includeProjects: true,
+    useStore: false,
+    projectRoots: [projectDir],
+    claudeDir: path.join(root, "no-claude"),
+    claudeJsonPath: path.join(root, "no-claude.json"),
+    kimiHome: path.join(root, "no-kimi"),
+    geminiDir: path.join(root, "no-gemini"),
+    geminiSettingsPath: path.join(root, "no-gemini", "settings.json"),
+    codexHome: path.join(root, "no-codex"),
+    zcodeHome: path.join(root, "no-zcode"),
+    antigravityHome: path.join(root, "no-agy"),
+    ompAgentDir: path.join(root, "no-omp"),
+    dshHome: path.join(root, "no-dsh"),
+    cursorHome: path.join(root, "no-cursor"),
+  });
+
+  const listed = hub.list();
+  assert.ok(
+    listed.scopedServers.find(
+      (s) => s.scope === "project" && s.projectName === "proj-web" && s.id === "docs"
+    )
+  );
+  assert.ok(
+    listed.scopedServers.find(
+      (s) => s.scope === "project" && s.appId === "vscode" && s.id === "localnode"
+    )
+  );
+
+  const manifest = hub.sanitizeForSync();
+  assert.equal(manifest.scopedServers.length, 2);
+
+  // Real stdio JSON-RPC initialize handshake probe
+  const script = path.join(root, "mock-mcp.js");
+  fs.writeFileSync(
+    script,
+    `process.stdin.setEncoding("utf8");
+process.stdin.on("data", (d) => {
+  if (d.includes("initialize")) {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2024-11-05", serverInfo: { name: "MockMCP", version: "1.0" }, capabilities: {} } }) + "\\n");
+    process.exit(0);
+  }
+});`
+  );
+  const res = await checkMcpServers([
+    { id: "mock", server: { type: "stdio", command: process.execPath, args: [script] } },
+    { id: "missing", server: { type: "stdio", command: "definitely-no-such-binary-xyz" } },
+  ]);
+  assert.equal(res.mock.ok, true);
+  assert.equal(res.mock.verified, true);
+  assert.equal(res.mock.detail, "mcp_ready");
+  assert.equal(res.mock.serverName, "MockMCP");
+  assert.equal(res.missing.ok, false);
+  assert.equal(res.missing.detail, "command_not_found");
+});

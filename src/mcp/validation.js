@@ -1,47 +1,74 @@
 "use strict";
 
 /**
- * Port of CC Switch `mcp/validation.rs` — shared server-spec checks.
+ * Shared MCP server-spec normalization and validation.
+ * Supports stdio / http / sse plus serverUrl / httpUrl / streamable-http aliases.
  */
+
+function normalizeTransportAlias(rawType) {
+  if (typeof rawType !== "string") return null;
+  const t = rawType.trim();
+  if (!t) return null;
+  if (t === "streamable-http" || t === "streamableHttp" || t === "streamable_http") {
+    return "http";
+  }
+  return t;
+}
+
+function resolveServerUrl(spec) {
+  if (!spec || typeof spec !== "object") return "";
+  for (const key of ["url", "serverUrl", "httpUrl"]) {
+    if (typeof spec[key] === "string" && spec[key].trim()) {
+      return spec[key].trim();
+    }
+  }
+  return "";
+}
 
 function validateServerSpec(spec) {
   if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
     return { ok: false, error: "MCP 服务器连接定义必须为 JSON 对象" };
   }
-  const tOpt = typeof spec.type === "string" ? spec.type : null;
-  const isStdio = tOpt == null || tOpt === "stdio";
-  const isHttp = tOpt === "http";
+  const tOpt = normalizeTransportAlias(spec.type);
+  const url = resolveServerUrl(spec);
+  const hasCmd = typeof spec.command === "string" && spec.command.trim();
+
+  const isStdio = tOpt === "stdio" || (tOpt == null && !url);
+  const isHttp = tOpt === "http" || (tOpt == null && Boolean(url) && !hasCmd);
   const isSse = tOpt === "sse";
+
   if (!(isStdio || isHttp || isSse)) {
-    return { ok: false, error: "MCP 服务器 type 必须是 'stdio'、'http' 或 'sse'（或省略表示 stdio）" };
+    return {
+      ok: false,
+      error: "MCP 服务器 type 必须是 'stdio'、'http' 或 'sse'（或省略表示 stdio）",
+    };
   }
-  if (isStdio) {
-    const cmd = typeof spec.command === "string" ? spec.command : "";
-    if (!cmd.trim()) {
-      return { ok: false, error: "stdio 类型的 MCP 服务器缺少 command 字段" };
-    }
+  if (isStdio && !hasCmd) {
+    return { ok: false, error: "stdio 类型的 MCP 服务器缺少 command 字段" };
   }
-  if (isHttp || isSse) {
-    const url = typeof spec.url === "string" ? spec.url : "";
-    if (!url.trim()) {
-      return { ok: false, error: `${tOpt} 类型的 MCP 服务器缺少 url 字段` };
-    }
+  if ((isHttp || isSse) && !url) {
+    return { ok: false, error: `${tOpt || "http"} 类型的 MCP 服务器缺少 url 字段` };
   }
   return { ok: true };
 }
 
 /**
  * Write-side transport: missing type + url-only → http (not stdio).
- * Matches CC Switch `spec_transport_type`.
  */
 function specTransportType(spec) {
   if (!spec || typeof spec !== "object") return "stdio";
-  const has = (key) => typeof spec[key] === "string" && spec[key].trim();
-  const explicit = typeof spec.type === "string" ? spec.type : null;
-  if ((explicit == null || explicit === "stdio") && !has("command") && has("url")) {
+  const hasCmd = typeof spec.command === "string" && spec.command.trim();
+  const hasUrl = Boolean(resolveServerUrl(spec));
+  const explicit = normalizeTransportAlias(spec.type);
+  if ((explicit == null || explicit === "stdio") && !hasCmd && hasUrl) {
     return "http";
   }
   return explicit || "stdio";
 }
 
-module.exports = { validateServerSpec, specTransportType };
+module.exports = {
+  normalizeTransportAlias,
+  resolveServerUrl,
+  validateServerSpec,
+  specTransportType,
+};

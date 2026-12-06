@@ -11,9 +11,15 @@
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
-const { validateServerSpec } = require("./mcp/validation");
+const { validateServerSpec, specTransportType, resolveServerUrl } = require("./mcp/validation");
 const { atomicWriteJson, readJsonObject } = require("./mcp/util");
-const { APP_META, emptyApps, createAdapters } = require("./mcp/adapters");
+const {
+  APP_META,
+  emptyApps,
+  createAdapters,
+  readMcpMapFromFile,
+} = require("./mcp/adapters");
+const { discoverProjectRoots } = require("./project-discovery");
 
 const HUB_VERSION = 1;
 
@@ -25,6 +31,11 @@ function createHub(options = {}) {
   const hubPath = options.hubPath || defaultHubPath();
   const adapters = createAdapters(options);
   const byId = new Map(adapters.map((a) => [a.id, a]));
+  const isCustomHub = options.hubPath !== undefined && options.hubPath !== defaultHubPath();
+  const includeProjects =
+    options.includeProjects !== undefined ? Boolean(options.includeProjects) : !isCustomHub;
+  const includePlugins =
+    options.includePlugins !== undefined ? Boolean(options.includePlugins) : !isCustomHub;
 
   function emptyStore() {
     return { version: HUB_VERSION, servers: {} };
@@ -87,6 +98,142 @@ function createHub(options = {}) {
     };
   }
 
+  function discoverScopedServers() {
+    const out = [];
+    const seen = new Set();
+    const pushScoped = (entry) => {
+      if (seen.has(entry.scopedId)) return;
+      seen.add(entry.scopedId);
+      out.push(entry);
+    };
+
+    if (includePlugins) {
+      const pluginRoots = [
+        { appId: "antigravity", dir: path.join(os.homedir(), ".gemini", "config", "plugins"), label: "Antigravity Plugin" },
+        { appId: "claude-code", dir: path.join(os.homedir(), ".claude", "plugins"), label: "Claude Plugin" },
+      ];
+      for (const root of pluginRoots) {
+        if (!fs.existsSync(root.dir)) continue;
+        let ents = [];
+        try {
+          ents = fs.readdirSync(root.dir, { withFileTypes: true });
+        } catch {
+          ents = [];
+        }
+        for (const ent of ents) {
+          if (!ent.isDirectory()) continue;
+          for (const fname of ["mcp_config.json", ".mcp.json"]) {
+            const cfg = path.join(root.dir, ent.name, fname);
+            if (!fs.existsSync(cfg)) continue;
+            for (const srv of readMcpMapFromFile(cfg, "json")) {
+              pushScoped({
+                scopedId: `plugin::${root.appId}::${ent.name}::${srv.id}`,
+                id: srv.id,
+                name: srv.id,
+                server: srv.server,
+                enabled: srv.enabled,
+                apps: { [root.appId]: srv.enabled },
+                scope: "plugin",
+                appId: root.appId,
+                sourceLabel: `${root.label}: ${ent.name}`,
+                projectPath: null,
+                projectName: null,
+                livePath: cfg,
+                readOnly: true,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    if (includeProjects) {
+      const projects = discoverProjectRoots({
+        useStore: options.useStore,
+        projectRoots: options.projectRoots,
+        claudeConfigPath: options.claudeJsonPath,
+      });
+      for (const proj of projects) {
+        const candidates = [
+          { appId: "claude-code", file: path.join(proj.path, ".mcp.json"), fmt: "json" },
+          { appId: "cursor", file: path.join(proj.path, ".cursor", "mcp.json"), fmt: "json" },
+          { appId: "vscode", file: path.join(proj.path, ".vscode", "mcp.json"), fmt: "json" },
+          { appId: "codex", file: path.join(proj.path, ".codex", "config.toml"), fmt: "toml" },
+          { appId: "gemini", file: path.join(proj.path, ".gemini", "settings.json"), fmt: "json" },
+          { appId: "dsh", file: path.join(proj.path, ".dsh", "mcp.json"), fmt: "json" },
+          { appId: "omp", file: path.join(proj.path, ".omp", "agent", "mcp.json"), fmt: "json" },
+          { appId: "zcode", file: path.join(proj.path, ".zcode", "cli", "config.json"), fmt: "json" },
+        ];
+        for (const c of candidates) {
+          for (const srv of readMcpMapFromFile(c.file, c.fmt)) {
+            pushScoped({
+              scopedId: `project::${proj.name}::${c.appId}::${srv.id}`,
+              id: srv.id,
+              name: srv.id,
+              server: srv.server,
+              enabled: srv.enabled,
+              apps: { [c.appId]: srv.enabled },
+              scope: "project",
+              appId: c.appId,
+              sourceLabel: proj.name,
+              projectPath: proj.path,
+              projectName: proj.name,
+              livePath: c.file,
+              readOnly: true,
+            });
+          }
+        }
+      }
+
+      // Claude Code per-project mcpServers inside ~/.claude.json
+      try {
+        const claudeJson = options.claudeJsonPath || path.join(os.homedir(), ".claude.json");
+        if (fs.existsSync(claudeJson)) {
+          const doc = readJsonObject(claudeJson, { missing: {} });
+          for (const [projDir, projCfg] of Object.entries(doc.projects || {})) {
+            const map = projCfg && projCfg.mcpServers;
+            if (!map || typeof map !== "object") continue;
+            const projName = path.basename(projDir.replace(/[\\/]+$/, "")) || projDir;
+            for (const [srvId, raw] of Object.entries(map)) {
+              if (!raw || typeof raw !== "object") continue;
+              const url = resolveServerUrl(raw);
+              const spec = { ...raw, ...(url && !raw.url ? { url } : {}) };
+              delete spec.serverUrl;
+              delete spec.httpUrl;
+              delete spec.disabled;
+              delete spec.enabled;
+              if (!validateServerSpec(spec).ok) continue;
+              const enabled = raw.disabled !== true && raw.enabled !== false;
+              pushScoped({
+                scopedId: `project::${projName}::claude-code::${srvId}`,
+                id: srvId,
+                name: srvId,
+                server: spec,
+                enabled,
+                apps: { "claude-code": enabled },
+                scope: "project",
+                appId: "claude-code",
+                sourceLabel: projName,
+                projectPath: projDir,
+                projectName: projName,
+                livePath: claudeJson,
+                readOnly: true,
+              });
+            }
+          }
+        }
+      } catch {
+        /* ignore malformed ~/.claude.json projects */
+      }
+    }
+
+    return out.sort((a, b) =>
+      `${a.scope}:${a.projectName || a.sourceLabel || ""}:${a.id}`.localeCompare(
+        `${b.scope}:${b.projectName || b.sourceLabel || ""}:${b.id}`
+      )
+    );
+  }
+
   function list() {
     const store = load();
     return {
@@ -103,18 +250,24 @@ function createHub(options = {}) {
         return { ...a, livePath, present };
       }),
       servers: Object.values(store.servers).sort((a, b) => a.id.localeCompare(b.id)),
+      scopedServers: discoverScopedServers(),
       hubPath,
     };
   }
 
   function transportEqual(a, b) {
-    const keys = ["type", "command", "args", "env", "cwd", "url", "headers"];
-    const pick = (s) => {
-      const o = {};
-      for (const k of keys) if (s && s[k] !== undefined) o[k] = s[k];
+    const norm = (s) => {
+      const o = {
+        type: specTransportType(s),
+      };
+      for (const k of ["command", "args", "env", "cwd", "headers"]) {
+        if (s && s[k] !== undefined) o[k] = s[k];
+      }
+      const url = resolveServerUrl(s);
+      if (url) o.url = url;
       return o;
     };
-    return JSON.stringify(pick(a)) === JSON.stringify(pick(b));
+    return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
   }
 
   /**
@@ -280,6 +433,26 @@ function createHub(options = {}) {
 
   function sanitizeForSync() {
     const store = load();
+    const scopedServers = discoverScopedServers().map((s) => {
+      const sanitized = sanitizeServer({
+        id: s.id,
+        name: s.name,
+        apps: s.apps || {},
+        description: null,
+        tags: [],
+        server: s.server,
+      });
+      return {
+        ...sanitized,
+        scopedId: s.scopedId,
+        scope: s.scope,
+        appId: s.appId,
+        enabled: s.enabled !== false,
+        sourceLabel: s.sourceLabel || null,
+        projectName: s.projectName || null,
+        readOnly: true,
+      };
+    });
     return {
       version: HUB_VERSION,
       device: os.hostname(),
@@ -288,6 +461,7 @@ function createHub(options = {}) {
       servers: Object.values(store.servers)
         .map(sanitizeServer)
         .sort((a, b) => a.id.localeCompare(b.id)),
+      scopedServers,
     };
   }
 

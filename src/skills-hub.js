@@ -14,10 +14,17 @@ const {
   emptyApps,
   appSkillsDir,
   agentsSkillsDir,
+  extraGlobalSkillRoots,
+  projectSkillRootsForDir,
   defaultSsotDir,
   appPresent,
 } = require("./skills/paths");
-const { readSkillMeta, writeSkillMd, listSkillDirs } = require("./skills/parse");
+const {
+  readSkillMeta,
+  writeSkillMd,
+  discoverSkillsInRoot,
+} = require("./skills/parse");
+const { discoverProjectRoots } = require("./project-discovery");
 const {
   copyDirRecursive,
   syncSkillToApp,
@@ -45,6 +52,11 @@ function createSkillsHub(options = {}) {
   const hubPath = options.hubPath || defaultHubPath();
   const ssotDir = options.ssotDir || defaultSsotDir();
   const syncMethod = options.syncMethod || "copy";
+  const isCustomHub = options.hubPath !== undefined && options.hubPath !== defaultHubPath();
+  const includeProjects =
+    options.includeProjects !== undefined ? Boolean(options.includeProjects) : !isCustomHub;
+  const includeExtraGlobal =
+    options.includeExtraGlobal !== undefined ? Boolean(options.includeExtraGlobal) : !isCustomHub;
 
   function emptyStore() {
     return { version: HUB_VERSION, syncMethod, skills: {} };
@@ -116,6 +128,15 @@ function createSkillsHub(options = {}) {
       repoOwner,
       repoName,
       readmeUrl,
+      version:
+        typeof entry.version === "string" && entry.version.trim()
+          ? entry.version.trim().slice(0, 64)
+          : null,
+      license:
+        typeof entry.license === "string" && entry.license.trim()
+          ? entry.license.trim().slice(0, 128)
+          : null,
+      sharedAgents: entry.sharedAgents === true,
       apps,
     };
   }
@@ -167,12 +188,14 @@ function createSkillsHub(options = {}) {
 
   function list() {
     const store = load();
+    const skills = Object.values(store.skills)
+      .map(enrich)
+      .sort((a, b) => a.directory.localeCompare(b.directory));
     return {
       apps: listApps(),
-      skills: Object.values(store.skills)
-        .map(enrich)
-        .sort((a, b) => a.directory.localeCompare(b.directory)),
+      skills,
       unmanaged: listUnmanaged(store),
+      scopedSkills: discoverScopedSkills(store),
       syncMethod: store.syncMethod,
       ssotDir,
       hubPath,
@@ -189,22 +212,23 @@ function createSkillsHub(options = {}) {
     for (const root of roots) {
       if (!root.present && !fs.existsSync(root.dir)) continue;
       if (pathsAlias(root.dir, ssotDir)) continue;
-      for (const full of listSkillDirs(root.dir)) {
-        const directory = path.basename(full);
+      for (const found of discoverSkillsInRoot(root.dir, { maxDepth: 4 })) {
+        if (found.isNested) continue;
+        const directory = found.directory;
         if (managed.has(directory)) continue;
         // Skip entries that already point at our SSOT (managed via symlink).
         try {
-          if (isSymlink(full) && pathsAlias(fs.realpathSync(full), ssotSkillPath(directory))) {
+          if (isSymlink(found.dir) && pathsAlias(fs.realpathSync(found.dir), ssotSkillPath(directory))) {
             continue;
           }
         } catch {
           /* keep as unmanaged */
         }
         const key = directory;
-        const meta = readSkillMeta(full);
+        const meta = readSkillMeta(found.dir, { filePath: found.filePath, directory });
         const prev = seen.get(key);
         if (prev) {
-          prev.apps.push(root.appId);
+          if (!prev.apps.includes(root.appId)) prev.apps.push(root.appId);
         } else {
           seen.set(key, {
             directory,
@@ -213,13 +237,169 @@ function createSkillsHub(options = {}) {
             source: meta.source || "local",
             repoOwner: meta.repoOwner || null,
             repoName: meta.repoName || null,
-            path: full,
+            version: meta.version || null,
+            license: meta.license || null,
+            path: found.dir,
+            relPath: found.relPath,
             apps: [root.appId],
           });
         }
       }
     }
     return [...seen.values()].sort((a, b) => a.directory.localeCompare(b.directory));
+  }
+
+  function discoverScopedSkills(store) {
+    const out = [];
+    const seenKeys = new Set();
+    const pushEntry = (item) => {
+      if (seenKeys.has(item.id)) return;
+      seenKeys.add(item.id);
+      out.push(item);
+    };
+
+    // 1. Nested sub-skills inside SSOT skills (e.g. kubai-icons/styles/duotone)
+    for (const skill of Object.values(store.skills)) {
+      const parentDir = ssotSkillPath(skill.directory);
+      if (!fs.existsSync(parentDir)) continue;
+      const nested = discoverSkillsInRoot(parentDir, { maxDepth: 3, requireSkillMd: true });
+      for (const sub of nested) {
+        const meta = readSkillMeta(sub.dir, { filePath: sub.filePath, directory: path.basename(sub.dir) });
+        pushEntry({
+          id: `nested::${skill.directory}::${sub.relPath}`,
+          directory: path.basename(sub.dir),
+          nestedId: `${skill.directory}--${sub.relPath.replace(/[\\/]+/g, "--")}`,
+          name: meta.name,
+          description: meta.description,
+          source: meta.source && meta.source !== "local" ? meta.source : skill.source || "local",
+          repoOwner: meta.repoOwner || skill.repoOwner || null,
+          repoName: meta.repoName || skill.repoName || null,
+          readmeUrl: meta.readmeUrl || skill.readmeUrl || null,
+          version: meta.version || null,
+          license: meta.license || null,
+          scope: "global",
+          kind: "nested",
+          parentDirectory: skill.directory,
+          parentName: skill.name || skill.directory,
+          relPath: sub.relPath,
+          appId: null,
+          apps: { ...skill.apps },
+          projectPath: null,
+          projectName: null,
+          sourcePath: sub.dir,
+          readOnly: true,
+        });
+      }
+    }
+
+    // 2. Built-in / plugin / commands skill roots
+    if (includeExtraGlobal) {
+      for (const root of extraGlobalSkillRoots(options)) {
+        if (!fs.existsSync(root.dir)) continue;
+        const foundList = discoverSkillsInRoot(root.dir, {
+          maxDepth: root.maxDepth ?? 3,
+          requireSkillMd: root.requireSkillMd !== false,
+          includeCommands: root.includeCommands === true,
+        });
+        for (const found of foundList) {
+          const meta = readSkillMeta(found.dir, {
+            filePath: found.filePath,
+            directory: found.directory,
+          });
+          const id = `${root.kind}::${root.appId}::${found.relPath}`;
+          pushEntry({
+            id,
+            directory: path.basename(found.filePath && found.kind === "command" ? found.directory : found.dir),
+            name: meta.name,
+            description: meta.description,
+            source: meta.source || "local",
+            repoOwner: meta.repoOwner || null,
+            repoName: meta.repoName || null,
+            readmeUrl: meta.readmeUrl || null,
+            version: meta.version || null,
+            license: meta.license || null,
+            scope: root.scope,
+            kind: found.isNested ? "nested" : root.kind,
+            parentDirectory: found.parentDirectory || null,
+            sourceLabel: root.sourceLabel || null,
+            relPath: found.relPath,
+            appId: root.appId,
+            apps: { [root.appId]: true },
+            projectPath: null,
+            projectName: null,
+            sourcePath: found.filePath && found.kind === "command" ? found.filePath : found.dir,
+            readOnly: true,
+          });
+        }
+      }
+    }
+
+    // 3. Project-level skill roots across discovered workspaces
+    if (includeProjects) {
+      const projects = discoverProjectRoots({
+        useStore: options.useStore,
+        projectRoots: options.projectRoots,
+      });
+      for (const proj of projects) {
+        const roots = projectSkillRootsForDir(proj.path);
+        const bySkillInProj = new Map();
+        for (const root of roots) {
+          if (!fs.existsSync(root.dir)) continue;
+          const foundList = discoverSkillsInRoot(root.dir, {
+            maxDepth: 4,
+            requireSkillMd: true,
+            includeCommands: root.includeCommands === true,
+          });
+          for (const found of foundList) {
+            const meta = readSkillMeta(found.dir, {
+              filePath: found.filePath,
+              directory: found.directory,
+            });
+            const groupKey = `${proj.path}::${found.directory}`;
+            const existing = bySkillInProj.get(groupKey);
+            if (existing) {
+              existing.apps[root.appId] = true;
+              if (!existing.appIds.includes(root.appId)) existing.appIds.push(root.appId);
+              continue;
+            }
+            const item = {
+              id: `project::${proj.name}::${found.directory}::${root.appId}`,
+              directory: path.basename(found.filePath && found.kind === "command" ? found.directory : found.dir),
+              name: meta.name,
+              description: meta.description,
+              source: meta.source || "local",
+              repoOwner: meta.repoOwner || null,
+              repoName: meta.repoName || null,
+              readmeUrl: meta.readmeUrl || null,
+              version: meta.version || null,
+              license: meta.license || null,
+              scope: "project",
+              kind: found.isNested ? "nested" : found.kind,
+              parentDirectory: found.parentDirectory || null,
+              relPath: found.relPath,
+              appId: root.appId,
+              appIds: [root.appId],
+              apps: { [root.appId]: true },
+              projectPath: proj.path,
+              projectName: proj.name,
+              sourcePath: found.filePath && found.kind === "command" ? found.filePath : found.dir,
+              readOnly: true,
+            };
+            bySkillInProj.set(groupKey, item);
+            pushEntry(item);
+          }
+        }
+      }
+    }
+
+    return out.sort((a, b) => {
+      const sOrder = { project: 0, global: 1, plugin: 2, builtin: 3 };
+      const diff = (sOrder[a.scope] ?? 9) - (sOrder[b.scope] ?? 9);
+      if (diff !== 0) return diff;
+      return `${a.projectName || ""}/${a.name || a.directory}`.localeCompare(
+        `${b.projectName || ""}/${b.name || b.directory}`
+      );
+    });
   }
 
   function importUnmanaged({ directories = null } = {}) {
@@ -238,6 +418,16 @@ function createSkillsHub(options = {}) {
       for (const appId of item.apps) {
         if (Object.prototype.hasOwnProperty.call(apps, appId)) apps[appId] = true;
       }
+      // If discovered via universal ~/.agents/skills, check which installed apps also have it.
+      const sharedAgents = item.apps.includes("agents");
+      if (sharedAgents) {
+        for (const appMeta of APP_META) {
+          const appDir = appSkillsDir(appMeta.id, options);
+          if (appDir && fs.existsSync(path.join(appDir, item.directory))) {
+            apps[appMeta.id] = true;
+          }
+        }
+      }
       const meta = readSkillMeta(dest);
       store.skills[item.directory] = normalizeSkill(item.directory, {
         id: item.directory,
@@ -248,6 +438,9 @@ function createSkillsHub(options = {}) {
         repoOwner: meta.repoOwner || null,
         repoName: meta.repoName || null,
         readmeUrl: meta.readmeUrl || null,
+        version: meta.version || null,
+        license: meta.license || null,
+        sharedAgents,
         apps,
       });
       imported += 1;
@@ -256,6 +449,32 @@ function createSkillsHub(options = {}) {
     }
     save(store);
     return { imported, ...list() };
+  }
+
+  function installToProject({ directory, projectPath, appId = "agents" } = {}) {
+    const dirName = safeDirectoryName(directory);
+    if (!dirName) {
+      const err = new Error("invalid_directory");
+      err.code = "skill_validation";
+      throw err;
+    }
+    const proj = String(projectPath || "").trim();
+    if (!proj || !fs.existsSync(proj) || !fs.statSync(proj).isDirectory()) {
+      const err = new Error("invalid_project_path");
+      err.code = "skill_validation";
+      throw err;
+    }
+    const src = ssotSkillPath(dirName);
+    if (!fs.existsSync(src)) {
+      const err = new Error(`Skill not in SSOT: ${dirName}`);
+      err.code = "ssot_missing";
+      throw err;
+    }
+    const roots = projectSkillRootsForDir(proj);
+    const targetRoot = (roots.find((r) => r.appId === appId) || roots[0]).dir;
+    const dest = path.join(targetRoot, dirName);
+    const out = syncSkillToApp(src, dest, load().syncMethod || syncMethod);
+    return { ok: true, dest, method: out.method, ...list() };
   }
 
   function applySkill(store, skill, previousApps = null) {
@@ -366,6 +585,26 @@ function createSkillsHub(options = {}) {
 
   function sanitizeForSync() {
     const store = load();
+    const scopedSkills = discoverScopedSkills(store).map((s) => ({
+      id: s.id,
+      directory: s.directory,
+      name: s.name,
+      description: s.description,
+      source: s.source || "local",
+      repoOwner: s.repoOwner || null,
+      repoName: s.repoName || null,
+      readmeUrl: s.readmeUrl || null,
+      version: s.version || null,
+      license: s.license || null,
+      scope: s.scope,
+      kind: s.kind,
+      parentDirectory: s.parentDirectory || null,
+      parentName: s.parentName || null,
+      sourceLabel: s.sourceLabel || null,
+      projectName: s.projectName || null,
+      appId: s.appId || null,
+      apps: { ...(s.apps || {}) },
+    }));
     return {
       version: HUB_VERSION,
       device: os.hostname(),
@@ -384,10 +623,14 @@ function createSkillsHub(options = {}) {
             repoOwner: enriched.repoOwner || null,
             repoName: enriched.repoName || null,
             readmeUrl: enriched.readmeUrl || null,
+            version: enriched.version || null,
+            license: enriched.license || null,
+            sharedAgents: enriched.sharedAgents === true,
             apps: { ...enriched.apps },
           };
         })
         .sort((a, b) => a.directory.localeCompare(b.directory)),
+      scopedSkills,
     };
   }
 
@@ -450,6 +693,7 @@ function createSkillsHub(options = {}) {
     upsert,
     remove,
     importUnmanaged,
+    installToProject,
     ensureInitialized,
     importFromPath,
     setSyncMethod,
@@ -471,6 +715,7 @@ module.exports = {
   upsert: (...args) => defaultHub.upsert(...args),
   remove: (...args) => defaultHub.remove(...args),
   importUnmanaged: (...args) => defaultHub.importUnmanaged(...args),
+  installToProject: (...args) => defaultHub.installToProject(...args),
   ensureInitialized: (...args) => defaultHub.ensureInitialized(...args),
   importFromPath: (...args) => defaultHub.importFromPath(...args),
   setSyncMethod: (...args) => defaultHub.setSyncMethod(...args),
