@@ -16,6 +16,7 @@ const {
 const { classifyQuotaModel, belongsToQuota } = require("../src/quota-models");
 const { samplesFromQuota } = require("../src/quota-estimator-store");
 const { getQuotaIntegration, resolveQuotaTool } = require("../src/quota-tool");
+const { newestSyncedToolQuota } = require("../src/tool-quota-service");
 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "ag-quota-"));
@@ -107,10 +108,13 @@ test("samplesFromQuota only keeps Gemini session/weekly kinds", () => {
 
 test("antigravity Gemini usage maps to antigravity quota; Claude AG usage does not", () => {
   const gemini = { tool: "antigravity", model: "gemini-4-hydrogen", modelResolved: "gemini-4-hydrogen" };
+  const neon = { tool: "antigravity", model: "gemini-4-neon", modelResolved: "gemini-4-neon" };
   const claude = { tool: "antigravity", model: "claude-opus-5-5-high", modelResolved: "claude-opus-5-5-high" };
   const otherGemini = { tool: "omp", model: "gemini-3-flash", modelResolved: "gemini-3-flash" };
   assert.equal(classifyQuotaModel(gemini).quotaProvider, "antigravity");
   assert.equal(belongsToQuota(gemini, "antigravity"), true);
+  assert.equal(classifyQuotaModel(neon).quotaProvider, "antigravity");
+  assert.equal(belongsToQuota(neon, "antigravity"), true);
   assert.equal(classifyQuotaModel(claude).reason, "irrelevant_model");
   assert.equal(belongsToQuota(claude, "antigravity"), false);
   assert.equal(classifyQuotaModel(otherGemini).quotaProvider, null);
@@ -210,4 +214,40 @@ test("getAntigravityQuota reports hub_not_running when pid is dead", async () =>
   const quota = await getAntigravityQuota({ force: true, home: root });
   assert.equal(quota.available, false);
   assert.equal(quota.reason, "hub_not_running");
+});
+
+test("newestSyncedToolQuota falls back to newest peer antigravity snapshot when local hub is unavailable", () => {
+  const unavailable = { available: false, reason: "hub_not_found", windows: [] };
+  const olderPeer = {
+    device: "win-old",
+    quotas: [{
+      tool: "antigravity",
+      accountKey: "antigravity:default",
+      snapshot: {
+        available: true,
+        fetchedAt: "2026-12-06T08:00:00.000Z",
+        windows: [{ kind: "session", label: "Gemini · 5h", usedPercent: 10 }],
+      },
+    }],
+  };
+  const newerPeer = {
+    device: "win-desktop",
+    quotas: [{
+      tool: "antigravity",
+      accountKey: "antigravity:default",
+      snapshot: {
+        available: true,
+        fetchedAt: "2026-12-06T12:00:00.000Z",
+        windows: [{ kind: "session", label: "Gemini · 5h", usedPercent: 25 }],
+      },
+    }],
+  };
+  const merged = newestSyncedToolQuota(unavailable, [olderPeer, newerPeer], "antigravity");
+  assert.equal(merged.available, true);
+  assert.equal(merged.peer, true);
+  assert.equal(merged.peerDevice, "win-desktop");
+  assert.equal(merged.windows[0].usedPercent, 25);
+
+  const liveLocal = { available: true, source: "hub-rpc", windows: [{ kind: "session", usedPercent: 42 }] };
+  assert.strictEqual(newestSyncedToolQuota(liveLocal, [newerPeer], "antigravity"), liveLocal);
 });

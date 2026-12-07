@@ -14,9 +14,28 @@ const {
 } = require("./quota-capacity");
 const { startCalibration, finishCalibration, cancelCalibration, listCalibrations } = require("./quota-calibration");
 const { loadSettings } = require("./settings");
-const { syncEnabled, loadCachedPeers, newestCodexQuota, quotaUsageRecords } = require("./sync");
+const { syncEnabled, loadCachedPeers, newestCodexQuota, quotasFromSummary, quotaUsageRecords } = require("./sync");
 const { quotaProviderForTool, resolveQuotaAccount, getQuotaIntegration } = require("./quota-tool");
 const { listToolQuotaAccounts, resolveKimiQuotaAccount, fetchKimiQuotaForAccount } = require("./quota-accounts");
+
+function newestSyncedToolQuota(localQuota, peers, tool) {
+  if (localQuota && localQuota.available) return localQuota;
+  let best = null;
+  for (const peer of peers || []) {
+    for (const q of quotasFromSummary(peer)) {
+      if (q.tool !== tool || !q.snapshot || !q.snapshot.available) continue;
+      if (!best || (Date.parse(q.snapshot.fetchedAt || "") || 0) > (Date.parse(best.fetchedAt || "") || 0)) {
+        best = {
+          ...q.snapshot,
+          tool,
+          peer: true,
+          peerDevice: q.device || peer.device || null,
+        };
+      }
+    }
+  }
+  return best || localQuota;
+}
 
 function withCalibrations(capacity, quotaProvider, accountKey, usageScope, tool, root) {
   // Public DTO is tool-oriented; quotaProvider stays inside the quota domain.
@@ -49,13 +68,15 @@ async function loadToolQuota(tool, cliHome, force = false, requestedAccountKey) 
   if (quotaProvider === "antigravity") {
     const { getAntigravityQuota } = require("./antigravity-quota");
     const settings = loadSettings();
-    const quota = await getAntigravityQuota({ force });
-    if (force) persistQuota(quota, quotaProvider, "hub-rpc");
+    const peers = syncEnabled(settings) ? loadCachedPeers() : [];
+    const localQuota = await getAntigravityQuota({ force });
+    if (force) persistQuota(localQuota, quotaProvider, "hub-rpc");
+    const quota = newestSyncedToolQuota(localQuota, peers, "antigravity");
     return {
       quota,
       accountKey: quota.accountKey || "antigravity:default",
       collected: force ? collect({ force }) : null,
-      peers: syncEnabled(settings) ? loadCachedPeers() : [],
+      peers,
     };
   }
   const settings = loadSettings();
@@ -211,4 +232,4 @@ async function runToolCalibration({ tool, body, cliHome, root }) {
   return { ok: true, tool, calibration, accountKey, capacity: withCalibrations(capacity, quotaProvider, accountKey, usageScope, tool, root) };
 }
 
-module.exports = { getToolQuota, getToolCapacityHistory, getToolSampleHistory, runToolCalibration, loadToolQuota, listToolQuotaAccounts };
+module.exports = { getToolQuota, getToolCapacityHistory, getToolSampleHistory, runToolCalibration, loadToolQuota, listToolQuotaAccounts, newestSyncedToolQuota };

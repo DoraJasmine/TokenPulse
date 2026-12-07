@@ -460,7 +460,8 @@ export function QuotaCard({
   const requestSeq = useRef(0);
   const cardId = `${tool}:${accountKey || "default"}`;
   const showOnHome = !hiddenQuotaCards.includes(cardId);
-  const estimationEnabled = tool === "kimi-code" || tool === "codex";
+  const estimationEnabled = tool === "kimi-code" || tool === "codex" || tool === "antigravity";
+  const hasScopeSelector = tool === "kimi-code" || tool === "codex";
   const peerOptions = [...new Set((peerDevices || []).filter(Boolean))];
 
   useEffect(() => {
@@ -626,17 +627,19 @@ export function QuotaCard({
                     ))}
                   </SelectContent>
                 </Select>
-                <Select value={scope} onValueChange={changeScope}>
-                  <SelectTrigger className="h-8 w-auto min-w-[7.5rem] max-w-[11rem] text-xs font-medium" aria-label={t("capacityScope")}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all-clients">{t("capacityScopeAll")}</SelectItem>
-                    {tool === "codex"
-                      ? <SelectItem value="codex-only">{t("capacityScopeCodex")}</SelectItem>
-                      : <SelectItem value="kimi-code-only">{t("capacityScopeKimiCode")}</SelectItem>}
-                  </SelectContent>
-                </Select>
+                {hasScopeSelector ? (
+                  <Select value={scope} onValueChange={changeScope}>
+                    <SelectTrigger className="h-8 w-auto min-w-[7.5rem] max-w-[11rem] text-xs font-medium" aria-label={t("capacityScope")}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all-clients">{t("capacityScopeAll")}</SelectItem>
+                      {tool === "codex"
+                        ? <SelectItem value="codex-only">{t("capacityScopeCodex")}</SelectItem>
+                        : <SelectItem value="kimi-code-only">{t("capacityScopeKimiCode")}</SelectItem>}
+                    </SelectContent>
+                  </Select>
+                ) : null}
               </>
             ) : null}
             <Button variant="ghost" size="sm" className="size-7 p-0 text-muted-foreground" disabled={loading} onClick={() => {

@@ -14,7 +14,7 @@ function normalize(value) {
 }
 
 function isAntigravityGeminiName(name) {
-  return /^(gemini|carbon|hydrogen|argon)([-/]|$)/.test(name) || name.includes("gemini");
+  return /^(gemini|carbon|hydrogen|argon|neon)([-/]|$)/.test(name) || name.includes("gemini");
 }
 
 function classifyQuotaModel(record) {

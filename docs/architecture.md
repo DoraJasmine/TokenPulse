@@ -91,7 +91,7 @@
 | `skills-hub.js` / `skills/*` | ~950 | Skills 中心库（SSOT）、9 工具全局/项目级同步、目录状态对账、多行 YAML 解析、嵌套子技能与内置/`.system` 过滤 |
 | `session-sources/*` | ~1200 | 7 工具统一会话列表/预览、占位记录与子代理过滤、单文件缓存、30s 快照缓存与行存 Token 附带 |
 | `config-manifest-sync.js` / `session-peer.js` | ~700 | 跨设备 MCP/Skills 脱敏清单同步、会话只读代理与经 `authorizeConfigWrite` 鉴权的对端配置实时写代理 |
-| `antigravity-quota.js` | ~280 | Antigravity 本机 hub RPC 额度（CSRF + GetUserStatus / RetrieveUserQuotaSummary）；Gemini 窗供估算 |
+| `antigravity-quota.js` | ~280 | Antigravity 本机 hub RPC 额度（CSRF + GetUserStatus / RetrieveUserQuotaSummary）与跨端同步快照回退；Gemini 窗供估算 |
 | `aggregate.js` | ~420 | 范围过滤、模型分组、每日趋势（top6+others）、热力图、工具聚合 |
 | `summary-service.js` | ~90 | `/api/summary` 聚合服务（整理层）：`ensureAggregates` + 价目指纹缓存；`server.js` 只编排 |
 | `store.js` | ~960 | SQLite 行存端口（`node:sqlite`）：入库、bucketView 适配、usage 查询（含按工具聚合 / 每工具日序列 / 会话去重 / 缓存节省 / 24h 滚动窗口）、逐请求分页、`sessionTokenLookup()`（带 `(tool,session)` 索引与 `PRAGMA data_version` 缓存）、legacy 导入、版本化迁移。**费用在查询时按 `pricing.cellCostCny` 计算**；采集器写入的 `costCny` 仅兼容旧 summary/peer 路径 |
@@ -208,7 +208,7 @@
   统一「设置」页（`/settings#prices|tools|sync|privacy`）承接价目、工具、同步、隐私；MCP / Skills 为顶栏独立页（`/mcp` `/skills`），设置内仅保留入口卡片。
 - 静态托管：Vite 内容哈希 → `Cache-Control: immutable`；>1KB 的 js/css/html/svg/json 自动 gzip；
   `/usage`、`/quota`、`/settings`、`/sessions`、`/mcp`、`/skills`、`/models` 等 SPA 回退到 `index.html`。
-  会话走 `session-sources`（7 工具工作区→会话 + 行存缓存 Token）；MCP/Skills 本机支持全局与项目级原位管理（自动过滤智能体内置/`.system` 项并实时对账各工具启用状态），对端在 `live` 模式下经 `authorizeConfigWrite` 支持跨端写操作，在 `manifest` 模式下维持只读。
+  会话走 `session-sources`（7 工具工作区→会话 + 行存缓存 Token，支持按修改时间/创建时间/Token 排序与详情 Markdown 安全渲染）；MCP/Skills 本机支持全局与项目级原位管理（自动过滤智能体内置/`.system` 项并实时对账各工具启用状态），对端在 `live` 模式下经 `authorizeConfigWrite` 支持跨端写操作，在 `manifest` 模式下维持只读。
 
 ### 4.5 等效额度测算（quota-*.js）
 
@@ -264,8 +264,8 @@ DoraMonitor/
 │  └─ tools/                 # 11 个工具的数据采集器
 ├─ web/                      # 前端源码（Vite root）
 │  ├─ src/App.jsx            # SPA 壳：导航、主题/语言、summary、路由
-│  ├─ src/pages/             # HomePage / UsageInsightsPage / QuotaDetailsPage / PricesPage / SyncSettingsPage
-│  ├─ src/components/        # Heatmap / QuotaCard / quota/QuotaWindowBar + usage/*（ProviderAreaChart 等）+ ui/
+│  ├─ src/pages/             # HomePage / UsageInsightsPage / QuotaDetailsPage / SessionsPage / McpPage / SkillsPage / PricesPage / SyncSettingsPage
+│  ├─ src/components/        # Heatmap / QuotaCard / MarkdownBody / quota/QuotaWindowBar + usage/* + settings/* + ui/
 │  ├─ src/_archive/          # 已淘汰组件（勿再 import）
 │  ├─ src/lib/backend.js     # HTTP ↔ Tauri 双通道数据层
 │  └─ public-assets/         # favicon

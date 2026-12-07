@@ -34,7 +34,7 @@ async function enrichOverviewEstimates(rows) {
     rows.map(async (row) => {
       const quotas = await Promise.all(
         (row.quotas || []).map(async (entry) => {
-          if (!entry?.quota?.available) return entry;
+          if (!entry?.quota) return entry;
           try {
             const full = await fetchQuota(false, row.tool, null, entry.accountKey, { lite: false });
             setCachedQuota(row.tool, entry.accountKey, false, full);

@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Archive,
   ArrowDown,
+  ArrowDownWideNarrow,
   ArrowLeft,
+  ArrowUpNarrowWide,
   Check,
   ChevronDown,
   ChevronRight,
@@ -13,6 +15,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { FolderOpen, Search, Trash2 } from "@/components/icons";
+import { MarkdownBody } from "@/components/MarkdownBody";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -155,6 +158,8 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
   const [device, setDevice] = useState(initialDetail?.device || "local");
   const [tool, setTool] = useState("all");
   const [status, setStatus] = useState("active");
+  const [sortBy, setSortBy] = useState("updatedAt"); // 'updatedAt' | 'createdAt' | 'tokens'
+  const [sortDir, setSortDir] = useState("desc"); // 'desc' | 'asc'
   const [viewMode, setViewMode] = useState("project"); // 'project' | 'time'
   const [expandedGroups, setExpandedGroups] = useState(() => new Set());
   const [query, setQuery] = useState("");
@@ -165,6 +170,7 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
   const [error, setError] = useState(null);
   const [showToc, setShowToc] = useState(true);
   const [msgFilter, setMsgFilter] = useState("all"); // 'all' | 'user'
+  const [renderMode, setRenderMode] = useState("markdown"); // 'markdown' | 'raw'
   const [copiedResume, setCopiedResume] = useState(false);
 
   const streamRef = useRef(null);
@@ -250,13 +256,28 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
       rows = rows.filter((s) => s.tool === tool);
     }
     const q = query.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter((s) => {
-      const ws = workspaceLookup.get(`${s.tool || ""}:${s.workspaceId || ""}`);
-      const hay = `${s.title || ""} ${s.id} ${s.projectPath || ""} ${ws?.name || ""} ${s.tool || ""}`.toLowerCase();
-      return hay.includes(q);
+    if (q) {
+      rows = rows.filter((s) => {
+        const ws = workspaceLookup.get(`${s.tool || ""}:${s.workspaceId || ""}`);
+        const hay = `${s.title || ""} ${s.id} ${s.projectPath || ""} ${ws?.name || ""} ${s.tool || ""}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
+    const dir = sortDir === "asc" ? 1 : -1;
+    const metric = (row) => {
+      if (sortBy === "tokens") return Number(row.tokens?.total || 0);
+      if (sortBy === "createdAt") return Date.parse(row.createdAt || row.updatedAt || 0) || 0;
+      return Date.parse(row.updatedAt || row.createdAt || 0) || 0;
+    };
+    return [...rows].sort((a, b) => {
+      const diff = metric(a) - metric(b);
+      if (diff !== 0) return diff * dir;
+      const aUpdated = Date.parse(a.updatedAt || a.createdAt || 0) || 0;
+      const bUpdated = Date.parse(b.updatedAt || b.createdAt || 0) || 0;
+      if (bUpdated !== aUpdated) return bUpdated - aUpdated;
+      return String(a.id || "").localeCompare(String(b.id || ""));
     });
-  }, [visibleSessions, tool, query, workspaceLookup]);
+  }, [visibleSessions, tool, query, workspaceLookup, sortBy, sortDir]);
 
   const projectGroups = useMemo(() => {
     const groups = new Map();
@@ -273,6 +294,7 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
         ? projectBaseName(rawPath, t("sessionsUnrootedProject"))
         : ws?.name || t("sessionsUnrootedProject");
       const timeMs = Date.parse(row.updatedAt || row.createdAt || 0) || 0;
+      const createdMsVal = Date.parse(row.createdAt || row.updatedAt || 0) || 0;
 
       if (!groups.has(normKey)) {
         groups.set(normKey, {
@@ -281,6 +303,7 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
           path: displayPath,
           latestAt: row.updatedAt || row.createdAt || null,
           latestMs: timeMs,
+          createdMs: createdMsVal,
           tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
           sessions: [],
         });
@@ -298,9 +321,23 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
         g.latestMs = timeMs;
         g.latestAt = row.updatedAt || row.createdAt || null;
       }
+      if (createdMsVal > g.createdMs) {
+        g.createdMs = createdMsVal;
+      }
     }
-    return [...groups.values()].sort((a, b) => b.latestMs - a.latestMs);
-  }, [filteredSessions, workspaceLookup, t]);
+    const dir = sortDir === "asc" ? 1 : -1;
+    const groupMetric = (g) => {
+      if (sortBy === "tokens") return Number(g.tokens?.total || 0);
+      if (sortBy === "createdAt") return Number(g.createdMs || 0);
+      return Number(g.latestMs || 0);
+    };
+    return [...groups.values()].sort((a, b) => {
+      const diff = groupMetric(a) - groupMetric(b);
+      if (diff !== 0) return diff * dir;
+      if (b.latestMs !== a.latestMs) return b.latestMs - a.latestMs;
+      return String(a.name || "").localeCompare(String(b.name || ""));
+    });
+  }, [filteredSessions, workspaceLookup, t, sortBy, sortDir]);
 
   const loadDetail = useCallback(
     async (row, deviceOverride = device) => {
@@ -525,27 +562,56 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
             ) : null}
           </div>
 
-          <div className="inline-flex rounded-md border border-border bg-secondary/50 p-0.5 text-xs">
-            <button
-              type="button"
-              className={cn(
-                "rounded px-2.5 py-1 transition-colors",
-                msgFilter === "all" ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground"
-              )}
-              onClick={() => setMsgFilter("all")}
-            >
-              {t("sessionsFilterMessagesAll")}
-            </button>
-            <button
-              type="button"
-              className={cn(
-                "rounded px-2.5 py-1 transition-colors",
-                msgFilter === "user" ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground"
-              )}
-              onClick={() => setMsgFilter("user")}
-            >
-              {t("sessionsFilterMessagesUser")}
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-md border border-border bg-secondary/50 p-0.5 text-xs">
+              <button
+                type="button"
+                className={cn(
+                  "rounded px-2.5 py-1 transition-colors",
+                  renderMode === "markdown"
+                    ? "bg-background font-medium text-foreground shadow-sm"
+                    : "text-muted-foreground"
+                )}
+                onClick={() => setRenderMode("markdown")}
+              >
+                {t("sessionsRenderMarkdown")}
+              </button>
+              <button
+                type="button"
+                className={cn(
+                  "rounded px-2.5 py-1 transition-colors",
+                  renderMode === "raw"
+                    ? "bg-background font-medium text-foreground shadow-sm"
+                    : "text-muted-foreground"
+                )}
+                onClick={() => setRenderMode("raw")}
+              >
+                {t("sessionsRenderRaw")}
+              </button>
+            </div>
+
+            <div className="inline-flex rounded-md border border-border bg-secondary/50 p-0.5 text-xs">
+              <button
+                type="button"
+                className={cn(
+                  "rounded px-2.5 py-1 transition-colors",
+                  msgFilter === "all" ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground"
+                )}
+                onClick={() => setMsgFilter("all")}
+              >
+                {t("sessionsFilterMessagesAll")}
+              </button>
+              <button
+                type="button"
+                className={cn(
+                  "rounded px-2.5 py-1 transition-colors",
+                  msgFilter === "user" ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground"
+                )}
+                onClick={() => setMsgFilter("user")}
+              >
+                {t("sessionsFilterMessagesUser")}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -590,9 +656,17 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                           <span className="font-medium uppercase tracking-wide">{msg.role}</span>
                           <span className="num">{formatWhen(msg.time, locale)}</span>
                         </div>
-                        <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-foreground">
-                          {msg.text}
-                        </pre>
+                        {renderMode === "markdown" ? (
+                          <MarkdownBody
+                            text={msg.text}
+                            copyLabel={t("sessionsCopyCode")}
+                            copiedLabel={t("sessionsCopiedCode")}
+                          />
+                        ) : (
+                          <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-foreground">
+                            {msg.text}
+                          </pre>
+                        )}
                       </div>
                     );
                   })}
@@ -750,7 +824,36 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                 </SelectContent>
               </Select>
 
-              {/* 4. SEARCH */}
+              {/* 4. SORT FIELD + DIRECTION */}
+              <div className="flex w-full items-center gap-1.5 sm:w-auto">
+                <Select value={sortBy} onValueChange={setSortBy}>
+                  <SelectTrigger className="w-full sm:w-32" aria-label={t("sessionsSortUpdated")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="updatedAt">{t("sessionsSortUpdated")}</SelectItem>
+                    <SelectItem value="createdAt">{t("sessionsSortCreated")}</SelectItem>
+                    <SelectItem value="tokens">{t("sessionsSortTokens")}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="h-9 w-9 shrink-0"
+                  onClick={() => setSortDir((d) => (d === "desc" ? "asc" : "desc"))}
+                  title={sortDir === "desc" ? t("sessionsSortDesc") : t("sessionsSortAsc")}
+                  aria-label={sortDir === "desc" ? t("sessionsSortDesc") : t("sessionsSortAsc")}
+                >
+                  {sortDir === "desc" ? (
+                    <ArrowDownWideNarrow className="h-4 w-4" aria-hidden />
+                  ) : (
+                    <ArrowUpNarrowWide className="h-4 w-4" aria-hidden />
+                  )}
+                </Button>
+              </div>
+
+              {/* 5. SEARCH */}
               <div className="relative w-full sm:flex-1 sm:min-w-[14rem] sm:max-w-md">
                 <Search
                   className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"

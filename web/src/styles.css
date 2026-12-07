@@ -41,6 +41,9 @@
     --popover-foreground: 215 13% 95%;
     --border: 220 10% 19%;
     --input: 220 11% 16%;
+    --switch-off: 220 12% 26%;
+    --switch-off-hover: 220 12% 32%;
+    --switch-off-border: 220 12% 34%;
     --ring: 222 91% 63%;
     --radius: 0.75rem;
 
@@ -77,6 +80,9 @@
     --popover-foreground: 220 14% 12%;
     --border: 215 9% 90%;
     --input: 215 37% 99%;
+    --switch-off: 215 16% 85%;
+    --switch-off-hover: 215 16% 79%;
+    --switch-off-border: 215 14% 78%;
     --ring: 222 77% 56%;
 
     /* Heatmap levels（亮色：浅灰底 → 深蓝递进） */
