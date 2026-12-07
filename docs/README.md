@@ -17,7 +17,7 @@
 | [配置与设置](./configuration.md) | 设置字段、环境变量、目录检测与 Kimi 配置管理 | 需要精细调整的用户 |
 | [会话管理](./sessions.md) | 工作区隔离、归档/删除与安全预览 | 使用会话功能的人 |
 | [多设备同步](./sync.md) | SSH/WebDAV、摘要格式、额度用量桶与对端缓存 | 多设备用户 |
-| [CLI 与守护进程](./cli.md) | 子命令、状态栏、daemon 与 tmux | 终端用户 |
+| [CLI 与后台运行](./cli.md) | 子命令、状态栏、Web 后台调度与 tmux | 终端用户 |
 | [部署与运行](./deployment.md) | npm、静默启动、Windows 自启与故障排查 | 部署和维护服务的人 |
 | [npm 发布](./release.md) | dry-run、tarball 预览、发布门禁与发布后验证 | 发布维护者 |
 | [开发指南](./development.md) | 本地开发、测试、工具采集器扩展与依赖策略 | 贡献者 |
@@ -29,6 +29,6 @@
 - 读取本地用量元数据并生成趋势、费用、额度和会话视图。
 - 默认只监听 `127.0.0.1`；多设备上传必须显式启用。
 - 全局安装：`npm install -g doramonitor && doramonitor`。
-- 后台运行：`doramonitor daemon --background`，再执行 `doramonitor web --background --no-open`。
+- 后台运行：`doramonitor web --background --no-open`（单进程内置采集、同步与额度采样）。
 
 其他入口：[英文 README](../README.en.md) · [中文 README](../README.md) · [MIT 许可证](../LICENSE) · [来源与署名](../NOTICE)

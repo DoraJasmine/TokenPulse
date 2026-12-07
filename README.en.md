@@ -22,9 +22,8 @@
 | ZCode | `~/.zcode/cli/db/db.sqlite` | Tokens, estimated cost |
 | dsh | `~/.dsh/sessions/**` | Tokens and cost |
 | Cursor | cursor.com account usage API (local Cursor sign-in) | Tokens (account-level daily totals only; Windows) |
-| MiniMax Code | `~/.minimax/v2/sqlite/runtime-state.sqlite` (`MINIMAX_DATA_DIR`) | Tokens, cost, per request |
 
-Missing tools are reported as unavailable without preventing other tools from loading. SQLite databases are opened read-only.
+Missing tools are reported as unavailable without preventing other tools from loading. SQLite databases are opened read-only. MCP and Skills management covers the tools above plus Gemini CLI (9 apps total).
 
 ## Requirements
 
@@ -68,43 +67,40 @@ powershell -ExecutionPolicy Bypass -File scripts/install-windows.ps1 -WithWeb -S
 
 Both installers use only nodejs.org and the public npm registry, contain no private sync configuration, and can install Node.js when it is missing. If `doramonitor` is not found after installation, open a new terminal; on Windows you can also run `doramonitor.cmd` explicitly.
 
-For an existing installation, start the daemon and detached server without opening a browser:
+For an existing installation, start the background web server (collect and sync run inside the same process via a worker thread):
 
 ```bash
-doramonitor daemon --background
 doramonitor web --background --no-open
 ```
 
-Windows also provides `scripts/start-windows.bat` to start both and `scripts/register-autostart.ps1` for logon startup. The Linux systemd units are `doramonitor-web.service` and `doramonitor-daemon.service`.
+Windows also provides `scripts/start-windows.bat` to register and start the single `doramonitor-web` scheduled task, and `scripts/register-autostart.ps1` for logon startup. On Linux, the systemd user unit is `doramonitor-web.service`.
 
 See [deployment and recovery](./docs/deployment.md) before exposing or changing the listening address. The default is loopback only.
 
 ## CLI
 
 ```text
-doramonitor [web]                 Start the Web dashboard
-doramonitor web -d --no-open     Start in the background
+doramonitor [web]                 Start the Web dashboard (with in-process collect & sync worker)
+doramonitor web -d --no-open     Start in the background without opening a browser
 doramonitor status                Print a one-line usage summary
-doramonitor daemon                Write status cache and synchronize periodically
 doramonitor sync                  Synchronize once
+doramonitor ccswitch sync|status  Bridge multi-device usage into CC Switch
 doramonitor tools                 List detected tools and data directories
-doramonitor stop                  Stop the daemon
+doramonitor stop                  Stop the local web server
 doramonitor --help                Show all options
 ```
 
 ## Features
 
+- **Single-process & live updates**: HTTP and background scheduling (collection, sync, quota sampling, session warmup, CC Switch bridge) run in one process; SSE (`/api/events`) pushes updates live to the UI, paired with SQLite query LRU caching and Keep-Alive tab mounting for instant navigation and automatic request/usage refreshes.
 - **Overview homepage** (T3 Code style): six time ranges **today / past 24h / 7d / 14d / 30d / all** (shared cross-page filters with Insights), cost/token/limits metrics, per-tool ranking (brand icons + cache hit rates), stacked area chart, cache savings, and tokens-by-type bar.
 - **Insights**: multi-select tool/device/workspace/model (searchable comboboxes); **custom time range** (start/end date + time to the minute, month calendar, "end time follows now"); heatmap + daily trend (by model or by tool); click a day to filter request/tool/model tables; model-row drill-down and CSV export.
 - **Chart window capped at 90 local calendar days**: on “all”, heat/trend show the latest 90 days; KPIs, tables, and overview totals stay full-history.
+- **Sessions, MCP & Skills**: `/sessions` groups multi-tool transcripts by workspace with secret-redacting previews; `/mcp` and `/skills` manage global/project MCP configs and Skills across 9 apps with live JSON-RPC probing and sanitized manifest sync.
 - Input, output, cache-read, and cache-write tokens with per-model cache hit rates.
 - Official-price links, custom prices, USD/CNY display, and a single internal CNY ledger.
-- Kimi/Codex/Antigravity quota windows with per-account home visibility and clearly marked equivalent-capacity estimates.
-- Kimi quota can be read via a Kimi Code Console API key (`sk-kimi-...`) — no active Kimi Code login required.
-- Cross-client model attribution, optional client-only estimation switches, and detailed history on `/quota`.
-- Workspace usage with source-machine labels; sync protocol **v7** peer workspace request detail.
-- Kimi session/workspace management with secret-redacting previews.
-- A `/sync` settings page for optional SSH/WebDAV/local-directory synchronization, with configuration and recent-result status, peer devices, and minute-level quota-usage buckets.
+- Kimi/Codex/Antigravity quota windows with per-account home visibility and clearly marked equivalent-capacity estimates; Kimi quota supports Console API keys (`sk-kimi-...`).
+- Unified `/settings` page covering pricing, tool visibility (`hiddenTools`), SSH/WebDAV/local-directory sync (AES-256-GCM workspace encryption and 7 privacy toggles), and CC Switch multi-device bridging.
 
 Equivalent capacity and API-price costs are estimates, not vendor bills or guaranteed subscription limits.
 

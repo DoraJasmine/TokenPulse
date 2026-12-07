@@ -41,11 +41,14 @@ DoraMonitor 有三类配置：**自身设置**（`~/.doramonitor/config.json`）
     "heatmapRange": "1y",        // "7d" | "30d" | "1y"
     "dailyRange": "30d"          // "7d" | "30d"
   },
+  "scan": {
+    "interval": 30              // 本机后台采集周期（秒，10–600，默认 30）
+  },
   "sync": {                     // 多设备同步，详见 docs/sync.md
     "enabled": false,
     "backend": "ssh",           // "ssh" | "webdav" | "local"
     "deviceName": "",           // 空则取 hostname（≤64 字符）；不同安装必须唯一
-    "syncInterval": 300,        // 秒，daemon 同步周期，低于 60 按 60 生效
+    "syncInterval": 300,        // 秒，后台同步周期，最低 30s，Worker 每 60s 检查一次
     "local": {
       "path": ""                // local 后端的共享绝对路径（≤500），见 docs/sync.md
     },
@@ -176,8 +179,8 @@ capabilities、thinking efforts、默认 effort=high），可选设置 default_m
 | 路径 | 内容 | 说明 |
 | --- | --- | --- |
 | `~/.doramonitor/config.json` | 自身设置 | 上文 |
-| `~/.doramonitor/status.cache` | CLI/daemon 状态行缓存 | `daemon` 每 30s（默认）原子覆盖 |
-| `~/.doramonitor/daemon.pid` | daemon pid 与心跳 | 单实例守卫、`stop` 子命令及 Web/daemon 采样协调；每 15 秒刷新 |
+| `~/.doramonitor/status.cache` | CLI/Worker 状态行缓存 | Web 进程后台 Worker 每 30s（或按 `scan.interval`）原子覆盖 |
+| `~/.doramonitor/daemon.pid` | 旧 daemon pid 与心跳 | 仅独立兼容 daemon 使用；单进程默认不写入 |
 | `~/.doramonitor/sync.state` | 最近尝试、最近成功、上传/下载结果、错误和对端设备 | 每次手动或后台同步后原子更新 |
 | `~/.doramonitor/device-id` | 随机安装 ID | 同步摘要的设备身份；不要在 Windows/WSL 或不同机器间复制 |
 | `~/.doramonitor/remote-cache/` | 对端设备摘要缓存 | 日汇总、一分钟测算桶和额度样本；dashboard 请求只读此缓存 |
@@ -188,8 +191,8 @@ capabilities、thinking efforts、默认 effort=high），可选设置 default_m
 
 | 缓存 | TTL | 失效条件 |
 | --- | --- | --- |
-| 采集快照（collect.js） | 15s | 文件戳变化 / `invalidate()`（会话变更、设置保存） |
-| 聚合缓存（server.js） | 无 TTL | key 含 scannedAt，天然失效；上限 32 条 |
+| 采集快照（collect.js） | 15s | 文件戳变化 / `invalidate()` / Worker `skipTtl: true` 定时扫描 |
+| 行存查询 LRU（store.js） | 无 TTL | 32 槽位 LRU；`localWriteSeq` 或 `PRAGMA data_version` 变化即失效 |
 | 额度缓存（quota.js） | 60s | `refresh=1` |
 | 目录缓存（catalog.js） | 60s | `refresh=1` |
 

@@ -156,7 +156,7 @@ Windows 免密配置（`scripts/install-windows.ps1` 自动做）：生成
 | --- | --- |
 | 仪表盘「立即同步」按钮 | `POST /api/sync`：强制 collect → 上传本机摘要 → 在线拉取 peers；失败时降级 |
 | 「同步」页「保存并立即同步」 | 先持久化当前表单，再执行同一 `POST /api/sync` 流程 |
-| CLI daemon | 每分钟读取最新设置，按 `max(60, syncInterval)` 秒（默认 300s）执行强制 collect + runSync；修改配置无需重启 |
+| Web 后台调度 Worker | 每分钟读取最新设置，按 `max(60, syncInterval)` 秒（默认 300s）执行增量 collect + runSync；修改配置无需重启 |
 | `doramonitor sync` 子命令 | 手动一次性同步（未启用配置时提示并退出码 1） |
 | **仪表盘普通请求** | **永不联网**——只读 `remote-cache/` 磁盘缓存（`peerRecordsCached()`），标注 `fromCache: true` |
 
@@ -167,8 +167,8 @@ Windows 免密配置（`scripts/install-windows.ps1` 自动做）：生成
 
 - 「同步」页可设置启用状态、设备名、同步周期和 SSH/WebDAV/本地目录后端；WebDAV 密码只返回
   `hasPassword`，留空保存会保留原密码。设备名冲突和连接错误直接显示在表单中。
-- 仪表盘顶部出现「设备」页签行（仅当 `sync.enabled` 且拉到 devices）：
-  合并视图 / 本机 / 各 peer；选 peer 时 `/api/summary?device=<name>` 只聚合该
+- 仪表盘顶部出现「设备」下拉（仅当 `sync.enabled` 且拉到 devices）：
+  合并视图 / 本机 / 各 peer；选 peer 时 `/api/usage/query?device=<name>` 只聚合该
   设备的记录。
 - 合并视图下聚合缓存 key 包含 peer 数量——peers 集合变化自动失效。
 - peer 设备不可达时页签仍显示（来自缓存），数据标注为缓存态。
@@ -240,7 +240,7 @@ WSL 端指向同一个实际目录：
 
 ### 工作方式
 
-- **触发**：daemon 每轮多设备同步成功后自动写入；`doramonitor ccswitch sync` 手动；设置页「立即写入」按钮；全部可随时关闭（默认关闭）。
+- **触发**：Web 进程后台调度每轮多设备同步成功后自动写入（并按 `ccSwitch.interval` 周期检查）；`doramonitor ccswitch sync` 手动；设置页「立即写入」按钮；全部可随时关闭（默认关闭）。
 - **行粒度**：同步摘要本来就是 天 × 工具 × 模型 的聚合（隐私设计），桥接后一行 = 某设备某天某工具某模型的聚合用量；`request_id` 确定性编码（`dora_bridge:<设备>:<工具>:<模型>:<日期>`），天然幂等。
 - **数据源**：`data_source = 'dora_bridge'` 独立命名空间，与 ccs-ssh-sync 的 `remote_sync` 互不干扰——ccs-ssh-sync 的 `reset` 不会误删桥接数据，反之亦然。
 - **费用**：写入时实时读取 CC Switch 自己的 `model_pricing` 表按 BigInt 定点计算 USD 分项成本，与 CC Switch 原生行口径完全一致（DoraMonitor 的自定义价格不影响 CC Switch 侧）。
@@ -264,4 +264,4 @@ DoraMonitor 桥接与 [ccs-ssh-sync](https://github.com/DoraJasmine/ccs-ssh-sync
 
 - CLI：`doramonitor ccswitch status` 查看最近写入、行数与冲突状态；
 - 状态文件：`~/.doramonitor/cc-switch-bridge.json`（最近写入结果、错误）；
-- CC Switch 未安装 / 库路径不对 / schema 校验失败会记录在状态里，不影响 daemon 运行。
+- CC Switch 未安装 / 库路径不对 / schema 校验失败会记录在状态里，不影响 Web 主进程与后台调度运行。

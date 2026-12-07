@@ -49,14 +49,14 @@ DoraMonitor 支持 8 个 AI 编码工具。本文逐一说明各工具采集器�
 
 | id | 显示名 | 主色 | 数据根（env 优先） | 可用性判定 | 数据形态 | 计费量 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `kimi-code` | Kimi Code | `#22c55e` | `KIMI_CODE_HOME` → `~/.kimi-code` | `sessions/` 存在 | JSONL 事件流 | Token |
-| `zcode` | ZCode | `#3b82f6` | `ZCODE_HOME` → `~/.zcode` | `cli/db/db.sqlite` 存在 | SQLite | Token |
-| `codex` | Codex | `#10a37f` | `CODEX_HOME` → `~/.codex` | `sessions/` 存在 | JSONL（可 zstd 压缩） | Token |
-| `claude-code` | Claude Code | `#d97757` | `CLAUDE_CONFIG_DIR` → `~/.claude` | `projects/` 存在 | JSONL | Token |
+| `kimi-code` | Kimi Code | `#00A0E9` | `KIMI_CODE_HOME` → `~/.kimi-code` | `sessions/` 存在 | JSONL 事件流 | Token |
+| `zcode` | ZCode | `#3B82F6` | `ZCODE_HOME` → `~/.zcode` | `cli/db/db.sqlite` 存在 | SQLite | Token |
+| `codex` | Codex | `#10A37F` | `CODEX_HOME` → `~/.codex` | `sessions/` 存在 | JSONL（可 zstd 压缩） | Token |
+| `claude-code` | Claude Code | `#D97757` | `CLAUDE_CONFIG_DIR` → `~/.claude` | `projects/` 存在 | JSONL | Token |
 | `dsh` | dsh | `#4D6BFE` | `DSH_HOME` → `~/.dsh` | `sessions/` 存在 | JSONL（多帧 zstd） | Token |
-| `omp` | Oh My Pi | `#d946ef` | `PI_CODING_AGENT_DIR` → `~/.omp/agent`（回退 `~/.pi/agent`） | `sessions/` 存在（XDG 迁移时 `$XDG_DATA_HOME/omp/sessions`） | JSONL | Token |
-| `cursor` | Cursor | `#6b7280` | `CURSOR_HOME` → `%APPDATA%\Cursor` | `User/globalStorage/state.vscdb` 与 `Local State` 存在 | 账号接口（每日 × 模型总量） | Token（仅总量） |
-| `antigravity` | Antigravity | `#4285f4` | `ANTIGRAVITY_HOME` / `ANTIGRAVITY_CLI_HOME` → `~/.gemini`（聚合 App、CLI 与全部 WSL 发行版） | 任一数据根的 `conversations/` 存在 | SQLite（每会话一个 .db，protobuf 负载） | Token |
+| `omp` | Oh My Pi | `#D946EF` | `PI_CODING_AGENT_DIR` → `~/.omp/agent`（回退 `~/.pi/agent`） | `sessions/` 存在（XDG 迁移时 `$XDG_DATA_HOME/omp/sessions`） | JSONL | Token |
+| `cursor` | Cursor | `#E8710A` | `CURSOR_HOME` → `%APPDATA%\Cursor` | `User/globalStorage/state.vscdb` 与 `Local State` 存在 | 账号接口（每日 × 模型总量） | Token（仅总量） |
+| `antigravity` | Antigravity | `#1A73E8` | `ANTIGRAVITY_HOME` / `ANTIGRAVITY_CLI_HOME` → `~/.gemini`（聚合 App、CLI 与全部 WSL 发行版） | 任一数据根的 `conversations/` 存在 | SQLite（每会话一个 .db，protobuf 负载） | Token |
 
 ---
 
@@ -392,6 +392,6 @@ AntigravityUsage 公开）：
 | antigravity | 所有非覆盖跳过的根的 `conversations/*.db`、活动 `*-wal` 与 `conversation_summaries.db`（含 `-wal`） |
 | cursor | 无（`alwaysScan: true`，新鲜度由 `cursor-usage.js` 的缓存 TTL 决定） |
 
-文件戳 = 路径 + mtimeMs + size；数量、路径、存在性任一变化即触发该 provider
-重扫，其余 provider 完全跳过。声明 `alwaysScan` 的工具每个采集 tick 都会进入
-`scan()`（仍受 15 秒采集 TTL 约束），适用于没有可信文件戳的数据源。
+文件戳 = 路径 + mtimeMs + size；数量、路径、存在性任一变化即触发该工具
+重扫，其余工具完全跳过。声明 `alwaysScan` 的工具每个非 TTL 命中的 tick 都会进入
+`scan()`；后台 Worker 定时扫描传 `skipTtl: true`（跳过 15 秒内存 TTL，直接做轻量 `stat` 探针），防止短间隔或 sync 刚触发后漏扫。

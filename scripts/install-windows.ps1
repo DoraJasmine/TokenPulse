@@ -11,8 +11,10 @@ function Info($Message) { Write-Host "==> $Message" -ForegroundColor Cyan }
 $Node = $null
 $SystemNode = Get-Command node -ErrorAction SilentlyContinue
 if ($SystemNode) {
-  $Major = & $SystemNode.Source -p "Number(process.versions.node.split('.')[0])"
-  if ([int]$Major -ge 18) { $Node = $SystemNode.Source }
+  $Ver = (& $SystemNode.Source -p "process.versions.node").Trim() -split "\."
+  $Major = [int]$Ver[0]
+  $Minor = [int]$Ver[1]
+  if (($Major -gt 22) -or ($Major -eq 22 -and $Minor -ge 13)) { $Node = $SystemNode.Source }
 }
 
 if (-not $Node) {

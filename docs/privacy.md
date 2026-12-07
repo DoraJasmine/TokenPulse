@@ -90,7 +90,7 @@ DoraMonitor 的核心承诺：**只读用量元数据，不读内容，不上传
 | 对端设备摘要缓存 | `~/.doramonitor/remote-cache/` |
 | 额度样本、测算历史和最高值 | `~/.doramonitor/quota-estimator/` |
 | 目录缓存 | `~/.kimicode-dashboard/catalog-cache.json`（沿用上游项目的历史路径） |
-| daemon 状态 | `~/.doramonitor/{status.cache,daemon.pid,sync.state}` |
+| 调度与同步状态 | `~/.doramonitor/{status.cache,sync.state,cc-switch-bridge.json}`（`daemon.pid` 仅旧兼容模式） |
 
 DoraMonitor 自身**没有**遥测、上报，也不会上传任何本地数据。唯一的自动出站请求是
 v1.1.0 起的**新版本探测**：对 GitHub Releases API 的只读 GET（不发任何本地数据，

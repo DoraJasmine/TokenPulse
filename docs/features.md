@@ -81,34 +81,25 @@ T3 Code 风格的用量统计页（布局学习 pingdotgg/t3code）：
   - 全部工具在当前视角下都被隐藏 → 空结果（哨兵 `__hidden__`），**禁止回落成全库**；
   - 客户端显式 `tool=codex` 可覆盖默认排除（调试路径）。
 
-## 4. 价目页（`/prices`）
+## 3–6. 统一设置（`/settings`）、会话（`/sessions`）与扩展中心（`/mcp` `/skills`）
 
-- 显示内置官方价目、来源币种、缓存命中／写入、输入、输出、上下文与官方来源链接。
-- 支持 USD/CNY 展示和汇率设置。内部始终以 CNY 记账，避免反复换算。
-- 自定义价格按模型名精确匹配优先，再按最长子串匹配；留空分项继承官方价。
-- 在线目录只用于查询和导入价格，失败时回退本地缓存或内置快照，不影响已有价目。
+设置功能合并在 `/settings`（保留 `/prices` `/tools` `/sync` `/ccswitch` 深链跳转）：
 
-费用公式、峰谷价、长上下文和缓存写入规则见[计价体系](./pricing.md)。
+- **价目**（`/settings#prices`）：显示内置官方价目、USD/CNY 展示与汇率设置、自定义价格与在线目录导入。
+- **工具**（`/settings#tools`）：按设备控制工具显示开关（`hiddenTools`，见 [tool-visibility](./tool-visibility.js) 与本节 QuerySpec 规则）；只隐藏 UI 查询，不停止采集或同步。
+- **同步与隐私**（`/settings#sync`）：支持本地共享目录、SSH/SCP 和 WebDAV；配置完整性与连接校验分开展示；含 `sync.privacy` 预设与 7 项细粒度开关、AES-256-GCM 工作区加密、以及跨端 `sessionPeers` 实时互访。后台 Worker 每分钟读取最新配置。
+- **CC Switch**（`/settings#ccswitch`）：按时间水位线增量把多端用量写入 CC Switch（`cc-switch.db`），带 `ccs-ssh-sync` 冲突保护与幂等账本。
+- **会话页**（`/sessions`）：按工作区分组查看多工具对话，支持安全预览、全文检索与 Kimi 会话写操作。
+- **MCP / Skills 页**（`/mcp`、`/skills`）：9 工具全局与项目级统一托管矩阵，支持 JSON-RPC 握手探活、Skills 增删改、脱敏清单同步与确认应用。
 
-## 5. 多设备同步页（`/sync`）
+费用公式、同步与会话细节见[计价体系](./pricing.md)、[多设备同步](./sync.md)与[会话管理](./sessions.md)。
 
-- 支持本地共享目录、SSH/SCP 和 WebDAV；默认关闭，必须显式启用。
-- 可配置设备名、同步周期和连接参数，并可“保存并立即同步”。daemon 每分钟读取最新配置。
-- 顶部状态区显示已保存的配置是否完整、最近成功时间、最近失败原因和已知对端设备；“已配置”与“连接已验证”分开表达。
-- 每台设备上传自己的日汇总、一分钟额度用量桶和额度样本，再下载其他设备摘要。
-- 不同步提示词、代码、会话正文或凭据；工作区目录名随同步通道同步（v4 起，仅用于合并视图展示）；设备名冲突会拒绝覆盖。
-- WebDAV 密码只存本机配置，API 只返回 `hasPassword`；表单留空密码表示保留原值。
+## 6. CLI 与单进程后台运行
 
-协议、缓存和 Windows/WSL 示例见[多设备同步](./sync.md)。
-
-## 6. CLI 与后台运行
-
-- `doramonitor`：前台启动 Web 看板。
-- `doramonitor web --background --no-open`：跨平台后台启动 Web，先检查 `/api/health`，避免把其他占用端口的程序误认为本服务。
-- `doramonitor daemon --background`：跨平台后台启动 daemon 并检查 PID 心跳；`scripts/start-windows.bat` 同时启动 Web 和 daemon。
-- `doramonitor status`：输出一行状态；`daemon` 维护状态缓存、额度采样、定期测算和周期同步，Web 仅在 daemon 未运行时回退采样；`sync` 立即同步；`tools` 检查数据目录。
-- 头部版本号自动探测 GitHub Releases 上的新版本（只读、缓存 6 小时、超时放宽至 10 秒并支持 302 回退、可关闭），有更新时可一键执行自更新（自动识别源码部署 / npm 全局安装并保留 `--prefix`，传递当前服务端口与主机地址，更新期间看板短暂离线，全程不弹出命令行窗口）；
-- 自更新保护规则：源码部署在**停服务前**先完成只读预检，发现已跟踪文件有未提交修改、游离 `HEAD`、未跟踪非默认分支或与远端分叉（存在真实代码差异）时直接中止更新且不中断现有服务；同时覆盖所有进行中状态的并发锁与超时判定，更新完成按磁盘真实 `package.json` 记录目标版本；
+- `doramonitor`：前台启动 Web 看板（主线程 HTTP + Worker 后台采集、同步、额度采样与 CC Switch 桥接）。
+- `doramonitor web --background --no-open`：跨平台后台启动 Web，先检查 `/api/health`，避免把其他占用端口的程序误认为本服务；`--no-scheduler` 可关闭进程内调度。
+- `doramonitor status`：输出一行状态摘要；`doramonitor sync` 立即同步；`doramonitor ccswitch sync|status` 操作桥接；`doramonitor tools` 检查数据目录；`doramonitor stop` 停止本机 Web。
+- 头部版本号自动探测 GitHub Releases 上的新版本（只读、缓存 6 小时、支持 302 回退、可关闭），有更新时可一键自更新（更新前做 git 预检，重启 `doramonitor-web`）。
 - 源码部署：`npm run deploy` 安装锁定依赖并构建；`--skip-install` 复用依赖，`--start` 或 `--background` 可在构建后启动。
 
 详见[CLI](./cli.md)与[部署](./deployment.md)。

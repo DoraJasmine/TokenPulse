@@ -21,10 +21,12 @@ $PathNode = Get-Command node -ErrorAction SilentlyContinue
 if ($PathNode) { $Candidates += $PathNode.Source }
 foreach ($Candidate in $Candidates) {
   if (-not (Test-Path $Candidate)) { continue }
-  $Major = & $Candidate -p "Number(process.versions.node.split('.')[0])"
-  if ([int]$Major -ge 18) { $Node = $Candidate; break }
+  $Ver = (& $Candidate -p "process.versions.node").Trim() -split "\."
+  $Major = [int]$Ver[0]
+  $Minor = [int]$Ver[1]
+  if (($Major -gt 22) -or ($Major -eq 22 -and $Minor -ge 13)) { $Node = $Candidate; break }
 }
-if (-not $Node) { throw "未找到 Node.js 18+，请先安装支持版本的 Node.js" }
+if (-not $Node) { throw "未找到 Node.js 22.13+，请先安装支持版本的 Node.js" }
 
 # --- 清理旧的双进程启动器 ---
 $legacyDaemon = Join-Path $InstallDir "daemon-hidden.vbs"

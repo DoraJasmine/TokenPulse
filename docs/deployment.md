@@ -48,7 +48,7 @@ powershell -ExecutionPolicy Bypass -File scripts/register-autostart.ps1
 移除自启：
 
 ```powershell
-Unregister-ScheduledTask -TaskName doramonitor-daemon,doramonitor-web -Confirm:$false
+Unregister-ScheduledTask -TaskName doramonitor-web -Confirm:$false
 ```
 
 ## 4. Linux 一键安装（包括 WSL）
@@ -59,7 +59,7 @@ bash scripts/install-linux.sh --with-web --start
 
 - 默认安装到 `~/.local`，命令位于 `~/.local/bin/doramonitor`，无需 sudo。
 - 优先使用 PATH 中 Node 22.13+；没有可用 Node 时，为当前用户下载便携 Node 22，支持 x64 和 arm64。
-- `--with-web` 注册 `doramonitor-web.service` 与 `doramonitor-daemon.service` 两个 systemd 用户服务；
+- `--with-web` 注册 `doramonitor-web.service` 用户服务（并自动停用/清理遗留 `doramonitor-daemon.service`）；
   `--start` 安装后立即启动。两个开关均可省略。
 - PATH 写入 `~/.profile`；安装后重开终端，或执行 `export PATH="$HOME/.local/bin:$PATH"`。
 - 可用 `--prefix <绝对路径>` 和 `--bin-dir <绝对路径>` 调整安装位置。
@@ -67,8 +67,8 @@ bash scripts/install-linux.sh --with-web --start
 移除自启：
 
 ```bash
-systemctl --user disable --now doramonitor-web.service doramonitor-daemon.service
-rm ~/.config/systemd/user/doramonitor-{web,daemon}.service
+systemctl --user disable --now doramonitor-web.service
+rm -f ~/.config/systemd/user/doramonitor-web.service
 systemctl --user daemon-reload
 ```
 
@@ -98,13 +98,13 @@ npm test
 npm run build
 ```
 
-修改 `src/` 后必须重启 Web 服务。所有设置保存后立即生效；daemon 每分钟读取最新同步配置。
+修改 `src/` 后必须重启 Web 服务。所有设置保存后立即生效；Web 进程内的 Worker 调度器按最新设置周期读取同步与采集配置（间隔更改无需重启）。
 
 ## 6. 验证与日志
 
-- 健康检查：`http://127.0.0.1:3847/api/health` 应返回 `{ "ok": true }`。
+- 健康检查：`http://127.0.0.1:3847/api/health` 应返回 `{ "ok": true, "mode": "single-process", "workerAlive": true, ... }`。
 - 工具检测：`doramonitor tools` 查看各工具是否可用及数据目录。
-- daemon 状态：`~/.doramonitor/daemon.pid`、`status.cache`、`sync.state`。
+- 运行态文件：`~/.doramonitor/status.cache`、`sync.state`（遗留独立 daemon 才会写 `daemon.pid`）。
 - 前台启动日志直接显示在终端；后台启动故障时改用前台命令定位。
 
 ## 7. 故障排查
@@ -113,7 +113,7 @@ npm run build
 
 **页面无法访问**：优先使用 `127.0.0.1` 而不是可能解析到 IPv6 的 `localhost`；检查服务是否仍在运行。
 
-**某工具显示未检测到**：打开 `/tools` 或运行 `doramonitor tools` 核对目录，再检查对应环境变量和 `/api/summary` 中该工具的 `meta.errors`。若只是看板不展示，先确认「工具」页显示开关与 `hiddenTools`（关闭显示不等于未安装）。
+**某工具显示未检测到**：打开 `/settings#tools` 或运行 `doramonitor tools` 核对目录，再检查对应环境变量。若只是看板不展示，先确认「设置 → 工具」显示开关与 `hiddenTools`（关闭显示不等于未安装）。
 
 **打开 `/` 不是总览**：硬刷新；默认首页固定为总览，深链 `/usage` 等仍按 URL。
 

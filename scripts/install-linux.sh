@@ -15,13 +15,13 @@ DoraMonitor Linux installer
 
 Usage: bash scripts/install-linux.sh [options]
 
-  --with-web       Register systemd user services for Web and daemon
+  --with-web       Register the systemd user service (doramonitor-web.service)
   --start          Start after installation
   --prefix <dir>   npm global prefix (default: ~/.local)
   --bin-dir <dir>  Command directory (default: ~/.local/bin)
   -h, --help       Show this help
 
-Installs from the public npm registry without sudo. Node.js 18+ is used when
+Installs from the public npm registry without sudo. Node.js 22.13+ is used when
 available; otherwise a portable Node.js 22 is installed for the current user.
 EOF
 }
@@ -54,7 +54,7 @@ fi
 
 NODE_BIN=""
 if command -v node >/dev/null 2>&1; then
-  if [ "$(node -p "Number(process.versions.node.split('.')[0])")" -ge 18 ]; then
+  if node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=13)?0:1)' 2>/dev/null; then
     NODE_BIN="$(command -v node)"
   fi
 fi

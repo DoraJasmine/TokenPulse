@@ -124,5 +124,5 @@ HTTP 入口见 [API 参考](./api.md)。
 ## 6. 与采集层联动
 
 任何会话写操作（归档/恢复/删除/删工作区）成功后，服务端调用
-`invalidateCollect()`——下次 `/api/summary` 会全量重扫，保证会话移动后用量统计
+`invalidateCollect()`、`invalidateSessionsCache()` 并经 SSE 推送 `sessions-updated` —— 下次扫描与查询会更新统计与会话缓存，保证会话移动后用量统计
 不重不漏（wire 文件的归属路径变了，但内容没变；fork 去重签名仍生效）。

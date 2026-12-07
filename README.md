@@ -22,9 +22,8 @@
 | ZCode | `~/.zcode/cli/db/db.sqlite` | Token、费用 |
 | dsh | `~/.dsh/sessions/**` | Token、费用 |
 | Cursor | cursor.com 账号用量接口（本机 Cursor 登录态） | Token（仅账号级每日总量，需 Windows） |
-| MiniMax Code | `~/.minimax/v2/sqlite/runtime-state.sqlite`（`MINIMAX_DATA_DIR`） | Token、费用、逐请求 |
 
-某个工具不存在或数据损坏时，不影响其他工具。SQLite 均以只读方式打开。
+某个工具不存在或数据损坏时，不影响其他工具。SQLite 均以只读方式打开。MCP / Skills 管理同时支持以上工具及 Gemini CLI（共 9 个工具）。
 
 ## 环境要求
 
@@ -74,17 +73,18 @@ powershell -ExecutionPolicy Bypass -File scripts/install-windows.ps1 -WithWeb -S
 doramonitor web --background --no-open
 ```
 
-Windows 还可双击 `scripts/start-windows.bat` 同时启动两者，或单独运行 `scripts/register-autostart.ps1` 注册登录自启。Linux 的 systemd 单元为 `doramonitor-web.service` 和 `doramonitor-daemon.service`。
+Windows 还可双击 `scripts/start-windows.bat` 启动（自动注册并拉起单个 `doramonitor-web` 计划任务），或单独运行 `scripts/register-autostart.ps1` 注册登录自启。Linux 的 systemd 用户服务单元为 `doramonitor-web.service`。
 
 默认仅监听本机回环地址。修改监听地址前请阅读[部署与故障排查](./docs/deployment.md)。
 
 ## 命令行
 
 ```text
-doramonitor [web]                 启动 Web 看板（含后台采集与同步）
+doramonitor [web]                 启动 Web 看板（含后台采集与同步 Worker）
 doramonitor web -d --no-open     后台启动且不打开浏览器
 doramonitor status                输出单行用量摘要
 doramonitor sync                  立即同步
+doramonitor ccswitch sync|status  写入/查看 CC Switch 桥接状态
 doramonitor tools                 列出检测到的工具和数据目录
 doramonitor stop                  停止本机 Web 服务
 doramonitor --help                查看全部参数
@@ -92,17 +92,15 @@ doramonitor --help                查看全部参数
 
 ## 主要功能
 
+- **单进程与实时同步**：HTTP 与后台 Worker 同进程运行，通过 SSE（`/api/events`）实时推送采集与同步结果；结合 SQLite 查询 LRU 缓存与前端 Keep-Alive，切换菜单无需等待重载，新请求自动更新。
 - **总览首页**（T3 Code 风格）：时间六档 **今天 / 近 24 小时 / 近 7 天 / 近 14 天 / 近 30 天 / 全部**（与洞察跨页同步筛选），费用 / token / 限制三指标，工具排行（品牌图标 + 缓存命中率）、按工具叠加面积图、缓存节省与按类型 token 分段条。
 - **洞察页**：多选工具·设备·工作区·模型（可搜索的组合框）；**自定义时间区间**（起止日期 + 时间精确到分钟、月历选择、「结束时间跟随当前时刻」）；热力与每日趋势（按模型 / 按工具）；点日期筛选下方请求日志 / 工具 / 模型三表；模型行可下钻明细与 CSV 导出。
 - **图窗上限 90 本地日历日**：选「全部」时热力与趋势只画最近 90 天；KPI、三表与总览合计仍为全历史。
+- **会话与扩展托管**：`/sessions` 按工作区浏览多工具会话与安全脱敏预览；`/mcp` 与 `/skills` 统一管理 9 个工具的全局/项目级 MCP 与 Skills 配置，支持 JSON-RPC 探活与脱敏清单跨端同步。
 - 普通输入、模型输出、缓存读取、缓存创建 Token 及各模型缓存命中率。
 - 官方定价链接、自定义价格、USD/CNY 展示与内部统一人民币账本。
-- Kimi/Codex/Antigravity 额度窗口、按账号控制首页卡片显示，以及明确标注为推测值的等效额度估算。
-- Kimi 额度可配置 Kimi Code Console 的 API Key（`sk-kimi-...`）读取，无需保持 Kimi Code 登录。
-- 跨客户端模型归属、客户端限定开关、手动测算、区间实际用量和完整历史。
-- 工作区用量统计与筛选（按来源机器与贡献工具标注）；同步协议 **v7** 对端工作区请求明细。
-- Kimi 会话与工作区管理，安全预览会脱敏疑似凭据。
-- `/sync` 设置页支持可选 SSH/WebDAV/本地目录同步，展示配置完整性、最近同步结果和对端设备，并包含用于额度估算的一分钟 Token 桶。
+- Kimi/Codex/Antigravity 额度窗口、按账号控制首页卡片显示，以及明确标注为推测值的等效额度估算；Kimi 额度支持 Console API Key（`sk-kimi-...`）。
+- 统一 `/settings` 页承接价目、工具可见性、SSH/WebDAV/本地目录同步（含 AES-256-GCM 工作区加密与 7 项隐私开关）及 CC Switch 多端桥接。
 
 等效额度与 API 刊例价金额都不是厂商账单，也不代表官方承诺的套餐上限。
 

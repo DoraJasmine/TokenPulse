@@ -1,26 +1,27 @@
-# CLI 与守护进程
+# CLI 与后台运行
 
-除 Web 仪表盘外，DoraMonitor 还提供一组 CLI 子命令，用于在终端中查看状态、运行
-常驻守护进程，并向 tmux/状态栏输出单行用量摘要。统一入口是
+除 Web 仪表盘外，DoraMonitor 还提供一组 CLI 子命令，用于在终端中查看状态、触发同步
+或 CC Switch 桥接，并向 tmux/状态栏输出单行用量摘要。统一入口是
 `src/doramonitor.js`（npm 全局安装后即 `doramonitor` 命令）。
 
 ## 1. 子命令总览
 
 ```
-doramonitor web      # 启动 Web 仪表盘（默认；内含后台采集/同步 Worker）
-doramonitor status   # 输出一行用量摘要（适合状态栏）
-doramonitor daemon   # 旧的独立守护进程；新安装不必再开
-doramonitor stop     # 停止本机 3847 上的 Web 进程
-doramonitor tools    # 列出各工具检测状态
-doramonitor sync     # 手动执行一次多设备同步
-doramonitor -v       # 版本
+doramonitor web           # 启动 Web 仪表盘（默认；内含后台采集/同步 Worker）
+doramonitor status        # 输出一行用量摘要（适合状态栏）
+doramonitor stop          # 停止本机 3847 上的 Web 进程
+doramonitor tools         # 列出各工具检测状态
+doramonitor sync          # 手动执行一次多设备同步
+doramonitor ccswitch sync # 手动把多设备用量写入 CC Switch（支持 status / watermark-reset）
+doramonitor daemon        # 旧的独立守护进程（已并入 Web 进程，仅保留向后兼容）
+doramonitor -v            # 版本
 ```
 
 ### web
 
-- 默认 `127.0.0.1:3847`，自动打开浏览器；`--port / --host / --no-open` 可调。
+- 默认 `127.0.0.1:3847`，自动打开浏览器；`--port / --host / --no-open / --no-scheduler / --background (-d)` 可调。
 - 端口被占（`EADDRINUSE`）→ 中文提示换端口并以退出码 1 结束。
-- 启动横幅包含版本号、各工具检测状态（不可用标 `(not found)`）与隐私声明。
+- 启动横幅包含版本号、各工具检测状态（不可用标 `(未检测到)`）与单进程调度说明。
 
 ### tools
 
@@ -116,18 +117,18 @@ set -g status-right '#(cat ~/.doramonitor/status.cache)'
 ```
 
 要点：**不要在 tmux 中直接运行 `doramonitor status`**（每次渲染都是一次全量
-扫描的成本）；让 daemon 维护缓存文件，状态栏只 cat。tmux 样式（`--style tmux`）
+扫描的成本）；让 Web 进程的后台 Worker（或兼容旧 `daemon`）维护 `~/.doramonitor/status.cache`，状态栏只 `cat`。tmux 样式（`--style tmux`）
 的颜色转义序列已按上述杠杆阈值生成，缓存文件内容即最终显示行。
 
 ## 5. Windows 静默常驻
 
-daemon 与 web 在 Windows 上的常驻（隐藏窗口、计划任务自启、崩溃自动拉起）见
-[部署与运行 → Windows 自启](./deployment.md)。核心：
+Web 服务在 Windows 上的单进程常驻（隐藏窗口、计划任务自启、崩溃自动拉起）见
+[部署与运行 → Windows 一键安装](./deployment.md)。核心：
 
-- `daemon-hidden.vbs`：隐藏启动 `doramonitor.js daemon`（不等待）。
 - `web-hidden.vbs`：隐藏启动 `server.js` 并**驻留等待**（Node 退出时 VBS 以
-  非零码退出，供计划任务的 RestartCount 感知并重启）。
-- 两者均由 `scripts/register-autostart.ps1` / `install-windows.ps1` 现场生成。
+  非零码退出，供计划任务 `doramonitor-web` 的 `RestartCount` 感知并重启）。
+- `start-doramonitor.bat`：调用 `doramonitor.js web --background --no-open` 的便捷入口。
+- 两者均由 `scripts/register-autostart.ps1` / `scripts/install-windows.ps1` 现场生成，并会清理旧版 `daemon-hidden.vbs` 与 `doramonitor-daemon` 计划任务。
 
 ## 6. 后台健康检查
 

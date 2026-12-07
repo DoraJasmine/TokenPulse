@@ -6,19 +6,21 @@
 
 ### 新增
 
-- **统一设置页**（`/settings`）：价目 / 工具 / 同步 / 隐私与节点；MCP / Skills 改为顶栏独立页入口。
+- **单进程架构与实时推送**：`doramonitor-web` 在同一进程通过 `worker_threads`（`src/scheduler-worker.js`）运行采集、`status.cache`、会话预热、额度采样、多设备同步与 CC Switch 桥接；主线程通过 `GET /api/events`（SSE）实时通知前端刷新，`GET /api/health` 暴露单进程与缓存诊断；移除独立的 `doramonitor-daemon` 默认安装服务。
+- **性能与交互升级**：后端 SQLite `usageQuery()` 增加 32 槽位 LRU 缓存（按 `localWriteSeq` + `PRAGMA data_version` 自动失效）、`GET /api/usage/meta` 与弱 `ETag`/`304`；前端全面接入 `@tanstack/react-query`、`PageErrorBoundary` 与 Keep-Alive 页面缓存，切换导航秒开不重复加载，新请求由后台自动同步展示。
+- **统一设置页**（`/settings`）：价目 / 工具 / 同步与隐私 / CC Switch 分页管理；MCP / Skills 改为顶栏独立页入口。
 - **sessionNode 隐私门禁**：本机会话 / MCP / Skills 只读 API 可关；对端只读默认关，需 `X-Dora-Session-Token`；写操作仅本机。
-- **MCP / Skills 独立页**（`/mcp` `/skills`）：多应用矩阵、工具图标、遵守 `hiddenTools`；Skills 支持增删改、目录导入与 `syncMethod`。
+- **MCP / Skills 独立页**（`/mcp` `/skills`）：9 工具全局/项目级矩阵、JSON-RPC 探活、遵守 `hiddenTools`；Skills 支持增删改、目录导入与 `syncMethod`。
 - **MCP/Skills 双通道多端**：同步脱敏清单只读浏览 + 一键应用到本机；或经 `sessionPeers` 实时 HTTP 只读代理。
 - **统一会话页**：按工作区分组；Codex/Claude 解析标题与 `projectPath`；点击进入 `/sessions/detail`；设备列表合并 Privacy peers 与清单广告。
 - **MCP/Skills 脱敏清单同步**：`<device>.mcp-skills.json` 与用量并列；清单内含 `sessionNode` 广告（port / allowRemoteRead，无 Token）。
-- **MiniMax Code**：只读 `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runtime_token_usage`，一行一条请求（新鲜输入、输出含思考 token、缓存读写、工作区、耗时与首字）。模型按官方价目计价，补上 MiniMax-M4。不采集额度。
-- **CC Switch 桥接**：`minimax-code` → `app_type=mcode`。
+- **CC Switch 桥接**：支持将同步到的远端主机用量按时间水位线增量写入 `cc-switch.db`。
 
 ### 变更
 
 - **联网更新价目**：目录查询结果与导入金额跟随本页货币设置；CNY 时按汇率把 models.dev 的 USD/百万 tokens 换算后再显示/写入。
 - **GLM-5.4**：官方按量价已发布（¥8 / ¥28 / ¥2），去掉估算标记。
+- **内置价目**：补充 MiniMax-M4 等官方模型价格。
 
 ## [2.6.0] - 2026-12-03
 
