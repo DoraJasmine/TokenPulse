@@ -126,6 +126,14 @@ function createSkillsHub(options = {}) {
       name: String(entry.name || directory).trim().slice(0, 128) || directory,
       description:
         typeof entry.description === "string" ? entry.description.slice(0, 800) : "",
+      descriptionZh:
+        typeof entry.descriptionZh === "string" && entry.descriptionZh.trim()
+          ? entry.descriptionZh.trim().slice(0, 800)
+          : null,
+      descriptionEn:
+        typeof entry.descriptionEn === "string" && entry.descriptionEn.trim()
+          ? entry.descriptionEn.trim().slice(0, 800)
+          : null,
       source,
       repoOwner,
       repoName,
@@ -195,6 +203,8 @@ function createSkillsHub(options = {}) {
       projectName: null,
       name: meta?.name || skill.name,
       description: meta?.description || skill.description,
+      descriptionZh: meta?.descriptionZh || skill.descriptionZh || null,
+      descriptionEn: meta?.descriptionEn || skill.descriptionEn || null,
       source,
       repoOwner,
       repoName,
@@ -285,6 +295,8 @@ function createSkillsHub(options = {}) {
             directory,
             name: meta.name,
             description: meta.description,
+            descriptionZh: meta.descriptionZh || null,
+            descriptionEn: meta.descriptionEn || null,
             source: meta.source || "local",
             repoOwner: meta.repoOwner || null,
             repoName: meta.repoName || null,
@@ -322,6 +334,8 @@ function createSkillsHub(options = {}) {
           nestedId: `${skill.directory}--${sub.relPath.replace(/[\\/]+/g, "--")}`,
           name: meta.name,
           description: meta.description,
+          descriptionZh: meta.descriptionZh || null,
+          descriptionEn: meta.descriptionEn || null,
           source: meta.source && meta.source !== "local" ? meta.source : skill.source || "local",
           repoOwner: meta.repoOwner || skill.repoOwner || null,
           repoName: meta.repoName || skill.repoName || null,
@@ -371,6 +385,8 @@ function createSkillsHub(options = {}) {
             directory: path.basename(found.filePath && found.kind === "command" ? found.directory : found.dir),
             name: meta.name,
             description: meta.description,
+            descriptionZh: meta.descriptionZh || null,
+            descriptionEn: meta.descriptionEn || null,
             source: meta.source || "local",
             repoOwner: meta.repoOwner || null,
             repoName: meta.repoName || null,
@@ -425,6 +441,12 @@ function createSkillsHub(options = {}) {
               if (found.dir && !existing.sourcePaths.includes(found.dir)) {
                 existing.sourcePaths.push(found.dir);
               }
+              if (!existing.descriptionZh && meta.descriptionZh) {
+                existing.descriptionZh = meta.descriptionZh;
+              }
+              if (!existing.descriptionEn && meta.descriptionEn) {
+                existing.descriptionEn = meta.descriptionEn;
+              }
               continue;
             }
             const appsMap = emptyApps();
@@ -440,6 +462,8 @@ function createSkillsHub(options = {}) {
               directory: dirName,
               name: meta.name,
               description: meta.description,
+              descriptionZh: meta.descriptionZh || null,
+              descriptionEn: meta.descriptionEn || null,
               source: meta.source || "local",
               repoOwner: meta.repoOwner || null,
               repoName: meta.repoName || null,
@@ -509,6 +533,8 @@ function createSkillsHub(options = {}) {
         directory: item.directory,
         name: meta.name,
         description: meta.description,
+        descriptionZh: meta.descriptionZh || null,
+        descriptionEn: meta.descriptionEn || null,
         source: meta.source || "local",
         repoOwner: meta.repoOwner || null,
         repoName: meta.repoName || null,
@@ -783,6 +809,8 @@ function createSkillsHub(options = {}) {
       directory: s.directory,
       name: s.name,
       description: s.description,
+      descriptionZh: s.descriptionZh || null,
+      descriptionEn: s.descriptionEn || null,
       source: s.source || "local",
       repoOwner: s.repoOwner || null,
       repoName: s.repoName || null,
@@ -812,6 +840,8 @@ function createSkillsHub(options = {}) {
             directory: enriched.directory,
             name: enriched.name,
             description: enriched.description,
+            descriptionZh: enriched.descriptionZh || null,
+            descriptionEn: enriched.descriptionEn || null,
             source: enriched.source || "local",
             repoOwner: enriched.repoOwner || null,
             repoName: enriched.repoName || null,
@@ -859,6 +889,8 @@ function createSkillsHub(options = {}) {
         directory: dir,
         name: meta.name,
         description: meta.description,
+        descriptionZh: meta.descriptionZh || null,
+        descriptionEn: meta.descriptionEn || null,
         source: meta.source || "local",
         repoOwner: meta.repoOwner || null,
         repoName: meta.repoName || null,

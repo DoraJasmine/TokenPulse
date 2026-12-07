@@ -234,6 +234,58 @@ function sanitizeNestedId(raw) {
     .slice(0, 128);
 }
 
+const ZH_SKILL_FILES = [
+  "SKILL.zh.md",
+  "SKILL.zh-CN.md",
+  "SKILL.zh_CN.md",
+  "skill.zh.md",
+  "README.zh.md",
+  "README.zh-CN.md",
+  "README.zh_CN.md",
+];
+
+const EN_SKILL_FILES = [
+  "SKILL.en.md",
+  "SKILL.en-US.md",
+  "skill.en.md",
+  "README.en.md",
+];
+
+function pickString(val) {
+  return typeof val === "string" ? val.trim() : "";
+}
+
+function extractLocaleDescFromMap(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  const zh = pickString(obj.zh || obj["zh-CN"] || obj["zh-cn"] || obj.zh_cn || obj.zh_CN);
+  const en = pickString(obj.en || obj["en-US"] || obj["en-us"] || obj.en_us || obj.en_US);
+  const def = pickString(obj.default) || en || zh;
+  return { description: def, descriptionZh: zh, descriptionEn: en };
+}
+
+function readSiblingMarkdownDesc(dir, filenames) {
+  if (!dir) return "";
+  for (const fname of filenames) {
+    const p = path.join(dir, fname);
+    if (!fs.existsSync(p)) continue;
+    try {
+      const text = fs.readFileSync(p, "utf8");
+      const fm = parseFrontmatter(text);
+      if (fm.description && typeof fm.description === "object") {
+        const mapped = extractLocaleDescFromMap(fm.description);
+        if (mapped?.description) return mapped.description;
+      }
+      const fromFm = pickString(fm.description || fm.description_zh || fm.description_en);
+      if (fromFm) return fromFm;
+      const fb = extractFallbackMarkdownMeta(text);
+      if (fb.description) return fb.description;
+    } catch {
+      /* ignore unreadable sibling file */
+    }
+  }
+  return "";
+}
+
 function readSkillMeta(dir, extra = {}) {
   const directFile =
     extra.filePath && fs.existsSync(extra.filePath) ? extra.filePath : null;
@@ -244,6 +296,8 @@ function readSkillMeta(dir, extra = {}) {
 
   let name = directory;
   let description = "";
+  let descriptionZh = "";
+  let descriptionEn = "";
   let repoOwner = null;
   let repoName = null;
   let source = "local";
@@ -260,9 +314,27 @@ function readSkillMeta(dir, extra = {}) {
       if (fm.name) name = String(fm.name).trim() || name;
       else if (fb.name) name = fb.name;
 
-      const descCandidate =
-        fm.description || fm.description_zh || fm.description_en || fb.description || "";
-      if (descCandidate) description = String(descCandidate).trim();
+      const mapped = extractLocaleDescFromMap(fm.description);
+      descriptionZh = pickString(
+        fm.description_zh ||
+          fm["description-zh"] ||
+          fm.descriptionZh ||
+          fm.description_zh_cn ||
+          fm["description-zh-cn"] ||
+          fm.summary_zh ||
+          mapped?.descriptionZh
+      );
+      descriptionEn = pickString(
+        fm.description_en ||
+          fm["description-en"] ||
+          fm.descriptionEn ||
+          fm.summary_en ||
+          mapped?.descriptionEn
+      );
+      const baseDesc = mapped
+        ? mapped.description
+        : pickString(fm.description) || descriptionZh || descriptionEn || fb.description || "";
+      if (baseDesc) description = baseDesc;
 
       const metaBlock =
         fm.metadata && typeof fm.metadata === "object" && !Array.isArray(fm.metadata)
@@ -302,6 +374,12 @@ function readSkillMeta(dir, extra = {}) {
     }
   }
 
+  // Scheme A: extract localized descriptions from sibling markdown files when available.
+  if (dir && !directFile) {
+    if (!descriptionZh) descriptionZh = readSiblingMarkdownDesc(dir, ZH_SKILL_FILES);
+    if (!descriptionEn) descriptionEn = readSiblingMarkdownDesc(dir, EN_SKILL_FILES);
+  }
+
   const sourceJson = dir ? path.join(dir, ".skill-source.json") : null;
   if (sourceJson && fs.existsSync(sourceJson)) {
     try {
@@ -325,6 +403,8 @@ function readSkillMeta(dir, extra = {}) {
     directory,
     name,
     description,
+    descriptionZh: descriptionZh || null,
+    descriptionEn: descriptionEn || null,
     source,
     repoOwner,
     repoName,

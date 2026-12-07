@@ -6,7 +6,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { createSkillsHub } = require("../src/skills-hub");
-const { parseFrontmatter } = require("../src/skills/parse");
+const { parseFrontmatter, readSkillMeta } = require("../src/skills/parse");
 const { syncSkillToApp, isSymlink } = require("../src/skills/sync");
 
 function tmp() {
@@ -407,4 +407,48 @@ test("skills-hub: project-scoped upsert and remove preserve project scope withou
     hub.list().scopedSkills.some((s) => s.scope === "project" && s.projectPath === projectDir && s.directory === "repo-lint"),
     false
   );
+});
+
+test("readSkillMeta extracts bilingual descriptions from frontmatter and sibling files", () => {
+  const root = tmp();
+
+  // 1. Frontmatter description_zh / description_en
+  const d1 = path.join(root, "fm-bilingual");
+  fs.mkdirSync(d1, { recursive: true });
+  fs.writeFileSync(
+    path.join(d1, "SKILL.md"),
+    "---\nname: fm-bilingual\ndescription: English summary\ndescription_zh: 中文简介\ndescription_en: English summary override\n---\n\nBody.\n"
+  );
+  const m1 = readSkillMeta(d1);
+  assert.equal(m1.description, "English summary");
+  assert.equal(m1.descriptionZh, "中文简介");
+  assert.equal(m1.descriptionEn, "English summary override");
+
+  // 2. Nested description map { zh, en }
+  const d2 = path.join(root, "map-bilingual");
+  fs.mkdirSync(d2, { recursive: true });
+  fs.writeFileSync(
+    path.join(d2, "SKILL.md"),
+    "---\nname: map-bilingual\ndescription:\n  zh: 映射中文\n  en: Map English\n---\n\nBody.\n"
+  );
+  const m2 = readSkillMeta(d2);
+  assert.equal(m2.description, "Map English");
+  assert.equal(m2.descriptionZh, "映射中文");
+  assert.equal(m2.descriptionEn, "Map English");
+
+  // 3. Sibling SKILL.zh.md / README.zh-CN.md fallback when SKILL.md is English-only
+  const d3 = path.join(root, "sibling-zh");
+  fs.mkdirSync(d3, { recursive: true });
+  fs.writeFileSync(
+    path.join(d3, "SKILL.md"),
+    "---\nname: sibling-zh\ndescription: Primary English description\n---\n\nBody.\n"
+  );
+  fs.writeFileSync(
+    path.join(d3, "README.zh-CN.md"),
+    "# 中文标题\n\n这是配套中文说明的第一段。\n"
+  );
+  const m3 = readSkillMeta(d3);
+  assert.equal(m3.description, "Primary English description");
+  assert.equal(m3.descriptionZh, "这是配套中文说明的第一段。");
+  assert.equal(m3.descriptionEn, null);
 });

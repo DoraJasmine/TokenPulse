@@ -76,12 +76,19 @@ function isRepoSkill(skill) {
   return Boolean((skill?.repoOwner && skill?.repoName) || (skill?.source && skill.source !== "local"));
 }
 
+function pickSkillDescription(skill, locale) {
+  if (!skill) return "";
+  if (locale === "zh" && skill.descriptionZh) return skill.descriptionZh;
+  if (locale === "en" && skill.descriptionEn) return skill.descriptionEn;
+  return skill.description || skill.descriptionZh || skill.descriptionEn || "";
+}
+
 /**
  * Skills enable matrix — CC Switch-style Installed/Repos/skills.sh tabs, compact
  * unmanaged bar with selectable import modal, source pills, per-app icon counts,
  * and full add/edit/import/delete/syncMethod parity with MCP.
  */
-function SkillDetailCard({ skill, visibleApps, t }) {
+function SkillDetailCard({ skill, visibleApps, t, locale = "zh" }) {
   const enabledAppLabels = (visibleApps || [])
     .filter((a) => skill?.apps?.[a.id] === true)
     .map((a) => a.label);
@@ -103,6 +110,7 @@ function SkillDetailCard({ skill, visibleApps, t }) {
         ? skill.source
         : "";
   const diskPath = skill?.livePath || skill?.sourcePath || skill?.ssotPath || "";
+  const descText = pickSkillDescription(skill, locale);
 
   return (
     <div className="space-y-2 text-xs">
@@ -119,9 +127,9 @@ function SkillDetailCard({ skill, visibleApps, t }) {
           <div className="font-mono text-[11px] text-muted-foreground break-all">{skill.directory}</div>
         ) : null}
       </div>
-      {skill?.description ? (
+      {descText ? (
         <p className="text-muted-foreground leading-relaxed whitespace-pre-wrap break-words">
-          {skill.description}
+          {descText}
         </p>
       ) : null}
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
@@ -154,7 +162,7 @@ function SkillDetailCard({ skill, visibleApps, t }) {
   );
 }
 
-export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSettings }) {
+export default function SkillsSettingsPanel({ t, locale = "zh", hiddenTools = [], onOpenSettings }) {
   const [apps, setApps] = useState([]);
   const [skills, setSkills] = useState([]);
   const [scopedSkills, setScopedSkills] = useState([]);
@@ -271,7 +279,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
       if (sourceFilter === "enabled" && !enabledAny) return false;
       if (sourceFilter === "disabled" && enabledAny) return false;
       if (!q) return true;
-      const hay = `${s.directory} ${s.name || ""} ${s.description || ""} ${s.projectName || ""} ${s.projectPath || ""} ${s.parentDirectory || ""} ${s.sourceLabel || ""} ${s.source || ""} ${s.repoOwner || ""}/${s.repoName || ""}`.toLowerCase();
+      const hay = `${s.directory} ${s.name || ""} ${s.description || ""} ${s.descriptionZh || ""} ${s.descriptionEn || ""} ${s.projectName || ""} ${s.projectPath || ""} ${s.parentDirectory || ""} ${s.sourceLabel || ""} ${s.source || ""} ${s.repoOwner || ""}/${s.repoName || ""}`.toLowerCase();
       return hay.includes(q);
     },
     [query, sourceFilter, visibleApps]
@@ -316,7 +324,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
       if (sourceFilter === "local" && isRepoSkill(s)) return false;
       if (sourceFilter === "repo" && !isRepoSkill(s)) return false;
       if (!q) return true;
-      const hay = `${s.directory} ${s.name || ""} ${s.description || ""} ${s.projectName || ""} ${s.parentDirectory || ""} ${s.sourceLabel || ""} ${s.source || ""}`.toLowerCase();
+      const hay = `${s.directory} ${s.name || ""} ${s.description || ""} ${s.descriptionZh || ""} ${s.descriptionEn || ""} ${s.projectName || ""} ${s.parentDirectory || ""} ${s.sourceLabel || ""} ${s.source || ""}`.toLowerCase();
       return hay.includes(q);
     });
   }, [extraScopedRows, query, sourceFilter, scopeFilter]);
@@ -853,7 +861,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                                             ) : null}
                                           </div>
                                           <div className="mt-1 truncate text-xs text-muted-foreground">
-                                            {skill.description || skill.directory}
+                                            {pickSkillDescription(skill, locale) || skill.directory}
                                           </div>
                                         </div>
                                       </TooltipTrigger>
@@ -863,7 +871,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                                         sideOffset={6}
                                         className="max-w-sm border border-border bg-popover px-3.5 py-3 text-left text-xs text-popover-foreground shadow-lg"
                                       >
-                                        <SkillDetailCard skill={skill} visibleApps={visibleApps} t={t} />
+                                        <SkillDetailCard skill={skill} visibleApps={visibleApps} t={t} locale={locale} />
                                       </TooltipContent>
                                     </Tooltip>
                                   </th>
@@ -1017,7 +1025,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                                       ) : null}
                                     </div>
                                     <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-                                      {s.description || s.directory}
+                                      {pickSkillDescription(s, locale) || s.directory}
                                     </p>
                                   </div>
                                 </TooltipTrigger>
@@ -1027,7 +1035,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                                   sideOffset={6}
                                   className="max-w-sm border border-border bg-popover px-3.5 py-3 text-left text-xs text-popover-foreground shadow-lg"
                                 >
-                                  <SkillDetailCard skill={s} visibleApps={visibleApps} t={t} />
+                                  <SkillDetailCard skill={s} visibleApps={visibleApps} t={t} locale={locale} />
                                 </TooltipContent>
                               </Tooltip>
                               {!readOnly && s.sourcePath && s.kind !== "command" && s.kind !== "nested" ? (
@@ -1129,9 +1137,9 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                         ))}
                       </span>
                     </div>
-                    {u.description || u.path ? (
+                    {pickSkillDescription(u, locale) || u.path ? (
                       <div className="mt-0.5 truncate text-xs text-muted-foreground" title={u.path}>
-                        {u.description || u.path}
+                        {pickSkillDescription(u, locale) || u.path}
                       </div>
                     ) : null}
                   </div>
