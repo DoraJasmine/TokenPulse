@@ -719,7 +719,7 @@ export default function SyncSettingsPage({
               onValueChange={(value) => savePrivacy({ workspaceMode: value })}
               disabled={loading || Boolean(busy) || !privacy.shareUsage}
             >
-              <SelectTrigger className="w-full sm:w-72" aria-label={t("syncPrivacyWorkspaceMode")}>
+              <SelectTrigger className="w-full sm:w-[21.5rem]" aria-label={t("syncPrivacyWorkspaceMode")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

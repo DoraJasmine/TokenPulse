@@ -193,7 +193,11 @@ test("WebDAV manifest sync uploads own manifest, downloads peer manifests, and e
   assert.equal(macbook.hasManifest, false);
 });
 
-test("sync.privacy controls manifest upload and sessionNode advertisement", () => {
+test("sync.privacy controls manifest upload and sessionNode advertisement", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "dora-manifest-skip-home-"));
+  t.mock.method(os, "homedir", () => home);
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+
   const manifestNoAd = buildLocalManifest({
     sync: {
       deviceName: "QuietBox",
