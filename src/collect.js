@@ -105,11 +105,12 @@ function scanTool(tool, home, since) {
  * Collect usage from all tools.
  * Returns { tools, byTool, records, scannedAt, fromCache }.
  */
-function collect({ force = false } = {}) {
+function collect({ force = false, skipTtl = false } = {}) {
   const now = Date.now();
 
   if (
     !force &&
+    !skipTtl &&
     cache.scannedAt &&
     now - cache.scannedAt < COLLECT_TTL_MS &&
     cache.byTool.size > 0

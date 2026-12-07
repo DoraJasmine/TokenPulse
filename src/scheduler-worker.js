@@ -46,7 +46,7 @@ function startSchedulerLoop({
     scanPromise = Promise.resolve()
       .then(() => {
         const started = Date.now();
-        const collected = collect({ force });
+        const collected = collect({ force, skipTtl: true });
         lastScanAt = Date.now();
         const scanMs = lastScanAt - started;
         try {
@@ -65,7 +65,7 @@ function startSchedulerLoop({
           kind: "collect",
           scannedAt: collected.scannedAt || lastScanAt,
           scanMs,
-          changed: !collected.fromCache,
+          changed: !collected.fromCache && (collected.rescanned || 0) > 0,
         });
         return collected;
       })
@@ -100,7 +100,17 @@ function startSchedulerLoop({
     syncPromise = Promise.resolve()
       .then(() => {
         const { runSync } = require("./sync");
-        const collected = collect({ force });
+        const collected = collect({ force, skipTtl: force });
+        if (!collected.fromCache && (collected.rescanned || 0) > 0) {
+          lastScanAt = Date.now();
+          onEvent({
+            type: "data-updated",
+            kind: "collect",
+            scannedAt: collected.scannedAt || lastScanAt,
+            scanMs: 0,
+            changed: true,
+          });
+        }
         const settings = loadSettings();
         return runSync(
           collected.records,

@@ -136,9 +136,14 @@ export function UsageInsightsPage({
         : null,
     [range, customFrom, customToEffective, liveEnd]
   );
-  /** 用量接口的区间参数：预设走 range，自定义走精确毫秒窗口。 */
+  /** 用量接口的区间参数：预设走 range，自定义跟随当前时不设固定 to 以便直接查至最新并命中缓存。 */
   const rangeParams = useMemo(
-    () => (customRangeSpec ? { from: customRangeSpec.from, to: customRangeSpec.to } : { range }),
+    () =>
+      customRangeSpec
+        ? customRangeSpec.liveEnd
+          ? { from: customRangeSpec.from }
+          : { from: customRangeSpec.from, to: customRangeSpec.to }
+        : { range },
     [customRangeSpec, range]
   );
   const customBounds = customRangeSpec ? rangeParams : null;
@@ -906,6 +911,7 @@ export function UsageInsightsPage({
             peerSelected && !(usageData?.peerMerged?.requestDetail || (usageData?.models || []).length)
           }
           onSelectModel={openModelHistory}
+          active={active}
         />
       ) : (
         <Card className="mb-5">

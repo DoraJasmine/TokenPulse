@@ -312,3 +312,16 @@ test("dsh: duplicate message.id across files is deduped through the cache", () =
 
   fs.rmSync(home, { recursive: true, force: true });
 });
+
+test("collect: skipTtl bypasses 15s TTL while keeping unchanged tool stamps cached", () => {
+  const { collect, invalidate } = require("../src/collect");
+  invalidate();
+  const first = collect({ force: true });
+  assert.strictEqual(first.fromCache, false);
+
+  const cached = collect({ force: false });
+  assert.strictEqual(cached.fromCache, true);
+
+  const probed = collect({ force: false, skipTtl: true });
+  assert.strictEqual(probed.fromCache, false);
+});

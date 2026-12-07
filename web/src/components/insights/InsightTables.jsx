@@ -44,6 +44,7 @@ export function InsightTables({
   loading,
   peerWorkspaceNoDetail,
   onSelectModel,
+  active = true,
 }) {
   const [tab, setTab] = useState("logs");
   const [page, setPage] = useState(1);
@@ -58,17 +59,34 @@ export function InsightTables({
     setPage(1);
   }, [range, customFrom, customToIdentity, liveEnd, tool, device, workspace, modelFilter, dayFilter, pageSize]);
 
-  const { from, to } = useMemo(() => {
-    const customRange =
-      range === "custom" && customFrom != null ? { from: customFrom, to: customTo, liveEnd } : null;
-    return rangeBounds(range, Date.now(), dayFilter, customRange);
-  }, [range, customFrom, customTo, liveEnd, dayFilter]);
   const offset = (page - 1) * pageSize;
-  const recordParams = { from, to, tool, device, workspace, model: modelFilter, limit: pageSize, offset };
+  // Query key uses semantic range specs while `queryFn` evaluates `Date.now()` per fetch
+  // so SSE / manual refreshes never keep a frozen mount-time upper bound `to`.
+  const recordQuerySpec = {
+    range,
+    customFrom: range === "custom" ? customFrom : null,
+    customTo: range === "custom" ? customToIdentity : null,
+    liveEnd: range === "custom" ? Boolean(liveEnd) : false,
+    dayFilter: dayFilter || null,
+    tool,
+    device,
+    workspace,
+    model: modelFilter,
+    limit: pageSize,
+    offset,
+  };
   const recordsQuery = useQuery({
-    queryKey: ["usage", "records", recordParams],
-    queryFn: ({ signal }) => fetchUsageRecords(recordParams, { signal }),
-    enabled: tab === "logs",
+    queryKey: ["usage", "records", recordQuerySpec],
+    queryFn: ({ signal }) => {
+      const customRange =
+        range === "custom" && customFrom != null ? { from: customFrom, to: customTo, liveEnd } : null;
+      const { from, to } = rangeBounds(range, Date.now(), dayFilter, customRange);
+      return fetchUsageRecords(
+        { from, to, tool, device, workspace, model: modelFilter, limit: pageSize, offset },
+        { signal }
+      );
+    },
+    enabled: active && tab === "logs",
     placeholderData: keepPreviousData,
   });
   const recordPayload = recordsQuery.data;
