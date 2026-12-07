@@ -2,25 +2,52 @@
 
 本文件的格式参考 Keep a Changelog；版本号遵循语义化版本。
 
-## [Unreleased]
+## [2.7.0] - 2026-12-07
 
 ### 新增
 
-- **单进程架构与实时推送**：`doramonitor-web` 在同一进程通过 `worker_threads`（`src/scheduler-worker.js`）运行采集、`status.cache`、会话预热、额度采样、多设备同步与 CC Switch 桥接；主线程通过 `GET /api/events`（SSE）实时通知前端刷新，`GET /api/health` 暴露单进程与缓存诊断；移除独立的 `doramonitor-daemon` 默认安装服务。
-- **性能与交互升级**：后端 SQLite `usageQuery()` 增加 32 槽位 LRU 缓存（按 `localWriteSeq` + `PRAGMA data_version` 自动失效）、`GET /api/usage/meta` 与弱 `ETag`/`304`；前端全面接入 `@tanstack/react-query`、`PageErrorBoundary` 与 Keep-Alive 页面缓存，切换导航秒开不重复加载，新请求由后台自动同步展示。
-- **统一设置页**（`/settings`）：价目 / 工具 / 同步与隐私 / CC Switch 分页管理；MCP / Skills 改为顶栏独立页入口。
-- **sessionNode 隐私门禁**：本机会话 / MCP / Skills 只读 API 可关；对端只读默认关，需 `X-Dora-Session-Token`；写操作仅本机。
-- **MCP / Skills 独立页**（`/mcp` `/skills`）：9 工具全局/项目级矩阵、JSON-RPC 探活、遵守 `hiddenTools`；Skills 支持增删改、目录导入与 `syncMethod`。
-- **MCP/Skills 双通道多端**：同步脱敏清单只读浏览 + 一键应用到本机；或经 `sessionPeers` 实时 HTTP 只读代理。
-- **统一会话页**：按工作区分组；Codex/Claude 解析标题与 `projectPath`；点击进入 `/sessions/detail`；设备列表合并 Privacy peers 与清单广告。
-- **MCP/Skills 脱敏清单同步**：`<device>.mcp-skills.json` 与用量并列；清单内含 `sessionNode` 广告（port / allowRemoteRead，无 Token）。
-- **CC Switch 桥接**：支持将同步到的远端主机用量按时间水位线增量写入 `cc-switch.db`。
+- **单进程后台调度与 SSE 实时更新**：`doramonitor-web` 默认在主进程内通过 `worker_threads`（`src/scheduler-worker.js`）运行采集、`status.cache` 写入、会话预热、额度采样、多设备同步与 CC Switch 桥接；新增 `GET /api/events`（SSE）向浏览器实时推送数据变化，新增 `GET /api/health` 单进程与缓存诊断；安装/自启与自更新脚本统一收敛为单个 `doramonitor-web` 服务（`doramonitor daemon` 仅作兼容保留）。
+- **MCP 与 Skills 独立托管页（`/mcp`、`/skills`）**：
+  - 统一管理 Claude Code、Codex、Gemini CLI、Kimi Code、dsh、Oh My Pi、ZCode、Antigravity 与 Cursor 共 9 个应用的全局与项目级配置矩阵；
+  - MCP 支持 `stdio / http / sse` 配置、插件扩展识别、应用导入与实时 JSON-RPC 握手体检；
+  - Skills 中心库（SSOT）支持新建/编辑 `SKILL.md`、多语言描述提取、目录导入与 `symlink / copy / auto` 同步策略切换，自动过滤工具内置与 `.system` 系统技能。
+- **统一会话管理与安全预览（`/sessions`、`/sessions/detail`）**：
+  - 统一读取 Kimi Code、Claude Code、Codex、Antigravity、dsh、Oh My Pi、ZCode 会话并按工作区目录分组展示；
+  - 详情页支持 Markdown / 原文切换、对话目录定位与会话内关键词搜索高亮；预览自动剔除工具调用载荷并将疑似密钥文本脱敏为 `[redacted: possible secret content]`；Kimi 会话支持归档、恢复与带二次确认的删除。
+- **多端同步强化与 CC Switch 桥接（`/settings`）**：
+  - 将价目、工具显隐、多端同步与隐私控制统一整合到 `/settings`（保留原路径跳转）；
+  - 新增「标准同步 / 严格隐私 / 自定义」7 项细粒度同步隐私开关与跨端 `sessionPeers` 一键配对互访；
+  - 新增 `<device>.mcp-skills.json` 脱敏清单并列同步，支持跨机只读浏览、差异对比与先备份再确认应用；
+  - 新增 `sessionNode` 访问控制（对端只读需携带 `X-Dora-Session-Token`，写操作始终仅限本机）；
+  - 新增 CC Switch 多设备用量桥接（`/settings#ccswitch` 与 `doramonitor ccswitch sync|status|watermark-reset`），按时间水位线幂等增量写入 `cc-switch.db`，支持与 `ccs-ssh-sync` 共存或冲突保护。
+- **Antigravity 额度与对端回退**：接入 Antigravity 额度采样与等效估算，并在本机未运行时自动回退展示最新对端快照。
+
+### 优化与性能
+
+- **SQLite 查询缓存与轻量化元数据**：`store.usageQuery()` 新增 32 槽位 LRU 缓存（按 `localWriteSeq` 与 `PRAGMA data_version` 自动失效）；新增轻量化 `GET /api/usage/meta` 与载荷级弱 `ETag`/`304`，总览和洞察彻底摆脱重型 `/api/summary`。
+- **前端状态缓存与无缝切换**：引入 `@tanstack/react-query`、`PageErrorBoundary` 与 Keep-Alive 页面保留机制，菜单切换免重载；`collect()` 与 `sync` 引入单飞并发去重，对端摘要读取与会话列表元数据（`meta-cache.js`）均新增持久化/签名缓存。
+- **实时扫描与手动刷新联动**：Worker 定时采集传入 `skipTtl: true`（跳过 15 秒内存 TTL 直接走轻量文件 `stat` 探针），手动 `?refresh=1` 等待 Worker `scan-done` 回执后再返回，确保最新记录稳定落盘后刷新界面。
 
 ### 变更
 
-- **联网更新价目**：目录查询结果与导入金额跟随本页货币设置；CNY 时按汇率把 models.dev 的 USD/百万 tokens 换算后再显示/写入。
-- **GLM-5.4**：官方按量价已发布（¥8 / ¥28 / ¥2），去掉估算标记。
-- **内置价目**：补充 MiniMax-M4 等官方模型价格。
+- **价目与目录**：在线目录查询与导入金额跟随当前显示币种（CNY 自动按汇率换算）；GLM-5.4 改为官方已发布价格并补充 MiniMax-M4 官方价目。
+- **工具对齐**：清理无行存旧前端分支与残留的 MiniMax Code 采集器引用，明确区分 8 个用量采集器与 9 个 MCP/Skills 托管应用。
+
+### 修复
+
+- 修复洞察页 `InsightTables` 时间上限 `to` 固定在组件挂载时刻，导致页面停留期间新请求被过滤、必须整页刷新才出现的缺陷。
+- 修复 MCP/Skills/配置写入后 `ETag` 未覆盖载荷或未递增修订号、SSE `sessions-updated` 未清除列表内存缓存，以及 Worker 就绪未重置重连退避计数的问题。
+- 修复 Tooltip 层级被粘性表头遮挡、Antigravity/Claude 空占位与子代理会话污染列表、用户家目录被误扫为项目根、以及 Antigravity 在启用同步时对 WSL 路径重复计数等问题。
+
+### 文档、脚本与 README
+
+- 重构中英文 README（`README.md` / `README.en.md`），增设独立「功能与界面」章节、突出多端同步与会话/MCP/Skills 托管，并刷新全部 6 张新版界面脱敏截图（`assets/screenshot*.png`）。
+- 全面同步 `docs/` 文档与配色规范，升级 `install-linux.sh` / `install-windows.ps1` / `register-autostart.ps1` 的 Node.js 版本校验至 `22.13+` 并清理双进程 `daemon` 遗留说明。
+
+### 说明
+
+- npm 包已内置预构建前端产物 `dist/`，执行 `npm install -g doramonitor` 后可直接运行；前端依赖仅在 `devDependencies`，不随全局安装下载。
+- 本版 GitHub Release 不附带 exe；对外分发渠道为 npm（`npm install -g doramonitor`）与源码部署（`npm run deploy`）。
 
 ## [2.6.0] - 2026-12-03
 
