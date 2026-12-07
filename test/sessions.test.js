@@ -220,4 +220,37 @@ describe("sessions manager", () => {
     const blob = JSON.stringify(prev);
     assert.equal(blob.includes("sk-ABCDEF"), false);
   });
+
+  it("loads complete messages and long replies when full: true without truncating at 80/2500", () => {
+    const ws = "wd_demo_abcdef12";
+    const sid = "session_33333333-3333-4333-8333-333333333333";
+    const wireDir = path.join(tmp, "sessions", ws, sid, "agents", "main");
+    fs.mkdirSync(wireDir, { recursive: true });
+    const longReply = "A".repeat(4000);
+    const lines = [];
+    for (let i = 0; i < 95; i += 1) {
+      lines.push(
+        JSON.stringify({
+          type: "context.append_message",
+          message: {
+            role: i % 2 === 0 ? "user" : "assistant",
+            content: [{ type: "text", text: i === 1 ? longReply : `message #${i}` }],
+          },
+          time: i + 1,
+        })
+      );
+    }
+    fs.writeFileSync(path.join(wireDir, "wire.jsonl"), lines.join("\n"), "utf8");
+
+    const bounded = getSessionPreview(tmp, ws, sid, "active");
+    assert.equal(bounded.truncated, true);
+    assert.equal(bounded.messages.length, 80);
+    assert.equal(bounded.messages[1].text.length, 2501); // 2500 + ellipsis
+
+    const full = getSessionPreview(tmp, ws, sid, "active", { full: true });
+    assert.equal(full.truncated, false);
+    assert.equal(full.messages.length, 95);
+    assert.equal(full.messages[1].text.length, 4000);
+    assert.equal(full.messages[94].text, "message #94");
+  });
 });

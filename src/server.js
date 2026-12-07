@@ -1026,6 +1026,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
               local: { ...current.sync?.local, ...body.sync.local },
               ssh: { ...current.sync?.ssh, ...body.sync.ssh },
               webdav: { ...current.sync?.webdav, ...body.sync.webdav },
+              privacy: { ...current.sync?.privacy, ...body.sync.privacy },
             }
           : current.sync,
         ccSwitch: body.ccSwitch
@@ -1658,6 +1659,8 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       const sessionId = url.searchParams.get("sessionId");
       const status = url.searchParams.get("status") || null;
       const sourcePath = url.searchParams.get("sourcePath") || null;
+      const full = ["1", "true", "yes"].includes((url.searchParams.get("full") || "").toLowerCase());
+      const limit = url.searchParams.get("limit") || null;
       const device = url.searchParams.get("device") || "local";
       if (device && device !== "local") {
         const settings = loadSettings();
@@ -1667,6 +1670,8 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
           sessionId,
           status,
           sourcePath,
+          full: full ? "1" : null,
+          limit,
         });
         return json(res, 200, { ...out, device, peer: true });
       }
@@ -1677,6 +1682,8 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         sessionId,
         status,
         sourcePath,
+        full,
+        limit,
       });
       return json(res, 200, out);
     } catch (err) {

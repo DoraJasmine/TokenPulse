@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
-import { RefreshCw, Save } from "@/components/icons";
+import { RefreshCw, Save, Shield } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import PrivacySettingsPanel from "@/pages/PrivacySettingsPanel";
 import {
   applyConfigManifest,
   ccSwitchSyncNow,
@@ -139,6 +141,29 @@ function ConfigManifestCard({ t }) {
   );
 }
 
+const DEFAULT_SYNC_PRIVACY = {
+  shareUsage: true,
+  shareRequestDetails: true,
+  workspaceMode: "auto",
+  shareToolPaths: true,
+  shareQuotas: true,
+  shareConfigManifest: true,
+  advertiseSessionNode: true,
+};
+
+function toPrivacyForm(raw = {}) {
+  const p = raw && typeof raw === "object" ? raw : {};
+  return {
+    shareUsage: p.shareUsage !== false,
+    shareRequestDetails: p.shareRequestDetails !== false,
+    workspaceMode: ["auto", "hashed", "none"].includes(p.workspaceMode) ? p.workspaceMode : "auto",
+    shareToolPaths: p.shareToolPaths !== false,
+    shareQuotas: p.shareQuotas !== false,
+    shareConfigManifest: p.shareConfigManifest !== false,
+    advertiseSessionNode: p.advertiseSessionNode !== false,
+  };
+}
+
 function toForm(sync = {}, scan = {}) {
   return {
     enabled: sync.enabled === true,
@@ -147,6 +172,7 @@ function toForm(sync = {}, scan = {}) {
     syncInterval: String(sync.syncInterval || 300),
     scanInterval: String(scan.interval || 30),
     workspaceSecret: "", // never echoed back; blank = keep the stored secret
+    privacy: toPrivacyForm(sync.privacy),
     local: { path: sync.local?.path || "" },
     ssh: {
       host: sync.ssh?.host || "",
@@ -304,15 +330,14 @@ function CcSwitchCard({ t, locale }) {
             save(false);
           }}
         >
-          <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
-            <input
-              type="checkbox"
-              className="h-4 w-4 accent-primary"
+          <label className="flex items-center justify-between gap-4">
+            <span className="text-sm font-medium">{t("ccSwitchEnabled")}</span>
+            <Switch
               checked={form.enabled}
               disabled={Boolean(busy)}
-              onChange={(event) => setForm((c) => ({ ...c, enabled: event.target.checked }))}
+              onCheckedChange={(checked) => setForm((c) => ({ ...c, enabled: checked }))}
+              aria-label={t("ccSwitchEnabled")}
             />
-            {t("ccSwitchEnabled")}
           </label>
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block space-y-1.5 text-sm">
@@ -336,15 +361,14 @@ function CcSwitchCard({ t, locale }) {
               />
               <span className="block text-xs font-normal text-muted-foreground">{t("ccSwitchIntervalHint")}</span>
             </label>
-            <label className="flex items-end gap-2 pb-1 text-sm sm:col-span-2">
-              <input
-                type="checkbox"
-                className="h-4 w-4 accent-primary"
+            <label className="flex items-center justify-between gap-4 sm:col-span-2">
+              <span className="text-sm">{t("ccSwitchIncludeLocal")}</span>
+              <Switch
                 checked={form.includeLocal}
                 disabled={Boolean(busy)}
-                onChange={(event) => setForm((c) => ({ ...c, includeLocal: event.target.checked }))}
+                onCheckedChange={(checked) => setForm((c) => ({ ...c, includeLocal: checked }))}
+                aria-label={t("ccSwitchIncludeLocal")}
               />
-              <span>{t("ccSwitchIncludeLocal")}</span>
             </label>
           </div>
 
@@ -407,7 +431,14 @@ function CcSwitchCard({ t, locale }) {
   );
 }
 
-export default function SyncSettingsPage({ t, locale, onSaved, onSynced }) {
+export default function SyncSettingsPage({
+  t,
+  locale,
+  onSaved,
+  onSynced,
+  focusLiveNode = false,
+  onFocusHandled,
+}) {
   const [form, setForm] = useState(() => toForm());
   const [hasPassword, setHasPassword] = useState(false);
   const [hasWsSecret, setHasWsSecret] = useState(false);
@@ -415,6 +446,8 @@ export default function SyncSettingsPage({ t, locale, onSaved, onSynced }) {
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const [status, setStatus] = useState(null);
+  const [privacyNote, setPrivacyNote] = useState(null);
+  const [privacyError, setPrivacyError] = useState(null);
   const [connection, setConnection] = useState(null);
 
   const load = async () => {
@@ -437,11 +470,48 @@ export default function SyncSettingsPage({ t, locale, onSaved, onSynced }) {
     load();
   }, []);
 
+  useEffect(() => {
+    if (!focusLiveNode || loading) return;
+    const el = document.getElementById("sync-live-node");
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    onFocusHandled?.();
+  }, [focusLiveNode, loading, onFocusHandled]);
+
   const update = (key, value) => setForm((current) => ({ ...current, [key]: value }));
   const updateNested = (section, key, value) => setForm((current) => ({
     ...current,
     [section]: { ...current[section], [key]: value },
   }));
+
+  const savePrivacy = async (patch = {}, { saveSecret = false } = {}) => {
+    setPrivacyError(null);
+    setPrivacyNote(null);
+    const nextPrivacy = { ...(form.privacy || DEFAULT_SYNC_PRIVACY), ...patch };
+    setForm((current) => ({ ...current, privacy: nextPrivacy }));
+    const syncPayload = { privacy: nextPrivacy };
+    if (saveSecret) {
+      syncPayload.workspaceSecret = form.workspaceSecret;
+    }
+    setBusy("privacy");
+    try {
+      const saved = await saveSettings({ sync: syncPayload });
+      setForm((current) => ({
+        ...current,
+        workspaceSecret: saveSecret ? "" : current.workspaceSecret,
+        privacy: toPrivacyForm(saved.sync?.privacy),
+      }));
+      if (saveSecret) {
+        setHasWsSecret(saved.sync?.hasWorkspaceSecret === true);
+      }
+      onSaved?.(saved);
+      setPrivacyNote(t("syncPrivacySaved"));
+    } catch (e) {
+      setPrivacyError(e.message || t("settingsSaveFailed"));
+      await load().catch(() => {});
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const save = async (withSync) => {
     setError(null);
@@ -494,13 +564,30 @@ export default function SyncSettingsPage({ t, locale, onSaved, onSynced }) {
     }
   };
 
+  const privacy = form.privacy || DEFAULT_SYNC_PRIVACY;
+
   return (
     <div className="space-y-5">
       <div>
         <h2 className="text-lg font-semibold tracking-tight">{t("syncSettingsTitle")}</h2>
         <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{t("syncSettingsSubtitle")}</p>
       </div>
+
+      {/* Architecture Mental Model Guide */}
+      <Card className="border-primary/20 bg-primary/5">
+        <CardContent className="space-y-1.5 p-4 text-xs leading-relaxed text-foreground/90">
+          <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+            <Shield className="h-4 w-4 text-primary" aria-hidden />
+            <span>{t("syncGuideTitle")}</span>
+          </div>
+          <p className="text-muted-foreground">{t("syncGuideOffline")}</p>
+          <p className="text-muted-foreground">{t("syncGuideLive")}</p>
+        </CardContent>
+      </Card>
+
       {!loading && <SyncStatus connection={connection} t={t} locale={locale} />}
+
+      {/* 1. Sync Connection & Backend */}
       <Card>
         <CardHeader>
           <CardTitle>{t("syncConnectionTitle")}</CardTitle>
@@ -511,15 +598,14 @@ export default function SyncSettingsPage({ t, locale, onSaved, onSynced }) {
             <div className="py-8 text-sm text-muted-foreground" aria-busy="true">{t("loading")}</div>
           ) : (
             <form className="space-y-6" onSubmit={(event) => { event.preventDefault(); save(false); }}>
-              <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
-                <input
-                  type="checkbox"
-                  className="h-4 w-4 accent-primary"
+              <label className="flex items-center justify-between gap-4 rounded-lg border border-border/70 bg-secondary/20 px-3.5 py-2.5">
+                <span className="text-sm font-medium">{t("syncEnabled")}</span>
+                <Switch
                   checked={form.enabled}
                   disabled={Boolean(busy)}
-                  onChange={(event) => update("enabled", event.target.checked)}
+                  onCheckedChange={(checked) => update("enabled", checked)}
+                  aria-label={t("syncEnabled")}
                 />
-                {t("syncEnabled")}
               </label>
 
               <div className="grid gap-4 sm:grid-cols-2">
@@ -570,24 +656,6 @@ export default function SyncSettingsPage({ t, locale, onSaved, onSynced }) {
                 )}
               </div>
 
-              <div className="border-t border-border/60 pt-5">
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div className="sm:col-span-2">
-                    <Field label={t("syncWsSecret")} hint={hasWsSecret ? `${t("syncWsSecretKeep")} ${t("syncWsSecretHint")}` : t("syncWsSecretHint")}>
-                      <Input
-                        type="password"
-                        value={form.workspaceSecret}
-                        maxLength={200}
-                        disabled={Boolean(busy)}
-                        autoComplete="new-password"
-                        placeholder={hasWsSecret ? "••••••••" : undefined}
-                        onChange={(event) => update("workspaceSecret", event.target.value)}
-                      />
-                    </Field>
-                  </div>
-                </div>
-              </div>
-
               {error && <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
               {status && <div role="status" className="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">{status}</div>}
 
@@ -607,8 +675,159 @@ export default function SyncSettingsPage({ t, locale, onSaved, onSynced }) {
           )}
         </CardContent>
       </Card>
-      <ConfigManifestCard t={t} />
-      <CcSwitchCard t={t} locale={locale} />
+
+      {/* 2. Per-category Sync Upload Privacy Controls */}
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle>{t("syncPrivacyTitle")}</CardTitle>
+          <CardDescription>{t("syncPrivacyHint")}</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <label className="flex items-start justify-between gap-4">
+            <span className="min-w-0">
+              <span className="block text-sm font-medium">{t("syncPrivacyShareUsage")}</span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">{t("syncPrivacyShareUsageHint")}</span>
+            </span>
+            <Switch
+              checked={privacy.shareUsage}
+              disabled={loading || Boolean(busy)}
+              onCheckedChange={(checked) => savePrivacy({ shareUsage: checked })}
+              aria-label={t("syncPrivacyShareUsage")}
+            />
+          </label>
+
+          <label className="flex items-start justify-between gap-4">
+            <span className="min-w-0">
+              <span className="block text-sm font-medium">{t("syncPrivacyShareRequestDetails")}</span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">{t("syncPrivacyShareRequestDetailsHint")}</span>
+            </span>
+            <Switch
+              checked={privacy.shareRequestDetails}
+              disabled={loading || Boolean(busy) || !privacy.shareUsage}
+              onCheckedChange={(checked) => savePrivacy({ shareRequestDetails: checked })}
+              aria-label={t("syncPrivacyShareRequestDetails")}
+            />
+          </label>
+
+          <div className="flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium">{t("syncPrivacyWorkspaceMode")}</div>
+              <div className="mt-0.5 text-xs text-muted-foreground">{t("syncPrivacyWorkspaceModeHint")}</div>
+            </div>
+            <Select
+              value={privacy.workspaceMode}
+              onValueChange={(value) => savePrivacy({ workspaceMode: value })}
+              disabled={loading || Boolean(busy) || !privacy.shareUsage}
+            >
+              <SelectTrigger className="w-full sm:w-72" aria-label={t("syncPrivacyWorkspaceMode")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">{t("syncPrivacyWsAuto")}</SelectItem>
+                <SelectItem value="hashed">{t("syncPrivacyWsHashed")}</SelectItem>
+                <SelectItem value="none">{t("syncPrivacyWsNone")}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <label className="flex items-start justify-between gap-4">
+            <span className="min-w-0">
+              <span className="block text-sm font-medium">{t("syncPrivacyShareToolPaths")}</span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">{t("syncPrivacyShareToolPathsHint")}</span>
+            </span>
+            <Switch
+              checked={privacy.shareToolPaths}
+              disabled={loading || Boolean(busy) || privacy.workspaceMode !== "auto"}
+              onCheckedChange={(checked) => savePrivacy({ shareToolPaths: checked })}
+              aria-label={t("syncPrivacyShareToolPaths")}
+            />
+          </label>
+
+          <div className="space-y-4 border-t border-border/60 pt-3">
+            <label className="flex items-start justify-between gap-4">
+              <span className="min-w-0">
+                <span className="block text-sm font-medium">{t("syncPrivacyShareQuotas")}</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">{t("syncPrivacyShareQuotasHint")}</span>
+              </span>
+              <Switch
+                checked={privacy.shareQuotas}
+                disabled={loading || Boolean(busy)}
+                onCheckedChange={(checked) => savePrivacy({ shareQuotas: checked })}
+                aria-label={t("syncPrivacyShareQuotas")}
+              />
+            </label>
+
+            <label className="flex items-start justify-between gap-4">
+              <span className="min-w-0">
+                <span className="block text-sm font-medium">{t("syncPrivacyShareConfigManifest")}</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">{t("syncPrivacyShareConfigManifestHint")}</span>
+              </span>
+              <Switch
+                checked={privacy.shareConfigManifest}
+                disabled={loading || Boolean(busy)}
+                onCheckedChange={(checked) => savePrivacy({ shareConfigManifest: checked })}
+                aria-label={t("syncPrivacyShareConfigManifest")}
+              />
+            </label>
+
+            <label className="flex items-start justify-between gap-4">
+              <span className="min-w-0">
+                <span className="block text-sm font-medium">{t("syncPrivacyAdvertiseNode")}</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">{t("syncPrivacyAdvertiseNodeHint")}</span>
+              </span>
+              <Switch
+                checked={privacy.advertiseSessionNode}
+                disabled={loading || Boolean(busy) || !privacy.shareConfigManifest}
+                onCheckedChange={(checked) => savePrivacy({ advertiseSessionNode: checked })}
+                aria-label={t("syncPrivacyAdvertiseNode")}
+              />
+            </label>
+          </div>
+
+          <div className="border-t border-border/60 pt-4">
+            <Field label={t("syncWsSecret")} hint={hasWsSecret ? `${t("syncWsSecretKeep")} ${t("syncWsSecretHint")}` : t("syncWsSecretHint")}>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input
+                  type="password"
+                  value={form.workspaceSecret}
+                  maxLength={200}
+                  disabled={loading || Boolean(busy)}
+                  autoComplete="new-password"
+                  placeholder={hasWsSecret ? "••••••••" : undefined}
+                  onChange={(event) => update("workspaceSecret", event.target.value)}
+                  className="flex-1"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={loading || Boolean(busy)}
+                  onClick={() => savePrivacy({}, { saveSecret: true })}
+                >
+                  <Save className="h-3.5 w-3.5" aria-hidden />
+                  {t("syncPrivacySecretSave")}
+                </Button>
+              </div>
+            </Field>
+          </div>
+
+          {privacyError ? <p role="alert" className="text-xs text-destructive">{privacyError}</p> : null}
+          {privacyNote ? <p role="status" className="text-xs text-success">{privacyNote}</p> : null}
+        </CardContent>
+      </Card>
+
+      {/* 3. Live Peer Connection & Pairing (formerly Privacy & Node tab) */}
+      <PrivacySettingsPanel t={t} />
+
+      {/* 4. Config Manifest Tools & External Bridges */}
+      <div className="space-y-3 pt-2">
+        <div>
+          <h3 className="text-base font-semibold tracking-tight">{t("syncAdvancedTitle")}</h3>
+          <p className="text-xs text-muted-foreground">{t("syncAdvancedHint")}</p>
+        </div>
+        <ConfigManifestCard t={t} />
+        <CcSwitchCard t={t} locale={locale} />
+      </div>
     </div>
   );
 }

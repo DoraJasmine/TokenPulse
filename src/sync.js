@@ -141,8 +141,9 @@ function wsHash(workspaceKey, salt) {
 /** Daily per-workspace token totals, workspace keys hashed with the salt.
  *  When a crypt key is available (sync.workspaceSecret configured), the real
  *  workspace key + display name travel encrypted (wsKeys/wsEncNames) and the
- *  cleartext wsNames map is restricted to reserved (__*) slots. */
-function buildWsDaily(records, salt, cryptKey = null) {
+ *  cleartext wsNames map is restricted to reserved (__*) slots.
+ *  In workspaceMode="hashed", only irreversible slot hashes are emitted. */
+function buildWsDaily(records, salt, cryptKey = null, { hashedOnly = false } = {}) {
   if (!salt) return null;
   const { encryptText } = require("./ws-crypt");
   const homes = new Map();
@@ -159,7 +160,7 @@ function buildWsDaily(records, salt, cryptKey = null) {
     if (!r || !r.time || r.kind === "event") continue;
     const ws = normalizeWorkspace(r.tool, r, homes.get(r.tool) || null);
     const slot = wsHash(ws.workspaceKey, salt);
-    if (ws.workspaceKey && !ws.workspaceKey.startsWith("__")) {
+    if (!hashedOnly && ws.workspaceKey && !ws.workspaceKey.startsWith("__")) {
       if (cryptKey) {
         const encKey = encryptText(cryptKey, ws.workspaceKey);
         const encName = encryptText(cryptKey, ws.workspaceName || ws.workspaceKey);
@@ -184,8 +185,15 @@ function buildWsDaily(records, salt, cryptKey = null) {
   return { wsDaily, wsNames, wsKeys, wsEncNames };
 }
 
-/** Build the device summary from local usage records. */
-function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [], deviceId = null, wsSalt = null, wsCryptKey = null) {
+/** Build the device summary from local usage records, honoring sync.privacy filters. */
+function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [], deviceId = null, wsSalt = null, wsCryptKey = null, options = {}) {
+  const priv = options?.privacy || {};
+  const shareUsage = priv.shareUsage !== false;
+  const shareRequestDetails = shareUsage && priv.shareRequestDetails !== false;
+  const workspaceMode = ["auto", "hashed", "none"].includes(priv.workspaceMode) ? priv.workspaceMode : "auto";
+  const shareToolPaths = priv.shareToolPaths !== false && workspaceMode === "auto";
+  const shareQuotas = priv.shareQuotas !== false;
+
   const days = {};
   const requests = [];
   const requestDaySet = new Set();
@@ -195,7 +203,7 @@ function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [],
   // keeps the summary bounded (~1MB instead of unbounded history).
   const windowStartDay = dayKey(Date.now() - (REQUEST_WINDOW_DAYS - 1) * 24 * 60 * 60 * 1000);
   const homes = new Map();
-  if (wsSalt) {
+  if (wsSalt && workspaceMode !== "none") {
     try {
       for (const t of require("./tools").listTools()) homes.set(t.id, t.home);
     } catch {
@@ -204,65 +212,67 @@ function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [],
   }
   let earliest = null;
   let latest = null;
-  for (const r of records) {
-    if (!r || !r.time) continue;
-    if (r.kind === "event") continue;
-    const key = dayKey(r.time);
-    if (earliest === null || key < earliest) earliest = key;
-    if (latest === null || key > latest) latest = key;
-    const tool = r.tool || "unknown";
-    const model = r.model || "unknown";
-    if (!days[key]) days[key] = {};
-    if (!days[key][tool]) days[key][tool] = {};
-    const bucket = days[key][tool][model] || (days[key][tool][model] = { i: 0, o: 0, cr: 0, cc: 0, req: 0, credits: 0 });
-    bucket.i += r.inputOther || 0;
-    bucket.o += r.output || 0;
-    bucket.cr += r.inputCacheRead || 0;
-    bucket.cc += r.inputCacheCreation || 0;
-    if (r.inputCacheCreationShort != null || r.inputCacheCreationLong != null) {
-      bucket.cs = (bucket.cs || 0) + (r.inputCacheCreationShort || 0);
-      bucket.cl = (bucket.cl || 0) + (r.inputCacheCreationLong || 0);
-    }
-    bucket.req += 1;
-    bucket.credits += r.credits || 0;
-    // v5: optional request-timing sums. Peer cells may already carry SUMS
-    // (synthetic records below); local records carry per-request values —
-    // both fold additively. `dur` keeps the effective generation duration
-    // (tool-reported, else latency − TTFT) so consumers can divide output
-    // by it for a true weighted tok/s.
-    const lat = timingMs(r.latencyMs);
-    const ft = timingMs(r.firstTokenMs);
-    const dur = timingMs(r.durationMs) ?? (lat != null && ft != null ? Math.max(0, lat - ft) : null);
-    if (lat != null) bucket.lat = (bucket.lat || 0) + lat;
-    if (ft != null) bucket.ft = (bucket.ft || 0) + ft;
-    if (dur != null) bucket.dur = (bucket.dur || 0) + dur;
-    // v6: request-level rows for the recent window. Every row gets a stable
-    // identity — the tool's native id when the adapter captured one, else a
-    // content hash — so downstream writers can dedup at request level.
-    if (key >= windowStartDay) {
-      requestDaySet.add(key);
-      let wSlot;
-      if (wsSalt) {
-        const ws = normalizeWorkspace(tool, r, homes.get(tool) || null);
-        wSlot = wsHash(ws.workspaceKey, wsSalt);
+  if (shareUsage) {
+    for (const r of records) {
+      if (!r || !r.time) continue;
+      if (r.kind === "event") continue;
+      const key = dayKey(r.time);
+      if (earliest === null || key < earliest) earliest = key;
+      if (latest === null || key > latest) latest = key;
+      const tool = r.tool || "unknown";
+      const model = r.model || "unknown";
+      if (!days[key]) days[key] = {};
+      if (!days[key][tool]) days[key][tool] = {};
+      const bucket = days[key][tool][model] || (days[key][tool][model] = { i: 0, o: 0, cr: 0, cc: 0, req: 0, credits: 0 });
+      bucket.i += r.inputOther || 0;
+      bucket.o += r.output || 0;
+      bucket.cr += r.inputCacheRead || 0;
+      bucket.cc += r.inputCacheCreation || 0;
+      if (r.inputCacheCreationShort != null || r.inputCacheCreationLong != null) {
+        bucket.cs = (bucket.cs || 0) + (r.inputCacheCreationShort || 0);
+        bucket.cl = (bucket.cl || 0) + (r.inputCacheCreationLong || 0);
       }
-      requests.push({
-        i: requestIdOf(r),
-        t: r.time,
-        l: tool,
-        m: model,
-        iv: r.inputOther || 0,
-        o: r.output || 0,
-        cr: r.inputCacheRead || 0,
-        cc: r.inputCacheCreation || 0,
-        ...(wSlot ? { w: wSlot } : {}),
-        ...(r.inputCacheCreationShort != null || r.inputCacheCreationLong != null
-          ? { cs: r.inputCacheCreationShort ?? undefined, cl: r.inputCacheCreationLong ?? undefined }
-          : {}),
-        ...(lat != null || ft != null || dur != null ? { la: lat ?? undefined, ft: ft ?? undefined, du: dur ?? undefined } : {}),
-        ...(r.credits ? { e: r.credits } : {}),
-        ...(r.session ? { s: r.session } : {}),
-      });
+      bucket.req += 1;
+      bucket.credits += r.credits || 0;
+      // v5: optional request-timing sums. Peer cells may already carry SUMS
+      // (synthetic records below); local records carry per-request values —
+      // both fold additively. `dur` keeps the effective generation duration
+      // (tool-reported, else latency − TTFT) so consumers can divide output
+      // by it for a true weighted tok/s.
+      const lat = timingMs(r.latencyMs);
+      const ft = timingMs(r.firstTokenMs);
+      const dur = timingMs(r.durationMs) ?? (lat != null && ft != null ? Math.max(0, lat - ft) : null);
+      if (lat != null) bucket.lat = (bucket.lat || 0) + lat;
+      if (ft != null) bucket.ft = (bucket.ft || 0) + ft;
+      if (dur != null) bucket.dur = (bucket.dur || 0) + dur;
+      // v6: request-level rows for the recent window. Every row gets a stable
+      // identity — the tool's native id when the adapter captured one, else a
+      // content hash — so downstream writers can dedup at request level.
+      if (shareRequestDetails && key >= windowStartDay) {
+        requestDaySet.add(key);
+        let wSlot;
+        if (wsSalt && workspaceMode !== "none") {
+          const ws = normalizeWorkspace(tool, r, homes.get(tool) || null);
+          wSlot = wsHash(ws.workspaceKey, wsSalt);
+        }
+        requests.push({
+          i: requestIdOf(r),
+          t: r.time,
+          l: tool,
+          m: model,
+          iv: r.inputOther || 0,
+          o: r.output || 0,
+          cr: r.inputCacheRead || 0,
+          cc: r.inputCacheCreation || 0,
+          ...(wSlot ? { w: wSlot } : {}),
+          ...(r.inputCacheCreationShort != null || r.inputCacheCreationLong != null
+            ? { cs: r.inputCacheCreationShort ?? undefined, cl: r.inputCacheCreationLong ?? undefined }
+            : {}),
+          ...(lat != null || ft != null || dur != null ? { la: lat ?? undefined, ft: ft ?? undefined, du: dur ?? undefined } : {}),
+          ...(r.credits ? { e: r.credits } : {}),
+          ...(r.session ? { s: r.session } : {}),
+        });
+      }
     }
   }
   const summary = {
@@ -272,14 +282,17 @@ function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [],
     usageWaterMark: new Date().toISOString(),
     updatedRange: earliest ? { start: earliest, end: latest } : null,
     days,
-    quotaUsage: buildQuotaUsage(records),
-    quotaSamples: Array.isArray(quotaSamples) ? quotaSamples : [],
+    quotaUsage: shareUsage ? buildQuotaUsage(records) : {},
+    quotaSamples: shareQuotas && Array.isArray(quotaSamples) ? quotaSamples : [],
   };
   if (requests.length) {
     summary.requests = requests;
     summary.requestsDays = [...requestDaySet].sort();
   }
-  const wsDaily = buildWsDaily(records, wsSalt, wsCryptKey);
+  const wsDaily =
+    shareUsage && workspaceMode !== "none"
+      ? buildWsDaily(records, wsSalt, wsCryptKey, { hashedOnly: workspaceMode === "hashed" })
+      : null;
   if (wsDaily) {
     summary.wsDaily = wsDaily.wsDaily;
     if (Object.keys(wsDaily.wsNames).length) summary.wsNames = wsDaily.wsNames;
@@ -287,15 +300,15 @@ function buildSummary(deviceName, records, codexQuota = null, quotaSamples = [],
     if (Object.keys(wsDaily.wsEncNames).length) summary.wsEncNames = wsDaily.wsEncNames;
     summary.wsSalt = wsSalt;
   }
-  if (codexQuota && codexQuota.available) summary.codexQuota = codexQuota;
+  if (shareQuotas && codexQuota && codexQuota.available) summary.codexQuota = codexQuota;
   if (deviceId) summary.deviceId = deviceId;
-  const toolsMeta = toolsMetaForSync(records);
+  const toolsMeta = toolsMetaForSync(records, { includePaths: shareToolPaths });
   if (toolsMeta.length) summary.tools = toolsMeta;
   return summary;
 }
 
 /** Local tool install rows for peer UIs (id / available / home). */
-function toolsMetaForSync(records = []) {
+function toolsMetaForSync(records = [], { includePaths = true } = {}) {
   let listed = [];
   try {
     listed = require("./tools").listTools();
@@ -308,7 +321,7 @@ function toolsMetaForSync(records = []) {
       {
         id: t.id,
         available: !!t.available,
-        home: typeof t.home === "string" ? t.home.slice(0, 500) : null,
+        home: includePaths && typeof t.home === "string" ? t.home.slice(0, 500) : null,
       },
     ])
   );
@@ -1110,13 +1123,29 @@ async function runSync(records, settings, codexQuota = null) {
     wsSalt = crypto.randomBytes(16).toString("hex");
   }
   writeWsSalt(wsSalt);
+  const priv = cfg.privacy || {};
+  const shareQuotas = priv.shareQuotas !== false;
+  const wsMode = ["auto", "hashed", "none"].includes(priv.workspaceMode) ? priv.workspaceMode : "auto";
   // Optional workspace-identity encryption: same passphrase on all devices →
   // real paths/names cross the channel encrypted; absent → legacy hash slots.
-  const wsCryptKey = require("./ws-crypt").deriveKey(cfg.workspaceSecret);
-  const summary = buildSummary(deviceName, records, codexQuota, quotaSamplesForSync(readSamples()), deviceId, wsSalt, wsCryptKey);
-  try {
-    summary.quotas = await collectQuotaSnapshots(codexQuota);
-  } catch {
+  const wsCryptKey = wsMode === "auto" ? require("./ws-crypt").deriveKey(cfg.workspaceSecret) : null;
+  const summary = buildSummary(
+    deviceName,
+    records,
+    shareQuotas ? codexQuota : null,
+    shareQuotas ? quotaSamplesForSync(readSamples()) : [],
+    deviceId,
+    wsSalt,
+    wsCryptKey,
+    { privacy: priv }
+  );
+  if (shareQuotas) {
+    try {
+      summary.quotas = await collectQuotaSnapshots(codexQuota);
+    } catch {
+      summary.quotas = [];
+    }
+  } else {
     summary.quotas = [];
   }
 

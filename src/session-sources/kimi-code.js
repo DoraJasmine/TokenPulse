@@ -67,7 +67,8 @@ function preview(options = {}) {
     home,
     options.workspaceId,
     options.sessionId,
-    options.status || null
+    options.status || null,
+    { full: options.full, limit: options.limit }
   );
   return {
     tool: id,

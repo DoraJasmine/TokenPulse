@@ -17,7 +17,7 @@ const {
   pickSessionTitle,
 } = require("./meta-util");
 const {
-  PREVIEW_MAX_MESSAGES,
+  resolvePreviewCaps,
   pushPreviewMessage,
 } = require("./preview-util");
 
@@ -397,10 +397,11 @@ function preview(options = {}) {
     throw Object.assign(new Error("session not found"), { code: "not_found" });
   }
 
+  const { maxMessages, maxChars } = resolvePreviewCaps(options);
   if (!transcriptPath) {
     const msgs = [];
     if (match.firstMessage) {
-      pushPreviewMessage(msgs, { role: "user", time: match.updatedAt, text: match.firstMessage });
+      pushPreviewMessage(msgs, { role: "user", time: match.updatedAt, text: match.firstMessage }, { maxChars });
     }
     return {
       tool: id,
@@ -420,10 +421,6 @@ function preview(options = {}) {
   }
 
   const raw = fs.readFileSync(transcriptPath, "utf8");
-  const maxMessages = Math.max(
-    1,
-    Math.min(500, Number(options.limit) || PREVIEW_MAX_MESSAGES)
-  );
   const messages = [];
   let truncated = false;
 
@@ -445,13 +442,13 @@ function preview(options = {}) {
 
     if (obj.type === "USER_INPUT" && typeof obj.content === "string") {
       const cleaned = cleanUserPromptText(obj.content);
-      if (cleaned) pushPreviewMessage(messages, { role: "user", time: timeIso, text: cleaned });
+      if (cleaned) pushPreviewMessage(messages, { role: "user", time: timeIso, text: cleaned }, { maxChars });
     } else if (
       obj.type === "PLANNER_RESPONSE" &&
       typeof obj.content === "string" &&
       obj.content.trim()
     ) {
-      pushPreviewMessage(messages, { role: "assistant", time: timeIso, text: obj.content });
+      pushPreviewMessage(messages, { role: "assistant", time: timeIso, text: obj.content }, { maxChars });
     }
   }
 

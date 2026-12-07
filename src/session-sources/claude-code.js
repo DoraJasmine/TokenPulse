@@ -8,7 +8,7 @@
 const fs = require("fs");
 const path = require("path");
 const claudeTool = require("../tools/claude-code");
-const { PREVIEW_MAX_MESSAGES, pushPreviewMessage } = require("./preview-util");
+const { resolvePreviewCaps, pushPreviewMessage } = require("./preview-util");
 const { cleanUserPromptText, pickSessionTitle, truncateTitle } = require("./meta-util");
 
 const id = "claude-code";
@@ -246,6 +246,7 @@ function preview(options = {}) {
     throw Object.assign(new Error("session not found"), { code: "not_found" });
   }
 
+  const { maxMessages, maxChars } = resolvePreviewCaps(options);
   const messages = [];
   let truncated = false;
   let text;
@@ -258,7 +259,7 @@ function preview(options = {}) {
 
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
-    if (messages.length >= PREVIEW_MAX_MESSAGES) {
+    if (messages.length >= maxMessages) {
       truncated = true;
       break;
     }
@@ -276,11 +277,15 @@ function preview(options = {}) {
     const cleaned = role === "user" ? cleanUserPromptText(raw) : raw.trim();
     if (!cleaned) continue;
     // Skip pure tool-result noise when content is only tool_use blocks
-    pushPreviewMessage(messages, {
-      role: role === "user" ? "user" : "assistant",
-      time: obj.timestamp || null,
-      text: cleaned,
-    });
+    pushPreviewMessage(
+      messages,
+      {
+        role: role === "user" ? "user" : "assistant",
+        time: obj.timestamp || null,
+        text: cleaned,
+      },
+      { maxChars }
+    );
   }
 
   let st = null;

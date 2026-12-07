@@ -1,34 +1,32 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Network, Puzzle, Server, Shield, Tags, Wrench } from "@/components/icons";
+import { Shield, Tags, Wrench } from "@/components/icons";
 import { PricesPage } from "@/pages/PricesPage";
-import PrivacySettingsPanel from "@/pages/PrivacySettingsPanel";
 import SyncSettingsPage from "@/pages/SyncSettingsPage";
 import ToolsSettingsPage from "@/pages/ToolsSettingsPage";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
-/** Settings sections — hash `#prices` etc. Old /prices /tools /sync redirect here.
- * MCP / Skills are top-level pages; settings only keeps short entry cards. */
+/** Settings sections — hash `#prices` / `#tools` / `#sync`. Legacy `#privacy` redirects into `#sync`. */
 export const SETTINGS_SECTIONS = [
   { id: "prices", labelKey: "settingsSectionPrices", icon: Tags },
   { id: "tools", labelKey: "settingsSectionTools", icon: Wrench },
-  { id: "sync", labelKey: "settingsSectionSync", icon: Network },
-  { id: "privacy", labelKey: "settingsSectionPrivacy", icon: Shield },
-  { id: "mcp", labelKey: "settingsSectionMcp", icon: Server },
-  { id: "skills", labelKey: "settingsSectionSkills", icon: Puzzle },
+  { id: "sync", labelKey: "settingsSectionSync", icon: Shield },
 ];
 
-function sectionFromHash() {
-  if (typeof window === "undefined") return "prices";
-  const raw = (window.location.hash || "").replace(/^#/, "").trim();
-  if (SETTINGS_SECTIONS.some((s) => s.id === raw)) return raw;
+export function normalizeSettingsSection(raw) {
+  const id = String(raw || "").replace(/^#/, "").trim();
+  if (id === "privacy") return "sync";
+  if (SETTINGS_SECTIONS.some((s) => s.id === id)) return id;
   return "prices";
 }
 
+function sectionFromHash() {
+  if (typeof window === "undefined") return "prices";
+  return normalizeSettingsSection(window.location.hash || "");
+}
+
 /**
- * Unified settings: prices / tools / sync / privacy.
- * MCP / Skills sections are entry cards that navigate to top-level pages.
+ * Unified settings: prices / tools / sync & privacy.
  */
 export function SettingsPage({
   t,
@@ -39,16 +37,23 @@ export function SettingsPage({
   onToolsSaved,
   onSyncSaved,
   onSynced,
-  onOpenPage,
 }) {
-  const [section, setSection] = useState(() => sectionProp || sectionFromHash());
+  const [section, setSection] = useState(() => normalizeSettingsSection(sectionProp) || sectionFromHash());
+  const [focusLiveNode, setFocusLiveNode] = useState(() =>
+    typeof window !== "undefined" && window.location.hash === "#privacy"
+  );
 
   useEffect(() => {
-    if (sectionProp && sectionProp !== section) setSection(sectionProp);
+    if (sectionProp) {
+      if (sectionProp === "privacy") setFocusLiveNode(true);
+      const next = normalizeSettingsSection(sectionProp);
+      if (next !== section) setSection(next);
+    }
   }, [sectionProp, section]);
 
   useEffect(() => {
     const onHash = () => {
+      if (window.location.hash === "#privacy") setFocusLiveNode(true);
       const next = sectionFromHash();
       setSection(next);
       onSectionChange?.(next);
@@ -58,66 +63,32 @@ export function SettingsPage({
   }, [onSectionChange]);
 
   const select = (id) => {
-    setSection(id);
-    onSectionChange?.(id);
+    const next = normalizeSettingsSection(id);
+    setFocusLiveNode(false);
+    setSection(next);
+    onSectionChange?.(next);
     if (typeof window !== "undefined") {
-      window.history.replaceState({}, "", `/settings#${id}`);
+      window.history.replaceState({}, "", `/settings#${next}`);
     }
   };
 
-  const meta = useMemo(
-    () => SETTINGS_SECTIONS.find((s) => s.id === section) || SETTINGS_SECTIONS[0],
-    [section]
-  );
+  useMemo(() => SETTINGS_SECTIONS.find((s) => s.id === section) || SETTINGS_SECTIONS[0], [section]);
 
   let body = null;
   if (section === "prices") {
     body = <PricesPage t={t} locale={locale} onSaved={onPricingSaved} />;
   } else if (section === "tools") {
     body = <ToolsSettingsPage t={t} onSaved={onToolsSaved} />;
-  } else if (section === "sync") {
-    body = (
-      <SyncSettingsPage t={t} locale={locale} onSaved={onSyncSaved} onSynced={onSynced} />
-    );
-  } else if (section === "privacy") {
-    body = <PrivacySettingsPanel t={t} />;
-  } else if (section === "mcp" || section === "skills") {
-    const pageId = section;
-    const Icon = section === "mcp" ? Server : Puzzle;
-    body = (
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="flex items-center gap-2">
-            <Icon className="h-4 w-4" aria-hidden />
-            {t(section === "mcp" ? "settingsSectionMcp" : "settingsSectionSkills")}
-          </CardTitle>
-          <CardDescription>
-            {t(section === "mcp" ? "settingsMcpMovedHint" : "settingsSkillsMovedHint")}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Button
-            type="button"
-            onClick={() => onOpenPage?.(pageId)}
-            className="gap-1.5"
-          >
-            <Icon className="h-3.5 w-3.5" aria-hidden />
-            {t(section === "mcp" ? "settingsOpenMcpPage" : "settingsOpenSkillsPage")}
-          </Button>
-        </CardContent>
-      </Card>
-    );
   } else {
     body = (
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle>{t(meta.labelKey)}</CardTitle>
-          <CardDescription>{t("settingsSectionPlaceholderHint")}</CardDescription>
-        </CardHeader>
-        <CardContent className="text-sm text-muted-foreground">
-          {t("settingsSectionPlaceholderBody")}
-        </CardContent>
-      </Card>
+      <SyncSettingsPage
+        t={t}
+        locale={locale}
+        onSaved={onSyncSaved}
+        onSynced={onSynced}
+        focusLiveNode={focusLiveNode}
+        onFocusHandled={() => setFocusLiveNode(false)}
+      />
     );
   }
 

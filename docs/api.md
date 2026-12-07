@@ -125,7 +125,7 @@
 
 - GET → 设置视图（结构见[配置与设置](./configuration.md)）；不返回 `sync.webdav.password`，以 `sync.webdav.hasPassword` 表示是否已保存密码。POST 响应同样脱敏。
 - POST：body 与当前设置**浅合并**，`dashboard`、`quotaEstimation` 与 `sync` 段深合并；
-  `sync.local`、`sync.ssh`、`sync.webdav` 各自 merge。保存后 `invalidateCollect()` + `collect({force:true})`——
+  `sync.local`、`sync.ssh`、`sync.webdav`、`sync.privacy` 各自 merge。保存后 `invalidateCollect()` + `collect({force:true})`——
   **所有设置立即生效，无需重启**。
 - 校验失败 → `400 { "error": "invalid_settings", "message": "..." }`。
 
@@ -276,13 +276,13 @@ body：`{ "workspaceId", "sessionId", "status": "active|archived", "confirm": tr
 
 ## 13. GET /api/sessions/preview
 
-参数：`workspaceId`、`sessionId`、`status`。
+参数：`workspaceId`、`sessionId`、`status`、`tool`、`device`、`full`（`1` 时完整加载消息与文本，详情页默认传入）、`limit`。
 
-→ `{ "workspaceId", "sessionId", "status", "title", "workDir", "createdAt",
+→ `{ "workspaceId", "sessionId", "status", "workDir", "createdAt",
 "updatedAt", "messageCount": 0, "truncated": false,
 "messages": [ { "role": "user|assistant|system", "time": 0, "text": "..." } ] }`
 
-上限 80 条消息 / 2500 字符每条；疑似密钥整段替换为
+默认有界预览上限 80 条消息 / 2500 字符每条；传入 `full=1` 时提升至安全上限（5000 条消息 / 100000 字符每条）。疑似密钥仍整段替换为
 `[redacted: possible secret content]`。重建与脱敏规则见[会话管理](./sessions.md)。
 
 ## 14. POST /api/workspaces/delete

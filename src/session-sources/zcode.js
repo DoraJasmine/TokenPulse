@@ -10,7 +10,7 @@ const {
   pickSessionTitle,
 } = require("./meta-util");
 const {
-  PREVIEW_MAX_MESSAGES,
+  resolvePreviewCaps,
   pushPreviewMessage,
 } = require("./preview-util");
 
@@ -257,10 +257,7 @@ function preview(options = {}) {
       `SELECT data FROM part WHERE message_id = ? ORDER BY sequence ASC`
     );
 
-    const maxMessages = Math.max(
-      1,
-      Math.min(500, Number(options.limit) || PREVIEW_MAX_MESSAGES)
-    );
+    const { maxMessages, maxChars } = resolvePreviewCaps(options);
     const messages = [];
     let truncated = false;
     let firstUserText = null;
@@ -292,9 +289,9 @@ function preview(options = {}) {
         const cleaned = cleanUserPromptText(joined);
         if (!cleaned) continue;
         if (!firstUserText) firstUserText = cleaned;
-        pushPreviewMessage(messages, { role: "user", time: timeIso, text: cleaned });
+        pushPreviewMessage(messages, { role: "user", time: timeIso, text: cleaned }, { maxChars });
       } else {
-        pushPreviewMessage(messages, { role: "assistant", time: timeIso, text: joined });
+        pushPreviewMessage(messages, { role: "assistant", time: timeIso, text: joined }, { maxChars });
       }
     }
 

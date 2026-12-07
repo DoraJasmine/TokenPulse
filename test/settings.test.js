@@ -117,3 +117,46 @@ test('scan and ccSwitch intervals are clamped to sane ranges', () => {
   assert.equal(sanitizeSettings({ scan: {} }).scan.interval, 30, 'scan default 30s');
   assert.equal(sanitizeSettings({}).ccSwitch.interval, 60, 'ccSwitch default 60s');
 });
+
+test("sync.privacy defaults to full sync and sanitizes invalid workspaceMode", () => {
+  const def = sanitizeSettings({});
+  assert.deepEqual(def.sync.privacy, {
+    shareUsage: true,
+    shareRequestDetails: true,
+    workspaceMode: "auto",
+    shareToolPaths: true,
+    shareQuotas: true,
+    shareConfigManifest: true,
+    advertiseSessionNode: true,
+  });
+  const custom = sanitizeSettings({
+    sync: {
+      privacy: {
+        shareUsage: false,
+        shareRequestDetails: false,
+        workspaceMode: "bogus",
+        shareToolPaths: false,
+        shareQuotas: false,
+        shareConfigManifest: false,
+        advertiseSessionNode: false,
+      },
+    },
+  });
+  assert.deepEqual(custom.sync.privacy, {
+    shareUsage: false,
+    shareRequestDetails: false,
+    workspaceMode: "auto",
+    shareToolPaths: false,
+    shareQuotas: false,
+    shareConfigManifest: false,
+    advertiseSessionNode: false,
+  });
+  assert.equal(
+    sanitizeSettings({ sync: { privacy: { workspaceMode: "hashed" } } }).sync.privacy.workspaceMode,
+    "hashed"
+  );
+  assert.equal(
+    sanitizeSettings({ sync: { privacy: { workspaceMode: "none" } } }).sync.privacy.workspaceMode,
+    "none"
+  );
+});

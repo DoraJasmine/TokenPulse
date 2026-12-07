@@ -143,7 +143,7 @@ async function proxyPeerPreview(settings, device, query = {}) {
   }
   const token = String(peer.token || "").trim();
   const qs = new URLSearchParams();
-  for (const key of ["tool", "workspaceId", "sessionId", "status", "sourcePath"]) {
+  for (const key of ["tool", "workspaceId", "sessionId", "status", "sourcePath", "full", "limit"]) {
     if (query[key]) qs.set(key, query[key]);
   }
   const path = `/api/sessions/preview?${qs.toString()}`;

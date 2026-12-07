@@ -14,7 +14,7 @@ const {
   pickSessionTitle,
 } = require("./meta-util");
 const {
-  PREVIEW_MAX_MESSAGES,
+  resolvePreviewCaps,
   pushPreviewMessage,
 } = require("./preview-util");
 
@@ -267,10 +267,7 @@ function preview(options = {}) {
   }
 
   const raw = readTranscriptText(match.sourcePath);
-  const maxMessages = Math.max(
-    1,
-    Math.min(500, Number(options.limit) || PREVIEW_MAX_MESSAGES)
-  );
+  const { maxMessages, maxChars } = resolvePreviewCaps(options);
   const messages = [];
   let truncated = false;
 
@@ -293,12 +290,12 @@ function preview(options = {}) {
     if (obj.type === "user/message") {
       const cleaned = parseDshUserMessage(obj);
       if (cleaned) {
-        pushPreviewMessage(messages, { role: "user", time: timeIso, text: cleaned });
+        pushPreviewMessage(messages, { role: "user", time: timeIso, text: cleaned }, { maxChars });
       }
     } else if (obj.type === "assistant/message") {
       const assistantText = parseDshAssistantMessage(obj);
       if (assistantText) {
-        pushPreviewMessage(messages, { role: "assistant", time: timeIso, text: assistantText });
+        pushPreviewMessage(messages, { role: "assistant", time: timeIso, text: assistantText }, { maxChars });
       }
     }
   }

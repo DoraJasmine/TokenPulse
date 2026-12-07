@@ -192,3 +192,39 @@ test("WebDAV manifest sync uploads own manifest, downloads peer manifests, and e
   assert.equal(macbook.hasUsageSync, true);
   assert.equal(macbook.hasManifest, false);
 });
+
+test("sync.privacy controls manifest upload and sessionNode advertisement", () => {
+  const manifestNoAd = buildLocalManifest({
+    sync: {
+      deviceName: "QuietBox",
+      privacy: { advertiseSessionNode: false },
+    },
+    sessionNode: { allowRemoteRead: true, token: "secret" },
+  });
+  assert.equal(manifestNoAd.sessionNode.allowRemoteRead, false);
+  assert.equal(manifestNoAd.sessionNode.sessionPort, null);
+  assert.equal(manifestNoAd.sessionNode.advertised, false);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dora-manifest-skip-"));
+  const sharedSub = path.join(dir, "ai-usage-monitor");
+  fs.mkdirSync(sharedSub, { recursive: true });
+  fs.writeFileSync(
+    path.join(sharedSub, localManifestName("PeerOne")),
+    JSON.stringify({ kind: "doramonitor-mcp-skills", version: 1, device: "PeerOne", mcp: { servers: [] }, skills: { skills: [] } })
+  );
+  const out = syncManifestsWithUsage({
+    sync: {
+      enabled: true,
+      backend: "local",
+      deviceName: "LocalQuiet",
+      local: { path: dir },
+      privacy: { shareConfigManifest: false },
+    },
+  });
+  assert.equal(out.uploaded, false);
+  assert.equal(out.uploadSkipped, true);
+  assert.equal(fs.existsSync(path.join(sharedSub, localManifestName("LocalQuiet"))), false);
+  assert.equal(out.downloaded, true);
+  assert.equal(out.peers.length, 1);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

@@ -573,7 +573,7 @@ export async function fetchSessionPreview(
   workspaceId,
   sessionId,
   status,
-  { tool = "kimi-code", sourcePath = null, device = "local" } = {}
+  { tool = "kimi-code", sourcePath = null, device = "local", full = true } = {}
 ) {
   const invoke = await getInvoke();
   if (invoke) {
@@ -597,6 +597,7 @@ export async function fetchSessionPreview(
   );
   if (status) qs.set("status", status);
   if (sourcePath) qs.set("sourcePath", sourcePath);
+  if (full) qs.set("full", "1");
   if (device && device !== "local") qs.set("device", device);
   return httpJson(`/api/sessions/preview?${qs.toString()}`);
 }

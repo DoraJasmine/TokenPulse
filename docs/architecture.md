@@ -208,7 +208,7 @@
   统一「设置」页（`/settings#prices|tools|sync|privacy`）承接价目、工具、同步、隐私；MCP / Skills 为顶栏独立页（`/mcp` `/skills`），设置内仅保留入口卡片。
 - 静态托管：Vite 内容哈希 → `Cache-Control: immutable`；>1KB 的 js/css/html/svg/json 自动 gzip；
   `/usage`、`/quota`、`/settings`、`/sessions`、`/mcp`、`/skills`、`/models` 等 SPA 回退到 `index.html`。
-  会话走 `session-sources`（7 工具工作区→会话 + 行存缓存 Token，支持按修改时间/创建时间/Token 排序与详情 Markdown 安全渲染）；MCP/Skills 本机支持全局与项目级原位管理（自动过滤智能体内置/`.system` 项并实时对账各工具启用状态），对端在 `live` 模式下经 `authorizeConfigWrite` 支持跨端写操作，在 `manifest` 模式下维持只读。
+  会话走 `session-sources`（7 工具工作区→会话 + 行存缓存 Token，支持按修改时间/创建时间/Token 排序与详情 `full=1` 完整对话 + Markdown 安全渲染）；MCP/Skills 已独立为顶栏页面（设置页精简为「模型定价 / 工具管理 / 同步与隐私」，并在同步内支持按类别细粒度控制 `sync.privacy` 与对端直连配对），对端在 `live` 模式下经 `authorizeConfigWrite` 支持跨端写操作，在 `manifest` 模式下维持只读。
 
 ### 4.5 等效额度测算（quota-*.js）
 

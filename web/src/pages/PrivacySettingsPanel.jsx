@@ -160,28 +160,13 @@ export default function PrivacySettingsPanel({ t }) {
   };
 
   return (
-    <div className="flex flex-col gap-4">
+    <div id="sync-live-node" className="flex flex-col gap-4 scroll-mt-4">
       <Card>
         <CardHeader className="pb-2">
           <CardTitle>{t("privacyTitle")}</CardTitle>
           <CardDescription>{t("privacySubtitle")}</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
-          <label className="flex items-start justify-between gap-4">
-            <span className="min-w-0">
-              <span className="block text-sm font-medium">{t("privacyNodeEnabled")}</span>
-              <span className="mt-0.5 block text-xs text-muted-foreground">
-                {t("privacyNodeEnabledHint")}
-              </span>
-            </span>
-            <Switch
-              checked={enabled}
-              disabled={busy}
-              onCheckedChange={onEnabled}
-              aria-label={t("privacyNodeEnabled")}
-            />
-          </label>
-
           <label className="flex items-start justify-between gap-4">
             <span className="min-w-0">
               <span className="block text-sm font-medium">{t("privacyAllowRemote")}</span>
@@ -211,6 +196,23 @@ export default function PrivacySettingsPanel({ t }) {
               aria-label={t("privacyAllowRemoteConfig")}
             />
           </label>
+
+          <div className="border-t border-border/60 pt-3">
+            <label className="flex items-start justify-between gap-4">
+              <span className="min-w-0">
+                <span className="block text-sm font-medium">{t("privacyNodeEnabled")}</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  {t("privacyNodeEnabledHint")}
+                </span>
+              </span>
+              <Switch
+                checked={enabled}
+                disabled={busy}
+                onCheckedChange={onEnabled}
+                aria-label={t("privacyNodeEnabled")}
+              />
+            </label>
+          </div>
         </CardContent>
       </Card>
 

@@ -20,7 +20,7 @@ import pkg from "../../package.json";
 import { HomePage } from "@/pages/HomePage";
 import McpPage from "@/pages/McpPage";
 import QuotaDetailsPage from "@/pages/QuotaDetailsPage";
-import { SettingsPage, SETTINGS_SECTIONS } from "@/pages/SettingsPage";
+import { SettingsPage, SETTINGS_SECTIONS, normalizeSettingsSection } from "@/pages/SettingsPage";
 import SessionsPage from "@/pages/SessionsPage";
 import SkillsPage from "@/pages/SkillsPage";
 import { UsageInsightsPage } from "@/pages/UsageInsightsPage";
@@ -178,6 +178,7 @@ export default function App() {
   const [settingsSection, setSettingsSection] = useState(() => {
     if (typeof window === "undefined") return "prices";
     const hash = (window.location.hash || "").replace(/^#/, "");
+    if (hash === "privacy") return "sync";
     if (SETTINGS_SECTIONS.some((s) => s.id === hash)) return hash;
     const p = window.location.pathname || "/";
     if (p.startsWith("/prices")) return "prices";
@@ -231,12 +232,9 @@ export default function App() {
       else if (next === "mcp") path = "/mcp";
       else if (next === "skills") path = "/skills";
       else if (next === "settings") {
-        const sec =
-          opts.section && SETTINGS_SECTIONS.some((s) => s.id === opts.section)
-            ? opts.section
-            : settingsSection || "prices";
-        setSettingsSection(sec);
-        path = `/settings#${sec}`;
+        const rawSec = opts.section === "privacy" ? "privacy" : normalizeSettingsSection(opts.section || settingsSection || "prices");
+        setSettingsSection(rawSec);
+        path = `/settings#${rawSec === "privacy" ? "sync" : rawSec}`;
       }
       window.history.replaceState({}, "", path);
     }

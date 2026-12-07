@@ -9,7 +9,7 @@ const fs = require("fs");
 const path = require("path");
 const codexTool = require("../tools/codex");
 const {
-  PREVIEW_MAX_MESSAGES,
+  resolvePreviewCaps,
   pushPreviewMessage,
 } = require("./preview-util");
 const {
@@ -307,6 +307,7 @@ function preview(options = {}) {
     throw Object.assign(new Error("path escape blocked"), { code: "path_escape" });
   }
 
+  const { maxMessages, maxChars } = resolvePreviewCaps(options);
   const messages = [];
   let truncated = false;
   let text = "";
@@ -320,7 +321,7 @@ function preview(options = {}) {
 
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
-    if (messages.length >= PREVIEW_MAX_MESSAGES) {
+    if (messages.length >= maxMessages) {
       truncated = true;
       break;
     }
@@ -340,7 +341,7 @@ function preview(options = {}) {
         if (role) {
           const raw = rolloutMessageText(p.content);
           const cleaned = role === "user" ? cleanUserPromptText(raw) : raw.trim();
-          if (cleaned) pushPreviewMessage(messages, { role, time: ts, text: cleaned });
+          if (cleaned) pushPreviewMessage(messages, { role, time: ts, text: cleaned }, { maxChars });
         }
       }
       continue;
@@ -351,7 +352,7 @@ function preview(options = {}) {
       const raw = payload.message || payload.text || payload.content || "";
       const body = typeof raw === "string" ? raw : rolloutMessageText(raw);
       const cleaned = cleanUserPromptText(body);
-      if (cleaned) pushPreviewMessage(messages, { role: "user", time: ts, text: cleaned });
+      if (cleaned) pushPreviewMessage(messages, { role: "user", time: ts, text: cleaned }, { maxChars });
       continue;
     }
 
@@ -359,7 +360,7 @@ function preview(options = {}) {
       const payload = obj.payload || obj;
       const raw = payload.message || payload.text || rolloutMessageText(payload.content) || "";
       if (typeof raw === "string" && raw.trim()) {
-        pushPreviewMessage(messages, { role: "assistant", time: ts, text: raw.trim() });
+        pushPreviewMessage(messages, { role: "assistant", time: ts, text: raw.trim() }, { maxChars });
       }
       continue;
     }
@@ -369,13 +370,17 @@ function preview(options = {}) {
       const p = obj.payload;
       if (p.type === "user_message" && (p.message || p.text)) {
         const cleaned = cleanUserPromptText(String(p.message || p.text));
-        if (cleaned) pushPreviewMessage(messages, { role: "user", time: ts, text: cleaned });
+        if (cleaned) pushPreviewMessage(messages, { role: "user", time: ts, text: cleaned }, { maxChars });
       } else if (p.type === "agent_message" && (p.message || p.text)) {
-        pushPreviewMessage(messages, {
-          role: "assistant",
-          time: ts,
-          text: String(p.message || p.text),
-        });
+        pushPreviewMessage(
+          messages,
+          {
+            role: "assistant",
+            time: ts,
+            text: String(p.message || p.text),
+          },
+          { maxChars }
+        );
       }
     }
   }

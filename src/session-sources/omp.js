@@ -14,7 +14,7 @@ const {
   pickSessionTitle,
 } = require("./meta-util");
 const {
-  PREVIEW_MAX_MESSAGES,
+  resolvePreviewCaps,
   pushPreviewMessage,
 } = require("./preview-util");
 
@@ -235,10 +235,7 @@ function preview(options = {}) {
   }
 
   const raw = fs.readFileSync(match.sourcePath, "utf8");
-  const maxMessages = Math.max(
-    1,
-    Math.min(500, Number(options.limit) || PREVIEW_MAX_MESSAGES)
-  );
+  const { maxMessages, maxChars } = resolvePreviewCaps(options);
   const messages = [];
   let truncated = false;
 
@@ -262,9 +259,9 @@ function preview(options = {}) {
 
     if (role === "user") {
       const cleaned = cleanUserPromptText(text);
-      if (cleaned) pushPreviewMessage(messages, { role: "user", time: timeIso, text: cleaned });
+      if (cleaned) pushPreviewMessage(messages, { role: "user", time: timeIso, text: cleaned }, { maxChars });
     } else if (role === "assistant" && text) {
-      pushPreviewMessage(messages, { role: "assistant", time: timeIso, text });
+      pushPreviewMessage(messages, { role: "assistant", time: timeIso, text }, { maxChars });
     }
   }
 

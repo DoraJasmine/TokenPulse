@@ -452,9 +452,11 @@ function safeListNames(dir) {
 
 const PREVIEW_MAX_MESSAGES = 80;
 const PREVIEW_MAX_CHARS = 2500;
-/** Stop streaming the wire after this many lines — previews cap at 80
- *  messages anyway; beyond this the transcript is all tool noise. */
+const FULL_MAX_MESSAGES = 5000;
+const FULL_MAX_CHARS = 100000;
+/** Stop streaming the wire after this many lines in default bounded preview. */
 const PREVIEW_MAX_LINES = 8000;
+const FULL_MAX_LINES = 250000;
 
 function clipText(s, max = PREVIEW_MAX_CHARS) {
   // Strip NULs and lone surrogates so JSON.stringify never emits invalid UTF-8/JSON.
@@ -505,7 +507,7 @@ function looksLikeSecret(raw) {
   );
 }
 
-function pushPreviewMessage(messages, msg) {
+function pushPreviewMessage(messages, msg, maxChars = PREVIEW_MAX_CHARS) {
   if (!msg || !msg.text || !String(msg.text).trim()) return;
   const norm = normalizePreviewText(msg.text);
   if (!norm) return;
@@ -523,11 +525,11 @@ function pushPreviewMessage(messages, msg) {
   messages.push({
     role: msg.role,
     time: msg.time || null,
-    text: clipText(msg.text),
+    text: clipText(msg.text, maxChars),
   });
 }
 
-function flushAssistantStep(messages, bucket) {
+function flushAssistantStep(messages, bucket, maxChars = PREVIEW_MAX_CHARS) {
   if (!bucket) return;
   const text = (bucket.texts || []).join("");
   if (!text.trim()) return;
@@ -537,16 +539,16 @@ function flushAssistantStep(messages, bucket) {
     text: looksLikeSecret(text)
       ? "[redacted: possible secret content]"
       : text,
-  });
+  }, maxChars);
 }
 
 /**
- * Privacy-safe session preview: roles + truncated text only.
+ * Privacy-safe session preview: roles + sanitized text.
  * - User: context.append_message (preferred); turn.prompt/steer only as fallback
  * - Assistant: reconstruct from content.part loop events (wire rarely stores role=assistant)
- * Skips tool dumps, usage, credentials. Caps message count/size.
+ * Skips tool dumps, usage, credentials. Supports options.full to read complete conversations.
  */
-function getSessionPreview(home, workspaceId, sessionId, statusHint) {
+function getSessionPreview(home, workspaceId, sessionId, statusHint, options = {}) {
   assertSafeSessionPath(home, workspaceId, sessionId);
   let sessionDir = null;
   const active = resolveActivePath(home, workspaceId, sessionId);
@@ -584,6 +586,18 @@ function getSessionPreview(home, workspaceId, sessionId, statusHint) {
     }
   }
 
+  const isFull = options?.full === true || ["1", "true", "yes"].includes(String(options?.full || "").toLowerCase());
+  const rawLimit = Number(options?.limit);
+  const maxMessages = isFull
+    ? Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.max(1, Math.min(FULL_MAX_MESSAGES, Math.floor(rawLimit)))
+      : FULL_MAX_MESSAGES
+    : Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.max(1, Math.min(500, Math.floor(rawLimit)))
+      : PREVIEW_MAX_MESSAGES;
+  const maxChars = isFull ? FULL_MAX_CHARS : PREVIEW_MAX_CHARS;
+  const maxLines = isFull ? FULL_MAX_LINES : PREVIEW_MAX_LINES;
+
   const messages = [];
   let truncated = false;
   if (wirePath) {
@@ -594,7 +608,7 @@ function getSessionPreview(home, workspaceId, sessionId, statusHint) {
 
     const maybeStartAssistantStep = (stepKey, time) => {
       if (currentStepKey && currentStepKey !== stepKey) {
-        flushAssistantStep(messages, currentAssistant);
+        flushAssistantStep(messages, currentAssistant, maxChars);
         currentAssistant = null;
       }
       currentStepKey = stepKey;
@@ -609,11 +623,11 @@ function getSessionPreview(home, workspaceId, sessionId, statusHint) {
     const handleLine = (line) => {
       if (!line) return false;
       lineCount += 1;
-      if (messages.length >= PREVIEW_MAX_MESSAGES) {
+      if (messages.length >= maxMessages) {
         truncated = true;
         return true;
       }
-      if (lineCount > PREVIEW_MAX_LINES) {
+      if (lineCount > maxLines) {
         truncated = true;
         return true;
       }
@@ -638,7 +652,7 @@ function getSessionPreview(home, workspaceId, sessionId, statusHint) {
       if (type === "context.append_message") {
         // Flush pending assistant text before a new user/system message
         if (currentAssistant) {
-          flushAssistantStep(messages, currentAssistant);
+          flushAssistantStep(messages, currentAssistant, maxChars);
           currentAssistant = null;
           currentStepKey = null;
         }
@@ -654,7 +668,7 @@ function getSessionPreview(home, workspaceId, sessionId, statusHint) {
           text: looksLikeSecret(cleaned)
             ? "[redacted: possible secret content]"
             : cleaned,
-        });
+        }, maxChars);
         return false;
       }
 
@@ -670,7 +684,7 @@ function getSessionPreview(home, workspaceId, sessionId, statusHint) {
           text: looksLikeSecret(cleaned)
             ? "[redacted: possible secret content]"
             : cleaned,
-        });
+        }, maxChars);
         return false;
       }
 
@@ -690,7 +704,7 @@ function getSessionPreview(home, workspaceId, sessionId, statusHint) {
           return false;
         }
         if (evType === "step.end") {
-          flushAssistantStep(messages, currentAssistant);
+          flushAssistantStep(messages, currentAssistant, maxChars);
           currentAssistant = null;
           currentStepKey = null;
         }
@@ -754,8 +768,8 @@ function getSessionPreview(home, workspaceId, sessionId, statusHint) {
       }
     }
     // trailing assistant buffer
-    flushAssistantStep(messages, currentAssistant);
-    if (messages.length >= PREVIEW_MAX_MESSAGES) truncated = true;
+    flushAssistantStep(messages, currentAssistant, maxChars);
+    if (messages.length >= maxMessages) truncated = true;
   }
 
   return {

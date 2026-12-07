@@ -620,3 +620,35 @@ test("claude-code skips metadata-only transcripts without user or assistant turn
   const listed = claudeSource.list({ home });
   assert.equal(listed.sessions.length, 0);
 });
+
+test("session-sources preview honors full: true beyond 80 messages and 2500 chars", () => {
+  const home = tmp();
+  const ws = "-tmp-full";
+  const project = path.join(home, "projects", ws);
+  fs.mkdirSync(project, { recursive: true });
+  const sid = "full-999";
+  const longText = "B".repeat(3600);
+  const rows = [];
+  for (let i = 0; i < 95; i += 1) {
+    const role = i % 2 === 0 ? "user" : "assistant";
+    rows.push(
+      JSON.stringify({
+        type: role,
+        timestamp: "2026-12-06T10:00:00Z",
+        message: { role, content: [{ type: "text", text: i === 1 ? longText : `turn-${i}` }] },
+      })
+    );
+  }
+  fs.writeFileSync(path.join(project, `${sid}.jsonl`), rows.join("\n"));
+
+  const bounded = claudeSource.preview({ home, workspaceId: ws, sessionId: sid });
+  assert.equal(bounded.truncated, true);
+  assert.equal(bounded.messages.length, 80);
+  assert.equal(bounded.messages[1].text.length, 2501);
+
+  const full = claudeSource.preview({ home, workspaceId: ws, sessionId: sid, full: true });
+  assert.equal(full.truncated, false);
+  assert.equal(full.messages.length, 95);
+  assert.equal(full.messages[1].text.length, 3600);
+  assert.equal(full.messages[94].text, "turn-94");
+});

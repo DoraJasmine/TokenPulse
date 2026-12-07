@@ -95,3 +95,55 @@ test("sync: tools[] carries id/available/home; inferToolsFromSummary falls back"
     { id: "dsh", available: false, home: "/x" },
   ]);
 });
+
+test("sync: buildSummary honors sync.privacy filters (usage, requests, workspaceMode, paths, quotas)", () => {
+  const { buildSummary } = require("../src/sync");
+  const records = [
+    {
+      tool: "claude-code",
+      time: Date.now(),
+      model: "m",
+      inputOther: 10,
+      output: 2,
+      inputCacheRead: 0,
+      inputCacheCreation: 0,
+      credits: 0,
+      project: "D:\\work\\secret-project",
+      costCny: 0.1,
+    },
+  ];
+  const quota = { available: true, windows: [{ kind: "session", usedPercent: 10 }] };
+  const samples = [{ provider: "openai", window: "session", sampledAt: new Date().toISOString(), usedPercent: 10 }];
+
+  const hashedOnly = buildSummary("dev", records, quota, samples, null, SALT, null, {
+    privacy: {
+      shareUsage: true,
+      shareRequestDetails: false,
+      workspaceMode: "hashed",
+      shareToolPaths: true,
+      shareQuotas: false,
+    },
+  });
+  assert.ok(Object.keys(hashedOnly.days).length > 0);
+  assert.equal(hashedOnly.requests, undefined);
+  assert.ok(hashedOnly.wsDaily);
+  assert.equal(hashedOnly.wsNames, undefined);
+  assert.equal(hashedOnly.wsKeys, undefined);
+  assert.equal(hashedOnly.wsEncNames, undefined);
+  assert.equal(hashedOnly.codexQuota, undefined);
+  assert.deepEqual(hashedOnly.quotaSamples, []);
+  assert.ok((hashedOnly.tools || []).every((t) => t.home === null));
+
+  const strictNone = buildSummary("dev", records, quota, samples, null, SALT, null, {
+    privacy: {
+      shareUsage: false,
+      workspaceMode: "none",
+      shareToolPaths: false,
+      shareQuotas: false,
+    },
+  });
+  assert.deepEqual(strictNone.days, {});
+  assert.equal(strictNone.wsDaily, undefined);
+  assert.equal(strictNone.wsSalt, undefined);
+  assert.deepEqual(strictNone.quotaUsage, {});
+});

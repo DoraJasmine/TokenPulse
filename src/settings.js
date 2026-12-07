@@ -66,6 +66,16 @@ const DEFAULTS = {
       username: "",
       password: "",
     },
+    // Per-category privacy controls for cross-device sync uploads.
+    privacy: {
+      shareUsage: true, // daily usage summary & quotaUsage
+      shareRequestDetails: true, // 7-day request-level stream (timestamps, models, session IDs)
+      workspaceMode: "auto", // "auto" (encrypted with workspaceSecret else legacy name) | "hashed" (irreversible hash only) | "none" (omit workspace data)
+      shareToolPaths: true, // include local tool home directory paths in summary.tools[]
+      shareQuotas: true, // include official quota snapshots & estimator samples
+      shareConfigManifest: true, // upload sanitized MCP/Skills manifest alongside usage sync
+      advertiseSessionNode: true, // advertise sessionNode port & remote-read status in manifest
+    },
   },
   ccSwitch: {
     enabled: false, // bridge multi-device usage into CC Switch's cc-switch.db
@@ -200,6 +210,21 @@ function sanitizeSettings(raw) {
         username: String(s.webdav.username || "").trim().slice(0, 120),
         password: String(s.webdav.password || "").slice(0, 200),
       };
+    }
+    if (s.privacy && typeof s.privacy === "object") {
+      const p = s.privacy;
+      const wsMode = ["auto", "hashed", "none"].includes(p.workspaceMode) ? p.workspaceMode : "auto";
+      outSync.privacy = {
+        shareUsage: p.shareUsage !== false,
+        shareRequestDetails: p.shareRequestDetails !== false,
+        workspaceMode: wsMode,
+        shareToolPaths: p.shareToolPaths !== false,
+        shareQuotas: p.shareQuotas !== false,
+        shareConfigManifest: p.shareConfigManifest !== false,
+        advertiseSessionNode: p.advertiseSessionNode !== false,
+      };
+    } else {
+      outSync.privacy = { ...DEFAULTS.sync.privacy };
     }
     out.sync = outSync;
   }
