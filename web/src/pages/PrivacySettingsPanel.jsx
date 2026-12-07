@@ -227,11 +227,11 @@ export default function PrivacySettingsPanel({ t, deviceName: deviceNameProp = "
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
-        {/* Step 1: Allow peers to read/manage this device */}
+        {/* Role A: Host (allow peers to access this device) */}
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="text-base">{t("liveStep1Title")}</CardTitle>
-            <CardDescription>{t("privacySubtitle")}</CardDescription>
+            <CardDescription>{t("liveStep1Subtitle")}</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <label className="flex items-start justify-between gap-4">
@@ -266,13 +266,18 @@ export default function PrivacySettingsPanel({ t, deviceName: deviceNameProp = "
 
             {(allowRemoteRead || hasToken) && (
               <div className="space-y-2.5 rounded-lg border border-border/80 bg-secondary/25 p-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                       <KeyRound className="h-3.5 w-3.5 text-primary" aria-hidden />
                       <span>{t("liveQuickBundleTitle")}</span>
                     </div>
-                    <p className="mt-0.5 text-[11px] text-muted-foreground">{t("liveQuickBundleHint")}</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">{t("liveQuickBundleHint")}</p>
+                    <p className="mt-1 font-mono text-[11px] text-foreground/80">
+                      {fill(t("liveOriginLabel"), {
+                        origin: typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3847",
+                      })}
+                    </p>
                   </div>
                   <Button
                     type="button"
@@ -358,11 +363,11 @@ export default function PrivacySettingsPanel({ t, deviceName: deviceNameProp = "
           </CardContent>
         </Card>
 
-        {/* Step 2: Devices this machine accesses */}
+        {/* Role B: Viewer (devices this machine accesses) */}
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="text-base">{t("liveStep2Title")}</CardTitle>
-            <CardDescription>{t("privacyPeersHint")}</CardDescription>
+            <CardDescription>{t("liveStep2Subtitle")}</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <ul className="flex flex-col gap-2">

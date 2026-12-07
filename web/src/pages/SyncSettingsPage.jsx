@@ -8,139 +8,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import PrivacySettingsPanel from "@/pages/PrivacySettingsPanel";
 import {
-  applyConfigManifest,
   ccSwitchSyncNow,
   fetchCcSwitchStatus,
-  fetchConfigManifest,
-  fetchConfigManifestDiff,
   fetchSettings,
   fetchSyncStatus,
   saveSettings,
-  syncConfigManifest,
   syncNow,
 } from "@/lib/backend";
 import { fill } from "@/i18n";
 import { cn } from "@/lib/utils";
-
-function ConfigManifestCard({ t }) {
-  const [peers, setPeers] = useState([]);
-  const [diff, setDiff] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState(null);
-  const [error, setError] = useState(null);
-
-  const reload = async () => {
-    const payload = await fetchConfigManifest();
-    setPeers(payload.peers || []);
-    return payload;
-  };
-
-  useEffect(() => {
-    reload().catch((e) => setError(e?.message || String(e)));
-  }, []);
-
-  const run = async (fn, okKey) => {
-    setBusy(true);
-    setError(null);
-    setNote(null);
-    try {
-      const out = await fn();
-      if (okKey) setNote(t(okKey));
-      await reload().catch(() => {});
-      return out;
-    } catch (e) {
-      setError(e?.message || String(e));
-      throw e;
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Card>
-      <CardHeader className="pb-2">
-        <CardTitle>{t("configManifestTitle")}</CardTitle>
-        <CardDescription>{t("configManifestDesc")}</CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            onClick={() => run(() => syncConfigManifest(), "configManifestSynced")}
-          >
-            {t("configManifestSync")}
-          </Button>
-        </div>
-        {peers.length === 0 ? (
-          <p className="text-xs text-muted-foreground">{t("configManifestEmpty")}</p>
-        ) : (
-          <ul className="flex flex-col gap-2">
-            {peers.map((p) => (
-              <li
-                key={p.device}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1.5 text-sm"
-              >
-                <span>
-                  {p.device}
-                  <span className="ml-2 text-[11px] text-muted-foreground">{p.exportedAt || ""}</span>
-                </span>
-                <div className="flex flex-wrap gap-1">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() =>
-                      run(async () => {
-                        const d = await fetchConfigManifestDiff(p.device);
-                        setDiff(d);
-                        return d;
-                      }, "configManifestDiffReady")
-                    }
-                  >
-                    {t("configManifestDiff")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => {
-                      if (!window.confirm(t("configManifestApplyConfirm").replace("{device}", p.device))) return;
-                      return run(() => applyConfigManifest(p.device), "configManifestApplied");
-                    }}
-                  >
-                    {t("configManifestApply")}
-                  </Button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-        {diff ? (
-          <pre className="max-h-40 overflow-auto thin-scroll rounded-md bg-secondary/40 p-2 text-[11px] text-muted-foreground">
-            {JSON.stringify(
-              {
-                device: diff.device,
-                mcpAdded: (diff.mcpAdded || []).map((s) => s.id),
-                mcpChanged: (diff.mcpChanged || []).map((s) => s.id),
-                skillsAdded: (diff.skillsAdded || []).map((s) => s.directory),
-                skillsChanged: (diff.skillsChanged || []).map((s) => s.directory),
-                empty: diff.empty,
-              },
-              null,
-              2
-            )}
-          </pre>
-        ) : null}
-        {note ? <p className="text-xs text-muted-foreground">{note}</p> : null}
-        {error ? <p className="text-xs text-destructive">{error}</p> : null}
-      </CardContent>
-    </Card>
-  );
-}
 
 const DEFAULT_SYNC_PRIVACY = {
   shareUsage: true,
@@ -635,20 +511,41 @@ export default function SyncSettingsPage({
       title: t("syncPresetStandard"),
       badge: t("syncPresetStandardBadge"),
       desc: t("syncPresetStandardDesc"),
+      points: [t("syncPresetStandard1"), t("syncPresetStandard2"), t("syncPresetStandard3")],
     },
     {
       id: "strict",
       icon: Lock,
       title: t("syncPresetStrict"),
       desc: t("syncPresetStrictDesc"),
+      points: [t("syncPresetStrict1"), t("syncPresetStrict2"), t("syncPresetStrict3")],
     },
     {
       id: "custom",
       icon: SlidersHorizontal,
       title: t("syncPresetCustom"),
       desc: t("syncPresetCustomDesc"),
+      points: [t("syncPresetCustom1"), t("syncPresetCustom2")],
     },
   ];
+
+  const PrivacyItemCopy = ({ title, content, impact }) => (
+    <span className="min-w-0 space-y-1">
+      <span className="block text-sm font-medium text-foreground">{title}</span>
+      <span className="block text-xs leading-relaxed text-muted-foreground">
+        <span className="mr-1.5 inline-block rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-foreground/80">
+          {t("syncPrivacyLabelContent")}
+        </span>
+        {content}
+      </span>
+      <span className="block text-xs leading-relaxed text-muted-foreground">
+        <span className="mr-1.5 inline-block rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+          {t("syncPrivacyLabelImpact")}
+        </span>
+        {impact}
+      </span>
+    </span>
+  );
 
   return (
     <div className="space-y-5">
@@ -845,7 +742,7 @@ export default function SyncSettingsPage({
             </CardHeader>
             <CardContent className="space-y-4">
               {/* 3 Privacy Presets */}
-              <div className="grid gap-2.5 sm:grid-cols-3">
+              <div className="grid gap-3 lg:grid-cols-3">
                 {presetCards.map((card) => {
                   const Icon = card.icon;
                   const selected = activePreset === card.id;
@@ -856,14 +753,14 @@ export default function SyncSettingsPage({
                       disabled={loading || Boolean(busy)}
                       onClick={() => applyPreset(card.id)}
                       className={cn(
-                        "flex flex-col items-start gap-1.5 rounded-lg border p-3 text-left transition-all",
+                        "flex flex-col items-start gap-2 rounded-lg border p-3.5 text-left transition-all",
                         selected
                           ? "border-primary bg-primary/5 ring-1 ring-primary/30"
                           : "border-border bg-card hover:bg-secondary/40"
                       )}
                     >
                       <div className="flex w-full items-center justify-between gap-1.5">
-                        <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                        <span className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
                           <Icon className={cn("h-4 w-4", selected ? "text-primary" : "text-muted-foreground")} aria-hidden />
                           <span>{card.title}</span>
                         </span>
@@ -873,7 +770,12 @@ export default function SyncSettingsPage({
                           </span>
                         ) : null}
                       </div>
-                      <span className="text-[11px] leading-snug text-muted-foreground">{card.desc}</span>
+                      <span className="text-[11px] font-medium text-foreground/80">{card.desc}</span>
+                      <ul className="space-y-1 text-[11px] leading-snug text-muted-foreground">
+                        {(card.points || []).map((pt, idx) => (
+                          <li key={idx}>{pt}</li>
+                        ))}
+                      </ul>
                     </button>
                   );
                 })}
@@ -883,10 +785,11 @@ export default function SyncSettingsPage({
               {activePreset === "custom" && (
                 <div className="space-y-4 rounded-lg border border-border/80 bg-secondary/15 p-4">
                   <label className="flex items-start justify-between gap-4">
-                    <span className="min-w-0">
-                      <span className="block text-sm font-medium">{t("syncPrivacyShareUsage")}</span>
-                      <span className="mt-0.5 block text-xs text-muted-foreground">{t("syncPrivacyShareUsageHint")}</span>
-                    </span>
+                    <PrivacyItemCopy
+                      title={t("syncPrivacyShareUsage")}
+                      content={t("syncPrivacyShareUsageContent")}
+                      impact={t("syncPrivacyShareUsageImpact")}
+                    />
                     <Switch
                       checked={privacy.shareUsage}
                       disabled={loading || Boolean(busy)}
@@ -895,11 +798,12 @@ export default function SyncSettingsPage({
                     />
                   </label>
 
-                  <label className="flex items-start justify-between gap-4">
-                    <span className="min-w-0">
-                      <span className="block text-sm font-medium">{t("syncPrivacyShareRequestDetails")}</span>
-                      <span className="mt-0.5 block text-xs text-muted-foreground">{t("syncPrivacyShareRequestDetailsHint")}</span>
-                    </span>
+                  <label className="flex items-start justify-between gap-4 border-t border-border/50 pt-3">
+                    <PrivacyItemCopy
+                      title={t("syncPrivacyShareRequestDetails")}
+                      content={t("syncPrivacyShareRequestDetailsContent")}
+                      impact={t("syncPrivacyShareRequestDetailsImpact")}
+                    />
                     <Switch
                       checked={privacy.shareRequestDetails}
                       disabled={loading || Boolean(busy) || !privacy.shareUsage}
@@ -908,17 +812,18 @@ export default function SyncSettingsPage({
                     />
                   </label>
 
-                  <div className="flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-medium">{t("syncPrivacyWorkspaceMode")}</div>
-                      <div className="mt-0.5 text-xs text-muted-foreground">{t("syncPrivacyWorkspaceModeHint")}</div>
-                    </div>
+                  <div className="flex flex-col gap-3 border-t border-border/60 pt-3 sm:flex-row sm:items-start sm:justify-between">
+                    <PrivacyItemCopy
+                      title={t("syncPrivacyWorkspaceMode")}
+                      content={t("syncPrivacyWorkspaceModeContent")}
+                      impact={t("syncPrivacyWorkspaceModeImpact")}
+                    />
                     <Select
                       value={privacy.workspaceMode}
                       onValueChange={(value) => savePrivacy({ workspaceMode: value })}
                       disabled={loading || Boolean(busy) || !privacy.shareUsage}
                     >
-                      <SelectTrigger className="w-full sm:w-[21.5rem]" aria-label={t("syncPrivacyWorkspaceMode")}>
+                      <SelectTrigger className="w-full shrink-0 sm:w-[21.5rem]" aria-label={t("syncPrivacyWorkspaceMode")}>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -929,11 +834,12 @@ export default function SyncSettingsPage({
                     </Select>
                   </div>
 
-                  <label className="flex items-start justify-between gap-4">
-                    <span className="min-w-0">
-                      <span className="block text-sm font-medium">{t("syncPrivacyShareToolPaths")}</span>
-                      <span className="mt-0.5 block text-xs text-muted-foreground">{t("syncPrivacyShareToolPathsHint")}</span>
-                    </span>
+                  <label className="flex items-start justify-between gap-4 border-t border-border/50 pt-3">
+                    <PrivacyItemCopy
+                      title={t("syncPrivacyShareToolPaths")}
+                      content={t("syncPrivacyShareToolPathsContent")}
+                      impact={t("syncPrivacyShareToolPathsImpact")}
+                    />
                     <Switch
                       checked={privacy.shareToolPaths}
                       disabled={loading || Boolean(busy) || privacy.workspaceMode !== "auto"}
@@ -944,10 +850,11 @@ export default function SyncSettingsPage({
 
                   <div className="space-y-4 border-t border-border/60 pt-3">
                     <label className="flex items-start justify-between gap-4">
-                      <span className="min-w-0">
-                        <span className="block text-sm font-medium">{t("syncPrivacyShareQuotas")}</span>
-                        <span className="mt-0.5 block text-xs text-muted-foreground">{t("syncPrivacyShareQuotasHint")}</span>
-                      </span>
+                      <PrivacyItemCopy
+                        title={t("syncPrivacyShareQuotas")}
+                        content={t("syncPrivacyShareQuotasContent")}
+                        impact={t("syncPrivacyShareQuotasImpact")}
+                      />
                       <Switch
                         checked={privacy.shareQuotas}
                         disabled={loading || Boolean(busy)}
@@ -956,11 +863,12 @@ export default function SyncSettingsPage({
                       />
                     </label>
 
-                    <label className="flex items-start justify-between gap-4">
-                      <span className="min-w-0">
-                        <span className="block text-sm font-medium">{t("syncPrivacyShareConfigManifest")}</span>
-                        <span className="mt-0.5 block text-xs text-muted-foreground">{t("syncPrivacyShareConfigManifestHint")}</span>
-                      </span>
+                    <label className="flex items-start justify-between gap-4 border-t border-border/50 pt-3">
+                      <PrivacyItemCopy
+                        title={t("syncPrivacyShareConfigManifest")}
+                        content={t("syncPrivacyShareConfigManifestContent")}
+                        impact={t("syncPrivacyShareConfigManifestImpact")}
+                      />
                       <Switch
                         checked={privacy.shareConfigManifest}
                         disabled={loading || Boolean(busy)}
@@ -969,11 +877,12 @@ export default function SyncSettingsPage({
                       />
                     </label>
 
-                    <label className="flex items-start justify-between gap-4">
-                      <span className="min-w-0">
-                        <span className="block text-sm font-medium">{t("syncPrivacyAdvertiseNode")}</span>
-                        <span className="mt-0.5 block text-xs text-muted-foreground">{t("syncPrivacyAdvertiseNodeHint")}</span>
-                      </span>
+                    <label className="flex items-start justify-between gap-4 border-t border-border/50 pt-3">
+                      <PrivacyItemCopy
+                        title={t("syncPrivacyAdvertiseNode")}
+                        content={t("syncPrivacyAdvertiseNodeContent")}
+                        impact={t("syncPrivacyAdvertiseNodeImpact")}
+                      />
                       <Switch
                         checked={privacy.advertiseSessionNode}
                         disabled={loading || Boolean(busy) || !privacy.shareConfigManifest}
@@ -1025,10 +934,7 @@ export default function SyncSettingsPage({
       )}
 
       {subTab === "addons" && (
-        <div className="space-y-4">
-          <ConfigManifestCard t={t} />
-          <CcSwitchCard t={t} locale={locale} />
-        </div>
+        <CcSwitchCard t={t} locale={locale} />
       )}
     </div>
   );
