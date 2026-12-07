@@ -43,12 +43,19 @@ test("embedded scheduler defers to a running daemon", async () => {
   const fs = require("node:fs");
   const os = require("node:os");
   const path = require("node:path");
+  const { spawn } = require("node:child_process");
   const { daemonPidFile } = require("../src/daemon-liveness");
+  // Linux liveness also checks /proc cmdline for doramonitor/cli.js. The test
+  // runner's own command line does not match, so stand in with a sleeper.
+  const sleeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+    argv0: "doramonitor",
+  });
   const pf = daemonPidFile();
   const existed = fs.existsSync(pf);
   const prev = existed ? fs.readFileSync(pf, "utf8") : null;
   fs.mkdirSync(path.dirname(pf), { recursive: true });
-  fs.writeFileSync(pf, String(process.pid), "utf8");
+  fs.writeFileSync(pf, String(sleeper.pid), "utf8");
   const events = [];
   try {
     const ctl = startEmbeddedScheduler({ onEvent: (msg) => events.push(msg) });
@@ -56,6 +63,7 @@ test("embedded scheduler defers to a running daemon", async () => {
     ctl.stop();
     assert.equal(events.some((msg) => msg.kind === "collect"), false);
   } finally {
+    sleeper.kill();
     if (existed) fs.writeFileSync(pf, prev, "utf8");
     else fs.unlinkSync(pf);
   }
