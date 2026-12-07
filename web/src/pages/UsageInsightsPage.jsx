@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
 import { FolderOpen } from "@/components/icons";
 import {
@@ -36,6 +37,7 @@ import {
   fetchWorkspaceAliases,
   syncNow,
 } from "@/lib/backend";
+import { queryClient } from "@/lib/query-client";
 import { cn } from "@/lib/utils";
 import { MODEL_FALLBACK, TOOL_COLORS } from "@/lib/palette";
 import { facetKey, useFacetUsage } from "@/lib/use-facet-usage";
@@ -103,18 +105,11 @@ export function UsageInsightsPage({
   setWsFilter,
   setModelFilter,
   setFilterPrefs,
-  loadSummary,
   hiddenTools = [],
   active = true,
 }) {
   const [aliases, setAliases] = useState({});
-  const [usageData, setUsageData] = useState(null);
-  const [usageDataKey, setUsageDataKey] = useState(null);
-  const [usageLoading, setUsageLoading] = useState(false);
-  const [usageError, setUsageError] = useState(null);
-  const [pendingMainKey, setPendingMainKey] = useState(null);
   const aliasesLoadedRef = useRef(false);
-  const lastUsageSigRef = useRef(null);
   const lastDaySigRef = useRef(null);
   const lastPeerSigRef = useRef(null);
   const [dayFilter, setDayFilter] = useState(null);
@@ -130,7 +125,7 @@ export function UsageInsightsPage({
     return raw === "tool" || raw === "model" ? raw : "model";
   });
 
-  const storeEnabled = !!data?.storeEnabled;
+  const storeEnabled = data == null ? true : !!data.storeEnabled;
   // fit 模式依赖明确的容器高度，只在宽屏（lg+，左右分栏）下启用
   const [isLg, setIsLg] = useState(
     () => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches
@@ -222,47 +217,17 @@ export function UsageInsightsPage({
   const mainTargetKey = facetKey(mainParams);
   const mainUsageSig = `${mainTargetKey}|${data?.scannedAt ?? ""}`;
 
-  const usageSeq = useRef(0);
-  useEffect(() => {
-    if (!active) return undefined;
-    if (!insightsActive || !storeEnabled) {
-      setUsageData(null);
-      setUsageError(null);
-      setPendingMainKey(null);
-      lastUsageSigRef.current = null;
-      return undefined;
-    }
-    if (lastUsageSigRef.current === mainUsageSig) {
-      return undefined;
-    }
-    const seq = ++usageSeq.current;
-    setUsageLoading(true);
-    setUsageError(null);
-    setPendingMainKey(mainTargetKey);
-    fetchUsageQuery({ ...mainParams, perRange: 1 })
-      .then((d) => {
-        if (seq === usageSeq.current) {
-          lastUsageSigRef.current = mainUsageSig;
-          setUsageData(d);
-          setUsageDataKey(mainTargetKey);
-        }
-      })
-      .catch((e) => {
-        if (seq === usageSeq.current) {
-          lastUsageSigRef.current = null;
-          setUsageData(null);
-          setUsageError(e?.message || String(e));
-        }
-      })
-      .finally(() => {
-        if (seq === usageSeq.current) {
-          setUsageLoading(false);
-          setPendingMainKey(null);
-        }
-      });
-    return undefined;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, insightsActive, storeEnabled, mainUsageSig]);
+  const mainQuery = useQuery({
+    queryKey: ["usage", "query", { ...mainParams, perRange: 1 }],
+    queryFn: ({ signal }) => fetchUsageQuery({ ...mainParams, perRange: 1 }, { signal }),
+    enabled: active && storeEnabled && insightsActive,
+    placeholderData: keepPreviousData,
+  });
+  const usageData = storeEnabled ? mainQuery.data ?? null : null;
+  const usageDataKey = mainQuery.isPlaceholderData ? null : mainTargetKey;
+  const usageLoading = Boolean(mainQuery.isLoading);
+  const usageError = mainQuery.error ? mainQuery.error.message || String(mainQuery.error) : null;
+  const pendingMainKey = mainQuery.isFetching ? mainTargetKey : null;
 
   const daySig = `${dayFilter || ""}|${rangeKey}|${effectiveTool}|${device}|${wsFilter}|${modelFilter}|${data?.scannedAt ?? ""}`;
   const dayUsageSeq = useRef(0);
@@ -469,31 +434,14 @@ export function UsageInsightsPage({
     return { daily, dailyByModel: null };
   }, [peerSelected, peerWs, wsFilter, workspacesSel, insightHeatDays, heatEndMs, settings.currency, settings.fxRate]);
 
-  // 固定近 90 天、不受顶部筛选影响的热力图数据（单独拉取，类 GitHub 活动图）
-  const heatSeq = useRef(0);
-  const [heatmapData, setHeatmapData] = useState(null);
-  useEffect(() => {
-    if (!insightsActive || !storeEnabled) {
-      setHeatmapData(null);
-      return undefined;
-    }
-    const seq = ++heatSeq.current;
-    fetchUsageQuery({
-      range: "90d",
-      tool: "all",
-      workspace: "all",
-      model: "all",
-      device: "all",
-      perRange: 1,
-    })
-      .then((d) => {
-        if (seq === heatSeq.current) setHeatmapData(d);
-      })
-      .catch(() => {
-        if (seq === heatSeq.current) setHeatmapData(null);
-      });
-    return undefined;
-  }, [insightsActive, storeEnabled, data?.scannedAt]);
+  const heatParams = { range: "90d", tool: "all", workspace: "all", model: "all", device: "all", perRange: 1 };
+  const heatQuery = useQuery({
+    queryKey: ["usage", "query", heatParams],
+    queryFn: ({ signal }) => fetchUsageQuery(heatParams, { signal }),
+    enabled: active && insightsActive && storeEnabled,
+    placeholderData: keepPreviousData,
+  });
+  const heatmapData = heatQuery.data ?? null;
 
   const heatmap = useMemo(() => {
     const rawDaily = heatmapData?.daily?.length ? heatmapData.daily : null;
@@ -901,7 +849,8 @@ export function UsageInsightsPage({
               setSyncMessage({ kind: "success", text });
               toast.success(text);
             }
-            await loadSummary({ refresh: true });
+            await queryClient.invalidateQueries({ queryKey: ["usage"], refetchType: "active" });
+            await queryClient.invalidateQueries({ queryKey: ["usage-meta"], refetchType: "active" });
           } catch (e) {
             const text = fill(t("syncFailed"), { reason: e.message || String(e) });
             setSyncMessage({ kind: "error", text });

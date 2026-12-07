@@ -220,6 +220,36 @@ function defaultDbPath() {
 let db = null;
 let dbPath = null;
 let sessionTokenCache = null; // { dbPath, dataVersion, byExact, bySuffix }
+// PRAGMA data_version ignores writes on this connection, so usageQuery's LRU
+// also keys off an in-process counter bumped on every local commit.
+let localWriteSeq = 0;
+const usageQueryCache = new Map();
+let usageCacheHits = 0;
+let usageCacheMisses = 0;
+
+function bumpLocalWrite() {
+  localWriteSeq += 1;
+  usageQueryCache.clear();
+  sessionTokenCache = null;
+}
+
+function dataVersion() {
+  if (!db) return 0;
+  try {
+    const row = db.prepare("PRAGMA data_version").get();
+    return row ? Number(row.data_version) || 0 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function dbRevision() {
+  return db ? `${dbPath}|${localWriteSeq}|${dataVersion()}` : "closed";
+}
+
+function usageCacheStats() {
+  return { hits: usageCacheHits, misses: usageCacheMisses, size: usageQueryCache.size };
+}
 
 /** Open (or reuse) the store. Returns false when unavailable.
  *  First successful open wins — later calls reuse it (tests pass an
@@ -261,7 +291,7 @@ function close() {
   }
   db = null;
   dbPath = null;
-  sessionTokenCache = null;
+  bumpLocalWrite();
 }
 
 function getMeta(key) {
@@ -436,7 +466,7 @@ function ingestTool({ tool, home, records, events, force = false }) {
     }
     setMeta(`fp12:${tool}`, fp);
     db.exec("COMMIT");
-    sessionTokenCache = null;
+    bumpLocalWrite();
     return { ok: true, rows, invalid };
   } catch (err) {
     try {
@@ -631,8 +661,44 @@ function groupedCells(filters, { byHour = false } = {}) {
  * `sinceMs` turns the window into a rolling one (e.g. last 24h): cells are
  * grouped day+hour and filtered on record time; hourly is always filled.
  */
+function usageQueryCacheKey(params) {
+  const sinceMs = params.sinceMs == null ? null : Math.floor(Number(params.sinceMs) / 60_000);
+  return JSON.stringify([
+    dbRevision(),
+    dayKey(Date.now()),
+    params.startDay ?? null,
+    params.endDay ?? null,
+    params.tool ?? "all",
+    params.workspace ?? "all",
+    params.model ?? "all",
+    params.resolved ?? "all",
+    params.singleDay ?? null,
+    sinceMs,
+    null,
+    Boolean(params.perRange),
+    Number(params.fxRate) || 0,
+    params.customPrices || null,
+  ]);
+}
+
+/** Rolling millisecond windows and intra-day slices stay uncached. */
+function usageQueryCacheable(params) {
+  if (params.untilMs != null) return false;
+  if (params.singleDay != null && params.sinceMs != null) return false;
+  return true;
+}
+
 function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", model = "all", resolved = "all", singleDay = null, sinceMs = null, untilMs = null, perRange = false, fxRate, customPrices }) {
   if (!open()) return null;
+  const cacheParams = { startDay, endDay, tool, workspace, model, resolved, singleDay, sinceMs, untilMs, perRange, fxRate, customPrices };
+  const cacheKey = usageQueryCacheable(cacheParams) ? usageQueryCacheKey(cacheParams) : null;
+  if (cacheKey && usageQueryCache.has(cacheKey)) {
+    usageCacheHits += 1;
+    const hit = usageQueryCache.get(cacheKey);
+    usageQueryCache.delete(cacheKey);
+    usageQueryCache.set(cacheKey, hit);
+    return structuredClone(hit);
+  }
   const { priceFor, cellCost } = priceRows({ fxRate, customPrices });
   const filters = { tool, workspace, model, resolved, startDay, endDay, sinceMs, untilMs };
 
@@ -1015,7 +1081,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     };
   }
 
-  return {
+  const result = {
     range: { startDay, endDay, singleDay },
     tool,
     workspace,
@@ -1033,6 +1099,13 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     models: [...byModel.values()].map((m) => ({ ...m, cacheHitRate: hitRateOf(m), ...timingAverages(m) })).sort((a, b) => b.totalTokens - a.totalTokens),
     workspaces: [...byWorkspace.values()].sort((a, b) => b.totalTokens - a.totalTokens),
   };
+  if (cacheKey) {
+    usageCacheMisses += 1;
+    usageQueryCache.set(cacheKey, result);
+    while (usageQueryCache.size > 32) usageQueryCache.delete(usageQueryCache.keys().next().value);
+    return structuredClone(result);
+  }
+  return result;
 }
 
 /** Paginated per-request rows (FR-11/FR-12 detail lists). */
@@ -1288,6 +1361,7 @@ function importLegacyBuckets(entries) {
     }
     setMeta("legacy_imported_at", String(Date.now()));
     db.exec("COMMIT");
+    bumpLocalWrite();
   } catch (err) {
     try {
       db.exec("ROLLBACK");
@@ -1403,4 +1477,7 @@ module.exports = {
   sessionTokenLookup,
   stats,
   defaultDbPath,
+  dataVersion,
+  dbRevision,
+  usageCacheStats,
 };

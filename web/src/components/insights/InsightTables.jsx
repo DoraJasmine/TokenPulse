@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -47,7 +48,6 @@ export function InsightTables({
   const [tab, setTab] = useState("logs");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [logState, setLogState] = useState({ rows: [], total: 0, loading: false, note: null, error: null });
 
   const toolCount = tools.length;
   const modelCount = models.length;
@@ -58,52 +58,31 @@ export function InsightTables({
     setPage(1);
   }, [range, customFrom, customToIdentity, liveEnd, tool, device, workspace, modelFilter, dayFilter, pageSize]);
 
-  useEffect(() => {
-    if (tab !== "logs") return undefined;
-    let alive = true;
+  const { from, to } = useMemo(() => {
     const customRange =
       range === "custom" && customFrom != null ? { from: customFrom, to: customTo, liveEnd } : null;
-    const { from, to } = rangeBounds(range, Date.now(), dayFilter, customRange);
-    const offset = (page - 1) * pageSize;
-    setLogState((s) => ({ ...s, loading: true, error: null }));
-    fetchUsageRecords({
-      from,
-      to,
-      tool,
-      device,
-      workspace,
-      model: modelFilter,
-      limit: pageSize,
-      offset,
-    })
-      .then((d) => {
-        if (!alive) return;
-        setLogState({
-          rows: d.rows || [],
-          total: d.total || 0,
-          loading: false,
-          error: null,
-          note: d.peerWorkspaceNoRequestDetail
-            ? t("peerWsNoRequestDetail")
-            : d.peerWindowDays
-              ? fill(t("peerRequestWindowHint"), { n: d.peerWindowDays })
-              : null,
-        });
-      })
-      .catch((e) => {
-        if (!alive) return;
-        setLogState({
-          rows: [],
-          total: 0,
-          loading: false,
-          note: null,
-          error: e?.message || t("usageFetchFailed"),
-        });
-      });
-    return () => {
-      alive = false;
-    };
-  }, [tab, page, pageSize, range, customFrom, customTo, liveEnd, tool, device, workspace, modelFilter, dayFilter, t]);
+    return rangeBounds(range, Date.now(), dayFilter, customRange);
+  }, [range, customFrom, customTo, liveEnd, dayFilter]);
+  const offset = (page - 1) * pageSize;
+  const recordParams = { from, to, tool, device, workspace, model: modelFilter, limit: pageSize, offset };
+  const recordsQuery = useQuery({
+    queryKey: ["usage", "records", recordParams],
+    queryFn: ({ signal }) => fetchUsageRecords(recordParams, { signal }),
+    enabled: tab === "logs",
+    placeholderData: keepPreviousData,
+  });
+  const recordPayload = recordsQuery.data;
+  const logState = {
+    rows: recordPayload?.rows || [],
+    total: recordPayload?.total || 0,
+    loading: recordsQuery.isLoading,
+    error: recordsQuery.error ? recordsQuery.error.message || t("usageFetchFailed") : null,
+    note: recordPayload?.peerWorkspaceNoRequestDetail
+      ? t("peerWsNoRequestDetail")
+      : recordPayload?.peerWindowDays
+        ? fill(t("peerRequestWindowHint"), { n: recordPayload.peerWindowDays })
+        : null,
+  };
 
   const logPages = Math.max(1, Math.ceil((logState.total || 0) / pageSize));
   const safePage = Math.min(page, logPages);

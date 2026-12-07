@@ -26,7 +26,6 @@ process.on("unhandledRejection", (reason) => {
 const { resolveKimiHome, isKimiHome, defaultCandidates } = require("./paths");
 const { collect, invalidate: invalidateCollect } = require("./collect");
 const { listTools } = require("./tools");
-const { cursorHome, isCursorInstalled, wakeCursorRefresh } = require("./cursor-usage");
 const {
   aggregate,
   aggregateByTool,
@@ -40,7 +39,6 @@ const updateCheck = require("./update-check");
 const selfUpdate = require("./self-update");
 const { dayKey } = require("./aggregate");
 const { listPrices } = require("./pricing");
-const { startQuotaSampler } = require("./quota-sampler");
 const { resolveQuotaTool } = require("./quota-tool");
 const { getToolQuota, getToolCapacityHistory, getToolSampleHistory, runToolCalibration, listToolQuotaAccounts } = require("./tool-quota-service");
 const { loadSettings, saveSettings, toDisplay } = require("./settings");
@@ -71,7 +69,7 @@ const {
   manifestToSkillsList,
   listHubPeerDevices,
 } = require("./config-manifest-sync");
-const { runSync, peerRecordsCached, peerRequestRecordsCached, syncEnabled, syncConfigured, readSyncState, loadCachedPeers, peerWorkspaceSummaries, peerWsIdentityStats } = require("./sync");
+const { runSync, peerRecordsCached, peerRequestRecordsCached, syncEnabled, syncConfigured, readSyncState, loadCachedPeers, peerWorkspaceSummaries, peerWsIdentityStats, peerCacheSig } = require("./sync");
 const { runBridge, bridgeStatus } = require("./ccswitch-bridge");
 const { toolMeta } = require("./tools/base");
 const { mergePeerUsage, mergePeerWorkspaces, mergePeerRequestDetail, peerBucketsFromRecords, mergeRecordsPage } = require("./usage-merge");
@@ -145,6 +143,7 @@ function parseArgs(argv) {
     else if (a === "--home" || a === "--dir") opts.home = argv[++i];
     else if (a === "--no-open") opts.open = false;
     else if (a === "--scheduler") opts.scheduler = true;
+    else if (a === "--no-scheduler") opts.noScheduler = true;
     else if (a === "--help" || a === "-h") opts.help = true;
   }
   return opts;
@@ -169,8 +168,8 @@ Options:
   --port, -p <n>         Port (default: 3847)
   --host <host>          Bind host (default: 127.0.0.1)
   --no-open              Do not open browser
-  --scheduler            Run the collect/sync/bridge loop in-process
-                         (automatic when packaged as a single exe)
+  --no-scheduler         Do not start the in-process collect/sync worker
+  --scheduler            Accepted for compatibility; the worker starts by default
   -h, --help             Show help
 
 Privacy: only model name, time, and token counts from usage.record are read.
@@ -194,6 +193,133 @@ function json(res, status, body) {
     "Cache-Control": "no-store",
   });
   res.end(data);
+}
+
+let settingsSeq = 0;
+const sseClients = new Set();
+let sseHeartbeat = null;
+let ssePoll = null;
+let lastSseRevision = "";
+const schedulerHealth = {
+  useWorker: false,
+  workerAlive: false,
+  lastScanAt: null,
+  lastScanMs: null,
+  lastSyncAt: null,
+  lastWorkerError: null,
+};
+let activeScheduler = null;
+let collectFlight = null;
+let syncFlight = null;
+
+function computeRevision() {
+  let syncAt = "";
+  try {
+    syncAt = readSyncState()?.lastAttemptAt || "";
+  } catch {
+    syncAt = "";
+  }
+  let peerSig = "";
+  try {
+    peerSig = peerCacheSig() || "";
+  } catch {
+    peerSig = "";
+  }
+  let rev = "closed";
+  try {
+    rev = store.dbRevision();
+  } catch {
+    rev = "closed";
+  }
+  return `${rev}|${peerSig}|${syncAt}|${settingsSeq}`;
+}
+
+function weakEtag(url) {
+  const crypto = require("crypto");
+  const hash = crypto.createHash("sha1").update(`${computeRevision()}|${url.pathname}|${url.search}`).digest("hex").slice(0, 20);
+  return `W/"${hash}"`;
+}
+
+function jsonWithEtag(req, res, url, body) {
+  const etag = weakEtag(url);
+  const inm = req.headers["if-none-match"];
+  if (inm && inm === etag) {
+    res.writeHead(304, { ETag: etag, "Cache-Control": "no-cache" });
+    res.end();
+    return;
+  }
+  const data = JSON.stringify(body);
+  res.writeHead(200, {
+    "Content-Type": "application/json; charset=utf-8",
+    ETag: etag,
+    "Cache-Control": "no-cache",
+  });
+  res.end(data);
+}
+
+function emitLiveEvent(eventName, payload) {
+  const data = JSON.stringify({ ...(payload || {}), at: (payload && payload.at) || Date.now() });
+  const chunk = `event: ${eventName}\ndata: ${data}\n\n`;
+  for (const client of sseClients) {
+    try {
+      client.write(chunk);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
+
+function ensureSseTimers() {
+  if (!sseHeartbeat) {
+    sseHeartbeat = setInterval(() => {
+      for (const client of sseClients) {
+        try {
+          client.write(": ping\n\n");
+        } catch {
+          sseClients.delete(client);
+        }
+      }
+    }, 25_000);
+    if (typeof sseHeartbeat.unref === "function") sseHeartbeat.unref();
+  }
+  if (!ssePoll) {
+    ssePoll = setInterval(() => {
+      if (sseClients.size === 0) return;
+      let rev = "";
+      try {
+        rev = computeRevision();
+      } catch {
+        return;
+      }
+      if (rev !== lastSseRevision) {
+        lastSseRevision = rev;
+        emitLiveEvent("usage-updated", { revision: rev, reason: "external" });
+      }
+    }, 4_000);
+    if (typeof ssePoll.unref === "function") ssePoll.unref();
+  }
+}
+
+function collectSingleFlight() {
+  if (collectFlight) return collectFlight;
+  const run = Promise.resolve()
+    .then(() => collect({ force: true }))
+    .finally(() => {
+      if (collectFlight === run) collectFlight = null;
+    });
+  collectFlight = run;
+  return run;
+}
+
+function syncSingleFlight(records, settings, quota) {
+  if (syncFlight) return syncFlight;
+  const run = Promise.resolve()
+    .then(() => runSync(records, settings, quota))
+    .finally(() => {
+      if (syncFlight === run) syncFlight = null;
+    });
+  syncFlight = run;
+  return run;
 }
 
 function settingsView(settings) {
@@ -359,7 +485,36 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   const home = getHome(url.searchParams.get("home"), cliHome);
 
   if (url.pathname === "/api/health") {
-    return json(res, 200, { ok: true });
+    return json(res, 200, {
+      ok: true,
+      mode: "single-process",
+      pid: process.pid,
+      workerAlive: schedulerHealth.workerAlive === true,
+      lastScanAt: schedulerHealth.lastScanAt,
+      lastScanMs: schedulerHealth.lastScanMs,
+      lastSyncAt: schedulerHealth.lastSyncAt,
+      dataVersion: store.isAvailable() ? store.dataVersion() : 0,
+      usageCache: store.usageCacheStats(),
+      sseClients: sseClients.size,
+    });
+  }
+
+  if (url.pathname === "/api/events" && (req.method === "GET" || req.method === "HEAD")) {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+    });
+    if (typeof res.flushHeaders === "function") res.flushHeaders();
+    const helloRev = computeRevision();
+    if (sseClients.size === 0) lastSseRevision = helloRev;
+    res.write(`event: hello\ndata: ${JSON.stringify({ revision: helloRev, at: Date.now() })}\n\n`);
+    sseClients.add(res);
+    ensureSseTimers();
+    req.on("close", () => {
+      sseClients.delete(res);
+    });
+    return;
   }
 
   // 唯一的自动出站请求:GitHub Releases 只读版本探测(缓存 6 小时,可经
@@ -414,7 +569,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
 
   if (url.pathname === "/api/summary") {
     const force = url.searchParams.get("refresh") === "1";
-    const collected = collect({ force });
+    const collected = force ? await collectSingleFlight() : collect();
     if (!collected.tools.length) {
       return json(res, 200, {
         valid: false,
@@ -660,6 +815,65 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     };
   }
 
+  if (url.pathname === "/api/usage/meta") {
+    if (url.searchParams.get("refresh") === "1") {
+      if (activeScheduler && typeof activeScheduler.triggerScan === "function") {
+        await activeScheduler.triggerScan(true);
+      } else {
+        await collectSingleFlight();
+        schedulerHealth.lastScanAt = Date.now();
+      }
+    }
+    const settingsNow = loadSettings();
+    const syncOn = syncEnabled(settingsNow);
+    const peers = syncOn ? loadCachedPeers() : [];
+    const peerDevices = [...new Set(peers.map((p) => p.device).filter(Boolean))];
+    const { inferToolsFromSummary } = require("./sync");
+    const peerTools = [...new Set(peers.flatMap((p) => inferToolsFromSummary(p) || []))];
+    const storeOn = process.env.DORAMONITOR_DISABLE_STORE !== "1" && store.open();
+    let allModelCount = 0;
+    if (storeOn) {
+      try {
+        const q = store.usageQuery({
+          startDay: null,
+          tool: "all",
+          workspace: "all",
+          model: "all",
+          fxRate: settingsNow.fxRate,
+          customPrices: settingsNow.customPrices,
+        });
+        allModelCount = (q && q.models && q.models.length) || 0;
+      } catch {
+        allModelCount = 0;
+      }
+    }
+    let lastSync = null;
+    try {
+      lastSync = readSyncState()?.lastAttemptAt || schedulerHealth.lastSyncAt || null;
+    } catch {
+      lastSync = schedulerHealth.lastSyncAt || null;
+    }
+    return jsonWithEtag(req, res, url, {
+      storeEnabled: storeOn && !BUCKETS_DISABLED,
+      scannedAt: schedulerHealth.lastScanAt,
+      revision: computeRevision(),
+      tools: listTools(),
+      devices: [
+        { id: "local", label: (settingsNow.sync && settingsNow.sync.deviceName) || os.hostname() || "本机", available: true },
+        ...peerDevices.map((d) => ({ id: d, label: d, available: true, peer: true })),
+      ],
+      peerTools,
+      sync: {
+        enabled: syncOn,
+        configured: syncConfigured(settingsNow),
+        device: (settingsNow.sync && settingsNow.sync.deviceName) || os.hostname() || null,
+        peers: peerDevices.length,
+        lastSync,
+      },
+      allModelCount,
+    });
+  }
+
   if (url.pathname === "/api/usage/query") {
     // open() lazily here — usage endpoints can be hit before the first
     // collect (isAvailable alone is false until collect ran once).
@@ -760,7 +974,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       workspaces: [],
     });
     if (toolResolved.empty || (localTool === EMPTY_TOOL_SENTINEL && deviceScope.peerDevice == null)) {
-      return json(res, 200, displayUsageCosts(emptyUsage(), settings));
+      return jsonWithEtag(req, res, url, displayUsageCosts(emptyUsage(), settings));
     }
     const includeLocal = deviceScope.includeLocal && !peerOnlyWs && localTool !== EMPTY_TOOL_SENTINEL;
     const result = includeLocal
@@ -842,7 +1056,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       s.label = meta.label;
       s.color = meta.color;
     }
-    return json(res, 200, displayUsageCosts(result, settings));
+    return jsonWithEtag(req, res, url, displayUsageCosts(result, settings));
   }
 
   if (url.pathname === "/api/usage/records") {
@@ -1068,7 +1282,9 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       // Costs are computed during scans — force a full rescan so every saved
       // setting takes effect through the same refresh path.
       invalidateCollect();
-      collect({ force: true });
+      settingsSeq += 1;
+      await collectSingleFlight();
+      emitLiveEvent("config-updated", { area: "settings" });
       const view = settingsView(saved);
       // One-shot local reveal after rotate / explicit reveal — never for remote callers.
       const wantReveal =
@@ -1207,7 +1423,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const peerDevices = [...new Set(peers.map((p) => p.device).filter(Boolean))];
     const localName = (settingsNow.sync && settingsNow.sync.deviceName) || os.hostname() || "本机";
     const { inferToolsFromSummary, quotasFromSummary } = require("./sync");
-    return json(res, 200, {
+    return jsonWithEtag(req, res, url, {
       tools: listTools(),
       devices: [
         { id: "local", label: localName, available: true },
@@ -1244,12 +1460,15 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       return json(res, 400, { ok: false, error: "sync_disabled" });
     }
     try {
-      const collected = collect({ force: true });
-      const result = await runSync(
+      const collected = await collectSingleFlight();
+      const result = await syncSingleFlight(
         collected.records,
         settings,
         collected.byTool.get("codex")?.quota
       );
+      schedulerHealth.lastSyncAt = Date.now();
+      emitLiveEvent("sync-updated", { at: schedulerHealth.lastSyncAt });
+      emitLiveEvent("usage-updated", { kind: "sync", at: schedulerHealth.lastSyncAt });
       return json(res, 200, {
         ok: result.uploaded || result.downloaded,
         uploaded: result.uploaded,
@@ -1275,6 +1494,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       return json(res, 400, { ok: false, error: "ccswitch_disabled" });
     }
     const result = runBridge({ force: false });
+    if (result.ok) emitLiveEvent("config-updated", { area: "ccswitch" });
     return json(res, result.ok ? 200 : 409, result);
   }
 
@@ -1304,7 +1524,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       return json(res, 200, manifestToMcpList(peer));
     }
     const sNow = loadSettings();
-    return json(res, 200, {
+    return jsonWithEtag(req, res, url, {
       ...mcpHub.list(),
       device: "local",
       peer: false,
@@ -1327,6 +1547,11 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         return json(res, 200, out);
       }
       const out = await fn(body);
+      if (url.pathname !== "/api/mcp/check") {
+        emitLiveEvent("config-updated", {
+          area: url.pathname.startsWith("/api/skills") ? "skills" : "mcp",
+        });
+      }
       return json(res, 200, out);
     } catch (err) {
       const status =
@@ -1439,7 +1664,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       return json(res, 200, manifestToSkillsList(peer));
     }
     const sNow = loadSettings();
-    return json(res, 200, {
+    return jsonWithEtag(req, res, url, {
       ...skillsHub.list(),
       device: "local",
       peer: false,
@@ -1559,7 +1784,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     }
     if (!BUCKETS_DISABLED) store.open();
     const result = listAllSessions({ status, workspace, tool, refresh });
-    return json(res, 200, { ...result, device: "local", peer: false });
+    return jsonWithEtag(req, res, url, { ...result, device: "local", peer: false });
   }
 
   if (url.pathname === "/api/sessions/archive" && req.method === "POST") {
@@ -1579,6 +1804,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       });
       invalidateCollect();
       invalidateSessionsCache();
+      emitLiveEvent("sessions-updated", {});
       return json(res, 200, out);
     } catch (err) {
       return json(res, mapSessionError(err), {
@@ -1605,6 +1831,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       });
       invalidateCollect();
       invalidateSessionsCache();
+      emitLiveEvent("sessions-updated", {});
       return json(res, 200, out);
     } catch (err) {
       return json(res, mapSessionError(err), {
@@ -1638,6 +1865,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       });
       invalidateCollect();
       invalidateSessionsCache();
+      emitLiveEvent("sessions-updated", {});
       return json(res, 200, out);
     } catch (err) {
       return json(res, mapSessionError(err), {
@@ -1768,6 +1996,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       });
       invalidateCollect();
       invalidateSessionsCache();
+      emitLiveEvent("sessions-updated", {});
       return json(res, 200, out);
     } catch (err) {
       const status = err.code === "not_empty" ? 409 : mapSessionError(err);
@@ -1970,107 +2199,168 @@ function openBrowser(url) {
 }
 
 /**
- * In-process replacement for the background daemon, so a packaged single exe
- * (or `web --scheduler`) keeps the DB fresh, syncs across devices and bridges
- * CC Switch without a second process. Cadences mirror runDaemon() in cli.js.
- * Every step is guarded: failures are logged and never break the web server.
- *
- * Returns a stop() function. Steps defer to a running standalone daemon so a
- * dev machine running both never double-collects.
+ * Background collect / sync / quota / session warm-up.
+ * `useWorker: true` runs it on a worker thread so HTTP stays responsive.
+ * The default (no args) stays in-process so unit tests can stop it synchronously.
+ * A live standalone daemon still owns those jobs (`deferToDaemon`).
  */
-function startEmbeddedScheduler() {
-  const { isDaemonRunning } = require("./daemon-liveness");
-  const { loadSettings } = require("./settings");
-
-  let lastSync = 0;
-  let lastBridgeRun = 0;
-
-  const maybeSync = () => {
-    if (isDaemonRunning()) return; // the standalone daemon owns sync
+function noteSchedulerEvent(msg) {
+  if (!msg || typeof msg !== "object") return;
+  if (msg.type === "worker-ready") {
+    schedulerHealth.workerAlive = true;
+    schedulerHealth.lastWorkerError = null;
+    return;
+  }
+  if (msg.type === "worker-error") {
+    schedulerHealth.lastWorkerError = String(msg.error || "worker-error");
+    return;
+  }
+  if (msg.type !== "data-updated") return;
+  if (msg.kind === "collect") {
+    schedulerHealth.lastScanAt = msg.scannedAt || Date.now();
+    schedulerHealth.lastScanMs = Number.isFinite(msg.scanMs) ? msg.scanMs : null;
     try {
-      const syncCfg = loadSettings().sync || {};
-      const syncEvery = Math.max(60, Number(syncCfg.syncInterval) || 300) * 1000;
-      if (!syncCfg.enabled) return;
-      if (Date.now() - lastSync < syncEvery) return;
-      lastSync = Date.now();
-      // Async chain off the hot path; sync must never break the server.
-      Promise.resolve()
-        .then(() => {
-          const { runSync: run } = require("./sync");
-          return Promise.all([
-            Promise.resolve(collect()),
-            Promise.resolve(loadSettings()),
-            Promise.resolve(run),
-          ]);
-        })
-        .then(([collected, settings, run]) =>
-          run(collected.records, settings, collected.byTool.get("codex")?.quota)
-        )
-        .then((syncResult) => {
-          // Same post-sync CC Switch hook as the daemon (resets lastBridgeRun
-          // so the bridge timer never double-writes; runBridge is idempotent).
-          try {
-            const ccCfg = loadSettings().ccSwitch || {};
-            if (ccCfg.enabled) {
-              lastBridgeRun = Date.now();
-              const { runBridge } = require("./ccswitch-bridge");
-              runBridge();
-            }
-          } catch (e) {
-            console.error(`ccswitch 桥接失败: ${e && e.message ? e.message : e}`);
-          }
-          return syncResult;
-        })
-        .catch((e) => {
-          console.error(`sync 失败: ${e && e.message ? e.message : e}`);
-        });
+      invalidateCollect();
     } catch {
-      /* settings unreadable — retry on the next beat */
+      /* cache invalidation is best-effort */
     }
-  };
+    emitLiveEvent("usage-updated", { kind: "collect", changed: msg.changed === true });
+  } else if (msg.kind === "sync") {
+    schedulerHealth.lastSyncAt = msg.at || Date.now();
+    emitLiveEvent("sync-updated", { at: schedulerHealth.lastSyncAt });
+    emitLiveEvent("usage-updated", { kind: "sync" });
+  } else if (msg.kind === "sessions") {
+    emitLiveEvent("sessions-updated", { at: msg.at || Date.now() });
+  } else if (msg.kind === "quota") {
+    emitLiveEvent("quota-updated", { at: msg.at || Date.now() });
+  }
+}
 
-  const maybeBridge = () => {
-    if (isDaemonRunning()) return;
-    try {
-      const ccCfg = loadSettings().ccSwitch || {};
-      if (!ccCfg.enabled) return;
-      const every = Math.max(30, Number(ccCfg.interval) || 60) * 1000;
-      if (Date.now() - lastBridgeRun < every) return;
-      lastBridgeRun = Date.now();
-      const { runBridge } = require("./ccswitch-bridge");
-      runBridge();
-    } catch (e) {
-      console.error(`ccswitch 桥接失败: ${e && e.message ? e.message : e}`);
-    }
+function startInProcessScheduler({ home, statusFile, deferToDaemon, onEvent }) {
+  const { startSchedulerLoop } = require("./scheduler-worker");
+  schedulerHealth.useWorker = false;
+  schedulerHealth.workerAlive = true;
+  const loop = startSchedulerLoop({
+    home,
+    statusFile,
+    deferToDaemon,
+    onEvent: (msg) => {
+      noteSchedulerEvent(msg);
+      if (onEvent) onEvent(msg);
+    },
+  });
+  const controller = {
+    useWorker: false,
+    stop() {
+      loop.stop();
+      if (activeScheduler === controller) activeScheduler = null;
+      schedulerHealth.workerAlive = false;
+    },
+    triggerScan: (force = false) => loop.triggerScan(force),
+    triggerSync: (force = true) => loop.triggerSync(force),
   };
+  activeScheduler = controller;
+  return controller;
+}
 
-  // Local scan cadence (scan.interval, default 30s): a 5s scheduler re-reads
-  // the setting each beat, exactly like the daemon loop.
-  let lastScanAt = Date.now();
-  const scanTimer = setInterval(() => {
-    if (isDaemonRunning()) return;
-    try {
-      const scanCfg = loadSettings().scan || {};
-      const scanEvery = Math.max(10, Number(scanCfg.interval) || 30);
-      if (Date.now() - lastScanAt >= scanEvery * 1000) {
-        lastScanAt = Date.now();
-        collect();
+function startWorkerScheduler({ home, statusFile, deferToDaemon, onEvent }) {
+  const { Worker } = require("worker_threads");
+  let stopped = false;
+  let worker = null;
+  let restartTimer = null;
+  let backoffIdx = 0;
+  const backoffs = [2000, 5000, 15000];
+  schedulerHealth.useWorker = true;
+
+  const controller = {
+    useWorker: true,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      if (restartTimer) clearTimeout(restartTimer);
+      restartTimer = null;
+      schedulerHealth.workerAlive = false;
+      if (worker) {
+        try {
+          worker.postMessage({ type: "stop" });
+        } catch {
+          /* port may already be closed */
+        }
+        worker.terminate();
+        worker = null;
       }
-    } catch {
-      /* keep the previous cadence when settings are unreadable */
-    }
-  }, 5000);
-
-  const syncTimer = setInterval(maybeSync, 60_000);
-  const bridgeTimer = setInterval(maybeBridge, 30_000);
-  maybeSync();
-
-  const stop = () => {
-    clearInterval(scanTimer);
-    clearInterval(syncTimer);
-    clearInterval(bridgeTimer);
+      if (activeScheduler === controller) activeScheduler = null;
+    },
+    triggerScan(force = false) {
+      if (worker) {
+        try {
+          worker.postMessage({ type: "trigger-scan", force: Boolean(force) });
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    triggerSync(force = true) {
+      if (worker) {
+        try {
+          worker.postMessage({ type: "trigger-sync", force: force !== false });
+        } catch {
+          /* ignore */
+        }
+      }
+    },
   };
-  return stop;
+
+  const spawn = () => {
+    if (stopped) return;
+    try {
+      worker = new Worker(path.join(__dirname, "scheduler-worker.js"), {
+        workerData: { home, statusFile, deferToDaemon },
+      });
+    } catch (err) {
+      schedulerHealth.lastWorkerError = String((err && err.message) || err);
+      schedulerHealth.workerAlive = false;
+      const fallback = startInProcessScheduler({ home, statusFile, deferToDaemon, onEvent });
+      controller.stop = fallback.stop;
+      controller.triggerScan = fallback.triggerScan;
+      controller.triggerSync = fallback.triggerSync;
+      controller.useWorker = false;
+      return;
+    }
+    worker.on("message", (msg) => {
+      noteSchedulerEvent(msg);
+      if (onEvent) onEvent(msg);
+    });
+    worker.on("error", (err) => {
+      schedulerHealth.lastWorkerError = String((err && err.message) || err);
+      schedulerHealth.workerAlive = false;
+    });
+    worker.on("exit", (code) => {
+      schedulerHealth.workerAlive = false;
+      worker = null;
+      if (stopped) return;
+      const delay = backoffs[Math.min(backoffIdx, backoffs.length - 1)];
+      backoffIdx += 1;
+      console.error(`[doramonitor] scheduler worker exited (${code}), restarting in ${delay}ms`);
+      restartTimer = setTimeout(spawn, delay);
+      if (typeof restartTimer.unref === "function") restartTimer.unref();
+    });
+  };
+
+  activeScheduler = controller;
+  spawn();
+  return controller;
+}
+
+function startEmbeddedScheduler(opts = {}) {
+  const home = opts.home ?? null;
+  const statusFile = opts.statusFile ?? null;
+  const deferToDaemon = opts.deferToDaemon !== false;
+  const onEvent = typeof opts.onEvent === "function" ? opts.onEvent : null;
+  if (opts.useWorker === true) {
+    return startWorkerScheduler({ home, statusFile, deferToDaemon, onEvent });
+  }
+  return startInProcessScheduler({ home, statusFile, deferToDaemon, onEvent });
 }
 
 function main() {
@@ -2090,19 +2380,10 @@ function main() {
     /* non-fatal hub bootstrap */
   }
   const server = createServer(opts.home, opts.host);
-  if (process.pkg || opts.scheduler) startEmbeddedScheduler();
-  startQuotaSampler(opts.home, { deferToDaemon: true });
-  // Cursor's numbers come from an async HTTP call while collection is
-  // synchronous — warm the disk cache so the first dashboard load has data.
-  try {
-    const cursorDir = cursorHome();
-    if (isCursorInstalled(cursorDir)) wakeCursorRefresh({ home: cursorDir });
-  } catch {
-    /* Cursor is optional */
+  if (!opts.noScheduler) {
+    startEmbeddedScheduler({ useWorker: true, home: opts.home });
   }
   server.listen(opts.port, opts.host, () => {
-    // Show an address the user can actually click; the wildcard binds are
-    // not valid literals in a URL.
     const url = `http://${urlHost(opts.host)}:${opts.port}/`;
     console.log(`DoraMonitor`);
     console.log(`  URL:  ${url}`);
@@ -2112,7 +2393,7 @@ function main() {
     console.log(`  Tools: ${tools}`);
     console.log(`  Privacy: usage metadata only — no prompts or code; Cursor's local`);
     console.log(`           session token is used only to call its own usage API`);
-    if (process.pkg || opts.scheduler) console.log(`  Scheduler: in-process collect/sync/bridge (no daemon needed)`);
+    if (!opts.noScheduler) console.log(`  架构: 单进程（HTTP + Worker 后台采集/同步/额度/会话预热）`);
     if (opts.open) openBrowser(url);
   });
 }
@@ -2121,4 +2402,18 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { createServer, parseArgs, urlHost, requestAllowed, settingsView, DEFAULT_HOST, mergePeerUsage, mergePeerWorkspaces, peerBucketsFromRecords, startEmbeddedScheduler };
+module.exports = {
+  createServer,
+  parseArgs,
+  urlHost,
+  requestAllowed,
+  settingsView,
+  DEFAULT_HOST,
+  mergePeerUsage,
+  mergePeerWorkspaces,
+  peerBucketsFromRecords,
+  startEmbeddedScheduler,
+  emitLiveEvent,
+  collectSingleFlight,
+  syncSingleFlight,
+};

@@ -136,29 +136,19 @@ RestartSec=5
 [Install]
 WantedBy=default.target
 EOF
-  cat > "$UNIT_DIR/doramonitor-daemon.service" <<EOF
-[Unit]
-Description=DoraMonitor quota sampler and synchronization daemon
-After=network-online.target
-
-[Service]
-Type=simple
-ExecStart="$NODE_BIN" "$PACKAGE_DIR/src/doramonitor.js" daemon
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=default.target
-EOF
-  info "Registering systemd user services"
+  if [ -f "$UNIT_DIR/doramonitor-daemon.service" ]; then
+    systemctl --user disable --now doramonitor-daemon.service >/dev/null 2>&1 || true
+    rm -f "$UNIT_DIR/doramonitor-daemon.service"
+  fi
+  info "Registering systemd user service"
   systemctl --user daemon-reload
-  systemctl --user enable doramonitor-web.service doramonitor-daemon.service
+  systemctl --user enable doramonitor-web.service
 fi
 
 if [ "$START" -eq 1 ]; then
   info "Starting DoraMonitor"
   if [ "$WITH_WEB" -eq 1 ]; then
-    systemctl --user start doramonitor-web.service doramonitor-daemon.service
+    systemctl --user start doramonitor-web.service
   else
     "$BIN_DIR/doramonitor" web --background --no-open
   fi

@@ -7,8 +7,8 @@
  *   doramonitor                 start the web dashboard (default)
  *   doramonitor web [options]   same, with explicit options
  *   doramonitor status [opts]   one-line usage summary (for shell prompt)
- *   doramonitor daemon [opts]   background daemon writing a tmux cache file
- *   doramonitor stop            stop the daemon
+ *   doramonitor daemon [opts]   legacy; scheduling now lives in the web process
+ *   doramonitor stop            stop the local web server
  *   doramonitor tools           list detected tools and data sources
  *
  * Status/daemon options: --tool <id|all> --range <today|7d|30d|month|all>
@@ -25,8 +25,8 @@ function printHelp() {
 Usage:
   doramonitor [web] [options]     启动 Web 仪表盘（默认命令）
   doramonitor status [options]    输出单行用量状态
-  doramonitor daemon [options]    后台守护进程，定时写状态缓存
-  doramonitor stop                停止后台守护进程
+  doramonitor daemon [options]    旧的独立守护进程（调度已并入 Web 进程，不必再开）
+  doramonitor stop                停止本机 Web 服务
   doramonitor sync                上传本机用量并拉取其他设备
   doramonitor ccswitch sync       把多设备用量写入 CC Switch (cc-switch.db)
   doramonitor ccswitch status     查看 CC Switch 桥接状态
@@ -38,7 +38,8 @@ Web options:
   --port <n>       监听端口 (默认 3847)
   --host <addr>    监听地址 (默认 127.0.0.1)
   --no-open        不自动打开浏览器
-  --scheduler      进程内运行采集/同步/桥接调度（打包成单文件 exe 时自动启用）
+  --no-scheduler   不启动进程内采集/同步 Worker（默认会启动）
+  --background, -d 后台启动且不占住当前终端
 
 Status / daemon options:
   --background, -d     daemon 后台运行并检查启动状态
@@ -79,14 +80,14 @@ function openBrowser(url) {
 }
 
 function cmdWeb(rest) {
-  const opts = { port: 3847, host: "127.0.0.1", open: true, background: false, scheduler: false };
+  const opts = { port: 3847, host: "127.0.0.1", open: true, background: false, noScheduler: false };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === "--port" || a === "-p") opts.port = Number(rest[++i]) || opts.port;
     else if (a === "--host") opts.host = rest[++i] || opts.host;
     else if (a === "--no-open") opts.open = false;
     else if (a === "--background" || a === "-d") opts.background = true;
-    else if (a === "--scheduler") opts.scheduler = true;
+    else if (a === "--no-scheduler") opts.noScheduler = true;
   }
   // A packaged exe cannot re-exec itself detached (no node binary to spawn);
   // it stays a single foreground process that owns collect/sync/bridge itself.
@@ -116,9 +117,9 @@ function cmdWeb(rest) {
       .map((t) => `${t.label}${t.available ? "" : "(未检测到)"}`)
       .join(", ");
     console.log(`  Tools: ${tools}`);
-    if (process.pkg || opts.scheduler) {
-      startEmbeddedScheduler();
-      console.log(`  调度器: 进程内 collect/sync/bridge（无需单独 daemon）`);
+    if (!opts.noScheduler) {
+      startEmbeddedScheduler({ useWorker: true });
+      console.log(`  架构: 单进程模式（HTTP + Worker Thread 后台采集/同步/额度/会话预热）`);
     }
     console.log(`  Ctrl+C 退出`);
     if (opts.open) openBrowser(url);
@@ -250,6 +251,7 @@ function cmdStatus(rest) {
 }
 
 async function cmdDaemon(rest) {
+  console.log("采集、同步和额度采样已经在 Web 进程里运行。单独的 daemon 只留给旧环境，新安装请用 doramonitor web。");
   const background = rest.includes("--background") || rest.includes("-d");
   const cli = require("./cli");
   if (!background) {
@@ -373,6 +375,53 @@ async function cmdCcSwitch(rest) {
   process.exitCode = 1;
 }
 
+function stopLocalWeb() {
+  const { isDaemonRunning } = require("./daemon-liveness");
+  const cli = require("./cli");
+  if (isDaemonRunning()) cli.stopDaemon();
+  const port = 3847;
+  let pids = [];
+  try {
+    if (process.platform === "win32") {
+      const { execFileSync } = require("child_process");
+      const out = execFileSync("netstat", ["-ano"], { encoding: "utf8", windowsHide: true });
+      const portRe = new RegExp(`:${port}\\s+.*LISTENING\\s+(\\d+)\\s*$`);
+      const found = new Set();
+      for (const line of out.split(/\r?\n/)) {
+        const m = line.match(portRe);
+        if (m && m[1] !== String(process.pid)) found.add(m[1]);
+      }
+      pids = [...found];
+      for (const pid of pids) {
+        try {
+          execFileSync("taskkill", ["/PID", pid], { stdio: "ignore", windowsHide: true });
+        } catch {
+          /* already gone */
+        }
+      }
+    } else {
+      const { execFileSync } = require("child_process");
+      const out = execFileSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { encoding: "utf8" });
+      pids = out.split(/\r?\n/).map((s) => s.trim()).filter((s) => /^\d+$/.test(s) && s !== String(process.pid));
+      for (const pid of pids) {
+        try {
+          process.kill(Number(pid), "SIGTERM");
+        } catch {
+          /* already gone */
+        }
+      }
+    }
+  } catch {
+    pids = [];
+  }
+  if (pids.length) {
+    console.log(`DoraMonitor Web 已停止 (pid ${pids.join(", ")})`);
+    return 0;
+  }
+  console.log("未发现本机 3847 上的 DoraMonitor。若由计划任务或 systemd 托管，请停止 doramonitor-web。");
+  return 0;
+}
+
 function cmdTools() {
   const { listTools } = require("./tools");
   const rows = listTools();
@@ -409,7 +458,7 @@ function main() {
       cmdDaemon(rest);
       break;
     case "stop":
-      process.exit(require("./cli").stopDaemon());
+      process.exit(stopLocalWeb());
       break;
     case "tools":
       cmdTools();

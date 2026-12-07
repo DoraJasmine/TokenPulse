@@ -13,7 +13,9 @@
 
 | # | 端点 | 用途 |
 | --- | --- | --- |
-| 1 | `GET /api/health` | 健康检查 |
+| 1 | `GET /api/health` | 健康检查与单进程诊断 |
+| 1b | `GET /api/events` | SSE：`hello`、`usage-updated`、`sync-updated`、`sessions-updated`、`quota-updated`、`config-updated` |
+| 1c | `GET /api/usage/meta` | 洞察壳层元数据（工具、设备、同步、模型数），可 `?refresh=1` 触发采集 |
 | 2 | `GET /api/locale` | 服务端语言探测 |
 | 3 | `GET /api/paths` | 数据目录候选与工具检测 |
 | 4 | `GET /api/summary` | 核心聚合数据 |
@@ -40,7 +42,19 @@
 
 ## 1. GET /api/health
 
-→ `200 { "ok": true }`
+`200`，始终含 `ok: true`。单进程诊断字段：`mode`（`single-process`）、`pid`、`workerAlive`、`lastScanAt`、`lastScanMs`、`lastSyncAt`、`dataVersion`、`usageCache`、`sseClients`。
+
+### GET /api/events
+
+`Content-Type: text/event-stream`。连接后立即发送 `event: hello`，data 为 `{ revision, at }`。之后按事件名推送上面列出的更新通知，只含类型和时间，不含提示词、密钥或会话正文。约 25 秒一次注释心跳。有客户端时，主线程每 4 秒比对存储与对端缓存签名，用来发现本进程之外的写入。
+
+### GET /api/usage/meta
+
+给总览/洞察壳层的小 JSON：`storeEnabled`、`scannedAt`、`revision`、`tools`、`devices`、`peerTools`、`sync`、`allModelCount`。`refresh=1` 触发一次采集。与 `/api/usage/query`、`/api/tools`、`/api/sessions`、`/api/mcp`、`/api/skills` 一样支持弱 `ETag`：`If-None-Match` 命中时返回 `304`。
+
+## 1b. GET /api/health 的兼容字段
+
+`ok: true` 保持不变，旧客户端可以只看这一个字段。
 
 ## 2. GET /api/locale
 

@@ -12,14 +12,13 @@
 | --- | --- | --- |
 | npm 前台 | `doramonitor` | 当前终端运行并打开浏览器 |
 | 源码前台 | `npm start` | 使用仓库中的 `dist/` |
-| 后台 Web（跨平台） | `doramonitor web --background --no-open` | 脱离终端，不打开浏览器 |
-| 后台 daemon（跨平台） | `doramonitor daemon --background` | 脱离终端并检查 PID 心跳 |
-| Windows 双击 | `scripts/start-windows.bat` | 同时后台启动 Web 和 daemon，路径可迁移 |
-| Windows 登录自启 | `scripts/register-autostart.ps1` | 隐藏窗口、登录启动、Web 崩溃重启 |
-| Linux systemd 用户服务 | `scripts/install-linux.sh --with-web` | Web/daemon 登录启动与崩溃重启 |
+| 后台 Web（跨平台） | `doramonitor web --background --no-open` | 脱离终端；进程内 Worker 负责采集和同步 |
+| Windows 双击 | `scripts/start-windows.bat` | 注册并启动单个 `doramonitor-web` 计划任务 |
+| Windows 登录自启 | `scripts/register-autostart.ps1` | 隐藏窗口、登录启动、Web 崩溃重启，并注销旧的 daemon 任务 |
+| Linux systemd 用户服务 | `scripts/install-linux.sh --with-web` | 只启用 `doramonitor-web.service`，并停用遗留 daemon 单元 |
 | 开发模式 | `npm run dev` | API + Vite 热更新 |
 
-后台命令会先检查端口，已监听时不会重复启动。Windows 注册脚本还会在安装目录生成 `web-hidden.vbs`、`daemon-hidden.vbs` 和 `start-doramonitor.bat`。
+后台命令会先检查端口，已监听时不会重复启动。Windows 注册脚本在安装目录生成 `web-hidden.vbs` 和 `start-doramonitor.bat`，并删除遗留的 `daemon-hidden.vbs`。直接运行 `node src/server.js` 也会启动同一个 Worker；`--no-scheduler` 可关。
 
 常用参数：
 

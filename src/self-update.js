@@ -292,44 +292,35 @@ function stopServices({ port = DEFAULT_PORT } = {}) {
         /* already gone */
       }
     }
-    for (const task of ["doramonitor-web", "doramonitor-daemon"]) {
-      try {
-        execFileSync("schtasks", ["/end", "/tn", task], { stdio: "ignore", timeout: 15_000, windowsHide: true });
-      } catch {
-        /* task not running */
-      }
-    }
     try {
-      const daemonPid = Number.parseInt(fs.readFileSync(path.join(HOME_DIR, "daemon.pid"), "utf8").trim(), 10);
-      if (Number.isFinite(daemonPid) && daemonPid > 0 && daemonPid !== process.pid) {
-        try {
-          execFileSync("taskkill", ["/F", "/PID", String(daemonPid)], { stdio: "ignore", timeout: 15_000, windowsHide: true });
-        } catch {
-          /* already gone */
-        }
-      }
+      execFileSync("schtasks", ["/end", "/tn", "doramonitor-web"], { stdio: "ignore", timeout: 15_000, windowsHide: true });
     } catch {
-      /* no pid file */
+      /* task not running */
+    }
+    // Leftover dual-process installs: end the old daemon task if it still exists.
+    try {
+      execFileSync("schtasks", ["/end", "/tn", "doramonitor-daemon"], { stdio: "ignore", timeout: 15_000, windowsHide: true });
+    } catch {
+      /* no legacy daemon task */
     }
   } else {
     let managedBySystemd = false;
-    if (hasSystemdUnit("doramonitor-web.service") || hasSystemdUnit("doramonitor-daemon.service")) {
+    if (hasSystemdUnit("doramonitor-web.service")) {
       try {
-        sh("systemctl", ["--user", "stop", "doramonitor-web.service", "doramonitor-daemon.service"]);
+        sh("systemctl", ["--user", "stop", "doramonitor-web.service"]);
         managedBySystemd = true;
       } catch {
         appendLog("systemctl stop skipped");
       }
     }
-    if (!managedBySystemd) {
+    if (hasSystemdUnit("doramonitor-daemon.service")) {
       try {
-        const daemonPid = Number.parseInt(fs.readFileSync(path.join(HOME_DIR, "daemon.pid"), "utf8").trim(), 10);
-        if (Number.isFinite(daemonPid) && daemonPid > 0 && daemonPid !== process.pid) {
-          process.kill(daemonPid, "SIGTERM");
-        }
+        sh("systemctl", ["--user", "disable", "--now", "doramonitor-daemon.service"]);
       } catch {
-        /* no running daemon */
+        appendLog("legacy daemon unit already stopped");
       }
+    }
+    if (!managedBySystemd) {
       for (const pidStr of findListenersOnPort(port)) {
         const pid = Number.parseInt(pidStr, 10);
         if (!Number.isFinite(pid) || pid <= 0) continue;
@@ -355,11 +346,6 @@ function startViaCli({ port = DEFAULT_PORT, host = DEFAULT_HOST, rootDir } = {})
   const cli = path.join(pkgDir, "src", "doramonitor.js");
   const env = childEnv();
   try {
-    sh(process.execPath, [cli, "daemon", "--background"], { env, timeout: 20_000 });
-  } catch (err) {
-    appendLog(`fallback daemon start failed: ${err.message}`);
-  }
-  try {
     sh(process.execPath, [cli, "web", "--background", "--no-open", "--host", host, "--port", String(port)], { env, timeout: 20_000 });
   } catch (err) {
     appendLog(`fallback web start failed: ${err.message}`);
@@ -371,13 +357,6 @@ function startServices({ port = DEFAULT_PORT, host = DEFAULT_HOST, rootDir } = {
   appendLog(`starting services (port=${port}, host=${host})`);
   if (isWin) {
     let webStarted = false;
-    if (hasScheduledTask("doramonitor-daemon")) {
-      try {
-        sh("schtasks", ["/run", "/tn", "doramonitor-daemon"], { timeout: 15_000 });
-      } catch (err) {
-        appendLog(`schtasks /run doramonitor-daemon failed: ${err.message}`);
-      }
-    }
     if (hasScheduledTask("doramonitor-web")) {
       try {
         sh("schtasks", ["/run", "/tn", "doramonitor-web"], { timeout: 15_000 });
@@ -391,9 +370,9 @@ function startServices({ port = DEFAULT_PORT, host = DEFAULT_HOST, rootDir } = {
     }
   } else {
     let restarted = false;
-    if (hasSystemdUnit("doramonitor-web.service") || hasSystemdUnit("doramonitor-daemon.service")) {
+    if (hasSystemdUnit("doramonitor-web.service")) {
       try {
-        sh("systemctl", ["--user", "restart", "doramonitor-daemon.service", "doramonitor-web.service"]);
+        sh("systemctl", ["--user", "restart", "doramonitor-web.service"]);
         restarted = true;
       } catch (err) {
         appendLog(`systemctl restart failed: ${err.message}`);

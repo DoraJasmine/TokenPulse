@@ -7,10 +7,10 @@
 ## 1. 子命令总览
 
 ```
-doramonitor web      # 启动 Web 仪表盘（默认；未知子命令也落到这里）
+doramonitor web      # 启动 Web 仪表盘（默认；内含后台采集/同步 Worker）
 doramonitor status   # 输出一行用量摘要（适合状态栏）
-doramonitor daemon   # 常驻守护：定时刷新 status.cache + 定时同步
-doramonitor stop     # 停止 daemon
+doramonitor daemon   # 旧的独立守护进程；新安装不必再开
+doramonitor stop     # 停止本机 3847 上的 Web 进程
 doramonitor tools    # 列出各工具检测状态
 doramonitor sync     # 手动执行一次多设备同步
 doramonitor -v       # 版本
@@ -72,7 +72,11 @@ K: 12.3M ¥45.60 2.10x 命中:87% | Z: 3.1M ¥2.20 | codex: 1.2M ¥8.00
 - 启用了同步且未给 `--local` 时，合并 `remote-cache` 里的 peer 记录（与仪表盘
   合并视图一致）。
 
-## 3. daemon：常驻守护进程
+## 3. daemon：旧的独立守护进程
+
+采集、同步、额度采样和 `status.cache` 已经在 Web 进程的 Worker 里运行。`doramonitor web` 和 `node src/server.js` 默认就会启动它；`--no-scheduler` 可以关掉。下面的独立 daemon 只留给还没迁走的旧环境。如果它的 PID 文件仍指向活进程，Web 侧调度会让出，避免两套进程同时扫盘。
+
+## 3b. 旧 daemon 行为
 
 ```
 node src/cli.js daemon [--interval 30] [--tool all] [--style tmux] [--status-file ...]

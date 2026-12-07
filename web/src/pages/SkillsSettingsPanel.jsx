@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { FolderOpen, Pencil, Plus, RefreshCw, Search, Trash2 } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -231,16 +232,18 @@ export default function SkillsSettingsPanel({ t, locale = "zh", hiddenTools = []
     return payload;
   }, [applyPayload, device, peerMode]);
 
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  const skillsQuery = useQuery({
+    queryKey: ["skills", device, peerMode],
+    queryFn: () => reloadRef.current(),
+  });
   useEffect(() => {
-    let alive = true;
     setSelectedIds(new Set());
-    reload().catch((e) => {
-      if (alive) setError(e?.message || String(e));
-    });
-    return () => {
-      alive = false;
-    };
-  }, [reload]);
+  }, [device, peerMode]);
+  useEffect(() => {
+    if (skillsQuery.error) setError(skillsQuery.error.message || String(skillsQuery.error));
+  }, [skillsQuery.error]);
 
   const visibilityDevice = device === "local" ? "local" : device;
 

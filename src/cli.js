@@ -177,7 +177,7 @@ function renderOnce(opts) {
   const currencySymbol =
     opts.currencySymbol || settings.currencySymbol || plan.currencySymbol || "$";
   const planPrice = opts.planPrice ?? plan.planPrice ?? null;
-  const { records } = collect();
+  const { records } = opts.collected || collect();
   // Sync enabled → the status line shows the merged view like the dashboard.
   // --local opts out; peers come from the on-disk cache (never blocks).
   let allRecords = records;
@@ -423,4 +423,18 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { renderOnce, toolTotals, rangeStart, parseArgs, runDaemon, stopDaemon };
+function writeStatusCache(collected = null, statusFile = null) {
+  const target = statusFile
+    ? path.resolve(statusFile)
+    : path.join(os.homedir(), DEFAULT_STATUS_FILE);
+  const line = renderOnce({
+    tool: "all",
+    range: "month",
+    style: "plain",
+    collected,
+  });
+  atomicWrite(target, line + "\n");
+  return target;
+}
+
+module.exports = { renderOnce, writeStatusCache, atomicWrite, toolTotals, rangeStart, parseArgs, runDaemon, stopDaemon };

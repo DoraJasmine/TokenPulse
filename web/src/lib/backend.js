@@ -72,6 +72,14 @@ export async function fetchPrices() {
   return httpJson("/api/prices");
 }
 
+/** GET /api/usage/meta — small dashboard shell (tools, devices, sync, model count). */
+export async function fetchUsageMeta({ refresh = false, signal } = {}) {
+  const qs = new URLSearchParams();
+  if (refresh) qs.set("refresh", "1");
+  const suffix = qs.toString() ? `?${qs}` : "";
+  return httpJson(`/api/usage/meta${suffix}`, { signal });
+}
+
 /** GET /api/summary or invoke get_summary */
 export async function fetchSummary(home, range = "30d", refresh = false, tool = "all", device = "all") {
   const invoke = await getInvoke();
@@ -144,21 +152,21 @@ export async function runQuotaCalibration(body) {
 }
 
 /** GET /api/usage/query — workspace/model-dimension aggregates (SQLite store) */
-export async function fetchUsageQuery(params = {}) {
+export async function fetchUsageQuery(params = {}, { signal } = {}) {
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== null && v !== "") qs.set(k, v);
   }
-  return httpJson(`/api/usage/query?${qs.toString()}`);
+  return httpJson(`/api/usage/query?${qs.toString()}`, { signal });
 }
 
 /** GET /api/usage/records — paginated per-request rows (full history) */
-export async function fetchUsageRecords(params = {}) {
+export async function fetchUsageRecords(params = {}, { signal } = {}) {
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
   }
-  return httpJson(`/api/usage/records?${qs.toString()}`);
+  return httpJson(`/api/usage/records?${qs.toString()}`, { signal });
 }
 
 /** GET /api/usage/peer-workspaces — hashed peer workspace daily totals (FP-06) */
@@ -205,8 +213,8 @@ export async function fetchUpdateStatus() {
 }
 
 /** GET /api/settings — display, dashboard, quota and sync preferences */
-export async function fetchSettings() {
-  return httpJson("/api/settings");
+export async function fetchSettings({ signal } = {}) {
+  return httpJson("/api/settings", { signal });
 }
 
 /** POST /api/settings — save display, dashboard, quota and sync preferences */
@@ -237,17 +245,17 @@ export async function ccSwitchSyncNow() {
 }
 
 /** GET /api/tools — AI tool availability list */
-export async function fetchTools() {
-  return httpJson("/api/tools");
+export async function fetchTools({ signal } = {}) {
+  return httpJson("/api/tools", { signal });
 }
 
 /** GET /api/mcp — local or peer MCP hub matrix */
-export async function fetchMcpHub({ device = "local", mode = null } = {}) {
+export async function fetchMcpHub({ device = "local", mode = null, signal } = {}) {
   const qs = new URLSearchParams();
   if (device && device !== "local") qs.set("device", device);
   if (mode && device !== "local") qs.set("mode", mode);
   const suffix = qs.toString() ? `?${qs}` : "";
-  return httpJson(`/api/mcp${suffix}`);
+  return httpJson(`/api/mcp${suffix}`, { signal });
 }
 
 /** POST /api/mcp — upsert one MCP server (local or live peer; supports global/project scope) */
@@ -304,12 +312,12 @@ export async function checkMcpConnectivity(id = null, { device = "local" } = {})
 }
 
 /** GET /api/skills — local or peer skills hub matrix */
-export async function fetchSkillsHub({ device = "local", mode = null } = {}) {
+export async function fetchSkillsHub({ device = "local", mode = null, signal } = {}) {
   const qs = new URLSearchParams();
   if (device && device !== "local") qs.set("device", device);
   if (mode && device !== "local") qs.set("mode", mode);
   const suffix = qs.toString() ? `?${qs}` : "";
-  return httpJson(`/api/skills${suffix}`);
+  return httpJson(`/api/skills${suffix}`, { signal });
 }
 
 /** GET /api/hub-peers — manifest + live peer device list */
@@ -449,9 +457,10 @@ export async function fetchSessions(
   workspace = null,
   tool = null,
   device = "local",
-  refresh = false
+  refresh = false,
+  { signal } = {}
 ) {
-  const canCache = !refresh && !workspace && !tool;
+  const canCache = !refresh && !signal && !workspace && !tool;
   const cacheKey = canCache
     ? `${home || ""}::${status || "active"}::${device || "local"}`
     : null;
@@ -477,7 +486,7 @@ export async function fetchSessions(
     if (tool) qs.set("tool", tool);
     if (device && device !== "local") qs.set("device", device);
     if (refresh) qs.set("refresh", "1");
-    data = await httpJson(`/api/sessions?${qs.toString()}`);
+    data = await httpJson(`/api/sessions?${qs.toString()}`, { signal });
   }
   if (cacheKey) {
     sessionListCache.set(cacheKey, { at: Date.now(), data });

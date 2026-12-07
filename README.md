@@ -68,10 +68,9 @@ powershell -ExecutionPolicy Bypass -File scripts/install-windows.ps1 -WithWeb -S
 
 两个安装器都只使用 nodejs.org 与 npm 官方源，不包含私人同步配置，并支持没有预装 Node.js 的环境。安装后如提示找不到 `doramonitor`，请重开终端；Windows 也可显式运行 `doramonitor.cmd`。
 
-已有安装可手动后台启动 Web 和 daemon：
+已有安装可手动后台启动 Web（采集和同步在同一进程内）：
 
 ```bash
-doramonitor daemon --background
 doramonitor web --background --no-open
 ```
 
@@ -82,13 +81,12 @@ Windows 还可双击 `scripts/start-windows.bat` 同时启动两者，或单独�
 ## 命令行
 
 ```text
-doramonitor [web]                 启动 Web 看板
+doramonitor [web]                 启动 Web 看板（含后台采集与同步）
 doramonitor web -d --no-open     后台启动且不打开浏览器
 doramonitor status                输出单行用量摘要
-doramonitor daemon                状态缓存与周期同步守护进程
 doramonitor sync                  立即同步
 doramonitor tools                 列出检测到的工具和数据目录
-doramonitor stop                  停止 daemon
+doramonitor stop                  停止本机 Web 服务
 doramonitor --help                查看全部参数
 ```
 

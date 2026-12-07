@@ -62,6 +62,8 @@
 | SQLite | `node:sqlite`（**Node 22.13+** 免实验 flag；更早 22.5+ 需 flag）→ `sqlite3` CLI shim 回退 | ZCode 等只读查询 |
 | 测试 | Node 内置 test runner（`node --test`） | `npm test`，无第三方框架 |
 
+**默认单进程**：`node src/server.js` 与 `doramonitor web` 都在主线程提供 HTTP，并把采集、`status.cache`、会话预热、额度采样、多设备同步和 CC Switch 桥接放进 `scheduler-worker.js`（`worker_threads`）。`--no-scheduler` 可关掉这套后台循环。Worker 完成后用 `parentPort` 通知主线程失效缓存，并通过 `GET /api/events`（SSE）推给浏览器。仍有独立 `doramonitor daemon` 时，Web 侧调度会让出，避免两套进程同时扫盘。
+
 **两种运行形态，同一套前端**：
 
 1. **Web 形态**：Node 服务托管 `dist/` 并提供 `/api/*`；浏览器访问。
@@ -108,7 +110,8 @@
 | `settings.js` | ~175 | 全局设置 `~/.doramonitor/config.json`：默认值、校验、原子写 |
 | `sync.js` | ~460 | 多设备同步：SSH / WebDAV 后端、摘要构建/还原、对端缓存 |
 | `quota.js` | ~290 | Kimi 额度在线客户端：token 刷新、usages 解析、60s 缓存 |
-| `cli.js` | ~380 | 状态行渲染 + daemon（pid 文件、单实例、定时写缓存、定时同步） |
+| `scheduler-worker.js` | ~250 | 单进程后台循环：采集、状态缓存、会话预热、额度采样、同步、CC Switch |
+| `cli.js` | ~380 | 状态行渲染；旧的独立 daemon 仍可手动启动，调度已默认并入 Web 进程 |
 | `doramonitor.js` | ~190 | 统一 CLI 入口（web/status/daemon/stop/tools/sync） |
 | `paths.js` | ~75 | Kimi 数据目录解析（override → env → 默认） |
 | `i18n.js` | ~120 | 后端侧 zh/en 文案与语言探测（Accept-Language → env → Intl） |
@@ -201,7 +204,7 @@
   - **单设备** `tool=all` → 排除该设备键下隐藏工具；**合并/多设备** → `tool=all` 保留，按 `(device, tool)` 过滤本机与 peer（不可把 `wsl:codex` 误当成全局去掉 Codex）；
   - 显式 `tool=` 覆盖排除；空/`__hidden__` 禁止回落全库。详见 [功能说明 · 工具页](./features.md)。
 - **总览首页**（`/`，`HomePage.jsx`）为默认入口；URL `/` 不恢复上次标签。单次拉取 `/api/usage/query`（tools/dailyByTool/hourlyByTool/sessions 等，多设备经 `usage-merge.js`）。洞察 `/usage` 复用同一 QuerySpec。多值筛选经 `list-filter.js` → `store.js` / `usage-merge.js`。同步摘要 v7 起 `requests[].w` 与 `wsDaily` 同槽哈希（见 [多设备同步](./sync.md)）。
-- 前端**不做 summary 轮询**：挂载、切换范围/工具/设备、手动刷新时各拉一次；
+- 前端用 `@tanstack/react-query` 读 `/api/usage/query`、`/api/usage/records` 和轻量 `/api/usage/meta`，不再靠 `/api/summary` 驱动总览和洞察。`GET /api/events` 推送后只刷新当前可见页。已访问的菜单保持挂载。
   页脚显示"上次扫描 N 前"。额度卡内部有 60s 的本地倒计时 tick。
   `settings.dashboard` 存 `hiddenQuotaCards` / `hiddenTools` 等，切换图表不触发重扫。
 - 首页「限制」只保留官方额度与高置信度测算摘要；`/quota` 为账号级官方条 + 按 deviceScope/usageScope 的测算详情；
@@ -214,8 +217,7 @@
 
 - `tool-quota-service.js` 接收公开 `tool`，通过 `quota-tool.js` 映射内部额度账户族，统一编排官方额度、
   估算、历史、采样与校准；`server.js` 不再直接依赖估算仓储或校准实现。
-- `quota-sampler.js` 在 daemon 内每 60 秒采样 Kimi/Codex 双窗口百分比，daemon 未运行时由 Web 回退承担；
-  daemon PID 心跳用于避免两个进程同时采样。Codex 首次启动时回补 rollout 中的全部历史 `rate_limits`。5h/7d 标准调度分别按 1 小时 +4% 或 +10% 触发；
+- `quota-sampler.js` 在 Web 进程的 Worker 里每 60 秒采样 Kimi/Codex/Antigravity。若检测到仍在运行的旧 daemon，采样让给那个进程。Codex 首次启动时回补 rollout 中的全部历史 `rate_limits`。5h/7d 标准调度分别按 1 小时 +4% 或 +10% 触发；
   每次结算上次锚点到本次样本的连续区间，成功后推进锚点；容量估算使用截至终点的历史有效样本以降低短区间波动，
   历史只保留本段展示明细，不把全量观测重复写入四个缓存档，且定期结果不覆盖看板缓存。
   长程定期调度已停用，旧长程锚点不会再触发计算。
@@ -263,7 +265,7 @@ DoraMonitor/
 │  ├─ data/builtin-catalog.json   # models.dev 离线快照
 │  └─ tools/                 # 11 个工具的数据采集器
 ├─ web/                      # 前端源码（Vite root）
-│  ├─ src/App.jsx            # SPA 壳：导航、主题/语言、summary、路由
+│  ├─ src/App.jsx            # SPA 壳：导航、主题/语言、SSE、路由
 │  ├─ src/pages/             # HomePage / UsageInsightsPage / QuotaDetailsPage / SessionsPage / McpPage / SkillsPage / PricesPage / SyncSettingsPage
 │  ├─ src/components/        # Heatmap / QuotaCard / MarkdownBody / quota/QuotaWindowBar + usage/* + settings/* + ui/
 │  ├─ src/_archive/          # 已淘汰组件（勿再 import）
@@ -274,6 +276,5 @@ DoraMonitor/
 ├─ scripts/                  # 跨平台部署、Windows 安装器 / 静默启动 / 自启注册
 ├─ docs/                     # 本文档集
 ├─ start-doramonitor.bat     # （生成物）后台启动
-├─ daemon-hidden.vbs         # （生成物）隐藏启动 daemon
-└─ web-hidden.vbs            # （生成物）隐藏启动 web 服务
+└─ web-hidden.vbs            # （生成物）隐藏启动单个 Web 进程
 ```

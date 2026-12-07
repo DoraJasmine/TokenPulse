@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { QuotaToolCards } from "@/components/QuotaCard";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { QuotaWindowBar } from "@/components/quota/QuotaWindowBar";
@@ -52,10 +53,7 @@ async function enrichOverviewEstimates(rows) {
 export default function QuotaDetailsPage({ t, locale, onSettingsChanged, hiddenTools = [] }) {
   const [tab, setTab] = useState(TAB_OVERVIEW);
   const [overview, setOverview] = useState(null);
-  const [toolsMeta, setToolsMeta] = useState(null);
-  const [error, setError] = useState(null);
   const [filterPrefs, setFilterPrefs] = useState(() => loadFilterPrefs());
-  const seq = useRef(0);
   const visibilityDevice = useMemo(
     () => visibilityDeviceId(filterPrefs.devices),
     [filterPrefs.devices]
@@ -63,25 +61,28 @@ export default function QuotaDetailsPage({ t, locale, onSettingsChanged, hiddenT
 
   useEffect(() => subscribeFilterPrefs(setFilterPrefs), []);
 
-  useEffect(() => {
-    fetchTools().then(setToolsMeta).catch(() => {});
-  }, []);
+  const toolsQuery = useQuery({
+    queryKey: ["tools"],
+    queryFn: ({ signal }) => fetchTools({ signal }),
+  });
+  const toolsMeta = toolsQuery.data || null;
+  const overviewQuery = useQuery({
+    queryKey: ["quota-overview"],
+    queryFn: () => loadOverviewLite(t),
+  });
+  const error = overviewQuery.error ? overviewQuery.error.message || String(overviewQuery.error) : null;
 
   useEffect(() => {
-    const s = ++seq.current;
-    setError(null);
-    loadOverviewLite(t)
-      .then(async (rows) => {
-        if (seq.current !== s) return;
-        setOverview(rows);
-        const enriched = await enrichOverviewEstimates(rows);
-        if (seq.current !== s) return;
-        setOverview(enriched);
-      })
-      .catch((e) => {
-        if (seq.current === s) setError(e?.message || String(e));
-      });
-  }, [t]);
+    if (!overviewQuery.data) return undefined;
+    let alive = true;
+    setOverview(overviewQuery.data);
+    enrichOverviewEstimates(overviewQuery.data).then((rows) => {
+      if (alive) setOverview(rows);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [overviewQuery.data]);
 
   const visibleTools = QUOTA_TOOLS.filter((item) => !isToolHidden(hiddenTools, visibilityDevice, item.tool));
   const isOverview = tab === TAB_OVERVIEW;

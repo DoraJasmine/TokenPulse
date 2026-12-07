@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { fetchUsageQuery } from "@/lib/backend";
 
 /** Canonical identity of a usage query (ignores perRange/day etc.). */
@@ -7,57 +7,29 @@ export function facetKey(p) {
 }
 
 /**
- * Faceted usage payload for filter menus: counts shown next to every option
- * must NOT shrink when that same dimension is already narrowed (selecting one
- * tool must not hide the other tools' usage), and must not blank out or show a
- * narrowed result while a query reloads (stale-while-revalidate).
+ * Faceted usage payload for filter menus. Counts next to every option must
+ * not shrink when that same dimension is already narrowed.
  *
- * - The main query result (`fallback`, tagged with `fallbackKey`) is only
- *   adopted when it was fetched with exactly the facet params; otherwise
- *   (e.g. right after un-selecting the only tool, before the reload returns)
- *   the previous facet stays on screen.
- * - When the main query can't serve as the facet, `params` are fetched.
+ * The query key matches the main usage query (`["usage", "query", params]`),
+ * so a facet that asks for the same params shares one in-flight request.
+ * When the main result was fetched with exactly these params, `fallback` is
+ * used and this query stays disabled.
  */
 export function useFacetUsage({
   enabled = true,
   params,
   fallback,
   fallbackKey,
-  pendingKey = null,
-  refreshKey,
 }) {
-  const [facet, setFacet] = useState(null);
-  const seq = useRef(0);
-  const loadedSig = useRef(null);
   const key = facetKey(params);
-  const sig = `${key}|${refreshKey ?? ""}`;
   const canUseFallback = !!fallback && fallbackKey === key;
-
-  useEffect(() => {
-    if (!enabled || !canUseFallback) return;
-    seq.current += 1; // drop any in-flight fetch of the same/older facet
-    loadedSig.current = sig;
-    setFacet(fallback);
-  }, [enabled, canUseFallback, fallback, sig]);
-
-  useEffect(() => {
-    if (!enabled || canUseFallback) return undefined;
-    // Main usageQuery with identical params is already in flight — wait for it instead of duplicating.
-    if (pendingKey && key === pendingKey) return undefined;
-    if (loadedSig.current === sig) return undefined;
-    const s = ++seq.current;
-    fetchUsageQuery(params)
-      .then((d) => {
-        if (seq.current === s) {
-          loadedSig.current = sig;
-          setFacet(d);
-        }
-      })
-      .catch(() => {});
-    return undefined;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, canUseFallback, key, pendingKey, sig]);
-
+  const query = useQuery({
+    queryKey: ["usage", "query", params],
+    queryFn: ({ signal }) => fetchUsageQuery(params, { signal }),
+    enabled: Boolean(enabled) && !canUseFallback,
+    placeholderData: keepPreviousData,
+  });
   if (!enabled) return null;
-  return canUseFallback ? fallback : facet;
+  if (canUseFallback) return fallback;
+  return query.data ?? null;
 }

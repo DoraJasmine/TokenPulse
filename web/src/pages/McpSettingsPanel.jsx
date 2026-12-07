@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Activity, Download, Pencil, Plus, RefreshCw, Search, Trash2 } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -271,15 +272,15 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
     return payload;
   }, [applyPayload, device, peerMode]);
 
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  const hubQuery = useQuery({
+    queryKey: ["mcp", device, peerMode],
+    queryFn: () => reloadRef.current(),
+  });
   useEffect(() => {
-    let alive = true;
-    reload().catch((e) => {
-      if (alive) setError(e?.message || String(e));
-    });
-    return () => {
-      alive = false;
-    };
-  }, [reload]);
+    if (hubQuery.error) setError(hubQuery.error.message || String(hubQuery.error));
+  }, [hubQuery.error]);
 
   const visibilityDevice = device === "local" ? "local" : device;
 

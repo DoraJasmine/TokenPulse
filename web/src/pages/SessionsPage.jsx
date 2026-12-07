@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   Archive,
   ArrowDown,
@@ -235,9 +236,13 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
     }
   }, [status, device]);
 
-  useEffect(() => {
-    if (view === "list") reload(false);
-  }, [reload, view]);
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  useQuery({
+    queryKey: ["sessions", device, status],
+    enabled: view === "list",
+    queryFn: () => reloadRef.current(false),
+  });
 
   const visibleSources = useMemo(
     () => (sources || []).filter((s) => s?.id && !isToolHidden(hiddenTools, visibilityDevice, s.id)),

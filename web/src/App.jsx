@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Github } from "lucide-react";
 import {
   Activity,
@@ -24,6 +25,7 @@ import { SettingsPage, SETTINGS_SECTIONS, normalizeSettingsSection } from "@/pag
 import SessionsPage from "@/pages/SessionsPage";
 import SkillsPage from "@/pages/SkillsPage";
 import { UsageInsightsPage } from "@/pages/UsageInsightsPage";
+import { PageErrorBoundary } from "@/components/PageErrorBoundary";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -33,10 +35,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { detectBrowserLocale, fill, messages } from "@/i18n";
-import { fetchPaths, fetchSummary, fetchSettings, fetchTools, fetchVersionCheck, openExternal } from "@/lib/backend";
+import { fetchPaths, fetchSettings, fetchUsageMeta, fetchVersionCheck, openExternal } from "@/lib/backend";
+import { queryClient } from "@/lib/query-client";
+import { useLiveEvents } from "@/lib/use-live-events";
 import { cn } from "@/lib/utils";
 import { UpdateDialog } from "@/components/insights/UpdateDialog";
-import { normalizeRange, presetRangeOr } from "@/lib/time-range";
+import { normalizeRange } from "@/lib/time-range";
 import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs, toApiList } from "@/lib/filter-prefs";
 import {
   buildUsageQueryParams,
@@ -122,8 +126,6 @@ export default function App() {
   const customFrom = filterPrefs.customFrom ?? null;
   const customTo = filterPrefs.customTo ?? null;
   const liveEnd = Boolean(filterPrefs.customLiveEnd);
-  // /api/summary 只认预设；自定义区间的精确数据走 /api/usage/query，摘要用较宽的 30d 兜底。
-  const summaryRange = presetRangeOr(range, "30d");
   const toolsSel = filterPrefs.tools || [];
   const devicesSel = filterPrefs.devices || [];
   const workspacesSel = filterPrefs.workspaces || [];
@@ -140,23 +142,33 @@ export default function App() {
     setFilterPrefs(patchFilterPrefs({ workspaces: v === "all" || !v ? [] : Array.isArray(v) ? v : [v] }));
   const setModelFilter = (v) =>
     setFilterPrefs(patchFilterPrefs({ models: v === "all" || !v ? [] : Array.isArray(v) ? v : [v] }));
-  const [settings, setSettings] = useState({
-    currency: "CNY",
-    currencySymbol: "¥",
-    fxRate: 6.67,
-    dashboard: DEFAULT_DASHBOARD,
+  const settingsQuery = useQuery({
+    queryKey: ["settings"],
+    queryFn: ({ signal }) => fetchSettings({ signal }),
   });
-  const [loading, setLoading] = useState(false);
+  const usageMetaQuery = useQuery({
+    queryKey: ["usage-meta"],
+    queryFn: ({ signal }) => fetchUsageMeta({ signal }),
+  });
+  const settings = useMemo(
+    () => ({
+      currency: "CNY",
+      currencySymbol: "¥",
+      fxRate: 6.67,
+      ...(settingsQuery.data || {}),
+      dashboard: { ...DEFAULT_DASHBOARD, ...(settingsQuery.data?.dashboard || {}) },
+    }),
+    [settingsQuery.data]
+  );
+  const usageMeta = usageMetaQuery.data || null;
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFlash, setRefreshFlash] = useState(false);
   const [quotaRefreshSignal, setQuotaRefreshSignal] = useState(0);
-  const [data, setData] = useState(null);
-  const [toolsList, setToolsList] = useState([]);
   const hiddenTools = settings.dashboard?.hiddenTools || [];
-  const registryToolIds = useMemo(() => {
-    const src = data?.tools?.length ? data.tools : toolsList;
-    return src.map((x) => x.id).filter(Boolean);
-  }, [data?.tools, toolsList]);
+  const registryToolIds = useMemo(
+    () => (usageMeta?.tools || []).map((x) => x.id).filter(Boolean),
+    [usageMeta?.tools]
+  );
   const { tool, visibilityDevice, multiDevice } = useMemo(() => {
     const built = buildUsageQueryParams({
       range,
@@ -216,12 +228,8 @@ export default function App() {
     }
     return "home";
   });
-  const rangeReady = useRef(false);
-  const loadingRef = useRef(false);
-  const loadSeq = useRef(0);
   const flashTimer = useRef(null);
-  const lastSummaryKeyRef = useRef(null);
-  const summaryDirtyRef = useRef(false);
+  const { connectionState } = useLiveEvents();
   const [visitedPages, setVisitedPages] = useState(() => new Set([page]));
 
   useEffect(() => {
@@ -270,98 +278,36 @@ export default function App() {
     }
   }, [page, settingsSection]);
 
-  const loadSummary = useCallback(
-    async (opts = {}) => {
-      const {
-        refresh = false,
-        nextHome = home,
-        nextRange = summaryRange,
-        nextTool = tool,
-        nextDevice = device,
-      } = opts;
-      if (loadingRef.current && refresh) return;
-      loadingRef.current = true;
-      setLoading(true);
-      setRefreshing(refresh);
-      setRefreshFlash(false);
-      setError(null);
-      const started = Date.now();
-      const seq = ++loadSeq.current;
-      const summaryKey = `${nextRange}|${nextTool}|${nextDevice}`;
-      try {
-        const summary = await fetchSummary(nextHome, nextRange, refresh, nextTool, nextDevice);
-        if (seq !== loadSeq.current) return;
-        lastSummaryKeyRef.current = summaryKey;
-        summaryDirtyRef.current = false;
-        setData(summary);
-        setHome(summary.home || nextHome);
-        localStorage.setItem("kcd_home", summary.home || nextHome || "");
-        if (refresh) {
-          setRefreshFlash(true);
-          if (flashTimer.current) clearTimeout(flashTimer.current);
-          flashTimer.current = setTimeout(() => setRefreshFlash(false), 1200);
-        }
-      } catch (e) {
-        if (seq !== loadSeq.current) return;
-        setData(null);
-        setError(e.data?.message || e.message || t("homeInvalid"));
-      } finally {
-        if (seq !== loadSeq.current) return;
-        const minMs = refresh ? 320 : 0;
-        const wait = Math.max(0, minMs - (Date.now() - started));
-        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-        loadingRef.current = false;
-        setLoading(false);
-        setRefreshing(false);
-      }
-    },
-    [home, summaryRange, tool, device, t]
-  );
+  const refreshVisible = useCallback(async () => {
+    setRefreshing(true);
+    setRefreshFlash(false);
+    setError(null);
+    const started = Date.now();
+    try {
+      await fetchUsageMeta({ refresh: true });
+      await queryClient.invalidateQueries({ refetchType: "active" });
+    } catch (e) {
+      setError(e.data?.message || e.message || t("homeInvalid"));
+    } finally {
+      const wait = Math.max(0, 320 - (Date.now() - started));
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      setRefreshing(false);
+      setRefreshFlash(true);
+      if (flashTimer.current) clearTimeout(flashTimer.current);
+      flashTimer.current = setTimeout(() => setRefreshFlash(false), 1200);
+    }
+  }, [t]);
 
   useEffect(() => {
-    fetchSettings()
-      .then((saved) => setSettings({ ...saved, dashboard: { ...DEFAULT_DASHBOARD, ...saved.dashboard } }))
-      .catch(() => {});
     fetchPaths()
       .then((d) => {
-        if (!home) {
-          setHome(d.current || "");
-        }
+        if (!home) setHome(d.current || "");
       })
       .catch(() => {});
-    fetchTools()
-      .then((d) => setToolsList(d.tools || []))
-      .catch(() => {});
-    rangeReady.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => subscribeFilterPrefs(setFilterPrefs), []);
-
-  const targetSummaryDevice =
-    devicesSel.length === 0 ? "all" : devicesSel.length === 1 ? devicesSel[0] : "all";
-  const targetSummaryKey = `${summaryRange}|${tool}|${targetSummaryDevice}`;
-
-  // Lazy-load heavy /api/summary only when viewing 洞察 (Insights), and avoid redundant
-  // refetches when switching back to 洞察 with unchanged filters & clean state.
-  useEffect(() => {
-    if (page !== "usage") {
-      if (lastSummaryKeyRef.current && lastSummaryKeyRef.current !== targetSummaryKey) {
-        summaryDirtyRef.current = true;
-      }
-      return;
-    }
-    if (data && !summaryDirtyRef.current && lastSummaryKeyRef.current === targetSummaryKey) {
-      return;
-    }
-    loadSummary({
-      refresh: false,
-      nextRange: summaryRange,
-      nextTool: tool,
-      nextDevice: targetSummaryDevice,
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, targetSummaryKey]);
 
   useEffect(() => {
     if (multiDevice) return;
@@ -390,29 +336,26 @@ export default function App() {
     return () => {
       alive = false;
     };
-  }, [data?.scannedAt > 0 ? Math.floor((data.scannedAt || 0) / 3600000) : 0]);
+  }, [usageMeta?.scannedAt > 0 ? Math.floor((usageMeta.scannedAt || 0) / 3600000) : 0]);
 
   const applySavedSettings = useCallback((saved) => {
-    setSettings({ ...saved, dashboard: { ...DEFAULT_DASHBOARD, ...saved.dashboard } });
+    queryClient.setQueryData(["settings"], saved);
   }, []);
 
   const handlePricingSaved = useCallback(async () => {
     applySavedSettings(await fetchSettings());
     setQuotaRefreshSignal((v) => v + 1);
-    summaryDirtyRef.current = true;
-    if (page === "usage") {
-      await loadSummary({ refresh: true });
-    }
-  }, [applySavedSettings, loadSummary, page]);
+    await queryClient.invalidateQueries({ queryKey: ["usage"], refetchType: "active" });
+    await queryClient.invalidateQueries({ queryKey: ["limits"], refetchType: "active" });
+    await queryClient.invalidateQueries({ queryKey: ["quota-overview"], refetchType: "active" });
+  }, [applySavedSettings]);
 
   const handleSyncSaved = useCallback((saved) => {
     applySavedSettings(saved);
     setQuotaRefreshSignal((v) => v + 1);
-    summaryDirtyRef.current = true;
-    if (page === "usage") {
-      loadSummary({ refresh: false });
-    }
-  }, [applySavedSettings, loadSummary, page]);
+    queryClient.invalidateQueries({ queryKey: ["usage"], refetchType: "active" });
+    queryClient.invalidateQueries({ queryKey: ["usage-meta"], refetchType: "active" });
+  }, [applySavedSettings]);
 
   const moneyCfg = useMemo(() => {
     const currency = settings.currency === "USD" ? "USD" : "CNY";
@@ -425,6 +368,11 @@ export default function App() {
 
   return (
     <div className="mx-auto max-w-[1600px] px-4 py-6 pb-16 sm:px-6 xl:px-8 2xl:max-w-[1760px]">
+      {connectionState === "reconnecting" ? (
+        <p role="status" className="mb-3 text-xs text-muted-foreground">
+          {t("reconnecting")}
+        </p>
+      ) : null}
       <header className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex items-center gap-3">
           <AppLogo size={40} className="shrink-0 rounded-[9px] ring-1 ring-black/10 dark:ring-white/10" />
@@ -559,7 +507,7 @@ export default function App() {
             <Button
               onClick={() => {
                 setQuotaRefreshSignal((value) => value + 1);
-                if (page === "usage") loadSummary({ refresh: true });
+                refreshVisible();
               }}
               disabled={refreshing}
               aria-busy={refreshing}
@@ -584,6 +532,7 @@ export default function App() {
       {/* Keep visited tabs mounted (hidden when inactive) so switching menus is instant with zero refetch. */}
       {visitedPages.has("home") ? (
         <div className={page === "home" ? "page-enter" : "hidden"} aria-hidden={page !== "home" || undefined}>
+          <PageErrorBoundary t={t} resetKey="home">
           <HomePage
             t={t}
             locale={locale}
@@ -593,22 +542,26 @@ export default function App() {
             hiddenTools={settings.dashboard?.hiddenTools || []}
             active={page === "home"}
           />
+          </PageErrorBoundary>
         </div>
       ) : null}
 
       {visitedPages.has("quota") ? (
         <div className={page === "quota" ? "page-enter" : "hidden"} aria-hidden={page !== "quota" || undefined}>
+          <PageErrorBoundary t={t} resetKey="quota">
           <QuotaDetailsPage
             t={t}
             locale={locale}
             onSettingsChanged={applySavedSettings}
             hiddenTools={settings.dashboard?.hiddenTools || []}
           />
+          </PageErrorBoundary>
         </div>
       ) : null}
 
       {visitedPages.has("settings") ? (
         <div className={page === "settings" ? "page-enter" : "hidden"} aria-hidden={page !== "settings" || undefined}>
+          <PageErrorBoundary t={t} resetKey={settingsSection}>
           <SettingsPage
             t={t}
             locale={locale}
@@ -620,33 +573,39 @@ export default function App() {
             onSynced={handleSyncSaved}
             onOpenPage={goPage}
           />
+          </PageErrorBoundary>
         </div>
       ) : null}
 
       {visitedPages.has("mcp") ? (
         <div className={page === "mcp" ? "page-enter" : "hidden"} aria-hidden={page !== "mcp" || undefined}>
+          <PageErrorBoundary t={t} resetKey="mcp">
           <McpPage
             t={t}
             locale={locale}
             settings={settings}
             onOpenSettings={(section) => goPage("settings", { section })}
           />
+          </PageErrorBoundary>
         </div>
       ) : null}
 
       {visitedPages.has("skills") ? (
         <div className={page === "skills" ? "page-enter" : "hidden"} aria-hidden={page !== "skills" || undefined}>
+          <PageErrorBoundary t={t} resetKey="skills">
           <SkillsPage
             t={t}
             locale={locale}
             settings={settings}
             onOpenSettings={(section) => goPage("settings", { section })}
           />
+          </PageErrorBoundary>
         </div>
       ) : null}
 
       {visitedPages.has("sessions") ? (
         <div className={page === "sessions" ? "page-enter" : "hidden"} aria-hidden={page !== "sessions" || undefined}>
+          <PageErrorBoundary t={t} resetKey="sessions">
           <SessionsPage
             t={t}
             locale={locale}
@@ -654,18 +613,20 @@ export default function App() {
             onBackToList={() => goPage("sessions")}
             onOpenSettings={(section) => goPage("settings", { section })}
           />
+          </PageErrorBoundary>
         </div>
       ) : null}
 
       {visitedPages.has("usage") ? (
         <div className={page === "usage" ? "page-enter" : "hidden"} aria-hidden={page !== "usage" || undefined}>
+          <PageErrorBoundary t={t} resetKey="usage">
           <UsageInsightsPage
-            data={data}
+            data={usageMeta}
             settings={settings}
             moneyCfg={moneyCfg}
             locale={locale}
             t={t}
-            loading={loading}
+            loading={usageMetaQuery.isLoading && !usageMeta}
             error={error}
             range={range}
             setRange={setRange}
@@ -685,9 +646,9 @@ export default function App() {
             setWsFilter={setWsFilter}
             setModelFilter={setModelFilter}
             setFilterPrefs={setFilterPrefs}
-            loadSummary={loadSummary}
             active={page === "usage"}
           />
+          </PageErrorBoundary>
         </div>
       ) : null}
 

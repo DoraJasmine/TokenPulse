@@ -1,11 +1,11 @@
-﻿# register-autostart.ps1 — 注册登录自启（doramonitor-daemon + doramonitor-web）
+﻿# register-autostart.ps1 — 注册登录自启（单个 doramonitor-web 进程）
 #
 # - 自动定位安装目录（本脚本位于 <安装目录>\scripts\，全局 npm 安装、
 #   git 克隆、任意盘符均可）
 # - 自动探测 node.exe（便携版 / 系统 PATH）
-# - 生成隐藏窗口启动器（daemon-hidden.vbs / web-hidden.vbs）和
-#   start-doramonitor.bat 到安装目录根
-# - 注册两个「用户登录时」触发的计划任务，无需管理员权限
+# - 生成隐藏窗口启动器 web-hidden.vbs 和 start-doramonitor.bat
+# - 只注册一个「用户登录时」计划任务；采集/同步在 Web 进程的 Worker 里
+# - 注销历史 doramonitor-daemon 任务并删除 daemon-hidden.vbs
 # - 重复执行安全（-Force 覆盖旧任务与旧启动器）
 $ErrorActionPreference = "Stop"
 
@@ -26,11 +26,23 @@ foreach ($Candidate in $Candidates) {
 }
 if (-not $Node) { throw "未找到 Node.js 18+，请先安装支持版本的 Node.js" }
 
+# --- 清理旧的双进程启动器 ---
+$legacyDaemon = Join-Path $InstallDir "daemon-hidden.vbs"
+if (Test-Path $legacyDaemon) {
+  Remove-Item $legacyDaemon -Force
+  Write-Host "已删除遗留 daemon-hidden.vbs" -ForegroundColor Yellow
+}
+try {
+  Unregister-ScheduledTask -TaskName "doramonitor-daemon" -Confirm:$false -ErrorAction Stop
+  Write-Host "已注销遗留计划任务 doramonitor-daemon" -ForegroundColor Yellow
+} catch {
+  # 没有旧任务是正常情况。
+}
+
 # --- 生成隐藏窗口启动器（ASCII + CRLF，与 install-windows.ps1 同款） ---
 $launchers = @(
-  @{ file = "daemon-hidden.vbs"; line = 'CreateObject("Wscript.Shell").Run """{0}"" ""{1}\src\doramonitor.js"" daemon", 0, False' -f $Node, $InstallDir },
-  @{ file = "web-hidden.vbs";    line = ('CreateObject("Wscript.Shell").Run """{0}"" ""{1}\src\server.js"" --host 127.0.0.1 --port 3847 --no-open", 0, True' -f $Node, $InstallDir) + "`r`n" + 'WScript.Quit 1' },
-  @{ file = "start-doramonitor.bat"; line = '@echo off' + "`r`n" + '"' + $Node + '" "' + $InstallDir + '\src\doramonitor.js" daemon --background' + "`r`n" + '"' + $Node + '" "' + $InstallDir + '\src\doramonitor.js" web --background --no-open' }
+  @{ file = "web-hidden.vbs"; line = ('CreateObject("Wscript.Shell").Run """{0}"" ""{1}\src\server.js"" --host 127.0.0.1 --port 3847 --no-open", 0, True' -f $Node, $InstallDir) + "`r`n" + 'WScript.Quit 1' },
+  @{ file = "start-doramonitor.bat"; line = '@echo off' + "`r`n" + '"' + $Node + '" "' + $InstallDir + '\src\doramonitor.js" web --background --no-open' }
 )
 foreach ($l in $launchers) {
   Set-Content -Path (Join-Path $InstallDir $l.file) -Value $l.line -Encoding ASCII
@@ -41,8 +53,7 @@ foreach ($l in $launchers) {
 $wscript = "$env:SystemRoot\System32\wscript.exe"
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $tasks = @{
-  "doramonitor-daemon" = "daemon-hidden.vbs"
-  "doramonitor-web"    = "web-hidden.vbs"
+  "doramonitor-web" = "web-hidden.vbs"
 }
 $failed = @()
 foreach ($name in $tasks.Keys) {
@@ -76,5 +87,5 @@ if ($failed.Count) {
 
 Write-Host ""
 Write-Host "安装目录: $InstallDir" -ForegroundColor Cyan
-Write-Host "下次登录自动启动 daemon + http://127.0.0.1:3847" -ForegroundColor Cyan
-Write-Host "移除自启: powershell -Command ""Unregister-ScheduledTask -TaskName doramonitor-daemon,doramonitor-web -Confirm:`$false""" -ForegroundColor Cyan
+Write-Host "下次登录自动启动 http://127.0.0.1:3847 （单进程，内置后台调度）" -ForegroundColor Cyan
+Write-Host "移除自启: powershell -Command ""Unregister-ScheduledTask -TaskName doramonitor-web -Confirm:`$false""" -ForegroundColor Cyan

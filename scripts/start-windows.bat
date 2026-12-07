@@ -24,13 +24,12 @@ if errorlevel 1 (
 )
 
 call :freepot
-schtasks /run /tn doramonitor-daemon >nul 2>&1
 schtasks /run /tn doramonitor-web >nul 2>&1
 
 echo.
 echo DoraMonitor started under Task Scheduler ^(auto-restart within 1 min^).
 echo   web: http://127.0.0.1:3847
-echo Stop: schtasks /end /tn doramonitor-web ^& schtasks /end /tn doramonitor-daemon
+echo Stop: schtasks /end /tn doramonitor-web
 echo.
 goto :eof
 

@@ -1074,6 +1074,11 @@ function savePeersToCache(peers) {
   }
 }
 
+function peerCacheSig() {
+  const snap = peerCacheSignature(cacheDir());
+  return snap ? snap.sig : "";
+}
+
 function loadCachedPeers() {
   return readPeerDiskCache().peers.slice();
 }
@@ -1476,6 +1481,7 @@ module.exports = {
   recordSyncState,
   savePeersToCache,
   loadCachedPeers,
+  peerCacheSig,
   peerWorkspaceSummaries,
   peerWsIdentityStats,
   readWsSalt,

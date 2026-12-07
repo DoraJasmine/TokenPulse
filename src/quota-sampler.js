@@ -132,7 +132,7 @@ function ensureCodexBackfill(home, root) {
   return count;
 }
 
-function startQuotaSampler(cliHome, { intervalMs = 60_000, root, deferToDaemon = false } = {}) {
+function startQuotaSampler(cliHome, { intervalMs = 60_000, root, deferToDaemon = false, onSampled = null } = {}) {
   let running = false;
   const sample = async () => {
     if (running || (deferToDaemon && isDaemonRunning())) return;
@@ -164,6 +164,13 @@ function startQuotaSampler(cliHome, { intervalMs = 60_000, root, deferToDaemon =
         maybeRunScheduledEstimation(root, { calculate: (target) => runScheduledCalculation(target, root) });
       } catch {
         // Best-effort; the next tick retries.
+      }
+      if (typeof onSampled === "function") {
+        try {
+          onSampled();
+        } catch {
+          /* ignore listener error */
+        }
       }
     } catch {
       // Existing quota endpoints expose errors; background sampling stays best-effort.

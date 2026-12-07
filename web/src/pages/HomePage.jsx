@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ProviderAreaChart } from "@/components/usage/ProviderAreaChart";
 import { ShareBar } from "@/components/usage/ShareBar";
 import { ProviderMark } from "@/components/usage/ProviderMark";
@@ -53,32 +54,6 @@ const METRICS = [
   { value: "limits", labelKey: "homeMetricLimits" },
 ];
 
-/** In-memory caches survive metric tab switches within the SPA session. */
-const usageQueryCache = new Map(); // key -> payload
-const LIMITS_CACHE_TTL_MS = 60_000;
-let limitsCache = { at: 0, entries: null, inflight: null };
-
-function usageCacheKey({ range, tool, device }) {
-  return `${range}|${tool}|${device}`;
-}
-
-async function loadLimitsEntries(t) {
-  const now = Date.now();
-  if (limitsCache.entries && now - limitsCache.at < LIMITS_CACHE_TTL_MS) {
-    return limitsCache.entries;
-  }
-  if (limitsCache.inflight) return limitsCache.inflight;
-  limitsCache.inflight = (async () => {
-    const rows = await loadQuotaLiteOverview({ t, accountLimit: 4, includeHint: true });
-    limitsCache = { at: Date.now(), entries: rows, inflight: null };
-    return rows;
-  })().catch((err) => {
-    limitsCache.inflight = null;
-    throw err;
-  });
-  return limitsCache.inflight;
-}
-
 function prefsFromShared(shared) {
   return {
     metric: shared.homeMetric || "tokens",
@@ -98,15 +73,6 @@ export function HomePage({
   active = true,
 }) {
   const [prefs, setPrefs] = useState(() => prefsFromShared(loadFilterPrefs()));
-  const [toolsMeta, setToolsMeta] = useState(null);
-  const [data, setData] = useState(null);
-  const [dataKey, setDataKey] = useState(null);
-  const [fetchError, setFetchError] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const seq = useRef(0);
-  const lastFetchedSig = useRef(null);
-  const lastLimitsSig = useRef(null);
-  const [pendingKey, setPendingKey] = useState(null);
 
   useEffect(() => subscribeFilterPrefs((shared) => setPrefs(prefsFromShared(shared))), []);
 
@@ -120,41 +86,21 @@ export function HomePage({
     setPrefs(prefsFromShared(shared));
   };
 
-  // 轻量元数据:工具列表(含官方色) + 设备列表(本机 + 同步对端)
-  useEffect(() => {
-    let active = true;
-    fetchTools()
-      .then((d) => {
-        if (active) {
-          setToolsMeta({
-            tools: d.tools || [],
-            devices: d.devices || [],
-            peers: d.peers || [],
-          });
-        }
-      })
-      .catch(() => {
-        if (active) setToolsMeta({ tools: [], devices: [], peers: [] });
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const toolsQuery = useQuery({
+    queryKey: ["tools"],
+    queryFn: ({ signal }) => fetchTools({ signal }),
+    enabled: active,
+  });
+  const toolsMeta = toolsQuery.data
+    ? {
+        tools: toolsQuery.data.tools || [],
+        devices: toolsQuery.data.devices || [],
+        peers: toolsQuery.data.peers || [],
+      }
+    : null;
 
   const isLimits = prefs.metric === "limits";
   const resolution = prefs.range === "24h" || prefs.range === "today" ? "hour" : "day";
-
-  // Prefetch limits in background once (or on explicit refresh), not on every tab switch.
-  useEffect(() => {
-    if (!active) return;
-    if (lastLimitsSig.current === quotaRefreshSignal && limitsCache.entries) return;
-    if (quotaRefreshSignal > 0 && lastLimitsSig.current !== null && lastLimitsSig.current !== quotaRefreshSignal) {
-      limitsCache = { at: 0, entries: null, inflight: null };
-      usageQueryCache.clear();
-    }
-    lastLimitsSig.current = quotaRefreshSignal;
-    loadLimitsEntries().catch(() => {});
-  }, [active, quotaRefreshSignal]);
 
   const registryToolIds = useMemo(
     () => (toolsMeta?.tools || []).map((x) => x.id).filter(Boolean),
@@ -187,13 +133,21 @@ export function HomePage({
       }).params,
     [prefs.range, prefs.devices, hiddenTools, registryToolIds]
   );
+  const usageResult = useQuery({
+    queryKey: ["usage", "query", usageParams],
+    queryFn: ({ signal }) => fetchUsageQuery(usageParams, { signal }),
+    enabled: active && !isLimits,
+    placeholderData: keepPreviousData,
+  });
+  const data = usageResult.data ?? null;
+  const dataKey = usageResult.isPlaceholderData ? null : facetKey(usageParams);
+  const loading = !isLimits && usageResult.isLoading;
+  const fetchError = usageResult.error ? usageResult.error.message || t("usageFetchFailed") : null;
   const toolFacet = useFacetUsage({
-    enabled: active,
+    enabled: active && !isLimits,
     params: toolFacetParams,
     fallback: data,
     fallbackKey: dataKey,
-    pendingKey,
-    refreshKey: quotaRefreshSignal,
   });
   const visibleToolMeta = useMemo(
     () =>
@@ -208,51 +162,6 @@ export function HomePage({
     const next = pruneHiddenToolSelection(prefs.tools, hiddenTools, visibilityDevice);
     if (next.length !== (prefs.tools || []).length) setPref({ tools: next });
   }, [hiddenTools, visibilityDevice, prefs.tools, multiDevice]);
-
-  // cost ↔ token is display-only; only range/tool/device or explicit refresh hits the API.
-  const usageKey = usageCacheKey(usageParams);
-  const mainFacetKey = facetKey(usageParams);
-  const usageFetchSig = `${usageKey}|${quotaRefreshSignal}`;
-  useEffect(() => {
-    if (!active || isLimits) return undefined;
-    const cached = usageQueryCache.get(usageKey);
-    if (cached) {
-      setData(cached);
-      setDataKey(mainFacetKey);
-      setLoading(false);
-    }
-    if (lastFetchedSig.current === usageFetchSig && cached) {
-      return undefined;
-    }
-    if (!cached) {
-      // Keep previous payload visible (soft load) instead of blanking the page.
-      setLoading(true);
-    }
-    const s = ++seq.current;
-    setPendingKey(mainFacetKey);
-    setFetchError(null);
-    fetchUsageQuery(usageParams)
-      .then((d) => {
-        usageQueryCache.set(usageKey, d);
-        lastFetchedSig.current = usageFetchSig;
-        if (seq.current !== s) return;
-        setData(d);
-        setDataKey(mainFacetKey);
-        setFetchError(null);
-        setLoading(false);
-      })
-      .catch((e) => {
-        if (seq.current !== s) return;
-        if (!cached) setData(null);
-        setFetchError(e?.message || t("usageFetchFailed"));
-        setLoading(false);
-      })
-      .finally(() => {
-        if (seq.current === s) setPendingKey(null);
-      });
-    return undefined;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, isLimits, usageFetchSig]);
 
   const money = useMemo(
     () => ({
@@ -726,34 +635,16 @@ function Metric({ label, value }) {
 /* ------------------------------------------------------------------ */
 
 function LimitsSection({ t, toolsMeta, quotaRefreshSignal, hiddenQuotaCards = [], hiddenTools = [], visibilityDevice = "local", active = true }) {
-  const [liveRows, setLiveRows] = useState(() => limitsCache.entries);
-  const [error, setError] = useState(null);
-  const seq = useRef(0);
-  const lastLoadedSig = useRef(null);
   const [, setTick] = useState(0);
-
-  useEffect(() => {
-    if (!active) return undefined;
-    if (lastLoadedSig.current === quotaRefreshSignal && limitsCache.entries) {
-      setLiveRows(limitsCache.entries);
-      return undefined;
-    }
-    const s = ++seq.current;
-    let activeReq = true;
-    setError(null);
-    if (limitsCache.entries) setLiveRows(limitsCache.entries);
-    loadLimitsEntries(t)
-      .then((rows) => {
-        lastLoadedSig.current = quotaRefreshSignal;
-        if (activeReq && seq.current === s) setLiveRows(rows);
-      })
-      .catch((e) => {
-        if (activeReq && seq.current === s) setError(e?.message || String(e));
-      });
-    return () => {
-      activeReq = false;
-    };
-  }, [active, quotaRefreshSignal, t]);
+  const limitsQuery = useQuery({
+    queryKey: ["limits", quotaRefreshSignal],
+    queryFn: () => loadQuotaLiteOverview({ t, accountLimit: 4, includeHint: true }),
+    enabled: active,
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+  });
+  const liveRows = limitsQuery.data ?? null;
+  const error = limitsQuery.error ? limitsQuery.error.message || String(limitsQuery.error) : null;
 
   useEffect(() => {
     if (!active) return undefined;
