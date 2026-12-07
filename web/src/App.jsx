@@ -284,8 +284,12 @@ export default function App() {
     setError(null);
     const started = Date.now();
     try {
-      await fetchUsageMeta({ refresh: true });
-      await queryClient.invalidateQueries({ refetchType: "active" });
+      const freshMeta = await fetchUsageMeta({ refresh: true });
+      queryClient.setQueryData(["usage-meta"], freshMeta);
+      await queryClient.invalidateQueries({
+        refetchType: "active",
+        predicate: (q) => q.queryKey[0] !== "usage-meta",
+      });
     } catch (e) {
       setError(e.data?.message || e.message || t("homeInvalid"));
     } finally {

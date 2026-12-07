@@ -69,10 +69,11 @@ test("embedded scheduler defers to a running daemon", async () => {
   }
 });
 
-test("worker scheduler reports ready and stops", async () => {
+test("worker scheduler reports ready, awaits triggerScan, and stops", async () => {
   const events = [];
   const ctl = startEmbeddedScheduler({
     useWorker: true,
+    deferToDaemon: false,
     onEvent: (msg) => events.push(msg),
   });
   try {
@@ -87,6 +88,9 @@ test("worker scheduler reports ready and stops", async () => {
       }, 30);
     });
     assert.equal(ready, true);
+    const done = await ctl.triggerScan(true);
+    assert.equal(done?.type, "scan-done");
+    assert.ok(events.some((msg) => msg.type === "data-updated" && msg.kind === "collect"));
   } finally {
     ctl.stop();
   }

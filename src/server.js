@@ -2274,6 +2274,34 @@ function startWorkerScheduler({ home, statusFile, deferToDaemon, onEvent }) {
   let restartTimer = null;
   let backoffIdx = 0;
   const backoffs = [2000, 5000, 15000];
+  let nextRpcId = 1;
+  const pendingRpc = new Map();
+  const settlePendingRpc = (result = null) => {
+    for (const entry of pendingRpc.values()) {
+      clearTimeout(entry.timer);
+      entry.resolve(result);
+    }
+    pendingRpc.clear();
+  };
+  const sendRpc = (type, extra) => {
+    if (!worker || stopped) return null;
+    const reqId = `rpc-${nextRpcId++}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingRpc.delete(reqId);
+        resolve(null);
+      }, 60_000);
+      if (typeof timer.unref === "function") timer.unref();
+      pendingRpc.set(reqId, { resolve, timer });
+      try {
+        worker.postMessage({ type, reqId, ...extra });
+      } catch {
+        clearTimeout(timer);
+        pendingRpc.delete(reqId);
+        resolve(null);
+      }
+    });
+  };
   schedulerHealth.useWorker = true;
 
   const controller = {
@@ -2284,6 +2312,7 @@ function startWorkerScheduler({ home, statusFile, deferToDaemon, onEvent }) {
       if (restartTimer) clearTimeout(restartTimer);
       restartTimer = null;
       schedulerHealth.workerAlive = false;
+      settlePendingRpc(null);
       if (worker) {
         try {
           worker.postMessage({ type: "stop" });
@@ -2296,22 +2325,12 @@ function startWorkerScheduler({ home, statusFile, deferToDaemon, onEvent }) {
       if (activeScheduler === controller) activeScheduler = null;
     },
     triggerScan(force = false) {
-      if (worker) {
-        try {
-          worker.postMessage({ type: "trigger-scan", force: Boolean(force) });
-        } catch {
-          /* ignore */
-        }
-      }
+      const p = sendRpc("trigger-scan", { force: Boolean(force) });
+      if (p) return p;
+      return force && !stopped ? collectSingleFlight().catch(() => null) : Promise.resolve(null);
     },
     triggerSync(force = true) {
-      if (worker) {
-        try {
-          worker.postMessage({ type: "trigger-sync", force: force !== false });
-        } catch {
-          /* ignore */
-        }
-      }
+      return sendRpc("trigger-sync", { force: force !== false }) || Promise.resolve(null);
     },
   };
 
@@ -2334,6 +2353,14 @@ function startWorkerScheduler({ home, statusFile, deferToDaemon, onEvent }) {
     worker.on("message", (msg) => {
       if (msg && msg.type === "worker-ready") backoffIdx = 0;
       noteSchedulerEvent(msg);
+      if (msg && (msg.type === "scan-done" || msg.type === "sync-done") && msg.reqId) {
+        const entry = pendingRpc.get(msg.reqId);
+        if (entry) {
+          clearTimeout(entry.timer);
+          pendingRpc.delete(msg.reqId);
+          entry.resolve(msg);
+        }
+      }
       if (onEvent) onEvent(msg);
     });
     worker.on("error", (err) => {
@@ -2343,6 +2370,7 @@ function startWorkerScheduler({ home, statusFile, deferToDaemon, onEvent }) {
     worker.on("exit", (code) => {
       schedulerHealth.workerAlive = false;
       worker = null;
+      settlePendingRpc(null);
       if (stopped) return;
       const delay = backoffs[Math.min(backoffIdx, backoffs.length - 1)];
       backoffIdx += 1;

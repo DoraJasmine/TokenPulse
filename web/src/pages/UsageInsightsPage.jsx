@@ -2,35 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
 import { FolderOpen } from "@/components/icons";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ProviderAreaChart } from "@/components/usage/ProviderAreaChart";
 import { Heatmap } from "@/components/Heatmap";
-import { fmtInt, fmtPct, fmtTime, fmtTokens, fmtMoney, fmtCredits, fmtSpeed, fmtTtft } from "@/format";
-import { fill } from "@/i18n";
+import { fmtTime } from "@/format";
 import {
   fetchPeerWorkspaces,
   fetchUsageQuery,
@@ -68,11 +44,8 @@ import {
 } from "@/lib/time-range";
 import { UsageFilterBar } from "@/components/usage/UsageFilterBar";
 import { patchFilterPrefs } from "@/lib/filter-prefs";
-import { modelLabel } from "@/lib/labels";
-import { isTtftApprox, rowTtftApprox, showCacheAssumed, showRequestsUnknown } from "@/lib/cursor-notes";
 
 const RANGE_KEYS = RANGE_PRESETS;
-const PAGE_SIZE_OPTIONS = [20, 50, 100];
 /** 热力图固定展示的天数：不受顶部筛选影响，类 GitHub 活动图 */
 const HEATMAP_DAYS = 90;
 
@@ -110,16 +83,10 @@ export function UsageInsightsPage({
 }) {
   const [aliases, setAliases] = useState({});
   const aliasesLoadedRef = useRef(false);
-  const lastDaySigRef = useRef(null);
-  const lastPeerSigRef = useRef(null);
   const [dayFilter, setDayFilter] = useState(null);
-  const [dayUsageData, setDayUsageData] = useState(null);
   const [modelDetail, setModelDetail] = useState(null);
-  const [recentPage, setRecentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState(null);
-  const [peerWs, setPeerWs] = useState(null);
   const [trendDim, setTrendDim] = useState(() => {
     const raw = localStorage.getItem("kcd_trend_dim");
     return raw === "tool" || raw === "model" ? raw : "model";
@@ -175,7 +142,6 @@ export function UsageInsightsPage({
     [customRangeSpec, range]
   );
   const customBounds = customRangeSpec ? rangeParams : null;
-  const rangeKey = customRangeSpec ? `custom:${customRangeSpec.from}:${customRangeSpec.to}` : range;
 
   // `tool` comes from App's QuerySpec (buildUsageQueryParams); do not re-project.
   const visibilityDevice = visibilityDeviceId(devicesSel);
@@ -215,7 +181,6 @@ export function UsageInsightsPage({
     [rangeParams, effectiveTool, wsFilter, modelFilter, device]
   );
   const mainTargetKey = facetKey(mainParams);
-  const mainUsageSig = `${mainTargetKey}|${data?.scannedAt ?? ""}`;
 
   const mainQuery = useQuery({
     queryKey: ["usage", "query", { ...mainParams, perRange: 1 }],
@@ -229,70 +194,53 @@ export function UsageInsightsPage({
   const usageError = mainQuery.error ? mainQuery.error.message || String(mainQuery.error) : null;
   const pendingMainKey = mainQuery.isFetching ? mainTargetKey : null;
 
-  const daySig = `${dayFilter || ""}|${rangeKey}|${effectiveTool}|${device}|${wsFilter}|${modelFilter}|${data?.scannedAt ?? ""}`;
-  const dayUsageSeq = useRef(0);
-  useEffect(() => {
-    if (!active) return undefined;
-    if (!insightsActive || !dayFilter) {
-      setDayUsageData(null);
-      lastDaySigRef.current = null;
-      return undefined;
-    }
-    if (lastDaySigRef.current === daySig) return undefined;
-    const seq = ++dayUsageSeq.current;
-    fetchUsageQuery({
+  const dayQueryParams = useMemo(
+    () => ({
       day: dayFilter,
       ...(customBounds || {}),
       tool: effectiveTool,
       workspace: wsFilter,
       model: modelFilter,
       device,
-    })
-      .then((d) => {
-        if (seq === dayUsageSeq.current) {
-          lastDaySigRef.current = daySig;
-          setDayUsageData(d);
-        }
-      })
-      .catch(() => {
-        if (seq === dayUsageSeq.current) {
-          lastDaySigRef.current = null;
-          setDayUsageData(null);
-        }
-      });
-    return undefined;
-  }, [active, insightsActive, dayFilter, daySig]);
+    }),
+    [dayFilter, customBounds, effectiveTool, wsFilter, modelFilter, device]
+  );
+  const dayQuery = useQuery({
+    queryKey: ["usage", "query", "day", dayQueryParams],
+    queryFn: ({ signal }) => fetchUsageQuery(dayQueryParams, { signal }),
+    enabled: active && insightsActive && Boolean(dayFilter),
+    placeholderData: keepPreviousData,
+  });
+  const dayUsageData = dayFilter ? (dayQuery.data ?? null) : null;
 
   // 区间本身变化（含自定义起止/「跟随当前」开关）时清掉单日下钻；跟随当前时的 to 滚动不算变化。
   const rangeIdentity = range === "custom" ? `custom:${customFrom}:${customTo}:${liveEnd}` : range;
   useEffect(() => {
     setDayFilter(null);
-    setRecentPage(1);
   }, [rangeIdentity, effectiveTool, device, modelFilter]);
 
-  const peerSig = `${peerDeviceParam}|${effectiveTool}|${peerFetchRange}|${rangeKey}|${data?.scannedAt ?? ""}`;
-  useEffect(() => {
-    if (!active) return undefined;
-    if (!storeEnabled || !hasPeers || (!mergedDeviceView && device === "local")) {
-      setPeerWs(null);
-      lastPeerSigRef.current = null;
-      return undefined;
-    }
-    if (lastPeerSigRef.current === peerSig) return undefined;
-    let alive = true;
-    fetchPeerWorkspaces(peerDeviceParam, effectiveTool, peerFetchRange, customBounds || {})
-      .then((d) => {
-        if (alive) {
-          lastPeerSigRef.current = peerSig;
-          setPeerWs(d.rows || []);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, storeEnabled, hasPeers, mergedDeviceView, device, peerSig]);
+  const peerWsEnabled = Boolean(active && storeEnabled && hasPeers && (mergedDeviceView || device !== "local"));
+  const peerWsParams = useMemo(
+    () => ({
+      device: peerDeviceParam,
+      tool: effectiveTool,
+      range: peerFetchRange,
+      ...(customBounds ? { from: customBounds.from, to: customBounds.to } : {}),
+    }),
+    [peerDeviceParam, effectiveTool, peerFetchRange, customBounds]
+  );
+  const peerWsQuery = useQuery({
+    queryKey: ["usage", "peer-workspaces", peerWsParams],
+    queryFn: ({ signal }) =>
+      fetchPeerWorkspaces(peerWsParams.device, peerWsParams.tool, peerWsParams.range, {
+        from: peerWsParams.from,
+        to: peerWsParams.to,
+        signal,
+      }),
+    enabled: peerWsEnabled,
+    placeholderData: keepPreviousData,
+  });
+  const peerWs = peerWsEnabled ? (peerWsQuery.data?.rows ?? null) : null;
 
   // Filter-menu facets: each menu's usage numbers ignore its OWN selection (so
   // picking one tool/workspace/model never hides the others' usage) and stay
@@ -388,10 +336,7 @@ export function UsageInsightsPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wsFacet, peerRows, device, mergedDeviceView]);
 
-  const stats = data?.stats || { daily: [], models: [], recent: [] };
-  const meta = data?.meta || {};
   const insightHeatDays = Math.min(chartDaysForRange(range, customRangeSpec), CHART_MAX_DAYS);
-  const insightRange = insightHeatDays <= 7 ? "7d" : "30d";
   // 趋势窗口的最后一天：自定义区间用其结束时刻（可能早于今天），预设用当前时刻。
   const heatEndMs = useMemo(
     () =>
@@ -459,8 +404,8 @@ export function UsageInsightsPage({
       }));
       return built;
     }
-    return data?.heatmaps?.[insightRange] || data?.heatmap || null;
-  }, [heatmapData, insightRange, data?.heatmaps, data?.heatmap, settings.currency, settings.fxRate]);
+    return null;
+  }, [heatmapData, settings.currency, settings.fxRate]);
 
   const dailyTrend = (usageData?.daily?.length
     ? {
@@ -469,8 +414,7 @@ export function UsageInsightsPage({
       }
     : null)
     || peerDailyTrend
-    || data?.dailyTrends?.[insightRange]
-    || stats;
+    || { daily: [], dailyByModel: null };
 
   const insightTrendChart = useMemo(() => {
     const hourlyRange =
@@ -553,9 +497,6 @@ export function UsageInsightsPage({
     };
   }, [dailyTrend, usageData, trendDim, insightHeatDays, heatEndMs, range, customRangeSpec, t, hiddenTools, visibilityDevice, multiDevice]);
 
-  const allModels = data?.allModels || [];
-  const allModelCount = data?.allModelCount ?? allModels.length;
-  const rangeModelCount = (stats.models || []).length;
   const toolsList = data?.tools || [];
   const peerToolSet = useMemo(() => new Set(data?.peerTools || []), [data?.peerTools]);
   const availableTools = useMemo(() => {
@@ -563,23 +504,15 @@ export function UsageInsightsPage({
     if (multiDevice) return base;
     return filterVisibleTools(base, hiddenTools, visibilityDevice);
   }, [toolsList, peerToolSet, hiddenTools, visibilityDevice, multiDevice]);
-  const byTool = useMemo(
-    () => filterVisibleToolRows(data?.byTool || [], hiddenTools, { deviceId: visibilityDevice, multiDevice }),
-    [data?.byTool, hiddenTools, visibilityDevice, multiDevice]
-  );
   const visibleUsageTools = useMemo(() => {
-    const rows = dayFilter
-      ? dayUsageData?.tools || []
-      : wsActive || peerSelected
-        ? usageData?.tools || []
-        : usageData?.tools || data?.byTool || [];
+    const rows = dayFilter ? dayUsageData?.tools || [] : usageData?.tools || [];
     return filterVisibleToolRows(rows, hiddenTools, { deviceId: visibilityDevice, multiDevice });
-  }, [dayFilter, dayUsageData, wsActive, peerSelected, usageData, data?.byTool, hiddenTools, visibilityDevice, multiDevice]);
+  }, [dayFilter, dayUsageData, usageData, hiddenTools, visibilityDevice, multiDevice]);
 
   // 汇总面板数据：跟随洞察页顶部筛选（时间/工具/设备/工作区/模型），不随单击日期下钻。
-  // usageData.tools 的费用是 costCny，需按展示币种换算；旧版 data.byTool 已换算。
+  // usageData.tools 的费用是 costCny，需按展示币种换算。
   const insightSummary = useMemo(() => {
-    const srcRows = usageData?.tools?.length ? usageData.tools : data?.byTool || [];
+    const srcRows = usageData?.tools || [];
     const rows = filterVisibleToolRows(srcRows, hiddenTools, { deviceId: visibilityDevice, multiDevice }).map((r) => {
       const fromUsage = r.costCny != null && r.cost == null;
       const fx = Number(settings.fxRate) || 6.67;
@@ -593,9 +526,9 @@ export function UsageInsightsPage({
           : r.cost || 0,
       };
     });
-    const sessions = usageData?.sessions || data?.sessions || { total: 0, byTool: {} };
+    const sessions = usageData?.sessions || { total: 0, byTool: {} };
     return { rows, sessions };
-  }, [usageData, data?.byTool, data?.sessions, hiddenTools, visibilityDevice, multiDevice, settings.currency, settings.fxRate]);
+  }, [usageData, hiddenTools, visibilityDevice, multiDevice, settings.currency, settings.fxRate]);
   const devices = data?.devices || [];
   const syncInfo = {
     ...(data?.sync || { enabled: false }),
@@ -612,7 +545,7 @@ export function UsageInsightsPage({
   const cursorVisible =
     toolsSel.includes("cursor") ||
     ((toolsSel.length === 0 || toolsSel.includes("all")) &&
-      (usageData?.tools || data?.byTool || []).some(
+      (usageData?.tools || []).some(
         (x) => (x.tool || x.id) === "cursor" && (x.totalTokens || 0) > 0
       ));
   const toolNote = activeTool?.creditsOnly
@@ -644,19 +577,12 @@ export function UsageInsightsPage({
 
   const modelOptions = useMemo(() => {
     const set = new Set();
-    const add = (m) => {
+    for (const m of modelFacet?.models || usageData?.models || []) {
       const id = m?.modelResolved || m?.model;
       if (id) set.add(id);
-    };
-    if (allModels.length) {
-      for (const m of allModels) add(m);
-    } else {
-      for (const m of stats.models || []) add(m);
-      for (const r of stats.recent || []) add(r);
     }
-    for (const m of modelFacet?.models || usageData?.models || []) add(m);
     return [...set].sort((a, b) => a.localeCompare(b));
-  }, [allModels, stats.models, stats.recent, usageData?.models, modelFacet?.models]);
+  }, [usageData?.models, modelFacet?.models]);
 
   const openModelHistory = (rowOrId) => {
     const row = typeof rowOrId === "object" && rowOrId ? rowOrId : null;
@@ -674,7 +600,6 @@ export function UsageInsightsPage({
     }
     setRange("all");
     setModelFilter(resolved || modelId || "all");
-    setRecentPage(1);
   };
 
   const wsOptions = useMemo(() => {
@@ -683,7 +608,7 @@ export function UsageInsightsPage({
       : (() => {
           const seen = new Set();
           const out = [];
-          for (const w of [...panelWorkspaces, ...(data?.storeWorkspaces || []), ...peerRows]) {
+          for (const w of [...panelWorkspaces, ...peerRows]) {
             if (!w?.workspaceKey || seen.has(w.workspaceKey)) continue;
             seen.add(w.workspaceKey);
             out.push(w);
@@ -707,25 +632,15 @@ export function UsageInsightsPage({
                 : null,
               scope: "peer",
             }
-          : (data?.storeWorkspaces || []).find((w) => w.workspaceKey === key)
-            || { workspaceKey: key, workspaceName: key, scope: "local" }
+          : { workspaceKey: key, workspaceName: key, scope: "local" }
       );
     }
     return out;
-  }, [device, mergedDeviceView, peerRows, panelWorkspaces, peerWs, data?.storeWorkspaces, workspacesSel, t]);
+  }, [device, mergedDeviceView, peerRows, panelWorkspaces, peerWs, workspacesSel, t]);
 
   const wsName = (key) => aliases[key] || wsOptions.find((w) => w.workspaceKey === key)?.workspaceName || key;
 
-  const visibleModels = useMemo(() => {
-    // Prefer usageQuery models whenever the store path has loaded — keeps tools/charts/CSV aligned.
-    if (storeEnabled && usageData?.models) return usageData.models;
-    if (wsActive || peerSelected) return usageData?.models || [];
-    const rows = stats.models || [];
-    if (!modelActive) return rows;
-    return rows.filter(
-      (m) => modelsSel.includes(m.model) || modelsSel.includes(m.modelResolved)
-    );
-  }, [storeEnabled, usageData, wsActive, peerSelected, stats.models, modelActive, modelsSel]);
+  const visibleModels = useMemo(() => usageData?.models || [], [usageData]);
 
   const exportModelsCsv = () => {
     const rows = visibleModels;
@@ -765,27 +680,6 @@ export function UsageInsightsPage({
     );
   };
 
-  const filteredRecent = useMemo(() => {
-    const list = stats.recent || [];
-    if (modelFilter === "all") return list;
-    const selected = new Set(String(modelFilter).split(",").map((s) => s.trim()).filter(Boolean));
-    if (!selected.size) return list;
-    return list.filter(
-      (r) => selected.has(r.model) || selected.has(r.modelResolved) || selected.has(r.modelDisplay)
-    );
-  }, [stats.recent, modelFilter]);
-
-  const recentPages = Math.max(1, Math.ceil(filteredRecent.length / pageSize));
-  const safePage = Math.min(recentPage, recentPages);
-  const pageSlice = useMemo(() => {
-    const start = (safePage - 1) * pageSize;
-    return filteredRecent.slice(start, start + pageSize);
-  }, [filteredRecent, safePage, pageSize]);
-
-  useEffect(() => {
-    if (recentPage > recentPages) setRecentPage(recentPages);
-  }, [recentPage, recentPages]);
-
   const displayError = error || usageError;
 
   return (
@@ -817,10 +711,8 @@ export function UsageInsightsPage({
         modelsSel={modelsSel}
         setFilterPrefs={setFilterPrefs}
         availableTools={availableTools}
-        byTool={byTool}
         usageTools={toolFacet?.tools}
         usageModels={modelFacet?.models}
-        statsModels={stats.models}
         modelOptions={modelOptions}
         devices={devices}
         syncInfo={syncInfo}
@@ -991,170 +883,6 @@ export function UsageInsightsPage({
         </Card>
       </div>
 
-      {/* 无行存时的旧模型表（有行存时改用下方 InsightTables） */}
-      {!storeEnabled ? (
-      <div className="mb-5">
-        <Card>
-          <CardHeader className="space-y-2">
-            <div className="flex flex-row items-start justify-between gap-2">
-              <div>
-                <CardTitle>{t("modelStats")}</CardTitle>
-                <CardDescription className="mt-1">
-                  {fill(t("modelsInRange"), { n: rangeModelCount })}
-                  {allModelCount > rangeModelCount
-                    ? ` · ${fill(t("modelsAllTime"), { n: allModelCount })}`
-                    : ""}
-                  {" · "}
-                  {rangeDisplayLabel}
-                </CardDescription>
-              </div>
-              {range !== "all" && allModelCount > rangeModelCount ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setRange("all")}
-                >
-                  {t("viewAllHistory")}
-                </Button>
-              ) : null}
-            </div>
-          </CardHeader>
-          <CardContent className="px-0 pb-2">
-            <div className="max-h-[360px] overflow-auto thin-scroll">
-              <Table>
-                <TableHeader className="sticky top-0 z-10 bg-card">
-                  <TableRow>
-                    <TableHead>{t("model")}</TableHead>
-                    {showToolColumn ? <TableHead>{t("tool")}</TableHead> : null}
-                    <TableHead className="text-right">{t("requests")}</TableHead>
-                    <TableHead className="text-right">{t("tokens")}</TableHead>
-                    <TableHead className="text-right" title={t("avgSpeedHint")}>
-                      {t("avgSpeed")}
-                      <span className="ml-1 text-[10px] font-normal text-muted-foreground">{t("speedUnit")}</span>
-                    </TableHead>
-                    <TableHead className="text-right" title={t("avgTtftHint")}>{t("avgTtft")}</TableHead>
-                    <TableHead className="text-right">{t("cacheHitRate")}</TableHead>
-                    <TableHead className="text-right">{t("cost")}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {(stats.models || []).length === 0 ? (
-                    <TableRow>
-                      <TableCell
-                        colSpan={showToolColumn ? 8 : 7}
-                        className="text-center text-muted-foreground"
-                      >
-                        {t("noData")}
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    (stats.models || []).map((m) => {
-                      const viaTools = m.tools?.length ? m.tools : m.tool ? [m.tool] : [];
-                      return (
-                      <TableRow
-                        key={m.modelResolved || `${m.tool}-${m.model}`}
-                        className="cursor-pointer"
-                        tabIndex={0}
-                        role="button"
-                        aria-label={fill(t("viewModelHistory"), { model: modelLabel(m) })}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            openModelHistory(m);
-                          }
-                        }}
-                        onClick={() => openModelHistory(m)}
-                      >
-                        <TableCell className="max-w-[240px]">
-                          <div className="flex min-w-0 flex-col gap-1">
-                            <span
-                              className="truncate font-medium"
-                              title={m.model}
-                            >
-                              {modelLabel(m)}
-                            </span>
-                            <div className="flex flex-wrap items-center gap-1">
-                              {m.modelDisplay && m.modelDisplay !== m.model ? (
-                                <span className="truncate text-[11px] text-muted-foreground">
-                                  {m.model}
-                                </span>
-                              ) : null}
-                              {m.costEstimated ? (
-                                <Badge variant="warn">{t("estimated")}</Badge>
-                              ) : m.priceId ? (
-                                <Badge variant="success">{t("official")}</Badge>
-                              ) : null}
-                            </div>
-                          </div>
-                        </TableCell>
-                        {showToolColumn ? (
-                          <TableCell>
-                            <span className="inline-flex flex-wrap items-center gap-2">
-                              {viaTools.map((tid) => {
-                                const meta = toolById.get(tid);
-                                return (
-                                  <span
-                                    key={tid}
-                                    className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground"
-                                    title={meta?.label || tid}
-                                  >
-                                    <span
-                                      className="inline-block h-1.5 w-1.5 rounded-full"
-                                      style={{ backgroundColor: meta?.color }}
-                                      aria-hidden
-                                    />
-                                    {meta?.label || tid}
-                                  </span>
-                                );
-                              })}
-                            </span>
-                          </TableCell>
-                        ) : null}
-                        <TableCell
-                          className="text-right num"
-                          title={showRequestsUnknown(m) ? t("cursorNoRequestsHint") : undefined}
-                        >
-                          {fmtInt(m.requests, locale)}
-                          {showRequestsUnknown(m) ? (
-                            <span className="ml-1 text-[10px] text-muted-foreground">
-                              {t("cursorNoRequestsNote")}
-                            </span>
-                          ) : null}
-                        </TableCell>
-                        <TableCell className="text-right num">
-                          {fmtTokens(m.totalTokens)}
-                        </TableCell>
-                        <TableCell className="text-right num" title={t("avgSpeedHint")}>
-                          {fmtSpeed(m.avgSpeed)}
-                        </TableCell>
-                        <TableCell className="text-right num" title={t("avgTtftHint")}>
-                          {fmtTtft(m.avgTtft, { approx: rowTtftApprox(m) })}
-                        </TableCell>
-                        <TableCell className="text-right num">
-                          {fmtPct(m.cacheHitRate)}
-                          {showCacheAssumed(m) ? (
-                            <span className="ml-1 text-[10px] text-muted-foreground">
-                              {t("homeCursorCacheAssumed")}
-                            </span>
-                          ) : null}
-                        </TableCell>
-                        <TableCell className="text-right num">
-                          {m.credits > 0
-                            ? `${fmtCredits(m.credits)} cr`
-                            : fmtMoney(m.cost, moneyCfg)}
-                        </TableCell>
-                      </TableRow>
-                      );
-                    })
-                  )}
-                </TableBody>
-              </Table>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-      ) : null}
-
       {/* 请求日志 / 工具 / 模型 切换卡 */}
       {storeEnabled ? (
         <InsightTables
@@ -1179,297 +907,13 @@ export function UsageInsightsPage({
           }
           onSelectModel={openModelHistory}
         />
-      ) : null}
-
-      {/* All-time model roster (only on the legacy no-store path) */}
-      {!storeEnabled && allModels.length > 0 && range !== "all" ? (
+      ) : (
         <Card className="mb-5">
-          <CardHeader>
-            <CardTitle>{t("allModelsTitle")}</CardTitle>
-            <CardDescription>{t("allModelsHint")}</CardDescription>
-          </CardHeader>
-          <CardContent className="px-0 pb-2">
-            <div className="max-h-[280px] overflow-auto thin-scroll">
-              <Table>
-                <TableHeader className="sticky top-0 z-10 bg-card">
-                  <TableRow>
-                    <TableHead>{t("model")}</TableHead>
-                    <TableHead className="text-right">{t("requests")}</TableHead>
-                    <TableHead className="text-right">{t("tokens")}</TableHead>
-                    <TableHead className="text-right">{t("cost")}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {allModels.map((m) => (
-                    <TableRow
-                      key={`all-${m.modelResolved || m.model}`}
-                      className="cursor-pointer"
-                      tabIndex={0}
-                      role="button"
-                      aria-label={fill(t("viewModelHistory"), { model: modelLabel(m) })}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          openModelHistory(m);
-                        }
-                      }}
-                      onClick={() => openModelHistory(m)}
-                    >
-                      <TableCell className="max-w-[280px]">
-                        <div className="flex min-w-0 flex-col gap-0.5">
-                          <span className="truncate font-medium" title={m.model}>
-                            {modelLabel(m)}
-                          </span>
-                          {m.modelDisplay && m.modelDisplay !== m.model ? (
-                            <span className="truncate text-[11px] text-muted-foreground">
-                              {m.model}
-                            </span>
-                          ) : null}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-right num">
-                        {fmtInt(m.requests, locale)}
-                      </TableCell>
-                      <TableCell className="text-right num">
-                        {fmtTokens(m.totalTokens)}
-                      </TableCell>
-                      <TableCell className="text-right num">
-                        {fmtMoney(m.cost, moneyCfg)}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+          <CardContent className="py-6 text-center text-sm text-muted-foreground">
+            {t("noData")}
           </CardContent>
         </Card>
-      ) : null}
-
-      {/* Legacy recent table when row-store unavailable */}
-      {!storeEnabled ? (
-      <Card className="mb-5">
-        <CardHeader className="space-y-3">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <CardTitle>{t("recent")}</CardTitle>
-              <CardDescription className="mt-1">
-                {fill(t("showing"), {
-                  from:
-                    filteredRecent.length === 0
-                      ? 0
-                      : (safePage - 1) * pageSize + 1,
-                  to: Math.min(safePage * pageSize, filteredRecent.length),
-                  total: filteredRecent.length,
-                })}
-                {stats.recentTotal && stats.recentTotal > filteredRecent.length
-                  ? ` · ${fmtInt(stats.recentTotal, locale)} ${t("records")}`
-                  : ""}
-              </CardDescription>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Select
-                value={modelFilter}
-                onValueChange={(v) => {
-                  setModelFilter(v);
-                  setRecentPage(1);
-                }}
-              >
-                <SelectTrigger className="w-[220px]" aria-label={t("filterModel")}>
-                  <SelectValue placeholder={t("filterModel")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">{t("allModels")}</SelectItem>
-                  {modelOptions.map((m) => (
-                    <SelectItem key={m} value={m}>
-                      {m}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Select
-                value={String(pageSize)}
-                onValueChange={(v) => {
-                  setPageSize(Number(v));
-                  setRecentPage(1);
-                }}
-              >
-                <SelectTrigger className="w-[110px]" aria-label={t("rowsPerPage")}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {PAGE_SIZE_OPTIONS.map((n) => (
-                    <SelectItem key={n} value={String(n)}>
-                      {t("rowsPerPage")} {n}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent className="px-0 pb-3">
-          <div className="max-h-[420px] overflow-auto thin-scroll border-y border-border/60">
-              <Table>
-                <TableHeader className="sticky top-0 z-10 bg-card">
-                  <TableRow>
-                    <TableHead className="w-[170px]">{t("time")}</TableHead>
-                    {showToolColumn ? <TableHead>{t("tool")}</TableHead> : null}
-                    <TableHead>{t("model")}</TableHead>
-                    <TableHead>{t("session")}</TableHead>
-                    <TableHead className="text-right">{t("inputOther")}</TableHead>
-                    <TableHead className="text-right">{t("output")}</TableHead>
-                    <TableHead className="text-right">{t("cacheRead")}</TableHead>
-                    <TableHead className="text-right">{t("cacheCreate")}</TableHead>
-                    <TableHead className="text-right" title={t("avgSpeedHint")}>
-                      {t("avgSpeed")}
-                      <span className="ml-1 text-[10px] font-normal text-muted-foreground">{t("speedUnit")}</span>
-                    </TableHead>
-                    <TableHead className="text-right" title={t("avgTtftHint")}>{t("avgTtft")}</TableHead>
-                    <TableHead className="text-right">{t("cost")}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {pageSlice.length === 0 ? (
-                    <TableRow>
-                      <TableCell
-                        colSpan={showToolColumn ? 11 : 10}
-                        className="text-center text-muted-foreground"
-                      >
-                        {t("noData")}
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    pageSlice.map((r, i) => (
-                      <TableRow key={`${r.tool}-${r.time}-${r.model}-${i}`}>
-                        <TableCell className="num whitespace-nowrap text-muted-foreground">
-                          {fmtTime(r.time, locale)}
-                        </TableCell>
-                        {showToolColumn ? (
-                          <TableCell>
-                            <span
-                              className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground"
-                              title={toolById.get(r.tool)?.label || r.tool}
-                            >
-                              <span
-                                className="inline-block h-1.5 w-1.5 rounded-full"
-                                style={{ backgroundColor: toolById.get(r.tool)?.color }}
-                                aria-hidden
-                              />
-                              {toolById.get(r.tool)?.label || r.tool}
-                            </span>
-                          </TableCell>
-                        ) : null}
-                        <TableCell className="max-w-[200px]">
-                          <div className="flex min-w-0 flex-col gap-1">
-                            <span className="truncate font-medium" title={r.model}>
-                              {modelLabel(r)}
-                            </span>
-                            <div className="flex flex-wrap items-center gap-1">
-                              {r.modelDisplay && r.modelDisplay !== r.model ? (
-                                <span className="truncate text-[11px] text-muted-foreground">
-                                  {r.model}
-                                </span>
-                              ) : null}
-                              {r.costEstimated ? (
-                                <Badge variant="warn">{t("estimated")}</Badge>
-                              ) : null}
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell className="max-w-[160px]">
-                          <span
-                            className="block truncate text-[11px] text-muted-foreground"
-                            title={
-                              [r.project, r.session]
-                                .filter(Boolean)
-                                .join("/") ||
-                              (typeof r.sessionHint === "string"
-                                ? r.sessionHint
-                                : [r.sessionHint?.workspace, r.sessionHint?.session]
-                                    .filter(Boolean)
-                                    .join("/") || "—")
-                            }
-                          >
-                            {[r.project, r.session]
-                              .filter(Boolean)
-                              .join("/") ||
-                              (typeof r.sessionHint === "string"
-                                ? r.sessionHint
-                                : [r.sessionHint?.workspace, r.sessionHint?.session]
-                                    .filter(Boolean)
-                                    .join("/") || "—")}
-                          </span>
-                        </TableCell>
-                        <TableCell className="text-right num">
-                          {fmtTokens(r.inputOther)}
-                        </TableCell>
-                        <TableCell className="text-right num">
-                          {fmtTokens(r.output)}
-                        </TableCell>
-                        <TableCell className="text-right num">
-                          {fmtTokens(r.inputCacheRead)}
-                        </TableCell>
-                        <TableCell className="text-right num">
-                          {fmtTokens(r.inputCacheCreation)}
-                        </TableCell>
-                        <TableCell className="text-right num" title={t("avgSpeedHint")}>
-                          {fmtSpeed(
-                            r.output != null && r.latencyMs != null
-                              ? r.output /
-                                  ((r.durationMs ??
-                                    (r.firstTokenMs != null
-                                      ? Math.max(0, r.latencyMs - r.firstTokenMs)
-                                      : r.latencyMs)) /
-                                    1000)
-                              : null
-                          )}
-                        </TableCell>
-                        <TableCell className="text-right num" title={t("avgTtftHint")}>
-                          {fmtTtft(r.firstTokenMs, {
-                            approx:
-                              r.ttftApprox === true ||
-                              (r.ttftApprox !== false && isTtftApprox(r.tool)),
-                          })}
-                        </TableCell>
-                        <TableCell className="text-right num">
-                          {r.credits > 0
-                            ? `${fmtCredits(r.credits)} cr`
-                            : fmtMoney(r.cost, moneyCfg)}
-                        </TableCell>
-                      </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
-          </div>
-          <div className="flex flex-col gap-2 px-4 pt-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="text-xs text-muted-foreground">
-              {fill(t("pageOf"), { page: safePage, pages: recentPages })}
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={safePage <= 1}
-                onClick={() => setRecentPage((p) => Math.max(1, p - 1))}
-              >
-                {t("pagePrev")}
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={safePage >= recentPages}
-                onClick={() =>
-                  setRecentPage((p) => Math.min(recentPages, p + 1))
-                }
-              >
-                {t("pageNext")}
-              </Button>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-      ) : null}
+      )}
       <ModelDetailDialog
         model={modelDetail?.model || null}
         queryModel={modelDetail?.queryModel || null}
@@ -1495,42 +939,11 @@ export function UsageInsightsPage({
         </div>
       ) : null}
 
-      <footer className="text-xs text-muted-foreground">
-        {[
-          (() => {
-            // Aggregate scan metadata across tools
-            const metas = Object.values(meta || {});
-            const files = metas.reduce((s, m) => s + (m.filesScanned || 0), 0);
-            const lines = metas.reduce((s, m) => s + (m.linesSeen || 0), 0);
-            const recs = metas.reduce((s, m) => s + (m.recordCount || 0), 0);
-            const errs = metas.reduce((s, m) => s + ((m.errors && m.errors.length) || 0), 0);
-            return [
-              `${t("filesScanned")}: ${files}`,
-              `${t("linesScanned")}: ${lines}`,
-              `${t("records")}: ${recs}`,
-              errs ? `${t("parseErrors")}: ${errs}` : null,
-            ]
-              .filter(Boolean)
-              .join(" · ");
-          })(),
-          data?.scannedAt
-            ? `${t("lastScan")}: ${fmtTime(data.scannedAt, locale)} (${scannedAgo})`
-            : null,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-        {(() => {
-          const errs = Object.values(meta || {})
-            .flatMap((m) => m.errors || [])
-            .slice(0, 5);
-          return errs.length > 0 ? (
-            <div className="mt-1 max-w-[720px] truncate text-warning" title={errs.map((e) => `${e.file || ""} ${e.message || e}`).join("\n")}>
-              {errs[0]?.message || errs[0]}
-              {errs.length > 1 ? ` (+${errs.length - 1})` : ""}
-            </div>
-          ) : null;
-        })()}
-      </footer>
+      {data?.scannedAt ? (
+        <footer className="text-xs text-muted-foreground">
+          {`${t("lastScan")}: ${fmtTime(data.scannedAt, locale)} (${scannedAgo})`}
+        </footer>
+      ) : null}
     </div>
   );
 }

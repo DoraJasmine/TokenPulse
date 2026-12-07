@@ -248,9 +248,56 @@ if (!isMainThread && parentPort) {
       controller.stop();
       process.exit(0);
     } else if (msg.type === "trigger-scan") {
-      controller.triggerScan(Boolean(msg.force));
+      Promise.resolve(controller.triggerScan(Boolean(msg.force)))
+        .then((collected) => {
+          try {
+            parentPort.postMessage({
+              type: "scan-done",
+              reqId: msg.reqId || null,
+              ok: Boolean(collected),
+              scannedAt: collected?.scannedAt || null,
+            });
+          } catch {
+            /* ignore closed port */
+          }
+        })
+        .catch((e) => {
+          try {
+            parentPort.postMessage({
+              type: "scan-done",
+              reqId: msg.reqId || null,
+              ok: false,
+              error: String((e && e.message) || e),
+            });
+          } catch {
+            /* ignore closed port */
+          }
+        });
     } else if (msg.type === "trigger-sync") {
-      controller.triggerSync(msg.force !== false);
+      Promise.resolve(controller.triggerSync(msg.force !== false))
+        .then((result) => {
+          try {
+            parentPort.postMessage({
+              type: "sync-done",
+              reqId: msg.reqId || null,
+              ok: Boolean(result),
+            });
+          } catch {
+            /* ignore closed port */
+          }
+        })
+        .catch((e) => {
+          try {
+            parentPort.postMessage({
+              type: "sync-done",
+              reqId: msg.reqId || null,
+              ok: false,
+              error: String((e && e.message) || e),
+            });
+          } catch {
+            /* ignore closed port */
+          }
+        });
     }
   });
 }
