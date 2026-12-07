@@ -124,6 +124,26 @@ test("health, usage meta, etag and sse", async (t) => {
   assert.equal(cached.status, 304);
   assert.equal(cached.headers.get("etag"), etag);
 
+  // Content-hashed ETag for /api/mcp must update after hub writes and never return stale 304.
+  const mcp1 = await fetch(`${base}/api/mcp`);
+  assert.equal(mcp1.status, 200);
+  const mcpEtag1 = mcp1.headers.get("etag");
+  assert.ok(mcpEtag1);
+  await mcp1.arrayBuffer();
+  const mcpCached = await fetch(`${base}/api/mcp`, { headers: { "if-none-match": mcpEtag1 } });
+  assert.equal(mcpCached.status, 304);
+  const mcpHub = require("../src/mcp-hub");
+  const prevMcp = mcpHub.list();
+  const origList = mcpHub.list;
+  mcpHub.list = () => ({ ...prevMcp, servers: [...(prevMcp.servers || []), { id: "__probe_mcp__", name: "Probe", apps: {} }] });
+  try {
+    const mcp2 = await fetch(`${base}/api/mcp`, { headers: { "if-none-match": mcpEtag1 } });
+    assert.equal(mcp2.status, 200);
+    assert.notEqual(mcp2.headers.get("etag"), mcpEtag1);
+  } finally {
+    mcpHub.list = origList;
+  }
+
   const events = await fetch(`${base}/api/events`);
   assert.equal(events.headers.get("content-type"), "text/event-stream; charset=utf-8");
   const reader = events.body.getReader();

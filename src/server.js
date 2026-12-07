@@ -234,21 +234,22 @@ function computeRevision() {
   return `${rev}|${peerSig}|${syncAt}|${settingsSeq}`;
 }
 
-function weakEtag(url) {
+function weakEtagForData(data) {
   const crypto = require("crypto");
-  const hash = crypto.createHash("sha1").update(`${computeRevision()}|${url.pathname}|${url.search}`).digest("hex").slice(0, 20);
+  const hash = crypto.createHash("sha1").update(data).digest("hex").slice(0, 20);
   return `W/"${hash}"`;
 }
 
 function jsonWithEtag(req, res, url, body) {
-  const etag = weakEtag(url);
+  const data = JSON.stringify(body);
+  const etag = weakEtagForData(data);
+  const forceRefresh = url?.searchParams?.get("refresh") === "1";
   const inm = req.headers["if-none-match"];
-  if (inm && inm === etag) {
+  if (!forceRefresh && inm && inm === etag) {
     res.writeHead(304, { ETag: etag, "Cache-Control": "no-cache" });
     res.end();
     return;
   }
-  const data = JSON.stringify(body);
   res.writeHead(200, {
     "Content-Type": "application/json; charset=utf-8",
     ETag: etag,
@@ -401,6 +402,8 @@ function mapConfigError(err) {
 async function runConfig(res, fn) {
   try {
     const body = await fn();
+    settingsSeq += 1;
+    emitLiveEvent("config-updated", { area: "config" });
     return json(res, 200, body);
   } catch (err) {
     return json(res, mapConfigError(err), {
@@ -1548,6 +1551,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       }
       const out = await fn(body);
       if (url.pathname !== "/api/mcp/check") {
+        settingsSeq += 1;
         emitLiveEvent("config-updated", {
           area: url.pathname.startsWith("/api/skills") ? "skills" : "mcp",
         });
@@ -2328,6 +2332,7 @@ function startWorkerScheduler({ home, statusFile, deferToDaemon, onEvent }) {
       return;
     }
     worker.on("message", (msg) => {
+      if (msg && msg.type === "worker-ready") backoffIdx = 0;
       noteSchedulerEvent(msg);
       if (onEvent) onEvent(msg);
     });

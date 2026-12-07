@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { invalidateSessionCache } from "@/lib/backend";
 import { queryClient } from "@/lib/query-client";
 
 const INVALIDATE = {
@@ -47,6 +48,7 @@ export function useLiveEvents() {
       for (const [name, keys] of Object.entries(INVALIDATE)) {
         es.addEventListener(name, () => {
           if (closed) return;
+          if (name === "sessions-updated") invalidateSessionCache();
           for (const queryKey of keys) {
             queryClient.invalidateQueries({ queryKey, refetchType: "active" });
           }
