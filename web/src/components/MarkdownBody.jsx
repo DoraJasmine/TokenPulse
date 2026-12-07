@@ -2,6 +2,35 @@ import React, { useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { cn } from "@/lib/utils";
 
+export function highlightText(str, query, keyPrefix = "hl") {
+  const s = typeof str === "string" ? str : String(str ?? "");
+  const q = typeof query === "string" ? query.trim() : "";
+  if (!s || !q) return s;
+  const lower = s.toLowerCase();
+  const needle = q.toLowerCase();
+  const out = [];
+  let pos = 0;
+  let k = 0;
+  while (pos < s.length) {
+    const idx = lower.indexOf(needle, pos);
+    if (idx === -1) {
+      out.push(s.slice(pos));
+      break;
+    }
+    if (idx > pos) out.push(s.slice(pos, idx));
+    out.push(
+      <mark
+        key={`${keyPrefix}-${k++}`}
+        className="rounded-sm bg-amber-200/85 px-0.5 text-foreground dark:bg-amber-500/40"
+      >
+        {s.slice(idx, idx + needle.length)}
+      </mark>
+    );
+    pos = idx + needle.length;
+  }
+  return out.length === 1 && typeof out[0] === "string" ? out[0] : out;
+}
+
 function isSafeHref(url) {
   const s = String(url || "").trim();
   if (!s) return false;
@@ -12,7 +41,7 @@ function isSafeHref(url) {
  * Parse inline markdown spans (code, links, bold, italic, strikethrough) into React nodes.
  * Zero dangerouslySetInnerHTML — safe by construction.
  */
-function renderInline(text, keyPrefix = "in") {
+function renderInline(text, keyPrefix = "in", highlightQuery = "") {
   if (!text) return null;
   const nodes = [];
   const tokenRe =
@@ -22,7 +51,7 @@ function renderInline(text, keyPrefix = "in") {
   let m;
   while ((m = tokenRe.exec(text)) !== null) {
     if (m.index > last) {
-      nodes.push(text.slice(last, m.index));
+      nodes.push(highlightText(text.slice(last, m.index), highlightQuery, `${keyPrefix}-t-${idx}`));
     }
     const key = `${keyPrefix}-${idx++}`;
     if (m[1]) {
@@ -31,7 +60,7 @@ function renderInline(text, keyPrefix = "in") {
           key={key}
           className="rounded bg-secondary/90 px-1.5 py-0.5 font-mono text-[0.85em] text-foreground border border-border/50"
         >
-          {m[1].slice(1, -1)}
+          {highlightText(m[1].slice(1, -1), highlightQuery, `${key}-c`)}
         </code>
       );
     } else if (m[2]) {
@@ -46,30 +75,30 @@ function renderInline(text, keyPrefix = "in") {
             rel="noopener noreferrer"
             className="text-primary underline underline-offset-2 hover:opacity-80 break-all"
           >
-            {label}
+            {highlightText(label, highlightQuery, `${key}-a`)}
           </a>
         );
       } else {
-        nodes.push(label);
+        nodes.push(highlightText(label, highlightQuery, `${key}-a`));
       }
     } else if (m[5]) {
-      nodes.push(<strong key={key} className="font-semibold text-foreground">{renderInline(m[6], key)}</strong>);
+      nodes.push(<strong key={key} className="font-semibold text-foreground">{renderInline(m[6], key, highlightQuery)}</strong>);
     } else if (m[7]) {
-      nodes.push(<strong key={key} className="font-semibold text-foreground">{renderInline(m[8], key)}</strong>);
+      nodes.push(<strong key={key} className="font-semibold text-foreground">{renderInline(m[8], key, highlightQuery)}</strong>);
     } else if (m[9]) {
-      nodes.push(<del key={key} className="opacity-70">{renderInline(m[10], key)}</del>);
+      nodes.push(<del key={key} className="opacity-70">{renderInline(m[10], key, highlightQuery)}</del>);
     } else if (m[11]) {
-      nodes.push(<em key={key} className="italic">{renderInline(m[12], key)}</em>);
+      nodes.push(<em key={key} className="italic">{renderInline(m[12], key, highlightQuery)}</em>);
     }
     last = m.index + m[0].length;
   }
   if (last < text.length) {
-    nodes.push(text.slice(last));
+    nodes.push(highlightText(text.slice(last), highlightQuery, `${keyPrefix}-e`));
   }
   return nodes;
 }
 
-function CodeBlock({ lang, code, copyLabel, copiedLabel }) {
+function CodeBlock({ lang, code, copyLabel, copiedLabel, highlightQuery }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     if (!navigator?.clipboard?.writeText) return;
@@ -95,7 +124,7 @@ function CodeBlock({ lang, code, copyLabel, copiedLabel }) {
         </button>
       </div>
       <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-foreground">
-        <code>{code}</code>
+        <code>{highlightText(code, highlightQuery, "cb")}</code>
       </pre>
     </div>
   );
@@ -118,7 +147,7 @@ function isTableSeparator(line) {
 /**
  * Lightweight, XSS-safe Markdown block & inline renderer for session transcripts.
  */
-export function MarkdownBody({ text, className, copyLabel = "Copy", copiedLabel = "Copied" }) {
+export function MarkdownBody({ text, className, copyLabel = "Copy", copiedLabel = "Copied", highlightQuery = "" }) {
   if (typeof text !== "string" || !text.trim()) return null;
 
   const lines = text.replace(/\r\n/g, "\n").split("\n");
@@ -255,6 +284,7 @@ export function MarkdownBody({ text, className, copyLabel = "Copy", copiedLabel 
               code={b.code}
               copyLabel={copyLabel}
               copiedLabel={copiedLabel}
+              highlightQuery={highlightQuery}
             />
           );
         }
@@ -270,7 +300,7 @@ export function MarkdownBody({ text, className, copyLabel = "Copy", copiedLabel 
           const cls = sizes[Math.min(b.level - 1, sizes.length - 1)];
           return (
             <div key={bi} className={cls}>
-              {renderInline(b.text, `h-${bi}`)}
+              {renderInline(b.text, `h-${bi}`, highlightQuery)}
             </div>
           );
         }
@@ -284,7 +314,7 @@ export function MarkdownBody({ text, className, copyLabel = "Copy", copiedLabel 
               className="border-l-2 border-primary/50 pl-3 text-muted-foreground italic"
             >
               {b.text.split("\n").map((ql, qi) => (
-                <p key={qi}>{renderInline(ql, `q-${bi}-${qi}`)}</p>
+                <p key={qi}>{renderInline(ql, `q-${bi}-${qi}`, highlightQuery)}</p>
               ))}
             </blockquote>
           );
@@ -293,7 +323,7 @@ export function MarkdownBody({ text, className, copyLabel = "Copy", copiedLabel 
           return (
             <ul key={bi} className="list-disc space-y-1 pl-5">
               {b.items.map((item, ii) => (
-                <li key={ii}>{renderInline(item, `ul-${bi}-${ii}`)}</li>
+                <li key={ii}>{renderInline(item, `ul-${bi}-${ii}`, highlightQuery)}</li>
               ))}
             </ul>
           );
@@ -302,7 +332,7 @@ export function MarkdownBody({ text, className, copyLabel = "Copy", copiedLabel 
           return (
             <ol key={bi} className="list-decimal space-y-1 pl-5">
               {b.items.map((item, ii) => (
-                <li key={ii}>{renderInline(item, `ol-${bi}-${ii}`)}</li>
+                <li key={ii}>{renderInline(item, `ol-${bi}-${ii}`, highlightQuery)}</li>
               ))}
             </ol>
           );
@@ -315,7 +345,7 @@ export function MarkdownBody({ text, className, copyLabel = "Copy", copiedLabel 
                   <tr>
                     {b.headers.map((h, hi) => (
                       <th key={hi} className="border-b border-border px-2.5 py-1.5 text-left font-medium text-foreground">
-                        {renderInline(h, `th-${bi}-${hi}`)}
+                        {renderInline(h, `th-${bi}-${hi}`, highlightQuery)}
                       </th>
                     ))}
                   </tr>
@@ -325,7 +355,7 @@ export function MarkdownBody({ text, className, copyLabel = "Copy", copiedLabel 
                     <tr key={ri} className="hover:bg-secondary/30">
                       {b.headers.map((_, ci) => (
                         <td key={ci} className="px-2.5 py-1.5 text-foreground/90">
-                          {renderInline(r[ci] || "", `td-${bi}-${ri}-${ci}`)}
+                          {renderInline(r[ci] || "", `td-${bi}-${ri}-${ci}`, highlightQuery)}
                         </td>
                       ))}
                     </tr>
@@ -337,7 +367,7 @@ export function MarkdownBody({ text, className, copyLabel = "Copy", copiedLabel 
         }
         return (
           <p key={bi} className="whitespace-pre-wrap">
-            {renderInline(b.text, `p-${bi}`)}
+            {renderInline(b.text, `p-${bi}`, highlightQuery)}
           </p>
         );
       })}

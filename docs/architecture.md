@@ -89,7 +89,7 @@
 | `tools/antigravity.js` / `protobuf-lite.js` | ~530 | Antigravity：SQLite 只读/锁库副本、protobuf 解码、App/CLI/WSL 聚合与对端去重 |
 | `mcp-hub.js` / `mcp/*` | ~1100 | MCP 中心注册表（SSOT）、9 工具全局/项目级配置适配器、实时状态对账、`projectDrafts` 全关保留与 JSON-RPC 握手探活 |
 | `skills-hub.js` / `skills/*` | ~950 | Skills 中心库（SSOT）、9 工具全局/项目级同步、目录状态对账、多行 YAML 解析、嵌套子技能与内置/`.system` 过滤 |
-| `session-sources/*` | ~1200 | 7 工具统一会话列表/预览、占位记录与子代理过滤、单文件缓存、30s 快照缓存与行存 Token 附带 |
+| `session-sources/*` | ~1300 | 7 工具统一会话列表/预览、持久化磁盘元数据缓存（`meta-cache.js` 按 mtime/size 免解压命中）、占位记录过滤、120s 快照缓存与行存 Token 附带 |
 | `config-manifest-sync.js` / `session-peer.js` | ~700 | 跨设备 MCP/Skills 脱敏清单同步、会话只读代理与经 `authorizeConfigWrite` 鉴权的对端配置实时写代理 |
 | `antigravity-quota.js` | ~280 | Antigravity 本机 hub RPC 额度（CSRF + GetUserStatus / RetrieveUserQuotaSummary）与跨端同步快照回退；Gemini 窗供估算 |
 | `aggregate.js` | ~420 | 范围过滤、模型分组、每日趋势（top6+others）、热力图、工具聚合 |

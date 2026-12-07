@@ -652,3 +652,19 @@ test("session-sources preview honors full: true beyond 80 messages and 2500 char
   assert.equal(full.messages[1].text.length, 3600);
   assert.equal(full.messages[94].text, "turn-94");
 });
+
+test("createFileMetaCache persists metadata per (mtimeMs, size) and invalidates on change", (t) => {
+  const { createFileMetaCache } = require("../src/session-sources/meta-cache");
+  const home = tmp();
+  t.mock.method(os, "homedir", () => home);
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+
+  const c1 = createFileMetaCache("demo-tool");
+  c1.set("/tmp/a.jsonl", { mtimeMs: 1000, size: 42, meta: { id: "a", title: "Hello" } });
+  c1.flush();
+
+  const c2 = createFileMetaCache("demo-tool");
+  assert.deepEqual(c2.get("/tmp/a.jsonl", { mtimeMs: 1000, size: 42 }).meta, { id: "a", title: "Hello" });
+  assert.equal(c2.get("/tmp/a.jsonl", { mtimeMs: 2000, size: 42 }), undefined);
+  assert.equal(c2.get("/tmp/a.jsonl", { mtimeMs: 1000, size: 99 }), undefined);
+});

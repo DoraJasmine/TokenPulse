@@ -16,7 +16,7 @@ const store = require("../store");
 
 const SOURCES = [kimiCode, claudeCode, codex, dsh, omp, zcode, antigravity];
 
-const SNAPSHOT_TTL_MS = 30 * 1000;
+const SNAPSHOT_TTL_MS = 120 * 1000;
 const snapshotCache = new Map();
 
 function invalidateAll() {

@@ -311,6 +311,21 @@ function runDaemon(opts) {
   maybeSync();
   setInterval(maybeSync, 60_000);
 
+  // Keep on-disk session metadata cache warm so web /sessions opens immediately
+  // without parsing cold transcript files during HTTP requests.
+  const warmSessionMeta = () => {
+    setTimeout(() => {
+      try {
+        const { listAllSessions } = require("./session-sources");
+        listAllSessions({ status: "active" });
+      } catch {
+        /* best effort */
+      }
+    }, 2000).unref();
+  };
+  warmSessionMeta();
+  setInterval(warmSessionMeta, 120_000).unref();
+
   // CC Switch bridge: its own cadence (ccSwitch.interval, default 60s) so a
   // write never has to wait for the next multi-device sync round. The
   // post-sync hook above refreshes lastBridgeRun, so a sync-round write and

@@ -18,6 +18,8 @@ const {
   pushPreviewMessage,
 } = require("./preview-util");
 
+const { createFileMetaCache } = require("./meta-cache");
+
 const id = "dsh";
 const label = "dsh";
 
@@ -28,8 +30,8 @@ try {
   fzstdDecompress = null;
 }
 
-/** filePath -> { mtimeMs, size, meta } */
-const fileMetaCache = new Map();
+const fileMetaCache = createFileMetaCache(id);
+const memOnlyMetaCache = new Map();
 
 function defaultHome() {
   return dshDefaultHome();
@@ -81,17 +83,24 @@ function parseDshAssistantMessage(obj) {
   return extractBlocksText(msg.content);
 }
 
-function parseTranscriptMeta(filePath, st) {
-  const cached = fileMetaCache.get(filePath);
-  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
-    return cached.meta;
+function parseTranscriptMeta(filePath, st, useDiskCache = true) {
+  const cache = useDiskCache ? fileMetaCache : { get: (k, s) => {
+    const h = memOnlyMetaCache.get(k);
+    return h && h.mtimeMs === s.mtimeMs && h.size === s.size ? h : undefined;
+  }, set: (k, v) => {
+    if (memOnlyMetaCache.size > 4000) memOnlyMetaCache.clear();
+    memOnlyMetaCache.set(k, v);
+  } };
+  const cached = cache.get(filePath, st);
+  if (cached) {
+    return { meta: cached.meta, cacheHit: true };
   }
 
   let text = "";
   try {
     text = readTranscriptText(filePath);
   } catch {
-    return null;
+    return { meta: null, cacheHit: false };
   }
 
   let sessionId = path.basename(path.dirname(filePath)) || path.basename(filePath);
@@ -104,7 +113,16 @@ function parseTranscriptMeta(filePath, st) {
   let assistantTurns = 0;
 
   for (const line of text.split(/\r?\n/)) {
-    if (!line.trim()) continue;
+    if (!line || !line.trim()) continue;
+    // Fast skip tool/debug/trace lines without JSON.parse
+    if (
+      !line.includes('"session"') &&
+      !line.includes('"session/title"') &&
+      !line.includes('"user/message"') &&
+      !line.includes('"assistant/message"')
+    ) {
+      continue;
+    }
     let obj;
     try {
       obj = JSON.parse(line);
@@ -149,8 +167,8 @@ function parseTranscriptMeta(filePath, st) {
   }
 
   if (userTurns === 0 && assistantTurns === 0 && !customTitle) {
-    fileMetaCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, meta: null });
-    return null;
+    cache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, meta: null });
+    return { meta: null, cacheHit: false };
   }
 
   const mtimeMs = Math.round(st.mtimeMs || Date.now());
@@ -171,9 +189,8 @@ function parseTranscriptMeta(filePath, st) {
     fileSizeBytes: st.size || 0,
     sourcePath: filePath,
   };
-  if (fileMetaCache.size > 4000) fileMetaCache.clear();
-  fileMetaCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, meta });
-  return meta;
+  cache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, meta });
+  return { meta, cacheHit: false };
 }
 
 function list(options = {}) {
@@ -187,6 +204,8 @@ function list(options = {}) {
     return { tool: id, home, available: true, workspaces: [], sessions: [] };
   }
 
+  const useDiskCache = !options.home;
+  let cacheDirty = false;
   const byId = new Map();
   for (const filePath of listFilesBySuffix(root, [".jsonl.zstd", ".jsonl"])) {
     let st;
@@ -195,13 +214,15 @@ function list(options = {}) {
     } catch {
       continue;
     }
-    const meta = parseTranscriptMeta(filePath, st);
+    const { meta, cacheHit } = parseTranscriptMeta(filePath, st, useDiskCache);
+    if (!cacheHit) cacheDirty = true;
     if (!meta) continue;
     const prev = byId.get(meta.id);
     if (!prev || meta.updatedMs > prev.updatedMs) {
       byId.set(meta.id, meta);
     }
   }
+  if (useDiskCache && cacheDirty) fileMetaCache.flush();
 
   const workspaceMap = new Map();
   const sessions = [];

@@ -8,14 +8,16 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Copy,
   Folder,
   PanelRight,
   RefreshCw,
   RotateCcw,
+  X,
 } from "lucide-react";
 import { FolderOpen, Search, Trash2 } from "@/components/icons";
-import { MarkdownBody } from "@/components/MarkdownBody";
+import { MarkdownBody, highlightText } from "@/components/MarkdownBody";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -171,6 +173,8 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
   const [showToc, setShowToc] = useState(true);
   const [msgFilter, setMsgFilter] = useState("all"); // 'all' | 'user'
   const [renderMode, setRenderMode] = useState("markdown"); // 'markdown' | 'raw'
+  const [detailQuery, setDetailQuery] = useState("");
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [copiedResume, setCopiedResume] = useState(false);
 
   const streamRef = useRef(null);
@@ -190,6 +194,19 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
     setError(null);
     try {
       const refresh = Boolean(forceRefresh);
+      if (device === "local") {
+        const [src, peerPayload, list] = await Promise.all([
+          fetchSessionSources(refresh).catch(() => ({ sources: [] })),
+          fetchSessionPeers(refresh).catch(() => ({ peers: [] })),
+          fetchSessions(null, status, null, null, "local", refresh),
+        ]);
+        setPeers(peerPayload.peers || []);
+        setSources(list.sources || src.sources || []);
+        setWorkspaces(list.workspaces || []);
+        setSessions(list.sessions || []);
+        return;
+      }
+
       const [src, peerPayload] = await Promise.all([
         fetchSessionSources(refresh).catch(() => ({ sources: [] })),
         fetchSessionPeers(refresh).catch(() => ({ peers: [] })),
@@ -197,16 +214,14 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
       const peerList = peerPayload.peers || [];
       setPeers(peerList);
 
-      const peerMeta = device !== "local" ? peerList.find((p) => p.device === device) : null;
-      if (device !== "local" && peerMeta && !peerMeta.hasLive && !peerMeta.baseUrl) {
+      const peerMeta = peerList.find((p) => p.device === device);
+      if (peerMeta && !peerMeta.hasLive && !peerMeta.baseUrl) {
         setSources(src.sources || []);
         setWorkspaces([]);
         setSessions([]);
         return;
       }
 
-      // Fetch all tools for (device, status) so dropdown tool counts stay exact
-      // and switching tool filter in the dropdown is instantaneous.
       const list = await fetchSessions(null, status, null, null, device, refresh);
       setSources(list.sources || src.sources || []);
       setWorkspaces(list.workspaces || []);
@@ -370,6 +385,8 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
     setDetailRow(row);
     setView("detail");
     setMsgFilter("all");
+    setDetailQuery("");
+    setActiveMatchIdx(0);
     setCopiedResume(false);
     writeDetailUrl(row, device);
     loadDetail(row, device);
@@ -379,6 +396,8 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
     setView("list");
     setDetailRow(null);
     setPreview(null);
+    setDetailQuery("");
+    setActiveMatchIdx(0);
     if (typeof window !== "undefined") {
       window.history.replaceState({}, "", "/sessions");
     }
@@ -450,6 +469,40 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
     if (msgFilter === "user") return list.filter((m) => m.role === "user");
     return list;
   }, [preview, msgFilter]);
+
+  const detailMatches = useMemo(() => {
+    const q = detailQuery.trim().toLowerCase();
+    if (!q) return [];
+    const matches = [];
+    const allMsgs = preview?.messages || [];
+    visibleMessages.forEach((msg, i) => {
+      if (String(msg.text || "").toLowerCase().includes(q)) {
+        const origIdx = msgFilter === "all" ? i : allMsgs.indexOf(msg);
+        matches.push(origIdx);
+      }
+    });
+    return matches;
+  }, [detailQuery, visibleMessages, preview, msgFilter]);
+
+  useEffect(() => {
+    setActiveMatchIdx(0);
+    if (detailMatches.length > 0) {
+      const el = msgRefs.current.get(detailMatches[0]);
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+  }, [detailQuery, detailMatches]);
+
+  const jumpMatch = (delta) => {
+    if (!detailMatches.length) return;
+    const nextIdx = (activeMatchIdx + delta + detailMatches.length) % detailMatches.length;
+    setActiveMatchIdx(nextIdx);
+    const el = msgRefs.current.get(detailMatches[nextIdx]);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  };
 
   const tocTurns = useMemo(() => {
     const out = [];
@@ -563,6 +616,72 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* In-conversation search */}
+            <div className="flex items-center gap-1">
+              <div className="relative w-48 sm:w-56">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden
+                />
+                <Input
+                  value={detailQuery}
+                  onChange={(e) => setDetailQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      jumpMatch(e.shiftKey ? -1 : 1);
+                    }
+                  }}
+                  placeholder={t("sessionsDetailSearchPlaceholder")}
+                  aria-label={t("sessionsDetailSearchPlaceholder")}
+                  className="h-8 pl-8 pr-7 text-xs"
+                />
+                {detailQuery ? (
+                  <button
+                    type="button"
+                    onClick={() => setDetailQuery("")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    aria-label={t("sessionsDetailClearSearch")}
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden />
+                  </button>
+                ) : null}
+              </div>
+              {detailQuery.trim() ? (
+                <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                  <span className="num min-w-[3rem] text-center">
+                    {detailMatches.length > 0
+                      ? `${activeMatchIdx + 1} / ${detailMatches.length}`
+                      : t("sessionsDetailNoMatch")}
+                  </span>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="outline"
+                    className="h-8 w-7"
+                    disabled={detailMatches.length === 0}
+                    onClick={() => jumpMatch(-1)}
+                    aria-label={t("sessionsDetailPrevMatch")}
+                    title={t("sessionsDetailPrevMatch")}
+                  >
+                    <ChevronUp className="h-3.5 w-3.5" aria-hidden />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="outline"
+                    className="h-8 w-7"
+                    disabled={detailMatches.length === 0}
+                    onClick={() => jumpMatch(1)}
+                    aria-label={t("sessionsDetailNextMatch")}
+                    title={t("sessionsDetailNextMatch")}
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden />
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+
             <div className="inline-flex rounded-md border border-border bg-secondary/50 p-0.5 text-xs">
               <button
                 type="button"
@@ -638,6 +757,8 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                   {visibleMessages.map((msg, i) => {
                     const isUser = msg.role === "user";
                     const origIdx = msgFilter === "all" ? i : (preview.messages || []).indexOf(msg);
+                    const isActiveMatch = detailMatches.length > 0 && detailMatches[activeMatchIdx] === origIdx;
+                    const isAnyMatch = detailMatches.includes(origIdx);
                     return (
                       <div
                         key={`${msg.role}-${origIdx}`}
@@ -646,10 +767,15 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                           else msgRefs.current.delete(origIdx);
                         }}
                         className={cn(
-                          "rounded-lg border px-3.5 py-2.5",
+                          "rounded-lg border px-3.5 py-2.5 transition-shadow",
                           isUser
                             ? "ml-auto w-full max-w-[88%] border-primary/25 bg-primary/10"
-                            : "mr-auto w-full max-w-[94%] border-border/70 bg-secondary/25"
+                            : "mr-auto w-full max-w-[94%] border-border/70 bg-secondary/25",
+                          isActiveMatch
+                            ? "ring-2 ring-primary border-primary/60"
+                            : isAnyMatch
+                              ? "border-amber-500/50"
+                              : ""
                         )}
                       >
                         <div className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground">
@@ -661,10 +787,11 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                             text={msg.text}
                             copyLabel={t("sessionsCopyCode")}
                             copiedLabel={t("sessionsCopiedCode")}
+                            highlightQuery={detailQuery}
                           />
                         ) : (
                           <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-foreground">
-                            {msg.text}
+                            {highlightText(msg.text, detailQuery, `raw-${origIdx}`)}
                           </pre>
                         )}
                       </div>

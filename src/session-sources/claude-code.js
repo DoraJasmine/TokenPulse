@@ -11,10 +11,13 @@ const claudeTool = require("../tools/claude-code");
 const { resolvePreviewCaps, pushPreviewMessage } = require("./preview-util");
 const { cleanUserPromptText, pickSessionTitle, truncateTitle } = require("./meta-util");
 
+const { createFileMetaCache } = require("./meta-cache");
+
 const id = "claude-code";
 const label = "Claude Code";
 const META_SCAN_MAX_LINES = 800;
-const fileMetaCache = new Map();
+const fileMetaCache = createFileMetaCache(id);
+const memOnlyMetaCache = new Map();
 
 function defaultHome() {
   return claudeTool.defaultHome();
@@ -154,6 +157,8 @@ function list(options = {}) {
   const workspaceFilter = options.workspace || null;
   const root = path.join(home, "projects");
   const files = listTranscriptFiles(root);
+  const useDiskCache = !options.home;
+  let cacheDirty = false;
   const sessions = [];
   const workspaceMap = new Map();
 
@@ -171,8 +176,13 @@ function list(options = {}) {
 
     let title = sessionId;
     let hasConversation = true;
-    const cached = fileMetaCache.get(file);
-    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    const cached = useDiskCache
+      ? fileMetaCache.get(file, st)
+      : (() => {
+          const h = memOnlyMetaCache.get(file);
+          return h && h.mtimeMs === st.mtimeMs && h.size === st.size ? h : undefined;
+        })();
+    if (cached) {
       title = cached.meta.title;
       hasConversation = cached.meta.hasConversation !== false;
       if (cached.meta.cwd) projectPath = cached.meta.cwd;
@@ -183,8 +193,14 @@ function list(options = {}) {
         title = meta.title;
         hasConversation = meta.hasConversation !== false;
         if (meta.cwd) projectPath = meta.cwd;
-        if (fileMetaCache.size > 4000) fileMetaCache.clear();
-        fileMetaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta });
+        const entry = { mtimeMs: st.mtimeMs, size: st.size, meta };
+        if (useDiskCache) {
+          fileMetaCache.set(file, entry);
+          cacheDirty = true;
+        } else {
+          if (memOnlyMetaCache.size > 4000) memOnlyMetaCache.clear();
+          memOnlyMetaCache.set(file, entry);
+        }
       } catch {
         /* stat-only fallback */
       }
@@ -219,6 +235,7 @@ function list(options = {}) {
     });
   }
 
+  if (useDiskCache && cacheDirty) fileMetaCache.flush();
   sessions.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   return {
     tool: id,

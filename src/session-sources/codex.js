@@ -20,13 +20,16 @@ const {
   pickSessionTitle,
 } = require("./meta-util");
 
+const { createFileMetaCache } = require("./meta-cache");
+
 const id = "codex";
 const label = "Codex";
 const UNROOTED_WORKSPACE = "__codex_unrooted__";
 const META_SCAN_MAX_LINES = 800;
 
-/** Per-file (mtimeMs, size) metadata cache so unchanged .zst/.jsonl rollouts never re-decompress. */
-const fileMetaCache = new Map();
+/** Persistent (mtimeMs, size) metadata cache so unchanged .zst/.jsonl rollouts never re-decompress. */
+const fileMetaCache = createFileMetaCache(id);
+const memOnlyMetaCache = new Map();
 
 const ROLLOUT_SUFFIXES = [".jsonl.zst", ".jsonl.zstd", ".jsonl"];
 
@@ -214,6 +217,8 @@ function list(options = {}) {
   const statusFilter = options.status || "active";
   const workspaceFilter = options.workspace || null;
   const files = listRolloutFiles(home);
+  const useDiskCache = !options.home;
+  let cacheDirty = false;
   const sessions = [];
   const workspaceMap = new Map();
 
@@ -232,15 +237,26 @@ function list(options = {}) {
     const sid = rolloutId(file);
 
     let meta = { title: sid, projectPath: null, workspaceId: UNROOTED_WORKSPACE };
-    const cached = fileMetaCache.get(file);
-    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    const cached = useDiskCache
+      ? fileMetaCache.get(file, st)
+      : (() => {
+          const h = memOnlyMetaCache.get(file);
+          return h && h.mtimeMs === st.mtimeMs && h.size === st.size ? h : undefined;
+        })();
+    if (cached) {
       meta = cached.meta;
     } else {
       try {
         const text = readRolloutText(file);
         meta = extractRolloutMeta(text, sid);
-        if (fileMetaCache.size > 4000) fileMetaCache.clear();
-        fileMetaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta });
+        const entry = { mtimeMs: st.mtimeMs, size: st.size, meta };
+        if (useDiskCache) {
+          fileMetaCache.set(file, entry);
+          cacheDirty = true;
+        } else {
+          if (memOnlyMetaCache.size > 4000) memOnlyMetaCache.clear();
+          memOnlyMetaCache.set(file, entry);
+        }
       } catch {
         /* keep stat-only fallback */
       }
@@ -271,6 +287,7 @@ function list(options = {}) {
     });
   }
 
+  if (useDiskCache && cacheDirty) fileMetaCache.flush();
   sessions.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   return {
     tool: id,
