@@ -101,7 +101,6 @@ DoraMonitor 有三类配置：**自身设置**（`~/.doramonitor/config.json`）
 | `ANTIGRAVITY_INCLUDE_WSL` | Antigravity | 设为 `1` 时即使 WSL 对端已上报仍强制扫描 `\\wsl.localhost` |
 | `PI_CODING_AGENT_DIR` | Oh My Pi | `~/.omp/agent`（回退 `~/.pi/agent`） |
 | `CURSOR_HOME` | Cursor | Windows `%APPDATA%\Cursor` |
-| `MINIMAX_DATA_DIR` | MiniMax Code | `~/.minimax`（未设置时再看 `MAVIS_DATA_DIR`） |
 
 Kimi 数据目录的完整优先级（`paths.js`）：
 
@@ -208,7 +207,7 @@ capabilities、thinking efforts、默认 effort=high），可选设置 default_m
 **改完 src 代码不生效**：价格表等模块在 Node 启动时加载进内存，需要重启服务；
 而设置类（汇率/自定义价）经由文件读取 + 强制重扫，保存即生效。
 
-**多设备与 CC Switch 的节奏设置**（/sync 页）：
+**多设备同步与 CC Switch 联动的节奏设置**（`/settings#sync` 与 `/settings#ccswitch` 页）：
 
 - **同步周期**（`sync.syncInterval`，≥30s，默认 300）：本机推送自身摘要 + 拉取对端摘要的周期；daemon 每 60 秒检查一次，设置低于 60 无额外收益。**对端主机（如 WSL）的推送节奏在对端自己的设置页配置**——每台主机跑自己的 daemon。
 - **本机扫描间隔**（`scan.interval`，10–600s，默认 30）：本机各工具用量数据的采集节奏；采集是增量式（文件指纹 + 缓存），短间隔开销很低。对端主机的扫描间隔同理在其自身设置页配置。

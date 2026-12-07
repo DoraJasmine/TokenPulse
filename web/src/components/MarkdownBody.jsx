@@ -147,7 +147,13 @@ function isTableSeparator(line) {
 /**
  * Lightweight, XSS-safe Markdown block & inline renderer for session transcripts.
  */
-export function MarkdownBody({ text, className, copyLabel = "Copy", copiedLabel = "Copied", highlightQuery = "" }) {
+export const MarkdownBody = React.memo(function MarkdownBody({
+  text,
+  className,
+  copyLabel = "Copy",
+  copiedLabel = "Copied",
+  highlightQuery = "",
+}) {
   if (typeof text !== "string" || !text.trim()) return null;
 
   const lines = text.replace(/\r\n/g, "\n").split("\n");
@@ -373,4 +379,4 @@ export function MarkdownBody({ text, className, copyLabel = "Copy", copiedLabel 
       })}
     </div>
   );
-}
+});

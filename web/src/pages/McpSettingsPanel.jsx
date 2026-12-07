@@ -20,6 +20,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import HubDeviceBar from "@/components/HubDeviceBar";
 import { HubGlobalSection, HubProjectSection, HubScopeTabs } from "@/components/HubSections";
 import { ProviderMark } from "@/components/usage/ProviderMark";
@@ -36,6 +37,96 @@ import {
 } from "@/lib/backend";
 import { isToolHidden } from "@/lib/tool-visibility";
 import { cn } from "@/lib/utils";
+
+function McpDetailCard({ server, check, visibleApps, t }) {
+  const spec = server?.server || {};
+  const transport = spec.type || (spec.url ? "http" : "stdio");
+  const endpoint =
+    transport === "http" || transport === "sse"
+      ? spec.url || ""
+      : [spec.command, ...(Array.isArray(spec.args) ? spec.args : [])].filter(Boolean).join(" ");
+  const envKeys = spec.env && typeof spec.env === "object" ? Object.keys(spec.env) : [];
+  const headerKeys = spec.headers && typeof spec.headers === "object" ? Object.keys(spec.headers) : [];
+  const enabledAppLabels = (visibleApps || [])
+    .filter((a) => server?.apps?.[a.id] === true)
+    .map((a) => a.label);
+  if (!enabledAppLabels.length && server?.appId) {
+    enabledAppLabels.push(server.appId);
+  }
+  const scopeText =
+    server?.scope === "project"
+      ? `${t("hubScopeProject")} · ${server.projectName || ""}`
+      : server?.scope === "plugin"
+        ? `${t("hubPluginTag")}${server.sourceLabel ? ` · ${server.sourceLabel}` : ""}`
+        : t("hubScopeGlobal");
+
+  return (
+    <div className="space-y-2 text-xs">
+      <div className="space-y-0.5">
+        <div className="font-semibold text-sm text-foreground break-words">
+          {server?.name || server?.id}
+        </div>
+        {server?.name && server?.name !== server?.id ? (
+          <div className="font-mono text-[11px] text-muted-foreground break-all">{server.id}</div>
+        ) : null}
+      </div>
+      {server?.description ? (
+        <p className="text-muted-foreground leading-relaxed whitespace-pre-wrap break-words">
+          {server.description}
+        </p>
+      ) : null}
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
+        <dt className="text-muted-foreground">{t("hubDetailScope")}</dt>
+        <dd className="text-foreground break-words">{scopeText}</dd>
+        {server?.projectPath || server?.livePath ? (
+          <>
+            <dt className="text-muted-foreground">{server?.projectPath ? t("hubDetailProject") : t("hubDetailPath")}</dt>
+            <dd className="font-mono text-foreground break-all">{server.projectPath || server.livePath}</dd>
+          </>
+        ) : null}
+        <dt className="text-muted-foreground">{t("hubDetailTransport")}</dt>
+        <dd className="font-mono text-foreground uppercase">{transport}</dd>
+        {endpoint ? (
+          <>
+            <dt className="text-muted-foreground">{t("hubDetailEndpoint")}</dt>
+            <dd className="font-mono text-foreground break-all">{endpoint}</dd>
+          </>
+        ) : null}
+        {spec.cwd ? (
+          <>
+            <dt className="text-muted-foreground">cwd</dt>
+            <dd className="font-mono text-foreground break-all">{spec.cwd}</dd>
+          </>
+        ) : null}
+        {envKeys.length > 0 ? (
+          <>
+            <dt className="text-muted-foreground">{t("hubDetailEnvKeys")}</dt>
+            <dd className="font-mono text-foreground break-all">{envKeys.join(", ")}</dd>
+          </>
+        ) : null}
+        {headerKeys.length > 0 ? (
+          <>
+            <dt className="text-muted-foreground">{t("hubDetailHeaderKeys")}</dt>
+            <dd className="font-mono text-foreground break-all">{headerKeys.join(", ")}</dd>
+          </>
+        ) : null}
+        {check ? (
+          <>
+            <dt className="text-muted-foreground">{t("hubDetailCheck")}</dt>
+            <dd className={check.ok ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}>
+              {check.detail || (check.ok ? t("mcpStatusOk") : t("mcpStatusFail"))}
+              {check.latencyMs ? ` (${check.latencyMs}ms)` : ""}
+            </dd>
+          </>
+        ) : null}
+        <dt className="text-muted-foreground">{t("hubDetailEnabledApps")}</dt>
+        <dd className="text-foreground">
+          {enabledAppLabels.length ? enabledAppLabels.join(" · ") : t("hubDetailNone")}
+        </dd>
+      </dl>
+    </div>
+  );
+}
 
 const emptyForm = (projects = []) => ({
   id: "",
@@ -190,10 +281,12 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
     };
   }, [reload]);
 
-  const visibleApps = useMemo(() => {
-    const visibilityDevice = device === "local" ? "local" : device;
-    return (apps || []).filter((a) => a?.id && !isToolHidden(hiddenTools, visibilityDevice, a.id));
-  }, [apps, device, hiddenTools]);
+  const visibilityDevice = device === "local" ? "local" : device;
+
+  const visibleApps = useMemo(
+    () => (apps || []).filter((a) => a?.id && !isToolHidden(hiddenTools, visibilityDevice, a.id)),
+    [apps, hiddenTools, visibilityDevice]
+  );
 
   const globalRows = useMemo(
     () => (servers || []).map((s) => ({ ...s, scope: "global", readOnly: false })),
@@ -201,8 +294,11 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
   );
 
   const projectRows = useMemo(
-    () => (scopedServers || []).filter((s) => s.scope === "project" && !s.readOnly),
-    [scopedServers]
+    () =>
+      (scopedServers || [])
+        .filter((s) => s.scope === "project" && !s.readOnly)
+        .filter((s) => !(s.appId && isToolHidden(hiddenTools, visibilityDevice, s.appId))),
+    [scopedServers, hiddenTools, visibilityDevice]
   );
 
   const matrixRows = useMemo(
@@ -211,8 +307,11 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
   );
 
   const pluginRows = useMemo(
-    () => (scopedServers || []).filter((s) => s.scope !== "project" || s.readOnly),
-    [scopedServers]
+    () =>
+      (scopedServers || [])
+        .filter((s) => s.scope !== "project" || s.readOnly)
+        .filter((s) => !(s.appId && isToolHidden(hiddenTools, visibilityDevice, s.appId))),
+    [scopedServers, hiddenTools, visibilityDevice]
   );
 
   const matchesSearch = useCallback(
@@ -391,6 +490,7 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
   };
 
   return (
+    <TooltipProvider delayDuration={180}>
     <div className="flex flex-col gap-4 pb-8">
       <Card>
         <CardHeader className="pb-3">
@@ -605,36 +705,47 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
                                   "shadow-[1px_0_0_0_hsl(var(--border)/0.7)]"
                                 )}
                               >
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className={cn("h-2 w-2 shrink-0 rounded-full", dotColor)} aria-hidden />
-                                  <span className="truncate text-sm font-medium text-foreground" title={server.id}>
-                                    {server.name || server.id}
-                                  </span>
-                                  {!enabledAny ? (
-                                    <Badge variant="secondary">{t("mcpStatusDisabled")}</Badge>
-                                  ) : null}
-                                  {check ? (
-                                    <Badge variant={check.ok ? (check.detail === "http_auth_required" ? "secondary" : "success") : "warn"}>
-                                      {check.detail === "mcp_ready"
-                                        ? `${t("mcpStatusMcpReady")}${check.latencyMs ? ` ${check.latencyMs}ms` : ""}`
-                                        : check.detail === "http_auth_required"
-                                          ? `${t("mcpStatusAuthRequired")} (${check.status})`
-                                          : check.type === "stdio"
-                                            ? check.ok
-                                              ? t("mcpStatusCmdOk")
-                                              : t("mcpStatusCmdMissing")
-                                            : check.ok
-                                              ? `${t("mcpStatusOk")}${check.latencyMs ? ` ${check.latencyMs}ms` : ""}`
-                                              : `${t("mcpStatusFail")}${check.detail ? ` (${check.detail})` : ""}`}
-                                    </Badge>
-                                  ) : null}
-                                </div>
-                                <div
-                                  className="mt-1 truncate pl-4 font-mono text-xs text-muted-foreground"
-                                  title={serverSummary(server)}
-                                >
-                                  {serverSummary(server)}
-                                </div>
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <div tabIndex={0} className="cursor-default rounded outline-none focus-visible:ring-1 focus-visible:ring-ring">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className={cn("h-2 w-2 shrink-0 rounded-full", dotColor)} aria-hidden />
+                                        <span className="truncate text-sm font-medium text-foreground">
+                                          {server.name || server.id}
+                                        </span>
+                                        {!enabledAny ? (
+                                          <Badge variant="secondary">{t("mcpStatusDisabled")}</Badge>
+                                        ) : null}
+                                        {check ? (
+                                          <Badge variant={check.ok ? (check.detail === "http_auth_required" ? "secondary" : "success") : "warn"}>
+                                            {check.detail === "mcp_ready"
+                                              ? `${t("mcpStatusMcpReady")}${check.latencyMs ? ` ${check.latencyMs}ms` : ""}`
+                                              : check.detail === "http_auth_required"
+                                                ? `${t("mcpStatusAuthRequired")} (${check.status})`
+                                                : check.type === "stdio"
+                                                  ? check.ok
+                                                    ? t("mcpStatusCmdOk")
+                                                    : t("mcpStatusCmdMissing")
+                                                  : check.ok
+                                                    ? `${t("mcpStatusOk")}${check.latencyMs ? ` ${check.latencyMs}ms` : ""}`
+                                                    : `${t("mcpStatusFail")}${check.detail ? ` (${check.detail})` : ""}`}
+                                          </Badge>
+                                        ) : null}
+                                      </div>
+                                      <div className="mt-1 truncate pl-4 font-mono text-xs text-muted-foreground">
+                                        {serverSummary(server)}
+                                      </div>
+                                    </div>
+                                  </TooltipTrigger>
+                                  <TooltipContent
+                                    side="bottom"
+                                    align="start"
+                                    sideOffset={6}
+                                    className="max-w-sm border border-border bg-popover px-3.5 py-3 text-left text-xs text-popover-foreground shadow-lg"
+                                  >
+                                    <McpDetailCard server={server} check={check} visibleApps={visibleApps} t={t} />
+                                  </TooltipContent>
+                                </Tooltip>
                               </th>
                               {visibleApps.map((a) => (
                                 <td key={a.id} className="px-2.5 py-2.5 text-center align-middle">
@@ -743,31 +854,40 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
                             key={srv.scopedId || `${srv.scope}:${srv.id}`}
                             className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
                           >
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="truncate text-sm font-medium text-foreground">{srv.name || srv.id}</span>
-                                <Badge variant="secondary">
-                                  {t("hubPluginTag")}: {srv.sourceLabel || ""}
-                                </Badge>
-                                <Badge variant="outline">{srv.appId}</Badge>
-                                {srv.enabled === false ? (
-                                  <Badge variant="secondary">{t("mcpStatusDisabled")}</Badge>
-                                ) : null}
-                                {scCheck ? (
-                                  <Badge variant={scCheck.ok ? "success" : "warn"}>
-                                    {scCheck.detail === "mcp_ready"
-                                      ? `${t("mcpStatusMcpReady")}${scCheck.latencyMs ? ` ${scCheck.latencyMs}ms` : ""}`
-                                      : scCheck.detail || (scCheck.ok ? t("mcpStatusOk") : t("mcpStatusFail"))}
-                                  </Badge>
-                                ) : null}
-                              </div>
-                              <div
-                                className="mt-1 truncate font-mono text-xs text-muted-foreground"
-                                title={srv.livePath || serverSummary(srv)}
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <div tabIndex={0} className="min-w-0 flex-1 cursor-default rounded outline-none focus-visible:ring-1 focus-visible:ring-ring">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="truncate text-sm font-medium text-foreground">{srv.name || srv.id}</span>
+                                    <Badge variant="secondary">
+                                      {t("hubPluginTag")}: {srv.sourceLabel || ""}
+                                    </Badge>
+                                    <Badge variant="outline">{srv.appId}</Badge>
+                                    {srv.enabled === false ? (
+                                      <Badge variant="secondary">{t("mcpStatusDisabled")}</Badge>
+                                    ) : null}
+                                    {scCheck ? (
+                                      <Badge variant={scCheck.ok ? "success" : "warn"}>
+                                        {scCheck.detail === "mcp_ready"
+                                          ? `${t("mcpStatusMcpReady")}${scCheck.latencyMs ? ` ${scCheck.latencyMs}ms` : ""}`
+                                          : scCheck.detail || (scCheck.ok ? t("mcpStatusOk") : t("mcpStatusFail"))}
+                                      </Badge>
+                                    ) : null}
+                                  </div>
+                                  <div className="mt-1 truncate font-mono text-xs text-muted-foreground">
+                                    {serverSummary(srv)}
+                                  </div>
+                                </div>
+                              </TooltipTrigger>
+                              <TooltipContent
+                                side="bottom"
+                                align="start"
+                                sideOffset={6}
+                                className="max-w-sm border border-border bg-popover px-3.5 py-3 text-left text-xs text-popover-foreground shadow-lg"
                               >
-                                {serverSummary(srv)}
-                              </div>
-                            </div>
+                                <McpDetailCard server={srv} check={scCheck} visibleApps={visibleApps} t={t} />
+                              </TooltipContent>
+                            </Tooltip>
                             {!readOnly ? (
                               <Button
                                 type="button"
@@ -1021,5 +1141,6 @@ export default function McpSettingsPanel({ t, hiddenTools = [], onOpenSettings }
         </DialogContent>
       </Dialog>
     </div>
+    </TooltipProvider>
   );
 }

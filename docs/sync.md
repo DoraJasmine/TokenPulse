@@ -32,7 +32,16 @@ DoraMonitor 支持把本机用量摘要同步到 SSH 服务器、WebDAV 网盘�
 - 含 MCP 服务器规范与应用启用矩阵、Skills 元数据与启用矩阵；
 - `env` / `headers` 值为 `***`；不含会话正文、不含 `sessionNode.token`；
 - 含 `sessionNode` 广告字段：`sessionPort` / `allowRemoteRead` / `version`；
-- 对端矩阵可在 **MCP / Skills 独立页** 以「同步清单」模式浏览，并确认应用到本机（先写 `~/.doramonitor/backups/`）；「设置 → 同步」仍保留清单同步入口。
+- 对端矩阵可在 **MCP / Skills 独立页** 以「同步清单」模式浏览，并确认应用到本机（先写 `~/.doramonitor/backups/`）；在「设置 → 同步与隐私 → 跨端实时互访」启用权限后还可跨设备实时查看对话或调整对端 MCP / Skills。
+
+### 同步隐私分级控制（`sync.privacy`）
+
+在「设置 → 同步与隐私 → 多端数据同步」提供 **标准同步 / 严格隐私 / 自定义** 三种保护级别，控制写入同步文件的脱敏与开关字段：
+
+- `shareUsage`：是否上传按天汇总的各工具/模型 Token 与消费统计；
+- `shareRequestDetails`：是否上传最近 7 天单次请求明细（时间戳、模型、延迟与会话 ID）；
+- `workspaceMode`：`auto`（填口令时 AES 加密工作区路径）/ `hashed`（不可逆哈希）/ `none`（不记录工作区）；
+- `shareToolPaths` / `shareQuotas` / `shareConfigManifest` / `advertiseSessionNode`：分别控制本机工具目录路径、额度快照样本、MCP/Skills 脱敏清单以及直连端口广播的上传开关。
 
 ## 2. 摘要格式（日汇总 + 测算元数据）
 
@@ -227,7 +236,7 @@ WSL 端指向同一个实际目录：
 
 ## CC Switch 桥接（多设备用量写入 cc-switch.db）
 
-`/sync` 设置页的「CC Switch 同步」区块可以把通过 SSH/WebDAV/本地目录同步拉取的**其他主机用量**写入 Windows 版 [CC Switch](https://github.com/farion1231/cc-switch) 的使用统计（`cc-switch.db` 的 `proxy_request_logs` 表），让 CC Switch 里也能看到远端主机的用量、费用、生成速度与首字延迟，按 `设备名 · 工具` 独立归因。
+「设置 → CC Switch 联动」（`/settings#ccswitch`）可以把通过 SSH/WebDAV/本地目录同步拉取的**其他主机用量**写入 Windows 版 [CC Switch](https://github.com/farion1231/cc-switch) 的使用统计（`cc-switch.db` 的 `proxy_request_logs` 表），让 CC Switch 里也能看到远端主机的用量、费用、生成速度与首字延迟，按 `设备名 · 工具` 独立归因。
 
 ### 工作方式
 

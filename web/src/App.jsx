@@ -184,6 +184,7 @@ export default function App() {
     if (p.startsWith("/prices")) return "prices";
     if (p.startsWith("/tools")) return "tools";
     if (p.startsWith("/sync")) return "sync";
+    if (p.startsWith("/ccswitch")) return "ccswitch";
     return "prices";
   });
   const [page, setPage] = useState(() => {
@@ -192,7 +193,13 @@ export default function App() {
     if (typeof window !== "undefined") {
       const p = window.location.pathname || "/";
       if (p.startsWith("/quota")) return "quota";
-      if (p.startsWith("/prices") || p.startsWith("/tools") || p.startsWith("/sync") || p.startsWith("/settings")) {
+      if (
+        p.startsWith("/prices") ||
+        p.startsWith("/tools") ||
+        p.startsWith("/sync") ||
+        p.startsWith("/ccswitch") ||
+        p.startsWith("/settings")
+      ) {
         return "settings";
       }
       if (p.startsWith("/mcp")) return "mcp";
@@ -240,7 +247,7 @@ export default function App() {
     }
   };
 
-  // Legacy bookmarks: /prices /tools /sync → /settings#…
+  // Legacy bookmarks: /prices /tools /sync /ccswitch → /settings#…
   useEffect(() => {
     if (typeof window === "undefined" || page !== "settings") return;
     const p = window.location.pathname || "/";
@@ -248,7 +255,8 @@ export default function App() {
     if (p.startsWith("/prices")) sec = "prices";
     else if (p.startsWith("/tools")) sec = "tools";
     else if (p.startsWith("/sync")) sec = "sync";
-    if (p.startsWith("/prices") || p.startsWith("/tools") || p.startsWith("/sync")) {
+    else if (p.startsWith("/ccswitch")) sec = "ccswitch";
+    if (p.startsWith("/prices") || p.startsWith("/tools") || p.startsWith("/sync") || p.startsWith("/ccswitch")) {
       setSettingsSection(sec);
       window.history.replaceState({}, "", `/settings#${sec}`);
     }

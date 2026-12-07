@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import HubDeviceBar from "@/components/HubDeviceBar";
 import { HubGlobalSection, HubProjectSection, HubScopeTabs } from "@/components/HubSections";
 import { ProviderMark } from "@/components/usage/ProviderMark";
@@ -80,6 +81,79 @@ function isRepoSkill(skill) {
  * unmanaged bar with selectable import modal, source pills, per-app icon counts,
  * and full add/edit/import/delete/syncMethod parity with MCP.
  */
+function SkillDetailCard({ skill, visibleApps, t }) {
+  const enabledAppLabels = (visibleApps || [])
+    .filter((a) => skill?.apps?.[a.id] === true)
+    .map((a) => a.label);
+  if (!enabledAppLabels.length && skill?.appId) {
+    enabledAppLabels.push(skill.appId);
+  }
+  const scopeText =
+    skill?.scope === "project"
+      ? `${t("hubScopeProject")} · ${skill.projectName || ""}`
+      : skill?.scope === "plugin"
+        ? `${t("hubPluginTag")}${skill.sourceLabel ? ` · ${skill.sourceLabel}` : ""}`
+        : skill?.kind === "nested" && skill?.parentDirectory
+          ? `${t("skillsNestedTag")} · ${skill.parentDirectory}`
+          : t("hubScopeGlobal");
+  const repoText =
+    skill?.repoOwner && skill?.repoName
+      ? `${skill.repoOwner}/${skill.repoName}`
+      : skill?.source && skill.source !== "local"
+        ? skill.source
+        : "";
+  const diskPath = skill?.livePath || skill?.sourcePath || skill?.ssotPath || "";
+
+  return (
+    <div className="space-y-2 text-xs">
+      <div className="space-y-0.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-semibold text-sm text-foreground break-words">
+            {skill?.name || skill?.directory}
+          </span>
+          {skill?.version ? (
+            <span className="text-[11px] text-muted-foreground">v{skill.version}</span>
+          ) : null}
+        </div>
+        {skill?.directory && skill?.name && skill.name !== skill.directory ? (
+          <div className="font-mono text-[11px] text-muted-foreground break-all">{skill.directory}</div>
+        ) : null}
+      </div>
+      {skill?.description ? (
+        <p className="text-muted-foreground leading-relaxed whitespace-pre-wrap break-words">
+          {skill.description}
+        </p>
+      ) : null}
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
+        <dt className="text-muted-foreground">{t("hubDetailScope")}</dt>
+        <dd className="text-foreground break-words">{scopeText}</dd>
+        {skill?.projectPath ? (
+          <>
+            <dt className="text-muted-foreground">{t("hubDetailProject")}</dt>
+            <dd className="font-mono text-foreground break-all">{skill.projectPath}</dd>
+          </>
+        ) : null}
+        {repoText ? (
+          <>
+            <dt className="text-muted-foreground">{t("hubDetailRepo")}</dt>
+            <dd className="font-mono text-foreground break-all">{repoText}</dd>
+          </>
+        ) : null}
+        {diskPath ? (
+          <>
+            <dt className="text-muted-foreground">{t("hubDetailPath")}</dt>
+            <dd className="font-mono text-foreground break-all">{diskPath}</dd>
+          </>
+        ) : null}
+        <dt className="text-muted-foreground">{t("hubDetailEnabledApps")}</dt>
+        <dd className="text-foreground">
+          {enabledAppLabels.length ? enabledAppLabels.join(" · ") : t("hubDetailNone")}
+        </dd>
+      </dl>
+    </div>
+  );
+}
+
 export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSettings }) {
   const [apps, setApps] = useState([]);
   const [skills, setSkills] = useState([]);
@@ -160,10 +234,12 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
     };
   }, [reload]);
 
-  const visibleApps = useMemo(() => {
-    const visibilityDevice = device === "local" ? "local" : device;
-    return (apps || []).filter((a) => a?.id && !isToolHidden(hiddenTools, visibilityDevice, a.id));
-  }, [apps, device, hiddenTools]);
+  const visibilityDevice = device === "local" ? "local" : device;
+
+  const visibleApps = useMemo(
+    () => (apps || []).filter((a) => a?.id && !isToolHidden(hiddenTools, visibilityDevice, a.id)),
+    [apps, hiddenTools, visibilityDevice]
+  );
 
   const globalRows = useMemo(
     () => (skills || []).map((s) => ({ ...s, scope: "global", readOnly: false })),
@@ -171,16 +247,19 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
   );
 
   const projectRows = useMemo(
-    () => (scopedSkills || []).filter((s) => s.scope === "project" && !s.readOnly),
-    [scopedSkills]
+    () =>
+      (scopedSkills || [])
+        .filter((s) => s.scope === "project" && !s.readOnly)
+        .filter((s) => !(s.appId && isToolHidden(hiddenTools, visibilityDevice, s.appId))),
+    [scopedSkills, hiddenTools, visibilityDevice]
   );
 
   const extraScopedRows = useMemo(
     () =>
-      (scopedSkills || []).filter(
-        (s) => !(s.scope === "project" && !s.readOnly) && s.scope !== "builtin"
-      ),
-    [scopedSkills]
+      (scopedSkills || [])
+        .filter((s) => !(s.scope === "project" && !s.readOnly) && s.scope !== "builtin")
+        .filter((s) => !(s.appId && isToolHidden(hiddenTools, visibilityDevice, s.appId))),
+    [scopedSkills, hiddenTools, visibilityDevice]
   );
 
   const matchesSkillFilters = useCallback(
@@ -430,6 +509,7 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
   };
 
   return (
+    <TooltipProvider delayDuration={180}>
     <div className="flex flex-col gap-4 pb-8">
       <Card>
         <CardHeader className="pb-3">
@@ -755,29 +835,37 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                                       showCheckCol ? "left-10" : "left-0"
                                     )}
                                   >
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span
-                                        className="truncate text-sm font-medium text-foreground"
-                                        title={skill.directory}
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <div tabIndex={0} className="cursor-default rounded outline-none focus-visible:ring-1 focus-visible:ring-ring">
+                                          <div className="flex flex-wrap items-center gap-2">
+                                            <span className="truncate text-sm font-medium text-foreground">
+                                              {skill.name || skill.directory}
+                                            </span>
+                                            {skill.sharedAgents ? (
+                                              <Badge variant="outline">{t("skillsSharedAgents")}</Badge>
+                                            ) : null}
+                                            {isRepoSkill(skill) ? (
+                                              <Badge variant="outline">{srcText}</Badge>
+                                            ) : null}
+                                            {!enabledAny && !skill.sharedAgents ? (
+                                              <Badge variant="outline">{t("skillsStatusDisabled")}</Badge>
+                                            ) : null}
+                                          </div>
+                                          <div className="mt-1 truncate text-xs text-muted-foreground">
+                                            {skill.description || skill.directory}
+                                          </div>
+                                        </div>
+                                      </TooltipTrigger>
+                                      <TooltipContent
+                                        side="bottom"
+                                        align="start"
+                                        sideOffset={6}
+                                        className="max-w-sm border border-border bg-popover px-3.5 py-3 text-left text-xs text-popover-foreground shadow-lg"
                                       >
-                                        {skill.name || skill.directory}
-                                      </span>
-                                      {skill.sharedAgents ? (
-                                        <Badge variant="outline">{t("skillsSharedAgents")}</Badge>
-                                      ) : null}
-                                      {isRepoSkill(skill) ? (
-                                        <Badge variant="outline">{srcText}</Badge>
-                                      ) : null}
-                                      {!enabledAny && !skill.sharedAgents ? (
-                                        <Badge variant="outline">{t("skillsStatusDisabled")}</Badge>
-                                      ) : null}
-                                    </div>
-                                    <div
-                                      className="mt-1 truncate text-xs text-muted-foreground"
-                                      title={skill.description || skill.directory}
-                                    >
-                                      {skill.description || skill.directory}
-                                    </div>
+                                        <SkillDetailCard skill={skill} visibleApps={visibleApps} t={t} />
+                                      </TooltipContent>
+                                    </Tooltip>
                                   </th>
                                   {visibleApps.map((a) => (
                                     <td key={a.id} className="px-2.5 py-2.5 text-center align-middle">
@@ -902,40 +990,46 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
                               key={s.id}
                               className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
                             >
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span
-                                    className="truncate text-sm font-medium text-foreground"
-                                    title={s.sourcePath || s.directory}
-                                  >
-                                    {s.name || s.directory}
-                                  </span>
-                                  {s.scope === "project" ? (
-                                    <Badge variant="default">
-                                      {t("hubProjectTag")}: {s.projectName}
-                                    </Badge>
-                                  ) : s.scope === "plugin" ? (
-                                    <Badge variant="secondary">
-                                      {t("hubPluginTag")}: {s.sourceLabel || s.appId}
-                                    </Badge>
-                                  ) : null}
-                                  {s.kind === "nested" && s.parentDirectory ? (
-                                    <Badge variant="outline">
-                                      {t("skillsNestedTag")} · {s.parentDirectory}
-                                    </Badge>
-                                  ) : null}
-                                  {s.appId ? <Badge variant="outline">{s.appId}</Badge> : null}
-                                  {s.version ? (
-                                    <span className="text-[11px] text-muted-foreground">v{s.version}</span>
-                                  ) : null}
-                                </div>
-                                <p
-                                  className="mt-1 line-clamp-2 text-xs text-muted-foreground"
-                                  title={s.description || s.sourcePath || s.directory}
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <div tabIndex={0} className="min-w-0 flex-1 cursor-default rounded outline-none focus-visible:ring-1 focus-visible:ring-ring">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="truncate text-sm font-medium text-foreground">
+                                        {s.name || s.directory}
+                                      </span>
+                                      {s.scope === "project" ? (
+                                        <Badge variant="default">
+                                          {t("hubProjectTag")}: {s.projectName}
+                                        </Badge>
+                                      ) : s.scope === "plugin" ? (
+                                        <Badge variant="secondary">
+                                          {t("hubPluginTag")}: {s.sourceLabel || s.appId}
+                                        </Badge>
+                                      ) : null}
+                                      {s.kind === "nested" && s.parentDirectory ? (
+                                        <Badge variant="outline">
+                                          {t("skillsNestedTag")} · {s.parentDirectory}
+                                        </Badge>
+                                      ) : null}
+                                      {s.appId ? <Badge variant="outline">{s.appId}</Badge> : null}
+                                      {s.version ? (
+                                        <span className="text-[11px] text-muted-foreground">v{s.version}</span>
+                                      ) : null}
+                                    </div>
+                                    <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+                                      {s.description || s.directory}
+                                    </p>
+                                  </div>
+                                </TooltipTrigger>
+                                <TooltipContent
+                                  side="bottom"
+                                  align="start"
+                                  sideOffset={6}
+                                  className="max-w-sm border border-border bg-popover px-3.5 py-3 text-left text-xs text-popover-foreground shadow-lg"
                                 >
-                                  {s.description || s.directory}
-                                </p>
-                              </div>
+                                  <SkillDetailCard skill={s} visibleApps={visibleApps} t={t} />
+                                </TooltipContent>
+                              </Tooltip>
                               {!readOnly && s.sourcePath && s.kind !== "command" && s.kind !== "nested" ? (
                                 <Button
                                   type="button"
@@ -1262,5 +1356,6 @@ export default function SkillsSettingsPanel({ t, hiddenTools = [], onOpenSetting
         </DialogContent>
       </Dialog>
     </div>
+    </TooltipProvider>
   );
 }

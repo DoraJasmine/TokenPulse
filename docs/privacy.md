@@ -101,7 +101,8 @@ v1.1.0 起的**新版本探测**：对 GitHub Releases API 的只读 GET（不�
 - `settings.sessionNode.enabled`：关闭后本机与对端都无法调用 `/api/sessions*`、只读 `/api/mcp`、`/api/skills`。
 - `allowRemoteRead` **默认 false**：对端必须携带 `X-Dora-Session-Token`；写操作永远仅本机。
 - 令牌只存在 `~/.doramonitor/config.json`，**不进入用量同步、不进入 MCP/Skills 清单**。
-- 本机可在「设置 → 隐私与节点」配置 `sessionPeers`（设备名、baseUrl、令牌）；会话 / MCP / Skills 页可切设备做 **live 只读**。
+- 本机可在「设置 → 同步与隐私 → 跨端实时互访」配置 `sessionPeers`（设备名、baseUrl、令牌，支持一键配对口令包）；会话 / MCP / Skills 页可切设备做 **live 只读**。
+- 在「设置 → 同步与隐私 → 多端数据同步」可通过 `sync.privacy` 预设（标准同步 / 严格隐私 / 自定义 7 项开关）精细控制写入同步目录的字段：可单独开关用量汇总、近 7 天单次明细、工作区哈希/匿名策略、本机工具目录路径、官方额度样本、MCP/Skills 脱敏清单与直连端口广播。
 
 ## 7. MCP / Skills 配置清单与双通道
 

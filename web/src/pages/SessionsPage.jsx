@@ -244,6 +244,12 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
     [sources, hiddenTools, visibilityDevice]
   );
 
+  useEffect(() => {
+    if (tool !== "all" && isToolHidden(hiddenTools, visibilityDevice, tool)) {
+      setTool("all");
+    }
+  }, [tool, hiddenTools, visibilityDevice]);
+
   const visibleSessions = useMemo(
     () => sessions.filter((s) => !isToolHidden(hiddenTools, visibilityDevice, s.tool)),
     [sessions, hiddenTools, visibilityDevice]
@@ -787,11 +793,11 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                             text={msg.text}
                             copyLabel={t("sessionsCopyCode")}
                             copiedLabel={t("sessionsCopiedCode")}
-                            highlightQuery={detailQuery}
+                            highlightQuery={isAnyMatch ? detailQuery : ""}
                           />
                         ) : (
                           <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-foreground">
-                            {highlightText(msg.text, detailQuery, `raw-${origIdx}`)}
+                            {highlightText(msg.text, isAnyMatch ? detailQuery : "", `raw-${origIdx}`)}
                           </pre>
                         )}
                       </div>

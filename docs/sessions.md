@@ -93,11 +93,10 @@ HTTP 入口见 [API 参考](./api.md)。
 
 ### 4.4 上限
 
-| 限制 | 值 |
-| --- | --- |
-| 最大消息数 | 80（`PREVIEW_MAX_MESSAGES`） |
-| 单条最大字符 | 2500（`PREVIEW_MAX_CHARS`） |
-| `truncated` 触发 | 消息达 80 条，或 wire 行数 > 8000 |
+| 模式 | 最大消息数 | 单条最大字符 | 说明 |
+| --- | --- | --- | --- |
+| 默认轻量预览 | 80（`PREVIEW_MAX_MESSAGES`） | 2500（`PREVIEW_MAX_CHARS`） | 适合快速抽检；超出设置 `truncated: true` |
+| 完整详情（`full=1`） | 5000（`FULL_MAX_MESSAGES`） | 100000（`FULL_MAX_CHARS`） | `/sessions/detail` 默认传入 `full=1` 载入完整对话 |
 
 ### 4.5 响应形状
 
@@ -116,8 +115,8 @@ HTTP 入口见 [API 参考](./api.md)。
 - 统一记录：`{ tool, id, title, projectPath, updatedAt, status, workspaceId, … }`。
   - Claude：标题优先自定义 title / 首条用户消息；`projectPath` 来自项目目录解码。
   - Codex：标题与 `cwd` 来自 rollout `session_meta` / `turn_context`；`workspaceId` 按项目编码，非日期目录。
-- UI：左侧工作区 → 右侧会话列表 → 点击进入 `/sessions/detail` 全文预览（纯文本）。
-- 预览：`GET /api/sessions/preview?tool=&…`；响应 `messages[]` 为脱敏纯文本，前端禁止原样灌入 HTML。
+- UI：左侧工作区 → 右侧会话列表（`meta-cache.js` 后台异步补齐 token 与耗时元数据，不阻塞首屏列表）→ 点击进入 `/sessions/detail` 完整对话页，支持 Markdown / 原文切换与会话内关键词搜索高亮定位。
+- 预览：`GET /api/sessions/preview?tool=&full=1&…`；响应 `messages[]` 为脱敏纯文本，前端基于 React 节点渲染（零 `dangerouslySetInnerHTML`）。
 - 设备列表：`sessionPeers` ∪ 同步清单中的 sessionNode 广告；对端需 `allowRemoteRead` + Token。
 - Claude/Codex 为只读；Kimi 写操作须 `sessionNode` 本机鉴权通过。
 - 工具筛选项遵守 `settings.dashboard.hiddenTools`（仅 UI）。

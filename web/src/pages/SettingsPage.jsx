@@ -1,16 +1,18 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Shield, Tags, Wrench } from "@/components/icons";
+import { RefreshCw, Shield, Tags, Wrench } from "@/components/icons";
+import CcSwitchSettingsPage from "@/pages/CcSwitchSettingsPage";
 import { PricesPage } from "@/pages/PricesPage";
 import SyncSettingsPage from "@/pages/SyncSettingsPage";
 import ToolsSettingsPage from "@/pages/ToolsSettingsPage";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-/** Settings sections — hash `#prices` / `#tools` / `#sync`. Legacy `#privacy` redirects into `#sync`. */
+/** Settings sections — hash `#prices` / `#tools` / `#sync` / `#ccswitch`. Legacy `#privacy` redirects into `#sync`. */
 export const SETTINGS_SECTIONS = [
   { id: "prices", labelKey: "settingsSectionPrices", icon: Tags },
   { id: "tools", labelKey: "settingsSectionTools", icon: Wrench },
   { id: "sync", labelKey: "settingsSectionSync", icon: Shield },
+  { id: "ccswitch", labelKey: "settingsSectionCcSwitch", icon: RefreshCw },
 ];
 
 export function normalizeSettingsSection(raw) {
@@ -26,7 +28,7 @@ function sectionFromHash() {
 }
 
 /**
- * Unified settings: prices / tools / sync & privacy.
+ * Unified settings: prices / tools / sync & privacy / ccswitch.
  */
 export function SettingsPage({
   t,
@@ -79,6 +81,8 @@ export function SettingsPage({
     body = <PricesPage t={t} locale={locale} onSaved={onPricingSaved} />;
   } else if (section === "tools") {
     body = <ToolsSettingsPage t={t} onSaved={onToolsSaved} />;
+  } else if (section === "ccswitch") {
+    body = <CcSwitchSettingsPage t={t} locale={locale} />;
   } else {
     body = (
       <SyncSettingsPage
