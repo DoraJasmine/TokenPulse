@@ -157,6 +157,7 @@ export function ProviderAreaChart({
     if (!el || typeof ResizeObserver === "undefined") return undefined;
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0].contentRect;
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
       setSize((prev) =>
         prev && prev.w === rect.width && prev.h === rect.height
           ? prev

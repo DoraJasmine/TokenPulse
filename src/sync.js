@@ -1010,6 +1010,55 @@ function cacheDir() {
   return path.join(os.homedir(), CACHE_DIR);
 }
 
+let _peerDiskCache = null;
+
+function invalidatePeerDiskCache() {
+  _peerDiskCache = null;
+}
+
+function peerCacheSignature(dir) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir);
+  } catch {
+    return null;
+  }
+  const files = entries.filter(isUsageSummaryFilename).sort();
+  const parts = [];
+  for (const name of files) {
+    try {
+      const st = fs.statSync(path.join(dir, name));
+      parts.push(`${name}:${st.mtimeMs}:${st.size}`);
+    } catch {
+      /* ignore */
+    }
+  }
+  return { files, sig: `${dir}|${parts.join("|")}` };
+}
+
+function readPeerDiskCache() {
+  const dir = cacheDir();
+  const snap = peerCacheSignature(dir);
+  if (!snap) {
+    _peerDiskCache = null;
+    return { peers: [], records: null };
+  }
+  if (_peerDiskCache && _peerDiskCache.sig === snap.sig) {
+    return _peerDiskCache;
+  }
+  const peers = [];
+  for (const name of snap.files) {
+    try {
+      const data = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+      if (data && data.days) peers.push(normalizePeerSummary(data));
+    } catch {
+      // skip broken cache file
+    }
+  }
+  _peerDiskCache = { sig: snap.sig, peers, records: null };
+  return _peerDiskCache;
+}
+
 function savePeersToCache(peers) {
   try {
     fs.mkdirSync(cacheDir(), { recursive: true });
@@ -1020,25 +1069,13 @@ function savePeersToCache(peers) {
     }
   } catch {
     // cache write failure is non-fatal
+  } finally {
+    invalidatePeerDiskCache();
   }
 }
 
 function loadCachedPeers() {
-  const peers = [];
-  try {
-    for (const name of fs.readdirSync(cacheDir())) {
-      if (!isUsageSummaryFilename(name)) continue;
-      try {
-        const data = JSON.parse(fs.readFileSync(path.join(cacheDir(), name), "utf8"));
-        if (data && data.days) peers.push(normalizePeerSummary(data));
-      } catch {
-        // skip broken cache file
-      }
-    }
-  } catch {
-    // no cache yet
-  }
-  return peers;
+  return readPeerDiskCache().peers.slice();
 }
 
 function syncStatePath() {
@@ -1229,11 +1266,15 @@ async function runSync(records, settings, codexQuota = null) {
  * never block on the network. Use runSync() to refresh the cache.
  */
 function peerRecordsCached() {
-  const records = [];
-  for (const peer of loadCachedPeers()) {
-    records.push(...summaryToRecords(peer));
+  const entry = readPeerDiskCache();
+  if (!entry.records) {
+    const records = [];
+    for (const peer of entry.peers) {
+      records.push(...summaryToRecords(peer));
+    }
+    entry.records = records;
   }
-  return records;
+  return entry.records.slice();
 }
 
 /** v6 请求级行 only（不含日汇总合成行）；供洞察请求日志合并。 */

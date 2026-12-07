@@ -88,7 +88,15 @@ function prefsFromShared(shared) {
   };
 }
 
-export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaCards = [], hiddenTools = [] }) {
+export function HomePage({
+  t,
+  locale,
+  moneyCfg,
+  quotaRefreshSignal,
+  hiddenQuotaCards = [],
+  hiddenTools = [],
+  active = true,
+}) {
   const [prefs, setPrefs] = useState(() => prefsFromShared(loadFilterPrefs()));
   const [toolsMeta, setToolsMeta] = useState(null);
   const [data, setData] = useState(null);
@@ -96,6 +104,9 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
   const [fetchError, setFetchError] = useState(null);
   const [loading, setLoading] = useState(true);
   const seq = useRef(0);
+  const lastFetchedSig = useRef(null);
+  const lastLimitsSig = useRef(null);
+  const [pendingKey, setPendingKey] = useState(null);
 
   useEffect(() => subscribeFilterPrefs((shared) => setPrefs(prefsFromShared(shared))), []);
 
@@ -133,14 +144,17 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
   const isLimits = prefs.metric === "limits";
   const resolution = prefs.range === "24h" || prefs.range === "today" ? "hour" : "day";
 
-  // Prefetch limits in background so the first click on「限制」is warm.
+  // Prefetch limits in background once (or on explicit refresh), not on every tab switch.
   useEffect(() => {
-    if (quotaRefreshSignal) {
+    if (!active) return;
+    if (lastLimitsSig.current === quotaRefreshSignal && limitsCache.entries) return;
+    if (quotaRefreshSignal > 0 && lastLimitsSig.current !== null && lastLimitsSig.current !== quotaRefreshSignal) {
       limitsCache = { at: 0, entries: null, inflight: null };
       usageQueryCache.clear();
     }
+    lastLimitsSig.current = quotaRefreshSignal;
     loadLimitsEntries().catch(() => {});
-  }, [quotaRefreshSignal]);
+  }, [active, quotaRefreshSignal]);
 
   const registryToolIds = useMemo(
     () => (toolsMeta?.tools || []).map((x) => x.id).filter(Boolean),
@@ -174,10 +188,11 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
     [prefs.range, prefs.devices, hiddenTools, registryToolIds]
   );
   const toolFacet = useFacetUsage({
-    enabled: true,
+    enabled: active,
     params: toolFacetParams,
     fallback: data,
     fallbackKey: dataKey,
+    pendingKey,
     refreshKey: quotaRefreshSignal,
   });
   const visibleToolMeta = useMemo(
@@ -194,28 +209,35 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
     if (next.length !== (prefs.tools || []).length) setPref({ tools: next });
   }, [hiddenTools, visibilityDevice, prefs.tools, multiDevice]);
 
-  // cost ↔ token is display-only; only range/tool/device hits the API.
+  // cost ↔ token is display-only; only range/tool/device or explicit refresh hits the API.
+  const usageKey = usageCacheKey(usageParams);
+  const mainFacetKey = facetKey(usageParams);
+  const usageFetchSig = `${usageKey}|${quotaRefreshSignal}`;
   useEffect(() => {
-    if (isLimits) return undefined;
-    const params = usageParams;
-    const key = usageCacheKey(params);
-    const cached = usageQueryCache.get(key);
+    if (!active || isLimits) return undefined;
+    const cached = usageQueryCache.get(usageKey);
     if (cached) {
       setData(cached);
-      setDataKey(facetKey(params));
+      setDataKey(mainFacetKey);
       setLoading(false);
-    } else {
+    }
+    if (lastFetchedSig.current === usageFetchSig && cached) {
+      return undefined;
+    }
+    if (!cached) {
       // Keep previous payload visible (soft load) instead of blanking the page.
       setLoading(true);
     }
     const s = ++seq.current;
+    setPendingKey(mainFacetKey);
     setFetchError(null);
-    fetchUsageQuery(params)
+    fetchUsageQuery(usageParams)
       .then((d) => {
-        usageQueryCache.set(key, d);
+        usageQueryCache.set(usageKey, d);
+        lastFetchedSig.current = usageFetchSig;
         if (seq.current !== s) return;
         setData(d);
-        setDataKey(facetKey(params));
+        setDataKey(mainFacetKey);
         setFetchError(null);
         setLoading(false);
       })
@@ -224,9 +246,13 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
         if (!cached) setData(null);
         setFetchError(e?.message || t("usageFetchFailed"));
         setLoading(false);
+      })
+      .finally(() => {
+        if (seq.current === s) setPendingKey(null);
       });
     return undefined;
-  }, [usageParams, isLimits, quotaRefreshSignal, t]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, isLimits, usageFetchSig]);
 
   const money = useMemo(
     () => ({
@@ -422,6 +448,7 @@ export function HomePage({ t, locale, moneyCfg, quotaRefreshSignal, hiddenQuotaC
           hiddenQuotaCards={hiddenQuotaCards}
           hiddenTools={hiddenTools}
           visibilityDevice={visibilityDevice}
+          active={active}
         />
       ) : (
         <div
@@ -698,33 +725,41 @@ function Metric({ label, value }) {
 /* 不带账号切换 / API Key / 测算等管理功能,完整功能留在「额度」页)。   */
 /* ------------------------------------------------------------------ */
 
-function LimitsSection({ t, toolsMeta, quotaRefreshSignal, hiddenQuotaCards = [], hiddenTools = [], visibilityDevice = "local" }) {
+function LimitsSection({ t, toolsMeta, quotaRefreshSignal, hiddenQuotaCards = [], hiddenTools = [], visibilityDevice = "local", active = true }) {
   const [liveRows, setLiveRows] = useState(() => limitsCache.entries);
   const [error, setError] = useState(null);
   const seq = useRef(0);
+  const lastLoadedSig = useRef(null);
   const [, setTick] = useState(0);
 
   useEffect(() => {
+    if (!active) return undefined;
+    if (lastLoadedSig.current === quotaRefreshSignal && limitsCache.entries) {
+      setLiveRows(limitsCache.entries);
+      return undefined;
+    }
     const s = ++seq.current;
-    let active = true;
+    let activeReq = true;
     setError(null);
     if (limitsCache.entries) setLiveRows(limitsCache.entries);
     loadLimitsEntries(t)
       .then((rows) => {
-        if (active && seq.current === s) setLiveRows(rows);
+        lastLoadedSig.current = quotaRefreshSignal;
+        if (activeReq && seq.current === s) setLiveRows(rows);
       })
       .catch((e) => {
-        if (active && seq.current === s) setError(e?.message || String(e));
+        if (activeReq && seq.current === s) setError(e?.message || String(e));
       });
     return () => {
-      active = false;
+      activeReq = false;
     };
-  }, [quotaRefreshSignal, t]);
+  }, [active, quotaRefreshSignal, t]);
 
   useEffect(() => {
+    if (!active) return undefined;
     const id = setInterval(() => setTick((v) => v + 1), 60_000);
     return () => clearInterval(id);
-  }, []);
+  }, [active]);
 
   const hidden = new Set(hiddenQuotaCards || []);
 

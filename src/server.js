@@ -1204,10 +1204,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const settingsNow = loadSettings();
     const syncOn = syncEnabled(settingsNow);
     const peers = syncOn ? loadCachedPeers() : [];
-    const peerDevices = [...new Set([
-      ...peers.map((p) => p.device).filter(Boolean),
-      ...peerRecordsCached().map((r) => r.device).filter(Boolean),
-    ])];
+    const peerDevices = [...new Set(peers.map((p) => p.device).filter(Boolean))];
     const localName = (settingsNow.sync && settingsNow.sync.deviceName) || os.hostname() || "本机";
     const { inferToolsFromSummary, quotasFromSummary } = require("./sync");
     return json(res, 200, {

@@ -134,7 +134,7 @@ export function Heatmap({
     if (!el || typeof ResizeObserver === "undefined") return undefined;
     const ro = new ResizeObserver((entries) => {
       const r = entries[0]?.contentRect;
-      if (r) setBox({ w: r.width, h: r.height });
+      if (r && r.width > 0 && r.height > 0) setBox({ w: r.width, h: r.height });
     });
     ro.observe(el);
     return () => ro.disconnect();

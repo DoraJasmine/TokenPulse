@@ -105,12 +105,18 @@ export function UsageInsightsPage({
   setFilterPrefs,
   loadSummary,
   hiddenTools = [],
+  active = true,
 }) {
   const [aliases, setAliases] = useState({});
   const [usageData, setUsageData] = useState(null);
   const [usageDataKey, setUsageDataKey] = useState(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageError, setUsageError] = useState(null);
+  const [pendingMainKey, setPendingMainKey] = useState(null);
+  const aliasesLoadedRef = useRef(false);
+  const lastUsageSigRef = useRef(null);
+  const lastDaySigRef = useRef(null);
+  const lastPeerSigRef = useRef(null);
   const [dayFilter, setDayFilter] = useState(null);
   const [dayUsageData, setDayUsageData] = useState(null);
   const [modelDetail, setModelDetail] = useState(null);
@@ -200,49 +206,74 @@ export function UsageInsightsPage({
   }, [trendDim]);
 
   useEffect(() => {
-    if (!storeEnabled) return;
+    if (!active || !storeEnabled || aliasesLoadedRef.current) return;
+    aliasesLoadedRef.current = true;
     fetchWorkspaceAliases()
       .then((d) => setAliases(d.aliases || {}))
-      .catch(() => {});
-  }, [storeEnabled]);
+      .catch(() => {
+        aliasesLoadedRef.current = false;
+      });
+  }, [active, storeEnabled]);
+
+  const mainParams = useMemo(
+    () => ({ ...rangeParams, tool: effectiveTool, workspace: wsFilter, model: modelFilter, device }),
+    [rangeParams, effectiveTool, wsFilter, modelFilter, device]
+  );
+  const mainTargetKey = facetKey(mainParams);
+  const mainUsageSig = `${mainTargetKey}|${data?.scannedAt ?? ""}`;
 
   const usageSeq = useRef(0);
   useEffect(() => {
+    if (!active) return undefined;
     if (!insightsActive || !storeEnabled) {
       setUsageData(null);
       setUsageError(null);
+      setPendingMainKey(null);
+      lastUsageSigRef.current = null;
+      return undefined;
+    }
+    if (lastUsageSigRef.current === mainUsageSig) {
       return undefined;
     }
     const seq = ++usageSeq.current;
     setUsageLoading(true);
     setUsageError(null);
-    const mainParams = { ...rangeParams, tool: effectiveTool, workspace: wsFilter, model: modelFilter, device };
+    setPendingMainKey(mainTargetKey);
     fetchUsageQuery({ ...mainParams, perRange: 1 })
       .then((d) => {
         if (seq === usageSeq.current) {
+          lastUsageSigRef.current = mainUsageSig;
           setUsageData(d);
-          setUsageDataKey(facetKey(mainParams));
+          setUsageDataKey(mainTargetKey);
         }
       })
       .catch((e) => {
         if (seq === usageSeq.current) {
+          lastUsageSigRef.current = null;
           setUsageData(null);
           setUsageError(e?.message || String(e));
         }
       })
       .finally(() => {
-        if (seq === usageSeq.current) setUsageLoading(false);
+        if (seq === usageSeq.current) {
+          setUsageLoading(false);
+          setPendingMainKey(null);
+        }
       });
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [insightsActive, storeEnabled, rangeKey, effectiveTool, device, wsFilter, modelFilter, data?.scannedAt]);
+  }, [active, insightsActive, storeEnabled, mainUsageSig]);
 
+  const daySig = `${dayFilter || ""}|${rangeKey}|${effectiveTool}|${device}|${wsFilter}|${modelFilter}|${data?.scannedAt ?? ""}`;
   const dayUsageSeq = useRef(0);
   useEffect(() => {
+    if (!active) return undefined;
     if (!insightsActive || !dayFilter) {
       setDayUsageData(null);
+      lastDaySigRef.current = null;
       return undefined;
     }
+    if (lastDaySigRef.current === daySig) return undefined;
     const seq = ++dayUsageSeq.current;
     fetchUsageQuery({
       day: dayFilter,
@@ -253,13 +284,19 @@ export function UsageInsightsPage({
       device,
     })
       .then((d) => {
-        if (seq === dayUsageSeq.current) setDayUsageData(d);
+        if (seq === dayUsageSeq.current) {
+          lastDaySigRef.current = daySig;
+          setDayUsageData(d);
+        }
       })
       .catch(() => {
-        if (seq === dayUsageSeq.current) setDayUsageData(null);
+        if (seq === dayUsageSeq.current) {
+          lastDaySigRef.current = null;
+          setDayUsageData(null);
+        }
       });
     return undefined;
-  }, [insightsActive, dayFilter, rangeKey, effectiveTool, device, wsFilter, modelFilter, data?.scannedAt]);
+  }, [active, insightsActive, dayFilter, daySig]);
 
   // 区间本身变化（含自定义起止/「跟随当前」开关）时清掉单日下钻；跟随当前时的 to 滚动不算变化。
   const rangeIdentity = range === "custom" ? `custom:${customFrom}:${customTo}:${liveEnd}` : range;
@@ -268,20 +305,29 @@ export function UsageInsightsPage({
     setRecentPage(1);
   }, [rangeIdentity, effectiveTool, device, modelFilter]);
 
+  const peerSig = `${peerDeviceParam}|${effectiveTool}|${peerFetchRange}|${rangeKey}|${data?.scannedAt ?? ""}`;
   useEffect(() => {
-    if (!storeEnabled || (!mergedDeviceView && device === "local")) {
+    if (!active) return undefined;
+    if (!storeEnabled || !hasPeers || (!mergedDeviceView && device === "local")) {
       setPeerWs(null);
+      lastPeerSigRef.current = null;
       return undefined;
     }
+    if (lastPeerSigRef.current === peerSig) return undefined;
     let alive = true;
     fetchPeerWorkspaces(peerDeviceParam, effectiveTool, peerFetchRange, customBounds || {})
-      .then((d) => alive && setPeerWs(d.rows || []))
+      .then((d) => {
+        if (alive) {
+          lastPeerSigRef.current = peerSig;
+          setPeerWs(d.rows || []);
+        }
+      })
       .catch(() => {});
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storeEnabled, peerDeviceParam, mergedDeviceView, device, effectiveTool, peerFetchRange, rangeKey, data?.scannedAt]);
+  }, [active, storeEnabled, hasPeers, mergedDeviceView, device, peerSig]);
 
   // Filter-menu facets: each menu's usage numbers ignore its OWN selection (so
   // picking one tool/workspace/model never hides the others' usage) and stay
@@ -295,25 +341,28 @@ export function UsageInsightsPage({
     [range, devicesSel, hiddenTools, registryToolIds]
   );
   const toolFacet = useFacetUsage({
-    enabled: storeEnabled && insightsActive,
+    enabled: active && storeEnabled && insightsActive,
     params: { ...rangeParams, tool: toolFacetParam, workspace: wsFilter, model: modelFilter, device },
     fallback: usageData,
     fallbackKey: usageDataKey,
+    pendingKey: pendingMainKey,
     refreshKey: data?.scannedAt,
   });
   // Local workspace list for the menu/panel; merged & local views only.
   const wsFacet = useFacetUsage({
-    enabled: storeEnabled && (mergedDeviceView || device === "local"),
+    enabled: active && storeEnabled && (mergedDeviceView || device === "local"),
     params: { ...rangeParams, tool: effectiveTool, workspace: "all", model: modelFilter, device },
     fallback: usageData,
     fallbackKey: usageDataKey,
+    pendingKey: pendingMainKey,
     refreshKey: data?.scannedAt,
   });
   const modelFacet = useFacetUsage({
-    enabled: storeEnabled && insightsActive,
+    enabled: active && storeEnabled && insightsActive,
     params: { ...rangeParams, tool: effectiveTool, workspace: wsFilter, model: "all", device },
     fallback: usageData,
     fallbackKey: usageDataKey,
+    pendingKey: pendingMainKey,
     refreshKey: data?.scannedAt,
   });
 

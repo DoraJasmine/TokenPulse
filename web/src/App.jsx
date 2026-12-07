@@ -33,7 +33,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { detectBrowserLocale, fill, messages } from "@/i18n";
-import { fetchPaths, fetchSummary, fetchSettings, fetchVersionCheck, openExternal } from "@/lib/backend";
+import { fetchPaths, fetchSummary, fetchSettings, fetchTools, fetchVersionCheck, openExternal } from "@/lib/backend";
 import { cn } from "@/lib/utils";
 import { UpdateDialog } from "@/components/insights/UpdateDialog";
 import { normalizeRange, presetRangeOr } from "@/lib/time-range";
@@ -151,11 +151,12 @@ export default function App() {
   const [refreshFlash, setRefreshFlash] = useState(false);
   const [quotaRefreshSignal, setQuotaRefreshSignal] = useState(0);
   const [data, setData] = useState(null);
+  const [toolsList, setToolsList] = useState([]);
   const hiddenTools = settings.dashboard?.hiddenTools || [];
-  const registryToolIds = useMemo(
-    () => (data?.tools || []).map((x) => x.id).filter(Boolean),
-    [data?.tools]
-  );
+  const registryToolIds = useMemo(() => {
+    const src = data?.tools?.length ? data.tools : toolsList;
+    return src.map((x) => x.id).filter(Boolean);
+  }, [data?.tools, toolsList]);
   const { tool, visibilityDevice, multiDevice } = useMemo(() => {
     const built = buildUsageQueryParams({
       range,
@@ -219,6 +220,13 @@ export default function App() {
   const loadingRef = useRef(false);
   const loadSeq = useRef(0);
   const flashTimer = useRef(null);
+  const lastSummaryKeyRef = useRef(null);
+  const summaryDirtyRef = useRef(false);
+  const [visitedPages, setVisitedPages] = useState(() => new Set([page]));
+
+  useEffect(() => {
+    setVisitedPages((prev) => (prev.has(page) ? prev : new Set(prev).add(page)));
+  }, [page]);
 
   useEffect(() => {
     return () => {
@@ -279,9 +287,12 @@ export default function App() {
       setError(null);
       const started = Date.now();
       const seq = ++loadSeq.current;
+      const summaryKey = `${nextRange}|${nextTool}|${nextDevice}`;
       try {
         const summary = await fetchSummary(nextHome, nextRange, refresh, nextTool, nextDevice);
         if (seq !== loadSeq.current) return;
+        lastSummaryKeyRef.current = summaryKey;
+        summaryDirtyRef.current = false;
         setData(summary);
         setHome(summary.home || nextHome);
         localStorage.setItem("kcd_home", summary.home || nextHome || "");
@@ -318,31 +329,45 @@ export default function App() {
         }
       })
       .catch(() => {});
-    loadSummary({ refresh: false }).finally(() => {
-      rangeReady.current = true;
-    });
+    fetchTools()
+      .then((d) => setToolsList(d.tools || []))
+      .catch(() => {});
+    rangeReady.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => subscribeFilterPrefs(setFilterPrefs), []);
 
+  const targetSummaryDevice =
+    devicesSel.length === 0 ? "all" : devicesSel.length === 1 ? devicesSel[0] : "all";
+  const targetSummaryKey = `${summaryRange}|${tool}|${targetSummaryDevice}`;
+
+  // Lazy-load heavy /api/summary only when viewing 洞察 (Insights), and avoid redundant
+  // refetches when switching back to 洞察 with unchanged filters & clean state.
   useEffect(() => {
-    if (!rangeReady.current) return;
-    loadSummary({ refresh: false, nextRange: summaryRange });
+    if (page !== "usage") {
+      if (lastSummaryKeyRef.current && lastSummaryKeyRef.current !== targetSummaryKey) {
+        summaryDirtyRef.current = true;
+      }
+      return;
+    }
+    if (data && !summaryDirtyRef.current && lastSummaryKeyRef.current === targetSummaryKey) {
+      return;
+    }
+    loadSummary({
+      refresh: false,
+      nextRange: summaryRange,
+      nextTool: tool,
+      nextDevice: targetSummaryDevice,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [summaryRange]);
+  }, [page, targetSummaryKey]);
 
   useEffect(() => {
     if (multiDevice) return;
     const next = pruneHiddenToolSelection(toolsSel, hiddenTools, visibilityDevice);
     if (next.length !== (toolsSel || []).length) setFilterPrefs(patchFilterPrefs({ tools: next }));
   }, [hiddenTools, visibilityDevice, toolsSel, multiDevice]);
-
-  useEffect(() => {
-    if (!rangeReady.current) return;
-    loadSummary({ refresh: false, nextTool: tool });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tool]);
 
   useEffect(() => {
     if (devicesSel.length === 1 && devicesSel[0] === "local" && workspacesSel.some((w) => w.startsWith("peer:"))) {
@@ -354,10 +379,6 @@ export default function App() {
     ) {
       setWsFilter("all");
     }
-    if (!rangeReady.current) return;
-    const summaryDevice =
-      devicesSel.length === 0 ? "all" : devicesSel.length === 1 ? devicesSel[0] : "all";
-    loadSummary({ refresh: false, nextDevice: summaryDevice });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [device]);
 
@@ -377,13 +398,21 @@ export default function App() {
 
   const handlePricingSaved = useCallback(async () => {
     applySavedSettings(await fetchSettings());
-    await loadSummary({ refresh: true });
-  }, [applySavedSettings, loadSummary]);
+    setQuotaRefreshSignal((v) => v + 1);
+    summaryDirtyRef.current = true;
+    if (page === "usage") {
+      await loadSummary({ refresh: true });
+    }
+  }, [applySavedSettings, loadSummary, page]);
 
   const handleSyncSaved = useCallback((saved) => {
     applySavedSettings(saved);
-    loadSummary({ refresh: false });
-  }, [applySavedSettings, loadSummary]);
+    setQuotaRefreshSignal((v) => v + 1);
+    summaryDirtyRef.current = true;
+    if (page === "usage") {
+      loadSummary({ refresh: false });
+    }
+  }, [applySavedSettings, loadSummary, page]);
 
   const moneyCfg = useMemo(() => {
     const currency = settings.currency === "USD" ? "USD" : "CNY";
@@ -552,9 +581,9 @@ export default function App() {
         </div>
       </header>
 
-      {/* Keyed by page so each route fades in on switch (CSS only, see .page-enter). */}
-      <div key={page} className="page-enter">
-        {page === "home" ? (
+      {/* Keep visited tabs mounted (hidden when inactive) so switching menus is instant with zero refetch. */}
+      {visitedPages.has("home") ? (
+        <div className={page === "home" ? "page-enter" : "hidden"} aria-hidden={page !== "home" || undefined}>
           <HomePage
             t={t}
             locale={locale}
@@ -562,19 +591,24 @@ export default function App() {
             quotaRefreshSignal={quotaRefreshSignal}
             hiddenQuotaCards={settings.dashboard?.hiddenQuotaCards || []}
             hiddenTools={settings.dashboard?.hiddenTools || []}
+            active={page === "home"}
           />
-        ) : null}
+        </div>
+      ) : null}
 
-        {page === "quota" ? (
+      {visitedPages.has("quota") ? (
+        <div className={page === "quota" ? "page-enter" : "hidden"} aria-hidden={page !== "quota" || undefined}>
           <QuotaDetailsPage
             t={t}
             locale={locale}
             onSettingsChanged={applySavedSettings}
             hiddenTools={settings.dashboard?.hiddenTools || []}
           />
-        ) : null}
+        </div>
+      ) : null}
 
-        {page === "settings" ? (
+      {visitedPages.has("settings") ? (
+        <div className={page === "settings" ? "page-enter" : "hidden"} aria-hidden={page !== "settings" || undefined}>
           <SettingsPage
             t={t}
             locale={locale}
@@ -586,27 +620,33 @@ export default function App() {
             onSynced={handleSyncSaved}
             onOpenPage={goPage}
           />
-        ) : null}
+        </div>
+      ) : null}
 
-        {page === "mcp" ? (
+      {visitedPages.has("mcp") ? (
+        <div className={page === "mcp" ? "page-enter" : "hidden"} aria-hidden={page !== "mcp" || undefined}>
           <McpPage
             t={t}
             locale={locale}
             settings={settings}
             onOpenSettings={(section) => goPage("settings", { section })}
           />
-        ) : null}
+        </div>
+      ) : null}
 
-        {page === "skills" ? (
+      {visitedPages.has("skills") ? (
+        <div className={page === "skills" ? "page-enter" : "hidden"} aria-hidden={page !== "skills" || undefined}>
           <SkillsPage
             t={t}
             locale={locale}
             settings={settings}
             onOpenSettings={(section) => goPage("settings", { section })}
           />
-        ) : null}
+        </div>
+      ) : null}
 
-        {page === "sessions" ? (
+      {visitedPages.has("sessions") ? (
+        <div className={page === "sessions" ? "page-enter" : "hidden"} aria-hidden={page !== "sessions" || undefined}>
           <SessionsPage
             t={t}
             locale={locale}
@@ -614,9 +654,11 @@ export default function App() {
             onBackToList={() => goPage("sessions")}
             onOpenSettings={(section) => goPage("settings", { section })}
           />
-        ) : null}
+        </div>
+      ) : null}
 
-        {page === "usage" ? (
+      {visitedPages.has("usage") ? (
+        <div className={page === "usage" ? "page-enter" : "hidden"} aria-hidden={page !== "usage" || undefined}>
           <UsageInsightsPage
             data={data}
             settings={settings}
@@ -644,9 +686,10 @@ export default function App() {
             setModelFilter={setModelFilter}
             setFilterPrefs={setFilterPrefs}
             loadSummary={loadSummary}
+            active={page === "usage"}
           />
-        ) : null}
-      </div>
+        </div>
+      ) : null}
 
       <UpdateDialog
         open={updateDialog}
