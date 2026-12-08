@@ -60,6 +60,7 @@ import { cn } from "@/lib/utils";
 import { UpdateDialog } from "@/components/insights/UpdateDialog";
 import { normalizeRange } from "@/lib/time-range";
 import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs, toApiList } from "@/lib/filter-prefs";
+import { readFilterParams, syncFilterParamsToUrl } from "@/lib/url-filters";
 import {
   buildUsageQueryParams,
   pruneHiddenToolSelection,
@@ -141,7 +142,11 @@ export default function App() {
   const nextTheme = theme === "dark" ? "light" : theme === "light" ? "system" : "dark";
   const nextThemeLabelKey = THEME_OPTIONS.find((o) => o.value === nextTheme).labelKey;
   const [home, setHome] = useState(() => localStorage.getItem("kcd_home") || "");
-  const [filterPrefs, setFilterPrefs] = useState(() => loadFilterPrefs());
+  const [filterPrefs, setFilterPrefs] = useState(() => {
+    const stored = loadFilterPrefs();
+    const fromUrl = readFilterParams();
+    return fromUrl ? patchFilterPrefs(fromUrl) : stored;
+  });
   const range = filterPrefs.range || "all";
   const customFrom = filterPrefs.customFrom ?? null;
   const customTo = filterPrefs.customTo ?? null;
@@ -292,7 +297,7 @@ export default function App() {
         setSettingsSection(rawSec);
         path = `/settings#${rawSec === "privacy" ? "sync" : rawSec}`;
       }
-      window.history.replaceState({}, "", path);
+      window.history.replaceState({}, "", next === "home" || next === "usage" ? `${path}${window.location.search}` : path);
     }
   };
 
@@ -406,6 +411,10 @@ export default function App() {
   }, []);
 
   useEffect(() => subscribeFilterPrefs(setFilterPrefs), []);
+
+  useEffect(() => {
+    syncFilterParamsToUrl(filterPrefs);
+  }, [filterPrefs]);
 
   useEffect(() => {
     if (multiDevice) return;

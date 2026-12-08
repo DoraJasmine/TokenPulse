@@ -43,6 +43,7 @@ import {
 } from "@/lib/tool-visibility";
 import { showCacheAssumed, showRequestsUnknown } from "@/lib/cursor-notes";
 import { AssumedBadge } from "@/components/AssumedBadge";
+import { FirstRunCard } from "@/components/FirstRunCard";
 
 /**
  * T3Code 风格的用量统计首页(学习 pingdotgg/t3code UsagePage 布局):
@@ -299,6 +300,7 @@ export function HomePage({
 
   return (
     <div className="space-y-5">
+      <FirstRunCard t={t} />
       {/* 顶部筛选条 */}
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="mr-1 text-sm font-semibold tracking-tight">{t("navHome")}</h2>
