@@ -43,7 +43,10 @@ export function UsageFilterBar({
   wsActive,
   modelActive,
   syncing,
+  syncStage = null,
+  syncCancelling = false,
   onSync,
+  onCancelSync,
   onExportCsv,
   canExport,
 }) {
@@ -174,10 +177,25 @@ export function UsageFilterBar({
       <div className="flex-1" />
 
       {syncInfo.enabled ? (
-        <Button variant="outline" size="sm" disabled={syncing} onClick={onSync}>
-          <RefreshCw className={cn("h-3.5 w-3.5", syncing && "icon-spin")} aria-hidden />
-          {syncing ? t("syncing") : t("syncNow")}
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" disabled={syncing} onClick={onSync}>
+            <RefreshCw className={cn("h-3.5 w-3.5", syncing && "icon-spin")} aria-hidden />
+            {syncing
+              ? syncStage
+                ? fill(t("syncProgress"), {
+                    stage: t(`syncStage_${syncStage.stage}`),
+                    step: syncStage.step,
+                    total: syncStage.total,
+                  })
+                : t("syncing")
+              : t("syncNow")}
+          </Button>
+          {syncing && onCancelSync ? (
+            <Button variant="ghost" size="sm" disabled={syncCancelling} onClick={onCancelSync}>
+              {syncCancelling ? t("syncCancelling") : t("syncCancel")}
+            </Button>
+          ) : null}
+        </div>
       ) : null}
 
       <Button

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invalidateSessionCache } from "@/lib/backend";
 import { queryClient } from "@/lib/query-client";
+import { setSyncProgress } from "@/lib/sync-progress";
 
 const INVALIDATE = {
   "usage-updated": [["usage"], ["usage-meta"], ["tools"]],
@@ -45,6 +46,14 @@ export function useLiveEvents() {
     const connect = () => {
       es = new EventSource("/api/events");
       es.addEventListener("hello", (ev) => applyHello(ev.data));
+      es.addEventListener("sync-progress", (ev) => {
+        if (closed) return;
+        try {
+          setSyncProgress(JSON.parse(ev.data));
+        } catch {
+          /* ignore malformed frame */
+        }
+      });
       for (const [name, keys] of Object.entries(INVALIDATE)) {
         es.addEventListener(name, () => {
           if (closed) return;

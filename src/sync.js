@@ -1136,12 +1136,29 @@ function syncConfigured(settings) {
  * records: local usage records (from collect).
  * Returns { enabled, uploaded, downloaded, peers, fromCache, error }.
  */
-async function runSync(records, settings, codexQuota = null) {
+async function runSync(records, settings, codexQuota = null, { onProgress = null, shouldCancel = null } = {}) {
   const cfg = settings.sync || {};
   if (!cfg.enabled) {
     return { enabled: false, peers: [], fromCache: false };
   }
+  const report = (stage, step) => {
+    if (onProgress) onProgress({ stage, step, total: 4 });
+  };
   const deviceName = cfg.deviceName || os.hostname().replace(/[^a-zA-Z0-9_-]/g, "_");
+  const cancelled = () => ({
+    enabled: true,
+    cancelled: true,
+    device: deviceName,
+    backend: cfg.backend,
+    uploaded: false,
+    uploadError: null,
+    downloaded: false,
+    peers: loadCachedPeers(),
+    fromCache: true,
+    error: null,
+    configManifest: null,
+  });
+  report("prepare", 2);
   let deviceId = null;
   try {
     deviceId = localDeviceId();
@@ -1195,6 +1212,9 @@ async function runSync(records, settings, codexQuota = null) {
   let uploadError = null;
   let fetched = { ok: false, peers: [], reason: "unknown" };
 
+  if (shouldCancel && shouldCancel()) return cancelled();
+  report("transfer", 3);
+
   try {
     if (cfg.backend === "ssh") {
       [uploaded, fetched] = await Promise.all([
@@ -1235,6 +1255,8 @@ async function runSync(records, settings, codexQuota = null) {
   // MCP/Skills sanitized manifests ride beside usage sync; failures never
   // block the usage channel (ASV-style config boundary).
   let configManifest = null;
+  if (shouldCancel && shouldCancel()) return cancelled();
+  report("manifests", 4);
   try {
     const { syncManifestsWithUsage } = require("./config-manifest-sync");
     configManifest = await syncManifestsWithUsage(settings, {

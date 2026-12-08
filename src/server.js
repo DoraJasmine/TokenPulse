@@ -211,6 +211,8 @@ const schedulerHealth = {
 let activeScheduler = null;
 let collectFlight = null;
 let syncFlight = null;
+let syncCancelRequested = false;
+let syncProgress = null;
 
 function computeRevision() {
   let syncAt = "";
@@ -312,10 +314,10 @@ function collectSingleFlight() {
   return run;
 }
 
-function syncSingleFlight(records, settings, quota) {
+function syncSingleFlight(records, settings, quota, options = {}) {
   if (syncFlight) return syncFlight;
   const run = Promise.resolve()
-    .then(() => runSync(records, settings, quota))
+    .then(() => runSync(records, settings, quota, options))
     .finally(() => {
       if (syncFlight === run) syncFlight = null;
     });
@@ -1492,9 +1494,15 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       device: sync.deviceName || os.hostname(),
       syncInterval: sync.syncInterval,
       state: readSyncState(),
+      progress: syncProgress,
       cachedPeers: loadCachedPeers().map((peer) => ({ device: peer.device, generatedAt: peer.generatedAt || null })),
       wsIdentity: peerWsIdentityStats(),
     });
+  }
+
+  if (url.pathname === "/api/sync/cancel" && req.method === "POST") {
+    syncCancelRequested = true;
+    return json(res, 200, { ok: true, inFlight: Boolean(syncFlight) });
   }
 
   if (url.pathname === "/api/sync" && req.method === "POST") {
@@ -1502,18 +1510,31 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     if (!syncEnabled(settings)) {
       return json(res, 400, { ok: false, error: "sync_disabled" });
     }
+    const report = (stage, step) => {
+      syncProgress = { stage, step, total: 4, at: Date.now() };
+      emitLiveEvent("sync-progress", syncProgress);
+    };
+    syncCancelRequested = false;
+    report("collect", 1);
     try {
       const collected = await collectSingleFlight();
+      if (syncCancelRequested) {
+        syncProgress = null;
+        return json(res, 200, { ok: false, cancelled: true, peers: [] });
+      }
       const result = await syncSingleFlight(
         collected.records,
         settings,
-        collected.byTool.get("codex")?.quota
+        collected.byTool.get("codex")?.quota,
+        { onProgress: report, shouldCancel: () => syncCancelRequested }
       );
+      syncProgress = null;
       schedulerHealth.lastSyncAt = Date.now();
       emitLiveEvent("sync-updated", { at: schedulerHealth.lastSyncAt });
       emitLiveEvent("usage-updated", { kind: "sync", at: schedulerHealth.lastSyncAt });
       return json(res, 200, {
         ok: result.uploaded || result.downloaded,
+        cancelled: Boolean(result.cancelled),
         uploaded: result.uploaded,
         uploadError: result.uploadError || null,
         downloaded: result.downloaded,
@@ -1522,6 +1543,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         error: result.error || null,
       });
     } catch (err) {
+      syncProgress = null;
       return json(res, 500, { ok: false, error: String((err && err.message) || err) });
     }
   }

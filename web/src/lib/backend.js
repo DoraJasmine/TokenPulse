@@ -234,6 +234,11 @@ export async function syncNow() {
   return httpJson("/api/sync", { method: "POST" });
 }
 
+/** POST /api/sync/cancel — ask an in-flight manual sync to stop at the next stage boundary */
+export async function cancelSync() {
+  return httpJson("/api/sync/cancel", { method: "POST" });
+}
+
 /** GET /api/ccswitch — bridge status (incl. ccs-ssh-sync conflict pause) */
 export async function fetchCcSwitchStatus() {
   return httpJson("/api/ccswitch");

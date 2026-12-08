@@ -11,8 +11,8 @@ import {
   fetchPeerWorkspaces,
   fetchUsageQuery,
   fetchWorkspaceAliases,
-  syncNow,
 } from "@/lib/backend";
+import { useSyncRun } from "@/lib/use-sync-run";
 import { queryClient } from "@/lib/query-client";
 import { cn } from "@/lib/utils";
 import { MODEL_FALLBACK, TOOL_COLORS } from "@/lib/palette";
@@ -88,7 +88,7 @@ export function UsageInsightsPage({
   const aliasesLoadedRef = useRef(false);
   const [dayFilter, setDayFilter] = useState(null);
   const [modelDetail, setModelDetail] = useState(null);
-  const [syncing, setSyncing] = useState(false);
+  const syncRun = useSyncRun();
   const [syncMessage, setSyncMessage] = useState(null);
   const [trendDim, setTrendDim] = useState(() => {
     const raw = localStorage.getItem("kcd_trend_dim");
@@ -777,23 +777,31 @@ export function UsageInsightsPage({
         setDayFilter={setDayFilter}
         wsActive={wsActive}
         modelActive={modelActive}
-        syncing={syncing}
+        syncing={syncRun.running}
+        syncStage={syncRun.progress}
+        syncCancelling={syncRun.cancelling}
+        onCancelSync={syncRun.cancel}
         canExport={!!visibleModels.length}
         onExportCsv={exportModelsCsv}
         onSync={async () => {
-          setSyncing(true);
           setSyncMessage(null);
           try {
-            const result = await syncNow();
-            const problem = result.uploadError || result.error;
-            if (problem) {
-              const text = fill(t("syncFailed"), { reason: problem });
-              setSyncMessage({ kind: "error", text });
-              toast.error(text);
+            const result = await syncRun.start();
+            if (result.cancelled) {
+              const text = t("syncCancelled");
+              setSyncMessage({ kind: "info", text });
+              toast(text);
             } else {
-              const text = fill(t("syncComplete"), { n: (result.peers || []).length });
-              setSyncMessage({ kind: "success", text });
-              toast.success(text);
+              const problem = result.uploadError || result.error;
+              if (problem) {
+                const text = fill(t("syncFailed"), { reason: problem });
+                setSyncMessage({ kind: "error", text });
+                toast.error(text);
+              } else {
+                const text = fill(t("syncComplete"), { n: (result.peers || []).length });
+                setSyncMessage({ kind: "success", text });
+                toast.success(text);
+              }
             }
             await queryClient.invalidateQueries({ queryKey: ["usage"], refetchType: "active" });
             await queryClient.invalidateQueries({ queryKey: ["usage-meta"], refetchType: "active" });
@@ -801,8 +809,6 @@ export function UsageInsightsPage({
             const text = fill(t("syncFailed"), { reason: e.message || String(e) });
             setSyncMessage({ kind: "error", text });
             toast.error(text);
-          } finally {
-            setSyncing(false);
           }
         }}
       />
@@ -815,7 +821,11 @@ export function UsageInsightsPage({
           role="status"
           className={cn(
             "mb-3 text-xs",
-            syncMessage.kind === "error" ? "text-destructive" : "text-success"
+            syncMessage.kind === "error"
+              ? "text-destructive"
+              : syncMessage.kind === "info"
+                ? "text-muted-foreground"
+                : "text-success"
           )}
         >
           {syncMessage.text}
