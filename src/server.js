@@ -800,6 +800,27 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     return days ? dayKey(nowMs - (days - 1) * 24 * 3600_000) : null;
   }
 
+  /** Equal-length window immediately before the current one (环比). */
+  function previousWindow({ startDay, endDay, sinceMs, untilMs, nowMs }) {
+    if (sinceMs != null) {
+      const span = (untilMs != null ? untilMs : nowMs) - sinceMs;
+      return span > 0 ? { sinceMs: sinceMs - span, untilMs: sinceMs } : null;
+    }
+    if (!startDay) return null;
+    const dayIndex = (d) => {
+      const [y, m, dd] = d.split("-").map(Number);
+      return Math.round(Date.UTC(y, m - 1, dd) / 86400_000);
+    };
+    const shiftDay = (d, delta) => {
+      const [y, m, dd] = d.split("-").map(Number);
+      const dt = new Date(y, m - 1, dd);
+      dt.setDate(dt.getDate() + delta);
+      return dayKey(dt.getTime());
+    };
+    const days = dayIndex(endDay || dayKey(nowMs)) - dayIndex(startDay) + 1;
+    return days > 0 ? { startDay: shiftDay(startDay, -days), endDay: shiftDay(startDay, -1) } : null;
+  }
+
   /** Attach display-currency `cost` next to each internal `costCny`, plus the
    *  display-currency cache-savings figure the usage homepage renders. */
   function displayUsageCosts(result, settings) {
@@ -814,6 +835,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       perRange: result.perRange
         ? Object.fromEntries(Object.entries(result.perRange).map(([k, v]) => [k, conv(v)]))
         : undefined,
+      previous: result.previous ? { ...result.previous, totals: conv(result.previous.totals) } : undefined,
       daily: (result.daily || []).map(conv),
       hourly: (result.hourly || []).map(conv),
       tools: (result.tools || []).map(conv),
@@ -1100,6 +1122,46 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       const meta = toolMeta(s.key);
       s.label = meta.label;
       s.color = meta.color;
+    }
+    // 环比:等长的上一周期总量,与当前总量同口径(本机 + 已同步的对端日汇总)。
+    if (url.searchParams.get("prev") === "1" && includeLocal && !peerOnlyWs) {
+      const prev = previousWindow({ startDay, endDay, sinceMs, untilMs, nowMs });
+      const localPrev = prev
+        ? store.usageTotals({
+            ...prev,
+            tool: localTool,
+            workspace: localWsParam,
+            model,
+            resolved,
+            fxRate: settings.fxRate,
+            customPrices: settings.customPrices,
+          })
+        : null;
+      if (prev && localPrev) {
+        let totals = localPrev;
+        if (deviceScope.peerDevice != null && syncEnabled(settings)) {
+          const peerPrev = mergePeerUsage(emptyUsage(), peerRecordsCached(), {
+            device: deviceScope.peerDevice,
+            ...prev,
+            tool,
+            workspace: localWsParam,
+            model,
+            resolved,
+            fxRate: settings.fxRate,
+            customPrices: settings.customPrices,
+            hiddenTools: peerHiddenTools,
+          });
+          if (peerPrev?.totals) {
+            totals = { ...localPrev };
+            for (const [k, v] of Object.entries(peerPrev.totals)) {
+              if (typeof v === "number") totals[k] = (totals[k] || 0) + v;
+            }
+            const denom = totals.inputOther + totals.inputCacheRead + totals.inputCacheCreation;
+            totals.cacheHitRate = denom > 0 ? totals.inputCacheRead / denom : 0;
+          }
+        }
+        result.previous = { ...prev, totals };
+      }
     }
     return jsonWithEtag(req, res, url, displayUsageCosts(result, settings));
   }

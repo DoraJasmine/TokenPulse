@@ -1,4 +1,5 @@
 import React, { useMemo } from "react";
+import { ArrowDownRight, ArrowUpRight } from "lucide-react";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { toolColor } from "@/lib/palette";
 import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "@/format";
@@ -22,6 +23,7 @@ export function InsightSummary({
   moneyCfg,
   rows,
   sessions,
+  previous = null,
   loading = false,
   maxRows = 4,
   emptyHint,
@@ -37,6 +39,20 @@ export function InsightSummary({
   const tokenTotal = ranked.reduce((n, r) => n + (r.totalTokens || 0), 0);
   const sessionTotal = sessions?.total ?? 0;
   const sessionsByTool = sessions?.byTool || {};
+
+  // 环比:上一周期总量由服务端按等长窗口算出;没有上一周期(或全历史)时不显示。
+  const delta = useMemo(() => {
+    const prevTokens = previous?.totals?.totalTokens;
+    if (!prevTokens || prevTokens <= 0) return null;
+    return (tokenTotal - prevTokens) / prevTokens;
+  }, [previous, tokenTotal]);
+  const prevWindow = useMemo(() => {
+    if (!previous) return null;
+    if (previous.startDay && previous.endDay) return { from: previous.startDay, to: previous.endDay };
+    const fmt = (ms) =>
+      new Date(ms).toLocaleDateString(locale === "zh" ? "zh-CN" : "en-US", { month: "short", day: "numeric" });
+    return { from: fmt(previous.sinceMs), to: fmt(previous.untilMs) };
+  }, [previous, locale]);
 
   // 列优先：第 i 个工具 → 第 floor(i/maxRows) 列、第 i%maxRows 行
   const columns = useMemo(() => {
@@ -103,8 +119,23 @@ export function InsightSummary({
 
   return (
     <div className="flex h-full flex-col">
-      <div className="num text-3xl font-bold tracking-tight text-foreground">
-        <CountUp value={tokenTotal} format={fmtTokensCompact} />
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <div className="num text-3xl font-bold tracking-tight text-foreground">
+          <CountUp value={tokenTotal} format={fmtTokensCompact} />
+        </div>
+        {delta != null ? (
+          <span
+            className="t-caption inline-flex items-center gap-0.5 text-muted-foreground"
+            title={prevWindow ? fill(t("deltaPrevWindow"), prevWindow) : undefined}
+          >
+            {delta >= 0 ? (
+              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden />
+            ) : (
+              <ArrowDownRight className="h-3.5 w-3.5" aria-hidden />
+            )}
+            {fmtPct(Math.abs(delta))} {t("deltaVsPrev")}
+          </span>
+        ) : null}
       </div>
       <div className="t-body mt-1 text-muted-foreground">
         {fill(t("homeSessions"), { n: fmtInt(sessionTotal, locale) })}

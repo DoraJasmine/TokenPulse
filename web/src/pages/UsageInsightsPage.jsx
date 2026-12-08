@@ -191,8 +191,8 @@ export function UsageInsightsPage({
   const mainTargetKey = facetKey(mainParams);
 
   const mainQuery = useQuery({
-    queryKey: ["usage", "query", { ...mainParams, perRange: 1 }],
-    queryFn: ({ signal }) => fetchUsageQuery({ ...mainParams, perRange: 1 }, { signal }),
+    queryKey: ["usage", "query", { ...mainParams, perRange: 1, prev: 1 }],
+    queryFn: ({ signal }) => fetchUsageQuery({ ...mainParams, perRange: 1, prev: 1 }, { signal }),
     enabled: active && storeEnabled && insightsActive,
     placeholderData: keepPreviousData,
   });
@@ -887,6 +887,7 @@ export function UsageInsightsPage({
                   moneyCfg={moneyCfg}
                   rows={insightSummary.rows}
                   sessions={insightSummary.sessions}
+                  previous={usageData?.previous || null}
                   loading={usageLoading || loading}
                   emptyHint={filtersNarrowed ? t("emptyFilteredHint") : t("emptyNoDataHint")}
                   emptyAction={

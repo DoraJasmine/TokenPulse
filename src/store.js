@@ -1116,6 +1116,23 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
   return result;
 }
 
+/** Totals for a single window — the period-over-period (环比) base. */
+function usageTotals({ startDay = null, endDay = null, sinceMs = null, untilMs = null, tool = "all", workspace = "all", model = "all", resolved = "all", fxRate, customPrices }) {
+  if (!open()) return null;
+  const { priceFor, cellCost } = priceRows({ fxRate, customPrices });
+  const cellsRaw = groupedCells({ tool, workspace, model, resolved, startDay, endDay, sinceMs, untilMs });
+  const assumeKeys = assumedCacheModelKeys(cellsRaw);
+  const acc = { requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0, costCny: 0, credits: 0, totalTokens: 0 };
+  for (const cell of cellsRaw) {
+    const c = assumeKeys.has(`${cell.tool}\u0000${cell.model}`) ? rewriteCellAssumedCache(cell) : cell;
+    const t = cellTotals(c);
+    t.costCny = cellCost(c, priceFor(c.model_resolved || c.model, c.rate_key));
+    addTotals(acc, t);
+  }
+  acc.cacheHitRate = hitRateOf(acc);
+  return acc;
+}
+
 /** Paginated per-request rows (FR-11/FR-12 detail lists). */
 function recordsPage({
   fromMs = 0,
@@ -1480,6 +1497,7 @@ module.exports = {
   toolRowCount,
   bucketView,
   usageQuery,
+  usageTotals,
   recordsPage,
   workspaceOptions,
   importLegacyBuckets,
