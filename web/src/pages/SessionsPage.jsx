@@ -23,6 +23,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { EmptyState } from "@/components/ui/empty-state";
+import { ErrorBar } from "@/components/ui/error-bar";
 import {
   Select,
   SelectContent,
@@ -275,6 +277,13 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
     }
     return map;
   }, [workspaces]);
+
+  const filtersNarrowed = query.trim() !== "" || tool !== "all" || status !== "active";
+  const clearAllFilters = () => {
+    setQuery("");
+    setTool("all");
+    setStatus("active");
+  };
 
   const filteredSessions = useMemo(() => {
     let rows = visibleSessions;
@@ -752,7 +761,7 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
               {previewBusy ? (
                 <p className="py-8 text-center text-sm text-muted-foreground">{t("sessionsLoading")}</p>
               ) : error ? (
-                <p className="py-4 text-sm text-destructive">{error}</p>
+                <ErrorBar message={error} />
               ) : !preview ? (
                 <p className="py-8 text-center text-sm text-muted-foreground">{t("sessionsPreviewEmpty")}</p>
               ) : (
@@ -761,7 +770,7 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                   className="flex max-h-[min(72vh,46rem)] flex-col gap-3 overflow-y-auto thin-scroll pr-1"
                 >
                   {preview.truncated ? (
-                    <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                    <p className="t-caption text-warning">
                       {t("sessionsPreviewTruncated")}
                     </p>
                   ) : null}
@@ -785,11 +794,11 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                           isActiveMatch
                             ? "ring-2 ring-primary border-primary/60"
                             : isAnyMatch
-                              ? "border-amber-500/50"
+                              ? "border-warning/50"
                               : ""
                         )}
                       >
-                        <div className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground">
+                        <div className="mb-1 flex items-baseline justify-between gap-2 t-caption ">
                           <span className="font-medium uppercase tracking-wide">{msg.role}</span>
                           <span className="num">{formatWhen(msg.time, locale)}</span>
                         </div>
@@ -852,7 +861,7 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                         }}
                         className="flex flex-col gap-1 rounded-md border border-transparent px-2.5 py-2 text-left transition-colors hover:border-border hover:bg-secondary/50"
                       >
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <div className="flex items-center justify-between gap-2 t-caption ">
                           <span className="font-medium">#{turn.idx + 1}</span>
                           <span className="num">{formatWhen(turn.time, locale)}</span>
                         </div>
@@ -938,7 +947,7 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                           <ProviderMark tool={s.id} size={14} />
                           <span className="truncate">{s.label}</span>
                           {!s.available && !(countsByTool[s.id] > 0) ? (
-                            <span className="text-[11px] text-muted-foreground">({t("sessionsUnavailable")})</span>
+                            <span className="t-caption ">({t("sessionsUnavailable")})</span>
                           ) : null}
                         </span>
                         <span className="num ml-auto shrink-0 text-right text-xs text-muted-foreground tabular-nums">
@@ -1062,7 +1071,19 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
               tabIndex={0}
             >
               {filteredSessions.length === 0 ? (
-                <div className="p-6 text-center text-sm text-muted-foreground">{t("sessionsEmpty")}</div>
+                <div className="p-4">
+                  <EmptyState
+                    message={t("sessionsEmpty")}
+                    hint={filtersNarrowed ? t("emptyFilteredHint") : null}
+                    action={
+                      filtersNarrowed ? (
+                        <Button variant="outline" size="sm" onClick={clearAllFilters}>
+                          {t("clearFilters")}
+                        </Button>
+                      ) : null
+                    }
+                  />
+                </div>
               ) : viewMode === "project" ? (
                 <ul className="divide-y divide-border/70">
                   {projectGroups.map((group) => {
@@ -1132,14 +1153,14 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                                       </div>
                                       {row.tokens?.total > 0 ? (
                                         <span
-                                          className="num shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                                          className="num shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 t-caption "
                                           title={tokenBreakdownTitle(row.tokens, t, locale)}
                                         >
                                           {t("sessionsTokensLabel").replace("{tokens}", fmtTokensCompact(row.tokens.total))}
                                         </span>
                                       ) : null}
                                     </div>
-                                    <div className="flex flex-wrap items-center gap-x-2 pl-5 text-[11px] text-muted-foreground">
+                                    <div className="flex flex-wrap items-center gap-x-2 pl-5 t-caption ">
                                       <span>{row.tool}</span>
                                       <span className="num">{formatWhen(row.updatedAt, locale)}</span>
                                     </div>
@@ -1213,18 +1234,18 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
                             <div className="flex shrink-0 items-center gap-2">
                               {row.tokens?.total > 0 ? (
                                 <span
-                                  className="num rounded bg-secondary/80 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                                  className="num rounded bg-secondary/80 px-1.5 py-0.5 t-caption "
                                   title={tokenBreakdownTitle(row.tokens, t, locale)}
                                 >
                                   {t("sessionsTokensLabel").replace("{tokens}", fmtTokensCompact(row.tokens.total))}
                                 </span>
                               ) : null}
-                              <span className="num text-[11px] text-muted-foreground">
+                              <span className="num t-caption ">
                                 {formatWhen(row.updatedAt, locale)}
                               </span>
                             </div>
                           </div>
-                          <div className="flex flex-wrap gap-x-2 pl-5 text-[11px] text-muted-foreground">
+                          <div className="flex flex-wrap gap-x-2 pl-5 t-caption ">
                             <span>{row.tool}</span>
                             {row.projectPath ? (
                               <span className="truncate font-mono" title={row.projectPath}>
@@ -1274,7 +1295,7 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
             </div>
           )}
 
-          {error ? <p className="text-xs text-destructive">{error}</p> : null}
+          {error ? <ErrorBar size="sm" message={error} /> : null}
         </CardContent>
       </Card>
     </div>

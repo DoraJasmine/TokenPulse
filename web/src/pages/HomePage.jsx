@@ -4,6 +4,9 @@ import { ProviderAreaChart } from "@/components/usage/ProviderAreaChart";
 import { ShareBar } from "@/components/usage/ShareBar";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { ErrorBar } from "@/components/ui/error-bar";
 import {
   Table,
   TableBody,
@@ -17,7 +20,7 @@ import { fetchTools, fetchUsageQuery } from "@/lib/backend";
 import { facetKey, useFacetUsage } from "@/lib/use-facet-usage";
 import { CountUp } from "@/components/motion/CountUp";
 import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "@/format";
-import { TOKEN_TYPE_COLORS } from "@/lib/palette";
+import { TOKEN_TYPE_COLORS, toolColor as paletteToolColor } from "@/lib/palette";
 import { fill } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { RANGE_PRESETS, presetRangeOr } from "@/lib/time-range";
@@ -143,6 +146,17 @@ export function HomePage({
   const dataKey = usageResult.isPlaceholderData ? null : facetKey(usageParams);
   const loading = !isLimits && usageResult.isLoading;
   const fetchError = usageResult.error ? usageResult.error.message || t("usageFetchFailed") : null;
+  const filtersNarrowed =
+    (prefs.tools?.length || 0) > 0 || (prefs.devices?.length || 0) > 0 || prefs.range !== "all";
+  const emptyProps = {
+    message: t("homeEmpty"),
+    hint: filtersNarrowed ? t("emptyFilteredHint") : t("emptyNoDataHint"),
+    action: filtersNarrowed ? (
+      <Button variant="outline" size="sm" onClick={() => setPref({ tools: [], devices: [], range: "all" })}>
+        {t("clearFilters")}
+      </Button>
+    ) : null,
+  };
   const toolFacet = useFacetUsage({
     enabled: active && !isLimits,
     params: toolFacetParams,
@@ -347,9 +361,7 @@ export function HomePage({
       ) : null}
 
       {fetchError && !isLimits ? (
-        <div className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive" role="alert">
-          {fetchError}
-        </div>
+        <ErrorBar message={fetchError} onRetry={() => usageResult.refetch()} retryLabel={t("retry")} />
       ) : null}
       {isLimits ? (
         <LimitsSection
@@ -361,17 +373,15 @@ export function HomePage({
           visibilityDevice={visibilityDevice}
           active={active}
         />
+      ) : loading ? (
+        <HomeSkeleton />
       ) : (
-        <div
-          className={cn("space-y-5 transition-opacity duration-200", loading && "pointer-events-none opacity-40")}
-          aria-busy={loading || undefined}
-        >
-          {loading ? <span role="status" className="sr-only">{t("loading")}</span> : null}
+        <div className="space-y-5">
           {/* 排行 + 面积图：窄屏上下堆叠，宽屏左右；图随容器伸缩 */}
           <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(220px,32%)_minmax(0,1fr)] lg:items-start lg:gap-6">
             <div className="min-w-0 space-y-4">
               <div>
-                <div className="num bg-gradient-to-b from-foreground to-foreground/60 bg-clip-text text-4xl font-bold tracking-tight text-transparent">
+                <div className="num text-4xl font-bold tracking-tight text-foreground">
                   <CountUp value={heroValue} format={heroFormat} />
                 </div>
                 <div className="mt-1 t-body text-muted-foreground">
@@ -389,45 +399,52 @@ export function HomePage({
                   return (
                     <div
                       key={p.tool}
-                      className="-mx-2 flex items-center justify-between gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-secondary/50"
+                      className="-mx-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-secondary/50"
                     >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex items-center gap-2">
-                          <ProviderMark
-                            tool={p.tool}
-                            label={meta?.label || p.label}
-                            color={meta?.color || p.color}
-                            size={16}
-                            title={meta?.label || p.tool}
-                          />
-                          <span className="t-strong truncate">{meta?.label || p.label || p.tool}</span>
-                          <span className="t-caption whitespace-nowrap">
-                            {fill(t("homeProviderSessions"), { n: fmtInt(sessions, locale) })}
-                          </span>
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <ProviderMark
+                              tool={p.tool}
+                              label={meta?.label || p.label}
+                              color={meta?.color || p.color}
+                              size={16}
+                              title={meta?.label || p.tool}
+                            />
+                            <span className="t-strong truncate">{meta?.label || p.label || p.tool}</span>
+                            <span className="t-caption whitespace-nowrap">
+                              {fill(t("homeProviderSessions"), { n: fmtInt(sessions, locale) })}
+                            </span>
+                          </div>
+                          <div className="t-caption pl-[24px]">
+                            {fill(t("homeProviderShare"), { pct: fmtPct(share) })} · {fmtMoneyCfg(p.cost || 0)}
+                            {hitRate != null ? (
+                              <>
+                                {" · "}
+                                <span className="text-muted-foreground/80">{t("homeColCacheHit")}</span>{" "}
+                                {fmtPct(hitRate)}
+                                {showCacheAssumed(p, p.tool) ? (
+                                  <span className="text-muted-foreground/70"> {t("homeCursorCacheAssumed")}</span>
+                                ) : null}
+                              </>
+                            ) : null}
+                          </div>
                         </div>
-                        <div className="t-caption pl-[24px]">
-                          {fill(t("homeProviderShare"), { pct: fmtPct(share) })} · {fmtMoneyCfg(p.cost || 0)}
-                          {hitRate != null ? (
-                            <>
-                              {" · "}
-                              <span className="text-muted-foreground/80">{t("homeColCacheHit")}</span>{" "}
-                              {fmtPct(hitRate)}
-                              {showCacheAssumed(p, p.tool) ? (
-                                <span className="text-muted-foreground/70"> {t("homeCursorCacheAssumed")}</span>
-                              ) : null}
-                            </>
-                          ) : null}
-                        </div>
+                        <span className="num t-strong whitespace-nowrap">{value}</span>
                       </div>
-                      <span className="num t-strong whitespace-nowrap">{value}</span>
+                      <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-secondary/60" aria-hidden>
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${Math.max(share * 100, 1.5)}%`,
+                            background: paletteToolColor(p.tool),
+                          }}
+                        />
+                      </div>
                     </div>
                   );
                 })}
-                {!loading && !rankedProviders.length ? (
-                  <div className="rounded-lg border border-border/60 bg-secondary/30 px-4 py-6 text-center text-sm text-muted-foreground">
-                    {t("homeEmpty")}
-                  </div>
-                ) : null}
+                {!loading && !rankedProviders.length ? <EmptyState {...emptyProps} /> : null}
               </div>
             </div>
 
@@ -507,7 +524,7 @@ export function HomePage({
                       const viaTools = (m.tools && m.tools.length ? m.tools : m.tool ? [m.tool] : []);
                       const primaryTool = viaTools[0] || m.tool;
                       const toolLabel = providerMeta.get(primaryTool)?.label || primaryTool;
-                      const toolColor = providerMeta.get(primaryTool)?.color;
+                      const toolColor = paletteToolColor(primaryTool);
                       const cacheAssumed = showCacheAssumed(m);
                       return (
                         <TableRow key={m.modelResolved || m.model}>
@@ -528,7 +545,7 @@ export function HomePage({
                                 className="h-full rounded-full"
                                 style={{
                                   width: `${modelPeak > 0 ? Math.max(2, (metricValue / modelPeak) * 100) : 0}%`,
-                                  background: toolColor || "#94a3b8",
+                                  background: toolColor,
                                 }}
                               />
                             </div>
@@ -555,7 +572,7 @@ export function HomePage({
                           <TableCell className="num text-right tabular-nums">
                             {fmtPct(m.cacheHitRate || 0)}
                             {cacheAssumed ? (
-                              <span className="ml-1 text-[10px] text-muted-foreground">{t("homeCursorCacheAssumed")}</span>
+                              <span className="ml-1 t-micro ">{t("homeCursorCacheAssumed")}</span>
                             ) : null}
                           </TableCell>
                           <TableCell className="num text-right tabular-nums">{fmtTokensCompact(m.totalTokens || 0)}</TableCell>
@@ -589,7 +606,7 @@ export function HomePage({
                           >
                             {fmtInt(d.requests || 0, locale)}
                             {showRequestsUnknown(rowRef, cursorTool ? "cursor" : undefined) ? (
-                              <span className="ml-1 text-[10px] text-muted-foreground">
+                              <span className="ml-1 t-micro ">
                                 {t("cursorNoRequestsNote")}
                               </span>
                             ) : null}
@@ -599,7 +616,7 @@ export function HomePage({
                           <TableCell className="num text-right tabular-nums">
                             {fmtPct(d.cacheHitRate || 0)}
                             {showCacheAssumed(rowRef, cursorTool ? "cursor" : undefined) ? (
-                              <span className="ml-1 text-[10px] text-muted-foreground">{t("homeCursorCacheAssumed")}</span>
+                              <span className="ml-1 t-micro ">{t("homeCursorCacheAssumed")}</span>
                             ) : null}
                           </TableCell>
                         </TableRow>
@@ -609,10 +626,10 @@ export function HomePage({
                 </Table>
               )}
               {!loading && !modelRows.length && detailMode === "model" ? (
-                <div className="py-6 text-center text-sm text-muted-foreground">{t("homeEmpty")}</div>
+                <EmptyState {...emptyProps} className="border-0 bg-transparent" />
               ) : null}
               {!loading && !dayRows.length && detailMode === "day" ? (
-                <div className="py-6 text-center text-sm text-muted-foreground">{t("homeEmpty")}</div>
+                <EmptyState {...emptyProps} className="border-0 bg-transparent" />
               ) : null}
             </CardContent>
           </Card>
@@ -627,6 +644,45 @@ function Metric({ label, value }) {
     <div className="space-y-0.5">
       <div className="t-caption">{label}</div>
       <div className="num text-xl font-semibold tracking-tight">{value}</div>
+    </div>
+  );
+}
+
+function HomeSkeleton() {
+  return (
+    <div className="space-y-5" aria-busy="true">
+      <span role="status" className="sr-only">
+        Loading
+      </span>
+      <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(220px,32%)_minmax(0,1fr)] lg:items-start lg:gap-6">
+        <div className="min-w-0 space-y-4">
+          <div className="space-y-2">
+            <div className="skeleton h-10 w-40" />
+            <div className="skeleton h-4 w-28" />
+          </div>
+          <div className="space-y-3">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div key={i} className="space-y-1.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="skeleton h-4 w-36" />
+                  <div className="skeleton h-4 w-16" />
+                </div>
+                <div className="skeleton h-1 w-full rounded-full" />
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="skeleton h-[320px] w-full rounded-lg" />
+      </div>
+      <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-5">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <div key={i} className="space-y-1.5">
+            <div className="skeleton h-3 w-20" />
+            <div className="skeleton h-6 w-24" />
+          </div>
+        ))}
+      </div>
+      <div className="skeleton h-64 w-full rounded-lg" />
     </div>
   );
 }
@@ -666,11 +722,11 @@ function LimitsSection({ t, toolsMeta, quotaRefreshSignal, hiddenQuotaCards = []
   return (
     <div className="space-y-5">
       <p className="t-body">{t("homeLimitsHint")}</p>
-      {error ? <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</div> : null}
+      {error ? <ErrorBar message={error} onRetry={() => limitsQuery.refetch()} retryLabel={t("retry")} /> : null}
       {!liveRows ? (
         <Card aria-busy="true" className="shadow-none">
           <CardContent className="p-5">
-            <div className="h-32 animate-pulse rounded-lg bg-secondary/30" />
+            <div className="skeleton h-32" />
           </CardContent>
         </Card>
       ) : (

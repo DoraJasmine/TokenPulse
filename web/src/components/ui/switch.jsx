@@ -15,7 +15,9 @@ const Switch = React.forwardRef(({ className, checked = false, onCheckedChange, 
     ref={ref}
     data-state={checked ? "checked" : "unchecked"}
     className={cn(
-      "peer inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border p-[2px] transition-colors",
+      "peer relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border p-[2px] transition-colors",
+      // 视觉尺寸保持 36×20，用伪元素把可点区域撑到约 48×44，满足触屏最小点击目标
+      "before:absolute before:-inset-x-1.5 before:-inset-y-3 before:content-['']",
       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
       "disabled:cursor-not-allowed disabled:opacity-45",
       checked

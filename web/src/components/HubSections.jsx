@@ -40,7 +40,7 @@ export function HubScopeTabs({ value, onChange, tabs }) {
             {typeof tab.count === "number" ? (
               <span
                 className={cn(
-                  "num rounded px-1.5 py-0.2 text-[11px]",
+                  "num rounded px-1.5 py-0.2 t-caption",
                   active ? "bg-secondary text-foreground" : "text-muted-foreground"
                 )}
               >
@@ -76,7 +76,7 @@ export function HubGlobalSection({
           <Globe className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
           <span className="text-sm font-medium text-foreground">{title}</span>
           <Badge variant="secondary">{badgeLabel}</Badge>
-          <span className="num rounded bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+          <span className="num rounded bg-secondary px-1.5 py-0.5 t-caption font-medium ">
             {count}
           </span>
           {subtitle ? (
@@ -246,7 +246,7 @@ export function HubProjectSection({
                     >
                       {group.projectPath}
                     </span>
-                    <span className="num shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                    <span className="num shrink-0 rounded bg-secondary px-1.5 py-0.5 t-caption ">
                       {group.items.length}
                     </span>
                   </button>

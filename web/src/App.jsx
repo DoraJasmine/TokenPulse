@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Github } from "lucide-react";
 import {
@@ -19,13 +19,28 @@ import {
 import AppLogo from "@/components/AppLogo";
 import pkg from "../../package.json";
 import { HomePage } from "@/pages/HomePage";
-import McpPage from "@/pages/McpPage";
-import QuotaDetailsPage from "@/pages/QuotaDetailsPage";
-import { SettingsPage, SETTINGS_SECTIONS, normalizeSettingsSection } from "@/pages/SettingsPage";
-import SessionsPage from "@/pages/SessionsPage";
-import SkillsPage from "@/pages/SkillsPage";
-import { UsageInsightsPage } from "@/pages/UsageInsightsPage";
+import { SETTINGS_SECTIONS, normalizeSettingsSection } from "@/pages/settings-sections";
 import { PageErrorBoundary } from "@/components/PageErrorBoundary";
+
+// 非首页按需加载：主包只带首页，其余页面首次进入时才拉取。
+const QuotaDetailsPage = lazy(() => import("@/pages/QuotaDetailsPage"));
+const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const McpPage = lazy(() => import("@/pages/McpPage"));
+const SkillsPage = lazy(() => import("@/pages/SkillsPage"));
+const SessionsPage = lazy(() => import("@/pages/SessionsPage"));
+const UsageInsightsPage = lazy(() =>
+  import("@/pages/UsageInsightsPage").then((m) => ({ default: m.UsageInsightsPage }))
+);
+
+function PageFallback() {
+  return (
+    <div className="space-y-4" aria-busy="true">
+      <div className="skeleton h-8 w-40" />
+      <div className="skeleton h-32 w-full" />
+      <div className="skeleton h-64 w-full" />
+    </div>
+  );
+}
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -163,6 +178,7 @@ export default function App() {
   const usageMeta = usageMetaQuery.data || null;
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFlash, setRefreshFlash] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [quotaRefreshSignal, setQuotaRefreshSignal] = useState(0);
   const hiddenTools = settings.dashboard?.hiddenTools || [];
   const registryToolIds = useMemo(
@@ -281,8 +297,10 @@ export default function App() {
   const refreshVisible = useCallback(async () => {
     setRefreshing(true);
     setRefreshFlash(false);
+    setRefreshFailed(false);
     setError(null);
     const started = Date.now();
+    let failed = false;
     try {
       const freshMeta = await fetchUsageMeta({ refresh: true });
       queryClient.setQueryData(["usage-meta"], freshMeta);
@@ -291,11 +309,16 @@ export default function App() {
         predicate: (q) => q.queryKey[0] !== "usage-meta",
       });
     } catch (e) {
+      failed = true;
       setError(e.data?.message || e.message || t("homeInvalid"));
     } finally {
       const wait = Math.max(0, 320 - (Date.now() - started));
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
       setRefreshing(false);
+      if (failed) {
+        setRefreshFailed(true);
+        return;
+      }
       setRefreshFlash(true);
       if (flashTimer.current) clearTimeout(flashTimer.current);
       flashTimer.current = setTimeout(() => setRefreshFlash(false), 1200);
@@ -385,7 +408,7 @@ export default function App() {
               <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
                 {t("appTitle")}
               </h1>
-              <span className="mb-0.5 shrink-0 text-[11px] leading-none text-muted-foreground/85 tabular-nums">
+              <span className="mb-0.5 shrink-0 t-caption leading-none tabular-nums">
                 {fill(t("appVersionBy"), {
                   version: pkg.version,
                   author: "DoraJasmine",
@@ -394,7 +417,7 @@ export default function App() {
               {updateInfo?.updateAvailable ? (
                 <button
                   type="button"
-                  className="mb-0.5 inline-flex shrink-0 items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] leading-none text-primary transition-colors hover:bg-primary/20"
+                  className="mb-0.5 inline-flex shrink-0 items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 t-caption leading-none text-primary transition-colors hover:bg-primary/20"
                   title={fill(t("newVersionHint"), {
                     latest: updateInfo.latest,
                     current: updateInfo.current,
@@ -409,11 +432,11 @@ export default function App() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center rounded-lg border border-border bg-secondary/50 p-1">
+          <div className="no-scrollbar flex max-w-full items-center overflow-x-auto rounded-lg border border-border bg-secondary/50 p-1">
             <Button
               size="sm"
               variant={page === "home" ? "default" : "ghost"}
-              className="gap-1.5"
+              className="shrink-0 gap-1.5"
               onClick={() => goPage("home")}
             >
               <Activity className="h-3.5 w-3.5" aria-hidden />
@@ -422,7 +445,7 @@ export default function App() {
             <Button
               size="sm"
               variant={page === "usage" ? "default" : "ghost"}
-              className="gap-1.5"
+              className="shrink-0 gap-1.5"
               onClick={() => goPage("usage")}
             >
               <LayoutDashboard className="h-3.5 w-3.5" aria-hidden />
@@ -431,7 +454,7 @@ export default function App() {
             <Button
               size="sm"
               variant={page === "quota" ? "default" : "ghost"}
-              className="gap-1.5"
+              className="shrink-0 gap-1.5"
               onClick={() => goPage("quota")}
             >
               <Gauge className="h-3.5 w-3.5" aria-hidden />
@@ -440,7 +463,7 @@ export default function App() {
             <Button
               size="sm"
               variant={page === "sessions" ? "default" : "ghost"}
-              className="gap-1.5"
+              className="shrink-0 gap-1.5"
               onClick={() => goPage("sessions")}
             >
               <History className="h-3.5 w-3.5" aria-hidden />
@@ -449,7 +472,7 @@ export default function App() {
             <Button
               size="sm"
               variant={page === "mcp" ? "default" : "ghost"}
-              className="gap-1.5"
+              className="shrink-0 gap-1.5"
               onClick={() => goPage("mcp")}
             >
               <Server className="h-3.5 w-3.5" aria-hidden />
@@ -458,7 +481,7 @@ export default function App() {
             <Button
               size="sm"
               variant={page === "skills" ? "default" : "ghost"}
-              className="gap-1.5"
+              className="shrink-0 gap-1.5"
               onClick={() => goPage("skills")}
             >
               <Puzzle className="h-3.5 w-3.5" aria-hidden />
@@ -467,7 +490,7 @@ export default function App() {
             <Button
               size="sm"
               variant={page === "settings" ? "default" : "ghost"}
-              className="gap-1.5"
+              className="shrink-0 gap-1.5"
               onClick={() => goPage("settings")}
             >
               <Settings className="h-3.5 w-3.5" aria-hidden />
@@ -516,16 +539,35 @@ export default function App() {
               disabled={refreshing}
               aria-busy={refreshing}
               className={cn(
-                "gap-1.5 text-xs font-medium",
-                refreshFlash && !refreshing && "ring-1 ring-white/35 bg-primary/90"
+                "min-w-[84px] gap-1.5 text-xs font-medium",
+                refreshFlash && !refreshing && "ring-1 ring-white/35 bg-primary/90",
+                refreshFailed &&
+                  !refreshing &&
+                  "bg-destructive/10 text-destructive ring-1 ring-destructive/50 hover:bg-destructive/15"
               )}
-              title={refreshing ? t("refreshing") : refreshFlash ? t("refreshed") : t("refresh")}
+              title={
+                refreshing
+                  ? t("refreshing")
+                  : refreshFailed
+                    ? t("refreshFailed")
+                    : refreshFlash
+                      ? t("refreshed")
+                      : t("refresh")
+              }
             >
               <RefreshCw
                 className={cn("h-4 w-4 shrink-0 text-current", refreshing && "icon-spin")}
                 aria-hidden
               />
-              <span>{refreshing ? t("refreshing") : refreshFlash ? t("refreshed") : t("refresh")}</span>
+              <span>
+                {refreshing
+                  ? t("refreshing")
+                  : refreshFailed
+                    ? t("refreshFailed")
+                    : refreshFlash
+                      ? t("refreshed")
+                      : t("refresh")}
+              </span>
             </Button>
           ) : (
             <span className="inline-block h-9 w-[84px]" aria-hidden />
@@ -553,12 +595,14 @@ export default function App() {
       {visitedPages.has("quota") ? (
         <div className={page === "quota" ? "page-enter" : "hidden"} aria-hidden={page !== "quota" || undefined}>
           <PageErrorBoundary t={t} resetKey="quota">
+          <Suspense fallback={<PageFallback />}>
           <QuotaDetailsPage
             t={t}
             locale={locale}
             onSettingsChanged={applySavedSettings}
             hiddenTools={settings.dashboard?.hiddenTools || []}
           />
+          </Suspense>
           </PageErrorBoundary>
         </div>
       ) : null}
@@ -566,6 +610,7 @@ export default function App() {
       {visitedPages.has("settings") ? (
         <div className={page === "settings" ? "page-enter" : "hidden"} aria-hidden={page !== "settings" || undefined}>
           <PageErrorBoundary t={t} resetKey={settingsSection}>
+          <Suspense fallback={<PageFallback />}>
           <SettingsPage
             t={t}
             locale={locale}
@@ -577,6 +622,7 @@ export default function App() {
             onSynced={handleSyncSaved}
             onOpenPage={goPage}
           />
+          </Suspense>
           </PageErrorBoundary>
         </div>
       ) : null}
@@ -584,12 +630,14 @@ export default function App() {
       {visitedPages.has("mcp") ? (
         <div className={page === "mcp" ? "page-enter" : "hidden"} aria-hidden={page !== "mcp" || undefined}>
           <PageErrorBoundary t={t} resetKey="mcp">
+          <Suspense fallback={<PageFallback />}>
           <McpPage
             t={t}
             locale={locale}
             settings={settings}
             onOpenSettings={(section) => goPage("settings", { section })}
           />
+          </Suspense>
           </PageErrorBoundary>
         </div>
       ) : null}
@@ -597,12 +645,14 @@ export default function App() {
       {visitedPages.has("skills") ? (
         <div className={page === "skills" ? "page-enter" : "hidden"} aria-hidden={page !== "skills" || undefined}>
           <PageErrorBoundary t={t} resetKey="skills">
+          <Suspense fallback={<PageFallback />}>
           <SkillsPage
             t={t}
             locale={locale}
             settings={settings}
             onOpenSettings={(section) => goPage("settings", { section })}
           />
+          </Suspense>
           </PageErrorBoundary>
         </div>
       ) : null}
@@ -610,6 +660,7 @@ export default function App() {
       {visitedPages.has("sessions") ? (
         <div className={page === "sessions" ? "page-enter" : "hidden"} aria-hidden={page !== "sessions" || undefined}>
           <PageErrorBoundary t={t} resetKey="sessions">
+          <Suspense fallback={<PageFallback />}>
           <SessionsPage
             t={t}
             locale={locale}
@@ -617,6 +668,7 @@ export default function App() {
             onBackToList={() => goPage("sessions")}
             onOpenSettings={(section) => goPage("settings", { section })}
           />
+          </Suspense>
           </PageErrorBoundary>
         </div>
       ) : null}
@@ -624,6 +676,7 @@ export default function App() {
       {visitedPages.has("usage") ? (
         <div className={page === "usage" ? "page-enter" : "hidden"} aria-hidden={page !== "usage" || undefined}>
           <PageErrorBoundary t={t} resetKey="usage">
+          <Suspense fallback={<PageFallback />}>
           <UsageInsightsPage
             data={usageMeta}
             settings={settings}
@@ -652,6 +705,7 @@ export default function App() {
             setFilterPrefs={setFilterPrefs}
             active={page === "usage"}
           />
+          </Suspense>
           </PageErrorBoundary>
         </div>
       ) : null}

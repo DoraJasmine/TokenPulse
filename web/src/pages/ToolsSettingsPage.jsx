@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { RefreshCw } from "@/components/icons";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { Button } from "@/components/ui/button";
+import { ErrorBar } from "@/components/ui/error-bar";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -179,7 +180,7 @@ export default function ToolsSettingsPage({ t, onSaved }) {
           <CardDescription>{t("toolsListHint")}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-1 p-0 sm:px-2 sm:pb-2">
-          {error ? <div className="px-4 py-2 text-sm text-destructive">{error}</div> : null}
+          {error ? <ErrorBar message={error} /> : null}
           {!meta ? (
             <div className="mx-4 mb-4 h-24 animate-pulse rounded-lg bg-secondary/30" aria-busy="true" />
           ) : (
@@ -199,7 +200,7 @@ export default function ToolsSettingsPage({ t, onSaved }) {
                         <span className="t-strong text-sm">{row.label || row.id}</span>
                         <span
                           className={cn(
-                            "rounded px-1.5 py-0.5 text-[10px] font-medium",
+                            "rounded px-1.5 py-0.5 t-micro font-medium",
                             installed
                               ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                               : "bg-secondary text-muted-foreground"
@@ -208,7 +209,7 @@ export default function ToolsSettingsPage({ t, onSaved }) {
                           {installed ? t("toolsInstalled") : t("toolsMissing")}
                         </span>
                       </div>
-                      <p className="truncate font-mono text-[11px] text-muted-foreground" title={row.home || undefined}>
+                      <p className="truncate font-mono t-caption " title={row.home || undefined}>
                         {row.home || t("toolsPathUnknown")}
                       </p>
                     </div>

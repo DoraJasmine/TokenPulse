@@ -270,7 +270,7 @@ function CalibrationControls({ window, capacity, locale, t, onChanged }) {
             <Button variant="outline" size="sm" className="h-7 gap-1.5 px-2.5 text-[11px]" disabled={busy} onClick={() => run("end")}>
               <Square className="h-3 w-3" aria-hidden />{t("calibrationEnd")}
             </Button>
-            <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-[11px] text-muted-foreground" disabled={busy} onClick={() => run("cancel")}>
+            <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 t-caption " disabled={busy} onClick={() => run("cancel")}>
               <X className="h-3 w-3" aria-hidden />{t("cancel")}
             </Button>
             <span className="text-muted-foreground">{t("calibrationActiveSince")}: {formatDate(active.startAt, locale)}</span>
@@ -366,7 +366,7 @@ function CapacitySection({ capacity, locale, t, onChanged }) {
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
           <h3 className="text-sm font-semibold tracking-tight text-foreground">{t("capacityTitle")}</h3>
-          <p className="text-[11px] leading-relaxed text-muted-foreground">{t("capacityScopeHint")}</p>
+          <p className="t-caption leading-relaxed ">{t("capacityScopeHint")}</p>
         </div>
         <Button
           variant="outline"
@@ -426,7 +426,7 @@ function CapacitySection({ capacity, locale, t, onChanged }) {
         })}
       </div>
       {expanded && <p className="t-caption mt-2">{t("capacityHint")}</p>}
-      {expanded && capacity.usageScope === "kimi-code-only" && <div className="mt-2 text-[11px] text-warning">{t("capacityScopeWarning")}</div>}
+      {expanded && capacity.usageScope === "kimi-code-only" && <div className="mt-2 t-caption text-warning">{t("capacityScopeWarning")}</div>}
     </section>
   );
 }
@@ -708,24 +708,24 @@ export function QuotaCard({
                 {t("kimiApiKeySave")}
               </Button>
               {hasKey && (
-                <span className="rounded-md border border-border/70 bg-muted/30 px-2 py-0.5 text-[11px] text-muted-foreground">
+                <span className="rounded-md border border-border/70 bg-muted/30 px-2 py-0.5 t-caption ">
                   {t("kimiApiKeyConfigured")}
                 </span>
               )}
             </div>
             {saveMsg && (
-              <div className={cn("text-[11px]", saveMsg.ok ? "text-foreground" : "text-destructive")} role="status">
+              <div className={cn("t-caption", saveMsg.ok ? "text-foreground" : "text-destructive")} role="status">
                 {saveMsg.text}
               </div>
             )}
-            {!saveMsg && <div className="text-[11px] text-muted-foreground">{hasKey ? t("kimiApiKeyActive") : t("kimiApiKeyHint")}</div>}
+            {!saveMsg && <div className="t-caption ">{hasKey ? t("kimiApiKeyActive") : t("kimiApiKeyHint")}</div>}
           </div>
         )}
         {detail && quota && (
           quota.capacity
             ? <CapacitySection capacity={quota.capacity} locale={locale} t={t} onChanged={() => load(true)} />
             : quota.available
-              ? <div className="mt-4 border-t border-border/70 pt-4 text-[11px] text-muted-foreground">{t("capacityLoading")}</div>
+              ? <div className="mt-4 border-t border-border/70 pt-4 t-caption ">{t("capacityLoading")}</div>
               : null
         )}
       </CardContent>

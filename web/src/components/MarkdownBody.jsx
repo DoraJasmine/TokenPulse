@@ -112,12 +112,12 @@ function CodeBlock({ lang, code, copyLabel, copiedLabel, highlightQuery }) {
   };
   return (
     <div className="my-2 overflow-hidden rounded-md border border-border bg-secondary/55">
-      <div className="flex items-center justify-between border-b border-border/70 bg-secondary/80 px-3 py-1 text-[11px] text-muted-foreground">
+      <div className="flex items-center justify-between border-b border-border/70 bg-secondary/80 px-3 py-1 t-caption ">
         <span className="font-mono lowercase">{lang || "code"}</span>
         <button
           type="button"
           onClick={copy}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-background/60 hover:text-foreground"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 t-caption  transition-colors hover:bg-background/60 hover:text-foreground"
         >
           {copied ? <Check className="h-3 w-3 text-success" aria-hidden /> : <Copy className="h-3 w-3" aria-hidden />}
           <span>{copied ? copiedLabel : copyLabel}</span>

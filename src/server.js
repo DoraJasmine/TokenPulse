@@ -453,7 +453,7 @@ function cachedGzip(filePath, mtimeMs, buf) {
   return gz;
 }
 
-function sendFile(res, filePath, reqHeaders) {
+function sendFile(res, filePath, reqHeaders, transform) {
   const ext = path.extname(filePath).toLowerCase();
   fs.readFile(filePath, (err, buf) => {
     if (err) {
@@ -461,6 +461,7 @@ function sendFile(res, filePath, reqHeaders) {
       res.end("Not found");
       return;
     }
+    if (transform) buf = transform(buf);
     const headers = {
       "Content-Type": CONTENT_TYPES[ext] || "application/octet-stream",
       "Cache-Control": IMMUTABLE_RE.test(path.basename(filePath))
@@ -482,6 +483,45 @@ function sendFile(res, filePath, reqHeaders) {
     res.writeHead(200, headers);
     res.end(buf);
   });
+}
+
+// dist/index.html 用相对路径引用资源（vite base: "./"，供 Tauri 直接打开 dist）。
+// 走 HTTP 时必须改成绝对路径，否则 /sessions/detail 这类多段路由会把资源解析到 /sessions/assets/ 下而全部 404。
+function absolutizeAssetRefs(buf) {
+  return Buffer.from(buf.toString("utf8").replace(/(src|href)="\.\//g, '$1="/'), "utf8");
+}
+
+function sendNotFoundPage(res) {
+  const body = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>404 · DoraMonitor</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #14171c; color: #e6e9ef;
+         font: 14px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { text-align: center; padding: 24px; }
+  h1 { font-size: 28px; margin: 0 0 8px; }
+  p { margin: 0 0 20px; opacity: 0.7; }
+  a { color: #7ea2ff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>404</h1>
+  <p>页面不存在 · Page not found</p>
+  <a href="/">返回首页 · Back to home</a>
+</main>
+</body>
+</html>
+`;
+  res.writeHead(404, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-cache",
+    "Content-Length": Buffer.byteLength(body),
+  });
+  res.end(body);
 }
 
 async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
@@ -2183,6 +2223,13 @@ function createServer(cliHome, bindHost = DEFAULT_HOST) {
       if (!filePath.startsWith(PUBLIC)) {
         res.writeHead(403);
         return res.end("Forbidden");
+      }
+      if (path.basename(filePath) === "index.html") {
+        sendFile(res, filePath, req.headers, absolutizeAssetRefs);
+        return;
+      }
+      if (!fs.existsSync(filePath) && !rel.includes(".")) {
+        return sendNotFoundPage(res);
       }
       sendFile(res, filePath, req.headers);
     } catch (err) {

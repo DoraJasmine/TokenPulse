@@ -104,12 +104,12 @@ function QuotaTrendPlot({ title, series, formatTime, formatTick, formatNumber, e
         {point ? (
           <span className={cn("num text-sm font-semibold tabular-nums", tone)}>
             {formatNumber(point.remaining)}%
-            <span className="ms-1 text-[11px] font-normal text-muted-foreground">{t("quotaRemaining")}</span>
+            <span className="ms-1 t-caption font-normal ">{t("quotaRemaining")}</span>
           </span>
         ) : null}
       </figcaption>
       <div className="flex gap-2">
-        <div aria-hidden="true" className="flex h-32 w-7 shrink-0 flex-col justify-between py-0.5 text-right text-[10px] tabular-nums text-muted-foreground">
+        <div aria-hidden="true" className="flex h-32 w-7 shrink-0 flex-col justify-between py-0.5 text-right t-micro tabular-nums ">
           <span>100</span><span>50</span><span>0</span>
         </div>
         <div
@@ -146,10 +146,10 @@ function QuotaTrendPlot({ title, series, formatTime, formatTick, formatNumber, e
           )}
         </div>
       </div>
-      <div aria-hidden="true" className="ms-9 mt-1.5 flex justify-between gap-2 text-[10px] tabular-nums text-muted-foreground">
+      <div aria-hidden="true" className="ms-9 mt-1.5 flex justify-between gap-2 t-micro tabular-nums ">
         {ticks.map((label, i) => <span key={i}>{label}</span>)}
       </div>
-      <div className="ms-9 mt-1 min-h-4 truncate text-[11px] tabular-nums text-muted-foreground">{detail}</div>
+      <div className="ms-9 mt-1 min-h-4 truncate t-caption tabular-nums ">{detail}</div>
     </figure>
   );
 }
@@ -222,7 +222,7 @@ export function QuotaTrend({ tool, accountKey, refreshSignal, locale, t, childre
         ))}
       </div>
       {plots.some((plot) => plot.marks.length > 0) ? (
-        <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+        <div className="flex items-center gap-2 t-caption ">
           <span className="w-3 border-t border-dashed border-current" aria-hidden="true" />
           {t("quotaTrendReset")}
         </div>

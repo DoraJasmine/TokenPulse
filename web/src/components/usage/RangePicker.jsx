@@ -63,7 +63,7 @@ function MonthCalendar({ t, locale, year, month, fromDay, toDay, hoverDay, today
       </div>
       <div className="grid grid-cols-7 gap-y-0.5">
         {dow.map((d) => (
-          <div key={d} className="py-1 text-center text-[11px] font-medium text-muted-foreground">
+          <div key={d} className="py-1 text-center t-caption font-medium ">
             {d}
           </div>
         ))}

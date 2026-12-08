@@ -138,7 +138,7 @@ export function UpdateDialog({ open, onOpenChange, targetVersion, currentVersion
           </DialogTitle>
           <DialogDescription>{mode === "npm" ? t("updateModeNpm") : t("updateModeSource")}</DialogDescription>
         </DialogHeader>
-        <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-warning">
+        <div className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 t-caption text-warning">
           {t("updateOfflineWarn")}
         </div>
 

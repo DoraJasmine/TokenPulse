@@ -179,7 +179,13 @@ export function ProviderAreaChart({
           color: chartColor(s.key, s.color, index),
           total: (s.values || []).reduce((a, b) => a + (b || 0), 0),
         }))
-        .sort((a, b) => b.total - a.total),
+        .sort((a, b) => {
+          // 「其他」是聚合桶，不参与总量排序，固定排在最后
+          const ao = a.isOthers ? 1 : 0;
+          const bo = b.isOthers ? 1 : 0;
+          if (ao !== bo) return ao - bo;
+          return b.total - a.total;
+        }),
     [series]
   );
 
@@ -494,7 +500,7 @@ export function ProviderAreaChart({
             ? ticks.map((v) => (
                 <span
                   key={v}
-                  className="t-caption absolute right-1.5 -translate-y-1/2 whitespace-nowrap tabular-nums text-[10px]"
+                  className="t-micro absolute right-1.5 -translate-y-1/2 whitespace-nowrap tabular-nums"
                   style={{ top: geometry.yAt(v) }}
                 >
                   {metric === "cost" ? fmtMoney(v, money) : fmtTokensCompact(v)}
@@ -521,10 +527,10 @@ export function ProviderAreaChart({
                     <path
                       key={`${band.key}-fill`}
                       d={band.area}
-                      fill={band.color}
                       fillOpacity={st.fillOp}
                       stroke="none"
                       className="transition-[fill-opacity] duration-150"
+                      style={{ fill: band.color }}
                     />
                   );
                 })}
@@ -535,13 +541,12 @@ export function ProviderAreaChart({
                       key={`${band.key}-line`}
                       d={band.line}
                       fill="none"
-                      stroke={band.color}
                       strokeWidth={st.strokeW}
                       strokeLinejoin="round"
                       strokeLinecap="round"
                       opacity={st.lineOp}
                       className="transition-opacity duration-150"
-                      style={{ pointerEvents: "none" }}
+                      style={{ stroke: band.color, pointerEvents: "none" }}
                     />
                   );
                 })}
@@ -569,10 +574,9 @@ export function ProviderAreaChart({
                         cx={pt.x}
                         cy={pt.y}
                         r={activeKey === band.key ? 4 : 3.25}
-                        fill={band.color}
                         stroke="hsl(var(--background))"
                         strokeWidth={1.5}
-                        style={{ pointerEvents: "none" }}
+                        style={{ fill: band.color, pointerEvents: "none" }}
                       />
                     );
                   })}
@@ -585,7 +589,7 @@ export function ProviderAreaChart({
               ? xLabelIndexes.map((i) => (
                   <span
                     key={i}
-                    className="t-caption absolute whitespace-nowrap tabular-nums text-[10px]"
+                    className="t-micro absolute whitespace-nowrap tabular-nums"
                     style={{
                       left: `${(geometry.xAt(i) / W) * 100}%`,
                       top: 2,

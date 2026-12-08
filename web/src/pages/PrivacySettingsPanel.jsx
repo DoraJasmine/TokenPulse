@@ -3,6 +3,7 @@ import { Check, ChevronDown, ChevronRight, Copy, KeyRound, Shield } from "lucide
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { ErrorBar } from "@/components/ui/error-bar";
 import { Switch } from "@/components/ui/switch";
 import { fill } from "@/i18n";
 import { fetchSettings, saveSettings } from "@/lib/backend";
@@ -272,8 +273,8 @@ export default function PrivacySettingsPanel({ t, deviceName: deviceNameProp = "
                       <KeyRound className="h-3.5 w-3.5 text-primary" aria-hidden />
                       <span>{t("liveQuickBundleTitle")}</span>
                     </div>
-                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">{t("liveQuickBundleHint")}</p>
-                    <p className="mt-1 font-mono text-[11px] text-foreground/80">
+                    <p className="mt-0.5 t-caption leading-relaxed ">{t("liveQuickBundleHint")}</p>
+                    <p className="mt-1 font-mono t-caption text-foreground/80">
                       {fill(t("liveOriginLabel"), {
                         origin: typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3847",
                       })}
@@ -295,7 +296,7 @@ export default function PrivacySettingsPanel({ t, deviceName: deviceNameProp = "
                   <button
                     type="button"
                     onClick={() => setShowRawToken((v) => !v)}
-                    className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                    className="flex items-center gap-1 t-caption font-medium  hover:text-foreground"
                   >
                     {showRawToken ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
                     {t("privacyTokenTitle")}
@@ -347,7 +348,7 @@ export default function PrivacySettingsPanel({ t, deviceName: deviceNameProp = "
                 <label className="mt-2.5 flex items-start justify-between gap-4 rounded-md border border-border/70 bg-secondary/20 p-2.5">
                   <span className="min-w-0">
                     <span className="block text-xs font-medium">{t("privacyNodeEnabled")}</span>
-                    <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                    <span className="mt-0.5 block t-caption ">
                       {t("privacyNodeEnabledHint")}
                     </span>
                   </span>
@@ -385,7 +386,7 @@ export default function PrivacySettingsPanel({ t, deviceName: deviceNameProp = "
                       <span className="font-medium">{p.device}</span>
                       <span className="ml-2 text-xs text-muted-foreground">{p.baseUrl}</span>
                       {p.hasToken ? (
-                        <span className="ml-2 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        <span className="ml-2 rounded bg-secondary px-1.5 py-0.5 t-micro ">
                           {t("privacyPeerHasToken")}
                         </span>
                       ) : null}
@@ -471,7 +472,7 @@ export default function PrivacySettingsPanel({ t, deviceName: deviceNameProp = "
       </div>
 
       {note ? <p role="status" className="text-xs text-success">{note}</p> : null}
-      {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
+      {error ? <ErrorBar size="sm" message={error} /> : null}
     </div>
   );
 }

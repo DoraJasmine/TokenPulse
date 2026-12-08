@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query";
 import { FolderOpen, Pencil, Plus, RefreshCw, Search, Trash2 } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
+import { ErrorBar } from "@/components/ui/error-bar";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -26,6 +27,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import HubDeviceBar from "@/components/HubDeviceBar";
 import { HubGlobalSection, HubProjectSection, HubScopeTabs } from "@/components/HubSections";
 import { ProviderMark } from "@/components/usage/ProviderMark";
+import { AppMatrixHeaderCell } from "@/components/AppMatrixHeaderCell";
 import {
   applyConfigManifest,
   applySkillsMatrix,
@@ -121,11 +123,11 @@ function SkillDetailCard({ skill, visibleApps, t, locale = "zh" }) {
             {skill?.name || skill?.directory}
           </span>
           {skill?.version ? (
-            <span className="text-[11px] text-muted-foreground">v{skill.version}</span>
+            <span className="t-caption ">v{skill.version}</span>
           ) : null}
         </div>
         {skill?.directory && skill?.name && skill.name !== skill.directory ? (
-          <div className="font-mono text-[11px] text-muted-foreground break-all">{skill.directory}</div>
+          <div className="font-mono t-caption  break-all">{skill.directory}</div>
         ) : null}
       </div>
       {descText ? (
@@ -133,7 +135,7 @@ function SkillDetailCard({ skill, visibleApps, t, locale = "zh" }) {
           {descText}
         </p>
       ) : null}
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 t-caption">
         <dt className="text-muted-foreground">{t("hubDetailScope")}</dt>
         <dd className="text-foreground break-words">{scopeText}</dd>
         {skill?.projectPath ? (
@@ -695,7 +697,7 @@ export default function SkillsSettingsPanel({ t, locale = "zh", hiddenTools = []
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/50 px-3.5 py-2 text-xs">
                   <div className="flex items-center gap-2 text-foreground/90">
                     <span
-                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-muted-foreground/50 text-[10px] font-semibold text-muted-foreground"
+                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-muted-foreground/50 t-micro font-semibold "
                       aria-hidden
                     >
                       i
@@ -776,21 +778,12 @@ export default function SkillsSettingsPanel({ t, locale = "zh", hiddenTools = []
                               {t("skillsColSkill")}
                             </th>
                             {visibleApps.map((a) => (
-                              <th
+                              <AppMatrixHeaderCell
                                 key={a.id}
-                                scope="col"
-                                className="min-w-[4.25rem] px-2.5 py-2 text-center text-xs font-medium text-muted-foreground"
+                                app={a}
+                                count={colCounts[a.id]}
                                 title={a.skillsDir || a.label}
-                              >
-                                <div className="inline-flex flex-col items-center justify-center gap-1">
-                                  <span className={cn("inline-flex items-center justify-center", !a.present && "opacity-55")}>
-                                    <ProviderMark tool={a.id} label={a.label} size={15} title={a.label} />
-                                  </span>
-                                  <span className="num text-[11px] font-medium leading-none text-muted-foreground">
-                                    {colCounts[a.id] ?? 0}
-                                  </span>
-                                </div>
-                              </th>
+                              />
                             ))}
                             <th
                               scope="col"
@@ -1024,7 +1017,7 @@ export default function SkillsSettingsPanel({ t, locale = "zh", hiddenTools = []
                                       ) : null}
                                       {s.appId ? <Badge variant="outline">{s.appId}</Badge> : null}
                                       {s.version ? (
-                                        <span className="text-[11px] text-muted-foreground">v{s.version}</span>
+                                        <span className="t-caption ">v{s.version}</span>
                                       ) : null}
                                     </div>
                                     <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
@@ -1099,7 +1092,7 @@ export default function SkillsSettingsPanel({ t, locale = "zh", hiddenTools = []
           </Tabs>
 
           {note ? <p className="text-xs text-muted-foreground">{note}</p> : null}
-          {error ? <p className="text-xs text-destructive">{error}</p> : null}
+          {error ? <ErrorBar size="sm" message={error} /> : null}
         </CardContent>
       </Card>
 

@@ -55,7 +55,7 @@ function HeatCell({ cell, selected, interactive, onDayClick, onHover, onLeave, c
 
 function Legend({ heatmap, t }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 t-caption ">
       <span>
         {heatmap.start} → {heatmap.end}
       </span>
@@ -127,6 +127,17 @@ export function Heatmap({
   const leaveTimer = useRef(null);
   const boxRef = useRef(null);
   const [box, setBox] = useState(null);
+  const [coarse, setCoarse] = useState(false);
+
+  // 触屏上把格子放大到可点尺寸（>=22px），宁可横向滚动也不要 12px 的难点目标
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return undefined;
+    const mq = window.matchMedia("(pointer: coarse)");
+    const apply = () => setCoarse(mq.matches);
+    apply();
+    mq.addEventListener?.("change", apply);
+    return () => mq.removeEventListener?.("change", apply);
+  }, []);
 
   useEffect(() => {
     if (!fit) return undefined;
@@ -145,11 +156,13 @@ export function Heatmap({
     return Math.max(...cells.map((c) => c.weekIndex)) + 1;
   }, [cells]);
 
-  const gapPx = dense || fit ? 5 : 3;
+  const gapPx = coarse ? 6 : dense || fit ? 5 : 3;
   const MONTH_LABEL_H = 18;
   const LEGEND_H = 26;
   let cellPx = dense ? (weekCount <= 2 ? 18 : weekCount <= 6 ? 15 : weekCount <= 14 ? 13 : 12) : 13;
-  if (fit && box && weekCount > 0) {
+  if (coarse) {
+    cellPx = 22;
+  } else if (fit && box && weekCount > 0) {
     const byHeight = Math.floor((box.h - MONTH_LABEL_H - LEGEND_H - 12 - 6 * gapPx) / 7);
     const byWidth = Math.floor((box.w - 28 - (weekCount - 1) * gapPx) / weekCount);
     cellPx = Math.max(9, Math.min(26, byHeight, byWidth));
@@ -221,7 +234,7 @@ export function Heatmap({
               return (
                 <div
                   key={wi}
-                  className="text-[10px] leading-none text-muted-foreground"
+                  className="t-micro leading-none "
                 >
                   {label ? label.label : ""}
                 </div>
@@ -235,7 +248,7 @@ export function Heatmap({
                 <div
                   key={d}
                   className={cn(
-                    "flex items-center text-[10px] text-muted-foreground",
+                    "flex items-center t-micro ",
                     i % 2 === 1 ? "opacity-100" : "opacity-0"
                   )}
                   style={{ height: cellPx }}

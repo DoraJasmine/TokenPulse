@@ -74,7 +74,7 @@ export function WorkspacePanel({ workspaces, activeKey, onSelect, t, locale, onA
             {t("workspaceStats")}
           </CardTitle>
           <CardDescription className="mt-1">{t("workspaceHint")}</CardDescription>
-          {note ? <div className="mt-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-warning">{note}</div> : null}
+          {note ? <div className="mt-1 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 t-caption text-warning">{note}</div> : null}
         </div>
       </CardHeader>
       <CardContent>
@@ -99,7 +99,7 @@ export function WorkspacePanel({ workspaces, activeKey, onSelect, t, locale, onA
                   >
                     <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: colorFor(i) }} aria-hidden />
                     <span className="truncate text-sm font-medium">{nameOf(w)}</span>
-                    {w.workspaceKey === "__unknown__" ? <span className="shrink-0 text-[10px] text-muted-foreground">{t("unknownWsNote")}</span> : null}
+                    {w.workspaceKey === "__unknown__" ? <span className="shrink-0 t-micro ">{t("unknownWsNote")}</span> : null}
                   </button>
                   <div className="flex shrink-0 items-center gap-1">
                     <span className="num text-xs text-muted-foreground">{fmtTokens(w.totalTokens)}</span>
@@ -114,14 +114,14 @@ export function WorkspacePanel({ workspaces, activeKey, onSelect, t, locale, onA
                   </div>
                 </div>
                 {pathOf(w) ? (
-                  <div className="mt-0.5 truncate font-mono text-[10px] leading-4 text-muted-foreground/70" title={pathOf(w)}>
+                  <div className="mt-0.5 truncate font-mono t-micro leading-4" title={pathOf(w)}>
                     {pathOf(w)}
                   </div>
                 ) : null}
                 <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-secondary">
                   <div className="h-full rounded-full" style={{ width: `${Math.max(1, share * 100)}%`, backgroundColor: colorFor(i) }} />
                 </div>
-                <div className="mt-1 flex justify-between gap-2 text-[10px] text-muted-foreground">
+                <div className="mt-1 flex justify-between gap-2 t-micro ">
                   <span className="min-w-0 truncate">
                     {machineOf(w)}
                     {toolNamesOf(w) ? ` · ${toolNamesOf(w)}` : ""}
@@ -143,7 +143,7 @@ export function WorkspacePanel({ workspaces, activeKey, onSelect, t, locale, onA
           </div>
         ) : null}
         {hiddenCount > 0 ? (
-          <div className="mt-1 text-center text-[11px] text-muted-foreground">
+          <div className="mt-1 text-center t-caption ">
             {t("hiddenWorkspaces").replace("{n}", String(hiddenCount))}
           </div>
         ) : null}
@@ -155,7 +155,7 @@ export function WorkspacePanel({ workspaces, activeKey, onSelect, t, locale, onA
             <DialogTitle>{t("aliasEdit")}</DialogTitle>
           </DialogHeader>
           <div className="space-y-2">
-            <div className="truncate text-[11px] text-muted-foreground" title={editing?.key}>
+            <div className="truncate t-caption " title={editing?.key}>
               {editing?.key}
             </div>
             <Input
@@ -170,7 +170,7 @@ export function WorkspacePanel({ workspaces, activeKey, onSelect, t, locale, onA
                 }
               }}
             />
-            <div className="text-[11px] text-muted-foreground">{t("aliasHint")}</div>
+            <div className="t-caption ">{t("aliasHint")}</div>
           </div>
           <DialogFooter>
             <Button variant="ghost" size="sm" onClick={() => setEditing(null)}>

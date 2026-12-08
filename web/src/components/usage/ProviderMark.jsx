@@ -68,7 +68,7 @@ function monogramChar(tool, label) {
 export function ProviderMark({ tool, model: _model, label, color, size = 16, className, title }) {
   const asset = tool ? toolAssetUrl(tool) : null;
   const path = tool ? TOOL_PATHS[tool] : null;
-  const fill = color || TOOL_COLORS[tool] || "currentColor";
+  const fill = TOOL_COLORS[tool] || color || "currentColor";
 
   if (asset) {
     return (
@@ -93,7 +93,7 @@ export function ProviderMark({ tool, model: _model, label, color, size = 16, cla
         width={size}
         height={size}
         className={cn("shrink-0", className)}
-        fill={fill}
+        style={{ fill }}
         aria-hidden={!title}
         role={title ? "img" : undefined}
         aria-label={title || undefined}
@@ -113,7 +113,7 @@ export function ProviderMark({ tool, model: _model, label, color, size = 16, cla
         width: size,
         height: size,
         fontSize: Math.max(9, Math.round(size * 0.58)),
-        background: fill === "currentColor" ? "#94a3b8" : fill,
+        background: fill === "currentColor" ? "var(--tool-fallback)" : fill,
       }}
       aria-hidden={!title}
       role={title ? "img" : undefined}

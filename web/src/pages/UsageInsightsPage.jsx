@@ -43,6 +43,9 @@ import {
   sliceDailyRows,
 } from "@/lib/time-range";
 import { UsageFilterBar } from "@/components/usage/UsageFilterBar";
+import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { ErrorBar } from "@/components/ui/error-bar";
 import { patchFilterPrefs } from "@/lib/filter-prefs";
 
 const RANGE_KEYS = RANGE_PRESETS;
@@ -426,6 +429,50 @@ export function UsageInsightsPage({
       range === "24h" ||
       range === "today" ||
       Boolean(customRangeSpec && customRangeSpec.to - customRangeSpec.from <= HOURLY_WINDOW_MS);
+    // 9 条曲线叠在一起没人读得出来：只画总量前 4 的序列，其余合并成一条中性色的「其他」
+    const topSeries = (raw, colorFor) => {
+      const painted = raw.map((s, i) => ({
+        key: s.key,
+        label: s.isOthers ? t("trendOthers") : (s.label || s.modelDisplay || s.key),
+        color: colorFor(s, i),
+        values: s.values || [],
+        isOthers: Boolean(s.isOthers),
+        total: (s.values || []).reduce((a, v) => a + (Number(v) || 0), 0),
+      }));
+      painted.sort((a, b) => b.total - a.total);
+      const head = painted.slice(0, 4);
+      const tail = painted.slice(4);
+      const strip = ({ key, label, color, values, isOthers }) => ({ key, label, color, values, isOthers });
+      let out;
+      if (!tail.length) {
+        out = head.map(strip);
+      } else {
+        const len = tail[0].values.length;
+        const merged = Array.from({ length: len }, (_, i) =>
+          tail.reduce((a, s) => a + (Number(s.values[i]) || 0), 0)
+        );
+        // 后端可能已经给了一条 isOthers：把尾部并进它，避免出现两个「其他」
+        const existing = head.findIndex((s) => s.key === "__others" || s.isOthers);
+        out =
+          existing >= 0
+            ? head.map((s, i) =>
+                i === existing
+                  ? { ...strip(s), values: s.values.map((v, idx) => (Number(v) || 0) + merged[idx]) }
+                  : strip(s)
+              )
+            : [
+                ...head.map(strip),
+                {
+                  key: "__others",
+                  label: t("trendOthers"),
+                  color: MODEL_FALLBACK[MODEL_FALLBACK.length - 1],
+                  values: merged,
+                  isOthers: true,
+                },
+              ];
+      }
+      return out;
+    };
     const paintHourly = (bundle, colorFor, { filterTools = false } = {}) => {
       if (!bundle?.labels?.length) return null;
       const raw = filterTools
@@ -434,12 +481,7 @@ export function UsageInsightsPage({
       return {
         labels: bundle.labels,
         dates: bundle.labels,
-        series: raw.slice(0, 9).map((s, i) => ({
-          key: s.key,
-          label: s.isOthers ? t("dailyOthers") : (s.label || s.modelDisplay || s.key),
-          color: colorFor(s, i),
-          values: s.values || [],
-        })),
+        series: topSeries(raw, colorFor),
       };
     };
     if (hourlyRange) {
@@ -466,12 +508,7 @@ export function UsageInsightsPage({
       return {
         labels: sliced.dates.map((d) => String(d).slice(5)),
         dates: sliced.dates,
-        series: raw.slice(0, 9).map((s, i) => ({
-          key: s.key,
-          label: s.isOthers ? t("dailyOthers") : (s.label || s.modelDisplay || s.key),
-          color: colorFor(s, i),
-          values: s.values || [],
-        })),
+        series: topSeries(raw, colorFor),
       };
     };
     if (trendDim === "tool" && usageData?.dailyByTool?.dates?.length) {
@@ -687,19 +724,30 @@ export function UsageInsightsPage({
   };
 
   const displayError = error || usageError;
+  const filtersNarrowed =
+    toolsSel.length > 0 ||
+    devicesSel.length > 0 ||
+    workspacesSel.length > 0 ||
+    modelsSel.length > 0 ||
+    !!dayFilter ||
+    range !== "all";
+  const clearAllFilters = () => {
+    setFilterPrefs(patchFilterPrefs({ tools: [], devices: [], workspaces: [], models: [], range: "all" }));
+    setDayFilter(null);
+  };
 
   return (
-    <div
-      className={cn("transition-opacity duration-200", (loading || usageLoading) && "opacity-60")}
-      aria-busy={loading || usageLoading || undefined}
-    >
+    <div className="transition-opacity duration-200">
       {loading || usageLoading ? (
         <span role="status" className="sr-only">{t("loading")}</span>
       ) : null}
       {displayError ? (
-        <div className="mb-5 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {displayError}
-        </div>
+        <ErrorBar
+          className="mb-5"
+          message={displayError}
+          onRetry={() => mainQuery.refetch()}
+          retryLabel={t("retry")}
+        />
       ) : null}
 
       <UsageFilterBar
@@ -759,6 +807,9 @@ export function UsageInsightsPage({
         }}
       />
 
+      {loading || usageLoading ? <InsightsSkeleton /> : null}
+
+      <div className={cn((loading || usageLoading) && "hidden")}>
       {syncMessage ? (
         <div
           role="status"
@@ -827,12 +878,22 @@ export function UsageInsightsPage({
                   rows={insightSummary.rows}
                   sessions={insightSummary.sessions}
                   loading={usageLoading || loading}
+                  emptyHint={filtersNarrowed ? t("emptyFilteredHint") : t("emptyNoDataHint")}
+                  emptyAction={
+                    filtersNarrowed ? (
+                      <Button variant="outline" size="sm" onClick={clearAllFilters}>
+                        {t("clearFilters")}
+                      </Button>
+                    ) : null
+                  }
                 />
               </div>
               <div className="flex min-w-0 flex-col border-t border-border/60 pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
                 <div className="mb-2.5 flex items-baseline justify-between gap-2">
-                  <h3 className="text-sm font-medium tracking-tight">{t("heatmap")}</h3>
-                  <p className="t-caption">{t("heatmapHint")}</p>
+                  <h3 className="shrink-0 whitespace-nowrap text-sm font-medium tracking-tight">
+                    {t("heatmap")}
+                  </h3>
+                  <p className="t-caption min-w-0 text-right">{t("heatmapHint")}</p>
                 </div>
                 <div className="min-h-0 flex-1">
                   <Heatmap
@@ -915,9 +976,9 @@ export function UsageInsightsPage({
           active={active}
         />
       ) : (
-        <Card className="mb-5">
-          <CardContent className="py-6 text-center text-sm text-muted-foreground">
-            {t("noData")}
+        <Card className="mb-5 shadow-none">
+          <CardContent className="p-4">
+            <EmptyState message={t("noData")} hint={t("noDataStoreHint")} />
           </CardContent>
         </Card>
       )}
@@ -941,7 +1002,7 @@ export function UsageInsightsPage({
       />
 
       {toolNote ? (
-        <div className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-warning">
+        <div className="mb-3 rounded-lg border border-warning/30 bg-warning/10 px-4 py-2.5 text-xs text-warning">
           {toolNote}
         </div>
       ) : null}
@@ -951,6 +1012,32 @@ export function UsageInsightsPage({
           {`${t("lastScan")}: ${fmtTime(data.scannedAt, locale)} (${scannedAgo})`}
         </footer>
       ) : null}
+      </div>
+    </div>
+  );
+}
+
+function InsightsSkeleton() {
+  return (
+    <div className="space-y-5" aria-hidden>
+      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(340px,380px)] lg:gap-6">
+        <div className="space-y-3">
+          <div className="skeleton h-10 w-40" />
+          <div className="skeleton h-4 w-28" />
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="space-y-1.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="skeleton h-4 w-36" />
+                <div className="skeleton h-4 w-16" />
+              </div>
+              <div className="skeleton h-1 w-full rounded-full" />
+            </div>
+          ))}
+        </div>
+        <div className="skeleton mt-4 h-[260px] rounded-lg lg:mt-0" />
+      </div>
+      <div className="skeleton h-[340px] rounded-lg" />
+      <div className="skeleton h-64 rounded-lg" />
     </div>
   );
 }

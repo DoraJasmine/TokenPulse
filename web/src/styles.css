@@ -5,6 +5,7 @@
 /* ---------------------------------------------------------------------------
  * 全局字阶规范（typography scale）—— 所有页面统一使用，不要再手写散落的
  * text-[11px]/text-xs/text-sm + font-medium/semibold 组合：
+ *   .t-micro    10px 浅色   徽标、角标、矩阵内最紧凑的标注
  *   .t-caption  11px 浅色   辅助说明、表头、单位、时间戳
  *   .t-body     12px 常规   正文行、普通数值
  *   .t-label    12px 中黑   小节标题、窗口标题
@@ -12,10 +13,13 @@
  * 数字一律加 .num（tabular-nums）保证对齐。
  * ------------------------------------------------------------------------- */
 @layer components {
-  .t-caption { @apply text-[11px] leading-[1.45] text-muted-foreground; }
+  .t-micro    { @apply text-[10px] leading-[1.45] text-muted-foreground; }
+  .t-caption  { @apply text-[11px] leading-[1.45] text-muted-foreground; }
   .t-body    { @apply text-xs leading-[1.45] text-foreground/85; }
   .t-label   { @apply text-xs font-medium text-foreground; }
   .t-strong  { @apply text-sm font-semibold text-foreground; }
+  /* 骨架屏：两种主题下都要看得见，所以用前景色低透明度而不是 secondary */
+  .skeleton  { @apply animate-pulse rounded-md bg-muted-foreground/15; }
 }
 
 @layer base {
@@ -54,6 +58,32 @@
     --heat-3: 211 100% 78%;
     --heat-4: 200 100% 82%;
 
+    /* 工具 / 图表 / Token 类型色（lib/palette.js 通过 var() 读取；两套主题各自满足 3:1 图形对比度） */
+    --tool-kimi-code: #00a0e9;
+    --tool-zcode: #3b82f6;
+    --tool-codex: #10a37f;
+    --tool-claude-code: #d97757;
+    --tool-dsh: #4d6bfe;
+    --tool-antigravity: #1a73e8;
+    --tool-omp: #d946ef;
+    --tool-cursor: #e8710a;
+    --tool-gemini: #4285f4;
+    --tool-fallback: #94a3b8;
+
+    --chart-1: #366ae5;
+    --chart-2: #3f6bd8;
+    --chart-3: #5d8df7;
+    --chart-4: #0284c7;
+    --chart-5: #874aee;
+    --chart-6: #db2777;
+    --chart-7: #ea580c;
+    --chart-8: #64748b;
+
+    --token-input: #64748b;
+    --token-cache-read: #366ae5;
+    --token-cache-write: #e19b1b;
+    --token-output: #f97316;
+
     --shadow-panel:
       0 0 0 1px oklch(1 0 0 / 0.05), 0 12px 40px oklch(0 0 0 / 0.45);
   }
@@ -74,7 +104,7 @@
     --accent-foreground: 223 64% 48%;
     --destructive: 359 67% 52%;
     --destructive-foreground: 0 0% 98%;
-    --warning: 39 78% 50%;
+    --warning: 39 78% 32%;
     --success: 148 84% 34%;
     --popover: 0 0% 100%;
     --popover-foreground: 220 14% 12%;
@@ -91,6 +121,12 @@
     --heat-2: 220 100% 75%;
     --heat-3: 222 68% 53%;
     --heat-4: 224 83% 41%;
+
+    /* 亮色下压暗这几色，才能在白卡上达到 3:1 图形对比度 */
+    --tool-kimi-code: #0095da;
+    --tool-fallback: #64748b;
+    --token-cache-write: #ba8016;
+    --token-output: #ea6406;
 
     --shadow-panel:
       0 0 0 1px oklch(0.5 0.05 264 / 0.08),
@@ -210,6 +246,16 @@
 @layer utilities {
   .thin-scroll {
     scrollbar-width: thin;
+  }
+
+  /* Horizontal scrollers (mobile nav): scrollable but without a visible bar. */
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
   }
 
   .num {

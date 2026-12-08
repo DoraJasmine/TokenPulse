@@ -1,5 +1,7 @@
 import React from "react";
+import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { FilterCombobox } from "@/components/FilterCombobox";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { ModelMark } from "@/components/usage/ModelMark";
@@ -172,13 +174,8 @@ export function UsageFilterBar({
       <div className="flex-1" />
 
       {syncInfo.enabled ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="text-muted-foreground"
-          disabled={syncing}
-          onClick={onSync}
-        >
+        <Button variant="outline" size="sm" disabled={syncing} onClick={onSync}>
+          <RefreshCw className={cn("h-3.5 w-3.5", syncing && "icon-spin")} aria-hidden />
           {syncing ? t("syncing") : t("syncNow")}
         </Button>
       ) : null}

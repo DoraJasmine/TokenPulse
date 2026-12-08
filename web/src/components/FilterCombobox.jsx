@@ -103,7 +103,7 @@ export function FilterCombobox({
               {!allSelected ? (
                 <button
                   type="button"
-                  className="px-2 text-[11px] text-muted-foreground hover:underline"
+                  className="px-2 t-caption  hover:underline"
                   onClick={clearAll}
                 >
                   {clearLabel}
@@ -141,7 +141,7 @@ export function FilterCombobox({
                   >
                     <span
                       className={cn(
-                        "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border border-border text-[10px]",
+                        "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border border-border t-micro",
                         checked && "border-primary bg-primary text-primary-foreground"
                       )}
                       aria-hidden
@@ -152,11 +152,11 @@ export function FilterCombobox({
                     <span className="min-w-0 flex-1 truncate">
                       <span className="text-foreground">{o.label}</span>
                       {o.meta ? (
-                        <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">{o.meta}</span>
+                        <span className="mt-0.5 block truncate t-micro ">{o.meta}</span>
                       ) : null}
                     </span>
                     {o.tokens != null ? (
-                      <span className="shrink-0 tabular-nums text-[11px] text-muted-foreground">
+                      <span className="shrink-0 tabular-nums t-caption ">
                         {fmtTokens(o.tokens)}
                       </span>
                     ) : null}

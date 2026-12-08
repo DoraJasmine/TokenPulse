@@ -575,8 +575,8 @@ export function PricesPage({ t, locale, onSaved }) {
                   </TableCell>
                   <TableCell className="text-right num">
                     {p.cacheWrite == null ? "—" : <div className="space-y-0.5">
-                      <div>{fmtMoney(p.display?.cacheWrite ?? p.cacheWrite, moneyCfg)}{p.cacheWritePeriod && <span className="ml-1 text-[10px] text-muted-foreground">/ {p.cacheWritePeriod}</span>}</div>
-                      {p.cacheWriteLong != null && <div>{fmtMoney(p.display?.cacheWriteLong ?? p.cacheWriteLong, moneyCfg)}{p.cacheWriteLongPeriod && <span className="ml-1 text-[10px] text-muted-foreground">/ {p.cacheWriteLongPeriod}</span>}</div>}
+                      <div>{fmtMoney(p.display?.cacheWrite ?? p.cacheWrite, moneyCfg)}{p.cacheWritePeriod && <span className="ml-1 t-micro ">/ {p.cacheWritePeriod}</span>}</div>
+                      {p.cacheWriteLong != null && <div>{fmtMoney(p.display?.cacheWriteLong ?? p.cacheWriteLong, moneyCfg)}{p.cacheWriteLongPeriod && <span className="ml-1 t-micro ">/ {p.cacheWriteLongPeriod}</span>}</div>}
                     </div>}
                   </TableCell>
                   <TableCell className="text-right num">

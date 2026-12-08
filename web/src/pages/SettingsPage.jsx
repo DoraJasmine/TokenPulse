@@ -1,26 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { RefreshCw, Shield, Tags, Wrench } from "@/components/icons";
 import CcSwitchSettingsPage from "@/pages/CcSwitchSettingsPage";
 import { PricesPage } from "@/pages/PricesPage";
 import SyncSettingsPage from "@/pages/SyncSettingsPage";
 import ToolsSettingsPage from "@/pages/ToolsSettingsPage";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-
-/** Settings sections — hash `#prices` / `#tools` / `#sync` / `#ccswitch`. Legacy `#privacy` redirects into `#sync`. */
-export const SETTINGS_SECTIONS = [
-  { id: "prices", labelKey: "settingsSectionPrices", icon: Tags },
-  { id: "tools", labelKey: "settingsSectionTools", icon: Wrench },
-  { id: "sync", labelKey: "settingsSectionSync", icon: Shield },
-  { id: "ccswitch", labelKey: "settingsSectionCcSwitch", icon: RefreshCw },
-];
-
-export function normalizeSettingsSection(raw) {
-  const id = String(raw || "").replace(/^#/, "").trim();
-  if (id === "privacy") return "sync";
-  if (SETTINGS_SECTIONS.some((s) => s.id === id)) return id;
-  return "prices";
-}
+import { SETTINGS_SECTIONS, normalizeSettingsSection } from "@/pages/settings-sections";
 
 function sectionFromHash() {
   if (typeof window === "undefined") return "prices";

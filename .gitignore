@@ -17,6 +17,7 @@ desktop/src-tauri/gen/
 
 # 本地私人文件（开源仓库不入库）
 /local/
+/spark-output/
 /待办.md
 /待办2.md
 /待办.txt

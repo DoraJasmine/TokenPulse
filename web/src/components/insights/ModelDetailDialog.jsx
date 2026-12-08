@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { ErrorBar } from "@/components/ui/error-bar";
 import {
   Dialog,
   DialogContent,
@@ -86,10 +87,10 @@ export function ModelDetailDialog({ model, queryModel = null, resolved = null, r
             {costEstimated ? <Badge variant="warn">{t("estimated")}</Badge> : priceId ? <Badge variant="success">{t("official")}</Badge> : null}
           </DialogTitle>
           <DialogDescription>{t("modelDetailHint")}</DialogDescription>
-        {note ? <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-warning">{note}</div> : null}
+        {note ? <div className="rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 t-caption text-warning">{note}</div> : null}
         </DialogHeader>
 
-        {error ? <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div> : null}
+        {error ? <ErrorBar size="sm" message={error} /> : null}
 
         {totals ? (
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -103,7 +104,7 @@ export function ModelDetailDialog({ model, queryModel = null, resolved = null, r
                       {fmtInt(totals.requests || 0, locale)}
                       {showUnknown ? (
                         <span
-                          className="ml-1 text-[10px] font-normal text-muted-foreground"
+                          className="ml-1 t-micro font-normal "
                           title={t("cursorNoRequestsHint")}
                         >
                           {t("cursorNoRequestsNote")}
@@ -123,7 +124,7 @@ export function ModelDetailDialog({ model, queryModel = null, resolved = null, r
                     <>
                       {fmtPct(totals.cacheHitRate || 0)}
                       {assumed ? (
-                        <span className="ml-1 text-[10px] font-normal text-muted-foreground">
+                        <span className="ml-1 t-micro font-normal ">
                           {t("homeCursorCacheAssumed")}
                         </span>
                       ) : null}
@@ -133,7 +134,7 @@ export function ModelDetailDialog({ model, queryModel = null, resolved = null, r
               ],
             ].map(([label, value]) => (
               <div key={label} className="rounded-lg border border-border/60 bg-secondary/30 px-3 py-2">
-                <div className="text-[11px] text-muted-foreground">{label}</div>
+                <div className="t-caption ">{label}</div>
                 <div className="mt-0.5 text-sm font-semibold num">{value}</div>
               </div>
             ))}
@@ -188,8 +189,8 @@ export function ModelDetailDialog({ model, queryModel = null, resolved = null, r
                   rows.map((r, i) => (
                     <TableRow key={`${r.time}-${i}`}>
                       <TableCell className="num whitespace-nowrap text-muted-foreground">{fmtTime(r.time, locale)}</TableCell>
-                      {showToolColumn ? <TableCell className="text-[11px] text-muted-foreground">{toolById?.get(r.tool)?.label || r.tool}</TableCell> : null}
-                      <TableCell className="max-w-[180px] truncate text-[11px] text-muted-foreground" title={r.session || ""}>
+                      {showToolColumn ? <TableCell className="t-caption ">{toolById?.get(r.tool)?.label || r.tool}</TableCell> : null}
+                      <TableCell className="max-w-[180px] truncate t-caption " title={r.session || ""}>
                         {r.workspaceName || r.session || "—"}
                       </TableCell>
                       <TableCell className="text-right num">{fmtTokens(r.inputOther)}</TableCell>

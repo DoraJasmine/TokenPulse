@@ -1,9 +1,11 @@
 import React, { useMemo } from "react";
 import { ProviderMark } from "@/components/usage/ProviderMark";
+import { toolColor } from "@/lib/palette";
 import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "@/format";
 import { fill } from "@/i18n";
 import { CountUp } from "@/components/motion/CountUp";
 import { showCacheAssumed } from "@/lib/cursor-notes";
+import { EmptyState } from "@/components/ui/empty-state";
 
 /**
  * 洞察页汇总面板：与总览页左侧排行同构——总 token、会话数、
@@ -13,7 +15,17 @@ import { showCacheAssumed } from "@/lib/cursor-notes";
  * 工具很多时按列优先分列：先从上往下排满 maxRows 个，再开新列，
  * 列数以右侧热力图的高度为参考（maxRows 默认 4，与 90 天热力图同高）。
  */
-export function InsightSummary({ t, locale, moneyCfg, rows, sessions, loading = false, maxRows = 4 }) {
+export function InsightSummary({
+  t,
+  locale,
+  moneyCfg,
+  rows,
+  sessions,
+  loading = false,
+  maxRows = 4,
+  emptyHint,
+  emptyAction,
+}) {
   const ranked = useMemo(
     () =>
       [...(rows || [])]
@@ -45,44 +57,52 @@ export function InsightSummary({ t, locale, moneyCfg, rows, sessions, loading = 
     return (
       <div
         key={p.tool}
-        className="-mx-2 flex items-center justify-between gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-secondary/50"
+        className="-mx-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-secondary/50"
       >
-        <div className="min-w-0 space-y-0.5">
-          <div className="flex items-center gap-2">
-            <ProviderMark
-              tool={p.tool}
-              label={p.label}
-              color={p.color}
-              size={16}
-              title={p.label || p.tool}
-            />
-            <span className="t-strong truncate">{p.label || p.tool}</span>
-            <span className="t-caption whitespace-nowrap">
-              {fill(t("homeProviderSessions"), { n: fmtInt(sessions, locale) })}
-            </span>
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2">
+              <ProviderMark
+                tool={p.tool}
+                label={p.label}
+                color={p.color}
+                size={16}
+                title={p.label || p.tool}
+              />
+              <span className="t-strong truncate">{p.label || p.tool}</span>
+              <span className="t-caption whitespace-nowrap">
+                {fill(t("homeProviderSessions"), { n: fmtInt(sessions, locale) })}
+              </span>
+            </div>
+            <div className="t-caption pl-[24px]">
+              {fill(t("homeProviderShare"), { pct: fmtPct(share) })} · {fmtMoney(p.cost || 0, moneyCfg)}
+              {hitRate != null ? (
+                <>
+                  {" · "}
+                  <span className="text-muted-foreground/80">{t("homeColCacheHit")}</span>{" "}
+                  {fmtPct(hitRate)}
+                  {showCacheAssumed(p, p.tool) ? (
+                    <span className="text-muted-foreground/70"> {t("homeCursorCacheAssumed")}</span>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
           </div>
-          <div className="t-caption pl-[24px]">
-            {fill(t("homeProviderShare"), { pct: fmtPct(share) })} · {fmtMoney(p.cost || 0, moneyCfg)}
-            {hitRate != null ? (
-              <>
-                {" · "}
-                <span className="text-muted-foreground/80">{t("homeColCacheHit")}</span>{" "}
-                {fmtPct(hitRate)}
-                {showCacheAssumed(p, p.tool) ? (
-                  <span className="text-muted-foreground/70"> {t("homeCursorCacheAssumed")}</span>
-                ) : null}
-              </>
-            ) : null}
-          </div>
+          <span className="num t-strong whitespace-nowrap">{value}</span>
         </div>
-        <span className="num t-strong whitespace-nowrap">{value}</span>
+        <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-secondary/60" aria-hidden>
+          <div
+            className="h-full rounded-full"
+            style={{ width: `${Math.max(share * 100, 1.5)}%`, background: toolColor(p.tool) }}
+          />
+        </div>
       </div>
     );
   };
 
   return (
     <div className="flex h-full flex-col">
-      <div className="num bg-gradient-to-b from-foreground to-foreground/60 bg-clip-text text-3xl font-bold tracking-tight text-transparent">
+      <div className="num text-3xl font-bold tracking-tight text-foreground">
         <CountUp value={tokenTotal} format={fmtTokensCompact} />
       </div>
       <div className="t-body mt-1 text-muted-foreground">
@@ -99,9 +119,7 @@ export function InsightSummary({ t, locale, moneyCfg, rows, sessions, loading = 
           </div>
         ) : null}
         {!loading && !ranked.length ? (
-          <div className="rounded-lg border border-border/60 bg-secondary/30 px-4 py-6 text-center text-sm text-muted-foreground">
-            {t("homeEmpty")}
-          </div>
+          <EmptyState message={t("homeEmpty")} hint={emptyHint} action={emptyAction} />
         ) : null}
       </div>
     </div>

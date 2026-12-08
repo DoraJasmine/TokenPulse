@@ -94,7 +94,7 @@ export function QuotaWindowBar({
       >
         <div className={cn("h-full rounded-full transition-[width] duration-300", barColor)} style={{ width: `${pct}%` }} />
       </div>
-      <div className="text-[11px] text-muted-foreground">{resetText || "\u00a0"}</div>
+      <div className="t-caption ">{resetText || "\u00a0"}</div>
     </div>
   );
 }

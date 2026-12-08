@@ -122,17 +122,17 @@ export function InsightTables({
             <TabsList aria-label={t("insightTables")}>
               <TabsTrigger value="logs">
                 {t("requestLog")}
-                <span className="ml-1.5 text-[10px] text-muted-foreground num">
+                <span className="ml-1.5 t-micro  num">
                   {fmtInt(logState.total || 0, locale)}
                 </span>
               </TabsTrigger>
               <TabsTrigger value="tools">
                 {t("toolsTab")}
-                <span className="ml-1.5 text-[10px] text-muted-foreground num">{toolCount}</span>
+                <span className="ml-1.5 t-micro  num">{toolCount}</span>
               </TabsTrigger>
               <TabsTrigger value="models">
                 {t("modelsTab")}
-                <span className="ml-1.5 text-[10px] text-muted-foreground num">{modelCount}</span>
+                <span className="ml-1.5 t-micro  num">{modelCount}</span>
               </TabsTrigger>
             </TabsList>
           </Tabs>
@@ -185,7 +185,7 @@ export function InsightTables({
                     <TableHead className="text-right">{t("cacheHitCol")}</TableHead>
                     <TableHead className="text-right" title={t("avgSpeedHint")}>
                       {t("avgSpeed")}
-                      <span className="ml-1 text-[10px] font-normal text-muted-foreground">{t("speedUnit")}</span>
+                      <span className="ml-1 t-micro font-normal ">{t("speedUnit")}</span>
                     </TableHead>
                     <TableHead className="text-right" title={t("avgTtftHint")}>
                       {t("avgTtft")}
@@ -341,7 +341,7 @@ export function InsightTables({
                         >
                           {fmtInt(row.requests || 0, locale)}
                           {showRequestsUnknown(row, id) ? (
-                            <span className="ml-1 text-[10px] text-muted-foreground">
+                            <span className="ml-1 t-micro ">
                               {t("cursorNoRequestsNote")}
                             </span>
                           ) : null}
@@ -355,7 +355,7 @@ export function InsightTables({
                         <TableCell className="text-right num">
                           {fmtPct(row.cacheHitRate)}
                           {showCacheAssumed(row, id) ? (
-                            <span className="ml-1 text-[10px] text-muted-foreground">
+                            <span className="ml-1 t-micro ">
                               {t("homeCursorCacheAssumed")}
                             </span>
                           ) : null}
@@ -456,7 +456,7 @@ export function InsightTables({
                       >
                         {fmtInt(row.requests || 0, locale)}
                         {showRequestsUnknown(row) ? (
-                          <span className="ml-1 text-[10px] text-muted-foreground">
+                          <span className="ml-1 t-micro ">
                             {t("cursorNoRequestsNote")}
                           </span>
                         ) : null}
@@ -470,7 +470,7 @@ export function InsightTables({
                       <TableCell className="text-right num">
                         {fmtPct(row.cacheHitRate)}
                         {showCacheAssumed(row) ? (
-                          <span className="ml-1 text-[10px] text-muted-foreground">
+                          <span className="ml-1 t-micro ">
                             {t("homeCursorCacheAssumed")}
                           </span>
                         ) : null}

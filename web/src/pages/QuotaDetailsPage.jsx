@@ -4,6 +4,7 @@ import { QuotaToolCards } from "@/components/QuotaCard";
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { QuotaWindowBar } from "@/components/quota/QuotaWindowBar";
 import { Card, CardContent } from "@/components/ui/card";
+import { ErrorBar } from "@/components/ui/error-bar";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fetchQuota, fetchTools } from "@/lib/backend";
 import { setCachedQuota } from "@/lib/quota-cache";
@@ -112,7 +113,7 @@ export default function QuotaDetailsPage({ t, locale, onSettingsChanged, hiddenT
       {isOverview ? (
         <Card className="border-border/80 shadow-none">
           <CardContent className="p-0 sm:p-1">
-            {error ? <div className="px-4 py-3 text-sm text-destructive">{error}</div> : null}
+            {error ? <ErrorBar message={error} /> : null}
             {!overview ? (
               <div className="m-4 h-24 animate-pulse rounded-md bg-secondary/40" aria-busy="true" />
             ) : (
@@ -145,7 +146,7 @@ export default function QuotaDetailsPage({ t, locale, onSettingsChanged, hiddenT
                                 return (
                                   <div key={accountKey || "default"} className="space-y-1.5">
                                     {usable.length > 1 && label ? (
-                                      <div className="text-[11px] text-muted-foreground">{label}</div>
+                                      <div className="t-caption ">{label}</div>
                                     ) : null}
                                     {quota && !quota.available ? (
                                       <div className="text-xs text-muted-foreground">
@@ -185,7 +186,7 @@ export default function QuotaDetailsPage({ t, locale, onSettingsChanged, hiddenT
                               })
                             )}
                           </div>
-                          <span className={cn("shrink-0 pt-0.5 text-[11px] text-muted-foreground")}>{t("quotaOpenDetail")}</span>
+                          <span className={cn("shrink-0 pt-0.5 t-caption ")}>{t("quotaOpenDetail")}</span>
                         </button>
                       </li>
                     );

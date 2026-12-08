@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, Folder, Globe, Lock, Server, ShieldCheck, SlidersHorizontal } from "lucide-react";
 import { RefreshCw, Save, Shield } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { ErrorBar } from "@/components/ui/error-bar";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -103,7 +104,7 @@ function SyncStatus({ connection, t, locale }) {
           }
           return <p className="text-xs text-muted-foreground">{t("syncWsIdentityPlain")}</p>;
         })()}
-        {connection.enabled && connection.configured && <p className="text-[11px] text-muted-foreground">{t("syncStatusHint")}</p>}
+        {connection.enabled && connection.configured && <p className="t-caption ">{t("syncStatusHint")}</p>}
       </CardContent>
     </Card>
   );
@@ -334,13 +335,13 @@ export default function SyncSettingsPage({
     <span className="min-w-0 space-y-1">
       <span className="block text-sm font-medium text-foreground">{title}</span>
       <span className="block text-xs leading-relaxed text-muted-foreground">
-        <span className="mr-1.5 inline-block rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-foreground/80">
+        <span className="mr-1.5 inline-block rounded bg-secondary px-1.5 py-0.5 t-micro font-medium text-foreground/80">
           {t("syncPrivacyLabelContent")}
         </span>
         {content}
       </span>
       <span className="block text-xs leading-relaxed text-muted-foreground">
-        <span className="mr-1.5 inline-block rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+        <span className="mr-1.5 inline-block rounded bg-primary/10 px-1.5 py-0.5 t-micro font-medium text-primary">
           {t("syncPrivacyLabelImpact")}
         </span>
         {impact}
@@ -434,7 +435,7 @@ export default function SyncSettingsPage({
                             <Icon className={cn("h-4 w-4", selected ? "text-primary" : "text-muted-foreground")} aria-hidden />
                             <span>{item.title}</span>
                           </div>
-                          <span className="text-[11px] leading-snug text-muted-foreground">{item.desc}</span>
+                          <span className="t-caption leading-snug ">{item.desc}</span>
                         </button>
                       );
                     })}
@@ -483,7 +484,7 @@ export default function SyncSettingsPage({
                         {showAdvancedConn ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                         <span>{t("syncAdvancedParams")}</span>
                       </span>
-                      <span className="text-[11px] font-normal text-muted-foreground">
+                      <span className="t-caption font-normal ">
                         {fill(t("syncAdvancedParamsSummary"), {
                           device: form.deviceName || "auto",
                           sync: form.syncInterval,
@@ -506,7 +507,7 @@ export default function SyncSettingsPage({
                     )}
                   </div>
 
-                  {error && <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
+                  {error ? <ErrorBar size="sm" message={error} /> : null}
                   {status && <div role="status" className="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">{status}</div>}
 
                   <div className="flex flex-col gap-3 border-t border-border/60 pt-4 sm:flex-row sm:items-center sm:justify-between">
@@ -565,13 +566,13 @@ export default function SyncSettingsPage({
                           <span>{card.title}</span>
                         </span>
                         {card.badge ? (
-                          <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-medium text-primary">
+                          <span className="rounded-full bg-primary/15 px-2 py-0.5 t-micro font-medium text-primary">
                             {card.badge}
                           </span>
                         ) : null}
                       </div>
-                      <span className="text-[11px] font-medium text-foreground/80">{card.desc}</span>
-                      <ul className="space-y-1 text-[11px] leading-snug text-muted-foreground">
+                      <span className="t-caption font-medium text-foreground/80">{card.desc}</span>
+                      <ul className="space-y-1 t-caption leading-snug ">
                         {(card.points || []).map((pt, idx) => (
                           <li key={idx}>{pt}</li>
                         ))}
