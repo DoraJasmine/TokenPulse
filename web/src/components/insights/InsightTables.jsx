@@ -14,6 +14,8 @@ import { fill } from "@/i18n";
 import { modelLabel } from "@/lib/labels";
 import { isTtftApprox, showCacheAssumed, showRequestsUnknown } from "@/lib/cursor-notes";
 import { AssumedBadge } from "@/components/AssumedBadge";
+import { SortableHead, sortRows } from "@/components/ui/sortable-head";
+import { DensityToggle, densityClass, useTableDensity } from "@/components/ui/table-density";
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
 
@@ -50,6 +52,13 @@ export function InsightTables({
   const [tab, setTab] = useState("logs");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [density, setDensity] = useTableDensity();
+  const [toolSort, setToolSort] = useState({ field: "tokens", dir: "desc" });
+  const [modelSort, setModelSort] = useState({ field: "tokens", dir: "desc" });
+  const toggleSort = (setter) => (field) =>
+    setter((prev) =>
+      prev.field === field ? { field, dir: prev.dir === "desc" ? "asc" : "desc" } : { field, dir: "desc" }
+    );
 
   const toolCount = tools.length;
   const modelCount = models.length;
@@ -106,13 +115,29 @@ export function InsightTables({
   const logPages = Math.max(1, Math.ceil((logState.total || 0) / pageSize));
   const safePage = Math.min(page, logPages);
 
+  const TOOL_ACCESSORS = {
+    tool: (r) => toolById?.get?.(r.tool || r.id)?.label || r.label || r.tool || r.id || "",
+    requests: (r) => r.requests || 0,
+    cost: (r) => (r.credits > 0 ? r.credits : r.cost ?? r.costCny ?? 0),
+    tokens: (r) => r.totalTokens || 0,
+    cacheHitRate: (r) => r.cacheHitRate || 0,
+  };
+  const MODEL_ACCESSORS = {
+    model: (r) => modelLabel(r),
+    requests: (r) => r.requests || 0,
+    cost: (r) => (r.credits > 0 ? r.credits : r.cost ?? r.costCny ?? 0),
+    tokens: (r) => r.totalTokens || 0,
+    cacheHitRate: (r) => r.cacheHitRate || 0,
+  };
   const sortedTools = useMemo(
-    () => (tools || []).toSorted((a, b) => (b.totalTokens || 0) - (a.totalTokens || 0)),
-    [tools]
+    () => sortRows(tools || [], toolSort, TOOL_ACCESSORS),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tools, toolSort, toolById]
   );
   const sortedModels = useMemo(
-    () => (models || []).toSorted((a, b) => (b.totalTokens || 0) - (a.totalTokens || 0)),
-    [models]
+    () => sortRows(models || [], modelSort, MODEL_ACCESSORS),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [models, modelSort]
   );
 
   return (
@@ -137,26 +162,29 @@ export function InsightTables({
               </TabsTrigger>
             </TabsList>
           </Tabs>
-          {tab === "logs" ? (
-            <Select
-              value={String(pageSize)}
-              onValueChange={(v) => {
-                setPageSize(Number(v));
-                setPage(1);
-              }}
-            >
-              <SelectTrigger className="w-[110px]" aria-label={t("rowsPerPage")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {PAGE_SIZE_OPTIONS.map((n) => (
-                  <SelectItem key={n} value={String(n)}>
-                    {t("rowsPerPage")} {n}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : null}
+          <div className="flex items-center gap-2">
+            {tab === "logs" ? (
+              <Select
+                value={String(pageSize)}
+                onValueChange={(v) => {
+                  setPageSize(Number(v));
+                  setPage(1);
+                }}
+              >
+                <SelectTrigger className="w-[110px]" aria-label={t("rowsPerPage")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {PAGE_SIZE_OPTIONS.map((n) => (
+                    <SelectItem key={n} value={String(n)}>
+                      {t("rowsPerPage")} {n}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null}
+            <DensityToggle t={t} density={density} onChange={setDensity} />
+          </div>
         </div>
         {tab === "logs" && logState.error ? (
           <CardDescription className="mt-2 text-destructive" role="alert">
@@ -173,7 +201,7 @@ export function InsightTables({
         {tab === "logs" ? (
           <>
             <div className="max-h-[480px] overflow-auto thin-scroll border-y border-border/60">
-              <Table>
+              <Table className={densityClass(density)}>
                 <TableHeader className="sticky top-0 z-10 bg-card">
                   <TableRow>
                     <TableHead className="w-[88px]">{t("time")}</TableHead>
@@ -302,14 +330,14 @@ export function InsightTables({
 
         {tab === "tools" ? (
           <div className="max-h-[480px] overflow-auto thin-scroll border-y border-border/60">
-            <Table>
+            <Table className={densityClass(density)}>
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
-                  <TableHead>{t("tool")}</TableHead>
-                  <TableHead className="text-right">{t("requests")}</TableHead>
-                  <TableHead className="text-right">{t("cost")}</TableHead>
-                  <TableHead className="text-right">{t("tokens")}</TableHead>
-                  <TableHead className="text-right">{t("cacheHitRate")}</TableHead>
+                  <SortableHead label={t("tool")} field="tool" sort={toolSort} onSort={toggleSort(setToolSort)} />
+                  <SortableHead label={t("requests")} field="requests" align="right" sort={toolSort} onSort={toggleSort(setToolSort)} />
+                  <SortableHead label={t("cost")} field="cost" align="right" sort={toolSort} onSort={toggleSort(setToolSort)} />
+                  <SortableHead label={t("tokens")} field="tokens" align="right" sort={toolSort} onSort={toggleSort(setToolSort)} />
+                  <SortableHead label={t("cacheHitRate")} field="cacheHitRate" align="right" sort={toolSort} onSort={toggleSort(setToolSort)} />
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -370,15 +398,15 @@ export function InsightTables({
 
         {tab === "models" ? (
           <div className="max-h-[480px] overflow-auto thin-scroll border-y border-border/60">
-            <Table>
+            <Table className={densityClass(density)}>
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
-                  <TableHead>{t("model")}</TableHead>
+                  <SortableHead label={t("model")} field="model" sort={modelSort} onSort={toggleSort(setModelSort)} />
                   <TableHead className="text-center">{t("homeDetailViaTool")}</TableHead>
-                  <TableHead className="text-right">{t("requests")}</TableHead>
-                  <TableHead className="text-right">{t("cost")}</TableHead>
-                  <TableHead className="text-right">{t("tokens")}</TableHead>
-                  <TableHead className="text-right">{t("cacheHitRate")}</TableHead>
+                  <SortableHead label={t("requests")} field="requests" align="right" sort={modelSort} onSort={toggleSort(setModelSort)} />
+                  <SortableHead label={t("cost")} field="cost" align="right" sort={modelSort} onSort={toggleSort(setModelSort)} />
+                  <SortableHead label={t("tokens")} field="tokens" align="right" sort={modelSort} onSort={toggleSort(setModelSort)} />
+                  <SortableHead label={t("cacheHitRate")} field="cacheHitRate" align="right" sort={modelSort} onSort={toggleSort(setModelSort)} />
                 </TableRow>
               </TableHeader>
               <TableBody>
