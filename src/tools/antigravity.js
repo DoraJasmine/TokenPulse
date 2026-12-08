@@ -6,6 +6,7 @@ const path = require("path");
 const { n, emptyRecord, expandHome, openReadOnly } = require("./base");
 const { costForUsage } = require("../pricing");
 const { loadSettings } = require("../settings");
+const { wslHomeCoveredByPeer: sharedWslHomeCoveredByPeer } = require("../wsl-peer");
 const { varintField, dataField, timestampMs, durationMs } = require("./protobuf-lite");
 const {
   ANTIGRAVITY_FLAVORS: FLAVORS,
@@ -97,50 +98,11 @@ const clearCopiedDbs = agDbReader.clearCopiedDbs;
  * WSL record in the merged view and pollute local Windows statistics.
  */
 function wslHomeCoveredByPeer(wslHome, opts = {}) {
-  if (process.platform !== "win32" && !opts.forcePlatformCheck) return false;
-  if (process.env.ANTIGRAVITY_INCLUDE_WSL === "1") return false;
-  let winSettings = opts.settings;
-  if (winSettings === undefined) {
-    try {
-      winSettings = loadSettings();
-    } catch {
-      return false;
-    }
-  }
-  if (!winSettings || !winSettings.sync || !winSettings.sync.enabled) return false;
-
-  const doraDir = path.join(wslHome, ".doramonitor");
-  let deviceName = null;
-  try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(doraDir, "config.json"), "utf8"));
-    if (!cfg || !cfg.sync || !cfg.sync.enabled) return false;
-    deviceName = cfg.sync.deviceName ? String(cfg.sync.deviceName).trim() : null;
-  } catch {
-    return false;
-  }
-  if (!deviceName) {
-    try {
-      const st = JSON.parse(fs.readFileSync(path.join(doraDir, "sync.state"), "utf8"));
-      if (st && st.device) deviceName = String(st.device).trim();
-    } catch {
-      /* ignore */
-    }
-  }
-  if (!deviceName) return false;
-
-  const safeName = deviceName.replace(/[^a-zA-Z0-9_-]/g, "_") + ".json";
-  const cacheDir = opts.remoteCacheDir || path.join(os.homedir(), ".doramonitor", "remote-cache");
-  const peerFile = path.join(cacheDir, safeName);
-  try {
-    const peer = JSON.parse(fs.readFileSync(peerFile, "utf8"));
-    return Boolean(
-      peer &&
-      peer.days &&
-      Object.values(peer.days).some((day) => day && Object.prototype.hasOwnProperty.call(day, "antigravity"))
-    );
-  } catch {
-    return false;
-  }
+  return sharedWslHomeCoveredByPeer(wslHome, {
+    toolId: "antigravity",
+    envIncludeVar: "ANTIGRAVITY_INCLUDE_WSL",
+    ...opts,
+  });
 }
 
 function allHomesWithStatus(aggregateHome) {

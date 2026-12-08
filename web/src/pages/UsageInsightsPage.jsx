@@ -547,17 +547,18 @@ export function UsageInsightsPage({
     return m;
   }, [toolsList]);
   const activeTool = toolsSel.length === 1 ? toolById.get(toolsSel[0]) : null;
-  const cursorVisible =
-    toolsSel.includes("cursor") ||
-    ((toolsSel.length === 0 || toolsSel.includes("all")) &&
-      (usageData?.tools || []).some(
-        (x) => (x.tool || x.id) === "cursor" && (x.totalTokens || 0) > 0
-      ));
+  const cursorRow = (usageData?.tools || []).find(
+    (x) => (x.tool || x.id) === "cursor" && (x.totalTokens || 0) > 0
+  );
+  const cursorAssumedVisible = Boolean(
+    cursorRow && (cursorRow.cacheAssumed === true || (cursorRow.requests || 0) === 0) &&
+      (toolsSel.includes("cursor") || toolsSel.length === 0 || toolsSel.includes("all"))
+  );
   const toolNote = activeTool?.creditsOnly
     ? t("toolNoTokenNote")
-    : activeTool?.noteKey
+    : activeTool?.noteKey && activeTool.id !== "cursor"
       ? t(activeTool.noteKey)
-      : cursorVisible
+      : cursorAssumedVisible
         ? t("toolCursorNote")
         : null;
   const rangeLabelKey = RANGE_KEYS.find((r) => r.value === range)?.labelKey || "rangeAll";

@@ -27,7 +27,7 @@ const TOOL_META = {
   dsh: { label: "dsh", color: "#4D6BFE" },
   antigravity: { label: "Antigravity", color: "#1A73E8" },
   omp: { label: "Oh My Pi", color: "#D946EF" },
-  cursor: { label: "Cursor", color: "#E8710A" },
+  cursor: { label: "Grok Build", color: "#E8710A" },
 };
 
 function toolMeta(id) {

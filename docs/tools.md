@@ -55,7 +55,7 @@ DoraMonitor 支持 8 个 AI 编码工具。本文逐一说明各工具采集器�
 | `claude-code` | Claude Code | `#D97757` | `CLAUDE_CONFIG_DIR` → `~/.claude` | `projects/` 存在 | JSONL | Token |
 | `dsh` | dsh | `#4D6BFE` | `DSH_HOME` → `~/.dsh` | `sessions/` 存在 | JSONL（多帧 zstd） | Token |
 | `omp` | Oh My Pi | `#D946EF` | `PI_CODING_AGENT_DIR` → `~/.omp/agent`（回退 `~/.pi/agent`） | `sessions/` 存在（XDG 迁移时 `$XDG_DATA_HOME/omp/sessions`） | JSONL | Token |
-| `cursor` | Cursor | `#E8710A` | `CURSOR_HOME` → `%APPDATA%\Cursor` | `User/globalStorage/state.vscdb` 与 `Local State` 存在 | 账号接口（每日 × 模型总量） | Token（仅总量） |
+| `cursor` | Grok Build | `#E8710A` | `CURSOR_HOME` / `GROK_HOME` → `%APPDATA%\Cursor` 与 `~/.grok` | 桌面凭据库/本地 `~/.grok/auth.json` 或 `~/.grok/agent-host/sessions/*/usage.json` 存在 | 账号接口（每日×模型残余）+ 本地 CLI `usage.json`（逐轮精确拆分） | Token |
 | `antigravity` | Antigravity | `#1A73E8` | `ANTIGRAVITY_HOME` / `ANTIGRAVITY_CLI_HOME` → `~/.gemini`（聚合 App、CLI 与全部 WSL 发行版） | 任一数据根的 `conversations/` 存在 | SQLite（每会话一个 .db，protobuf 负载） | Token |
 
 ---
@@ -246,42 +246,43 @@ omp 自记的 `usage.cost` 是美元，不采用——费用统一经由 `pricin
 
 ---
 
-## 7. Cursor（tools/cursor.js）
+## 7. Grok Build / Cursor（tools/cursor.js，id `cursor`）
 
-Cursor **不在本地记录任何 Token**：`~/.cursor/ai-tracking/ai-code-tracking.db` 只有编辑元数据，
-agent transcript 也没有 usage 字段。唯一来源是账号接口：
+Cursor 已统一更名为 **Grok Build**，采集器保留工具 ID `cursor` 以兼容既有数据库、同步摘要与显隐设置，并同时整合**两条数据源**：
 
-```
-POST https://cursor.com/api/dashboard/v2/query-daily-usage
-Body: { startTime, endTime, scope: "user", groupBy: ["model"], topN: 20 }
-```
+1. **本地 CLI 逐轮用量（`src/grok-usage.js`）**：
+   Grok Build 2.0 CLI（`grok` / `agent-host`）在
+   `~/.grok/agent-host/sessions/<sessionId>/usage.json`（Windows 上也会在未启用对应 WSL
+   同步对端时扫描 `\\wsl.localhost\...\.grok\agent-host\sessions`）保存逐轮精确用量。
+   采集器结合同目录 `meta.json` 解析：
+   - `inputTokens`（OpenAI 口径含缓存）拆分：`inputCacheRead`、`inputCacheCreation`、`inputOther`；
+   - `outputTokens`（已含 `reasoningTokens`）；
+   - `modelCalls`（真实 `requests`）与 `workspacePaths[0]`（工作区归属），无须假定缓存命中。
 
-**认证链**（`src/cursor-usage.js`，仅 Windows）：
+2. **账号级云端汇总接口（`src/cursor-usage.js`，桌面端与独立 Linux/macOS）**：
+   桌面端（`build-desktop` / `Cursor.exe`）本地不落盘 token，需请求：
 
-1. `%APPDATA%\Cursor\User\globalStorage\state.vscdb` 的 `ItemTable` 中
-   `cursorAuth/accessToken` = `cursor-safe-storage:v1:<base64>`。
-   该库在 Cursor 运行时被锁，采集器先连同 `-wal`/`-shm` 复制到临时目录再只读打开。
-2. base64 载荷布局：3 字节头 `v10` | 12 字节 GCM nonce | 密文 | 末 16 字节 GCM tag。
-3. AES-256-GCM 密钥来自 `%APPDATA%\Cursor\Local State` 的 `os_crypt.encrypted_key`
-   （base64 → 去掉 5 字节 `DPAPI` 前缀 → DPAPI CurrentUser 解封；Node 无 DPAPI 绑定，
-   用 PowerShell `ProtectedData::Unprotect`）。
-4. 解出 JWT 后取 `sub` 去掉 `grok|` 前缀作为 userId，请求头
-   `Cookie: WorkosCursorSessionToken=<userId>::<jwt>`。
+   ```
+   POST https://cursor.com/api/dashboard/v2/query-daily-usage
+   Body: { startTime, endTime, scope: "user", groupBy: ["model"] }
+   ```
 
-**口径与限制**：
+   **凭据链**：
+   - **Windows**：从 `%APPDATA%\Cursor\User\globalStorage\state.vscdb` 的 `ItemTable` 读取
+     `cursorAuth/accessToken`（`cursor-safe-storage:v1:<base64>`），并借 PowerShell
+     `ProtectedData::Unprotect` 解封 `%APPDATA%\Cursor\Local State` 中的密钥后 AES-256-GCM 解密；
+     若桌面库缺失则回退至 `~/.grok/auth.json`（`cursor::session`）。
+   - **非 WSL Linux / macOS**：直接读取 `~/.grok/auth.json` 中的 `cursor::session`。
+   - **WSL（默认跳过云端）**：同一机器上的 Windows 已拉取账号总量，WSL 默认只采本地 `usage.json`
+     以避免合并视图双算（设 `CURSOR_ALLOW_WSL_CLOUD=1` 可强制启用）。
 
-- 只按**天 × 模型**记总量（API 无输入/输出/缓存拆分）。看板按**假定 90% 缓存命中**拆分：
-  `inputCacheRead = round(tokens × 0.9)`，`inputOther = 其余`，再按刊例价计 CNY 费用并标「估算」；
-  **从不**把 API 的 `contractedCost`（USD）当作 `costCny`。前端 `noteKey` /「假定 90%」标注会说明这一点。
-  逐请求明细、工作区/会话维度仍不适用。
-- 接口拒绝超过 31 天的区间，所以只保留最近 31 天；更早历史无法补采。
-- 数据是**账号级**的：同一 Cursor 账号的多台设备采集到相同数据，开启多设备同步会重复计数。
-- `requests` 记为 0：接口不提供请求数，绝不臆造。
+**防双算与口径规则**：
 
-**同步/异步桥接**：`collect()` 是同步的，网络请求不能阻塞它。`scan()` 只读
-`~/.doramonitor/cursor-usage.json` 缓存（15 分钟 TTL）并唤醒后台刷新，下一次采集生效；
-服务启动时会预热一次。该工具声明 `alwaysScan: true`——凭据库一直在变，没有可信的文件戳，
-由适配器自己控制新鲜度（失败后 60 秒内不重试）。
+- **云端残余对账**：对于每个 `(day, model)`，先扣除本机扫到的本地 `usage.json` Token 以及多设备同步对端已上报的实测 CLI Token（`req > 0`），仅将**残余部分**生成云端估算行（`requests = 0`、假定 90% 缓存命中、标记 `cacheAssumed` 与「估算」）。
+- **纯 CLI 行不做假定**：仅来自 `usage.json` 的记录与统计组保留真实请求数与真实缓存命中率，不再强行标「假定 90%」。
+- 历史上限仍受 `cursor.com` 31 天窗口限制；两台均跑云端接口的桌面设备开启同步时仍会重复计数。
+
+**同步/异步桥接**：`collect()` 是同步的，`scan()` 结合 `~/.doramonitor/cursor-usage.json` 缓存（15 分钟 TTL）与按文件 stat 戳缓存的本地 `usage.json` 数据，后台异步刷新云端缓存（失败后 60 秒内不重试）。
 
 ---
 

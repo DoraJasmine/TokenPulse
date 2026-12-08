@@ -103,7 +103,10 @@ DoraMonitor 有三类配置：**自身设置**（`~/.doramonitor/config.json`）
 | `ANTIGRAVITY_HOME` / `ANTIGRAVITY_CLI_HOME` | Antigravity | 默认分别读取 `~/.gemini/{antigravity,antigravity-cli}` 与 WSL 发行版 |
 | `ANTIGRAVITY_INCLUDE_WSL` | Antigravity | 设为 `1` 时即使 WSL 对端已上报仍强制扫描 `\\wsl.localhost` |
 | `PI_CODING_AGENT_DIR` | Oh My Pi | `~/.omp/agent`（回退 `~/.pi/agent`） |
-| `CURSOR_HOME` | Cursor | Windows `%APPDATA%\Cursor` |
+| `CURSOR_HOME` | Grok Build (Cursor) | Windows `%APPDATA%\Cursor`（非 Windows 回退读取 `~/.grok/auth.json`） |
+| `GROK_HOME` | Grok Build CLI | `~/.grok`（CLI 会话 `usage.json`、`config.toml` MCP 与 Skills） |
+| `GROK_INCLUDE_WSL` | Grok Build CLI | 设为 `1` 时即使 WSL 对端已上报仍强制扫描 `\\wsl.localhost\...\.grok` |
+| `CURSOR_ALLOW_WSL_CLOUD` | Grok Build (Cursor) | 设为 `1` 时允许 WSL 端也拉取 `cursor.com` 账号接口（默认跳过防双算） |
 
 Kimi 数据目录的完整优先级（`paths.js`）：
 

@@ -29,7 +29,7 @@ function startSchedulerLoop({
   const { collect } = require("./collect");
   const { startQuotaSampler } = require("./quota-sampler");
   const { writeStatusCache } = require("./cli");
-  const { cursorHome, isCursorInstalled, wakeCursorRefresh } = require("./cursor-usage");
+  const { cursorHome, canRefreshCursorCloud, wakeCursorRefresh } = require("./cursor-usage");
 
   let stopped = false;
   let lastSync = 0;
@@ -56,7 +56,7 @@ function startSchedulerLoop({
         }
         try {
           const cursorDir = cursorHome();
-          if (isCursorInstalled(cursorDir)) wakeCursorRefresh({ home: cursorDir });
+          if (canRefreshCursorCloud(cursorDir)) wakeCursorRefresh({ home: cursorDir });
         } catch {
           /* Cursor is optional */
         }

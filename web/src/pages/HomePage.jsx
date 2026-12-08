@@ -38,7 +38,7 @@ import {
   isToolHidden,
   pruneHiddenToolSelection,
 } from "@/lib/tool-visibility";
-import { showCacheAssumed } from "@/lib/cursor-notes";
+import { showCacheAssumed, showRequestsUnknown } from "@/lib/cursor-notes";
 
 /**
  * T3Code 风格的用量统计首页(学习 pingdotgg/t3code UsagePage 布局):
@@ -338,7 +338,9 @@ export function HomePage({
         </div>
       </div>
 
-      {prefs.tools?.length === 1 && prefs.tools[0] === "cursor" ? (
+      {prefs.tools?.length === 1 &&
+      prefs.tools[0] === "cursor" &&
+      showCacheAssumed(rankedProviders.find((p) => p.tool === "cursor") || rankedProviders[0], "cursor") ? (
         <div className="rounded-lg border border-border/60 bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
           {t("toolCursorNote")}
         </div>
@@ -410,7 +412,7 @@ export function HomePage({
                               {" · "}
                               <span className="text-muted-foreground/80">{t("homeColCacheHit")}</span>{" "}
                               {fmtPct(hitRate)}
-                              {p.tool === "cursor" ? (
+                              {showCacheAssumed(p, p.tool) ? (
                                 <span className="text-muted-foreground/70"> {t("homeCursorCacheAssumed")}</span>
                               ) : null}
                             </>
@@ -575,34 +577,34 @@ export function HomePage({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {dayRows.map((d) => (
-                      <TableRow key={d.date}>
-                        <TableCell className="t-body">{d.date}</TableCell>
-                        <TableCell
-                          className="num text-right tabular-nums"
-                          title={
-                            prefs.tools?.length === 1 && prefs.tools[0] === "cursor"
-                              ? t("cursorNoRequestsHint")
-                              : undefined
-                          }
-                        >
-                          {fmtInt(d.requests || 0, locale)}
-                          {prefs.tools?.length === 1 && prefs.tools[0] === "cursor" ? (
-                            <span className="ml-1 text-[10px] text-muted-foreground">
-                              {t("cursorNoRequestsNote")}
-                            </span>
-                          ) : null}
-                        </TableCell>
-                        <TableCell className="num text-right tabular-nums">{fmtTokensCompact(d.totalTokens || 0)}</TableCell>
-                        <TableCell className="num text-right tabular-nums">{fmtMoneyCfg(d.cost || 0)}</TableCell>
-                        <TableCell className="num text-right tabular-nums">
-                          {fmtPct(d.cacheHitRate || 0)}
-                          {prefs.tools?.length === 1 && prefs.tools[0] === "cursor" ? (
-                            <span className="ml-1 text-[10px] text-muted-foreground">{t("homeCursorCacheAssumed")}</span>
-                          ) : null}
-                        </TableCell>
-                      </TableRow>
-                    ))}
+                    {dayRows.map((d) => {
+                      const cursorTool = prefs.tools?.length === 1 && prefs.tools[0] === "cursor";
+                      const rowRef = cursorTool ? { ...d, tool: "cursor" } : d;
+                      return (
+                        <TableRow key={d.date}>
+                          <TableCell className="t-body">{d.date}</TableCell>
+                          <TableCell
+                            className="num text-right tabular-nums"
+                            title={showRequestsUnknown(rowRef, cursorTool ? "cursor" : undefined) ? t("cursorNoRequestsHint") : undefined}
+                          >
+                            {fmtInt(d.requests || 0, locale)}
+                            {showRequestsUnknown(rowRef, cursorTool ? "cursor" : undefined) ? (
+                              <span className="ml-1 text-[10px] text-muted-foreground">
+                                {t("cursorNoRequestsNote")}
+                              </span>
+                            ) : null}
+                          </TableCell>
+                          <TableCell className="num text-right tabular-nums">{fmtTokensCompact(d.totalTokens || 0)}</TableCell>
+                          <TableCell className="num text-right tabular-nums">{fmtMoneyCfg(d.cost || 0)}</TableCell>
+                          <TableCell className="num text-right tabular-nums">
+                            {fmtPct(d.cacheHitRate || 0)}
+                            {showCacheAssumed(rowRef, cursorTool ? "cursor" : undefined) ? (
+                              <span className="ml-1 text-[10px] text-muted-foreground">{t("homeCursorCacheAssumed")}</span>
+                            ) : null}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
                   </TableBody>
                 </Table>
               )}

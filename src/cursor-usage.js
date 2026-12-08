@@ -6,6 +6,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { execFileSync } = require("child_process");
 const { expandHome } = require("./tools/base");
+const { isWslHost } = require("./wsl-peer");
 
 /**
  * Cursor usage from cursor.com's dashboard API.
@@ -72,6 +73,41 @@ function cursorHome() {
     return path.join(os.homedir(), "Library", "Application Support", "Cursor");
   }
   return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "Cursor");
+}
+
+function grokAuthPath(grokDir) {
+  if (grokDir) return path.join(path.resolve(expandHome(grokDir)), "auth.json");
+  const env = (process.env.GROK_HOME || "").trim();
+  const base = env ? path.resolve(expandHome(env)) : path.join(os.homedir(), ".grok");
+  return path.join(base, "auth.json");
+}
+
+function hasGrokAuth(grokDir) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(grokAuthPath(grokDir), "utf8"));
+    const sess = raw && raw["cursor::session"];
+    return Boolean(sess && typeof sess.key === "string" && sess.key.trim());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * On WSL, Windows owns Cursor / Grok Build Desktop and its account cloud fetch;
+ * fetching cursor.com again from WSL would double-count desktop usage when synced.
+ * Standalone Linux / macOS hosts can safely fetch via ~/.grok/auth.json.
+ */
+function shouldFetchCursorCloud({ isWsl = isWslHost() } = {}) {
+  if (process.platform === "win32") return true;
+  if (!isWsl) return true;
+  if (process.env.CURSOR_ALLOW_WSL_CLOUD === "1") return true;
+  if (process.env.CURSOR_HOME && process.env.CURSOR_HOME.trim()) return true;
+  return false;
+}
+
+function canRefreshCursorCloud(home = cursorHome(), opts = {}) {
+  if (!shouldFetchCursorCloud(opts)) return false;
+  return isCursorInstalled(home) || hasGrokAuth(opts && opts.grokDir);
 }
 
 function stateDbPath(home) {
@@ -160,19 +196,53 @@ function jwtClaims(jwt) {
   return JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
 }
 
-/** Decrypt the stored session token -> { jwt, userId }. */
-function readCursorAuth(home, { execFileSyncImpl = execFileSync } = {}) {
-  const sealed = readAccessTokenSnapshot(stateDbPath(home));
-  if (!sealed) throw new Error("Cursor session token missing — sign in to Cursor");
-  const jwt = unsealValue(dpapiKey(home, execFileSyncImpl), sealed);
-  if (!jwt) throw new Error("unsupported Cursor credential format — sign in to Cursor");
+/** Read session JWT from Grok Build CLI's `~/.grok/auth.json` (`cursor::session`). */
+function readGrokAuth(grokDir) {
+  const p = grokAuthPath(grokDir);
+  if (!fs.existsSync(p)) throw new Error("Grok Build auth.json missing — sign in to Grok Build");
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(p, "utf8"));
+  } catch {
+    throw new Error("malformed Grok Build auth.json");
+  }
+  const sess = raw && raw["cursor::session"];
+  const jwt = sess && typeof sess.key === "string" ? sess.key.trim() : "";
+  if (!jwt) throw new Error("Grok Build session token missing — sign in to Grok Build");
   const claims = jwtClaims(jwt);
-  const userId = String(claims.sub || "").split("|").pop();
-  if (!userId) throw new Error("Cursor token has no user id");
+  const userId = String((sess && sess.user_id) || claims.sub || "")
+    .split("|")
+    .pop();
+  if (!userId) throw new Error("Grok Build token has no user id");
   if (Number(claims.exp) > 0 && Number(claims.exp) * 1000 <= Date.now()) {
-    throw new Error("Cursor session expired — sign in to Cursor again");
+    throw new Error("Grok Build session expired — sign in again");
   }
   return { jwt, userId };
+}
+
+/** Decrypt the stored session token -> { jwt, userId }. */
+function readCursorAuth(home, { execFileSyncImpl = execFileSync, grokDir } = {}) {
+  if (process.platform === "win32" && isCursorInstalled(home)) {
+    const sealed = readAccessTokenSnapshot(stateDbPath(home));
+    if (sealed) {
+      const jwt = unsealValue(dpapiKey(home, execFileSyncImpl), sealed);
+      if (!jwt) throw new Error("unsupported Cursor credential format — sign in to Cursor");
+      const claims = jwtClaims(jwt);
+      const userId = String(claims.sub || "").split("|").pop();
+      if (!userId) throw new Error("Cursor token has no user id");
+      if (Number(claims.exp) > 0 && Number(claims.exp) * 1000 <= Date.now()) {
+        throw new Error("Cursor session expired — sign in to Cursor again");
+      }
+      return { jwt, userId };
+    }
+  }
+  if (hasGrokAuth(grokDir)) {
+    return readGrokAuth(grokDir);
+  }
+  if (process.platform !== "win32") {
+    throw new Error("Cursor credential decryption needs Windows DPAPI or Grok Build ~/.grok/auth.json");
+  }
+  throw new Error("Cursor session token missing — sign in to Cursor / Grok Build");
 }
 
 /** series/points -> flat daily cells; zero-token days are dropped. */
@@ -322,6 +392,7 @@ async function refreshCursorUsage({
  * last attempt failed < FAILURE_RETRY_MS ago.
  */
 function wakeCursorRefresh({ home = cursorHome(), now = Date.now(), cacheFile = DEFAULT_CACHE_FILE, ...rest } = {}) {
+  if (!canRefreshCursorCloud(home, rest)) return false;
   const cached = readCursorUsageCache(cacheFile);
   if (cached && now - Date.parse(cached.fetchedAt) < CACHE_TTL_MS) return false;
   if (now - (failureAt.get(home) || 0) < FAILURE_RETRY_MS) return false;
@@ -332,6 +403,11 @@ function wakeCursorRefresh({ home = cursorHome(), now = Date.now(), cacheFile = 
 
 module.exports = {
   cursorHome,
+  grokAuthPath,
+  hasGrokAuth,
+  readGrokAuth,
+  shouldFetchCursorCloud,
+  canRefreshCursorCloud,
   isCursorInstalled,
   stateDbPath,
   readCursorAuth,

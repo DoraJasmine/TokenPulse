@@ -27,7 +27,7 @@ Supports **Windows** & **Linux (including WSL)** · Ships with both a Web UI and
 ## Highlights
 
 - **Unified Usage & Cache-Savings Ledger**
-  Automatically reads local metadata from Kimi Code, Codex, Claude Code, Antigravity, ZCode, dsh, Oh My Pi, and Cursor in read-only mode—reporting token breakdowns, cache hit rates, cache savings, and API list-price equivalent cost. Missing or corrupted files in one tool never break the rest.
+  Automatically reads local metadata from Kimi Code, Codex, Claude Code, Antigravity, ZCode, dsh, Oh My Pi, and Grok Build (Cursor) in read-only mode—reporting token breakdowns, cache hit rates, cache savings, and API list-price equivalent cost. Missing or corrupted files in one tool never break the rest.
 - **Serverless Multi-Device Sync & CC Switch Bridge**
   Aggregate multiple machines without hosting a central compute server, using a **Local shared directory** (ideal for Windows + WSL on the same machine), **SSH/SCP**, or **WebDAV**:
   - **AES-256-GCM workspace encryption** and **7 granular privacy toggles** (`Standard Sync` / `Strict Privacy` / `Custom`), keeping prompts and source code out of the sync channel;
@@ -61,7 +61,7 @@ Supports **Windows** & **Linux (including WSL)** · Ships with both a Web UI and
 
 ### 4. Unified MCP & Skills Hub (`/mcp`, `/skills`)
 
-- **9-App Global & Project Matrix**: Toggle MCP servers and Skills across Claude Code, Codex, Gemini CLI, Kimi Code, dsh, Oh My Pi, ZCode, Antigravity, and Cursor from one matrix.
+- **9-App Global & Project Matrix**: Toggle MCP servers and Skills across Claude Code, Codex, Gemini CLI, Kimi Code, dsh, Oh My Pi, ZCode, Antigravity, and Grok Build (Cursor) from one matrix (covering both `~/.grok/config.toml` / `~/.grok/{skills,commands}` and `.cursor/`).
 - **MCP Probing & Discovery**: Edit `stdio / http / sse` configs, run live JSON-RPC handshake checks, and inspect plugin/project-scoped MCPs.
 - **Skills SSOT Library**: Create/edit `SKILL.md`, import from existing folders, choose `symlink / copy / auto` sync methods, and browse or apply sanitized peer manifests safely.
 
@@ -92,7 +92,7 @@ Supports **Windows** & **Linux (including WSL)** · Ships with both a Web UI and
 | **ZCode** | ✅ | ✅ | ✅ | ✅ |
 | **dsh** | ✅ | ✅ | ✅ | ✅ |
 | **Oh My Pi (`omp`)** | ✅ | ✅ | ✅ | ✅ |
-| **Cursor** | ✅ (account daily totals, Windows) | — | ✅ | ✅ (usage summary) |
+| **Grok Build (Cursor)** | ✅ (local CLI `usage.json` + reconciled cloud totals) | — | ✅ | ✅ (usage summary) |
 | **Gemini CLI** | — | — | ✅ | ✅ (config manifest) |
 
 > Missing tools are reported as unavailable without blocking others. All SQLite databases are opened read-only.
@@ -109,7 +109,7 @@ Supports **Windows** & **Linux (including WSL)** · Ships with both a Web UI and
 | ZCode | `~/.zcode/cli/db/db.sqlite` | `ZCODE_HOME` | Tokens, joined with `session` workspace |
 | dsh | `~/.dsh/sessions/**` | `DSH_HOME` | Tokens, multi-frame zstd, routed models |
 | Oh My Pi | `~/.omp/agent/sessions/**` (legacy `~/.pi/agent`) | `PI_CODING_AGENT_DIR` | Tokens per request |
-| Cursor | `%APPDATA%\Cursor` (local session token) | `CURSOR_HOME` | Account-level daily model totals via cursor.com API (Windows) |
+| Grok Build (Cursor) | `%APPDATA%\Cursor` + `~/.grok/agent-host/sessions/*/usage.json` | `CURSOR_HOME` / `GROK_HOME` | Exact CLI splits reconciled against `cursor.com` account totals |
 
 See [Usage statistics & tool sources](./docs/tools.md) and [Configuration](./docs/configuration.md) for full details.
 
@@ -188,7 +188,7 @@ In `~/.tmux.conf`, read `~/.doramonitor/status.cache` with `cat` for zero-cost s
 - **Metadata Only**: Collectors never parse codebases, repository files, or provider credentials; session previews read transcripts only when opened and automatically redact secret-like tokens.
 - **Loopback by Default**: Binds to `127.0.0.1` with CORS disabled and same-origin checks on mutations.
 - **Opt-In Sync & Peer Access**: Multi-device uploads and remote session read-only nodes are off by default; WebDAV passwords and `sessionNode` tokens remain strictly inside `~/.doramonitor/config.json`.
-- **Cursor Exception**: Because Cursor stores no local token logs, its local sign-in token is held in memory only during collection to query cursor.com's official usage API and is never persisted or logged.
+- **Grok Build / Cursor Cloud Exception**: Grok Build CLI sessions read local `usage.json` directly; because the desktop IDE writes no local token logs, its local sign-in token is held in memory only during collection to query cursor.com's official usage API and is never persisted or logged.
 
 ```text
 Local tool logs / SQLite (read-only) ─▶ Local analytics & SQLite store ─▶ http://127.0.0.1:3847 UI

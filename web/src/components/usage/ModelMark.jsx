@@ -15,6 +15,8 @@ const PATHS = {
     "M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68q.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58a12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68q-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96q2.19.93 3.81 2.55t2.55 3.81",
   cursor:
     "M11.925 24l10.425-6-10.425-6L1.5 18l10.425 6zm.024-12.95L22.35 5l-10.4-6-10.4 6 10.4 6.05z",
+  grok:
+    "M12 2.2a9.8 9.8 0 1 0 6.93 16.73l-1.72-1.72A7.36 7.36 0 1 1 18.6 9.3l-7.1 7.1 1.72 1.72L21.8 9.54A9.8 9.8 0 0 0 12 2.2Z",
 };
 
 const ASSETS = {
@@ -39,7 +41,10 @@ function familyOf(name) {
   if (/gpt|o[13]|codex|openai|davinci|chatgpt/.test(s)) {
     return { key: "openai", color: "#10A37F", path: PATHS.openai };
   }
-  if (/composer|^auto$|cursor/.test(s)) {
+  if (/\bgrok\b|grok[-_ ]?(?:\d|code)/.test(s)) {
+    return { key: "grok", color: "#E8710A", path: PATHS.grok };
+  }
+  if (/composer|^auto$|cursor|grok[-_ ]?build/.test(s)) {
     return { key: "cursor", color: "#E8710A", path: PATHS.cursor, asset: ASSETS.cursor };
   }
   if (/gemini|argon|atria|neon|hydrogen|google|gemma/.test(s)) {

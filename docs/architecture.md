@@ -14,7 +14,7 @@
  │  Oh My Pi (omp)   ~/.omp/agent/sessions/** (兼容旧 ~/.pi/agent)        │
  │  Antigravity      ~/.gemini/{antigravity,antigravity-cli}/conversations │
  │  dsh              ~/.dsh/sessions/**  (.jsonl.zstd 多帧)               │
- │  Cursor           cursor.com 账号用量接口（登录态解密，仅 Win）         │
+ │  Grok Build       ~/.grok/agent-host/sessions/*/usage.json + cursor.com  │
  └──────────────────────────────┬────────────────────────────────────────┘
                                 │ tools/*.scan(home)  只读元数据
                                 ▼
@@ -87,7 +87,7 @@
 | `tools/claude-code.js` | ~170 | Claude Code：projects/*.jsonl、message.id 去重 |
 | `tools/dsh.js` | ~230 | dsh：多帧 zstd、session 头、message.id 去重 |
 | `tools/omp.js` | ~270 | Oh My Pi：`~/.omp/agent/sessions/**` JSONL 解析 |
-| `tools/cursor.js` / `cursor-usage.js` | ~460 | Cursor：DPAPI 解密登录态、`cursor.com` 每日账号用量接口、异步缓存刷新 |
+| `tools/cursor.js` / `cursor-usage.js` / `grok-usage.js` | ~780 | Grok Build (Cursor)：本地 `~/.grok/agent-host/sessions/*/usage.json` 精确解析、`state.vscdb` DPAPI / `~/.grok/auth.json` 解密、`cursor.com` 每日账号接口与防双算残余对账 |
 | `tools/antigravity.js` / `protobuf-lite.js` | ~530 | Antigravity：SQLite 只读/锁库副本、protobuf 解码、App/CLI/WSL 聚合与对端去重 |
 | `mcp-hub.js` / `mcp/*` | ~1100 | MCP 中心注册表（SSOT）、9 工具全局/项目级配置适配器、实时状态对账、`projectDrafts` 全关保留与 JSON-RPC 握手探活 |
 | `skills-hub.js` / `skills/*` | ~950 | Skills 中心库（SSOT）、9 工具全局/项目级同步、目录状态对账、多行 YAML 解析、嵌套子技能与内置/`.system` 过滤 |

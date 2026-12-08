@@ -435,6 +435,9 @@ function createHub(options = {}) {
     for (const t of targets) {
       if (t.appId === "vscode") continue;
       const want = appsMap[t.appId] === true;
+      if (t.onlyIfPresent && want && !fs.existsSync(t.file) && !fs.existsSync(path.dirname(t.file))) {
+        continue;
+      }
       try {
         const r = writeProjectMcpEntry(t, id, want ? spec : null);
         applyResults.push({ app: t.appId, ok: true, skipped: Boolean(r && r.skipped) });

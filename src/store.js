@@ -633,6 +633,7 @@ function groupedCells(filters, { byHour = false } = {}) {
   const select = `SELECT day${byHour ? ", hour" : ""}, tool, model, MAX(model_display) AS model_display, MAX(model_resolved) AS model_resolved,
               rate_key, SUM(i) AS i, SUM(o) AS o, SUM(cr) AS cr, SUM(cc) AS cc,
               SUM(cs) AS cs, SUM(cl) AS cl, SUM(req) AS req, SUM(est_req) AS est_req, SUM(credits) AS credits,
+              SUM(CASE WHEN req = 0 THEN 1 ELSE 0 END) AS zero_req_rows,
               SUM(latency_ms) AS lat, SUM(first_token_ms) AS ft, SUM(duration_ms) AS dur`;
   const group = byHour ? `GROUP BY day, hour, tool, model, rate_key` : `GROUP BY day, tool, model, rate_key`;
   const rows = db
@@ -645,7 +646,8 @@ function groupedCells(filters, { byHour = false } = {}) {
       .prepare(
         `SELECT day, tool, model, MAX(display) AS model_display, MAX(pricing_key) AS model_resolved,
               rate_key, SUM(i) AS i, SUM(o) AS o, SUM(cr) AS cr, SUM(cc) AS cc,
-              SUM(cs) AS cs, SUM(cl) AS cl, SUM(req) AS req, SUM(est_req) AS est_req, SUM(credits) AS credits
+              SUM(cs) AS cs, SUM(cl) AS cl, SUM(req) AS req, SUM(est_req) AS est_req, SUM(credits) AS credits,
+              SUM(CASE WHEN req = 0 THEN 1 ELSE 0 END) AS zero_req_rows
        FROM usage_daily_legacy ${legacyFilter.where.length ? "WHERE " + legacyFilter.where.join(" AND ") : ""} ${group}`
       )
       .all(...legacyFilter.params);
@@ -719,7 +721,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
 
   const accCell = (groupMap, key, cell, price) => {
     if (!groupMap.has(key)) {
-      groupMap.set(key, { requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0, costCny: 0, credits: 0, totalTokens: 0, cacheSavedCny: 0 });
+      groupMap.set(key, { requests: 0, inputOther: 0, output: 0, inputCacheRead: 0, inputCacheCreation: 0, costCny: 0, credits: 0, totalTokens: 0, cacheSavedCny: 0, cacheAssumed: false });
     }
     const row = groupMap.get(key);
     const priced = cellTotals(cell);
@@ -745,7 +747,14 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     priced.cacheSavedCny = cacheSavedCny(cell, price);
     addTotals(totals, priced);
     accCell(byDay, cell.day, cell, price);
-    accCell(byTool, cell.tool, cell, price);
+    const cellToolKey = `${cell.tool}\u0000${cell.model}`;
+    const cellIsAssumed = Boolean(
+      cell.cacheAssumed ||
+        assumeKeys.has(cellToolKey) ||
+        (cell.tool === "cursor" && (cell.zero_req_rows ?? ((cell.req || 0) === 0 ? 1 : 0)) > 0)
+    );
+    const toolRow = accCell(byTool, cell.tool, cell, price);
+    if (cellIsAssumed) toolRow.cacheAssumed = true;
     accCell(byToolDay, `${cell.tool}\u0000${cell.day}`, cell, price);
     // Case-fold pricing identity so GLM-5.3-Flash / glm-5.3-flash merge.
     const mk = String(cell.model_resolved || cell.model || "").toLowerCase();
@@ -760,7 +769,6 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
 
     // Merge across tools by pricing identity so overview/insights show one row
     // with tools[] when the same model is used via multiple clients.
-    const cellToolKey = `${cell.tool}\u0000${cell.model}`;
     if (!byModel.has(mk)) {
       byModel.set(mk, {
         model: cell.model,
@@ -792,7 +800,7 @@ function usageQuery({ startDay, endDay = null, tool = "all", workspace = "all", 
     const p = priceFor(cell.model_resolved || cell.model, cell.rate_key);
     if (!m.priceId && p.id) m.priceId = p.id;
     if (p.estimated || (cell.est_req || 0) > 0) m.costEstimated = true;
-    if (cell.cacheAssumed || assumeKeys.has(cellToolKey) || cell.tool === "cursor") {
+    if (cellIsAssumed) {
       m.cacheAssumed = true;
       m.costEstimated = true;
     }
@@ -1168,6 +1176,7 @@ function recordsPage({
         credits: r.credits,
         costCny,
         costEstimated: !!r.cost_estimated || !!(price && price.estimated),
+        cacheAssumed: r.tool === "cursor" && (r.req || 0) === 0,
         session: r.session,
         latencyMs: r.latency_ms,
         firstTokenMs: r.first_token_ms,

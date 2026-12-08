@@ -1,4 +1,4 @@
-/** Cursor-specific UI annotations (assumed cache / no request count). */
+/** Grok Build / Cursor UI annotations (assumed cache / no request count). */
 
 export function viaToolsOf(row) {
   if (!row) return [];
@@ -13,14 +13,16 @@ export function involvesCursor(row, toolId) {
   return viaToolsOf(row).includes("cursor");
 }
 
-/** True when cache-hit % is our assumed 90% split, not measured. */
+/** True when cache-hit % includes an assumed 90% split (cloud residual / legacy), not measured. */
 export function showCacheAssumed(row, toolId) {
-  return Boolean(row?.cacheAssumed) || involvesCursor(row, toolId);
+  if (row?.cacheAssumed === true) return true;
+  if (row?.cacheAssumed === false) return false;
+  return involvesCursor(row, toolId) && (row?.requests || 0) === 0;
 }
 
-/** Cursor dashboard API has no request count — UI should explain a 0. */
+/** Cloud-API residuals have no request count — UI should explain a 0. */
 export function showRequestsUnknown(row, toolId) {
-  return involvesCursor(row, toolId);
+  return involvesCursor(row, toolId) && (row?.requests || 0) === 0;
 }
 
 /** Session-log TTFT is inferred (show ≈); native timings stay plain. */

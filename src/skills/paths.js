@@ -24,7 +24,7 @@ const APP_META = [
   { id: "omp", label: "Oh My Pi" },
   { id: "zcode", label: "ZCode" },
   { id: "antigravity", label: "Antigravity" },
-  { id: "cursor", label: "Cursor" },
+  { id: "cursor", label: "Grok Build" },
 ];
 
 function resolveHome(...parts) {
@@ -58,6 +58,15 @@ function antigravityHome(opts = {}) {
 function cursorHome(opts = {}) {
   if (opts.cursorHome) return opts.cursorHome;
   return resolveHome(".cursor");
+}
+
+function grokHome(opts = {}) {
+  if (opts.grokHome) return opts.grokHome;
+  // Preserve test isolation when tests override cursorHome without grokHome.
+  if (opts.cursorHome) return path.join(path.dirname(opts.cursorHome), ".grok");
+  const env = (process.env.GROK_HOME || "").trim();
+  if (env) return path.resolve(expandHome(env));
+  return resolveHome(".grok");
 }
 
 function codexHome(opts = {}) {
@@ -101,6 +110,8 @@ function extraGlobalSkillRoots(opts = {}) {
   const agHome = antigravityHome(opts);
   const gemHome = path.dirname(agHome);
   const claudeDir = path.dirname(appSkillsDir("claude-code", opts));
+  const cursorDir = cursorHome(opts);
+  const grokDir = grokHome(opts);
   return [
     {
       appId: "antigravity",
@@ -130,6 +141,35 @@ function extraGlobalSkillRoots(opts = {}) {
       includeCommands: true,
       requireSkillMd: true,
     },
+    {
+      appId: "cursor",
+      dir: path.join(grokDir, "skills"),
+      scope: "global",
+      kind: "skill",
+      sourceLabel: "Grok Build Skills",
+      maxDepth: 4,
+      requireSkillMd: true,
+    },
+    {
+      appId: "cursor",
+      dir: path.join(grokDir, "commands"),
+      scope: "global",
+      kind: "command",
+      sourceLabel: "Grok Build Commands",
+      maxDepth: 2,
+      includeCommands: true,
+      requireSkillMd: true,
+    },
+    {
+      appId: "cursor",
+      dir: path.join(cursorDir, "commands"),
+      scope: "global",
+      kind: "command",
+      sourceLabel: "Grok Build / Cursor Commands",
+      maxDepth: 2,
+      includeCommands: true,
+      requireSkillMd: true,
+    },
   ];
 }
 
@@ -146,6 +186,19 @@ function projectSkillRootsForDir(projectDir) {
     },
     { appId: "codex", dir: path.join(projectDir, ".codex", "skills"), kind: "skill" },
     { appId: "cursor", dir: path.join(projectDir, ".cursor", "skills"), kind: "skill" },
+    { appId: "cursor", dir: path.join(projectDir, ".grok", "skills"), kind: "skill" },
+    {
+      appId: "cursor",
+      dir: path.join(projectDir, ".grok", "commands"),
+      kind: "command",
+      includeCommands: true,
+    },
+    {
+      appId: "cursor",
+      dir: path.join(projectDir, ".cursor", "commands"),
+      kind: "command",
+      includeCommands: true,
+    },
     { appId: "gemini", dir: path.join(projectDir, ".gemini", "skills"), kind: "skill" },
     { appId: "kimi-code", dir: path.join(projectDir, ".kimi-code", "skills"), kind: "skill" },
     { appId: "dsh", dir: path.join(projectDir, ".dsh", "skills"), kind: "skill" },
@@ -169,7 +222,9 @@ function emptyApps() {
 function appPresent(appId, opts = {}) {
   const dir = appSkillsDir(appId, opts);
   if (!dir) return false;
-  return fs.existsSync(dir) || fs.existsSync(path.dirname(dir));
+  if (fs.existsSync(dir) || fs.existsSync(path.dirname(dir))) return true;
+  if (appId === "cursor") return fs.existsSync(grokHome(opts));
+  return false;
 }
 
 module.exports = {
@@ -180,6 +235,7 @@ module.exports = {
   zcodeHome,
   antigravityHome,
   cursorHome,
+  grokHome,
   codexHome,
   appSkillsDir,
   agentsSkillsDir,

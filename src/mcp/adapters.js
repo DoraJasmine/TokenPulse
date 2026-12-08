@@ -203,6 +203,20 @@ function cursorHome(opts = {}) {
   return resolveHomePath(".cursor");
 }
 
+function grokHome(opts = {}) {
+  if (opts.grokHome) return opts.grokHome;
+  // Preserve test isolation when tests override cursorHome without grokHome.
+  if (opts.cursorHome) return path.join(path.dirname(opts.cursorHome), ".grok");
+  const env = (process.env.GROK_HOME || "").trim();
+  if (env) return path.resolve(expandHome(env));
+  return resolveHomePath(".grok");
+}
+
+function grokConfigPath(opts = {}) {
+  if (opts.grokConfigPath) return opts.grokConfigPath;
+  return path.join(grokHome(opts), "config.toml");
+}
+
 function wrapJsonFileAdapter(file) {
   return {
     id: file.appId,
@@ -459,13 +473,103 @@ function antigravityAdapter(opts = {}) {
 function cursorAdapter(opts = {}) {
   const home = () => cursorHome(opts);
   const configPath = () => opts.cursorMcpPath || path.join(home(), "mcp.json");
-  return makeJsonMapAdapter({
+  const gHome = () => grokHome(opts);
+  const gConfigPath = () => grokConfigPath(opts);
+  const jsonAdapter = makeJsonMapAdapter({
     appId: "cursor",
-    label: "Cursor",
+    label: "Grok Build",
     configPath,
     shouldSync: () => fs.existsSync(home()) || fs.existsSync(configPath()),
     wrapWindows: false,
   });
+
+  function readGrokEntries() {
+    const p = gConfigPath();
+    if (!fs.existsSync(p)) return [];
+    let doc;
+    try {
+      doc = loadTomlDoc(p, "Grok Build");
+    } catch {
+      doc = { mcp_servers: fallbackCollectTomlFromText(fs.readFileSync(p, "utf8")) };
+    }
+    const disabled = new Set(
+      Array.isArray(doc?.disabled_mcp_servers) ? doc.disabled_mcp_servers.map(String) : []
+    );
+    const parsed = collectTomlServers(doc);
+    return Object.entries(parsed).map(([id, item]) => ({
+      id,
+      server: item.spec,
+      enabled: item.enabled && !disabled.has(id),
+    }));
+  }
+
+  return {
+    id: "cursor",
+    label: "Grok Build",
+    configPath: () => (fs.existsSync(gConfigPath()) && !fs.existsSync(configPath()) ? gConfigPath() : configPath()),
+    shouldSync: () =>
+      fs.existsSync(home()) ||
+      fs.existsSync(configPath()) ||
+      fs.existsSync(gHome()) ||
+      fs.existsSync(gConfigPath()),
+    importEntries() {
+      const merged = new Map();
+      for (const e of jsonAdapter.importEntries()) merged.set(e.id, e);
+      // ~/.grok/config.toml outranks ~/.cursor/mcp.json on ID collisions.
+      for (const e of readGrokEntries()) merged.set(e.id, e);
+      return [...merged.values()];
+    },
+    sync(id, spec) {
+      const hasCursor = fs.existsSync(home()) || fs.existsSync(configPath());
+      const hasGrok = fs.existsSync(gHome()) || fs.existsSync(gConfigPath());
+      if (!hasCursor && !hasGrok) return { skipped: true };
+
+      if (spec) {
+        const check = validateServerSpec(spec);
+        if (!check.ok) {
+          const err = new Error(check.error);
+          err.code = "mcp_validation";
+          throw err;
+        }
+      }
+
+      const gPath = gConfigPath();
+      const grokExists = fs.existsSync(gPath);
+      if (grokExists || (!hasCursor && hasGrok && spec)) {
+        const doc = loadTomlDoc(gPath, "Grok Build");
+        const hadInToml = Boolean(doc?.mcp_servers && Object.prototype.hasOwnProperty.call(doc.mcp_servers, id));
+        const hadDisabled =
+          Array.isArray(doc?.disabled_mcp_servers) && doc.disabled_mcp_servers.includes(id);
+
+        if (!spec) {
+          let dirty = false;
+          if (hadInToml) {
+            delete doc.mcp_servers[id];
+            dirty = true;
+          }
+          if (hadDisabled) {
+            doc.disabled_mcp_servers = doc.disabled_mcp_servers.filter((x) => x !== id);
+            dirty = true;
+          }
+          if (dirty) saveTomlDoc(gPath, doc);
+        } else if (hadInToml || hadDisabled || !hasCursor) {
+          if (!doc.mcp_servers || typeof doc.mcp_servers !== "object" || Array.isArray(doc.mcp_servers)) {
+            doc.mcp_servers = {};
+          }
+          doc.mcp_servers[id] = jsonToTomlEntry(spec, { headersKey: "headers" });
+          if (hadDisabled) {
+            doc.disabled_mcp_servers = doc.disabled_mcp_servers.filter((x) => x !== id);
+          }
+          saveTomlDoc(gPath, doc);
+        }
+      }
+
+      if (hasCursor && (spec || fs.existsSync(configPath()))) {
+        jsonAdapter.sync(id, spec);
+      }
+      return { ok: true };
+    },
+  };
 }
 
 function codexHome(opts = {}) {
@@ -479,7 +583,7 @@ function codexConfigPath(opts = {}) {
   return path.join(codexHome(opts), "config.toml");
 }
 
-function jsonToCodexEntry(spec) {
+function jsonToTomlEntry(spec, { headersKey = "http_headers" } = {}) {
   const typ = specTransportType(spec);
   const entry = {};
   if (typ === "stdio") {
@@ -493,7 +597,7 @@ function jsonToCodexEntry(spec) {
     if (typeof spec.url === "string") entry.url = spec.url;
     const headers = spec.headers || spec.http_headers;
     if (headers && typeof headers === "object" && !Array.isArray(headers)) {
-      entry.http_headers = { ...headers };
+      entry[headersKey] = { ...headers };
     }
   }
   for (const key of [
@@ -507,6 +611,86 @@ function jsonToCodexEntry(spec) {
     if (spec[key] !== undefined) entry[key] = spec[key];
   }
   return entry;
+}
+
+const jsonToCodexEntry = (spec) => jsonToTomlEntry(spec, { headersKey: "http_headers" });
+
+function loadTomlDoc(filePath, label = "TOML") {
+  if (!fs.existsSync(filePath)) return {};
+  const text = fs.readFileSync(filePath, "utf8");
+  if (!text.trim()) return {};
+  try {
+    return structuredClone(parseToml(text));
+  } catch (err) {
+    const e = new Error(`解析 ${label} config.toml 失败: ${err.message}`);
+    e.code = "invalid_toml";
+    throw e;
+  }
+}
+
+function saveTomlDoc(filePath, doc) {
+  const body = stringifyToml(doc);
+  atomicWriteText(filePath, body === "" ? "" : `${body}\n`);
+}
+
+function fallbackCollectTomlFromText(text) {
+  const out = {};
+  let curId = null;
+  let cur = null;
+  for (const rawLine of String(text || "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const hdr = line.match(/^\[([^\]]+)\]$/);
+    if (hdr) {
+      const sec = hdr[1].trim();
+      const m = sec.match(/^mcp_servers\.([A-Za-z0-9_.-]+|"[^"]+"|'[^']+')$/);
+      if (m) {
+        curId = m[1].replace(/^['"]|['"]$/g, "");
+        if (!out[curId]) out[curId] = {};
+        cur = out[curId];
+      } else {
+        curId = null;
+        cur = null;
+      }
+      continue;
+    }
+    if (!cur) continue;
+    const kv = line.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/);
+    if (!kv) continue;
+    const [, k, vRaw] = kv;
+    const v = vRaw.trim();
+    if (k === "command" || k === "url" || k === "type" || k === "cwd") {
+      if (cur[k] === undefined) cur[k] = v.replace(/^['"]|['"]$/g, "");
+    } else if (k === "enabled") {
+      if (cur.enabled === undefined) cur.enabled = v !== "false";
+    } else if (k === "args" && cur.args === undefined) {
+      try {
+        cur.args = JSON.parse(v.replace(/'/g, '"'));
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return out;
+}
+
+function collectTomlServers(doc, { filterEntry } = {}) {
+  const out = {};
+  const add = (tbl) => {
+    if (!tbl || typeof tbl !== "object") return;
+    for (const [id, entry] of Object.entries(tbl)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      if (filterEntry && filterEntry(id, entry)) continue;
+      const spec = codexEntryToJson(entry);
+      if (!spec) continue;
+      const check = validateServerSpec(spec);
+      if (!check.ok) continue;
+      out[id] = { spec, enabled: entry.enabled !== false };
+    }
+  };
+  add(doc && doc.mcp_servers);
+  if (doc && doc.mcp && typeof doc.mcp === "object") add(doc.mcp.servers);
+  return out;
 }
 
 function codexEntryToJson(entry) {
@@ -535,91 +719,11 @@ function codexAdapter(opts = {}) {
   const configPath = () => codexConfigPath(opts);
   const home = () => codexHome(opts);
 
-  function loadDoc() {
-    const p = configPath();
-    if (!fs.existsSync(p)) return {};
-    const text = fs.readFileSync(p, "utf8");
-    if (!text.trim()) return {};
-    try {
-      return structuredClone(parseToml(text));
-    } catch (err) {
-      const e = new Error(`解析 Codex config.toml 失败: ${err.message}`);
-      e.code = "invalid_toml";
-      throw e;
-    }
-  }
-
-  function saveDoc(doc) {
-    const p = configPath();
-    const body = stringifyToml(doc);
-    atomicWriteText(p, body === "" ? "" : `${body}\n`);
-  }
-
   function isBuiltinCodexEntry(id, entry) {
     if (id === "node_repl" && typeof entry?.command === "string") {
       return /OpenAI\.Codex_/i.test(entry.command) || /cua_node/i.test(entry.command);
     }
     return false;
-  }
-
-  function fallbackCollectCodexFromText(text) {
-    const out = {};
-    let curId = null;
-    let cur = null;
-    for (const rawLine of String(text || "").split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith("#")) continue;
-      const hdr = line.match(/^\[([^\]]+)\]$/);
-      if (hdr) {
-        const sec = hdr[1].trim();
-        const m = sec.match(/^mcp_servers\.([A-Za-z0-9_.-]+|"[^"]+"|'[^']+')$/);
-        if (m) {
-          curId = m[1].replace(/^['"]|['"]$/g, "");
-          if (!out[curId]) out[curId] = {};
-          cur = out[curId];
-        } else {
-          curId = null;
-          cur = null;
-        }
-        continue;
-      }
-      if (!cur) continue;
-      const kv = line.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/);
-      if (!kv) continue;
-      const [, k, vRaw] = kv;
-      const v = vRaw.trim();
-      if (k === "command" || k === "url" || k === "type" || k === "cwd") {
-        if (cur[k] === undefined) cur[k] = v.replace(/^['"]|['"]$/g, "");
-      } else if (k === "enabled") {
-        if (cur.enabled === undefined) cur.enabled = v !== "false";
-      } else if (k === "args" && cur.args === undefined) {
-        try {
-          cur.args = JSON.parse(v.replace(/'/g, '"'));
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-    return out;
-  }
-
-  function collectServers(doc) {
-    const out = {};
-    const add = (tbl) => {
-      if (!tbl || typeof tbl !== "object") return;
-      for (const [id, entry] of Object.entries(tbl)) {
-        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-        if (isBuiltinCodexEntry(id, entry)) continue;
-        const spec = codexEntryToJson(entry);
-        if (!spec) continue;
-        const check = validateServerSpec(spec);
-        if (!check.ok) continue;
-        out[id] = { spec, enabled: entry.enabled !== false };
-      }
-    };
-    add(doc.mcp_servers);
-    if (doc.mcp && typeof doc.mcp === "object") add(doc.mcp.servers);
-    return out;
   }
 
   return {
@@ -632,22 +736,24 @@ function codexAdapter(opts = {}) {
       if (!fs.existsSync(p)) return [];
       let doc;
       try {
-        doc = loadDoc();
+        doc = loadTomlDoc(p, "Codex");
       } catch {
         // Fallback read-only parse if user's config.toml has a stray duplicate line,
         // while keeping sync() strict so writes never silently drop user TOML content.
         const rawText = fs.readFileSync(p, "utf8");
-        doc = { mcp_servers: fallbackCollectCodexFromText(rawText) };
+        doc = { mcp_servers: fallbackCollectTomlFromText(rawText) };
       }
-      return Object.entries(collectServers(doc)).map(([id, item]) => ({
-        id,
-        server: item.spec,
-        enabled: item.enabled,
-      }));
+      return Object.entries(collectTomlServers(doc, { filterEntry: isBuiltinCodexEntry })).map(
+        ([id, item]) => ({
+          id,
+          server: item.spec,
+          enabled: item.enabled,
+        })
+      );
     },
     sync(id, spec) {
       if (!fs.existsSync(home())) return { skipped: true };
-      const doc = loadDoc();
+      const doc = loadTomlDoc(configPath(), "Codex");
       if (!doc.mcp_servers || typeof doc.mcp_servers !== "object" || Array.isArray(doc.mcp_servers)) {
         doc.mcp_servers = {};
       }
@@ -668,7 +774,7 @@ function codexAdapter(opts = {}) {
           delete doc.mcp.servers[id];
         }
       }
-      saveDoc(doc);
+      saveTomlDoc(configPath(), doc);
       return { ok: true };
     },
   };
@@ -697,7 +803,7 @@ const APP_META = [
   { id: "omp", label: "Oh My Pi" },
   { id: "zcode", label: "ZCode" },
   { id: "antigravity", label: "Antigravity" },
-  { id: "cursor", label: "Cursor" },
+  { id: "cursor", label: "Grok Build" },
 ];
 
 function emptyApps() {
@@ -754,6 +860,7 @@ function projectMcpTargets(projectDir) {
   return [
     { appId: "claude-code", file: path.join(projectDir, ".mcp.json"), fmt: "json", rootKey: "mcpServers" },
     { appId: "cursor", file: path.join(projectDir, ".cursor", "mcp.json"), fmt: "json", rootKey: "mcpServers" },
+    { appId: "cursor", file: path.join(projectDir, ".grok", "config.toml"), fmt: "toml", headersKey: "headers", onlyIfPresent: true },
     { appId: "vscode", file: path.join(projectDir, ".vscode", "mcp.json"), fmt: "json", rootKey: "servers" },
     { appId: "codex", file: path.join(projectDir, ".codex", "config.toml"), fmt: "toml" },
     { appId: "gemini", file: path.join(projectDir, ".gemini", "settings.json"), fmt: "json", rootKey: "mcpServers" },
@@ -789,7 +896,9 @@ function writeProjectMcpEntry(target, serverId, specOrNull) {
         err.code = "mcp_validation";
         throw err;
       }
-      doc.mcp_servers[serverId] = jsonToCodexEntry(specOrNull);
+      doc.mcp_servers[serverId] = jsonToTomlEntry(specOrNull, {
+        headersKey: target.headersKey || "http_headers",
+      });
     } else {
       delete doc.mcp_servers[serverId];
     }

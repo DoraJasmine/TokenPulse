@@ -3,6 +3,7 @@ import { ProviderMark } from "@/components/usage/ProviderMark";
 import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "@/format";
 import { fill } from "@/i18n";
 import { CountUp } from "@/components/motion/CountUp";
+import { showCacheAssumed } from "@/lib/cursor-notes";
 
 /**
  * 洞察页汇总面板：与总览页左侧排行同构——总 token、会话数、
@@ -67,7 +68,7 @@ export function InsightSummary({ t, locale, moneyCfg, rows, sessions, loading = 
                 {" · "}
                 <span className="text-muted-foreground/80">{t("homeColCacheHit")}</span>{" "}
                 {fmtPct(hitRate)}
-                {p.tool === "cursor" ? (
+                {showCacheAssumed(p, p.tool) ? (
                   <span className="text-muted-foreground/70"> {t("homeCursorCacheAssumed")}</span>
                 ) : null}
               </>

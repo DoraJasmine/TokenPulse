@@ -11,6 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge";
 import { fetchUsageQuery, fetchUsageRecords } from "@/lib/backend";
 import { fmtInt, fmtMoney, fmtPct, fmtTime, fmtTokens } from "@/format";
+import { showCacheAssumed, showRequestsUnknown } from "@/lib/cursor-notes";
 /**
  * FR-12 单模型明细弹层:当前范围内该模型的汇总、按日趋势与全历史逐请求分页。
  */
@@ -96,13 +97,11 @@ export function ModelDetailDialog({ model, queryModel = null, resolved = null, r
               [
                 t("requests"),
                 (() => {
-                  const cursor =
-                    tool === "cursor" ||
-                    modelsList.some((m) => (m.tools || (m.tool ? [m.tool] : [])).includes("cursor"));
+                  const showUnknown = showRequestsUnknown(totals, tool);
                   return (
                     <>
                       {fmtInt(totals.requests || 0, locale)}
-                      {cursor ? (
+                      {showUnknown ? (
                         <span
                           className="ml-1 text-[10px] font-normal text-muted-foreground"
                           title={t("cursorNoRequestsHint")}
@@ -119,10 +118,7 @@ export function ModelDetailDialog({ model, queryModel = null, resolved = null, r
               [
                 t("cacheHitRate"),
                 (() => {
-                  const assumed =
-                    modelsList.some((m) => m.cacheAssumed) ||
-                    modelsList.some((m) => (m.tools || (m.tool ? [m.tool] : [])).includes("cursor")) ||
-                    tool === "cursor";
+                  const assumed = modelsList.some((m) => showCacheAssumed(m, tool));
                   return (
                     <>
                       {fmtPct(totals.cacheHitRate || 0)}

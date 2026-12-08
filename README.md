@@ -27,7 +27,7 @@
 ## 核心特色
 
 - **全工具用量与缓存账本**
-  自动只读采集本机 Kimi Code、Codex、Claude Code、Antigravity、ZCode、dsh、Oh My Pi 与 Cursor 数据，统一输出 Token 构成、缓存命中率、缓存节省金额与 API 刊例价等效费用；某个工具目录缺失或损坏不影响其余工具。
+  自动只读采集本机 Kimi Code、Codex、Claude Code、Antigravity、ZCode、dsh、Oh My Pi 与 Grok Build (Cursor) 数据，统一输出 Token 构成、缓存命中率、缓存节省金额与 API 刊例价等效费用；某个工具目录缺失或损坏不影响其余工具。
 - **零中心服务的多端同步与桥接体系**
   无需自建中转计算服务器，通过 **本地共享目录**（天然适配同机 Windows + WSL）、**SSH/SCP** 或 **WebDAV** 即可实现多设备聚合看板：
   - 支持 **AES-256-GCM 工作区加密**与 **7 项细粒度同步隐私开关**（标准同步 / 严格隐私 / 自定义），提示词与代码正文永不进入同步通道；
@@ -61,7 +61,7 @@
 
 ### 4. MCP 与 Skills 统一托管（`/mcp`、`/skills`）
 
-- **9 应用全局与项目级矩阵**：以统一矩阵开关管理 Claude Code、Codex、Gemini CLI、Kimi Code、dsh、Oh My Pi、ZCode、Antigravity 与 Cursor 的 MCP 与 Skills。
+- **9 应用全局与项目级矩阵**：以统一矩阵开关管理 Claude Code、Codex、Gemini CLI、Kimi Code、dsh、Oh My Pi、ZCode、Antigravity 与 Grok Build (Cursor) 的 MCP 与 Skills（同时覆盖 `~/.grok/config.toml`、`~/.grok/{skills,commands}` 与 `.cursor/`）。
 - **MCP 连通性探活**：支持 `stdio / http / sse` 配置编辑与实时 JSON-RPC 握手体检，自动识别插件内置 MCP 与项目级配置。
 - **Skills 中心库（SSOT）**：支持直接新建/编辑 `SKILL.md`、从已有目录导入、`symlink / copy / auto` 同步策略切换，以及通过同步清单或实时节点跨机浏览与应用对端配置。
 
@@ -92,7 +92,7 @@
 | **ZCode** | ✅ | ✅ | ✅ | ✅ |
 | **dsh** | ✅ | ✅ | ✅ | ✅ |
 | **Oh My Pi (`omp`)** | ✅ | ✅ | ✅ | ✅ |
-| **Cursor** | ✅（账号日总量，需 Windows） | — | ✅ | ✅（用量汇总） |
+| **Grok Build (Cursor)** | ✅（CLI 本地 `usage.json` + 账号日总量对账） | — | ✅ | ✅（用量汇总） |
 | **Gemini CLI** | — | — | ✅ | ✅（配置清单） |
 
 > 某个工具不存在或本地数据损坏时，不影响其他工具正常加载；所有 SQLite 数据源一律以只读方式打开。
@@ -109,7 +109,7 @@
 | ZCode | `~/.zcode/cli/db/db.sqlite` | `ZCODE_HOME` | Token、JOIN `session` 归属工作区 |
 | dsh | `~/.dsh/sessions/**` | `DSH_HOME` | Token、多帧 zstd、路由模型映射 |
 | Oh My Pi | `~/.omp/agent/sessions/**`（兼容 `~/.pi/agent`） | `PI_CODING_AGENT_DIR` | Token、逐请求 |
-| Cursor | `%APPDATA%\Cursor`（读取本机登录态） | `CURSOR_HOME` | cursor.com 账号级每日模型总量（需 Windows） |
+| Grok Build (Cursor) | `%APPDATA%\Cursor` + `~/.grok/agent-host/sessions/*/usage.json` | `CURSOR_HOME` / `GROK_HOME` | CLI 逐轮精确拆分与 `cursor.com` 账号残余对账防双算 |
 
 更多口径与去重细节见[数据源与采集文档](./docs/tools.md)与[配置与环境变量](./docs/configuration.md)。
 
@@ -188,7 +188,7 @@ doramonitor --help                查看全部参数
 - **仅读取用量元数据**：采集器不解析代码、仓库文件或模型凭据；会话预览仅限明确打开会话详情时即时读取，并自动脱敏疑似密钥文本。
 - **默认本机回环**：服务默认仅绑定 `127.0.0.1` 且不开放 CORS，写接口实施同源校验。
 - **同步与节点默认关闭**：多设备上传与对端远程会话只读访问均默认关闭；WebDAV 密码与 `sessionNode` 令牌只保存在本机 `~/.doramonitor/config.json`，永不写入同步目录或同步清单。
-- **Cursor 唯一例外**：由于 Cursor 不写本地 Token 记录，仅在采集阶段从本机登录态提取令牌请求 cursor.com 官方用量接口，令牌仅驻留内存、不落盘也不记日志。
+- **Grok Build / Cursor 账号接口例外**：Grok Build CLI 会话直接从本地 `usage.json` 只读采集；桌面端因不在本地写入 Token 记录，仅在采集阶段从本机登录态提取令牌请求 cursor.com 官方用量接口，令牌仅驻留内存、不落盘也不记日志。
 
 ```text
 本地工具日志/SQLite (只读) ─▶ 本机分析与 SQLite 行存 ─▶ http://127.0.0.1:3847 看板

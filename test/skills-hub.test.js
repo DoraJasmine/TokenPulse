@@ -452,3 +452,57 @@ test("readSkillMeta extracts bilingual descriptions from frontmatter and sibling
   assert.equal(m3.descriptionZh, "这是配套中文说明的第一段。");
   assert.equal(m3.descriptionEn, null);
 });
+
+test("skills-hub discovers ~/.grok/{skills,commands}, ~/.cursor/commands, and project .grok skills under Grok Build", () => {
+  const root = tmp();
+  const grokDir = path.join(root, ".grok");
+  const cursorDir = path.join(root, ".cursor");
+  const projectDir = path.join(root, "proj");
+  writeSkill(path.join(grokDir, "skills", "grok-global-skill"), "Grok Global", "Global skill in .grok");
+  fs.mkdirSync(path.join(grokDir, "commands"), { recursive: true });
+  fs.writeFileSync(
+    path.join(grokDir, "commands", "audit.md"),
+    "---\nname: audit\ndescription: Grok slash command\n---\n\nRun audit.\n"
+  );
+  fs.mkdirSync(path.join(cursorDir, "commands"), { recursive: true });
+  fs.writeFileSync(
+    path.join(cursorDir, "commands", "review.md"),
+    "---\nname: review\ndescription: Cursor slash command\n---\n\nRun review.\n"
+  );
+  writeSkill(path.join(projectDir, ".grok", "skills", "repo-grok-skill"), "Repo Grok", "Project .grok skill");
+
+  const hub = createSkillsHub({
+    hubPath: path.join(root, "skills-hub.json"),
+    ssotDir: path.join(root, "ssot-skills"),
+    syncMethod: "copy",
+    claudeSkillsDir: path.join(root, "no-claude", "skills"),
+    kimiHome: path.join(root, "no-kimi"),
+    dshHome: path.join(root, "no-dsh"),
+    ompAgentDir: path.join(root, "no-omp"),
+    zcodeHome: path.join(root, "no-zcode"),
+    antigravityHome: path.join(root, "no-agy"),
+    cursorHome: cursorDir,
+    grokHome: grokDir,
+    geminiSkillsDir: path.join(root, "no-gemini", "skills"),
+    codexHome: path.join(root, "no-codex"),
+    agentsSkillsDir: path.join(root, "no-agents", "skills"),
+    includeProjects: true,
+    includeExtraGlobal: true,
+    useStore: false,
+    projectRoots: [projectDir],
+  });
+
+  const list = hub.list();
+  const cursorApp = list.apps.find((a) => a.id === "cursor");
+  assert.equal(cursorApp.label, "Grok Build");
+  assert.equal(cursorApp.present, true);
+
+  assert.ok(list.scopedSkills.some((s) => s.appId === "cursor" && s.directory === "grok-global-skill"));
+  assert.ok(list.scopedSkills.some((s) => s.appId === "cursor" && s.kind === "command" && s.name === "audit"));
+  assert.ok(list.scopedSkills.some((s) => s.appId === "cursor" && s.kind === "command" && s.name === "review"));
+  assert.ok(
+    list.scopedSkills.some(
+      (s) => s.scope === "project" && s.projectPath === projectDir && s.directory === "repo-grok-skill" && s.apps.cursor
+    )
+  );
+});

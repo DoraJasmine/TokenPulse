@@ -532,3 +532,110 @@ test("mcp-hub: reconciles live app states, removes stale entries on disable, and
   const projRestored = JSON.parse(fs.readFileSync(path.join(projectDir, ".mcp.json"), "utf8"));
   assert.equal(projRestored.mcpServers.projmcp.url, "https://proj.example/mcp");
 });
+
+test("cursor (Grok Build) adapter merges ~/.grok/config.toml + ~/.cursor/mcp.json and handles project .grok/config.toml", () => {
+  const root = tmpRoot();
+  const cursorHome = path.join(root, ".cursor");
+  const grokHome = path.join(root, ".grok");
+  const projectWithGrok = path.join(root, "proj-with-grok");
+  const projectPlain = path.join(root, "proj-plain");
+  fs.mkdirSync(cursorHome, { recursive: true });
+  fs.mkdirSync(grokHome, { recursive: true });
+  fs.mkdirSync(path.join(projectWithGrok, ".grok"), { recursive: true });
+  fs.mkdirSync(projectPlain, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(cursorHome, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        shared: { command: "old-cmd" },
+        desktopOnly: { command: "uvx", args: ["mcp-desktop"] },
+      },
+    })
+  );
+  fs.writeFileSync(
+    path.join(grokHome, "config.toml"),
+    [
+      'disabled_mcp_servers = ["muted"]',
+      "",
+      "[mcp_servers.shared]",
+      'command = "new-cmd"',
+      "",
+      "[mcp_servers.remote]",
+      'url = "https://mcp.example.com/api"',
+      'headers = { Authorization = "Bearer tok" }',
+      "",
+      "[mcp_servers.muted]",
+      'command = "node"',
+    ].join("\n")
+  );
+  fs.writeFileSync(
+    path.join(projectWithGrok, ".grok", "config.toml"),
+    '[mcp_servers.repoGrok]\ncommand = "python3"\nargs = ["srv.py"]\n'
+  );
+
+  const hub = createHub({
+    hubPath: path.join(root, "mcp-hub.json"),
+    claudeDir: path.join(root, ".claude"),
+    claudeJsonPath: path.join(root, ".claude.json"),
+    kimiHome: path.join(root, ".kimi-code"),
+    dshHome: path.join(root, ".dsh"),
+    ompAgentDir: path.join(root, ".omp", "agent"),
+    zcodeHome: path.join(root, ".zcode"),
+    antigravityHome: path.join(root, ".gemini", "antigravity"),
+    cursorHome,
+    grokHome,
+    geminiDir: path.join(root, ".gemini"),
+    geminiSettingsPath: path.join(root, ".gemini", "settings.json"),
+    codexHome: path.join(root, ".codex"),
+    includeProjects: true,
+    useStore: false,
+    projectRoots: [projectWithGrok, projectPlain],
+  });
+
+  const before = hub.list();
+  // Grok config.toml overrides shared, includes remote headers, and respects disabled_mcp_servers
+  const shared = before.unmanaged.find((u) => u.id === "shared");
+  const remote = before.unmanaged.find((u) => u.id === "remote");
+  const muted = before.unmanaged.find((u) => u.id === "muted");
+  assert.equal(shared.server.command, "new-cmd");
+  assert.equal(remote.server.headers.Authorization, "Bearer tok");
+  assert.equal(muted.apps.cursor, false);
+
+  // Project .grok/config.toml is discovered under cursor (Grok Build)
+  const repoGrok = before.scopedServers.find((s) => s.id === "repoGrok" && s.projectPath === projectWithGrok);
+  assert.ok(repoGrok);
+  assert.equal(repoGrok.apps.cursor, true);
+
+  // Project without .grok/ does NOT get an unsolicited .grok/config.toml on upsert
+  hub.upsert({
+    id: "plainSrv",
+    scope: "project",
+    projectPath: projectPlain,
+    server: { type: "stdio", command: "npx", args: ["-y", "demo"] },
+    apps: { cursor: true },
+  });
+  assert.equal(fs.existsSync(path.join(projectPlain, ".cursor", "mcp.json")), true);
+  assert.equal(fs.existsSync(path.join(projectPlain, ".grok", "config.toml")), false);
+
+  // Updating remote server preserves TOML `headers` key in ~/.grok/config.toml and disabling removes from both
+  hub.importFromApps();
+  hub.upsert({
+    id: "remote",
+    server: { type: "http", url: "https://mcp.example.com/v2", headers: { Authorization: "Bearer v2" } },
+    apps: { cursor: true },
+  });
+  const grokTomlAfter = fs.readFileSync(path.join(grokHome, "config.toml"), "utf8");
+  assert.match(grokTomlAfter, /https:\/\/mcp\.example\.com\/v2/);
+  assert.match(grokTomlAfter, /headers/);
+
+  hub.upsert({
+    id: "shared",
+    server: { type: "stdio", command: "new-cmd" },
+    apps: { cursor: false },
+  });
+  const grokTomlRemoved = fs.readFileSync(path.join(grokHome, "config.toml"), "utf8");
+  const cursorJsonRemoved = JSON.parse(fs.readFileSync(path.join(cursorHome, "mcp.json"), "utf8"));
+  assert.equal(/\[mcp_servers\.shared\]/.test(grokTomlRemoved), false);
+  assert.equal(cursorJsonRemoved.mcpServers.shared, undefined);
+});

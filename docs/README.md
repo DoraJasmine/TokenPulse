@@ -1,6 +1,6 @@
 # DoraMonitor 文档中心
 
-本地、隐私安全的 AI 编码工具用量看板，支持 Kimi Code、Codex、Claude Code、Oh My Pi、Antigravity、ZCode、dsh 和 Cursor。
+本地、隐私安全的 AI 编码工具用量看板，支持 Kimi Code、Codex、Claude Code、Oh My Pi、Antigravity、ZCode、dsh 和 Grok Build (Cursor)。
 
 ## 文档导航
 
