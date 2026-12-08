@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { fetchUsageQuery, fetchUsageRecords } from "@/lib/backend";
 import { fmtInt, fmtMoney, fmtPct, fmtTime, fmtTokens } from "@/format";
 import { showCacheAssumed, showRequestsUnknown } from "@/lib/cursor-notes";
+import { AssumedBadge } from "@/components/AssumedBadge";
 /**
  * FR-12 单模型明细弹层:当前范围内该模型的汇总、按日趋势与全历史逐请求分页。
  */
@@ -124,9 +125,7 @@ export function ModelDetailDialog({ model, queryModel = null, resolved = null, r
                     <>
                       {fmtPct(totals.cacheHitRate || 0)}
                       {assumed ? (
-                        <span className="ml-1 t-micro font-normal ">
-                          {t("homeCursorCacheAssumed")}
-                        </span>
+                        <AssumedBadge label={t("homeCursorCacheAssumed")} hint={t("cursorCacheAssumedHint")} />
                       ) : null}
                     </>
                   );

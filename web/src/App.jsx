@@ -12,6 +12,7 @@ import {
   History,
   Puzzle,
   RefreshCw,
+  Search,
   Server,
   Settings,
   Sun,
@@ -21,6 +22,7 @@ import pkg from "../../package.json";
 import { HomePage } from "@/pages/HomePage";
 import { SETTINGS_SECTIONS, normalizeSettingsSection } from "@/pages/settings-sections";
 import { PageErrorBoundary } from "@/components/PageErrorBoundary";
+import { CommandPalette } from "@/components/CommandPalette";
 
 // 非首页按需加载：主包只带首页，其余页面首次进入时才拉取。
 const QuotaDetailsPage = lazy(() => import("@/pages/QuotaDetailsPage"));
@@ -50,6 +52,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { detectBrowserLocale, fill, messages } from "@/i18n";
+import { fmtTime } from "@/format";
 import { fetchPaths, fetchSettings, fetchUsageMeta, fetchVersionCheck, openExternal } from "@/lib/backend";
 import { queryClient } from "@/lib/query-client";
 import { useLiveEvents } from "@/lib/use-live-events";
@@ -135,6 +138,8 @@ export default function App() {
   const { locale, t, changeLocale } = useLocale();
   const { theme, changeTheme } = useTheme();
   const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
+  const nextTheme = theme === "dark" ? "light" : theme === "light" ? "system" : "dark";
+  const nextThemeLabelKey = THEME_OPTIONS.find((o) => o.value === nextTheme).labelKey;
   const [home, setHome] = useState(() => localStorage.getItem("kcd_home") || "");
   const [filterPrefs, setFilterPrefs] = useState(() => loadFilterPrefs());
   const range = filterPrefs.range || "all";
@@ -176,6 +181,18 @@ export default function App() {
     [settingsQuery.data]
   );
   const usageMeta = usageMetaQuery.data || null;
+  const scannedAt = usageMeta?.scannedAt || 0;
+  const scannedClock = useMemo(
+    () =>
+      scannedAt
+        ? new Date(scannedAt).toLocaleTimeString(locale === "zh" ? "zh-CN" : "en-US", {
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+          })
+        : "",
+    [scannedAt, locale]
+  );
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFlash, setRefreshFlash] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
@@ -325,6 +342,60 @@ export default function App() {
     }
   }, [t]);
 
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key.toLowerCase() !== "k" || !(e.metaKey || e.ctrlKey)) return;
+      e.preventDefault();
+      setPaletteOpen((v) => !v);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const paletteGroups = [
+    {
+      headingKey: "cmdGroupPages",
+      items: [
+        { id: "nav-home", labelKey: "navHome", icon: Activity, run: () => goPage("home") },
+        { id: "nav-usage", labelKey: "navUsage", icon: LayoutDashboard, run: () => goPage("usage") },
+        { id: "nav-quota", labelKey: "navQuota", icon: Gauge, run: () => goPage("quota") },
+        { id: "nav-sessions", labelKey: "navSessions", icon: History, run: () => goPage("sessions") },
+        { id: "nav-mcp", labelKey: "navMcp", icon: Server, run: () => goPage("mcp") },
+        { id: "nav-skills", labelKey: "navSkills", icon: Puzzle, run: () => goPage("skills") },
+        { id: "nav-settings", labelKey: "navSettings", icon: Settings, run: () => goPage("settings") },
+      ],
+    },
+    {
+      headingKey: "cmdGroupActions",
+      items: [
+        {
+          id: "act-refresh",
+          labelKey: "cmdRefresh",
+          icon: RefreshCw,
+          run: () => {
+            setQuotaRefreshSignal((value) => value + 1);
+            refreshVisible();
+          },
+        },
+      ],
+    },
+    {
+      headingKey: "cmdGroupAppearance",
+      items: [
+        ...THEME_OPTIONS.map((opt) => ({
+          id: `theme-${opt.value}`,
+          labelKey: opt.labelKey,
+          icon: opt.value === "light" ? Sun : opt.value === "dark" ? Moon : Monitor,
+          run: () => changeTheme(opt.value),
+        })),
+        { id: "lang-zh", labelKey: "languageZh", icon: Languages, run: () => changeLocale("zh") },
+        { id: "lang-en", labelKey: "languageEn", icon: Languages, run: () => changeLocale("en") },
+      ],
+    },
+  ];
+
   useEffect(() => {
     fetchPaths()
       .then((d) => {
@@ -432,7 +503,7 @@ export default function App() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="no-scrollbar flex max-w-full items-center overflow-x-auto rounded-lg border border-border bg-secondary/50 p-1">
+          <div className="no-scrollbar flex max-w-full items-center overflow-x-auto rounded-lg border border-border/60 bg-secondary/30 p-1">
             <Button
               size="sm"
               variant={page === "home" ? "default" : "ghost"}
@@ -507,19 +578,26 @@ export default function App() {
               <SelectItem value="en">English</SelectItem>
             </SelectContent>
           </Select>
-          <Select value={theme} onValueChange={changeTheme}>
-            <SelectTrigger className="w-[128px] text-xs font-medium" aria-label={t("appearance")}>
-              <ThemeIcon className="h-3.5 w-3.5 opacity-70" aria-hidden />
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {THEME_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {t(opt.labelKey)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label={fill(t("themeSwitchTo"), { theme: t(nextThemeLabelKey) })}
+            title={fill(t("themeSwitchTo"), { theme: t(nextThemeLabelKey) })}
+            className="h-9 w-9 shrink-0 rounded-lg border border-border bg-secondary/50 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            onClick={() => changeTheme(nextTheme)}
+          >
+            <ThemeIcon className="h-4 w-4" aria-hidden />
+          </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label={t("cmdPaletteLabel")}
+            title={`${t("cmdPaletteLabel")} · Ctrl/⌘ K`}
+            className="h-9 w-9 shrink-0 rounded-lg border border-border bg-secondary/50 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            onClick={() => setPaletteOpen(true)}
+          >
+            <Search className="h-4 w-4" aria-hidden />
+          </Button>
           <Button
             size="icon"
             variant="ghost"
@@ -530,6 +608,14 @@ export default function App() {
           >
             <Github className="h-4 w-4" aria-hidden />
           </Button>
+          {scannedAt ? (
+            <span
+              className="t-caption hidden whitespace-nowrap tabular-nums xl:inline"
+              title={fmtTime(scannedAt, locale)}
+            >
+              {fill(t("dataAsOf"), { time: scannedClock })}
+            </span>
+          ) : null}
           {page === "usage" || page === "home" ? (
             <Button
               onClick={() => {
@@ -719,6 +805,7 @@ export default function App() {
         t={t}
         locale={locale}
       />
+      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} t={t} groups={paletteGroups} />
     </div>
   );
 }

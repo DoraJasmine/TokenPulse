@@ -42,6 +42,7 @@ import {
   pruneHiddenToolSelection,
 } from "@/lib/tool-visibility";
 import { showCacheAssumed, showRequestsUnknown } from "@/lib/cursor-notes";
+import { AssumedBadge } from "@/components/AssumedBadge";
 
 /**
  * T3Code 风格的用量统计首页(学习 pingdotgg/t3code UsagePage 布局):
@@ -424,7 +425,7 @@ export function HomePage({
                                 <span className="text-muted-foreground/80">{t("homeColCacheHit")}</span>{" "}
                                 {fmtPct(hitRate)}
                                 {showCacheAssumed(p, p.tool) ? (
-                                  <span className="text-muted-foreground/70"> {t("homeCursorCacheAssumed")}</span>
+                                  <AssumedBadge label={t("homeCursorCacheAssumed")} hint={t("cursorCacheAssumedHint")} />
                                 ) : null}
                               </>
                             ) : null}
@@ -572,7 +573,7 @@ export function HomePage({
                           <TableCell className="num text-right tabular-nums">
                             {fmtPct(m.cacheHitRate || 0)}
                             {cacheAssumed ? (
-                              <span className="ml-1 t-micro ">{t("homeCursorCacheAssumed")}</span>
+                              <AssumedBadge label={t("homeCursorCacheAssumed")} hint={t("cursorCacheAssumedHint")} />
                             ) : null}
                           </TableCell>
                           <TableCell className="num text-right tabular-nums">{fmtTokensCompact(m.totalTokens || 0)}</TableCell>
@@ -616,7 +617,7 @@ export function HomePage({
                           <TableCell className="num text-right tabular-nums">
                             {fmtPct(d.cacheHitRate || 0)}
                             {showCacheAssumed(rowRef, cursorTool ? "cursor" : undefined) ? (
-                              <span className="ml-1 t-micro ">{t("homeCursorCacheAssumed")}</span>
+                              <AssumedBadge label={t("homeCursorCacheAssumed")} hint={t("cursorCacheAssumedHint")} />
                             ) : null}
                           </TableCell>
                         </TableRow>

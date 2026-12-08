@@ -6,6 +6,7 @@ import { fill } from "@/i18n";
 import { CountUp } from "@/components/motion/CountUp";
 import { showCacheAssumed } from "@/lib/cursor-notes";
 import { EmptyState } from "@/components/ui/empty-state";
+import { AssumedBadge } from "@/components/AssumedBadge";
 
 /**
  * 洞察页汇总面板：与总览页左侧排行同构——总 token、会话数、
@@ -54,6 +55,10 @@ export function InsightSummary({
     const share = tokenTotal > 0 ? (p.totalTokens || 0) / tokenTotal : 0;
     const sessions = sessionsByTool[p.tool] || 0;
     const hitRate = typeof p.cacheHitRate === "number" ? p.cacheHitRate : null;
+    const assumed = hitRate != null && showCacheAssumed(p, p.tool);
+    const caption =
+      `${fill(t("homeProviderShare"), { pct: fmtPct(share) })} · ${fmtMoney(p.cost || 0, moneyCfg)}` +
+      (hitRate != null ? ` · ${t("homeColCacheHit")} ${fmtPct(hitRate)}` : "");
     return (
       <div
         key={p.tool}
@@ -74,17 +79,13 @@ export function InsightSummary({
                 {fill(t("homeProviderSessions"), { n: fmtInt(sessions, locale) })}
               </span>
             </div>
-            <div className="t-caption pl-[24px]">
-              {fill(t("homeProviderShare"), { pct: fmtPct(share) })} · {fmtMoney(p.cost || 0, moneyCfg)}
-              {hitRate != null ? (
-                <>
-                  {" · "}
-                  <span className="text-muted-foreground/80">{t("homeColCacheHit")}</span>{" "}
-                  {fmtPct(hitRate)}
-                  {showCacheAssumed(p, p.tool) ? (
-                    <span className="text-muted-foreground/70"> {t("homeCursorCacheAssumed")}</span>
-                  ) : null}
-                </>
+            {/* 单行截断 + title 兜底：各列行高一致，列间基线不再错位 */}
+            <div className="flex items-center gap-1 pl-[24px]">
+              <div className="t-caption min-w-0 truncate" title={caption}>
+                {caption}
+              </div>
+              {assumed ? (
+                <AssumedBadge label={t("homeCursorCacheAssumed")} hint={t("cursorCacheAssumedHint")} />
               ) : null}
             </div>
           </div>

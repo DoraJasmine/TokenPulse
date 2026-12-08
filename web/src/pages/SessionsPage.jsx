@@ -424,6 +424,22 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
     onBackToList?.();
   };
 
+  // 详情页按 Esc 回列表；输入框聚焦或弹窗打开时不拦截。
+  useEffect(() => {
+    if (view !== "detail") return undefined;
+    const onKey = (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const el = e.target;
+      if (el instanceof HTMLElement && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) return;
+      backToList();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   const toggleGroup = (key) => {
     setExpandedGroups((prev) => {
       const next = new Set(prev);
@@ -561,14 +577,13 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
           <div className="flex min-w-0 items-center gap-2.5">
             <Button
               type="button"
-              size="icon"
+              size="sm"
               variant="outline"
-              className="h-8 w-8 shrink-0"
+              className="shrink-0 gap-1.5"
               onClick={backToList}
-              aria-label={t("sessionsBack")}
-              title={t("sessionsBack")}
             >
               <ArrowLeft className="h-4 w-4" aria-hidden />
+              {t("sessionsBack")}
             </Button>
             <ProviderMark tool={detailRow.tool} size={18} />
             <h1 className="min-w-0 truncate text-base font-semibold text-foreground" title={title}>

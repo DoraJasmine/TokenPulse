@@ -13,6 +13,7 @@ import { fmtCredits, fmtInt, fmtMoney, fmtPct, fmtSpeed, fmtTime, fmtTokens, fmt
 import { fill } from "@/i18n";
 import { modelLabel } from "@/lib/labels";
 import { isTtftApprox, showCacheAssumed, showRequestsUnknown } from "@/lib/cursor-notes";
+import { AssumedBadge } from "@/components/AssumedBadge";
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
 
@@ -355,9 +356,7 @@ export function InsightTables({
                         <TableCell className="text-right num">
                           {fmtPct(row.cacheHitRate)}
                           {showCacheAssumed(row, id) ? (
-                            <span className="ml-1 t-micro ">
-                              {t("homeCursorCacheAssumed")}
-                            </span>
+                            <AssumedBadge label={t("homeCursorCacheAssumed")} hint={t("cursorCacheAssumedHint")} />
                           ) : null}
                         </TableCell>
                       </TableRow>
@@ -470,9 +469,7 @@ export function InsightTables({
                       <TableCell className="text-right num">
                         {fmtPct(row.cacheHitRate)}
                         {showCacheAssumed(row) ? (
-                          <span className="ml-1 t-micro ">
-                            {t("homeCursorCacheAssumed")}
-                          </span>
+                          <AssumedBadge label={t("homeCursorCacheAssumed")} hint={t("cursorCacheAssumedHint")} />
                         ) : null}
                       </TableCell>
                     </TableRow>
