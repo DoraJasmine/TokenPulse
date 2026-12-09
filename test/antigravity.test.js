@@ -1,4 +1,4 @@
-"use strict";
+﻿"use strict";
 
 const test = require("node:test");
 const assert = require("node:assert");
@@ -274,6 +274,35 @@ test("antigravity: App and CLI conversations under different roots dedupe by mes
     if (prevCli === undefined) delete process.env.ANTIGRAVITY_CLI_HOME;
     else process.env.ANTIGRAVITY_CLI_HOME = prevCli;
   }
+});
+
+test("antigravity: discovers Orca agy homes, tracks their WALs, and dedupes shared requests", (t) => {
+  const home = tmpDir();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.mock.method(os, "homedir", () => home);
+  t.mock.method(require("child_process"), "execFileSync", () => "");
+  for (const key of ["GEMINI_CLI_HOME", "ANTIGRAVITY_HOME", "ANTIGRAVITY_CLI_HOME"]) {
+    const previous = process.env[key];
+    delete process.env[key];
+    if (previous !== undefined) t.after(() => { process.env[key] = previous; });
+  }
+
+  const geminiHome = path.join(home, ".gemini", "antigravity-cli");
+  const orcaHome = path.join(home, ".orca", "agy-sessions", "managed-session");
+  const shared = stepMetadata({ createdAtMs: T0, usage: modelUsage({ input: 100, messageId: "shared" }) });
+  const orcaOnly = stepMetadata({ createdAtMs: T0 + 1000, usage: modelUsage({ input: 100, messageId: "orca-only" }) });
+  seedConversation(orcaHome, "managed", { steps: [shared, orcaOnly] });
+
+  const root = antigravity.defaultHome();
+  assert.ok(antigravity.isAvailable(root));
+  seedConversation(geminiHome, "cli", { steps: [shared] });
+
+  const { records } = antigravity.scan(root);
+  assert.deepStrictEqual(records.map((record) => record.nativeId), ["orca-only", "shared"]);
+
+  const wal = path.join(orcaHome, "conversations", "managed.db-wal");
+  fs.writeFileSync(wal, "");
+  assert.ok(antigravity.sourceFiles(root).includes(wal));
 });
 
 test("antigravity: orchestrated non-Gemini models price by display name and sourceFiles tracks WAL/summaries", () => {

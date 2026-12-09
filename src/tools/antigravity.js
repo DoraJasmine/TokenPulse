@@ -1,4 +1,4 @@
-"use strict";
+﻿"use strict";
 
 const fs = require("fs");
 const os = require("os");
@@ -25,7 +25,8 @@ const clearCopiedDbs = agDbReader.clearCopiedDbs;
  * Antigravity data root:
  *
  *   ~/.gemini/antigravity/conversations        (Windows App / IDE / hub)
- *   ~/.gemini/antigravity-cli/conversations    (Windows CLI, `agy`)
+ *   ~/.gemini/antigravity-cli/conversations    (CLI, `agy`)
+ *   ~/.orca/agy-sessions/<session>/conversations (Orca-managed `agy`)
  *   \\wsl.localhost\<distro>\<home>\.gemini\antigravity(-cli)\conversations
  *                                              (every WSL distribution, root
  *                                              and each /home user)
@@ -105,6 +106,18 @@ function wslHomeCoveredByPeer(wslHome, opts = {}) {
   });
 }
 
+function orcaSessionHomes(userHome) {
+  // Orca gives each managed agy session its own data home.
+  const root = path.join(userHome, ".orca", "agy-sessions");
+  try {
+    return fs.readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => path.join(root, entry.name));
+  } catch {
+    return [];
+  }
+}
+
 function allHomesWithStatus(aggregateHome) {
   const homes = [];
   const appOverride = process.env.ANTIGRAVITY_HOME && process.env.ANTIGRAVITY_HOME.trim();
@@ -120,6 +133,9 @@ function allHomesWithStatus(aggregateHome) {
   for (const flavor of FLAVORS) {
     homes.push({ home: path.join(root, flavor), origin: "local" });
   }
+  for (const home of orcaSessionHomes(os.homedir())) {
+    homes.push({ home, origin: "local" });
+  }
   let coveredWslHomes = 0;
   for (const wslHome of wslHomes()) {
     if (wslHomeCoveredByPeer(wslHome)) {
@@ -128,6 +144,9 @@ function allHomesWithStatus(aggregateHome) {
     }
     for (const flavor of FLAVORS) {
       homes.push({ home: path.join(wslHome, ".gemini", flavor), origin: "wsl" });
+    }
+    for (const home of orcaSessionHomes(wslHome)) {
+      homes.push({ home, origin: "wsl" });
     }
   }
   return { homes, coveredWslHomes };
