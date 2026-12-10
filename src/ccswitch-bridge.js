@@ -578,47 +578,59 @@ class CcSwitchTarget {
     return inserted;
   }
 
+  /**
+   * Ordered UPDATE spec projected onto the CURRENT schema.
+   *
+   * This used to be a hardcoded 20-column statement, so a CC Switch build
+   * whose table predates `request_model` / `pricing_model` /
+   * `input_token_semantics` threw `no such column` on every update and
+   * aborted the whole bridge round — even though INSERT had been projected
+   * onto the live schema all along.
+   */
+  buildUpdateSpec() {
+    const candidates = [
+      ["provider_id", (r) => r.providerId],
+      ["app_type", (r) => r.appType],
+      ["model", (r) => r.model || "unknown"],
+      ["request_model", (r) => r.requestModel || r.model || "unknown"],
+      ["pricing_model", (r) => r.pricingModel ?? null],
+      ["input_tokens", (r) => Math.max(0, Math.trunc(r.inputTokens || 0))],
+      ["output_tokens", (r) => Math.max(0, Math.trunc(r.outputTokens || 0))],
+      ["cache_read_tokens", (r) => Math.max(0, Math.trunc(r.cacheReadTokens || 0))],
+      ["cache_creation_tokens", (r) => Math.max(0, Math.trunc(r.cacheCreationTokens || 0))],
+      ["input_cost_usd", (r) => r.inputCostUsd || "0"],
+      ["output_cost_usd", (r) => r.outputCostUsd || "0"],
+      ["cache_read_cost_usd", (r) => r.cacheReadCostUsd || "0"],
+      ["cache_creation_cost_usd", (r) => r.cacheCreationCostUsd || "0"],
+      ["total_cost_usd", (r) => r.totalCostUsd || "0"],
+      ["latency_ms", (r) => (r.latencyMs != null ? Math.max(0, Math.trunc(r.latencyMs)) : 0)],
+      ["first_token_ms", (r) => (r.firstTokenMs != null ? Math.max(0, Math.trunc(r.firstTokenMs)) : null)],
+      ["duration_ms", (r) => (r.durationMs != null ? Math.max(0, Math.trunc(r.durationMs)) : null)],
+      ["status_code", (r) => Math.trunc(r.statusCode ?? 200)],
+      ["created_at", (r) => Math.trunc(r.createdAt || 0)],
+      ["input_token_semantics", (r) => r.inputTokenSemantics ?? INPUT_TOKEN_SEMANTICS_FRESH],
+    ];
+    const active = candidates.filter(([col]) => this.schemaInfo.columns.has(col));
+    if (active.length === 0) {
+      throw new Error("CC Switch schema unsupported: no updatable proxy_request_logs columns");
+    }
+    return {
+      sql: `UPDATE proxy_request_logs SET ${active.map(([c]) => `"${c}" = ?`).join(", ")}
+            WHERE request_id = ? AND data_source = ?`,
+      extractParams: (r) => [...active.map(([, fn]) => fn(r)), r.requestId, DATA_SOURCE],
+    };
+  }
+
   updateRows(rows) {
     if (!rows || rows.length === 0) return 0;
-    const stmt = this.db.prepare(
-      `UPDATE proxy_request_logs
-       SET provider_id = ?, app_type = ?, model = ?, request_model = ?, pricing_model = ?,
-           input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_creation_tokens = ?,
-           input_cost_usd = ?, output_cost_usd = ?, cache_read_cost_usd = ?,
-           cache_creation_cost_usd = ?, total_cost_usd = ?,
-           latency_ms = ?, first_token_ms = ?, duration_ms = ?,
-           status_code = ?, created_at = ?, input_token_semantics = ?
-       WHERE request_id = ? AND data_source = ?`
-    );
+    const spec = this.buildUpdateSpec();
+    const stmt = this.db.prepare(spec.sql);
     let updated = 0;
     runWithBusyRetry(() => {
       this.db.exec("BEGIN IMMEDIATE");
       try {
         for (const r of rows) {
-          const info = stmt.run(
-            r.providerId,
-            r.appType,
-            r.model || "unknown",
-            r.requestModel || r.model || "unknown",
-            r.pricingModel ?? null,
-            Math.max(0, Math.trunc(r.inputTokens || 0)),
-            Math.max(0, Math.trunc(r.outputTokens || 0)),
-            Math.max(0, Math.trunc(r.cacheReadTokens || 0)),
-            Math.max(0, Math.trunc(r.cacheCreationTokens || 0)),
-            r.inputCostUsd || "0",
-            r.outputCostUsd || "0",
-            r.cacheReadCostUsd || "0",
-            r.cacheCreationCostUsd || "0",
-            r.totalCostUsd || "0",
-            r.latencyMs != null ? Math.max(0, Math.trunc(r.latencyMs)) : 0,
-            r.firstTokenMs != null ? Math.max(0, Math.trunc(r.firstTokenMs)) : null,
-            r.durationMs != null ? Math.max(0, Math.trunc(r.durationMs)) : null,
-            Math.trunc(r.statusCode ?? 200),
-            Math.trunc(r.createdAt || 0),
-            r.inputTokenSemantics ?? INPUT_TOKEN_SEMANTICS_FRESH,
-            r.requestId,
-            DATA_SOURCE
-          );
+          const info = stmt.run(...spec.extractParams(r));
           updated += Number(info.changes || 0);
         }
         this.db.exec("COMMIT");

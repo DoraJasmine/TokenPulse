@@ -233,7 +233,10 @@ function parseTranscriptFile(file, Decompress, settings) {
         : null;
 
     const rec = emptyRecord("dsh");
-    rec.time = n(obj.time);
+    // `n()` is a bare Number() wrapper: a seconds-precision timestamp became
+    // 1970 and an ISO string became NaN → 0. Every other dsh time in this file
+    // already goes through dshTimeMs (normalizeEpochMs).
+    rec.time = endMs ?? 0;
     rec.nativeId = messageId || null;
     const source = message.source && typeof message.source === "object" ? message.source : {};
     const rawModel = String(source.model || "unknown");

@@ -746,7 +746,12 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       : [...localBuckets, ...peerBucketsByDevice.values()];
 
     const hideKey = (hiddenToolsNow || []).toSorted().join(",");
-    const deviceKey = `${deviceParam === "all" && !peerRecords.length ? "local" : `dev:${deviceParam}:${peerRecords.length}`}|hide:${hideKey}`;
+    // `peerRecords.length` alone is not enough: a manual sync (or an external
+    // writer rewriting usage-summary/*.json) changes peer numbers without
+    // changing the peer count, which left this cache serving the previous
+    // aggregate while the ETag — built from peerCacheSig() — already
+    // advertised new content.
+    const deviceKey = `${deviceParam === "all" && !peerRecords.length ? "local" : `dev:${deviceParam}:${peerRecords.length}:${peerCacheSig()}`}|hide:${hideKey}`;
     const cached = ensureAggregates(collected, deviceKey, aggRecords, tool, selectedBuckets, settingsNow);
     const perRange = cached.perRange;
     const rangeAgg =

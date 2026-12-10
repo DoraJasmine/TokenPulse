@@ -1,4 +1,4 @@
-﻿"use strict";
+"use strict";
 
 const fs = require("fs");
 const os = require("os");
@@ -322,16 +322,22 @@ function parseConversationDb({ file, conversationId, summary, settings, seen, co
       const usageBuf = dataField(metadata, 9);
       if (!usageBuf) continue;
       const idBuf = dataField(usageBuf, 7);
-      if (!idBuf || !idBuf.length) continue;
-      const messageId = textOf(idBuf);
+      // Condensing checkpoints carry usage but no message id, and pass 1's
+      // docstring promises they are priced by their model enum. Requiring the
+      // id here dropped every one of them before the enum lookup ran.
+      const messageId = idBuf && idBuf.length ? textOf(idBuf) : "";
       const createdAtBuf = dataField(metadata, 1);
       const time = createdAtBuf ? timestampMs(createdAtBuf) : 0;
 
       const modelEnum = varintField(usageBuf, 1);
       const name =
-        models.get(messageId) ||
+        (messageId ? models.get(messageId) : null) ||
         (modelEnum != null ? byEnum.get(Number(modelEnum)) : null) ||
         null;
+      // An id-less checkpoint with no enum hit has no identity at all (no
+      // model to price, no dedup key), so it is skipped. Rows that do carry a
+      // message id keep the old "unknown" fallback.
+      if (!name && !messageId) continue;
 
       const inputOther = count(usageBuf, 2);
       const output = count(usageBuf, 3);
@@ -341,7 +347,11 @@ function parseConversationDb({ file, conversationId, summary, settings, seen, co
       // zero placeholder can never swallow a real duplicate below.
       if (inputOther + output + cacheWrite + cacheRead <= 0) continue;
 
-      const dedupKey = messageId;
+      // No message id → dedup on the checkpoint's own identity instead of
+      // collapsing every id-less row onto a single empty key.
+      const dedupKey = messageId
+        ? messageId
+        : `anon:${modelEnum ?? ""}:${time}:${inputOther}:${output}:${cacheWrite}:${cacheRead}`;
       if (seen.has(dedupKey)) continue;
       seen.add(dedupKey);
 
@@ -377,7 +387,7 @@ function parseConversationDb({ file, conversationId, summary, settings, seen, co
             ? timing.firstToken + timing.streaming
             : null;
       }
-      rec.nativeId = messageId;
+      rec.nativeId = messageId || null;
       const cost = costForUsage(rec.modelResolved || rec.model, rec, { settings });
       rec.costCny = cost.total;
       rec.costEstimated = cost.estimated;

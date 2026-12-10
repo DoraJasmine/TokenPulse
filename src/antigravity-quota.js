@@ -38,6 +38,11 @@ function daemonFolder(home = null) {
   if (home) return resolveDaemonRoot(home);
   const appOverride = process.env.ANTIGRAVITY_HOME && process.env.ANTIGRAVITY_HOME.trim();
   if (appOverride) return resolveDaemonRoot(appOverride.trim());
+  // `GEMINI_CLI_HOME` relocates the whole Gemini root and `tool-roots.geminiRoot()`
+  // already honours it, so the tool scanner read sessions from the relocated
+  // tree while the quota probe kept looking in ~/.gemini and found nothing.
+  const cliRoot = process.env.GEMINI_CLI_HOME && process.env.GEMINI_CLI_HOME.trim();
+  if (cliRoot) return path.join(path.resolve(expandHome(cliRoot)), "antigravity", "daemon");
   return path.join(os.homedir(), ".gemini", "antigravity", "daemon");
 }
 

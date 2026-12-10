@@ -153,9 +153,24 @@ function getCapacityHistory(query, root, { collected, peers } = {}) {
     const start = Date.parse(item.calculationStartAt || item.dataRange?.start || "");
     const end = Date.parse(item.calculationEndAt || item.dataRange?.end || "");
     const itemDeviceScope = normalizeDeviceScope(item.deviceScope);
-    const key = `${start}:${end}:${itemDeviceScope}:${item.usageScope || ""}`;
+    const itemProvider = quotaProviderOf(item);
+    const itemAccountKey = item.accountKey ?? "";
+    const itemWindow = item.window ?? "";
+    const itemEstimateKind = item.estimateKind || item.kind || "";
+    // The whole row identity, not just the time range: two entries covering the
+    // same span for different providers/accounts/windows were sharing the first
+    // one's observations.
+    const key = [
+      start,
+      end,
+      itemDeviceScope,
+      item.usageScope || "",
+      itemProvider,
+      itemAccountKey,
+      itemWindow,
+      itemEstimateKind,
+    ].join(":");
     if (!reconstructed.has(key)) {
-      const itemProvider = quotaProviderOf(item);
       const intervalSamples = [...samples.values()].filter((sample) => {
         const time = Date.parse(sample.sampledAt || "");
         return quotaProviderOf(sample) === itemProvider && sample.accountKey === item.accountKey && sample.window === item.window && time >= start && time <= end;

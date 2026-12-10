@@ -361,3 +361,55 @@ test("status reports the conflict so the UI can show the notice", (t) => {
   assert.ok(st.conflictCheckedAt);
   iso.setHome(root);
 });
+
+test("CcSwitchTarget projects UPDATE onto an older schema (bug #10)", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dora-ccs-old-schema-"));
+  isolate(t, root);
+  // Exactly REQUIRED_LOG_COLUMNS: no request_model / pricing_model /
+  // input_token_semantics / cost-breakdown columns. INSERT already projected
+  // onto the live schema; UPDATE used to be a hardcoded 20-column statement
+  // and threw `no such column`, aborting the whole bridge round.
+  const dbPath = path.join(root, "cc-switch.db");
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE proxy_request_logs (
+      request_id TEXT PRIMARY KEY,
+      provider_id TEXT,
+      app_type TEXT,
+      model TEXT,
+      input_tokens INTEGER,
+      output_tokens INTEGER,
+      cache_read_tokens INTEGER,
+      cache_creation_tokens INTEGER,
+      total_cost_usd TEXT,
+      status_code INTEGER,
+      created_at INTEGER,
+      data_source TEXT
+    );
+  `);
+  db.close();
+
+  const target = new bridge.CcSwitchTarget(dbPath);
+  const row = {
+    requestId: "req-1",
+    providerId: "kimi",
+    appType: "kimi",
+    model: "kimi-k2",
+    inputTokens: 100,
+    outputTokens: 10,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    totalCostUsd: "0.001",
+    statusCode: 200,
+    createdAt: Date.now(),
+  };
+  assert.equal(target.insertRows([row]), 1);
+  const updated = { ...row, inputTokens: 250, totalCostUsd: "0.002" };
+  assert.equal(target.updateRows([updated]), 1);
+
+  const check = new DatabaseSync(dbPath);
+  const stored = check.prepare("SELECT input_tokens, total_cost_usd FROM proxy_request_logs WHERE request_id = 'req-1'").get();
+  check.close();
+  assert.equal(Number(stored.input_tokens), 250);
+  assert.equal(stored.total_cost_usd, "0.002");
+});

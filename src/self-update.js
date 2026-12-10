@@ -280,11 +280,46 @@ function findListenersOnPort(port) {
   return [...pids];
 }
 
+/** Command-line signature of our own processes (source, npm install, legacy name). */
+const PROJECT_PROCESS_RE = /server\.js|doramonitor|ai-usage/i;
+
+/**
+ * Read a Windows process command line, or null when the probe is unavailable.
+ *
+ * `netstat -ano` only yields a PID: on Windows the old code killed whatever
+ * listened on the port, so a user running something else on 3847 (or a stale
+ * PID reused after a reboot) got `taskkill /F`ed. The POSIX branch has always
+ * verified `/proc/<pid>/cmdline` first.
+ */
+function windowsCommandLine(pid) {
+  try {
+    const out = execText(
+      "powershell",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `(Get-CimInstance Win32_Process -Filter 'ProcessId=${Number(pid)}').CommandLine`,
+      ],
+      { timeout: 10_000 }
+    );
+    const text = String(out || "").trim();
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+
 function stopServices({ port = DEFAULT_PORT } = {}) {
   const isWin = process.platform === "win32";
   appendLog(`stopping services (port=${port})`);
   if (isWin) {
     for (const pid of findListenersOnPort(port)) {
+      const cmd = windowsCommandLine(pid);
+      if (cmd && !PROJECT_PROCESS_RE.test(cmd)) {
+        appendLog(`skipped pid ${pid} on port ${port} (not a DoraMonitor process)`);
+        continue;
+      }
       try {
         execFileSync("taskkill", ["/F", "/PID", pid], { stdio: "ignore", timeout: 15_000, windowsHide: true });
         appendLog(`stopped web listener pid ${pid}`);
@@ -329,7 +364,7 @@ function stopServices({ port = DEFAULT_PORT } = {}) {
           const cmd = fs.existsSync(`/proc/${pid}/cmdline`)
             ? fs.readFileSync(`/proc/${pid}/cmdline`, "utf8")
             : execText("ps", ["-p", String(pid), "-o", "args="]);
-          if (/server\.js|doramonitor|ai-usage/.test(cmd)) {
+          if (PROJECT_PROCESS_RE.test(cmd)) {
             process.kill(pid, "SIGTERM");
             appendLog(`stopped web listener pid ${pid}`);
           }
