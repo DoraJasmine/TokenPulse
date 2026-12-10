@@ -679,7 +679,11 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
     const deviceKey = `${deviceParam === "all" && !peerRecords.length ? "local" : `dev:${deviceParam}:${peerRecords.length}`}|hide:${hideKey}`;
     const cached = ensureAggregates(collected, deviceKey, aggRecords, tool, selectedBuckets, settingsNow);
     const perRange = cached.perRange;
-    const rangeAgg = perRange[range] || aggregate(aggRecords, range, Date.now(), tool);
+    const rangeAgg =
+      perRange[range] ||
+      aggregate(aggRecords, range, Date.now(), tool, {
+        settings: { fxRate: settingsNow.fxRate, customPrices: settingsNow.customPrices },
+      });
     const heatmap = cached.heatmap;
     const allForTool = perRange.all;
     const rangeTotals = {

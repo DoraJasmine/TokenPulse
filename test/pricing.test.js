@@ -235,6 +235,43 @@ describe("pricing", () => {
     assert.equal(c.estimated, false);
   });
 
+  it("keeps the official cache-write tiers when only the input rate is customised", () => {
+    // Regression: cacheWrite used to be derived from the custom `input`, which
+    // silently overwrote the official 1.25× short tier and the separate long
+    // tier. A user overriding one rate must not re-price the other components.
+    const settings = {
+      fxRate: 7.2,
+      customPrices: [{ model: "claude-sonnet-4-5", currency: "USD", input: 2, cacheHit: null, output: null }],
+    };
+    const short = { inputCacheCreation: 1_000_000, inputCacheCreationShort: 1_000_000, inputCacheCreationLong: 0 };
+    const long = { inputCacheCreation: 1_000_000, inputCacheCreationShort: 0, inputCacheCreationLong: 1_000_000 };
+    const officialShort = costForUsage("claude-sonnet-4-5", short, { settings: { fxRate: 7.2, customPrices: [] } });
+    const customShort = costForUsage("claude-sonnet-4-5", short, { settings });
+    assert.ok(Math.abs(customShort.total - officialShort.total) < 1e-9, "short cache-write tier unchanged");
+    const officialLong = costForUsage("claude-sonnet-4-5", long, { settings: { fxRate: 7.2, customPrices: [] } });
+    const customLong = costForUsage("claude-sonnet-4-5", long, { settings });
+    assert.ok(Math.abs(customLong.total - officialLong.total) < 1e-9, "long cache-write tier unchanged");
+    // The customised input rate itself still applies.
+    const inputOnly = costForUsage("claude-sonnet-4-5", { inputOther: 1_000_000 }, { settings });
+    assert.ok(Math.abs(inputOnly.total - 2 * 7.2) < 1e-9);
+  });
+
+  it("honours an explicit cache-write override on a custom price", () => {
+    const c = costForUsage("claude-sonnet-4-5", {
+      inputCacheCreation: 1_000_000,
+      inputCacheCreationShort: 1_000_000,
+      inputCacheCreationLong: 0,
+    }, {
+      settings: {
+        fxRate: 7.2,
+        customPrices: [
+          { model: "claude-sonnet-4-5", currency: "CNY", input: 1, cacheWrite: 3, cacheWriteLong: 9 },
+        ],
+      },
+    });
+    assert.ok(Math.abs(c.total - 3) < 1e-9);
+  });
+
   it("lists every built-in official price family for the web price table", () => {
     const prices = listPrices({ fxRate: 7.2 });
     const ids = new Set(prices.map((p) => p.id));

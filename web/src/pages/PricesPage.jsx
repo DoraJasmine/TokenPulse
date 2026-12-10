@@ -43,7 +43,15 @@ import { fill } from "@/i18n";
  *   page currency setting (CNY multiplies by the FX rate).
  */
 
-const EMPTY_ROW = { model: "", input: "", cacheHit: "", output: "", currency: "CNY" };
+const EMPTY_ROW = {
+  model: "",
+  input: "",
+  cacheHit: "",
+  cacheWrite: "",
+  cacheWriteLong: "",
+  output: "",
+  currency: "CNY",
+};
 
 function toNum(v) {
   if (v === "" || v === null || v === undefined) return null;
@@ -97,6 +105,8 @@ export function PricesPage({ t, locale, onSaved }) {
           model: x.model || "",
           input: x.input ?? "",
           cacheHit: x.cacheHit ?? "",
+          cacheWrite: x.cacheWrite ?? "",
+          cacheWriteLong: x.cacheWriteLong ?? "",
           output: x.output ?? "",
           currency: x.currency || "CNY",
         }))
@@ -187,12 +197,28 @@ export function PricesPage({ t, locale, onSaved }) {
         if (!model) continue;
         const input = toNum(r.input);
         const cacheHit = toNum(r.cacheHit);
+        const cacheWrite = toNum(r.cacheWrite);
+        const cacheWriteLong = toNum(r.cacheWriteLong);
         const output = toNum(r.output);
-        if (Number.isNaN(input) || Number.isNaN(cacheHit) || Number.isNaN(output)) {
+        if (
+          Number.isNaN(input) ||
+          Number.isNaN(cacheHit) ||
+          Number.isNaN(cacheWrite) ||
+          Number.isNaN(cacheWriteLong) ||
+          Number.isNaN(output)
+        ) {
           throw new Error(`${model}: ${t("invalidPrice")}`);
         }
-        if (input === null && cacheHit === null && output === null) continue;
-        customPrices.push({ model, input, cacheHit, output, currency: r.currency });
+        if (
+          input === null &&
+          cacheHit === null &&
+          cacheWrite === null &&
+          cacheWriteLong === null &&
+          output === null
+        ) {
+          continue;
+        }
+        customPrices.push({ model, input, cacheHit, cacheWrite, cacheWriteLong, output, currency: r.currency });
       }
       await saveSettings({ currency, fxRate: fx, customPrices });
       setSavedNote(true);
@@ -237,6 +263,7 @@ export function PricesPage({ t, locale, onSaved }) {
           model: entry.modelId,
           input: catalogAmount(entry.input, currency, fxRate),
           cacheHit: catalogAmount(entry.cacheRead, currency, fxRate),
+          cacheWrite: catalogAmount(entry.cacheWrite, currency, fxRate),
           output: catalogAmount(entry.output, currency, fxRate),
           currency,
         },
@@ -443,6 +470,7 @@ export function PricesPage({ t, locale, onSaved }) {
                   <TableHead className="w-[130px]">{t("priceCurrency")}</TableHead>
                   <TableHead className="text-right">{t("priceInput")}</TableHead>
                   <TableHead className="text-right">{t("priceCacheHit")}</TableHead>
+                  <TableHead className="text-right">{t("priceCacheWrite")}</TableHead>
                   <TableHead className="text-right">{t("priceOutput")}</TableHead>
                   <TableHead className="w-[60px]"><span className="sr-only">{t("colActions")}</span></TableHead>
                 </TableRow>
@@ -491,6 +519,18 @@ export function PricesPage({ t, locale, onSaved }) {
                         placeholder="—"
                         onChange={(e) => updateRow(idx, "cacheHit", e.target.value)}
                         aria-label={`${t("priceCacheHit")} ${r.model || ""}`}
+                      />
+                    </TableCell>
+                    <TableCell>
+                      <Input
+                        type="number"
+                        step="any"
+                        min="0"
+                        className="text-right"
+                        value={r.cacheWrite}
+                        placeholder="—"
+                        onChange={(e) => updateRow(idx, "cacheWrite", e.target.value)}
+                        aria-label={`${t("priceCacheWrite")} ${r.model || ""}`}
                       />
                     </TableCell>
                     <TableCell>

@@ -277,3 +277,39 @@ test("store.recordsPage: reports start so callers can align a merged window", ()
   assert.strictEqual(page.start, 15);
   assert.strictEqual(page.offset, 15);
 });
+
+test("store.recordsPage: model filter matches the routing name OR the pricing identity (bug #5)", () => {
+  assert.ok(store.open(), "store should open on node-sqlite-capable runtime");
+  const now = Date.now();
+  const ok = store.ingestTool({
+    tool: "dsh",
+    home: tmp,
+    records: [
+      {
+        tool: "dsh",
+        time: now - 60_000,
+        model: "kimi-k2.5-20260127",
+        modelDisplay: "Kimi K2.5",
+        modelResolved: "kimi-k2.5",
+        inputOther: 100,
+        output: 10,
+        inputCacheRead: 0,
+        inputCacheCreation: 0,
+        credits: 0,
+        project: "w",
+        session: "s-routed",
+      },
+    ],
+    events: [],
+    force: true,
+  });
+  assert.ok(ok.ok, `ingest ok: ${ok.error || ""}`);
+  const base = { tool: "dsh", limit: 50, offset: 0 };
+  // The UI builds its dropdown from `modelResolved || model`, so both spellings
+  // must find the row — this used to be an AND against `model` alone and
+  // returned an empty table for every routed model name.
+  assert.strictEqual(store.recordsPage({ ...base, model: "kimi-k2.5" }).total, 1, "resolved name");
+  assert.strictEqual(store.recordsPage({ ...base, model: "kimi-k2.5-20260127" }).total, 1, "routing name");
+  assert.strictEqual(store.recordsPage({ ...base, resolved: "kimi-k2.5" }).total, 1, "explicit resolved filter");
+  assert.strictEqual(store.recordsPage({ ...base, model: "no-such-model" }).total, 0);
+});

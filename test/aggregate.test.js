@@ -165,4 +165,26 @@ describe("aggregate", () => {
     assert.equal(cal.recent.length, 1);
     assert.equal(cal.recent[0].model, "in");
   });
+
+  it("reprices an assumed-cache model at the caller's fxRate", () => {
+    // Regression: the reprice used `skipSettings`, so it billed at the default
+    // 6.67 rate no matter what the caller passed.
+    const now = Date.parse("2026-10-20T02:00:00Z");
+    const big = rec({ time: now, model: "gpt-6-sol", modelResolved: "gpt-6-sol", inputOther: 3_000_000, inputCacheRead: 0, output: 0, costCny: 43.2 });
+    const atDefault = aggregate([big], "all", now, "all", { fxRate: 6.67, customPrices: [] });
+    const at72 = aggregate([big], "all", now, "all", { fxRate: 7.2, customPrices: [] });
+    assert.equal(atDefault.models[0].cacheAssumed, true);
+    assert.ok(Math.abs(at72.totals.costCny - 16.416) < 1e-6, `got ${at72.totals.costCny}`);
+    assert.ok(at72.totals.costCny > atDefault.totals.costCny, "a higher fxRate must cost more");
+  });
+
+  it("never bills credits rows in yuan after assuming a cache split", () => {
+    const now = Date.parse("2026-10-20T02:00:00Z");
+    const credit = rec({ time: now, model: "gpt-6-sol", modelResolved: "gpt-6-sol", inputOther: 3_000_000, inputCacheRead: 0, output: 0, costCny: 0, credits: 500 });
+    const s = aggregate([credit], "all", now, "all", { fxRate: 7.2, customPrices: [] });
+    assert.equal(s.totals.costCny, 0);
+    assert.equal(s.totals.credits, 500);
+    assert.equal(s.models[0].costCny, 0);
+    assert.equal(s.models[0].cacheHitRate, 0.9);
+  });
 });

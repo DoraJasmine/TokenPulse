@@ -109,6 +109,34 @@ function applyAssumedCacheToAggregate({ models, totals, byTool, reprice }) {
       totalTokens: totalTokensOf(m),
     };
     Object.assign(m, applyAssumedCacheSplit(m));
+    // Credits-billed rows carry no CNY cost — the credit count IS the price.
+    // Repricing them would show a credit charge AND a yuan charge for the same
+    // tokens (the double-billing store.js avoids with `credits > 0 ? 0 : …`).
+    if ((m.credits || 0) > 0) {
+      m.cacheHitRate = hitRateOf(m);
+      m.costEstimated = true;
+      const dIO = (m.inputOther || 0) - before.inputOther;
+      const dCR = (m.inputCacheRead || 0) - before.inputCacheRead;
+      if (totals) {
+        totals.inputOther = (totals.inputOther || 0) + dIO;
+        totals.inputCacheRead = (totals.inputCacheRead || 0) + dCR;
+        totals.totalTokens =
+          (totals.inputOther || 0) +
+          (totals.output || 0) +
+          (totals.inputCacheRead || 0) +
+          (totals.inputCacheCreation || 0);
+        totals.cacheHitRate = hitRateOf(totals);
+      }
+      if (byTool && m.tool && byTool.has(m.tool)) {
+        const t = byTool.get(m.tool);
+        t.inputOther = (t.inputOther || 0) + dIO;
+        t.inputCacheRead = (t.inputCacheRead || 0) + dCR;
+        t.totalTokens =
+          (t.inputOther || 0) + (t.output || 0) + (t.inputCacheRead || 0) + (t.inputCacheCreation || 0);
+        t.cacheHitRate = hitRateOf(t);
+      }
+      continue;
+    }
     const priced = reprice(m) || { total: m.costCny || 0 };
     m.costCny = priced.total;
     if (priced.priceId) m.priceId = priced.priceId;

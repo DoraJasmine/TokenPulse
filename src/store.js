@@ -595,7 +595,7 @@ function hitRateOf(t) {
  *  column the resolved filter matches — "pricing_key" for the legacy table.
  *  `sinceMs` filters record time (epoch ms) for rolling windows (e.g. 24h);
  *  only valid against usage_records — legacy rows must be skipped. */
-const { parseListParam, sqlIn } = require("./list-filter");
+const { parseListParam, sqlIn, sqlModelMatch } = require("./list-filter");
 
 function filterSql({ tool, workspace, model, resolved, startDay, endDay, sinceMs, untilMs, resolvedColumn = "model_resolved" }) {
   const where = [];
@@ -620,12 +620,7 @@ function filterSql({ tool, workspace, model, resolved, startDay, endDay, sinceMs
   sqlIn("workspace_key", parseListParam(workspace), where, params);
   // Model filter matches routing name OR pricing identity so merged multi-tool
   // rows stay complete when the UI stores either model or modelResolved.
-  const modelList = parseListParam(model);
-  if (modelList && modelList.length) {
-    const ph = modelList.map(() => "?").join(", ");
-    where.push(`(model IN (${ph}) OR ${resolvedColumn} IN (${ph}))`);
-    params.push(...modelList, ...modelList);
-  }
+  sqlModelMatch("model", resolvedColumn, parseListParam(model), where, params);
   sqlIn(resolvedColumn, parseListParam(resolved), where, params);
   return { where, params };
 }
@@ -1173,7 +1168,9 @@ function recordsPage({
     params.push(toMs);
   }
   sqlIn("workspace_key", parseListParam(workspace), where, params);
-  sqlIn("model", parseListParam(model), where, params);
+  // Same OR semantics as filterSql(): the UI picks `modelResolved || model`, so
+  // an AND here would blank the request log for every routed model name.
+  sqlModelMatch("model", "model_resolved", parseListParam(model), where, params);
   sqlIn("model_resolved", parseListParam(resolved), where, params);
   const whereSql = where.length ? "WHERE " + where.join(" AND ") : "";
   const total = db.prepare(`SELECT COUNT(*) AS n FROM usage_records ${whereSql}`).get(...params).n;

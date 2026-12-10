@@ -5,12 +5,29 @@ const { applyAssumedCacheToAggregate } = require("./assumed-cache");
 const { matchesToolFilter } = require("./tool-visibility");
 
 /**
+ * Normalise the two pricing-option shapes callers use — `{ settings }` from the
+ * record paths and `{ fxRate, customPrices }` from the bucket path — into the
+ * `costForUsage` options so an assumed-cache reprice always bills at the
+ * caller's rates. Returns `{ skipSettings: true }` when the caller supplied
+ * neither, which keeps the "read config from disk" behaviour for those paths.
+ */
+function repriceOptions(options = {}) {
+  if (options.settings) return { settings: options.settings };
+  if (options.fxRate != null || Array.isArray(options.customPrices)) {
+    return { settings: { fxRate: options.fxRate, customPrices: options.customPrices } };
+  }
+  return { skipSettings: true };
+}
+
+/**
  * Build dashboard stats for a period.
  * ranges: today | 7d | 30d | all
  * tool: "all", a tool id, or comma-separated ids.
+ * options: `{ settings }` (record paths) or `{ fxRate, customPrices }` (bucket
+ *   path) — needed so the assumed-cache reprice bills at the same rates as
+ *   every other cost in this result. Omit both to read config from disk.
  */
-
-function aggregate(records, range = "30d", nowMs = Date.now(), tool = "all") {
+function aggregate(records, range = "30d", nowMs = Date.now(), tool = "all", options = {}) {
   const scoped = tool === "all" || !tool ? records : records.filter((r) => matchesToolFilter(tool, r.tool));
   const filtered = filterByRange(scoped, range, nowMs);
   const totals = emptyTotals();
@@ -86,7 +103,10 @@ function aggregate(records, range = "30d", nowMs = Date.now(), tool = "all") {
   applyAssumedCacheToAggregate({
     models,
     totals,
-    reprice: (m) => costForUsage(m.modelResolved || m.model, m, { skipSettings: true }),
+    // Repricing must use the caller's fxRate/customPrices. `skipSettings: true`
+    // dropped both, so every assumed-cache model was billed at the default FX
+    // rate and at official prices even when the user had custom ones.
+    reprice: (m) => costForUsage(m.modelResolved || m.model, m, repriceOptions(options)),
   });
   for (const m of models) {
     if (m.cacheAssumed) m.cacheHitRate = hitRate(m);
@@ -351,11 +371,11 @@ function dayKey(ms) {
   return `${y}-${m}-${day}`;
 }
 
-function summaryAllRanges(records, nowMs = Date.now(), tool = "all") {
+function summaryAllRanges(records, nowMs = Date.now(), tool = "all", options = {}) {
   const ranges = ["today", "7d", "30d", "all"];
   const out = {};
   for (const r of ranges) {
-    out[r] = aggregate(records, r, nowMs, tool);
+    out[r] = aggregate(records, r, nowMs, tool, options);
   }
   return out;
 }
@@ -730,7 +750,7 @@ function aggregateFromBuckets(buckets, options = {}) {
   applyAssumedCacheToAggregate({
     models,
     totals,
-    reprice: (m) => costForUsage(m.modelResolved || m.model, m, { skipSettings: true }),
+    reprice: (m) => costForUsage(m.modelResolved || m.model, m, repriceOptions({ fxRate, customPrices })),
   });
   for (const m of models) {
     if (m.cacheAssumed) m.cacheHitRate = hitRate(m);

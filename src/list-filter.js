@@ -33,6 +33,22 @@ function matchesList(list, value) {
 }
 
 /**
+ * Push a model filter that matches the routing name OR the pricing identity.
+ *
+ * The UI builds its model dropdown from `modelResolved || model`, so a selected
+ * value may be either. Matching only one column would blank the request log for
+ * every model whose routing name differs from its pricing name (kimi-k2.5-x →
+ * kimi-k2.5, merged multi-tool rows, …). Both `filterSql` and `recordsPage`
+ * must use this so the totals and the detail list never disagree.
+ */
+function sqlModelMatch(modelColumn, resolvedColumn, values, where, params) {
+  if (!values || !values.length) return;
+  const ph = values.map(() => "?").join(",");
+  where.push(`(${modelColumn} IN (${ph}) OR ${resolvedColumn} IN (${ph}))`);
+  params.push(...values, ...values);
+}
+
+/**
  * device query param → local inclusion + peer filter for mergePeerUsage.
  * @returns {{ includeLocal: boolean, peerDevice: "all"|string|string[]|null }}
  *   peerDevice null = do not merge peers; "all" = all peers; string|string[] = filter.
@@ -53,6 +69,7 @@ function resolveDeviceScope(deviceParam) {
 module.exports = {
   parseListParam,
   sqlIn,
+  sqlModelMatch,
   matchesList,
   resolveDeviceScope,
 };

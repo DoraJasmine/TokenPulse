@@ -1537,6 +1537,8 @@ function matchCustomPrice(modelName, customPrices, fxRate, fallbackPrice = FALLB
   const input = customComponentCny(best.input, best.currency, fx);
   const cacheHit = customComponentCny(best.cacheHit, best.currency, fx);
   const output = customComponentCny(best.output, best.currency, fx);
+  const cacheWrite = customComponentCny(best.cacheWrite, best.currency, fx);
+  const cacheWriteLong = customComponentCny(best.cacheWriteLong, best.currency, fx);
   // Missing components inherit the matched official row.  This matters for
   // DeepSeek: a user may override just one rate while its other components
   // still need the model's time-of-use price rather than Kimi's fallback.
@@ -1546,8 +1548,14 @@ function matchCustomPrice(modelName, customPrices, fxRate, fallbackPrice = FALLB
     input: input ?? fallbackPrice.input,
     cacheHit: cacheHit ?? fallbackPrice.cacheHit,
     output: output ?? fallbackPrice.output,
-    cacheWrite: input ?? fallbackPrice.cacheWrite ?? fallbackPrice.input,
-    cacheWriteLong: fallbackPrice.cacheWriteLong == null ? null : input ?? fallbackPrice.cacheWriteLong,
+    // A cache-write rate is its own component (typically 1.25× input, and the
+    // long tier is separate again). Deriving it from `input` overrode the
+    // official row and under-billed cache writes by 1.9–3× whenever the user
+    // customised only the input rate.
+    cacheWrite: cacheWrite ?? fallbackPrice.cacheWrite ?? input ?? fallbackPrice.input,
+    cacheWriteLong:
+      cacheWriteLong ??
+      (fallbackPrice.cacheWriteLong == null ? null : fallbackPrice.cacheWriteLong),
     context: null,
     estimated: usesFallback && !!fallbackPrice.estimated,
     custom: true,
@@ -1583,8 +1591,14 @@ function costCacheCreation(usage, price) {
  * aggregate.js and store.js both consume this; pricing changes never touch
  * aggregation code and vice versa. Cell token counts are integers; result
  * is the internal CNY ledger currency.
+ *
+ * A cell carrying credits was billed in credits, not yuan: the credit count IS
+ * the price, so its CNY cost is zero. Charging both showed a credit charge plus
+ * a yuan charge for the same tokens (store.recordsPage already applied this rule
+ * per row; putting it here makes every cell path agree).
  */
 function cellCostCny(cell, price) {
+  if ((cell.credits || 0) > 0) return 0;
   return (
     ((cell.i || 0) / 1e6) * price.input +
     ((cell.cr || 0) / 1e6) * price.cacheHit +

@@ -267,10 +267,23 @@ function sanitizeSettings(raw) {
         input: posNum(p.input),
         cacheHit: posNum(p.cacheHit),
         output: posNum(p.output),
+        // Cache-write tiers are independent rates (≈1.25× input for the short
+        // tier; the long tier is separate again). Dropping them here forced
+        // pricing.js to derive them from `input`.
+        cacheWrite: posNum(p.cacheWrite),
+        cacheWriteLong: posNum(p.cacheWriteLong),
         currency: p.currency === "USD" ? "USD" : "CNY",
         label: String(p.label || "").trim().slice(0, 120),
       };
-      if (entry.input === null && entry.cacheHit === null && entry.output === null) continue;
+      if (
+        entry.input === null &&
+        entry.cacheHit === null &&
+        entry.output === null &&
+        entry.cacheWrite === null &&
+        entry.cacheWriteLong === null
+      ) {
+        continue;
+      }
       out.customPrices.push(entry);
     }
   }

@@ -9,6 +9,7 @@ const {
   applyAssumedCacheSplit,
   rewriteCellAssumedCache,
   assumedCacheModelKeys,
+  applyAssumedCacheToAggregate,
 } = require("../src/assumed-cache");
 
 describe("assumed-cache", () => {
@@ -77,5 +78,32 @@ describe("assumed-cache", () => {
     assert.equal(keys.has("dsh\0kimi-k3"), true);
     assert.equal(keys.has("kimi-code\0k3.1-pro"), false);
     assert.equal(keys.has("dsh\0tiny"), false);
+  });
+
+  it("reprices assumed-cache rows through the caller's reprice callback", () => {
+    const models = [{ model: "m", tool: "dsh", inputOther: 3_000_000, output: 0, inputCacheRead: 0, inputCacheCreation: 0, costCny: 1, credits: 0 }];
+    const totals = { ...models[0] };
+    applyAssumedCacheToAggregate({ models, totals, reprice: () => ({ total: 42 }) });
+    assert.equal(models[0].costCny, 42);
+    assert.equal(totals.costCny, 42);
+    assert.equal(models[0].cacheAssumed, true);
+    assert.equal(models[0].cacheHitRate, ASSUMED_CACHE_HIT);
+  });
+
+  it("never re-prices a credits-billed row into yuan", () => {
+    // The credit count IS the price for these rows; repricing added a yuan
+    // charge on top of the credits (double billing).
+    const models = [{ model: "m", tool: "dsh", inputOther: 3_000_000, output: 0, inputCacheRead: 0, inputCacheCreation: 0, costCny: 0, credits: 500 }];
+    const totals = { ...models[0] };
+    let called = false;
+    applyAssumedCacheToAggregate({ models, totals, reprice: () => { called = true; return { total: 99 }; } });
+    assert.equal(called, false, "reprice must not run for credit rows");
+    assert.equal(models[0].costCny, 0);
+    assert.equal(models[0].credits, 500);
+    assert.equal(models[0].cacheHitRate, ASSUMED_CACHE_HIT);
+    // Token split still applies so the cache-hit rate stays truthful.
+    assert.equal(models[0].inputCacheRead, Math.round(3_000_000 * ASSUMED_CACHE_HIT));
+    assert.equal(totals.inputCacheRead, models[0].inputCacheRead);
+    assert.equal(totals.totalTokens, 3_000_000);
   });
 });

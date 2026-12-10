@@ -39,8 +39,9 @@ function ensureAggregates(collected, key, records, tool, buckets, settings) {
   if (hit) return hit;
   let data;
   if (BUCKETS_DISABLED || !Array.isArray(buckets) || buckets.length === 0) {
+    const pricing = { fxRate: settings?.fxRate, customPrices: settings?.customPrices };
     data = {
-      perRange: summaryAllRanges(records, Date.now(), tool),
+      perRange: summaryAllRanges(records, Date.now(), tool, { settings: pricing }),
       heatmap: buildHeatmap(records, Date.now(), 53, tool),
       toolEvents: null,
     };
