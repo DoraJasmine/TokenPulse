@@ -1,0 +1,153 @@
+﻿use std::borrow::Cow;
+use std::convert::Infallible;
+use std::net::SocketAddrV4;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::Json;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Path, Request, State};
+use axum::http::StatusCode;
+use axum::http::header::{self, HeaderValue};
+use axum::http::uri::Authority;
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use futures_util::stream::{self, Stream, StreamExt};
+use rust_embed::RustEmbed;
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+
+use crate::usage::{self, UsageState};
+
+#[derive(RustEmbed)]
+#[folder = "../../frontend/dist/"]
+struct Frontend;
+
+pub(super) struct AppState {
+    pub usage: UsageState,
+    shutdown: CancellationToken,
+}
+
+pub(super) fn router(
+    address: SocketAddrV4,
+    shutdown: CancellationToken,
+    usage: UsageState,
+) -> Router {
+    Router::new()
+        .route("/", get(|| async { serve_file("index.html") }))
+        .route("/assets/{*path}", get(asset))
+        .route("/api/health", get(health))
+        .route("/api/events", get(events))
+        .route("/api/usage/meta", get(usage::meta))
+        .route("/api/usage/query", get(usage::query))
+        .route("/api/usage/records", get(usage::records))
+        .with_state(Arc::new(AppState { usage, shutdown }))
+        .layer(middleware::from_fn_with_state(address, loopback_only))
+}
+
+async fn loopback_only(
+    State(address): State<SocketAddrV4>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<Authority>().ok());
+    let is_local = |authority: &Authority| {
+        authority.host() == "127.0.0.1" && authority.port_u16().unwrap_or(80) == address.port()
+    };
+    if !host.as_ref().is_some_and(is_local) || !request.uri().authority().is_none_or(is_local) {
+        return (
+            StatusCode::MISDIRECTED_REQUEST,
+            "Use the server's loopback URL",
+        )
+            .into_response();
+    }
+
+    let api = request.uri().path().starts_with("/api/");
+    let mut response = next.run(request).await;
+    if api && !response.headers().contains_key(header::CACHE_CONTROL) {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        ),
+    );
+    response
+}
+
+async fn asset(Path(path): Path<String>) -> Response {
+    serve_file(&format!("assets/{path}"))
+}
+
+fn serve_file(path: &str) -> Response {
+    let Some(file) = Frontend::get(path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
+    let content_type = mime_guess::from_path(path).first_or_octet_stream();
+    let body = match file.data {
+        Cow::Borrowed(data) => Bytes::from_static(data),
+        Cow::Owned(data) => Bytes::from(data),
+    };
+    ([(header::CONTENT_TYPE, content_type.as_ref())], body).into_response()
+}
+
+async fn health() -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "ok": true,
+            "mode": "single-process",
+            "pid": std::process::id(),
+        })),
+    )
+}
+
+async fn events(
+    State(state): State<Arc<AppState>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let mut updates = state.usage.subscribe();
+    let revision = updates.borrow_and_update().revision.clone();
+    let hello = live_event("hello", &revision);
+    let changed = stream::unfold(
+        (updates, revision),
+        |(mut updates, mut revision)| async move {
+            loop {
+                updates.changed().await.ok()?;
+                let next = updates.borrow_and_update().revision.clone();
+                if next != revision {
+                    revision = next;
+                    return Some((
+                        Ok(live_event("usage-updated", &revision)),
+                        (updates, revision),
+                    ));
+                }
+            }
+        },
+    );
+    let stream = stream::iter([Ok(hello)])
+        .chain(changed)
+        .take_until(state.shutdown.clone().cancelled_owned());
+
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(25)))
+}
+
+fn live_event(name: &'static str, revision: &str) -> Event {
+    let at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    Event::default()
+        .event(name)
+        .data(json!({ "revision": revision, "at": at }).to_string())
+}

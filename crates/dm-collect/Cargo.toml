@@ -1,0 +1,23 @@
+﻿[package]
+name = "dm-collect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+dm-core.workspace = true
+percent-encoding = "2"
+regex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+walkdir = "2"
+zstd = "0.13"
+
+[lints]
+workspace = true
