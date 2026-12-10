@@ -59,7 +59,7 @@ import { useLiveEvents } from "@/lib/use-live-events";
 import { cn } from "@/lib/utils";
 import { UpdateDialog } from "@/components/insights/UpdateDialog";
 import { normalizeRange } from "@/lib/time-range";
-import { loadFilterPrefs, patchFilterPrefs, subscribeFilterPrefs, toApiList } from "@/lib/filter-prefs";
+import { loadFilterPrefs, mergeFilterPrefs, patchFilterPrefs, subscribeFilterPrefs, toApiList } from "@/lib/filter-prefs";
 import { readFilterParams, syncFilterParamsToUrl } from "@/lib/url-filters";
 import {
   buildUsageQueryParams,
@@ -142,10 +142,13 @@ export default function App() {
   const nextTheme = theme === "dark" ? "light" : theme === "light" ? "system" : "dark";
   const nextThemeLabelKey = THEME_OPTIONS.find((o) => o.value === nextTheme).labelKey;
   const [home, setHome] = useState(() => localStorage.getItem("kcd_home") || "");
+  // Deriving initial state from URL params must stay side-effect free: a
+  // setItem + dispatchEvent inside a useState initializer runs during render
+  // (twice under StrictMode) and notifies subscribers mid-render.
   const [filterPrefs, setFilterPrefs] = useState(() => {
     const stored = loadFilterPrefs();
     const fromUrl = readFilterParams();
-    return fromUrl ? patchFilterPrefs(fromUrl) : stored;
+    return fromUrl ? mergeFilterPrefs(fromUrl, stored) : stored;
   });
   const range = filterPrefs.range || "all";
   const customFrom = filterPrefs.customFrom ?? null;

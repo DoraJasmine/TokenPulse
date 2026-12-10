@@ -607,16 +607,25 @@ export function UsageInsightsPage({
         }) || t("rangeCustom")
       : t(rangeLabelKey);
 
+  // A ticker so "scanned N seconds ago" keeps counting up. Without it the memo
+  // only re-ran when scannedAt or t changed and the label froze at the value
+  // captured on mount.
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
   const scannedAgo = useMemo(() => {
     const at = Number(data?.scannedAt) || 0;
     if (!at) return "—";
-    const secs = Math.max(0, Math.round((Date.now() - at) / 1000));
+    const secs = Math.max(0, Math.round((nowTick - at) / 1000));
     if (secs < 60) return t("scannedAgoSec", {}).replace("{s}", String(secs));
     const mins = Math.round(secs / 60);
     if (mins < 60) return t("scannedAgoMin").replace("{m}", String(mins));
     const hrs = Math.round(mins / 60);
     return t("scannedAgoHour").replace("{h}", String(hrs));
-  }, [data?.scannedAt, t]);
+  }, [data?.scannedAt, nowTick, t]);
 
   const modelOptions = useMemo(() => {
     const set = new Set();

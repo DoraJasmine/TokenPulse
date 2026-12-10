@@ -113,6 +113,26 @@ describe("config-store", () => {
     assert.deepEqual(view.models.find((m) => m.alias === "kimi/kimi-k3").capabilities, ["tool_use", "image_in"]);
   });
 
+  it("masks secrets inside [secondary_model] too (bug #25)", () => {
+    writeToml(`${BASE_TOML}
+[secondary_model]
+model = "kimi/kimi-k3"
+api_key = "sk-secondary-secret"
+
+[secondary_model.env]
+ANTHROPIC_AUTH_TOKEN = "sk-env-secret"
+`);
+    const view = getConfigView(tmp);
+    const json = JSON.stringify(view);
+    assert.ok(!json.includes("sk-secondary-secret"), "secondary api_key must not leak");
+    assert.ok(!json.includes("sk-env-secret"), "secondary env values must not leak");
+    assert.equal(view.secondaryModel.model, "kimi/kimi-k3");
+    assert.equal(view.secondaryModel.api_key, undefined);
+    assert.equal(view.secondaryModel.env, undefined);
+    assert.equal(view.secondaryModel.has_api_key, true);
+    assert.deepEqual(view.secondaryModel.env_keys, ["ANTHROPIC_AUTH_TOKEN"]);
+  });
+
   it("writes backup before save", () => {
     writeToml(BASE_TOML);
     saveProvider(tmp, { id: "xai", type: "openai" });

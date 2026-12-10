@@ -85,6 +85,24 @@ test("reset and pending coverage do not contaminate estimates", () => {
   assert.ok(estimated.targets.every((target) => target.confidence === "insufficient"));
 });
 
+test("a reset is detected when only one side carries resetsAt (bug #24)", () => {
+  const t0 = Date.parse("2026-10-30T10:00:00Z");
+  // Same window boundary, but the snapshots disagree on resetsAt presence.
+  // Requiring both sides to be truthy used to stitch the two windows together.
+  const samples = [
+    { provider: "openai", window: "session", sampledAt: new Date(t0).toISOString(), usedPercent: 40, resetsAt: "a" },
+    { provider: "openai", window: "session", sampledAt: new Date(t0 + 60000).toISOString(), usedPercent: 45, resetsAt: null },
+    { provider: "openai", window: "session", sampledAt: new Date(t0 + 120000).toISOString(), usedPercent: 50, resetsAt: undefined },
+    { provider: "openai", window: "session", sampledAt: new Date(t0 + 180000).toISOString(), usedPercent: 55 },
+  ];
+  const records = [1, 2, 3, 4].map((i) => record("gpt-6", { time: t0 + i * 60000 - 1000 }));
+  const intervals = buildIntervals({ samples, records, provider: "openai", window: "session" });
+  // "a" -> null is a reset, so no interval spans it. null/undefined are the
+  // same value (both normalize to null), so those three do form intervals.
+  assert.equal(intervals.length, 2);
+  assert.ok(intervals.every((iv) => iv.dp === 5));
+});
+
 test("component fit converts 85/90/95/98 percent cache targets", () => {
   const intervals = [0.8, 0.82, 0.85, 0.88, 0.9, 0.92, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99].map(syntheticInterval);
   const result = estimateWindow(intervals, { now: Date.parse("2026-10-02T00:00:00Z") });

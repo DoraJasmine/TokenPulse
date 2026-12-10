@@ -93,7 +93,11 @@ function buildIntervals({ samples, records, provider, window, usageScope = "all-
       anchor = sample;
       continue;
     }
-    const resetChanged = anchor.resetsAt && sample.resetsAt && anchor.resetsAt !== sample.resetsAt;
+    // Must match the sampler's reset detection (quota-sampler.js: `(anchor.resetsAt
+    // || null) !== (sample.resetsAt || null)`). Requiring both sides to be
+    // truthy skipped resets whenever either snapshot lacked resetsAt, which
+    // stitched two windows together and inflated the estimated capacity.
+    const resetChanged = (anchor.resetsAt || null) !== (sample.resetsAt || null);
     if (resetChanged || sample.usedPercent < anchor.usedPercent) {
       anchor = sample;
       continue;

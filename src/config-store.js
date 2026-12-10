@@ -292,9 +292,17 @@ function getConfigView(home) {
   models.sort((a, b) => a.alias.localeCompare(b.alias));
   providers.sort((a, b) => a.id.localeCompare(b.id));
 
+  // maskEntry is required here too: [secondary_model] can carry api_key/env
+  // patch fields, and spreading the raw doc leaked them to the view API that
+  // promises secrets are never returned.
   const secondaryModel =
     isPlainObject(doc.secondary_model) && Object.keys(doc.secondary_model).length > 0
-      ? { ...doc.secondary_model }
+      ? {
+          ...maskEntry(doc.secondary_model),
+          has_api_key:
+            typeof doc.secondary_model.api_key === "string" && doc.secondary_model.api_key !== "",
+          env_keys: isPlainObject(doc.secondary_model.env) ? Object.keys(doc.secondary_model.env) : [],
+        }
       : null;
 
   return {

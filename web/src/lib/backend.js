@@ -439,6 +439,9 @@ let sessionPeersCache = null;
 export function invalidateSessionCache() {
   sessionListCache.clear();
   sessionSourcesCache = null;
+  // fetchSessionPeers caches for 60 s too; leaving it stale kept a removed
+  // peer in the session device list long after `sessions-updated`.
+  sessionPeersCache = null;
 }
 
 /** GET /api/sessions/sources — available session tools */

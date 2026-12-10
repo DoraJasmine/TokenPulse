@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ProviderMark } from "@/components/usage/ProviderMark";
 import { fetchUsageRecords } from "@/lib/backend";
 import { rangeBounds } from "@/lib/time-range";
-import { fmtCredits, fmtInt, fmtMoney, fmtPct, fmtSpeed, fmtTime, fmtTokens, fmtTtft } from "@/format";
+import { fmtCredits, fmtInt, fmtMoney, fmtPct, fmtSpeed, fmtTime, fmtTokens, fmtTtft, hitRateOf } from "@/format";
 import { fill } from "@/i18n";
 import { modelLabel } from "@/lib/labels";
 import { isTtftApprox, showCacheAssumed, showRequestsUnknown } from "@/lib/cursor-notes";
@@ -285,7 +285,7 @@ export function InsightTables({
                           </TableCell>
                           <TableCell className="text-right num">{fmtTokens(r.inputOther)}</TableCell>
                           <TableCell className="text-right num">{fmtTokens(r.output)}</TableCell>
-                          <TableCell className="text-right num">{fmtTokens(r.inputCacheRead)}</TableCell>
+                          <TableCell className="text-right num">{fmtPct(hitRateOf(r))}</TableCell>
                           <TableCell className="text-right num">{fmtSpeed(speed)}</TableCell>
                           <TableCell
                             className="text-right num"

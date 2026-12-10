@@ -409,7 +409,9 @@ export default function SessionsPage({ t, locale, settings, onBackToList, onOpen
     setActiveMatchIdx(0);
     setCopiedResume(false);
     writeDetailUrl(row, device);
-    loadDetail(row, device);
+    // No loadDetail() here: the effect above fires on the view/detailRow
+    // change and owns the fetch. Calling it here too sent two preview
+    // requests per open (and let the slower one overwrite the newer result).
   };
 
   const backToList = () => {

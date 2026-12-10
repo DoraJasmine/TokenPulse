@@ -120,8 +120,14 @@ export function loadFilterPrefs() {
   return merged;
 }
 
-export function patchFilterPrefs(partial) {
-  const next = { ...loadFilterPrefs(), ...partial, version: PREFS_VERSION };
+/**
+ * Pure merge: apply `partial` over `base` and normalise, WITHOUT touching
+ * localStorage or dispatching the change event. Callers that only need the
+ * resulting value (e.g. deriving initial state from URL params during render)
+ * must use this instead of patchFilterPrefs().
+ */
+export function mergeFilterPrefs(partial, base = loadFilterPrefs()) {
+  const next = { ...base, ...partial, version: PREFS_VERSION };
   if (partial.range != null) next.range = normalizeRange(partial.range, next.range);
   if (partial.tools != null) next.tools = asStringArray(partial.tools);
   if (partial.devices != null) next.devices = asStringArray(partial.devices);
@@ -140,6 +146,11 @@ export function patchFilterPrefs(partial) {
   if (partial.customLiveEnd !== undefined) next.customLiveEnd = Boolean(partial.customLiveEnd);
   // 没有有效起点的 custom 不成立：回落到 7d，避免出现「自定义」但无区间的状态。
   if (next.range === "custom" && next.customFrom == null) next.range = DEFAULTS.range;
+  return next;
+}
+
+export function patchFilterPrefs(partial) {
+  const next = mergeFilterPrefs(partial);
   try {
     localStorage.setItem(FILTER_PREFS_KEY, JSON.stringify(next));
   } catch {

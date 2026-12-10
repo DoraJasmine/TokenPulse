@@ -42,6 +42,19 @@ export function fmtPct(n) {
   return ((Number(n) || 0) * 100).toFixed(1) + "%";
 }
 
+/**
+ * Cache hit rate for a usage row: cache reads over all input tokens.
+ * Rows from /api/usage/records carry the token buckets but not a precomputed
+ * rate, so callers that show a percentage must derive it (matching
+ * aggregate.js hitRate()).
+ */
+export function hitRateOf(row) {
+  if (!row) return 0;
+  const denom = (row.inputOther || 0) + (row.inputCacheRead || 0) + (row.inputCacheCreation || 0);
+  if (denom > 0) return (row.inputCacheRead || 0) / denom;
+  return typeof row.cacheHitRate === "number" ? row.cacheHitRate : 0;
+}
+
 export function fmtTime(ms, locale = "en") {
   if (!ms) return "—";
   return new Date(ms).toLocaleString(locale === "zh" ? "zh-CN" : "en-US", {

@@ -198,18 +198,33 @@ test("history can select the newest estimate meeting a minimum confidence score"
   assert.equal(page.history[0].fullWindowTokens, 3_000_000);
 });
 
-test("an old algorithm version cannot reuse a fresh persisted cache", () => {
+test("cache version stays consistent with the key that stores it (bug #23)", () => {
   const { ALGORITHM_VERSION } = require("../src/quota-estimator");
   const root = tmpRoot();
   const now = Date.now();
   const options = { provider: "openai", accountKey: "openai:test", usageScope: "all-clients", root, calculation: { trigger: "scheduled" }, algorithmVersion: ALGORITHM_VERSION };
+
+  // A compute() that stamps its own (stale) version must not leave an entry
+  // that can never be hit: the key already carries the caller's version, so
+  // the stored copy has to carry the same one.
   let calls = 0;
   getOrComputeCapacity({ ...options, now, compute: () => ({ ...capacity(now, 1_000_000), algorithmVersion: ALGORITHM_VERSION - 1 }) });
   const result = getOrComputeCapacity({ ...options, now: now + 1000, compute: () => { calls += 1; return capacity(now + 1000, 1_100_000); } });
-  assert.equal(calls, 1);
+  assert.equal(calls, 0, "the entry must be usable, not dead on arrival");
   assert.equal(result.algorithmVersion, ALGORITHM_VERSION);
-  getOrComputeCapacity({ ...options, now: now + 2000, compute: () => { calls += 1; return capacity(now + 2000, 1_200_000); } });
-  assert.equal(calls, 1);
+  assert.equal(result.targets[0].fullWindowTokens, 1_000_000);
+
+  // A real algorithm bump still invalidates: the version is part of the key.
+  calls = 0;
+  const bumped = getOrComputeCapacity({
+    ...options,
+    algorithmVersion: ALGORITHM_VERSION + 1,
+    now: now + 2000,
+    compute: () => { calls += 1; return capacity(now + 2000, 1_200_000); },
+  });
+  assert.equal(calls, 1, "a new algorithm version must not reuse the old entry");
+  assert.equal(bumped.algorithmVersion, ALGORITHM_VERSION + 1);
+  assert.equal(bumped.targets[0].fullWindowTokens, 1_200_000);
 });
 
 test("unchanged scheduled targets do not append empty history batches", () => {

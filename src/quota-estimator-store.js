@@ -252,7 +252,11 @@ function getOrComputeCapacity({ provider, accountKey, usageScope, deviceScope = 
   }
 
   const computed = compute();
-  const capacity = { ...computed, algorithmVersion: computed.algorithmVersion || algorithmVersion };
+  // The cache key embeds `algorithmVersion` and the hit test compares it
+  // against `cached.algorithmVersion`. Letting `computed` override it meant a
+  // stale producer could store a different version than the key it landed
+  // under, so the entry either never hit or hit with the wrong algorithm.
+  const capacity = { ...computed, algorithmVersion };
   const next = loadState(root);
   const previousByTarget = new Map();
   if (calculation) {

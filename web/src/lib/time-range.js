@@ -133,7 +133,9 @@ export function rangeBounds(range, nowMs = Date.now(), dayFilter = null, customR
   if (dayFilter && /^\d{4}-\d{2}-\d{2}$/.test(dayFilter)) {
     const [y, m, day] = dayFilter.split("-").map(Number);
     const dayStart = new Date(y, m - 1, day, 0, 0, 0, 0).getTime();
-    const dayEnd = dayStart + DAY_MS;
+    // Next local midnight, not dayStart + 24h: on DST boundaries the local day
+    // is 23 or 25 hours long and a fixed DAY_MS offset lands an hour off.
+    const dayEnd = new Date(y, m - 1, day + 1, 0, 0, 0, 0).getTime();
     return {
       from: Math.max(from, dayStart),
       to: Math.min(end, dayEnd),
