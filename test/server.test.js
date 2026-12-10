@@ -262,3 +262,69 @@ test("remote callers are refused on local-only and config-writing endpoints (bug
   const home = require("node:os").homedir();
   assert.equal(homeQueryAllowed(require("node:path").join(home, ".kimi-code"), local), true);
 });
+
+test("oversized and malformed bodies answer 413/400 instead of resetting the socket (bug #17)", async (t) => {
+  const server = createServer(null);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const blob = "x".repeat(1_500_000);
+
+  // Endpoints that wrap readBody in their own catch used to leak a 500 (or a
+  // connection reset before the fix); the body limit is a client error.
+  for (const pathname of ["/api/settings", "/api/workspace-aliases", "/api/config/providers"]) {
+    const res = await fetch(`${base}${pathname}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ blob }),
+    });
+    assert.equal(res.status, 413, `${pathname} returned ${res.status}`);
+    assert.equal((await res.json()).error, "body_too_large");
+  }
+
+  // A truncated body must not read as a server fault either.
+  const badJson = await fetch(`${base}/api/sessions/archive`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{oops",
+  });
+  assert.equal(badJson.status, 400);
+  assert.equal((await badJson.json()).error, "invalid_json");
+});
+
+test("/api/summary rejects an unknown range instead of answering today's numbers (bug #19)", async (t) => {
+  const server = createServer(null);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  const bad = await fetch(`${base}/api/summary?range=foobar`);
+  assert.equal(bad.status, 400);
+  const body = await bad.json();
+  assert.equal(body.error, "invalid_range");
+  assert.equal(body.range, "foobar");
+
+  // Known ranges keep working (14d/24h are not in the cached four).
+  for (const range of ["today", "24h", "7d", "14d", "30d", "all"]) {
+    const ok = await fetch(`${base}/api/summary?range=${range}`);
+    assert.equal(ok.status, 200, `range=${range} returned ${ok.status}`);
+  }
+});
+
+test("GET /api/catalog does not announce a config change (bug #18)", async (t) => {
+  const server = createServer(null);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const { computeRevision } = require("../src/server");
+
+  // A read must leave the revision untouched — it used to go through
+  // runConfig, which bumped settingsSeq and broadcast config-updated.
+  const before = computeRevision();
+  const res = await fetch(`${base}/api/catalog`);
+  assert.equal(res.status, 200);
+  assert.equal(computeRevision(), before);
+});

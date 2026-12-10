@@ -44,7 +44,10 @@ function parseArgs(argv) {
     else if (a === "--plan-price") opts.planPrice = Number(argv[++i]);
     else if (a === "--currency") opts.currencySymbol = argv[++i];
     else if (a === "--range") opts.range = argv[++i];
-    else if (a === "--interval") opts.interval = Math.max(5, Number(argv[++i]) || 30);
+    else if (a === "--interval") {
+      opts.interval = Math.max(5, Number(argv[++i]) || 30);
+      opts.intervalExplicit = true;
+    }
     else if (a === "--status-file") opts.statusFile = argv[++i];
     else if (a === "--help" || a === "-h") opts.help = true;
   }
@@ -265,7 +268,9 @@ function runDaemon(opts) {
   let lastBridgeRun = 0;
   const maybeSync = () => {
     const syncCfg = loadSettings().sync || {};
-    const syncEvery = Math.max(60, Number(syncCfg.syncInterval) || 300) * 1000;
+    // settings.js accepts syncInterval >= 30; clamping to 60 here silently
+    // doubled the cadence the user configured.
+    const syncEvery = Math.max(30, Number(syncCfg.syncInterval) || 300) * 1000;
     if (!syncCfg.enabled) return;
     if (Date.now() - lastSync < syncEvery) return;
     lastSync = Date.now();
@@ -345,10 +350,12 @@ function runDaemon(opts) {
   };
   setInterval(maybeBridge, 30_000);
 
-  // Local usage scan cadence (scan.interval, default 30s): a 5s scheduler
-  // re-reads the setting each beat, so changes on the settings page apply
-  // without a daemon restart. The collect call itself is incremental
-  // (stamp probe + 15s TTL cache), so short intervals stay cheap.
+  // Local usage scan cadence. `--interval` (documented as the daemon interval
+  // and echoed in the banner) used to be parsed and then ignored entirely —
+  // settings.scan.interval always won. An explicit flag now takes precedence;
+  // otherwise the 5s scheduler re-reads the setting each beat so changes on
+  // the settings page apply without a daemon restart. The collect call itself
+  // is incremental (stamp probe + 15s TTL cache), so short intervals stay cheap.
   let lastTickAt = Date.now();
   setInterval(() => {
     let scanEvery = 30;
@@ -357,12 +364,15 @@ function runDaemon(opts) {
     } catch {
       /* keep default cadence when settings are unreadable */
     }
+    if (opts.intervalExplicit) scanEvery = opts.interval;
     if (Date.now() - lastTickAt >= scanEvery * 1000) {
       lastTickAt = Date.now();
       tick();
     }
   }, 5000);
-  console.log(`DoraMonitor daemon: pid ${process.pid}，每 ${opts.interval}s 写入 ${target}；每 60s 采样额度并检查同步设置`);
+  console.log(
+    `DoraMonitor daemon: pid ${process.pid}，每 ${opts.intervalExplicit ? opts.interval : "scan.interval"}s 写入 ${target}；每 60s 采样额度并检查同步设置`
+  );
 }
 
 /** Stop a running daemon via its pid file. Returns exit code. */

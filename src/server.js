@@ -250,6 +250,12 @@ function sensitiveWriteGate(req, url) {
 /** Range filter keys allowed on /api/summary. */
 const TOOL_IDS = () => listTools().map((t) => t.id);
 
+/**
+ * Ranges /api/summary actually understands. `14d`/`24h` are served by the
+ * on-demand aggregate() path; the four cached ones come from summaryAllRanges.
+ */
+const SUMMARY_RANGES = new Set(["today", "24h", "7d", "14d", "30d", "90d", "all"]);
+
 function json(res, status, body) {
   const data = JSON.stringify(body);
   res.writeHead(status, {
@@ -420,16 +426,24 @@ function readBody(req, limit = 1_000_000) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let overflowed = false;
     req.on("data", (c) => {
+      if (overflowed) return; // keep draining so the socket stays writable
       size += c.length;
       if (size > limit) {
+        overflowed = true;
+        chunks.length = 0;
+        // `req.destroy()` used to run here, which tore down the socket before
+        // the caller could answer — the client saw a connection reset instead
+        // of a 413. Drain the remainder and let the handler respond.
+        req.resume();
         reject(Object.assign(new Error("body too large"), { code: "body_too_large" }));
-        req.destroy();
         return;
       }
       chunks.push(c);
     });
     req.on("end", () => {
+      if (overflowed) return;
       const raw = Buffer.concat(chunks).toString("utf8");
       if (!raw) return resolve({});
       try {
@@ -442,8 +456,21 @@ function readBody(req, limit = 1_000_000) {
   });
 }
 
+/**
+ * Status for readBody failures. Every endpoint that awaits readBody() inside
+ * its own try/catch would otherwise report a 500 for what is a client mistake;
+ * keep the mapping in one place.
+ */
+function bodyErrorStatus(code) {
+  if (code === "body_too_large") return 413;
+  if (code === "invalid_json") return 400;
+  return 0;
+}
+
 function mapSessionError(err) {
   const code = err && err.code;
+  const bodyStatus = bodyErrorStatus(code);
+  if (bodyStatus) return bodyStatus;
   if (code === "not_found") return 404;
   if (code === "invalid_workspace" || code === "invalid_session" || code === "path_escape") {
     return 400;
@@ -455,6 +482,8 @@ function mapSessionError(err) {
 /** Map a ConfigError/catalog error code to an HTTP status. */
 function mapConfigError(err) {
   const code = err && err.code;
+  const bodyStatus = bodyErrorStatus(code);
+  if (bodyStatus) return bodyStatus;
   if (code === "not_found") return 404;
   if (code === "no_models") return 422;
   if (code === "invalid_toml" || code === "read_failed" || code === "write_failed" || code === "catalog_missing") {
@@ -683,6 +712,14 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/summary") {
+    const rangeParam = url.searchParams.get("range");
+    // Validate before collecting: an unknown range used to fall through to
+    // rangeStart()'s `days = 0` default and silently answer today's numbers,
+    // which reads as a real result for a typo'd or stale client request.
+    if (rangeParam && !SUMMARY_RANGES.has(rangeParam)) {
+      return json(res, 400, { error: "invalid_range", range: rangeParam });
+    }
+    const range = rangeParam || "30d";
     const force = url.searchParams.get("refresh") === "1";
     const collected = force ? await collectSingleFlight() : collect();
     if (!collected.tools.length) {
@@ -693,7 +730,6 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         message: "No AI tool data directories found",
       });
     }
-    const range = url.searchParams.get("range") || "30d";
     const toolParam = url.searchParams.get("tool") || "all";
 
     // Device dimension: local records carry device:"local" from the scan;
@@ -1392,8 +1428,11 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       const saved = saveSettings({ ...settings, workspaceAliases: aliases });
       return json(res, 200, { aliases: saved.workspaceAliases || {} });
     } catch (err) {
-      return json(res, 400, {
-        error: "invalid_alias",
+      // A malformed or oversized body is a client error; keep 413/400 exact
+      // instead of folding everything into the endpoint's own 400 code.
+      const status = bodyErrorStatus(err && err.code) || 400;
+      return json(res, status, {
+        error: status === 413 ? "body_too_large" : "invalid_alias",
         message: String((err && err.message) || err),
       });
     }
@@ -1485,8 +1524,9 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       }
       return json(res, 200, view);
     } catch (err) {
-      return json(res, 400, {
-        error: "invalid_settings",
+      const status = bodyErrorStatus(err && err.code) || 400;
+      return json(res, status, {
+        error: status === 413 ? "body_too_large" : "invalid_settings",
         message: String((err && err.message) || err),
       });
     }
@@ -1535,7 +1575,11 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       const result = await runToolCalibration({ tool, body, cliHome });
       return json(res, 200, result);
     } catch (error) {
-      return json(res, error.status || 500, { error: error.code || "calibration_failed", message: error.message, ...(error.details || {}) });
+      return json(res, bodyErrorStatus(error && error.code) || error.status || 500, {
+        error: error.code || "calibration_failed",
+        message: error.message,
+        ...(error.details || {}),
+      });
     }
   }
 
@@ -2307,15 +2351,23 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
   }
 
   if (url.pathname === "/api/catalog" && req.method === "GET") {
-    return runConfig(res, async () => {
+    // Read-only: this used to go through runConfig, which bumps settingsSeq and
+    // emits `config-updated` — every catalog read made the whole UI think the
+    // config had changed and refetch it.
+    try {
       const force = url.searchParams.get("refresh") === "1";
       const data = await fetchCatalogOrBuiltIn({ force });
-      return {
+      return json(res, 200, {
         source: data.source,
         fetchedAt: data.fetchedAt,
         providers: data.providers.map((p) => ({ ...p, models: catalogProviderModels(p) })),
-      };
-    });
+      });
+    } catch (err) {
+      return json(res, mapConfigError(err), {
+        error: (err && err.code) || "error",
+        message: String((err && err.message) || err),
+      });
+    }
   }
 
   if (url.pathname === "/api/catalog/import" && req.method === "POST") {
@@ -2356,8 +2408,14 @@ function createServer(cliHome, bindHost = DEFAULT_HOST) {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     if (url.pathname.startsWith("/api/")) {
       Promise.resolve(handleApi(req, res, url, cliHome, bindHost)).catch((err) => {
-        res.writeHead(500, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: String(err.message || err) }));
+        // Body problems are client errors, not server faults: a 500 here hid
+        // the real cause (and, before the readBody fix, the socket was already
+        // gone so the client saw a reset instead of any status).
+        const code = err && err.code;
+        const status = code === "body_too_large" ? 413 : code === "invalid_json" ? 400 : 500;
+        if (res.headersSent || res.writableEnded) return;
+        res.writeHead(status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: code || String(err.message || err) }));
       });
       return;
     }
@@ -2540,8 +2598,14 @@ function startWorkerScheduler({ home, statusFile, deferToDaemon, onEvent }) {
     },
     triggerScan(force = false) {
       const p = sendRpc("trigger-scan", { force: Boolean(force) });
-      if (p) return p;
-      return force && !stopped ? collectSingleFlight().catch(() => null) : Promise.resolve(null);
+      if (!p) return force && !stopped ? collectSingleFlight().catch(() => null) : Promise.resolve(null);
+      // sendRpc resolves null on its 60 s timeout, which callers (e.g.
+      // /api/usage/meta?refresh=1) cannot distinguish from "scan finished".
+      // Fall back to an in-process scan so the refresh actually happens.
+      return p.then((result) => {
+        if (result !== null) return result;
+        return force && !stopped ? collectSingleFlight().catch(() => null) : null;
+      });
     },
     triggerSync(force = true) {
       return sendRpc("trigger-sync", { force: force !== false }) || Promise.resolve(null);
@@ -2657,6 +2721,7 @@ module.exports = {
   sensitiveWriteGate,
   homeQueryAllowed,
   settingsView,
+  computeRevision,
   DEFAULT_HOST,
   mergePeerUsage,
   mergePeerWorkspaces,

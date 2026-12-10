@@ -92,7 +92,9 @@ function startSchedulerLoop({
     } catch {
       return Promise.resolve(null);
     }
-    const syncEvery = Math.max(60, Number(syncCfg.syncInterval) || 300) * 1000;
+    // settings.js accepts syncInterval >= 30; clamping to 60 here silently
+    // doubled the cadence the user configured.
+    const syncEvery = Math.max(30, Number(syncCfg.syncInterval) || 300) * 1000;
     if (!syncCfg.enabled) return Promise.resolve(null);
     if (!force && lastSync && Date.now() - lastSync < syncEvery) return Promise.resolve(null);
     lastSync = Date.now();
