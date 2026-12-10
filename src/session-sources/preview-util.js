@@ -30,13 +30,7 @@ function resolvePreviewCaps(options = {}) {
   return { full: false, maxMessages, maxChars: PREVIEW_MAX_CHARS };
 }
 
-function looksLikeSecret(text) {
-  if (!text || typeof text !== "string") return false;
-  if (/sk-[a-zA-Z0-9]{20,}/.test(text)) return true;
-  if (/Bearer\s+[A-Za-z0-9\-._~+/]+=*/i.test(text)) return true;
-  if (/-----BEGIN (?:RSA |EC )?PRIVATE KEY-----/.test(text)) return true;
-  return false;
-}
+const { looksLikeSecret, REDACTED } = require("../redact");
 
 function clipText(s, max = PREVIEW_MAX_CHARS) {
   let t = String(s || "")
@@ -48,7 +42,7 @@ function clipText(s, max = PREVIEW_MAX_CHARS) {
 
 function sanitizeText(text, maxChars = PREVIEW_MAX_CHARS) {
   const clipped = clipText(text, maxChars);
-  if (looksLikeSecret(clipped)) return "[redacted: possible secret content]";
+  if (looksLikeSecret(clipped)) return REDACTED;
   return clipped;
 }
 

@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { sessionsRoot } = require("./paths");
 const { cleanUserPromptText } = require("./session-sources/meta-util");
+const { looksLikeSecret, REDACTED } = require("./redact");
 
 const ARCHIVE_DIR = ".kcd-archive";
 const SESSION_RE = /^session_[0-9a-fA-F-]{8,}$/;
@@ -501,12 +502,6 @@ function normalizePreviewText(s) {
     .trim();
 }
 
-function looksLikeSecret(raw) {
-  return /api[_-]?key|sk-[a-zA-Z0-9]{12,}|BEGIN (RSA |OPENSSH )?PRIVATE KEY/i.test(
-    raw
-  );
-}
-
 function pushPreviewMessage(messages, msg, maxChars = PREVIEW_MAX_CHARS) {
   if (!msg || !msg.text || !String(msg.text).trim()) return;
   const norm = normalizePreviewText(msg.text);
@@ -537,7 +532,7 @@ function flushAssistantStep(messages, bucket, maxChars = PREVIEW_MAX_CHARS) {
     role: "assistant",
     time: bucket.time || null,
     text: looksLikeSecret(text)
-      ? "[redacted: possible secret content]"
+      ? REDACTED
       : text,
   }, maxChars);
 }
@@ -666,7 +661,7 @@ function getSessionPreview(home, workspaceId, sessionId, statusHint, options = {
           role,
           time: obj.time || null,
           text: looksLikeSecret(cleaned)
-            ? "[redacted: possible secret content]"
+            ? REDACTED
             : cleaned,
         }, maxChars);
         return false;
@@ -682,7 +677,7 @@ function getSessionPreview(home, workspaceId, sessionId, statusHint, options = {
           role: "user",
           time: obj.time || null,
           text: looksLikeSecret(cleaned)
-            ? "[redacted: possible secret content]"
+            ? REDACTED
             : cleaned,
         }, maxChars);
         return false;

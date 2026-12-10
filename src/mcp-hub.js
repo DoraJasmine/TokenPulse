@@ -23,6 +23,19 @@ const {
 } = require("./mcp/adapters");
 const { discoverProjectRoots } = require("./project-discovery");
 const { readGeminiPluginStates, isDisabledOrBuiltinPlugin } = require("./tool-roots");
+const { looksLikeSecret } = require("./redact");
+
+/**
+ * Flag names whose value is a credential — `--api-key`, `--token`, `-k`, …
+ * Only the flag form is matched, so a positional argument that happens to be
+ * the word "key" is left alone.
+ */
+const SECRET_ARG_RE =
+  /^--?(?:api[_-]?key|apikey|key|token|access[_-]?token|auth[_-]?token|secret|client[_-]?secret|password|passwd|pass|pwd|credential|credentials|bearer|authorization|sig|signature|session[_-]?token)$/i;
+
+/** Query parameters that carry a credential in an MCP server URL. */
+const SECRET_PARAM_RE =
+  /^(?:api[_-]?key|apikey|key|token|access[_-]?token|auth|authorization|secret|client[_-]?secret|password|passwd|sig|signature)$/i;
 
 const HUB_VERSION = 1;
 
@@ -647,6 +660,47 @@ function createHub(options = {}) {
     return { perServer, ...list() };
   }
 
+  /**
+   * Redact a CLI argument that carries a secret.
+   *
+   * stdio MCP servers routinely take credentials as flags —
+   * `npx -y some-server --api-key sk-live…` — and the old sanitizer only
+   * masked `env`/`headers`, so those keys travelled to every paired device
+   * through the sync manifest. Handles `--flag value`, `--flag=value` and
+   * `-p value`; the value is replaced with `***` and the flag name kept so
+   * the peer can still see which credential it must supply locally.
+   */
+  function redactArg(arg, next) {
+    const s = String(arg);
+    const inline = /^(--?[A-Za-z0-9][A-Za-z0-9_.-]*)=(.+)$/.exec(s);
+    if (inline) {
+      return SECRET_ARG_RE.test(inline[1]) ? `${inline[1]}=***` : s;
+    }
+    if (SECRET_ARG_RE.test(s) && next != null && !String(next).startsWith("-")) {
+      return { arg: s, consumedNext: true };
+    }
+    return s;
+  }
+
+  /** Strip userinfo and credential-bearing query params from a server URL. */
+  function redactUrl(raw) {
+    let u;
+    try {
+      u = new URL(String(raw));
+    } catch {
+      // Unparseable — if it looks secret-bearing, drop the whole value.
+      return looksLikeSecret(String(raw)) ? "***" : raw;
+    }
+    if (u.username || u.password) {
+      u.username = "***";
+      u.password = "";
+    }
+    for (const key of [...u.searchParams.keys()]) {
+      if (SECRET_PARAM_RE.test(key)) u.searchParams.set(key, "***");
+    }
+    return u.toString();
+  }
+
   function sanitizeServer(server) {
     const spec = { ...server.server };
     const out = {
@@ -666,6 +720,32 @@ function createHub(options = {}) {
       const keys = Object.keys(out.server.headers);
       out.server.headers = Object.fromEntries(keys.map((k) => [k, "***"]));
       out.server.hasHeaders = keys.length > 0;
+    }
+    if (Array.isArray(out.server.args)) {
+      const masked = [];
+      let redacted = false;
+      for (let i = 0; i < out.server.args.length; i += 1) {
+        const arg = out.server.args[i];
+        const res = redactArg(arg, out.server.args[i + 1]);
+        if (res && typeof res === "object") {
+          masked.push(res.arg, "***");
+          i += 1;
+          redacted = true;
+        } else {
+          if (res !== String(arg)) redacted = true;
+          masked.push(res);
+        }
+      }
+      out.server.args = masked;
+      if (redacted) out.server.hasArgs = true;
+    }
+    if (typeof out.server.url === "string" && out.server.url) {
+      out.server.url = redactUrl(out.server.url);
+    }
+    for (const key of ["serverUrl", "httpUrl"]) {
+      if (typeof out.server[key] === "string" && out.server[key]) {
+        out.server[key] = redactUrl(out.server[key]);
+      }
     }
     return out;
   }

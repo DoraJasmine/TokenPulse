@@ -230,3 +230,35 @@ test("POST /api/mcp/check returns structured connectivity results", async (t) =>
   const body = await res.json();
   assert.equal(typeof body.results, "object");
 });
+
+test("remote callers are refused on local-only and config-writing endpoints (bug #6)", async (t) => {
+  const { sensitiveWriteGate, homeQueryAllowed } = require("../src/server");
+  const remote = { method: "POST", socket: { remoteAddress: "192.168.1.50" }, headers: {} };
+  const local = { method: "POST", socket: { remoteAddress: "127.0.0.1" }, headers: {} };
+
+  // /api/update/apply spawns git reset --hard — remote must never reach it.
+  const update = sensitiveWriteGate(remote, new URL("http://x/api/update/apply"));
+  assert.equal(update.status, 403);
+  assert.equal(update.error, "local_only");
+  assert.equal(sensitiveWriteGate(local, new URL("http://x/api/update/apply")), null);
+
+  // Settings / config.toml writes go through authorizeConfigWrite. The exact
+  // code depends on the caller's saved settings (401 when the session node is
+  // on and the token is missing, 403 when remote config writes are off) — both
+  // are a refusal, which is what matters here.
+  for (const pathname of ["/api/settings", "/api/config/providers", "/api/config-manifest/apply"]) {
+    const gate = sensitiveWriteGate(remote, new URL(`http://x${pathname}`));
+    assert.ok(gate, `${pathname} must be gated for remote callers`);
+    assert.ok([401, 403].includes(gate.status), `${pathname} returned ${gate.status}`);
+  }
+
+  // Reads stay open — only state-changing methods are gated.
+  assert.equal(sensitiveWriteGate({ ...remote, method: "GET" }, new URL("http://x/api/settings")), null);
+
+  // `?home=` must not escape the user's profile.
+  const outside = process.platform === "win32" ? "C:\\Windows" : "/etc";
+  assert.equal(homeQueryAllowed(outside, local), false);
+  assert.equal(homeQueryAllowed(outside, remote), false);
+  const home = require("node:os").homedir();
+  assert.equal(homeQueryAllowed(require("node:path").join(home, ".kimi-code"), local), true);
+});

@@ -639,3 +639,51 @@ test("cursor (Grok Build) adapter merges ~/.grok/config.toml + ~/.cursor/mcp.jso
   assert.equal(/\[mcp_servers\.shared\]/.test(grokTomlRemoved), false);
   assert.equal(cursorJsonRemoved.mcpServers.shared, undefined);
 });
+
+test("manifest redacts credentials in args and url, not just env/headers (bug #7)", () => {
+  const root = tmpRoot();
+  const hub = createHub({
+    hubPath: path.join(root, "mcp-hub.json"),
+    claudeDir: path.join(root, ".claude"),
+    claudeJsonPath: path.join(root, ".claude.json"),
+    kimiHome: path.join(root, ".kimi-code"),
+    dshHome: path.join(root, ".dsh"),
+    ompAgentDir: path.join(root, ".omp", "agent"),
+    zcodeHome: path.join(root, ".zcode"),
+    antigravityHome: path.join(root, ".gemini", "antigravity"),
+    cursorHome: path.join(root, ".cursor"),
+    geminiDir: path.join(root, ".gemini"),
+    geminiSettingsPath: path.join(root, ".gemini", "settings.json"),
+    codexHome: path.join(root, ".codex"),
+  });
+
+  hub.upsert({
+    id: "stdio-secret",
+    name: "stdio-secret",
+    server: {
+      type: "stdio",
+      command: "npx",
+      args: ["-y", "some-mcp", "--api-key", "sk-liveSECRET123", "--port", "8080", "--token=abc123"],
+    },
+    apps: {},
+  });
+  hub.upsert({
+    id: "http-secret",
+    name: "http-secret",
+    server: { type: "http", url: "https://user:pw@example.com/mcp?api_key=SECRET&x=1" },
+    apps: {},
+  });
+
+  const manifest = hub.sanitizeForSync();
+  const blob = JSON.stringify(manifest.servers);
+  for (const secret of ["sk-liveSECRET123", "abc123", "SECRET", "pw"]) {
+    assert.equal(blob.includes(secret), false, `manifest must not leak ${secret}`);
+  }
+
+  const stdio = manifest.servers.find((s) => s.id === "stdio-secret");
+  assert.deepEqual(stdio.server.args, ["-y", "some-mcp", "--api-key", "***", "--port", "8080", "--token=***"]);
+  assert.equal(stdio.server.hasArgs, true);
+  const http = manifest.servers.find((s) => s.id === "http-secret");
+  assert.match(http.server.url, /api_key=\*\*\*/);
+  assert.equal(http.server.url.includes("pw"), false);
+});

@@ -321,8 +321,15 @@ function saveSettings(raw) {
   const data = sanitizeSettings(raw);
   fs.mkdirSync(configDir(), { recursive: true });
   const tmp = `${configPath()}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
+  // This file holds API keys, the session-node token, WebDAV credentials and
+  // the workspace secret. 0600 matches config-store.js; without it a default
+  // umask 022 leaves it world-readable for every other local user.
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: "utf8", mode: 0o600 });
   fs.renameSync(tmp, configPath());
+  // `mode` only applies when the file is created — tighten an existing one.
+  try {
+    fs.chmodSync(configPath(), 0o600);
+  } catch {}
   cache = { path: configPath(), mtimeMs: fs.statSync(configPath()).mtimeMs, data };
   return data;
 }

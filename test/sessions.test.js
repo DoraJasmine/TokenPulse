@@ -254,3 +254,39 @@ describe("sessions manager", () => {
     assert.equal(full.messages[94].text, "message #94");
   });
 });
+
+describe("shared secret detector (bug #8)", () => {
+  const { looksLikeSecret } = require("../src/redact");
+  const { sanitizeText } = require("../src/session-sources/preview-util");
+
+  it("flags the credential formats the sessions.js regex used to miss", () => {
+    const missed = [
+      "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+      "AKIAIOSFODNN7EXAMPLE",
+      "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      "sk-proj-abcdefghijklmnopqrstuvwxyz",
+      "sk-ant-api03-abcdefghijklmnopqrstuvwxyz",
+      "-----BEGIN EC PRIVATE KEY-----",
+      "AIzaSyA1234567890abcdefghijklmnopqrstu",
+      "xoxb-123456789012-abcdefghijkl",
+    ];
+    for (const text of missed) {
+      assert.equal(looksLikeSecret(text), true, `must flag: ${text}`);
+    }
+  });
+
+  it("keeps ordinary prose and bare identifiers unflagged", () => {
+    for (const text of [
+      "the parser now handles cache-write tiers",
+      "see src/aggregate.js for the reprice path",
+      "key: value pairs are fine when the value is short",
+    ]) {
+      assert.equal(looksLikeSecret(text), false, `must not flag: ${text}`);
+    }
+  });
+
+  it("both preview paths redact through the same detector", () => {
+    assert.match(sanitizeText("Bearer abcdefghijklmnop.qrstuvwxyz"), /redacted/);
+    assert.equal(sanitizeText("a normal assistant reply"), "a normal assistant reply");
+  });
+});

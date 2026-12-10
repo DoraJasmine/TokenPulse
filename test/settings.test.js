@@ -160,3 +160,32 @@ test("sync.privacy defaults to full sync and sanitizes invalid workspaceMode", (
     "none"
   );
 });
+
+test("saveSettings writes the config file 0600 (it holds API keys and tokens)", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { saveSettings, loadSettings } = require("../src/settings");
+  const prevHome = process.env.USERPROFILE;
+  const prevUnix = process.env.HOME;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dora-settings-mode-"));
+  process.env.USERPROFILE = tmp;
+  process.env.HOME = tmp;
+  try {
+    const saved = saveSettings({ kimiApiKey: "sk-secret-value" });
+    assert.equal(saved.kimiApiKey, "sk-secret-value");
+    const file = path.join(tmp, ".doramonitor", "config.json");
+    assert.ok(fs.existsSync(file), "config.json must be written under the overridden home");
+    if (process.platform !== "win32") {
+      const mode = fs.statSync(file).mode & 0o777;
+      assert.equal(mode, 0o600, `expected 0600, got ${mode.toString(8)}`);
+    }
+    assert.equal(loadSettings().kimiApiKey, "sk-secret-value");
+  } finally {
+    if (prevHome === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevHome;
+    if (prevUnix === undefined) delete process.env.HOME;
+    else process.env.HOME = prevUnix;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

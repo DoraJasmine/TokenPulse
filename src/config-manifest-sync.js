@@ -542,6 +542,29 @@ function applyPeerManifest(peerManifest, { confirm = false } = {}) {
         }
         if (!Object.keys(spec.headers).length) delete spec.headers;
       }
+      // Same rule for credential flags: `--api-key ***` must not overwrite the
+      // local value (it would break the server on the next apply).
+      if (Array.isArray(spec.args)) {
+        const kept = [];
+        for (let i = 0; i < spec.args.length; i += 1) {
+          const arg = spec.args[i];
+          const next = spec.args[i + 1];
+          if (next === "***") {
+            i += 1; // drop the flag and its placeholder
+            continue;
+          }
+          if (typeof arg === "string" && arg.endsWith("=***")) continue;
+          kept.push(arg);
+        }
+        spec.args = kept;
+      }
+      if (typeof spec.url === "string" && spec.url.includes("***")) {
+        // A partially redacted URL is unusable — fall back to the local one.
+        delete spec.url;
+      }
+      for (const key of ["serverUrl", "httpUrl"]) {
+        if (typeof spec[key] === "string" && spec[key].includes("***")) delete spec[key];
+      }
       const existing = mcpHub.list().servers.find((s) => s.id === server.id);
       const merged = {
         id: server.id,

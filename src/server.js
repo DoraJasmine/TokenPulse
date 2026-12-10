@@ -183,6 +183,70 @@ function getHome(queryHome, cliHome) {
   return resolveKimiHome(null);
 }
 
+/**
+ * `?home=<path>` used to be passed straight to `resolveKimiHome`, so
+ * `GET /api/config?home=C:\Windows` read any `config.toml` on the box and
+ * `/api/config/providers` wrote one there. Restrict it to a loopback caller
+ * and to a directory inside the user's own profile (or a known Kimi home).
+ */
+function homeQueryAllowed(raw, req) {
+  if (!isLocalCaller(req)) return false;
+  const resolved = resolveKimiHome(raw);
+  const roots = new Set([os.homedir(), ...defaultCandidates()].map((p) => path.resolve(p)));
+  for (const root of roots) {
+    if (resolved === root) return true;
+    if (resolved.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) return true;
+  }
+  return false;
+}
+
+/**
+ * Endpoints a non-loopback caller must never reach.
+ *
+ * `requestAllowed` only checks Host and (for browsers) Origin — a plain HTTP
+ * client simply omits Origin, so these were remotely callable once the user
+ * followed the documented `--host` option. `/api/update/apply` runs
+ * git reset --hard and restarts the service; the rest rewrite local state.
+ */
+const LOCAL_ONLY_PATHS = new Set([
+  "/api/update/apply",
+  "/api/workspace-aliases",
+  "/api/sync",
+  "/api/sync/cancel",
+  "/api/ccswitch",
+]);
+
+/** Paths that rewrite config.toml / settings / MCP manifests. */
+function isConfigWritePath(pathname) {
+  return (
+    pathname === "/api/settings" ||
+    pathname === "/api/config-manifest/apply" ||
+    pathname === "/api/config-manifest/sync" ||
+    pathname === "/api/catalog/import" ||
+    pathname.startsWith("/api/config/")
+  );
+}
+
+/**
+ * Source-address gate for state-changing requests.
+ * Returns null when allowed, else `{ status, error }`.
+ */
+function sensitiveWriteGate(req, url) {
+  if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return null;
+  if (LOCAL_ONLY_PATHS.has(url.pathname)) {
+    return isLocalCaller(req) ? null : { status: 403, error: "local_only" };
+  }
+  if (isConfigWritePath(url.pathname)) {
+    // Local callers always pass — `authorizeConfigWrite` alone would break
+    // config writes whenever the user turns the session node off. Remote
+    // callers need allowRemoteConfigWrite + a matching token.
+    if (isLocalCaller(req)) return null;
+    const gate = authorizeConfigWrite(req, loadSettings());
+    return gate.ok ? null : { status: gate.status, error: gate.error };
+  }
+  return null;
+}
+
 /** Range filter keys allowed on /api/summary. */
 const TOOL_IDS = () => listTools().map((t) => t.id);
 
@@ -527,7 +591,13 @@ function sendNotFoundPage(res) {
 }
 
 async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
-  const home = getHome(url.searchParams.get("home"), cliHome);
+  const gate = sensitiveWriteGate(req, url);
+  if (gate) return json(res, gate.status, { error: gate.error });
+  const rawHome = url.searchParams.get("home");
+  if (rawHome && !homeQueryAllowed(rawHome, req)) {
+    return json(res, 403, { error: "home_not_allowed" });
+  }
+  const home = getHome(rawHome, cliHome);
 
   if (url.pathname === "/api/health") {
     return json(res, 200, {
@@ -2579,6 +2649,8 @@ module.exports = {
   parseArgs,
   urlHost,
   requestAllowed,
+  sensitiveWriteGate,
+  homeQueryAllowed,
   settingsView,
   DEFAULT_HOST,
   mergePeerUsage,
