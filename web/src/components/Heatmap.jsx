@@ -145,7 +145,10 @@ export function Heatmap({
     if (!el || typeof ResizeObserver === "undefined") return undefined;
     const ro = new ResizeObserver((entries) => {
       const r = entries[0]?.contentRect;
-      if (r && r.width > 0 && r.height > 0) setBox({ w: r.width, h: r.height });
+      if (!r || r.width <= 0 || r.height <= 0) return;
+      // 尺寸没变就不写新对象：格子大小由这个盒子算出来，再触发一次观察回调
+      // 只会多一轮无谓重渲染。
+      setBox((prev) => (prev && prev.w === r.width && prev.h === r.height ? prev : { w: r.width, h: r.height }));
     });
     ro.observe(el);
     return () => ro.disconnect();

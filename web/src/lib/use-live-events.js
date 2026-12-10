@@ -15,6 +15,11 @@ const INVALIDATE = {
  * Subscribe to GET /api/events. EventSource reconnects on its own.
  * The banner state flips to "reconnecting" only after the socket has been
  * down for 3 seconds, so a brief blip stays quiet.
+ *
+ * While the tab is hidden, update events only mark queries as stale instead of
+ * refetching: every visited page stays mounted, so a background tab would
+ * otherwise keep re-rendering large payloads for hours and grow until the
+ * window stops responding. Everything queued is invalidated once on return.
  */
 export function useLiveEvents() {
   const [connectionState, setConnectionState] = useState("connected");
@@ -25,6 +30,32 @@ export function useLiveEvents() {
     let everConnected = false;
     let downSince = 0;
     let closed = false;
+    let queuedKeys = null;
+
+    const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+    const invalidate = (keys) => {
+      if (keys === "all") {
+        queryClient.invalidateQueries({ refetchType: "active" });
+        return;
+      }
+      for (const queryKey of keys) {
+        queryClient.invalidateQueries({ queryKey, refetchType: "active" });
+      }
+    };
+    const invalidateOrQueue = (keys) => {
+      if (!isHidden()) {
+        invalidate(keys);
+        return;
+      }
+      if (keys === "all") queuedKeys = "all";
+      else if (queuedKeys !== "all") queuedKeys = queuedKeys ? [...new Set([...queuedKeys, ...keys])] : [...keys];
+    };
+    const flushQueued = () => {
+      if (isHidden() || !queuedKeys) return;
+      const keys = queuedKeys;
+      queuedKeys = null;
+      invalidate(keys);
+    };
 
     const applyHello = (raw) => {
       if (closed) return;
@@ -37,7 +68,7 @@ export function useLiveEvents() {
         next = null;
       }
       if (everConnected && revision && next && next !== revision) {
-        queryClient.invalidateQueries({ refetchType: "active" });
+        invalidateOrQueue("all");
       }
       everConnected = true;
       revision = next || revision;
@@ -58,9 +89,7 @@ export function useLiveEvents() {
         es.addEventListener(name, () => {
           if (closed) return;
           if (name === "sessions-updated") invalidateSessionCache();
-          for (const queryKey of keys) {
-            queryClient.invalidateQueries({ queryKey, refetchType: "active" });
-          }
+          invalidateOrQueue(keys);
         });
       }
       es.onerror = () => {
@@ -69,6 +98,7 @@ export function useLiveEvents() {
     };
 
     connect();
+    document.addEventListener("visibilitychange", flushQueued);
     const watch = setInterval(() => {
       if (!es || es.readyState === EventSource.OPEN) {
         downSince = 0;
@@ -81,6 +111,7 @@ export function useLiveEvents() {
     return () => {
       closed = true;
       clearInterval(watch);
+      document.removeEventListener("visibilitychange", flushQueued);
       es?.close();
     };
   }, []);

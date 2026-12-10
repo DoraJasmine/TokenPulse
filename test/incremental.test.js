@@ -313,11 +313,41 @@ test("dsh: duplicate message.id across files is deduped through the cache", () =
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-test("collect: skipTtl bypasses 15s TTL while keeping unchanged tool stamps cached", () => {
+test("collect: skipTtl bypasses 15s TTL while keeping unchanged tool stamps cached", (t) => {
+  // The collect() TTL cache only engages when at least one tool is available.
+  // On a clean CI runner none of the tool home dirs exist, so pin one tool to
+  // a temp dsh home to make this test hermetic (same pattern as tools.test.js).
+  const dshHome = tmpHome("dsh-collect-ttl-");
+  const sessionDir = path.join(dshHome, "sessions", "proj", "session-a");
+  fs.mkdirSync(sessionDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(sessionDir, "session.v4.jsonl"),
+    JSON.stringify({ type: "header", cwd: "/proj" }) +
+      "\n" +
+      JSON.stringify({
+        type: "message",
+        role: "assistant",
+        message: {
+          id: "m1",
+          usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 0 },
+        },
+      }) +
+      "\n"
+  );
+  const previousDshHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = dshHome;
   const { collect, invalidate } = require("../src/collect");
   invalidate();
+  t.after(() => {
+    if (previousDshHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previousDshHome;
+    invalidate();
+    fs.rmSync(dshHome, { recursive: true, force: true });
+  });
+
   const first = collect({ force: true });
   assert.strictEqual(first.fromCache, false);
+  assert.ok(first.tools.length >= 1, "fixture tool must be available");
 
   const cached = collect({ force: false });
   assert.strictEqual(cached.fromCache, true);

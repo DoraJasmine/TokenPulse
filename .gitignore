@@ -27,6 +27,7 @@ desktop/src-tauri/gen/
 /.tmp-*
 /.zcode/
 /.graphflow/
+/.codegraph/
 
 # 各 AI 编码助手本地产物（ui-ux-pro-max 等 skill，不入库）
 /.cursor/

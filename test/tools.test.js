@@ -79,7 +79,38 @@ test("zcode provider: session join attributes usage to workspace directories", (
   assert.strictEqual(orphan.project, null);
 });
 
-test("collect: merges providers, every record has a tool field", () => {
+test("collect: merges providers, every record has a tool field", (t) => {
+  // Pin at least one tool to a temp home with a synthetic session so this test
+  // does not depend on the developer's installed tools. On a clean CI runner
+  // no tool home exists and collect() would return an empty tools[] otherwise.
+  const dshHome = tmpDir();
+  const sessionDir = path.join(dshHome, "sessions", "proj", "session-a");
+  fs.mkdirSync(sessionDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(sessionDir, "session.v4.jsonl"),
+    JSON.stringify({ type: "header", cwd: "/proj" }) +
+      "\n" +
+      JSON.stringify({
+        type: "message",
+        role: "assistant",
+        message: {
+          id: "m1",
+          usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 0 },
+        },
+      }) +
+      "\n"
+  );
+  const previousDshHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = dshHome;
+  const { invalidate } = require("../src/collect");
+  invalidate();
+  t.after(() => {
+    if (previousDshHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previousDshHome;
+    invalidate();
+    fs.rmSync(dshHome, { recursive: true, force: true });
+  });
+
   const { records, tools } = collect({ force: true });
   assert.ok(Array.isArray(tools) && tools.length >= 1);
   for (const r of records) {
