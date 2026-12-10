@@ -32,6 +32,14 @@ const { normalizeWorkspace } = require("./workspaces");
 const { validateRecord } = require("./record-schema");
 const { assumedCacheModelKeys, rewriteCellAssumedCache } = require("./assumed-cache");
 
+/**
+ * Hard ceiling for one `recordsPage` scan. A page is 500 rows at most, but the
+ * peer merge needs the whole `[0, offset + limit)` window in one query, and an
+ * unbounded offset would let one request materialise the entire table. 20000
+ * rows is far past any page a UI can show while keeping the query bounded.
+ */
+const MAX_SCAN_LIMIT = 20000;
+
 function tryRequireSqlite() {
   try {
     return require("node:sqlite");
@@ -1133,7 +1141,12 @@ function usageTotals({ startDay = null, endDay = null, sinceMs = null, untilMs =
   return acc;
 }
 
-/** Paginated per-request rows (FR-11/FR-12 detail lists). */
+/** Paginated per-request rows (FR-11/FR-12 detail lists).
+ *
+ *  `limit` is the page size and stays clamped to 500. `scanLimit` is an
+ *  internal widening used by the peer merge, which needs the whole window
+ *  `[0, offset + limit)` in one shot to interleave two sorted sources
+ *  correctly; it is never reachable from a query parameter. */
 function recordsPage({
   fromMs = 0,
   toMs = null,
@@ -1143,6 +1156,7 @@ function recordsPage({
   resolved = "all",
   limit = 50,
   offset = 0,
+  scanLimit,
   fxRate,
   customPrices,
 }) {
@@ -1170,7 +1184,13 @@ function recordsPage({
        FROM usage_records ${whereSql}
        ORDER BY time DESC LIMIT ? OFFSET ?`
     )
-    .all(...params, Math.min(Math.max(1, limit | 0), 500), Math.max(0, offset | 0));
+    .all(
+      ...params,
+      scanLimit == null
+        ? Math.min(Math.max(1, limit | 0), 500)
+        : Math.max(1, Math.min(scanLimit | 0, MAX_SCAN_LIMIT)),
+      Math.max(0, offset | 0)
+    );
   const { priceFor, cellCost } = priceRows({ fxRate, customPrices });
   return {
     rows: rows.map((r) => {
@@ -1206,6 +1226,8 @@ function recordsPage({
     total,
     limit: Math.min(Math.max(1, limit | 0), 500),
     offset: Math.max(0, offset | 0),
+    /** Absolute rank of `rows[0]` — the merge needs it to line the window up. */
+    start: Math.max(0, offset | 0),
   };
 }
 

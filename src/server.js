@@ -1207,13 +1207,17 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       return json(res, 200, { rows: [], total: 0, limit, offset });
     }
 
+    // Whether this request interleaves two sorted sources decides the local
+    // fetch window: a merged page must start at rank 0 and span the whole
+    // [0, offset + limit) window, because the peer rows are interleaved into
+    // it by time. A local-only page can push the offset straight into SQL.
+    const syncOn = syncEnabled(settings);
+    const peerRows = syncOn && deviceScope.peerDevice != null ? peerRequestRecordsCached() : [];
+    const mergingPeers = includeLocal && peerRows.length > 0 && !peerOnlyWs;
+
     let localPage = null;
     if (includeLocal) {
       if (!store.open()) return json(res, 503, { error: "store_unavailable" });
-      const fetchLimit = deviceParam === "all"
-        ? Math.min(500, Math.max(limit + offset, limit))
-        : limit;
-      const fetchOffset = deviceParam === "all" ? 0 : offset;
       localPage = store.recordsPage({
         fromMs,
         toMs,
@@ -1221,18 +1225,18 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
         workspace: localWsParam,
         model,
         resolved,
-        limit: fetchLimit,
-        offset: fetchOffset,
+        limit,
+        offset: mergingPeers ? 0 : offset,
+        ...(mergingPeers ? { scanLimit: offset + limit } : {}),
         fxRate: settings.fxRate,
         customPrices: settings.customPrices,
       });
       if (!localPage) return json(res, 503, { error: "store_unavailable" });
     }
 
-    const syncOn = syncEnabled(settings);
-    const peerRows = syncOn && deviceScope.peerDevice != null ? peerRequestRecordsCached() : [];
     const page = mergeRecordsPage({
       localPage,
+      localStart: mergingPeers ? 0 : offset,
       peerRecords: peerRows,
       device: deviceScope.peerDevice == null && !includeLocal ? "local" : deviceParam,
       fromMs,
@@ -1243,7 +1247,7 @@ async function handleApi(req, res, url, cliHome, bindHost = DEFAULT_HOST) {
       workspace: peerOnlyWs || (wsList && wsList.some((w) => String(w).startsWith("peer:"))) ? workspace : "all",
       hiddenTools: respectHidden ? hiddenToolsNow : [],
       limit,
-      offset: deviceParam === "all" || peerOnlyWs ? offset : 0,
+      offset,
     });
     if (peerOnlyWs && !(page.rows || []).length) {
       page.peerWorkspaceNoRequestDetail = true;

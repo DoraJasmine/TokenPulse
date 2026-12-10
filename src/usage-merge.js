@@ -756,6 +756,7 @@ function mergePeerRequestDetail(result, peerRecords, opts = {}) {
 
 function mergeRecordsPage({
   localPage = null,
+  localStart = null,
   peerRecords = [],
   device = "all",
   fromMs = 0,
@@ -770,6 +771,11 @@ function mergeRecordsPage({
 }) {
   const lim = Math.min(Math.max(1, limit | 0), 500);
   const off = Math.max(0, offset | 0);
+  // Absolute local rank of localPage.rows[0]. A local-only request pushes the
+  // offset into SQL, so its rows already begin at `off`; a peer merge must
+  // start at rank 0 so the time-interleaved sort sees every row above the
+  // window. `localPage.start` carries that rank back from the store.
+  const start = Math.max(0, (localStart ?? localPage?.start ?? 0) | 0);
   const includeLocal = device === "all" || device === "local" || (typeof device === "string" && device.includes("local"));
   const includePeer = device !== "local";
   const peer = includePeer
@@ -795,7 +801,7 @@ function mergeRecordsPage({
 
   if (!includePeer || !peer.length) {
     return {
-      rows: localRows.slice(0, lim),
+      rows: localRows.slice(off - start, off - start + lim),
       total: localTotal,
       limit: lim,
       offset: off,
@@ -803,9 +809,11 @@ function mergeRecordsPage({
     };
   }
 
+  // localRows and peer both begin at absolute rank `start`; shift by it so the
+  // page window lines up with the offset the caller asked for.
   const merged = [...localRows, ...peer].sort((a, b) => (Number(b.time) || 0) - (Number(a.time) || 0));
   return {
-    rows: merged.slice(off, off + lim),
+    rows: merged.slice(off - start, off - start + lim),
     total: localTotal + peer.length,
     limit: lim,
     offset: off,
