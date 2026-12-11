@@ -27,6 +27,8 @@ pub struct QuotaSample {
     pub account_key: String,
     #[serde(default = "default_sample_source")]
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 fn default_account_key() -> String {
@@ -364,6 +366,7 @@ pub(super) fn belongs_to_provider(entry: &UsageEntry, provider: &str) -> bool {
                     && (model.contains("gpt") || model.starts_with('o') || model.contains("codex")))
         }
         "kimi" => entry.tool == Tool::KimiCode || model.contains("kimi"),
+        "antigravity" => entry.tool == Tool::Antigravity && model.contains("gemini"),
         _ => false,
     }
 }
@@ -995,6 +998,7 @@ mod tests {
             resets_at: Some(reset.into()),
             account_key: "openai:default".into(),
             source: "auto".into(),
+            device: None,
         }
     }
 

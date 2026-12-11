@@ -9,11 +9,13 @@ import {
   CACHE_TARGETS,
   calibrateQuota,
   clampQuotaPercent,
+  confidenceBadge,
   fetchQuota,
   fetchQuotaHistory,
   fetchQuotaSamples,
   isQuotaCardHidden,
   overviewEstimate,
+  providerCardId,
   quotaError,
   quotaMessage,
   quotaPercent,
@@ -24,6 +26,7 @@ import type {
   CalibrationAction,
   CapacityTarget,
   ProviderQuota,
+  QuotaDevice,
   QuotaHours,
   QuotaSample,
   QuotaSnapshot,
@@ -35,10 +38,14 @@ type MoneyDisplay = { currency: Currency; fxRate: number };
 type QuotaProps = MoneyDisplay & { readOnly: boolean };
 type SaveSettings = (patch: AppSettingsPatchPayload, refresh?: boolean) => Promise<boolean>;
 
-const PANEL = "rounded-lg border border-border/70 bg-card/80 p-4 shadow-card";
-const BUTTON = "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-border/80 bg-card px-2.5 py-1 text-xs transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45";
-const INPUT = "h-8 min-w-0 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-45";
-const CELL = "whitespace-nowrap px-2.5 py-2 text-left";
+const PANEL = "rounded-xl border border-border bg-card p-5 shadow-card";
+const BUTTON =
+  "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-border/80 bg-card px-2.5 py-1 text-xs transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45";
+const PRIMARY_BUTTON =
+  "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-45";
+const INPUT =
+  "h-8 min-w-0 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-45";
+const CELL = "whitespace-nowrap px-3 py-2 text-left";
 const RECORD_PAGE = 20;
 
 function useQuotaRequest<T>(load: (signal: AbortSignal) => Promise<T>, fallback: string, revision?: string) {
@@ -59,7 +66,11 @@ function useQuotaRequest<T>(load: (signal: AbortSignal) => Promise<T>, fallback:
       (error: unknown) => {
         if (!controller.signal.aborted) {
           setState((previous) => ({
-            load, revision, attempt, data: previous?.data ?? null, error: quotaError(error, fallback),
+            load,
+            revision,
+            attempt,
+            data: previous?.data ?? null,
+            error: quotaError(error, fallback),
           }));
         }
       },
@@ -75,15 +86,22 @@ function useQuotaRequest<T>(load: (signal: AbortSignal) => Promise<T>, fallback:
   };
 }
 
-function useQuotaSnapshot() {
-  const [request, setRequest] = useState({ refresh: false });
-  const load = useCallback((signal: AbortSignal) => fetchQuota(request.refresh, signal), [request]);
+function useQuotaSnapshot(deviceFilter = "all", deviceScope = "all") {
+  const [request, setRequest] = useState({ refresh: false, seq: 0 });
+  const load = useCallback(
+    (signal: AbortSignal) =>
+      fetchQuota(request.refresh, signal, { device: deviceFilter, deviceScope }),
+    [request, deviceFilter, deviceScope],
+  );
   useEffect(() => {
-    const timer = setInterval(() => setRequest({ refresh: false }), 60_000);
+    const timer = setInterval(() => setRequest((r) => ({ refresh: false, seq: r.seq + 1 })), 60_000);
     return () => clearInterval(timer);
   }, []);
   const snapshot = useQuotaRequest(load, "加载额度失败。");
-  return { ...snapshot, refresh: (refresh = true) => setRequest({ refresh }) };
+  return {
+    ...snapshot,
+    refresh: (refresh = true) => setRequest((r) => ({ refresh, seq: r.seq + 1 })),
+  };
 }
 
 function useClock() {
@@ -100,6 +118,17 @@ function dateLabel(iso: string | null) {
   return Number.isFinite(time) ? fmtFullTime(time) : "—";
 }
 
+function durationLabel(startIso: string, endIso: string): string {
+  const s = Date.parse(startIso);
+  const e = Date.parse(endIso);
+  if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) return "—";
+  const mins = Math.round((e - s) / 60_000);
+  if (mins < 60) return `${mins} 分钟`;
+  const h = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${h} 小时 ${rem} 分` : `${h} 小时`;
+}
+
 function countdown(target: number, now: number) {
   if (target <= now) return "重置时间已到";
   const minutes = Math.ceil((target - now) / 60_000);
@@ -111,9 +140,16 @@ function countdown(target: number, now: number) {
 
 function LoadError({ message, retry }: { message: string; retry?: () => void }) {
   return (
-    <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+    <div
+      role="alert"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+    >
       <span>{message}</span>
-      {retry && <button type="button" className={BUTTON} onClick={retry}>重试</button>}
+      {retry && (
+        <button type="button" className={BUTTON} onClick={retry}>
+          重试
+        </button>
+      )}
     </div>
   );
 }
@@ -141,12 +177,23 @@ function WindowBar({ window, now, children }: { window: QuotaWindow; now: number
           已用 {quotaPercent(used)} · <strong className="text-foreground">剩余 {quotaPercent(remaining)}</strong>
         </span>
       </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-secondary" role="progressbar" aria-label={`${label}剩余额度`} aria-valuenow={remaining} aria-valuemin={0} aria-valuemax={100}>
-        <div className={`h-full rounded-full ${barColor}`} style={{ width: `${remaining}%` }} />
+      <div
+        className="h-1.5 overflow-hidden rounded-full bg-secondary"
+        role="progressbar"
+        aria-label={`${label}剩余额度`}
+        aria-valuenow={remaining}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${remaining}%` }} />
       </div>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <span className="t-caption num" title={dateLabel(window.resetsAt)}>
-          {Number.isFinite(reset) ? <time dateTime={window.resetsAt ?? undefined}>{countdown(reset, now)}</time> : "未提供重置时间"}
+          {Number.isFinite(reset) ? (
+            <time dateTime={window.resetsAt ?? undefined}>{countdown(reset, now)}</time>
+          ) : (
+            "未提供重置时间"
+          )}
         </span>
         {children}
       </div>
@@ -159,17 +206,49 @@ const QUOTA_SOURCES: Record<string, string> = {
   rollout: "Codex 会话记录",
   oauth: "本地 OAuth",
   "api-key": "API 密钥",
+  "hub-rpc": "Antigravity Hub",
+  "remote-node": "跨端实时",
+  "sync-peer": "同步对端",
 };
+
+function DeviceBadge({ provider }: { provider: ProviderQuota }) {
+  const isRemote = provider.device && provider.device !== "local";
+  const label = provider.deviceLabel || (isRemote ? provider.device : "本机");
+  const isLive = provider.source === "remote-node";
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+        isRemote
+          ? isLive
+            ? "bg-primary/12 text-primary"
+            : "bg-secondary text-muted-foreground"
+          : "bg-secondary/80 text-muted-foreground"
+      }`}
+    >
+      {label}
+      {isRemote ? (isLive ? " · 实时" : " · 同步") : ""}
+    </span>
+  );
+}
 
 function ProviderHeading({ provider }: { provider: ProviderQuota }) {
   const stale = provider.reason === "stale" && provider.available;
   const source = provider.source && (QUOTA_SOURCES[provider.source] ?? provider.source);
   return (
     <div className="min-w-0 space-y-1">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
         <ProviderMark tool={provider.tool} size={16} />
         <h3 className="break-all text-sm font-semibold">{provider.label}</h3>
-        <span className={`rounded bg-secondary px-1.5 py-0.5 text-[10px] ${stale ? "text-warning" : "text-muted-foreground"}`}>
+        <DeviceBadge provider={provider} />
+        <span
+          className={`rounded px-1.5 py-0.5 text-[10px] ${
+            stale
+              ? "bg-warning/15 text-warning"
+              : provider.available
+                ? "bg-success/15 text-success"
+                : "bg-secondary text-muted-foreground"
+          }`}
+        >
           {stale ? "缓存" : provider.available ? "可用" : "不可用"}
         </span>
       </div>
@@ -177,7 +256,12 @@ function ProviderHeading({ provider }: { provider: ProviderQuota }) {
         <span className="font-mono">{provider.accountKey}</span>
         {provider.planType && ` · ${provider.planType}`}
         {source && ` · ${source}`}
-        {provider.fetchedAt && <> · <time dateTime={provider.fetchedAt}>{dateLabel(provider.fetchedAt)}</time></>}
+        {provider.fetchedAt && (
+          <>
+            {" "}
+            · <time dateTime={provider.fetchedAt}>{dateLabel(provider.fetchedAt)}</time>
+          </>
+        )}
       </p>
     </div>
   );
@@ -189,7 +273,17 @@ function ProviderStatus({ provider, onRetry, loading }: { provider: ProviderQuot
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-secondary/55 px-2.5 py-1.5 text-xs text-muted-foreground">
       <span>{message}</span>
-      <button type="button" className="text-primary hover:underline disabled:opacity-45" onClick={onRetry} disabled={loading}>重试</button>
+      <button
+        type="button"
+        className="text-primary hover:underline disabled:opacity-45"
+        onClick={(e) => {
+          e.stopPropagation();
+          onRetry();
+        }}
+        disabled={loading}
+      >
+        重试
+      </button>
     </div>
   );
 }
@@ -201,7 +295,7 @@ function estimateLabel(target: CapacityTarget, money: MoneyDisplay) {
 }
 
 export function QuotaOverview({ currency, fxRate }: QuotaProps) {
-  const quota = useQuotaSnapshot();
+  const quota = useQuotaSnapshot("all", "all");
   const now = useClock();
   const data = quota.data;
   const providers = data?.providers.filter((provider) => !isQuotaCardHidden(data.hiddenQuotaCards, provider));
@@ -210,7 +304,7 @@ export function QuotaOverview({ currency, fxRate }: QuotaProps) {
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="t-label">额度限制</h2>
-          <p className="t-caption">官方剩余额度 · 等效估算仅显示达到置信度门槛的结果</p>
+          <p className="t-caption">多设备官方剩余额度 · 等效估算仅显示达到置信度门槛的结果</p>
         </div>
         <RefreshButton loading={quota.loading} onClick={() => quota.refresh()} />
       </header>
@@ -222,14 +316,18 @@ export function QuotaOverview({ currency, fxRate }: QuotaProps) {
           {providers.map((provider) => {
             const targets = data?.capacity[provider.accountKey]?.targets ?? [];
             return (
-              <article key={provider.accountKey} className="min-w-0 space-y-3 rounded-md border border-border/60 p-3">
+              <article key={providerCardId(provider)} className="min-w-0 space-y-3 rounded-lg border border-border/70 p-3.5">
                 <ProviderHeading provider={provider} />
                 <ProviderStatus provider={provider} loading={quota.loading} onRetry={() => quota.refresh()} />
                 {provider.windows.map((window, idx) => {
                   const estimate = overviewEstimate(provider.tool, window.kind, targets);
                   return (
                     <WindowBar key={`${window.kind}:${window.label ?? ""}:${idx}`} window={window} now={now}>
-                      {estimate && <span className="t-caption num">全窗口等效 {estimateLabel(estimate, { currency, fxRate })} · {estimate.confidenceScore} 分</span>}
+                      {estimate && (
+                        <span className="t-caption num">
+                          全窗口等效 {estimateLabel(estimate, { currency, fxRate })} · {estimate.confidenceScore} 分
+                        </span>
+                      )}
                     </WindowBar>
                   );
                 })}
@@ -243,9 +341,9 @@ export function QuotaOverview({ currency, fxRate }: QuotaProps) {
 }
 
 const CALIBRATION_NOTICES: Record<CalibrationAction, string> = {
-  start: "已记录测算起点。",
-  end: "测算已结束。",
-  cancel: "已取消测算。",
+  start: "已记录测算起点，请正常使用一段时间后点击「结束并测算」。",
+  end: "测算已结束并计入等效容量。",
+  cancel: "已取消本次测算。",
 };
 
 function quotaDetailWindows(snapshot: QuotaSnapshot, provider: ProviderQuota) {
@@ -262,11 +360,13 @@ function quotaDetailWindows(snapshot: QuotaSnapshot, provider: ProviderQuota) {
 }
 
 export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
-  const quota = useQuotaSnapshot();
+  const [deviceFilter, setDeviceFilter] = useState<string>("all");
+  const [deviceScope, setDeviceScope] = useState<string>("all");
+  const quota = useQuotaSnapshot(deviceFilter, deviceScope);
   const now = useClock();
   const settings = useQuotaRequest(fetchSettings, "加载额度设置失败。");
   const [savedApp, setSavedApp] = useState<AppSettingsRedacted | null>(null);
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -276,7 +376,27 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
   const locked = readOnly || settings.data?.readOnly === true || pending;
   const data = quota.data;
   const hidden = savedApp?.hiddenQuotaCards ?? data?.hiddenQuotaCards ?? [];
-  const expandedProvider = data?.providers.find((provider) => provider.accountKey === expanded);
+
+  const devices: QuotaDevice[] = useMemo(() => data?.devices ?? [], [data?.devices]);
+  const deviceTabs = useMemo(() => {
+    const opts: { value: string; label: string }[] = [{ value: "all", label: "全部设备" }];
+    for (const d of devices) {
+      const suffix = d.source === "remote-node" ? " (实时)" : d.source === "sync" ? " (同步)" : "";
+      opts.push({ value: d.id, label: `${d.label}${suffix}` });
+    }
+    return opts;
+  }, [devices]);
+
+  // Auto-select the first available provider card so trend chart, change log, and estimation are immediately visible
+  const activeProvider = useMemo(() => {
+    const list = data?.providers ?? [];
+    if (list.length === 0) return undefined;
+    if (selectedId) {
+      const exact = list.find((p) => providerCardId(p) === selectedId);
+      if (exact) return exact;
+    }
+    return list.find((p) => p.available && p.windows.length > 0) ?? list[0];
+  }, [data?.providers, selectedId]);
 
   async function mutate(operation: () => Promise<void>, success: string, fallback: string) {
     if (locked || pendingRef.current) return false;
@@ -297,11 +417,16 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
     }
   }
 
-  const save: SaveSettings = (patch, refresh = true) => mutate(async () => {
-    const result = await saveAppSettings(patch);
-    setSavedApp(result.app);
-    if (refresh) quota.refresh();
-  }, "已保存额度设置。", "保存额度设置失败。");
+  const save: SaveSettings = (patch, refresh = true) =>
+    mutate(
+      async () => {
+        const result = await saveAppSettings(patch);
+        setSavedApp(result.app);
+        if (refresh) quota.refresh();
+      },
+      "已保存额度设置。",
+      "保存额度设置失败。",
+    );
 
   function toggleVisibility(provider: ProviderQuota, visible: boolean) {
     if (!data) return;
@@ -309,24 +434,36 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
   }
 
   function runCalibration(action: CalibrationAction, provider: ProviderQuota, window: string) {
-    void mutate(async () => {
-      await calibrateQuota(action, { provider: provider.provider, accountKey: provider.accountKey, window });
-      quota.refresh(false);
-    }, CALIBRATION_NOTICES[action], "提交测算失败。");
+    void mutate(
+      async () => {
+        await calibrateQuota(action, { provider: provider.provider, accountKey: provider.accountKey, window });
+        quota.refresh(false);
+      },
+      CALIBRATION_NOTICES[action],
+      "提交测算失败。",
+    );
   }
 
   return (
-    <div className="space-y-4">
-      <header className="flex flex-wrap items-center justify-between gap-2.5">
+    <div className="space-y-5">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">额度</h1>
-          <p className="t-caption">查看各账号的官方额度、采样和测算结果。</p>
+          <h1 className="text-lg font-semibold tracking-tight">额度观测与测算</h1>
+          <p className="t-caption">统一查看本机、WSL 与同步对端的官方额度、变化曲线、变化记录及等效容量测算。</p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          {data && <time className="t-caption num" dateTime={data.fetchedAt}>更新于 {dateLabel(data.fetchedAt)}</time>}
+          {devices.length > 1 && (
+            <SegmentedTabs value={deviceFilter} onChange={setDeviceFilter} options={deviceTabs} />
+          )}
+          {data && (
+            <time className="t-caption num" dateTime={data.fetchedAt}>
+              更新于 {dateLabel(data.fetchedAt)}
+            </time>
+          )}
           <RefreshButton loading={quota.loading} onClick={() => quota.refresh()} />
         </div>
       </header>
+
       {quota.error && <LoadError message={quota.error} retry={() => quota.refresh()} />}
       {data?.sampleError && (
         <div role="alert" className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-xs text-warning">
@@ -334,7 +471,10 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
         </div>
       )}
       {failure && (
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+        >
           <span>{failure}</span>
           <button
             type="button"
@@ -347,7 +487,10 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
         </div>
       )}
       {notice && (
-        <div role="status" className="flex items-center justify-between gap-2 rounded-md border border-success/35 bg-success/10 px-3 py-1.5 text-xs text-success">
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded-md border border-success/35 bg-success/10 px-3 py-1.5 text-xs text-success"
+        >
           <span>{notice}</span>
           <button
             type="button"
@@ -359,43 +502,93 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
           </button>
         </div>
       )}
-      {quota.loading && !data && <p className="t-caption" role="status">正在加载额度…</p>}
-      {data?.providers.length === 0 && <p className="t-caption">没有可显示的额度账号。</p>}
+
+      {quota.loading && !data && (
+        <p className="t-caption" role="status">
+          正在加载额度…
+        </p>
+      )}
+      {data?.providers.length === 0 && <p className="t-caption">当前筛选设备下没有可显示的额度账号。</p>}
+
       {data && data.providers.length > 0 && (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
           {data.providers.map((provider) => {
-            const open = provider.accountKey === expanded;
+            const cardId = providerCardId(provider);
+            const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
+            const isLocal = !provider.device || provider.device === "local";
+            const targets = data.capacity[provider.accountKey]?.targets ?? [];
             return (
-              <article key={provider.accountKey} className={`${PANEL} flex min-w-0 flex-col gap-3`}>
+              <article
+                key={cardId}
+                onClick={() => setSelectedId(cardId)}
+                className={`flex min-w-0 cursor-pointer flex-col gap-3 rounded-xl border bg-card p-4 shadow-card transition-all ${
+                  active ? "border-primary ring-1 ring-primary/30" : "border-border hover:border-border/80 hover:bg-secondary/20"
+                }`}
+              >
                 <header className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
                   <ProviderHeading provider={provider} />
-                  <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <input type="checkbox" className="accent-primary disabled:opacity-45" checked={!isQuotaCardHidden(hidden, provider)} disabled={locked} onChange={(event) => toggleVisibility(provider, event.target.checked)} />
-                    在首页显示
-                  </label>
+                  {isLocal && (
+                    <label
+                      className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        type="checkbox"
+                        className="accent-primary disabled:opacity-45"
+                        checked={!isQuotaCardHidden(hidden, provider)}
+                        disabled={locked}
+                        onChange={(event) => toggleVisibility(provider, event.target.checked)}
+                      />
+                      首页显示
+                    </label>
+                  )}
                 </header>
                 <ProviderStatus provider={provider} loading={quota.loading} onRetry={() => quota.refresh()} />
-                {provider.windows.map((window, idx) => (
-                  <WindowBar key={`${window.kind}:${window.label ?? ""}:${idx}`} window={window} now={now} />
-                ))}
-                {provider.creditsBalance != null && <p className="t-caption num">积分余额：{provider.creditsBalance.toLocaleString("zh-CN")}</p>}
-                <div className="mt-auto">
-                  <button type="button" onClick={() => setExpanded(open ? null : provider.accountKey)} aria-expanded={open} aria-controls={open ? "quota-account-details" : undefined} className={BUTTON}>
-                    {open ? "收起详情" : "查看详情"}
-                  </button>
+                {provider.windows.map((window, idx) => {
+                  const estimate = overviewEstimate(provider.tool, window.kind, targets);
+                  return (
+                    <WindowBar key={`${window.kind}:${window.label ?? ""}:${idx}`} window={window} now={now}>
+                      {estimate && (
+                        <span className="t-caption num">
+                          等效 {estimateLabel(estimate, { currency, fxRate })} · {estimate.confidenceScore} 分
+                        </span>
+                      )}
+                    </WindowBar>
+                  );
+                })}
+                {provider.creditsBalance != null && (
+                  <p className="t-caption num">积分余额：{provider.creditsBalance.toLocaleString("zh-CN")}</p>
+                )}
+                <div className="mt-auto flex items-center justify-between pt-1">
+                  <span className={`text-[11px] font-medium ${active ? "text-primary" : "text-muted-foreground"}`}>
+                    {active ? "● 当前查看趋势与测算" : "点击查看变化曲线与测算"}
+                  </span>
                 </div>
               </article>
             );
           })}
         </div>
       )}
-      {data && expandedProvider && (
-        <QuotaDetails key={expandedProvider.accountKey} data={data} provider={expandedProvider} money={{ currency, fxRate }} locked={locked || quota.loading || !!quota.error} onCalibration={runCalibration} />
+
+      {data && activeProvider && (
+        <QuotaDetails
+          key={providerCardId(activeProvider)}
+          data={data}
+          provider={activeProvider}
+          devices={devices}
+          deviceScope={deviceScope}
+          onDeviceScopeChange={setDeviceScope}
+          money={{ currency, fxRate }}
+          now={now}
+          locked={locked || quota.loading || !!quota.error}
+          onCalibration={runCalibration}
+        />
       )}
+
       <section className={`${PANEL} space-y-3`} aria-label="额度配置" aria-busy={settings.loading}>
         <header>
-          <h2 className="t-label">额度配置</h2>
-          <p className="t-caption">API 密钥仅用于查询额度，已保存的密钥不会显示。</p>
+          <h2 className="text-sm font-semibold">额度配置</h2>
+          <p className="t-caption">API 密钥仅用于本机查询额度，已保存的密钥不会回传显示。</p>
         </header>
         {settings.error && <LoadError message={settings.error} retry={settings.retry} />}
         {settings.loading && !app && <p className="t-caption">正在加载设置…</p>}
@@ -406,149 +599,566 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
   );
 }
 
-function QuotaDetails({ data, provider, money, locked, onCalibration }: {
+function QuotaDetails({
+  data,
+  provider,
+  devices,
+  deviceScope,
+  onDeviceScopeChange,
+  money,
+  now,
+  locked,
+  onCalibration,
+}: {
   data: QuotaSnapshot;
   provider: ProviderQuota;
+  devices: QuotaDevice[];
+  deviceScope: string;
+  onDeviceScopeChange: (scope: string) => void;
   money: MoneyDisplay;
+  now: number;
   locked: boolean;
   onCalibration: (action: CalibrationAction, provider: ProviderQuota, window: string) => void;
 }) {
   const [selection, setSelection] = useState<string | null>(null);
   const windows = quotaDetailWindows(data, provider);
   const selected = windows.find((item) => item.value === selection) ?? windows[0];
+  const isLocal = !provider.device || provider.device === "local";
   const capacity = data.capacity[provider.accountKey]?.targets;
-  const active = data.activeCalibrations.find((session) => session.provider === provider.provider && session.accountKey === provider.accountKey && session.window === selected?.value);
-  const current = provider.available && provider.reason !== "stale" && provider.windows.some((window) => window.kind === selected?.value);
+  const active = isLocal
+    ? data.activeCalibrations.find(
+        (session) =>
+          session.provider === provider.provider &&
+          session.accountKey === provider.accountKey &&
+          session.window === selected?.value,
+      )
+    : undefined;
+  const liveWindow = provider.windows.find((window) => window.kind === selected?.value);
+  const current = isLocal && provider.available && provider.reason !== "stale" && Boolean(liveWindow);
+  const scopeOptions = useMemo(() => {
+    const out = [{ value: "all", label: "全部已同步设备" }];
+    for (const d of devices) {
+      out.push({ value: d.id, label: d.id === "local" ? "仅本机" : `仅 ${d.label}` });
+    }
+    return out;
+  }, [devices]);
+
   return (
-    <section id="quota-account-details" className={`${PANEL} space-y-4`} aria-label={`${provider.label}额度详情`}>
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="t-label">{provider.label} · 额度详情</h2>
+    <section id="quota-account-details" className={`${PANEL} space-y-5`} aria-label={`${provider.label}额度详情`}>
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-3">
+        <div className="space-y-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <ProviderMark tool={provider.tool} size={16} />
+            <h2 className="text-sm font-semibold">{provider.label} · 变化趋势与额度测算</h2>
+            <DeviceBadge provider={provider} />
+          </div>
           <p className="t-caption break-all font-mono">{provider.accountKey}</p>
         </div>
-        {selected && windows.length > 1 && <NativeSelect ariaLabel="额度窗口" value={selected.value} onChange={setSelection} options={windows} />}
+        {selected && windows.length > 1 && (
+          <NativeSelect ariaLabel="额度窗口" value={selected.value} onChange={setSelection} options={windows} />
+        )}
       </header>
+
       {!selected && <p className="t-caption">没有可查看的额度窗口。</p>}
+
       {selected && (
-        <Fragment key={selected.value}>
-          <QuotaWindowRecords provider={provider.provider} accountKey={provider.accountKey} window={selected.value} revision={data.fetchedAt} />
-          <CapacityTable window={selected.label} targets={capacity?.filter((item) => item.window === selected.value)} money={money} />
-          {(capacity || active) && <section className="space-y-2 border-t border-border/60 pt-3" aria-label="手动测算">
-            <h3 className="t-label">手动测算</h3>
-            <div className="flex flex-wrap items-center gap-2">
-              {active ? (
-                <>
-                  <button type="button" className={BUTTON} disabled={locked || !current} onClick={() => onCalibration("end", provider, selected.value)}>结束并测算</button>
-                  <button type="button" className={BUTTON} disabled={locked} onClick={() => onCalibration("cancel", provider, selected.value)}>取消测算</button>
-                  <p className="t-caption num">起点：{dateLabel(active.startedAt)} · 已用 {quotaPercent(active.startUsedPercent)}</p>
-                </>
-              ) : (
-                <button type="button" className={BUTTON} disabled={locked || !current} onClick={() => onCalibration("start", provider, selected.value)}>设为测算起点</button>
-              )}
-              {!current && <p className="t-caption">开始或结束测算需要可用的最新官方额度。</p>}
+        <Fragment key={`${provider.device ?? "local"}:${selected.value}`}>
+          <QuotaWindowRecords
+            provider={provider.provider}
+            accountKey={provider.accountKey}
+            window={selected.value}
+            device={provider.device || "local"}
+            revision={data.fetchedAt}
+          />
+
+          <CapacityTable
+            window={selected.label}
+            targets={capacity?.filter((item) => item.window === selected.value)}
+            money={money}
+            devices={devices}
+            deviceScope={deviceScope}
+            scopeOptions={scopeOptions}
+            onDeviceScopeChange={onDeviceScopeChange}
+          />
+
+          <section className="space-y-2.5 border-t border-border/60 pt-4" aria-label="手动测算">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-foreground">手动校准测算</h3>
+                <p className="t-caption">
+                  记录精确起点与终点，结合区间内真实 Token 消耗校准等效容量（需持续 ≥5 分钟、消耗 ≥1% 且 ≥10K Token）。
+                </p>
+              </div>
             </div>
-          </section>}
-          <CalibrationHistory provider={provider.provider} accountKey={provider.accountKey} window={selected.value} revision={data.fetchedAt} />
+            {!isLocal ? (
+              <p className="rounded-md bg-secondary/50 px-3 py-2 text-xs text-muted-foreground">
+                当前正在查看对端设备（{provider.deviceLabel || provider.device}）的只读额度快照；如需发起手动测算，请在本机卡片或对端主机上操作。
+              </p>
+            ) : capacity || active ? (
+              <div className="flex flex-wrap items-center gap-2.5">
+                {active ? (
+                  <>
+                    <button
+                      type="button"
+                      className={PRIMARY_BUTTON}
+                      disabled={locked || !current}
+                      onClick={() => onCalibration("end", provider, selected.value)}
+                    >
+                      结束并结算测算
+                    </button>
+                    <button
+                      type="button"
+                      className={BUTTON}
+                      disabled={locked}
+                      onClick={() => onCalibration("cancel", provider, selected.value)}
+                    >
+                      取消测算
+                    </button>
+                    <div className="flex flex-wrap items-center gap-2 rounded-md bg-primary/10 px-2.5 py-1 text-xs text-foreground num">
+                      <span>起点：{dateLabel(active.startedAt)}</span>
+                      <span>·</span>
+                      <span>
+                        已用 {quotaPercent(active.startUsedPercent)}
+                        {liveWindow ? ` → ${quotaPercent(liveWindow.usedPercent)}` : ""}
+                      </span>
+                      {liveWindow && (
+                        <>
+                          <span>·</span>
+                          <span className="font-medium text-primary">
+                            Δ {(liveWindow.usedPercent - active.startUsedPercent) >= 0 ? "+" : ""}
+                            {quotaPercent(liveWindow.usedPercent - active.startUsedPercent)}
+                          </span>
+                        </>
+                      )}
+                      <span>·</span>
+                      <span className="text-muted-foreground">
+                        已持续 {durationLabel(active.startedAt, new Date(now).toISOString())}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className={PRIMARY_BUTTON}
+                    disabled={locked || !current}
+                    onClick={() => onCalibration("start", provider, selected.value)}
+                  >
+                    设为测算起点
+                  </button>
+                )}
+                {!current && <p className="t-caption">开始或结束测算需要当前可用的最新官方额度。</p>}
+              </div>
+            ) : (
+              <p className="t-caption">此账号/窗口暂不支持归属本机用量测算。</p>
+            )}
+          </section>
+
+          {isLocal && (
+            <CalibrationHistory
+              provider={provider.provider}
+              accountKey={provider.accountKey}
+              window={selected.value}
+              device="local"
+              revision={data.fetchedAt}
+            />
+          )}
         </Fragment>
       )}
     </section>
   );
 }
 
-const TREND_RANGES = [{ value: "24", label: "24 小时" }, { value: "168", label: "7 天" }] as const;
+const TREND_RANGES = [
+  { value: "6", label: "6 小时" },
+  { value: "24", label: "24 小时" },
+  { value: "168", label: "7 天" },
+  { value: "720", label: "30 天" },
+] as const;
 
-type DetailRequest = { provider: string; accountKey: string; window: string; revision: string };
+const METRIC_MODES = [
+  { value: "remaining", label: "剩余比例" },
+  { value: "used", label: "已用比例" },
+] as const;
 
-function QuotaWindowRecords({ provider, accountKey, window, revision }: DetailRequest) {
+const LOG_MODES = [
+  { value: "changes", label: "仅看变化点" },
+  { value: "all", label: "全部采样" },
+] as const;
+
+type DetailRequest = { provider: string; accountKey: string; window: string; device: string; revision: string };
+
+interface ChangeEventRow {
+  sampledAt: string;
+  prevUsed: number | null;
+  usedPercent: number;
+  delta: number | null;
+  isReset: boolean;
+  resetsAt: string | null;
+  source: string;
+  device?: string;
+}
+
+function deriveChangeEvents(samples: readonly QuotaSample[]): ChangeEventRow[] {
+  const rows: ChangeEventRow[] = [];
+  let prev: QuotaSample | null = null;
+  for (const s of samples) {
+    const used = clampQuotaPercent(s.usedPercent);
+    const prevUsed = prev ? clampQuotaPercent(prev.usedPercent) : null;
+    const isReset = Boolean(
+      prev &&
+        ((prev.resetsAt && s.resetsAt && prev.resetsAt !== s.resetsAt) ||
+          (prevUsed !== null && used + 1 < prevUsed)),
+    );
+    const changed = !prev || isReset || (prevUsed !== null && Math.abs(used - prevUsed) >= 0.05);
+    if (changed) {
+      rows.push({
+        sampledAt: s.sampledAt,
+        prevUsed,
+        usedPercent: used,
+        delta: prevUsed !== null ? (isReset ? used : used - prevUsed) : null,
+        isReset,
+        resetsAt: s.resetsAt,
+        source: s.source,
+        device: s.device,
+      });
+    }
+    prev = s;
+  }
+  return rows;
+}
+
+function QuotaWindowRecords({ provider, accountKey, window, device, revision }: DetailRequest) {
   const [range, setRange] = useState<(typeof TREND_RANGES)[number]["value"]>("24");
+  const [metric, setMetric] = useState<(typeof METRIC_MODES)[number]["value"]>("remaining");
+  const hours: QuotaHours = range === "6" ? 6 : range === "24" ? 24 : range === "168" ? 168 : 720;
   return (
-    <section className="space-y-2" aria-label="额度趋势及采样">
+    <section className="space-y-3" aria-label="额度变化曲线与变化记录">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="t-label">额度趋势</h3>
-        <SegmentedTabs value={range} onChange={setRange} options={TREND_RANGES} />
+        <div>
+          <h3 className="text-xs font-semibold text-foreground">额度变化趋势与记录</h3>
+          <p className="t-caption">实心圆点标示真实变化时刻，橙色虚线标示额度窗口重置分界。</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedTabs value={metric} onChange={setMetric} options={METRIC_MODES} />
+          <SegmentedTabs value={range} onChange={setRange} options={TREND_RANGES} />
+        </div>
       </div>
-      <QuotaSamples key={range} provider={provider} accountKey={accountKey} window={window} revision={revision} hours={range === "24" ? 24 : 168} />
+      <QuotaSamples
+        key={`${device}:${range}`}
+        provider={provider}
+        accountKey={accountKey}
+        window={window}
+        device={device}
+        revision={revision}
+        hours={hours}
+        metric={metric}
+      />
     </section>
   );
 }
 
-function QuotaSamples({ provider, accountKey, window, revision, hours }: DetailRequest & { hours: QuotaHours }) {
+function QuotaSamples({
+  provider,
+  accountKey,
+  window,
+  device,
+  revision,
+  hours,
+  metric,
+}: DetailRequest & { hours: QuotaHours; metric: "remaining" | "used" }) {
+  const [logMode, setLogMode] = useState<(typeof LOG_MODES)[number]["value"]>("changes");
   const [limit, setLimit] = useState(RECORD_PAGE);
-  const load = useCallback(async (signal: AbortSignal) => {
-    const samples = await fetchQuotaSamples({ provider, accountKey, window }, hours, signal);
-    samples.sort((a, b) => Date.parse(a.sampledAt) - Date.parse(b.sampledAt));
-    return { samples, fetchedAt: Date.now() };
-  }, [provider, accountKey, window, hours]);
+  const load = useCallback(
+    async (signal: AbortSignal) => {
+      const samples = await fetchQuotaSamples({ provider, accountKey, window }, hours, signal, { device });
+      samples.sort((a, b) => Date.parse(a.sampledAt) - Date.parse(b.sampledAt));
+      return { samples, fetchedAt: Date.now() };
+    },
+    [provider, accountKey, window, device, hours],
+  );
   const { data, error, loading, retry } = useQuotaRequest(load, "加载额度采样失败。", revision);
+
+  const changeEvents = useMemo(() => deriveChangeEvents(data?.samples ?? []), [data?.samples]);
+  const summary = useMemo(() => {
+    const samples = data?.samples ?? [];
+    if (samples.length === 0) return null;
+    const latest = samples[samples.length - 1]!;
+    let totalConsumed = 0;
+    let resets = 0;
+    let changes = 0;
+    for (const ev of changeEvents) {
+      if (ev.isReset) resets += 1;
+      if (ev.delta != null && ev.delta > 0) {
+        totalConsumed += ev.delta;
+        changes += 1;
+      }
+    }
+    return {
+      latestRemaining: 100 - clampQuotaPercent(latest.usedPercent),
+      totalConsumed,
+      resets,
+      changes,
+      sampleCount: samples.length,
+    };
+  }, [data?.samples, changeEvents]);
+
+  const displayedEvents = useMemo(() => [...changeEvents].reverse(), [changeEvents]);
+  const displayedRaw = useMemo(() => [...(data?.samples ?? [])].reverse(), [data?.samples]);
+
   return (
-    <div className="space-y-2" aria-busy={loading}>
+    <div className="space-y-3" aria-busy={loading}>
       {error && <LoadError message={error} retry={retry} />}
       {loading && !data && <p className="t-caption">正在加载采样…</p>}
-      {data && <QuotaTrend samples={data.samples} hours={hours} now={data.fetchedAt} />}
+
+      {summary && (
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="rounded-lg border border-border/60 bg-secondary/25 px-3 py-2">
+            <div className="text-[11px] text-muted-foreground">最新剩余</div>
+            <div className="mt-0.5 text-sm font-semibold num text-foreground">
+              {quotaPercent(summary.latestRemaining)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border/60 bg-secondary/25 px-3 py-2">
+            <div className="text-[11px] text-muted-foreground">时段累计消耗</div>
+            <div className="mt-0.5 text-sm font-semibold num text-foreground">
+              +{quotaPercent(summary.totalConsumed)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border/60 bg-secondary/25 px-3 py-2">
+            <div className="text-[11px] text-muted-foreground">消耗变化次数</div>
+            <div className="mt-0.5 text-sm font-semibold num text-foreground">{summary.changes} 次</div>
+          </div>
+          <div className="rounded-lg border border-border/60 bg-secondary/25 px-3 py-2">
+            <div className="text-[11px] text-muted-foreground">窗口重置 / 采样数</div>
+            <div className="mt-0.5 text-sm font-semibold num text-foreground">
+              {summary.resets} 次 · {summary.sampleCount} 点
+            </div>
+          </div>
+        </div>
+      )}
+
+      {data && <QuotaTrend samples={data.samples} hours={hours} now={data.fetchedAt} metric={metric} />}
+
       {data && data.samples.length > 0 && (
-        <details className="rounded-md border border-border/60 px-3 py-2">
-          <summary className="cursor-pointer text-xs font-medium">采样记录（{data.samples.length} 条）</summary>
-          <ul className="mt-2 divide-y divide-border/50">
-            {data.samples.slice(-limit).reverse().map((sample, index) => (
-              <li key={`${sample.sampledAt}:${index}`} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-1.5 text-xs text-muted-foreground">
-                <time dateTime={sample.sampledAt}>{dateLabel(sample.sampledAt)}</time>
-                <span className="num">已用 {quotaPercent(sample.usedPercent)} · {sample.source === "manual-calibration" ? "手动测算" : "自动采样"} · 重置 {dateLabel(sample.resetsAt)}</span>
-              </li>
-            ))}
-          </ul>
-          {limit < data.samples.length && <button type="button" className={BUTTON} onClick={() => setLimit(limit + RECORD_PAGE)}>显示更多采样</button>}
-        </details>
+        <div className="space-y-2 rounded-lg border border-border/70 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-foreground">
+              额度变化记录
+              <span className="ml-1.5 font-normal text-muted-foreground num">
+                （{logMode === "changes" ? `${changeEvents.length} 条变化` : `${data.samples.length} 条原始采样`}）
+              </span>
+            </div>
+            <SegmentedTabs
+              value={logMode}
+              onChange={(v) => {
+                setLogMode(v);
+                setLimit(RECORD_PAGE);
+              }}
+              options={LOG_MODES}
+            />
+          </div>
+
+          {logMode === "changes" ? (
+            <div className="overflow-x-auto rounded-md border border-border/60">
+              <table className="w-full text-xs num">
+                <thead className="bg-secondary/60 text-muted-foreground">
+                  <tr>
+                    <th scope="col" className={CELL}>时间</th>
+                    <th scope="col" className={CELL}>已用变化</th>
+                    <th scope="col" className={CELL}>剩余比例</th>
+                    <th scope="col" className={CELL}>变动幅度</th>
+                    <th scope="col" className={CELL}>来源</th>
+                    <th scope="col" className={CELL}>重置时间</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/50">
+                  {displayedEvents.slice(0, limit).map((row, idx) => (
+                    <tr key={`${row.sampledAt}:${idx}`} className="hover:bg-secondary/20">
+                      <td className={CELL}>
+                        <time dateTime={row.sampledAt}>{dateLabel(row.sampledAt)}</time>
+                      </td>
+                      <td className={CELL}>
+                        {row.prevUsed != null ? (
+                          <>
+                            <span className="text-muted-foreground">{quotaPercent(row.prevUsed)}</span>
+                            <span className="mx-1 text-muted-foreground">→</span>
+                            <strong className="text-foreground">{quotaPercent(row.usedPercent)}</strong>
+                          </>
+                        ) : (
+                          <strong className="text-foreground">{quotaPercent(row.usedPercent)}</strong>
+                        )}
+                      </td>
+                      <td className={CELL}>{quotaPercent(100 - row.usedPercent)}</td>
+                      <td className={CELL}>
+                        {row.isReset ? (
+                          <span className="rounded bg-success/15 px-1.5 py-0.5 text-[11px] font-medium text-success">
+                            窗口已重置
+                          </span>
+                        ) : row.delta != null && row.delta > 0 ? (
+                          <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[11px] font-medium text-warning">
+                            +{quotaPercent(row.delta)}
+                          </span>
+                        ) : (
+                          <span className="text-muted-foreground">初始点</span>
+                        )}
+                      </td>
+                      <td className={`${CELL} text-muted-foreground`}>
+                        {row.source === "manual-calibration" ? "手动测算" : row.source === "sync-peer" ? "同步对端" : "自动采样"}
+                      </td>
+                      <td className={`${CELL} text-muted-foreground`}>{dateLabel(row.resetsAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <ul className="divide-y divide-border/50 rounded-md border border-border/60 px-3">
+              {displayedRaw.slice(0, limit).map((sample, index) => (
+                <li
+                  key={`${sample.sampledAt}:${index}`}
+                  className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-1.5 text-xs text-muted-foreground"
+                >
+                  <time dateTime={sample.sampledAt}>{dateLabel(sample.sampledAt)}</time>
+                  <span className="num">
+                    已用 {quotaPercent(sample.usedPercent)} · 剩余 {quotaPercent(100 - sample.usedPercent)} ·{" "}
+                    {sample.source === "manual-calibration" ? "手动测算" : "自动采样"} · 重置 {dateLabel(sample.resetsAt)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {limit < (logMode === "changes" ? displayedEvents.length : displayedRaw.length) && (
+            <button type="button" className={BUTTON} onClick={() => setLimit(limit + RECORD_PAGE)}>
+              加载更多记录
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
 }
 
-const PLOT_WIDTH = 640;
-const PLOT_HEIGHT = 96;
-const PLOT_GAP_MS = 5 * 60_000;
+const PLOT_WIDTH = 720;
+const PLOT_HEIGHT = 152;
+const PLOT_GAP_MS = 15 * 60_000;
 
-function buildQuotaTrend(samples: readonly QuotaSample[], start: number, end: number) {
-  let path = "";
-  let previous: { time: number; used: number; reset: number; x: number } | undefined;
+interface TrendPoint {
+  time: number;
+  used: number;
+  remaining: number;
+  delta: number | null;
+  resetsAt: string | null;
+  source: string;
+  isReset: boolean;
+  isChange: boolean;
+  x: number;
+  y: number;
+}
+
+function buildTrendGeometry(
+  samples: readonly QuotaSample[],
+  start: number,
+  end: number,
+  metric: "remaining" | "used",
+) {
+  const points: TrendPoint[] = [];
+  const resetXs: number[] = [];
+  const segments: { line: string; area: string }[] = [];
+  let segLine = "";
+  let segStartX = 0;
+  let segLastX = 0;
+
+  const span = Math.max(1, end - start);
+  let prev: { time: number; used: number; resetsAt: string | null; x: number; y: number } | undefined;
+
+  const flushSeg = () => {
+    if (segLine) {
+      segments.push({
+        line: segLine,
+        area: `${segLine}L${segLastX.toFixed(1)},${PLOT_HEIGHT}L${segStartX.toFixed(1)},${PLOT_HEIGHT}Z`,
+      });
+      segLine = "";
+    }
+  };
+
   for (const sample of samples) {
     const time = Date.parse(sample.sampledAt);
     if (!Number.isFinite(time) || time < start || time > end) continue;
     const used = clampQuotaPercent(sample.usedPercent);
-    const reset = sample.resetsAt ? Date.parse(sample.resetsAt) : NaN;
-    const x = Math.round(((time - start) / (end - start)) * PLOT_WIDTH);
-    const y = Math.round((used / 100) * PLOT_HEIGHT);
-    if (!previous || time - previous.time > PLOT_GAP_MS || (used < previous.used && previous.reset > previous.time && previous.reset <= time)) {
-      path += `M${x},${y}h0.01`;
-    } else if (used !== previous.used) {
-      path += `H${x}V${y}`;
-    } else if (x !== previous.x) {
-      path += `H${x}`;
+    const remaining = 100 - used;
+    const x = ((time - start) / span) * PLOT_WIDTH;
+    const valuePct = metric === "remaining" ? remaining : used;
+    const y = ((100 - valuePct) / 100) * PLOT_HEIGHT;
+
+    const isReset = Boolean(
+      prev &&
+        ((prev.resetsAt && sample.resetsAt && prev.resetsAt !== sample.resetsAt) || used + 1 < prev.used),
+    );
+    const isChange = !prev || isReset || Math.abs(used - prev.used) >= 0.05;
+    const delta = prev ? (isReset ? used : used - prev.used) : null;
+
+    if (isReset) resetXs.push(x);
+
+    const broken = !prev || time - prev.time > Math.max(PLOT_GAP_MS, span / 24) || isReset;
+    if (broken || !prev) {
+      flushSeg();
+      segStartX = x;
+      segLastX = x;
+      segLine = `M${x.toFixed(1)},${y.toFixed(1)}h0.1`;
+    } else if (Math.abs(y - prev.y) > 0.05) {
+      segLine += `H${x.toFixed(1)}V${y.toFixed(1)}`;
+      segLastX = x;
+    } else if (Math.abs(x - prev.x) > 0.05) {
+      segLine += `H${x.toFixed(1)}`;
+      segLastX = x;
     }
-    previous = { time, used, reset, x };
+
+    points.push({
+      time,
+      used,
+      remaining,
+      delta,
+      resetsAt: sample.resetsAt,
+      source: sample.source,
+      isReset,
+      isChange,
+      x,
+      y,
+    });
+    prev = { time, used, resetsAt: sample.resetsAt, x, y };
   }
-  return path;
+  flushSeg();
+
+  return { points, resetXs, segments };
 }
 
-function QuotaTrend({ samples, hours, now }: { samples: QuotaSample[]; hours: QuotaHours; now: number }) {
+function QuotaTrend({
+  samples,
+  hours,
+  now,
+  metric,
+}: {
+  samples: QuotaSample[];
+  hours: QuotaHours;
+  now: number;
+  metric: "remaining" | "used";
+}) {
   const start = now - hours * 3_600_000;
-  const path = useMemo(() => buildQuotaTrend(samples, start, now), [samples, start, now]);
-  const points = useMemo(() => {
-    const out: { time: number; remaining: number; x: number; y: number }[] = [];
-    for (const sample of samples) {
-      const time = Date.parse(sample.sampledAt);
-      if (!Number.isFinite(time) || time < start || time > now) continue;
-      const used = clampQuotaPercent(sample.usedPercent);
-      const x = ((time - start) / (now - start)) * PLOT_WIDTH;
-      const y = (used / 100) * PLOT_HEIGHT;
-      out.push({ time, remaining: 100 - used, x, y });
-    }
-    return out;
-  }, [samples, start, now]);
+  const { points, resetXs, segments } = useMemo(
+    () => buildTrendGeometry(samples, start, now, metric),
+    [samples, start, now, metric],
+  );
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  if (!path) return <p className="t-caption">所选时段内没有采样。</p>;
+  if (points.length === 0) {
+    return (
+      <div className="rounded-lg border border-dashed border-border/80 bg-secondary/20 px-4 py-6 text-center text-xs text-muted-foreground">
+        所选 {hours === 720 ? "30 天" : hours === 168 ? "7 天" : `${hours} 小时`} 内暂无额度采样点。后台每分钟自动采样，也可点击右上角「刷新额度」立即记录一点。
+      </div>
+    );
+  }
   const hovered = hoverIdx != null ? points[hoverIdx] ?? null : null;
   const handleMove = (event: React.MouseEvent<SVGSVGElement>) => {
-    if (points.length === 0) return;
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
@@ -564,73 +1174,234 @@ function QuotaTrend({ samples, hours, now }: { samples: QuotaSample[]; hours: Qu
     }
     setHoverIdx(best);
   };
+
+  const midTime = Math.round((start + now) / 2);
+
   return (
-    <figure className="space-y-2 rounded-md border border-border/60 p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <figcaption className="t-caption">官方额度剩余比例</figcaption>
+    <figure className="space-y-2 rounded-lg border border-border/70 bg-secondary/15 p-3.5">
+      <div className="flex min-h-6 flex-wrap items-center justify-between gap-2">
+        <figcaption className="text-xs font-medium text-muted-foreground">
+          {metric === "remaining" ? "官方额度剩余比例（%）" : "官方额度已用比例（%）"}
+        </figcaption>
         {hovered ? (
-          <span className="rounded bg-secondary/80 px-2 py-0.5 text-[11px] text-foreground num">
-            {fmtShortTime(hovered.time)} · 剩余 <strong>{quotaPercent(hovered.remaining)}</strong>
+          <span className="inline-flex flex-wrap items-center gap-1.5 rounded-md bg-secondary px-2.5 py-0.5 text-[11px] text-foreground num">
+            <span>{fmtFullTime(hovered.time)}</span>
+            <span>·</span>
+            <span>
+              剩余 <strong>{quotaPercent(hovered.remaining)}</strong> / 已用 {quotaPercent(hovered.used)}
+            </span>
+            {hovered.isReset ? (
+              <span className="font-medium text-success">· 窗口重置</span>
+            ) : hovered.delta != null && hovered.delta > 0 ? (
+              <span className="font-medium text-warning">· +{quotaPercent(hovered.delta)}</span>
+            ) : null}
           </span>
-        ) : null}
+        ) : (
+          <span className="t-caption">将鼠标移至曲线上查看逐点详情</span>
+        )}
       </div>
-      <div className="flex items-stretch gap-2">
-        <div aria-hidden className="flex h-24 flex-col justify-between text-right text-[10px] leading-none text-muted-foreground"><span>100%</span><span>50%</span><span>0%</span></div>
+
+      <div className="flex items-stretch gap-2.5">
+        <div
+          aria-hidden
+          className="flex h-36 flex-col justify-between text-right text-[10px] leading-none text-muted-foreground num"
+        >
+          <span>100%</span>
+          <span>50%</span>
+          <span>0%</span>
+        </div>
         <svg
           role="img"
-          aria-label={`过去 ${hours} 小时官方额度剩余比例`}
-          viewBox={`-1 -1 ${PLOT_WIDTH + 2} ${PLOT_HEIGHT + 2}`}
+          aria-label={`过去 ${hours} 小时官方额度变化趋势`}
+          viewBox={`-2 -4 ${PLOT_WIDTH + 4} ${PLOT_HEIGHT + 8}`}
           preserveAspectRatio="none"
           onMouseMove={handleMove}
           onMouseLeave={() => setHoverIdx(null)}
-          className="h-24 min-w-0 flex-1 cursor-crosshair overflow-visible text-primary"
+          className="h-36 min-w-0 flex-1 cursor-crosshair overflow-visible text-primary"
         >
-          {[0, PLOT_HEIGHT / 2, PLOT_HEIGHT].map((y) => <path key={y} d={`M0,${y}H${PLOT_WIDTH}`} className="stroke-border" vectorEffect="non-scaling-stroke" />)}
-          <path d={path} fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" vectorEffect="non-scaling-stroke" />
-          {hovered ? (
-            <line
-              x1={hovered.x}
-              x2={hovered.x}
-              y1={0}
-              y2={PLOT_HEIGHT}
-              stroke="currentColor"
-              strokeOpacity={0.45}
-              strokeDasharray="3 3"
-              strokeWidth={1}
+          <defs>
+            <linearGradient id="quota-area-grad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="currentColor" stopOpacity="0.24" />
+              <stop offset="100%" stopColor="currentColor" stopOpacity="0.02" />
+            </linearGradient>
+          </defs>
+          {[0, PLOT_HEIGHT * 0.25, PLOT_HEIGHT * 0.5, PLOT_HEIGHT * 0.75, PLOT_HEIGHT].map((y) => (
+            <path
+              key={y}
+              d={`M0,${y}H${PLOT_WIDTH}`}
+              className="stroke-border/70"
+              strokeDasharray={y === 0 || y === PLOT_HEIGHT ? undefined : "3 3"}
               vectorEffect="non-scaling-stroke"
             />
-          ) : null}
+          ))}
+          {resetXs.map((rx, idx) => (
+            <line
+              key={`${rx}:${idx}`}
+              x1={rx}
+              x2={rx}
+              y1={0}
+              y2={PLOT_HEIGHT}
+              className="stroke-warning/75"
+              strokeDasharray="4 3"
+              strokeWidth={1.25}
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
+          {segments.map((seg, idx) => (
+            <g key={idx}>
+              <path d={seg.area} fill="url(#quota-area-grad)" />
+              <path
+                d={seg.line}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            </g>
+          ))}
+          {points
+            .filter((p) => p.isChange)
+            .slice(-80)
+            .map((p, idx) => (
+              <circle
+                key={`${p.time}:${idx}`}
+                cx={p.x}
+                cy={p.y}
+                r={p.isReset ? 3.5 : 2.6}
+                className={p.isReset ? "fill-warning" : "fill-primary"}
+                vectorEffect="non-scaling-stroke"
+              />
+            ))}
+          {hovered && (
+            <g>
+              <line
+                x1={hovered.x}
+                x2={hovered.x}
+                y1={0}
+                y2={PLOT_HEIGHT}
+                stroke="currentColor"
+                strokeOpacity={0.5}
+                strokeDasharray="3 3"
+                strokeWidth={1}
+                vectorEffect="non-scaling-stroke"
+              />
+              <circle
+                cx={hovered.x}
+                cy={hovered.y}
+                r={4.5}
+                className="fill-card stroke-primary"
+                strokeWidth={2}
+                vectorEffect="non-scaling-stroke"
+              />
+            </g>
+          )}
         </svg>
       </div>
-      <div className="flex justify-between pl-8 text-[10px] text-muted-foreground num">
-        <span>{fmtShortTime(start)}</span><span>{fmtShortTime(now)}</span>
+      <div className="flex justify-between pl-9 text-[10px] text-muted-foreground num">
+        <span>{fmtShortTime(start)}</span>
+        <span>{fmtShortTime(midTime)}</span>
+        <span>{fmtShortTime(now)}</span>
       </div>
     </figure>
   );
 }
 
-function CapacityTable({ window, targets, money }: { window: string; targets?: CapacityTarget[]; money: MoneyDisplay }) {
+function CapacityTable({
+  window,
+  targets,
+  money,
+  devices,
+  deviceScope,
+  scopeOptions,
+  onDeviceScopeChange,
+}: {
+  window: string;
+  targets?: CapacityTarget[];
+  money: MoneyDisplay;
+  devices: QuotaDevice[];
+  deviceScope: string;
+  scopeOptions: { value: string; label: string }[];
+  onDeviceScopeChange: (scope: string) => void;
+}) {
   const formatMoney = (value: number) => fmtMoney(value, money.currency, money.fxRate);
+  const maxIntervals = targets?.reduce((acc, t) => Math.max(acc, t.sampleCount), 0) ?? 0;
+
   return (
-    <section className="space-y-2 border-t border-border/60 pt-3" aria-label="等效额度测算">
-      <div>
-        <h3 className="t-label">等效额度测算 · {window}</h3>
-        <p className="t-caption">{targets ? "按四档缓存命中率推算完整窗口的等效用量，不代表官方固定额度或真实账单。" : "此账号没有可归属的本机用量，不提供等效容量。"}</p>
+    <section className="space-y-3 border-t border-border/60 pt-4" aria-label="等效额度测算">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-xs font-semibold text-foreground">等效额度测算 · {window}</h3>
+          <p className="t-caption">
+            {targets
+              ? "按 85% / 90% / 95% / 98% 四档缓存命中率反推完整 100% 窗口的等效刊例价与 Token 总量（推测值，不代表官方固定上限）。"
+              : "此账号暂未关联可归属用量，不提供等效容量测算。"}
+          </p>
+        </div>
+        {devices.length > 1 && targets && (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">用量归属范围</span>
+            <NativeSelect
+              ariaLabel="测算用量范围"
+              value={deviceScope}
+              onChange={onDeviceScopeChange}
+              options={scopeOptions}
+            />
+          </div>
+        )}
       </div>
-      <div className="overflow-x-auto rounded-md border border-border/60">
+
+      {targets && maxIntervals === 0 && (
+        <div className="rounded-md border border-border/70 bg-secondary/35 px-3 py-2 text-xs text-muted-foreground">
+          目前还没有积累到有效的额度递增区间（至少需要同一窗口内出现 1 次额度百分比上涨及对应的本地/对端用量记录）。保持工具正常使用，或使用下方「手动校准测算」加速积累高置信度样本。
+        </div>
+      )}
+
+      <div className="overflow-x-auto rounded-lg border border-border/60">
         <table className="w-full text-xs num">
           <thead className="bg-secondary/60 text-muted-foreground">
-            <tr><th scope="col" className={CELL}>缓存命中</th><th scope="col" className={CELL}>等效金额</th><th scope="col" className={CELL}>等效 Token</th><th scope="col" className={CELL}>置信度</th><th scope="col" className={CELL}>有效区间</th></tr>
+            <tr>
+              <th scope="col" className={CELL}>缓存命中假设</th>
+              <th scope="col" className={CELL}>等效金额（四分位区间）</th>
+              <th scope="col" className={CELL}>等效 Token（区间）</th>
+              <th scope="col" className={CELL}>置信度评级</th>
+              <th scope="col" className={CELL}>有效区间</th>
+            </tr>
           </thead>
           <tbody className="divide-y divide-border/50">
             {CACHE_TARGETS.map((rate) => {
               const target = targets?.find((item) => item.cacheHitRate === rate);
+              const badge = target ? confidenceBadge(target.confidenceScore, target.sampleCount) : null;
               return (
-                <tr key={rate}>
-                  <th scope="row" className={`${CELL} font-medium`}>{quotaPercent(rate * 100)}</th>
-                  <td className={CELL}><EstimateValue value={target?.fullWindowCostCny} low={target?.lowCostCny} high={target?.highCostCny} format={formatMoney} /></td>
-                  <td className={CELL}><EstimateValue value={target?.fullWindowTokens} low={target?.low} high={target?.high} format={fmtTokensCompact} /></td>
-                  <td className={CELL}>{target ? `${target.confidenceScore} 分${target.sampleCount === 0 ? " · 样本不足" : ""}` : "—"}</td>
+                <tr key={rate} className="hover:bg-secondary/20">
+                  <th scope="row" className={`${CELL} font-medium`}>
+                    {quotaPercent(rate * 100)}
+                  </th>
+                  <td className={CELL}>
+                    <EstimateValue
+                      value={target?.fullWindowCostCny}
+                      low={target?.lowCostCny}
+                      high={target?.highCostCny}
+                      format={formatMoney}
+                    />
+                  </td>
+                  <td className={CELL}>
+                    <EstimateValue
+                      value={target?.fullWindowTokens}
+                      low={target?.low}
+                      high={target?.high}
+                      format={fmtTokensCompact}
+                    />
+                  </td>
+                  <td className={CELL}>
+                    {badge ? (
+                      <span className={`inline-flex rounded px-1.5 py-0.5 text-[11px] font-medium ${badge.tone}`}>
+                        {badge.label}
+                      </span>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
                   <td className={CELL}>{target?.sampleCount ?? "—"}</td>
                 </tr>
               );
@@ -642,14 +1413,28 @@ function CapacityTable({ window, targets, money }: { window: string; targets?: C
   );
 }
 
-function EstimateValue({ value, low, high, format }: {
+function EstimateValue({
+  value,
+  low,
+  high,
+  format,
+}: {
   value?: number | null;
   low?: number | null;
   high?: number | null;
   format: (value: number) => string;
 }) {
   if (value == null) return <span className="text-muted-foreground">—</span>;
-  return <>{format(value)}{low != null && high != null && <span className="ml-1.5 text-muted-foreground">({format(low)}–{format(high)})</span>}</>;
+  return (
+    <>
+      <strong className="text-foreground">{format(value)}</strong>
+      {low != null && high != null && (
+        <span className="ml-1.5 text-muted-foreground">
+          ({format(low)}–{format(high)})
+        </span>
+      )}
+    </>
+  );
 }
 
 function CalibrationHistory({ provider, accountKey, window, revision }: DetailRequest) {
@@ -660,22 +1445,62 @@ function CalibrationHistory({ provider, accountKey, window, revision }: DetailRe
   );
   const { data, error, loading, retry } = useQuotaRequest(load, "加载测算历史失败。", revision);
   return (
-    <section className="space-y-2 border-t border-border/60 pt-3" aria-label="测算历史" aria-busy={loading}>
-      <h3 className="t-label">测算历史</h3>
+    <section className="space-y-2.5 border-t border-border/60 pt-4" aria-label="测算历史" aria-busy={loading}>
+      <h3 className="text-xs font-semibold text-foreground">测算结算历史</h3>
       {error && <LoadError message={error} retry={retry} />}
       {loading && !data && <p className="t-caption">正在加载测算历史…</p>}
-      {data?.length === 0 && <p className="t-caption">此窗口暂无测算记录。</p>}
+      {data?.length === 0 && <p className="t-caption">此窗口暂无已结算测算记录（窗口消耗 ≥10% 或持续 ≥1 小时消耗 ≥4% 时自动记账）。</p>}
       {data && data.length > 0 && (
-        <ul className="divide-y divide-border/50 rounded-md border border-border/60 px-3">
-          {data.slice(0, limit).map((item) => (
-            <li key={item.id} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2 text-xs text-muted-foreground">
-              <span className="num">{item.source === "auto" ? "自动采样" : "手动测算"} · {dateLabel(item.startedAt)} → {dateLabel(item.endedAt)}</span>
-              <span className="num">已用 {quotaPercent(item.startUsedPercent)} → {quotaPercent(item.endUsedPercent)} · 消耗 {quotaPercent(item.deltaPercent)}</span>
-            </li>
-          ))}
-        </ul>
+        <div className="overflow-x-auto rounded-lg border border-border/60">
+          <table className="w-full text-xs num">
+            <thead className="bg-secondary/60 text-muted-foreground">
+              <tr>
+                <th scope="col" className={CELL}>触发方式</th>
+                <th scope="col" className={CELL}>观测区间</th>
+                <th scope="col" className={CELL}>时长</th>
+                <th scope="col" className={CELL}>已用变化</th>
+                <th scope="col" className={CELL}>消耗幅度</th>
+                <th scope="col" className={CELL}>区间 Token</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/50">
+              {data.slice(0, limit).map((item) => (
+                <tr key={item.id} className="hover:bg-secondary/20">
+                  <td className={CELL}>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                        item.source === "auto"
+                          ? "bg-secondary text-muted-foreground"
+                          : "bg-primary/15 text-primary"
+                      }`}
+                    >
+                      {item.source === "auto" ? "自动锚点" : "手动测算"}
+                    </span>
+                  </td>
+                  <td className={CELL}>
+                    {dateLabel(item.startedAt)} → {dateLabel(item.endedAt)}
+                  </td>
+                  <td className={`${CELL} text-muted-foreground`}>
+                    {durationLabel(item.startedAt, item.endedAt)}
+                  </td>
+                  <td className={CELL}>
+                    {quotaPercent(item.startUsedPercent)} → {quotaPercent(item.endUsedPercent)}
+                  </td>
+                  <td className={`${CELL} font-medium text-warning`}>+{quotaPercent(item.deltaPercent)}</td>
+                  <td className={`${CELL} text-muted-foreground`}>
+                    {item.totalTokens != null ? fmtTokensCompact(item.totalTokens) : "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
-      {data && limit < data.length && <button type="button" className={BUTTON} onClick={() => setLimit(limit + RECORD_PAGE)}>显示更多历史</button>}
+      {data && limit < data.length && (
+        <button type="button" className={BUTTON} onClick={() => setLimit(limit + RECORD_PAGE)}>
+          显示更多历史
+        </button>
+      )}
     </section>
   );
 }
@@ -688,7 +1513,7 @@ function QuotaConfiguration({ app, disabled, save }: { app: AppSettingsRedacted;
   async function saveDefault(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const kimiApiKey = defaultKey.trim();
-    if (kimiApiKey && await save({ kimiApiKey })) setDefaultKey("");
+    if (kimiApiKey && (await save({ kimiApiKey }))) setDefaultKey("");
   }
 
   async function clearDefault() {
@@ -696,14 +1521,20 @@ function QuotaConfiguration({ app, disabled, save }: { app: AppSettingsRedacted;
   }
 
   async function removeAccount(accountKey: string) {
-    if (await save({ removeKimiQuotaAccount: accountKey }) && editing === accountKey) setEditing(null);
+    if ((await save({ removeKimiQuotaAccount: accountKey })) && editing === accountKey) setEditing(null);
   }
 
   return (
     <div className="space-y-4">
       <div className="space-y-1">
         <label className="inline-flex items-center gap-2 text-xs font-medium">
-          <input type="checkbox" checked={app.codexQuotaOauth} disabled={disabled} onChange={(event) => void save({ codexQuotaOauth: event.target.checked })} className="accent-primary disabled:opacity-45" />
+          <input
+            type="checkbox"
+            checked={app.codexQuotaOauth}
+            disabled={disabled}
+            onChange={(event) => void save({ codexQuotaOauth: event.target.checked })}
+            className="accent-primary disabled:opacity-45"
+          />
           允许使用 Codex OAuth 查询官方额度
         </label>
         <p className="t-caption">未开启时仅从本地 Codex 会话记录读取。</p>
@@ -711,12 +1542,29 @@ function QuotaConfiguration({ app, disabled, save }: { app: AppSettingsRedacted;
       <form className="space-y-2 border-t border-border/60 pt-3" onSubmit={saveDefault}>
         <div>
           <h3 className="t-label">Kimi 默认账号</h3>
-          <p className="t-caption">{app.hasKimiApiKey ? "已设置 API 密钥。" : "未设置 API 密钥，将尝试使用本地 OAuth。"}</p>
+          <p className="t-caption">
+            {app.hasKimiApiKey ? "已设置 API 密钥。" : "未设置 API 密钥，将尝试使用本地 OAuth。"}
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <input aria-label="Kimi 默认账号 API 密钥" type="password" autoComplete="new-password" placeholder="输入新的 API 密钥" value={defaultKey} onChange={(event) => setDefaultKey(event.target.value)} className={`${INPUT} w-60`} disabled={disabled} />
-          <button type="submit" className={BUTTON} disabled={disabled || !defaultKey.trim()}>保存密钥</button>
-          {app.hasKimiApiKey && <button type="button" className={BUTTON} disabled={disabled} onClick={() => void clearDefault()}>清除密钥</button>}
+          <input
+            aria-label="Kimi 默认账号 API 密钥"
+            type="password"
+            autoComplete="new-password"
+            placeholder="输入新的 API 密钥"
+            value={defaultKey}
+            onChange={(event) => setDefaultKey(event.target.value)}
+            className={`${INPUT} w-60`}
+            disabled={disabled}
+          />
+          <button type="submit" className={BUTTON} disabled={disabled || !defaultKey.trim()}>
+            保存密钥
+          </button>
+          {app.hasKimiApiKey && (
+            <button type="button" className={BUTTON} disabled={disabled} onClick={() => void clearDefault()}>
+              清除密钥
+            </button>
+          )}
         </div>
       </form>
       <section className="space-y-2 border-t border-border/60 pt-3" aria-label="Kimi 命名账号">
@@ -727,17 +1575,46 @@ function QuotaConfiguration({ app, disabled, save }: { app: AppSettingsRedacted;
         {app.kimiQuotaAccounts.length > 0 && (
           <ul className="divide-y divide-border/50 rounded-md border border-border/60 px-3">
             {app.kimiQuotaAccounts.map((account) => (
-              <li key={account.accountKey} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
-                <span className="break-all"><strong>{account.label}</strong> <span className="font-mono text-muted-foreground">{account.accountKey} · {account.hasApiKey ? "已设置密钥" : "未设置密钥"}</span></span>
+              <li
+                key={account.accountKey}
+                className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
+              >
+                <span className="break-all">
+                  <strong>{account.label}</strong>{" "}
+                  <span className="font-mono text-muted-foreground">
+                    {account.accountKey} · {account.hasApiKey ? "已设置密钥" : "未设置密钥"}
+                  </span>
+                </span>
                 <span className="flex gap-2">
-                  <button type="button" className={BUTTON} disabled={disabled} onClick={() => setEditing(account.accountKey)}>编辑</button>
-                  <button type="button" className={BUTTON} disabled={disabled} onClick={() => void removeAccount(account.accountKey)}>移除</button>
+                  <button
+                    type="button"
+                    className={BUTTON}
+                    disabled={disabled}
+                    onClick={() => setEditing(account.accountKey)}
+                  >
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    className={BUTTON}
+                    disabled={disabled}
+                    onClick={() => void removeAccount(account.accountKey)}
+                  >
+                    移除
+                  </button>
                 </span>
               </li>
             ))}
           </ul>
         )}
-        <NamedAccountForm key={named ? `edit:${named.accountKey}` : "create"} account={named} existing={app.kimiQuotaAccounts} disabled={disabled} save={save} onCancel={() => setEditing(null)} />
+        <NamedAccountForm
+          key={named ? `edit:${named.accountKey}` : "create"}
+          account={named}
+          existing={app.kimiQuotaAccounts}
+          disabled={disabled}
+          save={save}
+          onCancel={() => setEditing(null)}
+        />
       </section>
     </div>
   );
@@ -745,7 +1622,13 @@ function QuotaConfiguration({ app, disabled, save }: { app: AppSettingsRedacted;
 
 type NamedAccount = AppSettingsRedacted["kimiQuotaAccounts"][number];
 
-function NamedAccountForm({ account, existing, disabled, save, onCancel }: {
+function NamedAccountForm({
+  account,
+  existing,
+  disabled,
+  save,
+  onCancel,
+}: {
   account?: NamedAccount;
   existing: readonly NamedAccount[];
   disabled: boolean;
@@ -763,7 +1646,15 @@ function NamedAccountForm({ account, existing, disabled, save, onCancel }: {
     event.preventDefault();
     if (!valid || (!account && !apiKey.trim())) return;
     const apiKeyValue = apiKey.trim();
-    if (await save({ kimiQuotaAccount: { accountKey: key, label: label.trim(), ...(apiKeyValue ? { apiKey: apiKeyValue } : {}) } })) {
+    if (
+      await save({
+        kimiQuotaAccount: {
+          accountKey: key,
+          label: label.trim(),
+          ...(apiKeyValue ? { apiKey: apiKeyValue } : {}),
+        },
+      })
+    ) {
       onCancel();
       setAccountKey("");
       setLabel("");
@@ -774,13 +1665,54 @@ function NamedAccountForm({ account, existing, disabled, save, onCancel }: {
   return (
     <form className="space-y-2" onSubmit={submit}>
       <div className="flex flex-wrap items-center gap-2">
-        <input aria-label="Kimi 账号标识" placeholder="账号标识（如 work）" value={accountKey} onChange={(event) => setAccountKey(event.target.value)} maxLength={64} className={`${INPUT} w-40`} disabled={disabled || !!account} autoComplete="off" />
-        <input aria-label="Kimi 账号名称" placeholder="显示名称（可选）" value={label} onChange={(event) => setLabel(event.target.value)} className={`${INPUT} w-40`} disabled={disabled} />
-        <input aria-label="Kimi 命名账号 API 密钥" placeholder={account ? "留空保留当前密钥" : "API 密钥"} type="password" autoComplete="new-password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} className={`${INPUT} w-52`} disabled={disabled} />
-        <button type="submit" className={BUTTON} disabled={disabled || !valid || (!account && !apiKey.trim())}>{account ? "保存账号" : "添加账号"}</button>
-        {account && <button type="button" className={BUTTON} disabled={disabled} onClick={onCancel}>取消编辑</button>}
+        <input
+          aria-label="Kimi 账号标识"
+          placeholder="账号标识（如 work）"
+          value={accountKey}
+          onChange={(event) => setAccountKey(event.target.value)}
+          maxLength={64}
+          className={`${INPUT} w-40`}
+          disabled={disabled || !!account}
+          autoComplete="off"
+        />
+        <input
+          aria-label="Kimi 账号名称"
+          placeholder="显示名称（可选）"
+          value={label}
+          onChange={(event) => setLabel(event.target.value)}
+          className={`${INPUT} w-40`}
+          disabled={disabled}
+        />
+        <input
+          aria-label="Kimi 命名账号 API 密钥"
+          placeholder={account ? "留空保留当前密钥" : "API 密钥"}
+          type="password"
+          autoComplete="new-password"
+          value={apiKey}
+          onChange={(event) => setApiKey(event.target.value)}
+          className={`${INPUT} w-52`}
+          disabled={disabled}
+        />
+        <button
+          type="submit"
+          className={BUTTON}
+          disabled={disabled || !valid || (!account && !apiKey.trim())}
+        >
+          {account ? "保存账号" : "添加账号"}
+        </button>
+        {account && (
+          <button type="button" className={BUTTON} disabled={disabled} onClick={onCancel}>
+            取消编辑
+          </button>
+        )}
       </div>
-      {!account && <p className="t-caption">{conflict ? "此标识已被使用或保留。" : "标识可用小写字母、数字、点、下划线或连字符，不超过 64 个字符。"}</p>}
+      {!account && (
+        <p className="t-caption">
+          {conflict
+            ? "此标识已被使用或保留。"
+            : "标识可用小写字母、数字、点、下划线或连字符，不超过 64 个字符。"}
+        </p>
+      )}
     </form>
   );
 }

@@ -190,6 +190,14 @@ pub(super) fn router(
             "/api/remote-node/peer/{device}/extensions",
             get(remote_node::peer_extensions_get),
         )
+        .route(
+            "/api/remote-node/peer/{device}/quota",
+            get(remote_node::peer_quota_get),
+        )
+        .route(
+            "/api/remote-node/peer/{device}/quota/samples",
+            get(remote_node::peer_quota_samples_get),
+        )
         .route("/api/kimi-config", get(kimi_config::config_get))
         .route(
             "/api/kimi-config/provider",

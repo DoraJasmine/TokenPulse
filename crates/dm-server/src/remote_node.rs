@@ -31,6 +31,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app_settings::{AppSettings, SessionPeerEntry};
 use crate::extensions::{ExtensionRoots, scan_with_roots};
+use crate::quota::estimator::QuotaSample;
+use crate::quota::{ProviderQuota, QuotaService, SamplesQuery};
 use crate::routes::AppState;
 use crate::usage::UsageState;
 use crate::usage_query::{SessionPreviewQuery, SessionQuery};
@@ -59,6 +61,7 @@ struct NodeRuntime {
 
 pub(crate) struct RemoteNodeService {
     usage: UsageState,
+    quota: Arc<QuotaService>,
     data_dir: PathBuf,
     shutdown: CancellationToken,
     runtime: Mutex<NodeRuntime>,
@@ -67,6 +70,7 @@ pub(crate) struct RemoteNodeService {
 
 struct RemoteAppState {
     usage: UsageState,
+    quota: Arc<QuotaService>,
     data_dir: PathBuf,
     token_key: hmac::Key,
     expected_tag: hmac::Tag,
@@ -99,10 +103,15 @@ pub struct UpdatePeersPayload {
 }
 
 impl RemoteNodeService {
-    pub(crate) fn new(usage: UsageState, shutdown: CancellationToken) -> Arc<Self> {
+    pub(crate) fn new(
+        usage: UsageState,
+        quota: Arc<QuotaService>,
+        shutdown: CancellationToken,
+    ) -> Arc<Self> {
         let data_dir = usage.snapshot().data_dir;
         Arc::new(Self {
             usage,
+            quota,
             data_dir,
             shutdown,
             runtime: Mutex::new(NodeRuntime {
@@ -160,6 +169,7 @@ impl RemoteNodeService {
         let expected_tag = hmac::sign(&token_key, cfg.token.trim().as_bytes());
         let state = Arc::new(RemoteAppState {
             usage: self.usage.clone(),
+            quota: Arc::clone(&self.quota),
             data_dir: self.data_dir.clone(),
             token_key,
             expected_tag,
@@ -253,6 +263,8 @@ fn remote_router(state: Arc<RemoteAppState>) -> Router {
         .route("/api/remote/sessions", get(remote_sessions))
         .route("/api/remote/sessions/preview", get(remote_session_preview))
         .route("/api/remote/extensions", get(remote_extensions))
+        .route("/api/remote/quota", get(remote_quota))
+        .route("/api/remote/quota/samples", get(remote_quota_samples))
         .with_state(Arc::clone(&state))
         .layer(middleware::from_fn_with_state(state, remote_auth_guard))
 }
@@ -370,6 +382,53 @@ async fn remote_extensions(State(state): State<Arc<RemoteAppState>>) -> Response
         _ => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "remote_extensions_failed" })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct RemoteQuotaQuery {
+    refresh: Option<String>,
+}
+
+async fn remote_quota(
+    State(state): State<Arc<RemoteAppState>>,
+    Query(params): Query<RemoteQuotaQuery>,
+) -> Response {
+    let refresh = matches!(
+        params.refresh.as_deref(),
+        Some("1" | "true" | "TRUE" | "yes")
+    );
+    let providers = if refresh {
+        state.quota.current_providers(true).await
+    } else {
+        state.quota.read_cached_providers().await
+    };
+    let observed_at = providers
+        .iter()
+        .filter_map(|p| p.fetched_at.as_deref())
+        .max()
+        .map_or_else(|| chrono::Utc::now().to_rfc3339(), str::to_owned);
+    Json(json!({
+        "fetchedAt": observed_at,
+        "providers": providers,
+    }))
+    .into_response()
+}
+
+async fn remote_quota_samples(
+    State(state): State<Arc<RemoteAppState>>,
+    Query(params): Query<SamplesQuery>,
+) -> Response {
+    let data_dir = state.data_dir.clone();
+    match tokio::task::spawn_blocking(move || crate::quota::query_local_samples(&data_dir, &params))
+        .await
+    {
+        Ok((samples, total)) => Json(json!({ "samples": samples, "total": total })).into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "remote_quota_samples_failed" })),
         )
             .into_response(),
     }
@@ -639,6 +698,135 @@ pub async fn peer_extensions_get(
     proxy_peer_get(&state, &device, "/api/remote/extensions").await
 }
 
+pub async fn peer_quota_get(
+    State(state): State<Arc<AppState>>,
+    Path(device): Path<String>,
+    request: Request,
+) -> Response {
+    let qs = request
+        .uri()
+        .query()
+        .map_or_else(String::new, |q| format!("?{q}"));
+    proxy_peer_get(&state, &device, &format!("/api/remote/quota{qs}")).await
+}
+
+pub async fn peer_quota_samples_get(
+    State(state): State<Arc<AppState>>,
+    Path(device): Path<String>,
+    request: Request,
+) -> Response {
+    let qs = request
+        .uri()
+        .query()
+        .map_or_else(String::new, |q| format!("?{q}"));
+    proxy_peer_get(&state, &device, &format!("/api/remote/quota/samples{qs}")).await
+}
+
+async fn fetch_peer_json_raw(
+    peer: &SessionPeerEntry,
+    path_and_query: &str,
+    timeout: Duration,
+) -> Option<Value> {
+    let target = format!("{}{}", peer.base_url.trim_end_matches('/'), path_and_query);
+    let is_loopback =
+        target.starts_with("http://127.0.0.1") || target.starts_with("http://localhost");
+    let mut builder = reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none());
+    if is_loopback {
+        builder = builder.no_proxy();
+    }
+    let client = builder.build().ok()?;
+    let mut headers = HeaderMap::new();
+    if let Ok(val) = reqwest::header::HeaderValue::from_str(peer.token.trim()) {
+        headers.insert(TOKEN_HEADER, val);
+    }
+    let mut resp = client.get(&target).headers(headers).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if bytes.len().saturating_add(chunk.len()) > MAX_PROXY_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+impl RemoteNodeService {
+    /// Fetch live quota snapshots from all configured `RemoteNode` peers in parallel (best-effort).
+    pub(crate) async fn fetch_peer_quotas(
+        &self,
+        refresh: bool,
+    ) -> Vec<(String, Vec<ProviderQuota>)> {
+        let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+        let peers = app.sync.session_peers;
+        if peers.is_empty() {
+            return Vec::new();
+        }
+        let path = if refresh {
+            "/api/remote/quota?refresh=1"
+        } else {
+            "/api/remote/quota"
+        };
+        let timeout = if refresh {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(2500)
+        };
+        let tasks = peers.into_iter().map(|peer| async move {
+            let device = peer.device.clone();
+            let val = fetch_peer_json_raw(&peer, path, timeout).await?;
+            let mut providers: Vec<ProviderQuota> =
+                serde_json::from_value(val.get("providers")?.clone()).ok()?;
+            for p in &mut providers {
+                p.device.clone_from(&device);
+                p.device_label.clone_from(&device);
+                p.source = Some("remote-node".to_owned());
+            }
+            Some((device, providers))
+        });
+        futures_util::future::join_all(tasks)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// Fetch live quota samples from a specific paired `RemoteNode` peer (best-effort).
+    pub(crate) async fn fetch_peer_quota_samples(
+        &self,
+        device: &str,
+        qs: &str,
+    ) -> Option<Vec<QuotaSample>> {
+        let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+        let peer = app
+            .sync
+            .session_peers
+            .into_iter()
+            .find(|p| p.device == device.trim())?;
+        let path = format!("/api/remote/quota/samples{qs}");
+        let val = fetch_peer_json_raw(&peer, &path, Duration::from_secs(3)).await?;
+        let mut samples: Vec<QuotaSample> =
+            serde_json::from_value(val.get("samples")?.clone()).ok()?;
+        for s in &mut samples {
+            s.device = Some(peer.device.clone());
+        }
+        Some(samples)
+    }
+
+    pub(crate) fn configured_peer_names(&self) -> Vec<String> {
+        let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+        app.sync
+            .session_peers
+            .into_iter()
+            .map(|p| p.device)
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,8 +854,9 @@ mod tests {
     -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let usage = test_usage(dir.path())?;
+        let quota = QuotaService::new(usage.clone());
         let shutdown = CancellationToken::new();
-        let node = RemoteNodeService::new(usage, shutdown.clone());
+        let node = RemoteNodeService::new(usage, quota, shutdown.clone());
 
         // Default OFF
         assert!(node.sync_with_settings().await.unwrap().is_none());
@@ -714,13 +903,25 @@ mod tests {
             .await?;
         assert_eq!(r_post.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
 
-        // Valid token -> 200 on health, sessions, extensions
+        // Valid token -> 200 on health, sessions, extensions, quota, quota/samples
         let r_ok = client
             .get(format!("{base}/api/remote/sessions"))
             .header(TOKEN_HEADER, &token)
             .send()
             .await?;
         assert_eq!(r_ok.status(), reqwest::StatusCode::OK);
+        let r_quota = client
+            .get(format!("{base}/api/remote/quota"))
+            .header(TOKEN_HEADER, &token)
+            .send()
+            .await?;
+        assert_eq!(r_quota.status(), reqwest::StatusCode::OK);
+        let r_samples = client
+            .get(format!("{base}/api/remote/quota/samples?hours=24"))
+            .header(TOKEN_HEADER, &token)
+            .send()
+            .await?;
+        assert_eq!(r_samples.status(), reqwest::StatusCode::OK);
 
         // Rotate token -> old token immediately rejected with 401
         let token2 = node.rotate_token().await.unwrap();

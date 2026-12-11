@@ -4,7 +4,7 @@ mod antigravity;
 pub mod estimator;
 mod kimi_auth;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -50,6 +50,14 @@ pub struct QuotaWindow {
     pub resets_at: Option<String>,
 }
 
+fn default_local_device() -> String {
+    "local".to_owned()
+}
+
+fn default_local_device_label() -> String {
+    "本机".to_owned()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderQuota {
@@ -64,6 +72,10 @@ pub struct ProviderQuota {
     pub account_key: String,
     pub fetched_at: Option<String>,
     pub windows: Vec<QuotaWindow>,
+    #[serde(default = "default_local_device")]
+    pub device: String,
+    #[serde(default = "default_local_device_label")]
+    pub device_label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -234,7 +246,7 @@ impl QuotaService {
                         )
                     })
             ),
-            antigravity::fetch(antigravity_roots),
+            antigravity::fetch(&snap.data_dir, antigravity_roots),
         );
         let mut providers = vec![codex, kimi, antigravity];
         providers.extend(extra_kimi);
@@ -312,6 +324,8 @@ impl QuotaService {
             account_key,
             fetched_at: None,
             windows: Vec::new(),
+            device: default_local_device(),
+            device_label: default_local_device_label(),
         }
     }
 
@@ -409,27 +423,34 @@ impl QuotaService {
         quota
     }
 
+    #[allow(clippy::too_many_lines)]
     fn compute_capacities(
         &self,
         providers: &[ProviderQuota],
+        device_scope: &str,
     ) -> BTreeMap<String, CapacitySnapshot> {
         let eligible = |p: &&ProviderQuota| {
-            matches!(p.provider.as_str(), "openai" | "kimi") && !is_named_kimi(p)
+            matches!(p.provider.as_str(), "openai" | "kimi" | "antigravity") && !is_named_kimi(p)
         };
         let keys: Vec<String> = providers
             .iter()
             .filter(eligible)
-            .map(|p| format!("{}:{}", p.provider, p.account_key))
+            .map(|p| format!("{}:{}:{}", p.device, p.provider, p.account_key))
             .collect();
         if keys.is_empty() {
             return BTreeMap::new();
         }
         let sample_gen = self.current_sample_status().sample_generation;
         let usage_rev = self.usage.status().revision;
+        let peer_gen = self
+            .usage
+            .query()
+            .peer_cache()
+            .map_or(0, crate::sync::PeerCache::generation);
         let pricing = self.usage.query().current_pricing().unwrap_or_default();
         let pricing_key = serde_json::to_string(&pricing).unwrap_or_default();
         let cache_key = format!(
-            "v{ALGORITHM_VERSION}|{sample_gen}|{usage_rev}|{}|{}",
+            "v{ALGORITHM_VERSION}|{device_scope}|{sample_gen}|{usage_rev}|{peer_gen}|{}|{}",
             keys.join(","),
             pricing_key
         );
@@ -443,7 +464,21 @@ impl QuotaService {
             }
         }
         let snap = self.usage.snapshot();
-        let samples = load_samples(&snap.data_dir);
+        let mut samples = if device_scope == "all" || device_scope == "local" {
+            load_samples(&snap.data_dir)
+        } else {
+            Vec::new()
+        };
+        let peer_summaries = self.synced_peer_summaries(&snap.data_dir);
+        if device_scope != "local" {
+            for peer in peer_summaries.iter() {
+                if device_scope != "all" && peer.device != device_scope {
+                    continue;
+                }
+                samples.extend(peer.peer_quota_samples());
+            }
+            dedupe_samples(&mut samples);
+        }
         let now_ms = Utc::now().timestamp_millis();
 
         let (min_ms, max_ms) = samples
@@ -457,14 +492,31 @@ impl QuotaService {
             .map(|sample| sample_time(&sample.sampled_at))
             .fold((i64::MAX, i64::MIN), |(lo, hi), t| (lo.min(t), hi.max(t)));
 
-        let records = if min_ms < max_ms {
-            self.load_usage_entries(min_ms, max_ms.saturating_add(1), &pricing)
+        let mut records = if min_ms < max_ms {
+            let mut entries = if device_scope == "all" || device_scope == "local" {
+                self.load_usage_entries(min_ms, max_ms.saturating_add(1), &pricing)
+            } else {
+                Vec::new()
+            };
+            if device_scope != "local" {
+                for peer in peer_summaries.iter() {
+                    if device_scope != "all" && peer.device != device_scope {
+                        continue;
+                    }
+                    entries.extend(peer.peer_quota_usage_entries(min_ms, max_ms.saturating_add(1)));
+                }
+            }
+            entries
         } else {
             Vec::new()
         };
+        records.sort_unstable_by_key(|r| r.time);
 
         let mut out = BTreeMap::new();
         for p in providers.iter().filter(eligible) {
+            if out.contains_key(&p.account_key) {
+                continue;
+            }
             let cap = estimate_capacity(
                 &p.provider,
                 &samples,
@@ -482,6 +534,14 @@ impl QuotaService {
         guard.key = cache_key;
         guard.capacities.clone_from(&out);
         out
+    }
+
+    fn synced_peer_summaries(&self, data_dir: &Path) -> Arc<[crate::sync::Summary]> {
+        let app = AppSettings::load_from_dir(data_dir).unwrap_or_default();
+        if let Some(cache) = self.usage.query().peer_cache() {
+            return cache.snapshot(&app.sync);
+        }
+        Arc::from([])
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -554,6 +614,8 @@ fn unavailable_kimi(
         account_key,
         fetched_at: None,
         windows: Vec::new(),
+        device: default_local_device(),
+        device_label: default_local_device_label(),
     }
 }
 
@@ -672,6 +734,8 @@ fn parse_codex_wham(body: &Value, account_key: &str) -> Option<ProviderQuota> {
         account_key: account_key.to_owned(),
         fetched_at: Some(Utc::now().to_rfc3339()),
         windows,
+        device: default_local_device(),
+        device_label: default_local_device_label(),
     })
 }
 
@@ -697,6 +761,8 @@ fn scan_codex_rollout_quota(roots: &[PathBuf], account_key: &str) -> Option<Prov
                 account_key: account_key.to_owned(),
                 fetched_at: Some(fetched_at),
                 windows,
+                device: default_local_device(),
+                device_label: default_local_device_label(),
             });
         }
     }
@@ -1015,7 +1081,11 @@ fn named_kimi_cache_path(data_dir: &Path, account_key: &str) -> PathBuf {
 
 fn load_disk_cached_providers(data_dir: &Path) -> Vec<ProviderQuota> {
     let mut out = Vec::new();
-    for filename in ["codex-quota.json", "kimi-quota.json"] {
+    for filename in [
+        "codex-quota.json",
+        "kimi-quota.json",
+        "antigravity-quota.json",
+    ] {
         let path = data_dir.join(filename);
         if let Ok(text) = fs::read_to_string(&path) {
             if let Ok(mut quota) = serde_json::from_str::<ProviderQuota>(&text) {
@@ -1093,6 +1163,7 @@ fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) -> Result<u
                     resets_at: w.resets_at.clone(),
                     account_key: p.account_key.clone(),
                     source: "auto".to_owned(),
+                    device: Some("local".to_owned()),
                 };
                 append_sample(data_dir, &sample)?;
                 written += 1;
@@ -1207,28 +1278,96 @@ pub struct QuotaQuery {
     pub provider: Option<String>,
     #[serde(rename = "accountKey")]
     pub account_key: Option<String>,
+    pub device: Option<String>,
+    #[serde(rename = "deviceScope")]
+    pub device_scope: Option<String>,
+}
+
+fn dedupe_samples(samples: &mut Vec<QuotaSample>) {
+    samples.sort_by_key(|s| sample_time(&s.sampled_at));
+    let mut seen = BTreeSet::new();
+    samples.retain(|s| {
+        seen.insert((
+            s.provider.clone(),
+            s.account_key.clone(),
+            s.window.clone(),
+            s.sampled_at.clone(),
+        ))
+    });
 }
 
 async fn build_quota_response(
     state: Arc<AppState>,
-    mut providers: Vec<ProviderQuota>,
+    local_providers: Vec<ProviderQuota>,
     params: QuotaQuery,
+    refresh: bool,
 ) -> Response {
-    providers.retain(|p| {
-        params
-            .provider
-            .as_deref()
-            .is_none_or(|tool| quota_path_matches(&p.provider, tool))
-            && params
-                .account_key
-                .as_deref()
-                .is_none_or(|key| p.account_key == key)
-    });
+    let remote_peers = state.remote_node.fetch_peer_quotas(refresh).await;
+    let configured_remote_names = state.remote_node.configured_peer_names();
     let svc = Arc::clone(&state.quota);
     let data_dir = state.usage.snapshot().data_dir;
     let sample_status = svc.current_sample_status();
+    let device_filter = params
+        .device
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(str::to_owned);
+    let device_scope = params
+        .device_scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("all")
+        .to_owned();
+
     match tokio::task::spawn_blocking(move || {
-        let capacity = svc.compute_capacities(&providers);
+        let mut device_map: BTreeMap<String, (String, &'static str)> = BTreeMap::new();
+        device_map.insert("local".to_owned(), ("本机".to_owned(), "local"));
+        for name in configured_remote_names {
+            device_map
+                .entry(name.clone())
+                .or_insert((name, "remote-node"));
+        }
+
+        let mut providers = local_providers;
+        let mut seen_peer_keys = BTreeSet::new();
+        for (dev, list) in remote_peers {
+            device_map.insert(dev.clone(), (dev.clone(), "remote-node"));
+            for p in list {
+                if seen_peer_keys.insert((dev.clone(), p.provider.clone(), p.account_key.clone())) {
+                    providers.push(p);
+                }
+            }
+        }
+        for summary in svc.synced_peer_summaries(&data_dir).iter() {
+            device_map
+                .entry(summary.device.clone())
+                .or_insert_with(|| (summary.device.clone(), "sync"));
+            for p in summary.peer_provider_quotas() {
+                if seen_peer_keys.insert((
+                    summary.device.clone(),
+                    p.provider.clone(),
+                    p.account_key.clone(),
+                )) {
+                    providers.push(p);
+                }
+            }
+        }
+
+        providers.retain(|p| {
+            device_filter.as_deref().is_none_or(|d| p.device == d)
+                && params
+                    .provider
+                    .as_deref()
+                    .is_none_or(|tool| quota_path_matches(&p.provider, tool))
+                && params
+                    .account_key
+                    .as_deref()
+                    .is_none_or(|key| p.account_key == key)
+        });
+
+        let capacity = svc.compute_capacities(&providers, &device_scope);
         let calibrations = load_calibrations(&data_dir);
         let app = AppSettings::load_from_dir(&data_dir).unwrap_or_default();
         let observed_at = providers
@@ -1236,10 +1375,19 @@ async fn build_quota_response(
             .filter_map(|p| p.fetched_at.as_deref())
             .max()
             .map(str::to_owned);
+        let mut devices = Vec::with_capacity(device_map.len());
+        if let Some((label, source)) = device_map.remove("local") {
+            devices.push(json!({ "id": "local", "label": label, "source": source }));
+        }
+        for (id, (label, source)) in device_map {
+            devices.push(json!({ "id": id, "label": label, "source": source }));
+        }
         json!({
             "fetchedAt": observed_at.unwrap_or_else(|| Utc::now().to_rfc3339()),
             "lastSampledAt": sample_status.last_sampled_at,
             "sampleError": sample_status.last_error,
+            "devices": devices,
+            "deviceScope": device_scope,
             "providers": providers,
             "capacity": capacity,
             "activeCalibrations": calibrations,
@@ -1263,7 +1411,7 @@ pub async fn quota_get(
     Query(params): Query<QuotaQuery>,
 ) -> Response {
     let providers = state.quota.read_cached_providers().await;
-    build_quota_response(state, providers, params).await
+    build_quota_response(state, providers, params, false).await
 }
 
 /// Explicit official quota refresh endpoint (triggers network fetch and sample persistence).
@@ -1275,7 +1423,7 @@ pub async fn quota_refresh_post(
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
     }
     let providers = state.quota.sample_once(true).await;
-    build_quota_response(state, providers, params).await
+    build_quota_response(state, providers, params, true).await
 }
 
 #[derive(Default, Deserialize)]
@@ -1383,7 +1531,8 @@ pub async fn quota_consumption_get(
         let mut identities: BTreeMap<(String, String, String), (String, String, bool)> =
             BTreeMap::new();
         for p in &cached_providers {
-            let attribution = matches!(p.provider.as_str(), "openai" | "kimi") && !is_named_kimi(p);
+            let attribution = matches!(p.provider.as_str(), "openai" | "kimi" | "antigravity")
+                && !is_named_kimi(p);
             for w in &p.windows {
                 identities.insert(
                     (p.provider.clone(), p.account_key.clone(), w.kind.clone()),
@@ -1400,7 +1549,9 @@ pub async fn quota_consumption_get(
                         && s.account_key
                             .strip_prefix("kimi:")
                             .is_some_and(|rest| rest != "default" && !rest.starts_with("default:"));
-                    let attribution = matches!(s.provider.as_str(), "openai" | "kimi") && !is_named;
+                    let attribution =
+                        matches!(s.provider.as_str(), "openai" | "kimi" | "antigravity")
+                            && !is_named;
                     (tool.to_owned(), label, attribution)
                 });
         }
@@ -1465,48 +1616,134 @@ pub struct SamplesQuery {
     pub account_key: Option<String>,
     #[serde(rename = "changesOnly")]
     pub changes_only: Option<String>,
+    pub device: Option<String>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
+}
+
+fn filter_and_page_samples(
+    mut samples: Vec<QuotaSample>,
+    params: &SamplesQuery,
+) -> (Vec<QuotaSample>, usize) {
+    let hours = params
+        .hours
+        .unwrap_or(if params.range.as_deref() == Some("7d") {
+            168
+        } else {
+            24
+        })
+        .clamp(1, 24 * 90);
+    let cutoff = Utc::now().timestamp_millis() - hours * 3_600_000;
+    let mut last_values = BTreeMap::new();
+    dedupe_samples(&mut samples);
+    samples.retain(|s| {
+        sample_time(&s.sampled_at) >= cutoff
+            && quota_matches(params, &s.provider, &s.account_key, &s.window)
+            && (params.changes_only.as_deref() != Some("1")
+                || last_values
+                    .insert(
+                        (s.provider.clone(), s.account_key.clone(), s.window.clone()),
+                        (s.used_percent, s.resets_at.clone()),
+                    )
+                    .is_none_or(|prev| prev != (s.used_percent, s.resets_at.clone())))
+    });
+    let total = samples.len();
+    if let Some(limit) = params.limit {
+        samples = samples
+            .into_iter()
+            .rev()
+            .skip(params.offset.unwrap_or(0))
+            .take(limit.clamp(1, 500))
+            .collect();
+    }
+    (samples, total)
+}
+
+pub(crate) fn query_local_samples(
+    data_dir: &Path,
+    params: &SamplesQuery,
+) -> (Vec<QuotaSample>, usize) {
+    let mut samples = load_samples(data_dir);
+    for s in &mut samples {
+        if s.device.is_none() {
+            s.device = Some("local".to_owned());
+        }
+    }
+    filter_and_page_samples(samples, params)
+}
+
+fn samples_query_string(params: &SamplesQuery) -> String {
+    let mut pairs = Vec::new();
+    if let Some(p) = params.provider.as_deref() {
+        pairs.push(format!("provider={p}"));
+    }
+    if let Some(w) = params.window.as_deref() {
+        pairs.push(format!("window={w}"));
+    }
+    if let Some(h) = params.hours {
+        pairs.push(format!("hours={h}"));
+    }
+    if let Some(r) = params.range.as_deref() {
+        pairs.push(format!("range={r}"));
+    }
+    if let Some(a) = params.account_key.as_deref() {
+        pairs.push(format!("accountKey={a}"));
+    }
+    if let Some(c) = params.changes_only.as_deref() {
+        pairs.push(format!("changesOnly={c}"));
+    }
+    if pairs.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", pairs.join("&"))
+    }
 }
 
 pub async fn quota_samples_get(
     State(state): State<Arc<AppState>>,
     Query(params): Query<SamplesQuery>,
 ) -> Response {
+    let device = params
+        .device
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("local")
+        .to_owned();
+    let qs = samples_query_string(&params);
+    let remote_samples = if device != "local" && device != "all" {
+        state
+            .remote_node
+            .fetch_peer_quota_samples(&device, &qs)
+            .await
+    } else {
+        None
+    };
+
     let data_dir = state.usage.snapshot().data_dir;
+    let svc = Arc::clone(&state.quota);
     match tokio::task::spawn_blocking(move || {
-        let hours = params
-            .hours
-            .unwrap_or(if params.range.as_deref() == Some("7d") {
-                168
-            } else {
-                24
-            })
-            .clamp(1, 24 * 90);
-        let cutoff = Utc::now().timestamp_millis() - hours * 3_600_000;
-        let mut last_values = BTreeMap::new();
-        let mut samples = load_samples(&data_dir);
-        samples.sort_by_key(|s| sample_time(&s.sampled_at));
-        samples.retain(|s| {
-            sample_time(&s.sampled_at) >= cutoff
-                && quota_matches(&params, &s.provider, &s.account_key, &s.window)
-                && (params.changes_only.as_deref() != Some("1")
-                    || last_values
-                        .insert(
-                            (s.provider.clone(), s.account_key.clone(), s.window.clone()),
-                            (s.used_percent, s.resets_at.clone()),
-                        )
-                        .is_none_or(|prev| prev != (s.used_percent, s.resets_at.clone())))
-        });
-        let total = samples.len();
-        if let Some(limit) = params.limit {
-            samples = samples
-                .into_iter()
-                .rev()
-                .skip(params.offset.unwrap_or(0))
-                .take(limit.clamp(1, 500))
-                .collect();
+        let mut samples = Vec::new();
+        if device == "local" || device == "all" {
+            for mut s in load_samples(&data_dir) {
+                if s.device.is_none() {
+                    s.device = Some("local".to_owned());
+                }
+                samples.push(s);
+            }
         }
+        if let Some(live) = remote_samples {
+            samples.extend(live);
+        }
+        if device != "local" {
+            for peer in svc.synced_peer_summaries(&data_dir).iter() {
+                if device != "all" && peer.device != device {
+                    continue;
+                }
+                samples.extend(peer.peer_quota_samples());
+            }
+        }
+        let (samples, total) = filter_and_page_samples(samples, &params);
         json!({ "samples": samples, "total": total })
     })
     .await
@@ -1617,7 +1854,7 @@ pub async fn quota_calibration_post(
         Ok::<_, &'static str>(json!({
             "ok": true,
             "activeCalibrations": active,
-            "capacity": svc.compute_capacities(&providers),
+            "capacity": svc.compute_capacities(&providers, "all"),
             "history": load_history(&data_dir).into_iter().take(30).collect::<Vec<_>>(),
         }))
     })
@@ -1676,7 +1913,12 @@ fn update_calibration(
                 && matches_account(&p.account_key)
         })
         .ok_or("quota_unavailable")?;
-    if is_named_kimi(provider) || !matches!(provider.provider.as_str(), "openai" | "kimi") {
+    if is_named_kimi(provider)
+        || !matches!(
+            provider.provider.as_str(),
+            "openai" | "kimi" | "antigravity"
+        )
+    {
         return Err("usage_account_unavailable");
     }
     let window = provider
@@ -1692,6 +1934,7 @@ fn update_calibration(
         resets_at: window.resets_at.clone(),
         account_key: provider.account_key.clone(),
         source: "manual-calibration".to_owned(),
+        device: Some("local".to_owned()),
     };
     let end = sample_time(&sample.sampled_at);
     if end == 0 || Utc::now().timestamp_millis() - end > 5 * 60_000 {
@@ -1818,6 +2061,7 @@ mod tests {
             resets_at: session.start_resets_at.clone(),
             account_key: session.account_key.clone(),
             source: "manual-calibration".into(),
+            device: None,
         };
         assert_eq!(
             calibration_delta(&session, &sample),
@@ -1862,6 +2106,7 @@ mod tests {
                 used_percent: 10.0,
                 resets_at: None,
                 source: "auto".into(),
+                device: None,
             },
         )?;
         let mut other = quota.clone();

@@ -67,10 +67,10 @@ TokenPulse 本地 HTTP 服务由 `crates/dm-server`（Axum）提供，默认监�
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/quota` | 获取 Kimi / Codex / Antigravity 官方额度窗口快照及当前等效容量估算（支持 `tool`、`deviceScope`、`usageScope`） |
-| `POST /api/quota/refresh` | 强制刷新指定或全部官方额度窗口 |
+| `GET /api/quota` | 获取本机及对端（同步缓存与 RemoteNode 实时对端）的 Kimi / Codex / Antigravity 官方额度窗口快照、设备列表及等效容量估算（支持 `tool`、`device`、`deviceScope`） |
+| `POST /api/quota/refresh` | 强制刷新本机及已配对 RemoteNode 对端的官方额度窗口 |
 | `GET /api/quota/consumption` | 查询指定时间窗与模型族的额度消耗明细 |
-| `GET /api/quota/samples` | 获取历史额度百分比采样点（支持分页与 `range=24h|7d` 轨迹查询） |
+| `GET /api/quota/samples` | 获取历史额度百分比采样点（支持 `device=local|all|<peer>`、`hours`、`changesOnly=1` 及分页） |
 | `GET /api/quota/capacity/history` | 分页获取历史等效容量测算批次 |
 | `POST /api/quota/capacity/calibration` | 手动校准控制：`action = "start" | "end" | "cancel"` |
 
@@ -103,12 +103,16 @@ TokenPulse 本地 HTTP 服务由 `crates/dm-server`（Axum）提供，默认监�
 | `GET /api/remote-node/peer/{device}/sessions` | 代理查询已配对对端的实时会话列表（禁止重定向、限制响应体积） |
 | `GET /api/remote-node/peer/{device}/sessions/preview` | 代理查询已配对对端的脱敏对话预览（始终剥离对端宿主机 `sourcePath`） |
 | `GET /api/remote-node/peer/{device}/extensions` | 代理查询已配对对端的实时 MCP/Skills 清单 |
+| `GET /api/remote-node/peer/{device}/quota` | 代理查询已配对对端的实时官方额度快照（支持 `?refresh=1`） |
+| `GET /api/remote-node/peer/{device}/quota/samples` | 代理查询已配对对端的额度采样与变化记录 |
 
 RemoteNode 独立只读端口对外暴露的鉴权端点（需携带 `X-Dora-Session-Token` 请求头，采用恒定时间 HMAC 校验）：
 - `GET /api/remote/health`
 - `GET /api/remote/sessions`
 - `GET /api/remote/sessions/preview`
 - `GET /api/remote/extensions`
+- `GET /api/remote/quota`
+- `GET /api/remote/quota/samples`
 
 ---
 

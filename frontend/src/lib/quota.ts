@@ -7,6 +7,12 @@ export interface QuotaWindow {
   resetsAt: string | null;
 }
 
+export interface QuotaDevice {
+  id: string;
+  label: string;
+  source: "local" | "remote-node" | "sync" | string;
+}
+
 export interface ProviderQuota {
   provider: string;
   tool: string;
@@ -19,13 +25,19 @@ export interface ProviderQuota {
   accountKey: string;
   fetchedAt: string | null;
   windows: QuotaWindow[];
+  device?: string;
+  deviceLabel?: string;
 }
 
 export interface CapacityTarget {
   window: string;
   cacheHitRate: number;
+  confidence?: string;
   confidenceScore: number;
   sampleCount: number;
+  outlierCount?: number;
+  percentSpan?: number;
+  method?: string;
   fullWindowCostCny: number | null;
   lowCostCny: number | null;
   highCostCny: number | null;
@@ -54,10 +66,13 @@ export interface CalibrationHistoryItem {
   startUsedPercent: number;
   endUsedPercent: number;
   deltaPercent: number;
+  totalTokens?: number | null;
 }
 
 export interface QuotaSnapshot {
   providers: ProviderQuota[];
+  devices?: QuotaDevice[];
+  deviceScope?: string;
   capacity: Record<string, { targets: CapacityTarget[] }>;
   activeCalibrations: CalibrationSession[];
   hiddenQuotaCards: string[];
@@ -98,20 +113,33 @@ export interface QuotaSample {
   usedPercent: number;
   resetsAt: string | null;
   source: string;
+  device?: string;
 }
 
-export type QuotaHours = 24 | 168;
+export type QuotaHours = 6 | 24 | 168 | 720;
 export type CalibrationAction = "start" | "end" | "cancel";
 
 type QuotaWindowIdentity = Pick<ProviderQuota, "provider" | "accountKey"> & { window: string };
 
 export const CACHE_TARGETS = [0.85, 0.9, 0.95, 0.98] as const;
 
-export function fetchQuota(refresh: boolean, signal: AbortSignal): Promise<QuotaSnapshot> {
+export function providerCardId(provider: Pick<ProviderQuota, "accountKey" | "device">): string {
+  return `${provider.device || "local"}::${provider.accountKey}`;
+}
+
+export function fetchQuota(
+  refresh: boolean,
+  signal: AbortSignal,
+  opts?: { device?: string; deviceScope?: string },
+): Promise<QuotaSnapshot> {
+  const sp = new URLSearchParams();
+  if (opts?.device && opts.device !== "all") sp.set("device", opts.device);
+  if (opts?.deviceScope && opts.deviceScope !== "all") sp.set("deviceScope", opts.deviceScope);
+  const qs = sp.toString();
   if (refresh) {
-    return fetchJson("/api/quota/refresh", { method: "POST", signal });
+    return fetchJson(`/api/quota/refresh${qs ? `?${qs}` : ""}`, { method: "POST", signal });
   }
-  return fetchJson("/api/quota", { signal });
+  return fetchJson(`/api/quota${qs ? `?${qs}` : ""}`, { signal });
 }
 
 export function fetchQuotaConsumption(
@@ -140,8 +168,11 @@ export async function fetchQuotaSamples(
   { provider, accountKey, window }: QuotaWindowIdentity,
   hours: QuotaHours,
   signal: AbortSignal,
+  opts?: { device?: string; changesOnly?: boolean },
 ): Promise<QuotaSample[]> {
   const params = new URLSearchParams({ provider, accountKey, window, hours: String(hours) });
+  if (opts?.device) params.set("device", opts.device);
+  if (opts?.changesOnly) params.set("changesOnly", "1");
   const result = await fetchJson<{ samples: QuotaSample[] }>(`/api/quota/samples?${params}`, { signal });
   return result.samples;
 }
@@ -187,7 +218,6 @@ export function setQuotaCardVisible(
   const next = new Set(hidden);
   if (visible) {
     for (const key of accountVisibilityKeys(provider)) next.delete(key);
-    // Convert a tool-wide hide to per-account hides without revealing sibling cards.
     if (next.delete(provider.tool)) {
       for (const sibling of providers) {
         if (sibling.tool === provider.tool && sibling.accountKey !== provider.accountKey) {
@@ -206,7 +236,7 @@ export function overviewEstimate(
   window: string,
   targets: readonly CapacityTarget[],
 ): CapacityTarget | undefined {
-  const threshold = tool === "kimi-code" ? 95 : tool === "codex" ? 80 : null;
+  const threshold = tool === "kimi-code" ? 95 : tool === "codex" || tool === "antigravity" ? 80 : null;
   if (threshold === null) return undefined;
   let estimate: CapacityTarget | undefined;
   for (const candidate of targets) {
@@ -217,6 +247,13 @@ export function overviewEstimate(
     )) estimate = candidate;
   }
   return estimate;
+}
+
+export function confidenceBadge(score: number, sampleCount: number): { label: string; tone: string } {
+  if (sampleCount === 0) return { label: "样本不足", tone: "bg-secondary text-muted-foreground" };
+  if (score >= 85) return { label: `高 · ${score} 分`, tone: "bg-success/15 text-success" };
+  if (score >= 60) return { label: `中 · ${score} 分`, tone: "bg-primary/15 text-primary" };
+  return { label: `低 · ${score} 分`, tone: "bg-warning/15 text-warning" };
 }
 
 export function clampQuotaPercent(percent: number): number {
@@ -248,25 +285,27 @@ const MESSAGES: Record<string, string> = {
   fetch_failed: "无法获取官方额度。",
   history_unavailable: "无法读取测算历史。",
   io_error: "无法写入测算记录。",
-  no_active_calibration: "此窗口没有正在进行的测算。",
-  no_codex_rate_limits: "未从 Codex 会话中发现额度记录。",
-  no_credentials: "未找到可用的凭据。",
-  quota_unavailable: "暂时无法获取额度。",
-  read_only: "当前为只读模式。",
-  samples_unavailable: "无法读取额度采样。",
-  stale: "官方额度暂时无法更新，正在显示缓存。",
-  stale_quota: "需要最近 5 分钟内的官方观测。起点已保留。",
-  usage_account_unavailable: "本机用量无法归属到此账号，不能测算等效容量。",
-  token_expired: "凭据已过期，请重新登录或更新 API 密钥。",
-  window_not_found: "此账号没有该额度窗口。",
+  no_active_calibration: "当前没有进行中的测算。",
+  no_codex_rate_limits: "尚未检测到 Codex 额度信息。",
+  no_credentials: "未找到 Kimi 登录凭据。",
+  quota_unavailable: "当前无法获取最新官方额度。",
+  read_only: "只读模式下无法修改额度设置或测算。",
+  stale: "暂未获取到最新数据，以下为上次缓存。",
+  stale_quota: "官方额度已过期，请刷新后重试。",
+  usage_account_unavailable: "此账号没有可归属的本机用量，无法测算等效容量。",
+  window_not_found: "当前官方额度不包含此窗口。",
 };
 
 export function quotaMessage(code: string): string {
-  if (code === "http_401" || code === "http_403") return "凭据无效或没有额度读取权限。";
-  if (code.startsWith("http_")) return `官方额度请求失败（HTTP ${code.slice(5)}）。`;
-  return MESSAGES[code] ?? code;
+  if (code.startsWith("http_")) return `官方额度接口返回错误（HTTP ${code.slice(5)}）。`;
+  return MESSAGES[code] ?? `操作未能完成（${code}）。`;
 }
 
 export function quotaError(error: unknown, fallback: string): string {
-  return error instanceof Error ? quotaMessage(error.message) : fallback;
+  if (error instanceof Error) {
+    const code = /^API \d+:\s*([a-z0-9_]+)$/i.exec(error.message)?.[1];
+    if (code) return quotaMessage(code);
+    if (error.message.trim()) return error.message;
+  }
+  return fallback;
 }

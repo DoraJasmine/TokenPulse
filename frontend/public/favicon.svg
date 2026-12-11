@@ -1,17 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#172442"/>
-      <stop offset="100%" stop-color="#0B1120"/>
+    <linearGradient id="f-bg" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1AB2FF"/>
+      <stop offset="52%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#0B3B8C"/>
     </linearGradient>
-    <linearGradient id="line" x1="12" y1="34" x2="52" y2="28" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#60A5FA"/>
-      <stop offset="55%" stop-color="#4F86FF"/>
-      <stop offset="100%" stop-color="#38BDF8"/>
-    </linearGradient>
+    <radialGradient id="f-gold" cx="38%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#FFF7B8"/>
+      <stop offset="35%" stop-color="#FDE047"/>
+      <stop offset="72%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#B45309"/>
+    </radialGradient>
+    <clipPath id="f-clip">
+      <rect x="3" y="3" width="58" height="58" rx="15"/>
+    </clipPath>
+    <clipPath id="f-bell">
+      <circle cx="32" cy="35" r="18"/>
+    </clipPath>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg)" stroke="#60A5FA" stroke-opacity="0.32" stroke-width="1.5"/>
-  <path d="M12 35 H20.5 L26.5 19.5 L34.5 44.5 L41.5 28 L46.5 35 H51"
-        stroke="url(#line)" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="51" cy="35" r="3" fill="#E0F2FE"/>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#f-bg)"/>
+  <g clip-path="url(#f-clip)">
+    <path d="M2 15 Q32 27 62 15 L62 22 Q32 34 2 22 Z" fill="#DC2626"/>
+  </g>
+  <rect x="28" y="13" width="8" height="6" rx="3" fill="#FDE047" stroke="#92400E" stroke-width="1.3"/>
+  <circle cx="32" cy="35" r="18" fill="url(#f-gold)" stroke="#92400E" stroke-width="1.5"/>
+  <g clip-path="url(#f-bell)">
+    <rect x="12" y="29.5" width="40" height="8" fill="#0F172A"/>
+    <path d="M16 33.8 H22.5 L25.5 30.2 L29 36.2 L32.8 30.8 L36 35 L38.5 33.8 H45.5"
+          stroke="#38BDF8" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="45.8" cy="33.8" r="1.4" fill="#F0F9FF"/>
+  </g>
+  <circle cx="32" cy="43" r="2.7" fill="#451A03"/>
+  <rect x="31" y="44.5" width="2" height="8.5" rx="1" fill="#451A03"/>
 </svg>

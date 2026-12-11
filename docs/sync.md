@@ -64,7 +64,7 @@ TokenPulse 提供两条互补的多设备协同通道：
 3. **跨端浏览**：前往「会话」或「扩展」页，在顶部设备下拉选择 `wsl` 即可实时加载对端列表与完整脱敏预览。
 
 安全特性：
-- 节点仅开放只读端点（`/api/remote/health`、`/api/remote/sessions`、`/api/remote/sessions/preview`、`/api/remote/extensions`）；
+- 节点仅开放只读端点（`/api/remote/health`、`/api/remote/sessions`、`/api/remote/sessions/preview`、`/api/remote/extensions`、`/api/remote/quota`、`/api/remote/quota/samples`）；
 - 请求头 `X-Dora-Session-Token` 采用恒定时间 HMAC 校验；
 - 本地代理客户端禁用了 HTTP 重定向（`Policy::none()`）并设置响应大小硬上限，且始终清除对端 `sourcePath`。
 

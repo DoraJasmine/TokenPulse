@@ -18,26 +18,45 @@ function base(size = 16): SVGProps<SVGSVGElement> {
 
 export function BrandMark({ size = 22, className }: { size?: number; className?: string }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
-      <rect
-        x="1.5"
-        y="1.5"
-        width="25"
-        height="25"
-        rx="7"
-        fill="hsl(var(--primary))"
-        fillOpacity="0.16"
-        stroke="hsl(var(--primary))"
-        strokeWidth="1.5"
-      />
-      <path
-        d="M5.5 15.2H9.2L11.8 8.6L15.3 19.6L18.4 12.2L20.5 15.2H22.2"
-        stroke="hsl(var(--primary))"
-        strokeWidth="2.15"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle cx="22.4" cy="15.2" r="1.75" fill="hsl(var(--primary))" />
+    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} aria-hidden="true">
+      <defs>
+        <linearGradient id="bm-bg" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#1AB2FF" />
+          <stop offset="55%" stopColor="#0284C7" />
+          <stop offset="100%" stopColor="#0B3B8C" />
+        </linearGradient>
+        <radialGradient id="bm-gold" cx="38%" cy="28%" r="72%">
+          <stop offset="0%" stopColor="#FFF7B8" />
+          <stop offset="35%" stopColor="#FDE047" />
+          <stop offset="72%" stopColor="#F59E0B" />
+          <stop offset="100%" stopColor="#B45309" />
+        </radialGradient>
+        <clipPath id="bm-clip">
+          <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" />
+        </clipPath>
+        <clipPath id="bm-bell">
+          <circle cx="16" cy="17.5" r="9" />
+        </clipPath>
+      </defs>
+      <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="url(#bm-bg)" />
+      <g clipPath="url(#bm-clip)">
+        <path d="M1 7.5 Q16 13.5 31 7.5 L31 11 Q16 17 1 11 Z" fill="#DC2626" />
+      </g>
+      <rect x="14" y="6.5" width="4" height="3" rx="1.5" fill="#FDE047" stroke="#92400E" strokeWidth="0.7" />
+      <circle cx="16" cy="17.5" r="9" fill="url(#bm-gold)" stroke="#92400E" strokeWidth="0.85" />
+      <g clipPath="url(#bm-bell)">
+        <rect x="6" y="14.7" width="20" height="4.1" fill="#0F172A" />
+        <path
+          d="M8.2 16.9 H11.3 L12.9 15.1 L14.7 18.2 L16.5 15.4 L18.1 17.5 L19.4 16.9 H22.8"
+          stroke="#38BDF8"
+          strokeWidth="1.15"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx="23" cy="16.9" r="0.85" fill="#F0F9FF" />
+      </g>
+      <circle cx="16" cy="21.5" r="1.4" fill="#451A03" />
+      <rect x="15.5" y="22.2" width="1" height="4.3" rx="0.5" fill="#451A03" />
     </svg>
   );
 }

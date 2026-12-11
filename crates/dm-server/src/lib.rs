@@ -67,7 +67,11 @@ impl LocalServer {
         let sync_worker = (!usage.is_legacy()).then(|| tokio::spawn(Arc::clone(&sync).run()));
         let ccswitch_worker = (!usage.is_legacy())
             .then(|| tokio::spawn(ccswitch::run_scheduler(usage.clone(), shutdown.clone())));
-        let remote_node = remote_node::RemoteNodeService::new(usage.clone(), shutdown.clone());
+        let remote_node = remote_node::RemoteNodeService::new(
+            usage.clone(),
+            Arc::clone(&quota),
+            shutdown.clone(),
+        );
         let _ = remote_node.sync_with_settings().await;
         let data_dir = usage.snapshot().data_dir;
         let router = routes::router(

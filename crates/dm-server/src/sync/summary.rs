@@ -1609,6 +1609,7 @@ impl Summary {
         for (file, provider, tool) in [
             ("codex-quota.json", "openai", Tool::Codex),
             ("kimi-quota.json", "kimi", Tool::KimiCode),
+            ("antigravity-quota.json", "antigravity", Tool::Antigravity),
         ] {
             let Ok(file) = File::open(data_dir.join(file)) else {
                 continue;
@@ -1670,6 +1671,7 @@ impl Summary {
             let provider = match sample.provider.as_deref() {
                 Some("openai") => "openai",
                 Some("kimi") => "kimi",
+                Some("antigravity") => "antigravity",
                 _ => continue,
             };
             let Some(account) = sample
@@ -1711,6 +1713,154 @@ impl Summary {
                 break;
             }
         }
+    }
+
+    pub(crate) fn peer_provider_quotas(&self) -> Vec<crate::quota::ProviderQuota> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        for entry in &self.quotas {
+            if !entry.snapshot.available || entry.snapshot.windows.is_empty() {
+                continue;
+            }
+            let (provider, default_label) = match entry.tool.as_str() {
+                "codex" => ("openai", "Codex (OpenAI)"),
+                "kimi-code" => ("kimi", "Kimi Code"),
+                "antigravity" => ("antigravity", "Antigravity"),
+                _ => continue,
+            };
+            let account_key = entry
+                .account_key
+                .clone()
+                .or_else(|| entry.snapshot.account_key.clone())
+                .unwrap_or_else(|| format!("{provider}:default"));
+            if !seen.insert((provider.to_owned(), account_key.clone())) {
+                continue;
+            }
+            let windows = entry
+                .snapshot
+                .windows
+                .iter()
+                .map(|w| crate::quota::QuotaWindow {
+                    kind: w.kind.clone(),
+                    label: w.label.clone(),
+                    used_percent: w.used_percent,
+                    resets_at: w.resets_at.clone(),
+                })
+                .collect();
+            out.push(crate::quota::ProviderQuota {
+                provider: provider.to_owned(),
+                tool: entry.tool.clone(),
+                label: entry
+                    .label
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| default_label.to_owned()),
+                available: true,
+                reason: None,
+                source: Some("sync-peer".to_owned()),
+                plan_type: None,
+                credits_balance: None,
+                account_key,
+                fetched_at: entry.snapshot.fetched_at.clone(),
+                windows,
+                device: self.device.clone(),
+                device_label: self.device.clone(),
+            });
+        }
+        if let Some(codex) = self.codex_quota.as_ref() {
+            let account_key = codex
+                .account_key
+                .clone()
+                .unwrap_or_else(|| "openai:default".to_owned());
+            if codex.available
+                && !codex.windows.is_empty()
+                && seen.insert(("openai".to_owned(), account_key.clone()))
+            {
+                out.push(crate::quota::ProviderQuota {
+                    provider: "openai".to_owned(),
+                    tool: "codex".to_owned(),
+                    label: "Codex (OpenAI)".to_owned(),
+                    available: true,
+                    reason: None,
+                    source: Some("sync-peer".to_owned()),
+                    plan_type: None,
+                    credits_balance: None,
+                    account_key,
+                    fetched_at: codex.fetched_at.clone(),
+                    windows: codex
+                        .windows
+                        .iter()
+                        .map(|w| crate::quota::QuotaWindow {
+                            kind: w.kind.clone(),
+                            label: w.label.clone(),
+                            used_percent: w.used_percent,
+                            resets_at: w.resets_at.clone(),
+                        })
+                        .collect(),
+                    device: self.device.clone(),
+                    device_label: self.device.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    pub(crate) fn peer_quota_samples(&self) -> Vec<crate::quota::estimator::QuotaSample> {
+        self.quota_samples
+            .iter()
+            .filter_map(|s| {
+                let provider = s.quota_provider.as_deref().or(s.provider.as_deref())?;
+                if !matches!(provider, "openai" | "kimi" | "antigravity") {
+                    return None;
+                }
+                Some(crate::quota::estimator::QuotaSample {
+                    provider: provider.to_owned(),
+                    window: s.window.clone(),
+                    sampled_at: s.sampled_at.clone(),
+                    used_percent: s.used_percent,
+                    resets_at: s.resets_at.clone(),
+                    account_key: s
+                        .account_key
+                        .clone()
+                        .unwrap_or_else(|| format!("{provider}:default")),
+                    source: s.source.clone().unwrap_or_else(|| "sync-peer".to_owned()),
+                    device: Some(self.device.clone()),
+                })
+            })
+            .collect()
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn peer_quota_usage_entries(
+        &self,
+        from: i64,
+        to: i64,
+    ) -> Vec<crate::quota::estimator::UsageEntry> {
+        self.quota_usage
+            .iter()
+            .filter_map(|bin| {
+                let time = DateTime::parse_from_rfc3339(&bin.start)
+                    .ok()?
+                    .timestamp_millis();
+                if time < from || time >= to {
+                    return None;
+                }
+                let tool = Tool::from_id(&bin.tool)?;
+                Some(crate::quota::estimator::UsageEntry {
+                    time,
+                    tool,
+                    model_resolved: bin
+                        .model_resolved
+                        .clone()
+                        .unwrap_or_else(|| bin.model.clone()),
+                    input_other: bin.i as f64,
+                    input_cache_read: bin.amounts.cr as f64,
+                    input_cache_creation: bin.amounts.cc as f64,
+                    output: bin.amounts.o as f64,
+                    cost_cny: bin.amounts.c.unwrap_or(0.0),
+                })
+            })
+            .collect()
     }
 }
 
