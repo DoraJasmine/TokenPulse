@@ -767,15 +767,17 @@ impl Summary {
         ensure!(
             self.quota_usage.len() <= MAX_CELLS
                 && self.quota_samples.len() <= MAX_QUOTA_POINTS
-                && self.quotas.len() <= 256,
-            "too much sync quota data"
+                && self.quotas.len() <= 256
+                && self.quota_samples.iter().all(QuotaSample::valid),
+            "invalid sync quota data"
         );
+        // An absent quota sample is an empty legacy interval, not a 0%/default sample.
+        // QuotaUsage remains optional; its map key already carries the start minute.
         ensure!(
             self.quota_usage.iter().all(QuotaBin::valid)
-                && self.quota_samples.iter().all(QuotaSample::valid)
                 && self.codex_quota.as_ref().is_none_or(QuotaSnapshot::valid)
                 && self.quotas.iter().all(QuotaEntry::valid),
-            "invalid sync quota data"
+            "invalid sync quota metadata"
         );
         Ok(())
     }
@@ -1602,6 +1604,7 @@ mod tests {
                 }
             },
             "requestsDays": [day],
+            "quotaSamples": [],
             "requests": [
                 {"i": "h:a", "t": timestamp, "l": "codex", "m": "complete", "iv": 2, "d": day},
                 {"i": "h:b", "t": timestamp + 1, "l": "codex", "m": "partial", "iv": 3, "d": day}

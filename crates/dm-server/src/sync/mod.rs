@@ -209,8 +209,13 @@ impl SyncService {
         tokio::task::spawn_blocking(move || {
             let mut peers = BTreeMap::new();
             for bytes in peer_payloads {
-                let Ok(summary) = summary::decode(&bytes) else {
-                    continue;
+                let summary = match summary::decode(&bytes) {
+                    Ok(summary) => summary,
+                    Err(error) => {
+                        #[cfg(debug_assertions)]
+                        eprintln!("skipping invalid sync summary: {error:#}");
+                        continue;
+                    }
                 };
                 if summary.device_id.as_deref() == Some(id.as_str())
                     || summary.device == settings.device_name

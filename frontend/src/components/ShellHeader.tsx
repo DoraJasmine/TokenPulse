@@ -86,8 +86,8 @@ export function ShellHeader({
 
   return (
     <header className="sticky top-0 z-40 border-b border-border/70 bg-background/85 backdrop-blur-md">
-      <div className="mx-auto flex h-13 max-w-[1360px] items-center justify-between gap-3 px-4 py-2 sm:px-6">
-        <div className="flex items-center gap-5">
+      <div className="mx-auto flex min-h-13 max-w-[1360px] flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2 sm:px-6">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
           <div className="flex items-center gap-2.5">
             <BrandMark size={24} />
             <div className="flex items-baseline gap-1.5">
@@ -110,8 +110,8 @@ export function ShellHeader({
                   onClick={() => onTabChange(id)}
                   className={
                     active
-                      ? "inline-flex items-center gap-1.5 rounded-md bg-card px-3 py-1.5 text-xs font-medium text-foreground shadow-sm transition-colors"
-                      : "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                      ? "inline-flex items-center gap-1.5 rounded-md border border-primary/35 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-foreground shadow-sm transition-colors"
+                      : "inline-flex items-center gap-1.5 rounded-md border border-transparent px-3 py-1.5 text-xs font-normal text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground"
                   }
                 >
                   <Icon size={14} />

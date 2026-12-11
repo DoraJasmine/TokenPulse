@@ -13,13 +13,13 @@ export const TOOL_COLORS: Record<string, string> = {
 
 export const CHART_FALLBACK_COLORS = [
   "var(--chart-1)",
-  "var(--chart-2)",
-  "var(--chart-3)",
-  "var(--chart-4)",
   "var(--chart-5)",
-  "var(--chart-6)",
   "var(--chart-7)",
+  "var(--chart-2)",
+  "var(--chart-6)",
   "var(--chart-8)",
+  "var(--chart-4)",
+  "var(--chart-3)",
 ];
 
 export const TOKEN_TYPE_COLORS = {
@@ -29,12 +29,12 @@ export const TOKEN_TYPE_COLORS = {
   output: "var(--token-output)",
 } as const;
 
-export function toolColor(toolId: string): string {
-  return TOOL_COLORS[toolId] ?? "var(--tool-fallback)";
+export function toolColor(toolId: string): string | undefined {
+  return TOOL_COLORS[toolId];
 }
 
 export function seriesColor(key: string, index: number): string {
-  return TOOL_COLORS[key] ?? CHART_FALLBACK_COLORS[index % CHART_FALLBACK_COLORS.length]!;
+  return CHART_FALLBACK_COLORS[index % CHART_FALLBACK_COLORS.length]!;
 }
 
 const intFmt = new Intl.NumberFormat("zh-CN");

@@ -27,7 +27,6 @@ import { ModelMark } from "../components/ModelMark";
 import { TokenShareBar } from "../components/TokenShareBar";
 import { TrendAreaChart } from "../components/TrendAreaChart";
 import { ModelDetailModal } from "../components/ModelDetailModal";
-import { QuotaOverview } from "./QuotaPage";
 import type { ReactNode } from "react";
 
 interface OverviewPageProps {
@@ -41,11 +40,9 @@ interface OverviewPageProps {
   onOpenInsightsDay: (date: string) => void;
 }
 
-type OverviewMetric = MetricMode | "limits";
-const METRIC_OPTIONS: { value: OverviewMetric; label: string }[] = [
+const METRIC_OPTIONS: { value: MetricMode; label: string }[] = [
   { value: "cost", label: "费用" },
   { value: "tokens", label: "Token" },
-  { value: "limits", label: "限制" },
 ];
 
 const DETAIL_OPTIONS: { value: "models" | "daily"; label: string }[] = [
@@ -91,8 +88,7 @@ export function OverviewPage({
 }: OverviewPageProps) {
   const [range, setRangeState] = useState<Exclude<RangePreset, "custom">>(readSavedRange);
   const [toolsSel, setToolsSel] = useState<string[]>([]);
-  const [overviewMetric, setOverviewMetric] = useState<OverviewMetric>("tokens");
-  const metric = overviewMetric === "cost" ? "cost" : "tokens";
+  const [metric, setMetric] = useState<MetricMode>("tokens");
   const [detailTab, setDetailTab] = useState<"models" | "daily">("models");
   const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
   const [data, setData] = useState<UsageQueryResponse | null>(null);
@@ -237,17 +233,6 @@ export function OverviewPage({
 
   const inputTotal = totals.inputOther + totals.inputCacheRead + totals.inputCacheCreation;
 
-  if (overviewMetric === "limits") {
-    return (
-      <div className="space-y-4">
-        <div className="flex justify-end">
-          <SegmentedTabs value={overviewMetric} onChange={setOverviewMetric} options={METRIC_OPTIONS} />
-        </div>
-        <QuotaOverview currency={currency} fxRate={fxRate} readOnly={Boolean(meta?.readOnly)} />
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-4">
       {/* Controls bar */}
@@ -264,7 +249,7 @@ export function OverviewPage({
           {devicePicker}
           <SegmentedTabs value={range} onChange={setRange} options={RANGE_OPTIONS} />
         </div>
-        <SegmentedTabs value={overviewMetric} onChange={setOverviewMetric} options={METRIC_OPTIONS} />
+        <SegmentedTabs value={metric} onChange={setMetric} options={METRIC_OPTIONS} />
       </div>
 
       {data?.peerHourlyLimited ? (
@@ -277,8 +262,8 @@ export function OverviewPage({
         </div>
       ) : null}
 
-      {/* Hero + Trend chart */}
-      <div className="grid gap-4 lg:grid-cols-[minmax(280px,34%)_minmax(0,1fr)]">
+      {/* Match the legacy HomePage: ranking + chart, independent card heights. */}
+      <div className="flex flex-col gap-4 lg:grid lg:grid-cols-[minmax(260px,32%)_minmax(0,1fr)] lg:items-start lg:gap-5">
         <section className="flex flex-col justify-between rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
           <div>
             <div className="flex items-center justify-between gap-2">
@@ -397,7 +382,7 @@ export function OverviewPage({
           </div>
         </section>
 
-        <section className="rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
+        <section className="min-w-0 overflow-hidden rounded-lg border border-border/40 bg-muted/25 p-4 lg:mt-12">
           <div className="mb-2 flex items-center justify-between gap-2">
             <div>
               <h2 className="t-label">趋势图</h2>
@@ -411,7 +396,6 @@ export function OverviewPage({
             metric={metric}
             currency={currency}
             fxRate={fxRate}
-            height={264}
             loading={loading && !data}
             onPointClick={
               chartBundle.clickable

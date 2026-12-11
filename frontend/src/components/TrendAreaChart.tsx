@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Currency, MetricMode, SeriesItem } from "../types";
-import { fmtMoney, fmtTokensCompact, seriesColor } from "../lib/format";
+import { fmtMoney, fmtTokensCompact, seriesColor, toolColor } from "../lib/format";
 
 interface TrendAreaChartProps {
   labels: string[];
@@ -13,6 +13,8 @@ interface TrendAreaChartProps {
   loading?: boolean;
   pointClickHint?: string;
   onPointClick?: (index: number, rawDate?: string) => void;
+  /** Optional measured card height; chart uses its available plot area, not this whole height. */
+  matchHeight?: number;
 }
 
 type ChartMode = "overlay" | "stack";
@@ -125,23 +127,34 @@ export function TrendAreaChart({
   loading = false,
   pointClickHint = "点击筛选该时段明细",
   onPointClick,
+  matchHeight,
 }: TrendAreaChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(640);
+  const legendRef = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 640, legendHeight: 44 });
   const [mode, setMode] = useState<ChartMode>(readInitialMode);
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return undefined;
-    const ro = new ResizeObserver((entries) => {
-      const next = Math.floor(entries[0]?.contentRect.width ?? 0);
-      if (next > 120) setWidth(next);
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
+    const container = containerRef.current;
+    const legend = legendRef.current;
+    if (!container || !legend || typeof ResizeObserver === "undefined") return undefined;
+    const measure = () => {
+      const width = Math.floor(container.clientWidth);
+      if (width > 120) setSize({ width, legendHeight: Math.ceil(legend.getBoundingClientRect().height) });
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    observer.observe(legend);
+    measure();
+    return () => observer.disconnect();
   }, []);
+
+  const width = size.width;
+  const plotHeight = matchHeight != null
+    ? Math.max(220, Math.min(matchHeight - size.legendHeight - 32, 620))
+    : Math.max(220, Math.min(width * 0.3, 340));
 
   const changeMode = (next: ChartMode) => {
     setMode(next);
@@ -166,7 +179,7 @@ export function TrendAreaChart({
       series
         .map((item, idx) => ({
           ...item,
-          color: seriesColor(item.key, idx),
+          color: toolColor(item.key) ?? seriesColor(item.key, idx),
           data: metric === "cost" ? item.valuesCost : item.values,
         }))
         .filter((item) => !hidden.has(item.key)),
@@ -282,24 +295,26 @@ export function TrendAreaChart({
 
   return (
     <div ref={containerRef} className="w-full select-none">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <div ref={legendRef} className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {series.map((s, idx) => {
             const isHidden = hidden.has(s.key);
-            const color = seriesColor(s.key, idx);
+            const color = toolColor(s.key) ?? seriesColor(s.key, idx);
             return (
               <button
                 key={s.key}
                 type="button"
                 onClick={() => toggleSeries(s.key)}
-                className={
+                aria-pressed={!isHidden}
+                title={`${s.label} · 点击显示或隐藏`}
+                className={`inline-flex min-w-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/60 ${
                   isHidden
-                    ? "inline-flex items-center gap-1.5 text-[11px] text-muted-foreground/45 line-through transition-opacity hover:text-muted-foreground"
-                    : "inline-flex items-center gap-1.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-                }
+                    ? "border-border/50 text-muted-foreground/45 line-through"
+                    : "border-border/70 bg-background text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
+                }`}
               >
-                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
-                <span>{s.label}</span>
+                <span className="h-3.5 w-1.5 shrink-0 rounded-sm" style={{ backgroundColor: color }} aria-hidden />
+                <span className="max-w-40 truncate">{s.label}</span>
               </button>
             );
           })}
@@ -326,17 +341,17 @@ export function TrendAreaChart({
                 : "rounded px-2 py-0.5 text-muted-foreground hover:text-foreground"
             }
           >
-            折线
+            非堆叠
           </button>
         </div>
       </div>
 
       {loading ? (
-        <div className="skeleton w-full" style={{ height }} />
+        <div className="skeleton w-full" style={{ height: plotHeight }} />
       ) : count === 0 || series.length === 0 ? (
         <div
           className="flex items-center justify-center rounded-md border border-dashed border-border/60 text-xs text-muted-foreground"
-          style={{ height }}
+          style={{ height: plotHeight }}
         >
           所选范围内暂无趋势数据
         </div>
@@ -344,7 +359,7 @@ export function TrendAreaChart({
         <div className="relative">
           <svg
             width={width}
-            height={height}
+            height={plotHeight}
             className={onPointClick ? "cursor-pointer overflow-visible" : "overflow-visible"}
             onMouseMove={handlePointerMove}
             onMouseLeave={() => setHoverIdx(null)}
@@ -438,7 +453,7 @@ export function TrendAreaChart({
               <text
                 key={`x-${i}`}
                 x={xAt(i)}
-                y={height - 6}
+                y={plotHeight - 6}
                 textAnchor="middle"
                 fontSize={10}
                 fill="hsl(var(--muted-foreground))"
