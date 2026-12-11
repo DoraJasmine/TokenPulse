@@ -7,6 +7,7 @@
   directory to user PATH, creates a Start Menu shortcut, and optionally registers autostart.
 #>
 param(
+  [string]$InstallDir = $(if (Test-Path "D:\") { "D:\TokenPulse" } else { Join-Path $env:LOCALAPPDATA "TokenPulse" }),
   [switch]$SkipBuild,
   [switch]$WithWeb,
   [switch]$Autostart,
@@ -15,7 +16,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$InstallRoot = Join-Path $env:LOCALAPPDATA "TokenPulse"
+$InstallRoot = $InstallDir
 $BinDir = Join-Path $InstallRoot "bin"
 
 function Info($Message) { Write-Host "==> $Message" -ForegroundColor Cyan }
@@ -87,7 +88,7 @@ try {
 if ($Autostart -or $WithWeb) {
   $mode = if ($WithWeb) { "web" } else { "desktop" }
   Info "Registering logon autostart ($mode mode)"
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "register-autostart.ps1") -Mode $mode
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "register-autostart.ps1") -Mode $mode -InstallDir $InstallRoot
 }
 
 if ($Start) {

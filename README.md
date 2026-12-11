@@ -27,7 +27,7 @@
 ### Windows
 
 ```powershell
-# 一键编译并安装到 %LOCALAPPDATA%\TokenPulse\bin（含桌面应用、CLI、开始菜单快捷方式）
+# 一键编译并安装（有 D 盘时默认安装到 D:\TokenPulse\bin，可用 -InstallDir 自定义）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Autostart -Start
 
 # 仅启动桌面端（TokenPulse.exe）

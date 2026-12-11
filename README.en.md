@@ -21,7 +21,7 @@
 ### Windows
 
 ```powershell
-# Build & install TokenPulse.exe + tokenpulse-cli.exe to %LOCALAPPDATA%\TokenPulse\bin
+# Build & install TokenPulse.exe + tokenpulse-cli.exe (defaults to D:\TokenPulse\bin when D:\ exists; override with -InstallDir)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Autostart -Start
 
 # Launch Desktop app

@@ -10,12 +10,13 @@ param(
   [ValidateSet("desktop", "web")]
   [string]$Mode = "desktop",
   [int]$Port = 3847,
+  [string]$InstallDir = $(if (Test-Path "D:\") { "D:\TokenPulse" } else { Join-Path $env:LOCALAPPDATA "TokenPulse" }),
   [switch]$Uninstall
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$InstallBin = Join-Path $env:LOCALAPPDATA "TokenPulse\bin"
+$InstallBin = Join-Path $InstallDir "bin"
 $RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 
 function Remove-LegacyTasks {

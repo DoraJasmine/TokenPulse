@@ -10,6 +10,7 @@ param(
   [ValidateSet("desktop", "web")]
   [string]$Mode = "desktop",
   [int]$Port = 3847,
+  [string]$InstallDir = $(if (Test-Path "D:\") { "D:\TokenPulse" } else { Join-Path $env:LOCALAPPDATA "TokenPulse" }),
   [switch]$Background,
   [switch]$NoOpen,
   [switch]$Build
@@ -17,13 +18,15 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$InstallBin = Join-Path $env:LOCALAPPDATA "TokenPulse\bin"
+$InstallBin = Join-Path $InstallDir "bin"
 
 function Resolve-Binary([string]$Name) {
   $candidates = @(
     (Join-Path $RepoRoot "target\release\$Name"),
-    (Join-Path $InstallBin $Name)
-  )
+    (Join-Path $InstallBin $Name),
+    "D:\TokenPulse\bin\$Name",
+    (Join-Path $env:LOCALAPPDATA "TokenPulse\bin\$Name")
+  ) | Select-Object -Unique
   foreach ($c in $candidates) {
     if (Test-Path $c) { return $c }
   }
