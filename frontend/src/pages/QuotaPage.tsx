@@ -328,6 +328,11 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
         </div>
       </header>
       {quota.error && <LoadError message={quota.error} retry={() => quota.refresh()} />}
+      {data?.sampleError && (
+        <div role="alert" className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-xs text-warning">
+          后台额度采样写入异常：{data.sampleError}（展示为最近缓存快照，请检查数据目录权限或磁盘空间）
+        </div>
+      )}
       {failure && <LoadError message={failure} />}
       {notice && <p role="status" className="text-xs text-success">{notice}</p>}
       {quota.loading && !data && <p className="t-caption" role="status">正在加载额度…</p>}

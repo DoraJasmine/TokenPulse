@@ -62,6 +62,35 @@ export interface QuotaSnapshot {
   activeCalibrations: CalibrationSession[];
   hiddenQuotaCards: string[];
   fetchedAt: string;
+  lastSampledAt?: string | null;
+  sampleError?: string | null;
+}
+
+export interface QuotaConsumptionItem {
+  provider: string;
+  tool: string;
+  label: string;
+  accountKey: string;
+  window: string;
+  status: "available" | "reset" | "insufficient" | "no_samples";
+  attributionStatus: "attributed" | "no_attribution";
+  deltaPercent: number | null;
+  startUsedPercent: number | null;
+  endUsedPercent: number | null;
+  observedStart: string | null;
+  observedEnd: string | null;
+  resetCount: number;
+  crossedReset: boolean;
+  sampleCount: number;
+  sampleCoverage: "full" | "partial" | "none";
+  usageTokens: number | null;
+  usageCostCny: number | null;
+}
+
+export interface QuotaConsumptionResponse {
+  from: number;
+  to: number;
+  items: QuotaConsumptionItem[];
 }
 
 export interface QuotaSample {
@@ -79,7 +108,32 @@ type QuotaWindowIdentity = Pick<ProviderQuota, "provider" | "accountKey"> & { wi
 export const CACHE_TARGETS = [0.85, 0.9, 0.95, 0.98] as const;
 
 export function fetchQuota(refresh: boolean, signal: AbortSignal): Promise<QuotaSnapshot> {
-  return fetchJson(refresh ? "/api/quota?refresh=1" : "/api/quota", { signal });
+  if (refresh) {
+    return fetchJson("/api/quota/refresh", { method: "POST", signal });
+  }
+  return fetchJson("/api/quota", { signal });
+}
+
+export function fetchQuotaConsumption(
+  params: {
+    range?: string;
+    day?: string;
+    from?: number;
+    to?: number;
+    provider?: string;
+  },
+  signal?: AbortSignal,
+): Promise<QuotaConsumptionResponse> {
+  const sp = new URLSearchParams();
+  if (params.range && params.range !== "custom") sp.set("range", params.range);
+  if (params.day) sp.set("day", params.day);
+  if (params.from != null) sp.set("from", String(params.from));
+  if (params.to != null) sp.set("to", String(params.to));
+  if (params.provider) sp.set("provider", params.provider);
+  const qs = sp.toString();
+  return fetchJson<QuotaConsumptionResponse>(`/api/quota/consumption${qs ? `?${qs}` : ""}`, {
+    signal,
+  });
 }
 
 export async function fetchQuotaSamples(

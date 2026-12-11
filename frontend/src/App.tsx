@@ -203,6 +203,7 @@ export function App() {
             onClearInitialDay={() => setInsightsDay(null)}
             onClearDrilldown={() => setInsightsDrilldown(null)}
             onUiSettingsChanged={() => setPricingTick((t) => t + 1)}
+            onOpenQuota={() => setActiveTab("quota")}
           />
         ) : activeTab === "quota" ? (
           <QuotaPage currency={currency} fxRate={fxRate} readOnly={Boolean(meta?.readOnly)} />

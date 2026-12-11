@@ -16,7 +16,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Utc};
 use dm_core::Tool;
 use dm_store::{Filter, RecordPage};
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,10 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
-use self::estimator::{CapacitySnapshot, QuotaSample, UsageEntry, estimate_capacity};
+use self::estimator::{
+    ALGORITHM_VERSION, CapacitySnapshot, QuotaConsumptionItem, QuotaConsumptionQuery, QuotaSample,
+    UsageEntry, compute_quota_consumption, estimate_capacity,
+};
 use crate::app_settings::AppSettings;
 use crate::routes::AppState;
 use crate::usage::UsageState;
@@ -81,11 +84,26 @@ struct CachedSnapshot {
     providers: Vec<ProviderQuota>,
 }
 
+#[derive(Default, Clone)]
+struct SampleStatus {
+    last_sampled_at: Option<String>,
+    last_error: Option<String>,
+    sample_generation: u64,
+}
+
+#[derive(Default)]
+struct CapacityCache {
+    key: String,
+    capacities: BTreeMap<String, CapacitySnapshot>,
+}
+
 pub struct QuotaService {
     usage: UsageState,
     http: reqwest::Client,
     cache: AsyncMutex<CachedSnapshot>,
     storage: Mutex<()>,
+    sample_status: Mutex<SampleStatus>,
+    capacity_cache: Mutex<CapacityCache>,
 }
 
 impl QuotaService {
@@ -102,6 +120,8 @@ impl QuotaService {
             http,
             cache: AsyncMutex::new(CachedSnapshot::default()),
             storage: Mutex::new(()),
+            sample_status: Mutex::new(SampleStatus::default()),
+            capacity_cache: Mutex::new(CapacityCache::default()),
         })
     }
 
@@ -111,13 +131,53 @@ impl QuotaService {
         ticker.tick().await;
         tokio::select! {
             () = shutdown.cancelled() => return,
-            () = tokio::time::sleep(Duration::from_secs(5)) => {}
+            () = tokio::time::sleep(Duration::from_secs(2)) => {}
         }
         loop {
             let _ = self.sample_once(false).await;
             tokio::select! {
                 () = shutdown.cancelled() => break,
                 _ = ticker.tick() => {}
+            }
+        }
+    }
+
+    /// Read the most recent cached provider snapshots without triggering network requests or writes.
+    pub async fn read_cached_providers(&self) -> Vec<ProviderQuota> {
+        {
+            let cache = self.cache.lock().await;
+            if !cache.providers.is_empty() {
+                return cache.providers.clone();
+            }
+        }
+        let snap = self.usage.snapshot();
+        tokio::task::spawn_blocking(move || load_disk_cached_providers(&snap.data_dir))
+            .await
+            .unwrap_or_default()
+    }
+
+    fn current_sample_status(&self) -> SampleStatus {
+        self.sample_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn note_sample_result(&self, result: Result<usize>) {
+        let mut status = self
+            .sample_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match result {
+            Ok(written) => {
+                status.last_sampled_at = Some(Utc::now().to_rfc3339());
+                status.last_error = None;
+                if written > 0 {
+                    status.sample_generation = status.sample_generation.saturating_add(1);
+                }
+            }
+            Err(err) => {
+                status.last_error = Some(sanitize_sample_error(&err));
             }
         }
     }
@@ -166,11 +226,11 @@ impl QuotaService {
                     .iter()
                     .filter(|(_, account)| !account.api_key.is_empty())
                     .map(|(key, account)| {
-                        self.fetch_kimi_account(
+                        self.fetch_named_kimi_account(
+                            &snap.data_dir,
                             &account.api_key,
                             format!("kimi:{key}"),
                             format!("Kimi Code · {}", account.label),
-                            "api-key",
                         )
                     })
             ),
@@ -191,14 +251,18 @@ impl QuotaService {
         let data_dir = self.usage.snapshot().data_dir;
         let svc = Arc::clone(self);
         let to_store = providers.clone();
-        let _ = tokio::task::spawn_blocking(move || {
+        let outcome = tokio::task::spawn_blocking(move || {
             let _guard = svc
                 .storage
                 .lock()
-                .map_err(|_| anyhow::anyhow!("quota storage unavailable"))?;
+                .map_err(|_| anyhow::anyhow!("quota storage lock poisoned"))?;
             record_auto_samples(&data_dir, &to_store)
         })
         .await;
+        match outcome {
+            Ok(result) => self.note_sample_result(result),
+            Err(_) => self.note_sample_result(Err(anyhow::anyhow!("quota sampler task failed"))),
+        }
         providers
     }
 
@@ -299,6 +363,25 @@ impl QuotaService {
         }
     }
 
+    async fn fetch_named_kimi_account(
+        &self,
+        data_dir: &Path,
+        api_key: &str,
+        account_key: String,
+        label: String,
+    ) -> ProviderQuota {
+        let cache = named_kimi_cache_path(data_dir, &account_key);
+        let quota = self
+            .fetch_kimi_account(api_key, account_key.clone(), label, "api-key")
+            .await;
+        if quota.available {
+            write_cached_provider(&cache, &quota);
+            quota
+        } else {
+            read_cached_provider(&cache, &account_key).unwrap_or(quota)
+        }
+    }
+
     async fn fetch_kimi_account(
         &self,
         bearer: &str,
@@ -333,13 +416,34 @@ impl QuotaService {
         let eligible = |p: &&ProviderQuota| {
             matches!(p.provider.as_str(), "openai" | "kimi") && !is_named_kimi(p)
         };
-        let mut calibratable = providers.iter().filter(eligible).peekable();
-        if calibratable.peek().is_none() {
+        let keys: Vec<String> = providers
+            .iter()
+            .filter(eligible)
+            .map(|p| format!("{}:{}", p.provider, p.account_key))
+            .collect();
+        if keys.is_empty() {
             return BTreeMap::new();
+        }
+        let sample_gen = self.current_sample_status().sample_generation;
+        let usage_rev = self.usage.status().revision;
+        let pricing = self.usage.query().current_pricing().unwrap_or_default();
+        let pricing_key = serde_json::to_string(&pricing).unwrap_or_default();
+        let cache_key = format!(
+            "v{ALGORITHM_VERSION}|{sample_gen}|{usage_rev}|{}|{}",
+            keys.join(","),
+            pricing_key
+        );
+        {
+            let guard = self
+                .capacity_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.key == cache_key {
+                return guard.capacities.clone();
+            }
         }
         let snap = self.usage.snapshot();
         let samples = load_samples(&snap.data_dir);
-        let pricing = self.usage.query().current_pricing().unwrap_or_default();
         let now_ms = Utc::now().timestamp_millis();
 
         let (min_ms, max_ms) = samples
@@ -360,7 +464,7 @@ impl QuotaService {
         };
 
         let mut out = BTreeMap::new();
-        for p in calibratable {
+        for p in providers.iter().filter(eligible) {
             let cap = estimate_capacity(
                 &p.provider,
                 &samples,
@@ -371,6 +475,12 @@ impl QuotaService {
             );
             out.insert(p.account_key.clone(), cap);
         }
+        let mut guard = self
+            .capacity_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.key = cache_key;
+        guard.capacities.clone_from(&out);
         out
     }
 
@@ -898,7 +1008,42 @@ fn append_sample(data_dir: &Path, sample: &QuotaSample) -> Result<()> {
     Ok(())
 }
 
-fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) -> Result<()> {
+fn named_kimi_cache_path(data_dir: &Path, account_key: &str) -> PathBuf {
+    let hash = hex::encode(Sha256::digest(account_key.as_bytes()));
+    estimator_dir(data_dir).join(format!("kimi-account-{}.json", &hash[..16]))
+}
+
+fn load_disk_cached_providers(data_dir: &Path) -> Vec<ProviderQuota> {
+    let mut out = Vec::new();
+    for filename in ["codex-quota.json", "kimi-quota.json"] {
+        let path = data_dir.join(filename);
+        if let Ok(text) = fs::read_to_string(&path) {
+            if let Ok(mut quota) = serde_json::from_str::<ProviderQuota>(&text) {
+                if quota.available && !quota.windows.is_empty() {
+                    quota.reason = Some("stale".to_owned());
+                    out.push(quota);
+                }
+            }
+        }
+    }
+    let app = AppSettings::load_from_dir(data_dir).unwrap_or_default();
+    for key in app.kimi_quota_accounts.keys() {
+        let account_key = format!("kimi:{key}");
+        let path = named_kimi_cache_path(data_dir, &account_key);
+        if let Some(quota) = read_cached_provider(&path, &account_key) {
+            out.push(quota);
+        }
+    }
+    out
+}
+
+fn sanitize_sample_error(err: &anyhow::Error) -> String {
+    let msg = err.to_string();
+    let short: String = msg.chars().take(160).collect();
+    format!("quota_sample_write_failed: {short}")
+}
+
+fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) -> Result<usize> {
     let (existing, expired) = retained_samples(data_dir);
     if expired {
         let path = estimator_dir(data_dir).join("samples.jsonl");
@@ -912,6 +1057,7 @@ fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) -> Result<(
         fs::rename(tmp, path)?;
     }
     let history = load_history(data_dir);
+    let mut written = 0_usize;
 
     for p in providers {
         if !p.available || p.reason.is_some() {
@@ -949,13 +1095,14 @@ fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) -> Result<(
                     source: "auto".to_owned(),
                 };
                 append_sample(data_dir, &sample)?;
+                written += 1;
                 if matches!(w.kind.as_str(), "session" | "weekly") && !is_named_kimi(p) {
                     record_auto_anchor(data_dir, &history, &existing, &sample)?;
                 }
             }
         }
     }
-    Ok(())
+    Ok(written)
 }
 
 fn record_auto_anchor(
@@ -965,21 +1112,18 @@ fn record_auto_anchor(
     end: &QuotaSample,
 ) -> Result<()> {
     let end_ms = sample_time(&end.sampled_at);
-    let last_checkpoint = history
+    let last_ended_at = history
         .iter()
-        .find(|item| {
-            item["source"] == "auto"
-                && item["accountKey"] == end.account_key
-                && item["window"] == end.window
-        })
+        .find(|item| item["accountKey"] == end.account_key && item["window"] == end.window)
         .and_then(|item| item["endedAt"].as_str())
-        .map_or(0, sample_time);
+        .map(str::to_owned);
+    let last_checkpoint = last_ended_at.as_deref().map_or(0, sample_time);
     let mut anchor = end;
-    for earlier in samples.iter().rev().filter(|sample| {
-        sample.account_key == end.account_key
-            && sample.window == end.window
-            && sample.source == "auto"
-    }) {
+    for earlier in samples
+        .iter()
+        .rev()
+        .filter(|sample| sample.account_key == end.account_key && sample.window == end.window)
+    {
         let earlier_ms = sample_time(&earlier.sampled_at);
         if earlier_ms < last_checkpoint
             || earlier.resets_at != end.resets_at
@@ -1000,6 +1144,9 @@ fn record_auto_anchor(
                 "accountKey": end.account_key,
                 "window": end.window,
                 "source": "auto",
+                "scope": "local",
+                "algorithmVersion": ALGORITHM_VERSION,
+                "previousEndAt": last_ended_at,
                 "startedAt": anchor.sampled_at,
                 "endedAt": end.sampled_at,
                 "startUsedPercent": anchor.used_percent,
@@ -1056,20 +1203,17 @@ fn append_history(data_dir: &Path, entry: &Value) -> Result<()> {
 
 #[derive(Default, Deserialize)]
 pub struct QuotaQuery {
-    #[serde(alias = "refresh")]
-    pub force: Option<String>,
     #[serde(alias = "tool")]
     pub provider: Option<String>,
     #[serde(rename = "accountKey")]
     pub account_key: Option<String>,
 }
 
-pub async fn quota_get(
-    State(state): State<Arc<AppState>>,
-    Query(params): Query<QuotaQuery>,
+async fn build_quota_response(
+    state: Arc<AppState>,
+    mut providers: Vec<ProviderQuota>,
+    params: QuotaQuery,
 ) -> Response {
-    let force = matches!(params.force.as_deref(), Some("1" | "true"));
-    let mut providers = state.quota.sample_once(force).await;
     providers.retain(|p| {
         params
             .provider
@@ -1082,12 +1226,20 @@ pub async fn quota_get(
     });
     let svc = Arc::clone(&state.quota);
     let data_dir = state.usage.snapshot().data_dir;
+    let sample_status = svc.current_sample_status();
     match tokio::task::spawn_blocking(move || {
         let capacity = svc.compute_capacities(&providers);
         let calibrations = load_calibrations(&data_dir);
         let app = AppSettings::load_from_dir(&data_dir).unwrap_or_default();
+        let observed_at = providers
+            .iter()
+            .filter_map(|p| p.fetched_at.as_deref())
+            .max()
+            .map(str::to_owned);
         json!({
-            "fetchedAt": Utc::now().to_rfc3339(),
+            "fetchedAt": observed_at.unwrap_or_else(|| Utc::now().to_rfc3339()),
+            "lastSampledAt": sample_status.last_sampled_at,
+            "sampleError": sample_status.last_error,
             "providers": providers,
             "capacity": capacity,
             "activeCalibrations": calibrations,
@@ -1100,6 +1252,203 @@ pub async fn quota_get(
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "quota_unavailable" })),
+        )
+            .into_response(),
+    }
+}
+
+/// Pure read-only quota snapshot endpoint (no external network requests or sample writes).
+pub async fn quota_get(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<QuotaQuery>,
+) -> Response {
+    let providers = state.quota.read_cached_providers().await;
+    build_quota_response(state, providers, params).await
+}
+
+/// Explicit official quota refresh endpoint (triggers network fetch and sample persistence).
+pub async fn quota_refresh_post(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<QuotaQuery>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
+    }
+    let providers = state.quota.sample_once(true).await;
+    build_quota_response(state, providers, params).await
+}
+
+#[derive(Default, Deserialize)]
+pub struct ConsumptionQuery {
+    pub range: Option<String>,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub day: Option<String>,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    #[serde(alias = "tool")]
+    pub provider: Option<String>,
+    #[serde(rename = "accountKey")]
+    pub account_key: Option<String>,
+}
+
+fn resolve_consumption_window(
+    params: &ConsumptionQuery,
+    now: DateTime<Local>,
+) -> Option<(i64, i64)> {
+    if let (Some(from), Some(to)) = (params.from, params.to) {
+        return (from <= to).then_some((from, to));
+    }
+    if let Some(day_raw) = params.day.as_deref() {
+        let day = NaiveDate::parse_from_str(day_raw, "%Y-%m-%d").ok()?;
+        let from = Local
+            .from_local_datetime(&day.and_hms_opt(0, 0, 0)?)
+            .earliest()?
+            .timestamp_millis();
+        let next_day = day.checked_add_days(Days::new(1))?;
+        let to = Local
+            .from_local_datetime(&next_day.and_hms_opt(0, 0, 0)?)
+            .earliest()?
+            .timestamp_millis();
+        return Some((from, to));
+    }
+    if let (Some(start_raw), Some(end_raw)) = (params.start.as_deref(), params.end.as_deref()) {
+        let start = NaiveDate::parse_from_str(start_raw, "%Y-%m-%d").ok()?;
+        let end = NaiveDate::parse_from_str(end_raw, "%Y-%m-%d").ok()?;
+        if start > end {
+            return None;
+        }
+        let from = Local
+            .from_local_datetime(&start.and_hms_opt(0, 0, 0)?)
+            .earliest()?
+            .timestamp_millis();
+        let end_next = end.checked_add_days(Days::new(1))?;
+        let to = Local
+            .from_local_datetime(&end_next.and_hms_opt(0, 0, 0)?)
+            .earliest()?
+            .timestamp_millis();
+        return Some((from, to));
+    }
+    let now_ms = now.timestamp_millis();
+    let today = now.date_naive();
+    let start_of_day = |date: NaiveDate| -> Option<i64> {
+        Some(
+            Local
+                .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
+                .earliest()?
+                .timestamp_millis(),
+        )
+    };
+    let from = match params.range.as_deref().unwrap_or("today") {
+        "24h" => now_ms - 86_400_000,
+        "today" => start_of_day(today)?,
+        "7d" => start_of_day(today.checked_sub_days(Days::new(6))?)?,
+        "14d" => start_of_day(today.checked_sub_days(Days::new(13))?)?,
+        "30d" => start_of_day(today.checked_sub_days(Days::new(29))?)?,
+        "90d" | "all" => now_ms - RETENTION_MS,
+        _ => return None,
+    };
+    Some((from, now_ms))
+}
+
+fn provider_tool_and_label(provider: &str, account_key: &str) -> (&'static str, String) {
+    match provider {
+        "openai" => ("codex", "Codex (OpenAI)".to_owned()),
+        "kimi" => ("kimi-code", "Kimi Code".to_owned()),
+        "antigravity" => ("antigravity", "Antigravity".to_owned()),
+        _ => ("unknown", format!("{provider} ({account_key})")),
+    }
+}
+
+/// Pure read-only interval quota consumption endpoint for Insights and Quota drilldowns.
+pub async fn quota_consumption_get(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<ConsumptionQuery>,
+) -> Response {
+    let Some((from_ms, to_ms)) = resolve_consumption_window(&params, Local::now()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_range" })),
+        )
+            .into_response();
+    };
+    let cached_providers = state.quota.read_cached_providers().await;
+    let svc = Arc::clone(&state.quota);
+    let data_dir = state.usage.snapshot().data_dir;
+    match tokio::task::spawn_blocking(move || {
+        let samples = load_samples(&data_dir);
+        let pricing = svc.usage.query().current_pricing().unwrap_or_default();
+        let records = svc.load_usage_entries(from_ms, to_ms, &pricing);
+
+        let mut identities: BTreeMap<(String, String, String), (String, String, bool)> =
+            BTreeMap::new();
+        for p in &cached_providers {
+            let attribution = matches!(p.provider.as_str(), "openai" | "kimi") && !is_named_kimi(p);
+            for w in &p.windows {
+                identities.insert(
+                    (p.provider.clone(), p.account_key.clone(), w.kind.clone()),
+                    (p.tool.clone(), p.label.clone(), attribution),
+                );
+            }
+        }
+        for s in &samples {
+            identities
+                .entry((s.provider.clone(), s.account_key.clone(), s.window.clone()))
+                .or_insert_with(|| {
+                    let (tool, label) = provider_tool_and_label(&s.provider, &s.account_key);
+                    let is_named = s.provider == "kimi"
+                        && s.account_key
+                            .strip_prefix("kimi:")
+                            .is_some_and(|rest| rest != "default" && !rest.starts_with("default:"));
+                    let attribution = matches!(s.provider.as_str(), "openai" | "kimi") && !is_named;
+                    (tool.to_owned(), label, attribution)
+                });
+        }
+
+        let mut items: Vec<QuotaConsumptionItem> = Vec::new();
+        for ((provider, account_key, window), (tool, label, attribution_supported)) in identities {
+            if !params
+                .provider
+                .as_deref()
+                .is_none_or(|p| quota_path_matches(&provider, p))
+            {
+                continue;
+            }
+            if params
+                .account_key
+                .as_deref()
+                .is_some_and(|k| k != account_key)
+            {
+                continue;
+            }
+            items.push(compute_quota_consumption(
+                &QuotaConsumptionQuery {
+                    provider: &provider,
+                    tool: &tool,
+                    label: &label,
+                    account_key: &account_key,
+                    window: &window,
+                    from_ms,
+                    to_ms,
+                    attribution_supported,
+                },
+                &samples,
+                &records,
+            ));
+        }
+
+        json!({
+            "from": from_ms,
+            "to": to_ms,
+            "items": items,
+        })
+    })
+    .await
+    {
+        Ok(body) => Json(body).into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "consumption_unavailable" })),
         )
             .into_response(),
     }
@@ -1352,6 +1701,10 @@ fn update_calibration(
         if pos.is_some() {
             return Err("calibration_already_active");
         }
+        // Settle any valid prior auto observation segment before resetting start point.
+        let existing = load_samples(data_dir);
+        let history = load_history(data_dir);
+        let _ = record_auto_anchor(data_dir, &history, &existing, &sample);
         active.push(CalibrationSession {
             id: format!("{}-{}-{end}", sample.account_key, sample.window),
             provider: sample.provider.clone(),
@@ -1367,6 +1720,7 @@ fn update_calibration(
         active.remove(index);
     }
     append_sample(data_dir, &sample).map_err(|_| "io_error")?;
+    svc.note_sample_result(Ok(1));
     save_calibrations(data_dir, &active).map_err(|_| "io_error")?;
     Ok(active)
 }
@@ -1398,6 +1752,10 @@ fn finish_calibration(
     if tokens < 10_000.0 {
         return Err("calibration_usage_too_low");
     }
+    let previous_end = load_history(data_dir)
+        .into_iter()
+        .find(|item| item["accountKey"] == session.account_key && item["window"] == session.window)
+        .and_then(|item| item["endedAt"].as_str().map(str::to_owned));
     append_history(
         data_dir,
         &json!({
@@ -1406,6 +1764,9 @@ fn finish_calibration(
             "accountKey": session.account_key,
             "window": session.window,
             "source": "manual-calibration",
+            "scope": "local",
+            "algorithmVersion": ALGORITHM_VERSION,
+            "previousEndAt": previous_end,
             "startedAt": session.started_at,
             "endedAt": sample.sampled_at,
             "startUsedPercent": session.start_used_percent,
@@ -1518,6 +1879,56 @@ mod tests {
                 .map(|s| s.account_key.as_str())
                 .collect::<Vec<_>>(),
             ["kimi:alpha", "kimi:beta"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn disk_cached_named_kimi_and_sample_write_errors_surface_cleanly() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let mut quota =
+            unavailable_kimi("kimi:work".into(), "Kimi · Work".into(), "api-key", "err");
+        quota.available = true;
+        quota.reason = None;
+        quota.fetched_at = Some(Utc::now().to_rfc3339());
+        quota.windows.push(QuotaWindow {
+            kind: "session".into(),
+            label: "5-hour".into(),
+            used_percent: 33.0,
+            resets_at: None,
+        });
+        let cache_path = named_kimi_cache_path(data.path(), "kimi:work");
+        write_cached_provider(&cache_path, &quota);
+        let loaded = read_cached_provider(&cache_path, "kimi:work").expect("cached named kimi");
+        assert_eq!(loaded.reason.as_deref(), Some("stale"));
+        assert_eq!(loaded.windows[0].used_percent, 33.0);
+
+        // Blocking quota-estimator with a regular file must yield an Err (never silently swallowed).
+        let blocked = tempfile::tempdir()?;
+        fs::write(blocked.path().join("quota-estimator"), b"not-a-dir")?;
+        let write_res = record_auto_samples(blocked.path(), &[quota]);
+        assert!(write_res.is_err());
+
+        // Window resolver handles today/24h/7d/day and rejects invalid ranges.
+        let now = Local::now();
+        let (f_today, t_today) = resolve_consumption_window(
+            &ConsumptionQuery {
+                range: Some("today".into()),
+                ..ConsumptionQuery::default()
+            },
+            now,
+        )
+        .expect("today window");
+        assert!(f_today <= t_today);
+        assert!(
+            resolve_consumption_window(
+                &ConsumptionQuery {
+                    range: Some("bogus".into()),
+                    ..ConsumptionQuery::default()
+                },
+                now,
+            )
+            .is_none()
         );
         Ok(())
     }

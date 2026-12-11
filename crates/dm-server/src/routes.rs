@@ -80,6 +80,8 @@ pub(super) fn router(
         .route("/api/sessions/preview", get(usage::session_preview))
         .route("/api/extensions", get(usage::extensions_get))
         .route("/api/quota", get(quota::quota_get))
+        .route("/api/quota/refresh", post(quota::quota_refresh_post))
+        .route("/api/quota/consumption", get(quota::quota_consumption_get))
         .route("/api/quota/samples", get(quota::quota_samples_get))
         .route("/api/quota/capacity/history", get(quota::quota_history_get))
         .route(

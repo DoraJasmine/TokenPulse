@@ -17,6 +17,7 @@ import {
   resolveActiveDevices,
   saveWorkspaceAliases,
 } from "../lib/api";
+import { fetchQuotaConsumption, type QuotaConsumptionItem } from "../lib/quota";
 import {
   computeCacheHitRate,
   downloadCsv,
@@ -56,6 +57,7 @@ interface InsightsPageProps {
   onClearInitialDay: () => void;
   onClearDrilldown: () => void;
   onUiSettingsChanged: () => void;
+  onOpenQuota?: () => void;
 }
 
 type TrendDimension = "model" | "tool";
@@ -90,6 +92,7 @@ export function InsightsPage({
   onClearInitialDay,
   onClearDrilldown,
   onUiSettingsChanged,
+  onOpenQuota,
 }: InsightsPageProps) {
   const [range, setRangeState] = useState<RangePreset>(() => {
     try {
@@ -139,6 +142,7 @@ export function InsightsPage({
   }>({ tools: [], workspaces: [], models: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [quotaConsumption, setQuotaConsumption] = useState<QuotaConsumptionItem[]>([]);
 
   useEffect(() => {
     if (initialDay) {
@@ -257,6 +261,36 @@ export function InsightsPage({
       });
     return () => controller.abort();
   }, [mainFilter, revision]);
+
+  // Read-only interval quota consumption (local account/window observations)
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchQuotaConsumption(
+      {
+        range,
+        day: selectedDay ?? undefined,
+        from: range === "custom" ? customFrom ?? undefined : undefined,
+        to: range === "custom" && !liveEnd ? customTo ?? undefined : undefined,
+      },
+      controller.signal,
+    )
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setQuotaConsumption(
+            res.items.filter(
+              (item) =>
+                item.status === "available" ||
+                item.status === "reset" ||
+                item.status === "insufficient",
+            ),
+          );
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setQuotaConsumption([]);
+      });
+    return () => controller.abort();
+  }, [range, selectedDay, customFrom, customTo, liveEnd, revision]);
 
   // Day drill-down query for bottom tables when clicking a date
   useEffect(() => {
@@ -771,6 +805,48 @@ export function InsightsPage({
                 {fmtInt(data?.totals.requests ?? 0)} 请求 · 缓存命中{" "}
                 {fmtPct(data ? computeCacheHitRate(data.totals) : 0)}
               </div>
+              {quotaConsumption.length > 0 ? (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {quotaConsumption.slice(0, 4).map((item) => {
+                    const winLabel =
+                      item.window === "session"
+                        ? "5h"
+                        : item.window === "weekly"
+                          ? "7d"
+                          : item.window;
+                    const summaryText =
+                      item.deltaPercent != null
+                        ? `本区间消耗 ${item.deltaPercent.toFixed(1)}%`
+                        : "采样不足";
+                    const suffix = item.crossedReset
+                      ? ` · 跨重置×${item.resetCount}`
+                      : item.sampleCoverage === "partial"
+                        ? " · 部分覆盖"
+                        : "";
+                    const noAttr =
+                      item.attributionStatus === "no_attribution" ? " · 仅官方%" : "";
+                    return (
+                      <button
+                        key={`${item.accountKey}:${item.window}`}
+                        type="button"
+                        onClick={onOpenQuota}
+                        title={`${item.label} (${winLabel}) · 观测样本 ${item.sampleCount} 条`}
+                        className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-secondary/45 px-2 py-0.5 text-[11px] text-foreground transition-colors hover:border-primary/50 hover:bg-secondary"
+                      >
+                        <span className="font-medium">{item.label}</span>
+                        <span className="text-muted-foreground">{winLabel}</span>
+                        <span className="num font-semibold text-primary">{summaryText}</span>
+                        {suffix || noAttr ? (
+                          <span className="text-[10px] text-muted-foreground">
+                            {suffix}
+                            {noAttr}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
 
               <div className="mt-3 min-w-0 flex-1">
                 {summaryColumns.length > 0 ? (

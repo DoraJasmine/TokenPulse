@@ -140,6 +140,217 @@ pub struct CapacitySnapshot {
     pub long_term_targets: Vec<CapacityTarget>,
 }
 
+#[derive(Debug, Clone)]
+pub struct QuotaConsumptionQuery<'a> {
+    pub provider: &'a str,
+    pub tool: &'a str,
+    pub label: &'a str,
+    pub account_key: &'a str,
+    pub window: &'a str,
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub attribution_supported: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaConsumptionItem {
+    pub provider: String,
+    pub tool: String,
+    pub label: String,
+    pub account_key: String,
+    pub window: String,
+    pub status: &'static str,
+    pub attribution_status: &'static str,
+    pub delta_percent: Option<f64>,
+    pub start_used_percent: Option<f64>,
+    pub end_used_percent: Option<f64>,
+    pub observed_start: Option<String>,
+    pub observed_end: Option<String>,
+    pub reset_count: u32,
+    pub crossed_reset: bool,
+    pub sample_count: usize,
+    pub sample_coverage: &'static str,
+    pub usage_tokens: Option<i64>,
+    pub usage_cost_cny: Option<f64>,
+}
+
+fn collect_window_observations<'a>(
+    query: &QuotaConsumptionQuery<'_>,
+    samples: &'a [QuotaSample],
+) -> Vec<(i64, &'a QuotaSample)> {
+    let mut series: Vec<(i64, &QuotaSample)> = samples
+        .iter()
+        .filter(|s| {
+            s.provider == query.provider
+                && s.account_key == query.account_key
+                && s.window == query.window
+                && s.used_percent.is_finite()
+        })
+        .map(|s| (parse_iso_ms(&s.sampled_at), s))
+        .filter(|(t, _)| *t > 0)
+        .collect();
+    series.sort_by_key(|(t, _)| *t);
+
+    let in_range: Vec<(i64, &QuotaSample)> = series
+        .iter()
+        .copied()
+        .filter(|(t, _)| *t >= query.from_ms && *t < query.to_ms)
+        .collect();
+    let before = series
+        .iter()
+        .rev()
+        .copied()
+        .find(|(t, _)| *t < query.from_ms);
+    let after = series.iter().copied().find(|(t, _)| *t >= query.to_ms);
+
+    let mut obs: Vec<(i64, &QuotaSample)> = Vec::new();
+    let needs_start_anchor = in_range.first().is_none_or(|(t, _)| *t > query.from_ms);
+    if needs_start_anchor {
+        if let Some(prev) = before {
+            let chain_matches = in_range
+                .first()
+                .or(after.as_ref())
+                .is_some_and(|(_, next)| same_reset_chain(prev.1, next));
+            if chain_matches && query.from_ms.saturating_sub(prev.0) <= 6 * 3_600_000 {
+                obs.push(prev);
+            }
+        }
+    }
+    obs.extend(in_range.iter().copied());
+    if let Some(next) = after {
+        let chain_matches = obs
+            .last()
+            .is_some_and(|(_, prev)| same_reset_chain(prev, next.1));
+        if chain_matches && next.0.saturating_sub(query.to_ms) <= 30 * 60_000 {
+            obs.push(next);
+        }
+    }
+    obs
+}
+
+fn empty_consumption_item(
+    query: &QuotaConsumptionQuery<'_>,
+    status: &'static str,
+    sample_coverage: &'static str,
+    only: Option<&QuotaSample>,
+    usage: (Option<i64>, Option<f64>, &'static str),
+) -> QuotaConsumptionItem {
+    QuotaConsumptionItem {
+        provider: query.provider.to_owned(),
+        tool: query.tool.to_owned(),
+        label: query.label.to_owned(),
+        account_key: query.account_key.to_owned(),
+        window: query.window.to_owned(),
+        status,
+        attribution_status: usage.2,
+        delta_percent: None,
+        start_used_percent: only.map(|s| s.used_percent),
+        end_used_percent: only.map(|s| s.used_percent),
+        observed_start: only.map(|s| s.sampled_at.clone()),
+        observed_end: only.map(|s| s.sampled_at.clone()),
+        reset_count: 0,
+        crossed_reset: false,
+        sample_count: usize::from(only.is_some()),
+        sample_coverage,
+        usage_tokens: usage.0,
+        usage_cost_cny: usage.1,
+    }
+}
+
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn compute_quota_consumption(
+    query: &QuotaConsumptionQuery<'_>,
+    samples: &[QuotaSample],
+    records: &[UsageEntry],
+) -> QuotaConsumptionItem {
+    let usage = if query.attribution_supported {
+        let mut tok = 0.0;
+        let mut cost = 0.0;
+        for entry in records {
+            if entry.time >= query.from_ms
+                && entry.time < query.to_ms
+                && belongs_to_provider(entry, query.provider)
+            {
+                tok += entry.total_tokens();
+                cost += entry.cost_cny;
+            }
+        }
+        (
+            Some(tok.round() as i64),
+            Some((cost * 10_000.0).round() / 10_000.0),
+            "attributed",
+        )
+    } else {
+        (None, None, "no_attribution")
+    };
+
+    let obs = collect_window_observations(query, samples);
+    if obs.is_empty() {
+        return empty_consumption_item(query, "no_samples", "none", None, usage);
+    }
+    if obs.len() == 1 {
+        return empty_consumption_item(query, "insufficient", "partial", Some(obs[0].1), usage);
+    }
+
+    let mut delta = 0.0_f64;
+    let mut reset_count = 0_u32;
+    let mut max_gap_ms = 0_i64;
+    for pair in obs.windows(2) {
+        let (t0, prev) = pair[0];
+        let (t1, curr) = pair[1];
+        max_gap_ms = max_gap_ms.max(t1.saturating_sub(t0));
+        if same_reset_chain(prev, curr) {
+            delta += (curr.used_percent - prev.used_percent).max(0.0);
+        } else {
+            reset_count += 1;
+            delta += curr.used_percent.max(0.0);
+        }
+    }
+
+    let crossed_reset = reset_count > 0;
+    let span_ms = query.to_ms.saturating_sub(query.from_ms).max(1);
+    let covered_start = obs
+        .first()
+        .map_or(query.to_ms, |(t, _)| (*t).max(query.from_ms));
+    let covered_end = obs
+        .last()
+        .map_or(query.from_ms, |(t, _)| (*t).min(query.to_ms));
+    let covered_ms = covered_end.saturating_sub(covered_start);
+    let partial = crossed_reset
+        || max_gap_ms > 2 * 3_600_000
+        || (span_ms > 3_600_000 && covered_ms * 2 < span_ms);
+
+    QuotaConsumptionItem {
+        provider: query.provider.to_owned(),
+        tool: query.tool.to_owned(),
+        label: query.label.to_owned(),
+        account_key: query.account_key.to_owned(),
+        window: query.window.to_owned(),
+        status: if crossed_reset { "reset" } else { "available" },
+        attribution_status: usage.2,
+        delta_percent: Some((delta * 100.0).round() / 100.0),
+        start_used_percent: obs.first().map(|(_, s)| s.used_percent),
+        end_used_percent: obs.last().map(|(_, s)| s.used_percent),
+        observed_start: obs.first().map(|(_, s)| s.sampled_at.clone()),
+        observed_end: obs.last().map(|(_, s)| s.sampled_at.clone()),
+        reset_count,
+        crossed_reset,
+        sample_count: obs.len(),
+        sample_coverage: if partial { "partial" } else { "full" },
+        usage_tokens: usage.0,
+        usage_cost_cny: usage.1,
+    }
+}
+
+fn same_reset_chain(prev: &QuotaSample, curr: &QuotaSample) -> bool {
+    if prev.resets_at.is_some() && curr.resets_at.is_some() && prev.resets_at != curr.resets_at {
+        return false;
+    }
+    curr.used_percent + 1.0 >= prev.used_percent
+}
+
 fn parse_iso_ms(raw: &str) -> i64 {
     DateTime::parse_from_rfc3339(raw).map_or(0, |dt| dt.timestamp_millis())
 }
@@ -860,5 +1071,102 @@ mod tests {
         let t85 = session_targets[0].full_window_tokens.expect("85% tokens");
         let t98 = session_targets[3].full_window_tokens.expect("98% tokens");
         assert!(t98 > t85, "expected t98 ({t98}) > t85 ({t85})");
+    }
+
+    #[test]
+    fn quota_consumption_handles_stable_zero_reset_insufficient_and_no_attribution() {
+        let samples = vec![
+            mk_sample("2026-06-01T09:50:00Z", 10.0, "2026-06-01T15:00:00Z"),
+            mk_sample("2026-06-01T10:30:00Z", 22.5, "2026-06-01T15:00:00Z"),
+            mk_sample("2026-06-01T11:30:00Z", 22.5, "2026-06-01T15:00:00Z"),
+            // Reset occurs before 15:30:
+            mk_sample("2026-06-01T15:30:00Z", 8.0, "2026-06-01T20:00:00Z"),
+            mk_sample("2026-06-01T16:30:00Z", 15.0, "2026-06-01T20:00:00Z"),
+        ];
+        let records = vec![
+            mk_usage("2026-06-01T10:15:00Z", 5_000.0, 20_000.0, 1_000.0, 0.5),
+            mk_usage("2026-06-01T16:00:00Z", 4_000.0, 10_000.0, 500.0, 0.3),
+        ];
+
+        // 1. Stable window using pre-range anchor (10% -> 22.5% = +12.5%)
+        let stable = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: "openai",
+                tool: "codex",
+                label: "Codex",
+                account_key: "openai:default",
+                window: "session",
+                from_ms: parse_iso_ms("2026-06-01T10:00:00Z"),
+                to_ms: parse_iso_ms("2026-06-01T11:00:00Z"),
+                attribution_supported: true,
+            },
+            &samples,
+            &records,
+        );
+        assert_eq!(stable.status, "available");
+        assert_eq!(stable.delta_percent, Some(12.5));
+        assert!(!stable.crossed_reset);
+        assert_eq!(stable.attribution_status, "attributed");
+        assert_eq!(stable.usage_tokens, Some(26_000));
+
+        // 2. Zero consumption between 10:30 and 11:30
+        let zero = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: "openai",
+                tool: "codex",
+                label: "Codex",
+                account_key: "openai:default",
+                window: "session",
+                from_ms: parse_iso_ms("2026-06-01T10:30:00Z"),
+                to_ms: parse_iso_ms("2026-06-01T12:00:00Z"),
+                attribution_supported: true,
+            },
+            &samples,
+            &records,
+        );
+        assert_eq!(zero.status, "available");
+        assert_eq!(zero.delta_percent, Some(0.0));
+
+        // 3. Cross-reset window (10%->22.5% = 12.5%, reset -> 8% -> 15% = +15% => 27.5%)
+        let crossed = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: "openai",
+                tool: "codex",
+                label: "Codex",
+                account_key: "openai:default",
+                window: "session",
+                from_ms: parse_iso_ms("2026-06-01T10:00:00Z"),
+                to_ms: parse_iso_ms("2026-06-01T17:00:00Z"),
+                attribution_supported: false,
+            },
+            &samples,
+            &records,
+        );
+        assert_eq!(crossed.status, "reset");
+        assert!(crossed.crossed_reset);
+        assert_eq!(crossed.reset_count, 1);
+        assert_eq!(crossed.delta_percent, Some(27.5));
+        assert_eq!(crossed.sample_coverage, "partial");
+        assert_eq!(crossed.attribution_status, "no_attribution");
+        assert_eq!(crossed.usage_tokens, None);
+        assert_eq!(crossed.usage_cost_cny, None);
+
+        // 4. Empty range -> no_samples
+        let empty = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: "openai",
+                tool: "codex",
+                label: "Codex",
+                account_key: "openai:default",
+                window: "session",
+                from_ms: parse_iso_ms("2026-05-01T00:00:00Z"),
+                to_ms: parse_iso_ms("2026-05-02T00:00:00Z"),
+                attribution_supported: true,
+            },
+            &samples,
+            &records,
+        );
+        assert_eq!(empty.status, "no_samples");
+        assert_eq!(empty.delta_percent, None);
     }
 }

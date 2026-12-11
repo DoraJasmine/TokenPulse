@@ -295,6 +295,8 @@ API 分别提供 archive/unarchive/delete/delete-workspace，全部要求操作�
 
 **出口条件**：`local/计划.md` 九项中①–⑨均通过相应验收；R0a 的九条视觉/菜单修复与 R0b 的设备模型、WSL 去重和筛选矩阵通过；趋势在短区间仍为小时粒度；总览不再出现「限制」；典型页面无重复并发请求和明显布局断裂。
 
+**R1 实施记录（已验证）：**已将 `GET /api/quota` 收紧为纯只读（仅读内存或磁盘缓存，不触发外部联网或采样写盘），新增 `POST /api/quota/refresh` 显式刷新与 `GET /api/quota/consumption` 只读区间耗额接口；容量估算增加基于 `(algorithmVersion, sampleGeneration, usageRevision, pricing)` 的缓存；采样写盘错误不再静默丢弃而是经 `sampleError` 展示在额度页；命名 Kimi API Key 账号补齐离线磁盘缓存回退；观测历史批次记录 `algorithmVersion`、`scope` 与 `previousEndAt` 并在手动校准前结算有效上一段；洞察页摘要接入区间耗额展示（明确区分稳定窗口、0 消耗、跨重置、采样不足与无归属账号，点击直达额度页）。真实外部官方 API 在线凭据刷新仍视本机登录态而定。
+
 **R0c 实施记录（已验证）：**已补齐 `PeerCoverage` 精度契约（区分 `complete` / `partial_requests` / `aggregate_only`，24h 滚动窗口不从日汇总伪造小时柱，缺失费用的未知模型工作区行标记 `hasUnknownCost` / `cost_estimated` 而不伪装为 0 元）；`PeerCache` 增加 `AtomicU64` 代次、`saved_at`/`peer_count` 与启动 `Summary::validate()` 损坏隔离，`sync_updated()` 同步失效 `UsageCache`；新增 v1–v7 兼容与坏密文/非法输入矩阵、`PeerCache` 损坏/连接隔离测试、传输取消与 WebDAV XXE/SSH 参数转义测试及混合精度集成测试，前端按 `coverage` 精准提示。真实远程 SSH 服务器尚未实机连测。
 
 **R0b 实施记录（已加固修复）：**已补齐并修复以下闭环问题：（1）统一按 WSL 用户主目录（而非各工具子目录或裸发行版根）生成稳定的 `wsl:<distro>:<id>`，优先读取 `.doramonitor-rewrite/device-id` / `.doramonitor/device-id`，回退按 `(distro, user_home)` 哈希；（2）接入 `skipSyncedDistros` 来源级去重，对端已覆盖工具跳过 UNC 扫描而保留未覆盖工具，同步缓存发布后按需热重载 WSL 来源；（3）以 `DeviceSelection` 拆分 SQL 设备（`local`/`wsl:...`）与同步对端（`peer:...`），修复了此前单选 `peer` 返回 0、单选 `wsl` 不查 SQLite、单选 `local` 无法排除 WSL 及 `usage_daily_legacy` 列缺失风险，同时让 `/api/usage/meta.devices` 包含历史离线 WSL 记录；（4）修复 `sanitize_hidden_tools` 支持多冒号 `wsl:...:<tool>` / `peer:...:<tool>` 键，对齐本机/WSL/peer 在默认隐藏与显式 `?tool=` 覆盖上的一致语义，前端同步提供 `skipSyncedDistros` 与多设备工具可见性切换，并把新版检查接入 `.github/workflows/ci.yml`。真实 WSL 发行版环境尚未现场实测。
