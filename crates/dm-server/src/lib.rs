@@ -132,7 +132,7 @@ impl LocalServer {
             device: Some("all".to_owned()),
             ..usage_query::UsageQuery::default()
         }) else {
-            return "DoraMonitor".to_owned();
+            return "TokenPulse".to_owned();
         };
         let totals = summary.get("totals");
         let tokens = totals
@@ -159,7 +159,7 @@ impl LocalServer {
         } else {
             tokens.to_string()
         };
-        format!("DoraMonitor · 今日 {cost_str} · {tok_str} tokens")
+        format!("TokenPulse · 今日 {cost_str} · {tok_str} tokens")
     }
 
     /// Return the browser URL for this server instance.

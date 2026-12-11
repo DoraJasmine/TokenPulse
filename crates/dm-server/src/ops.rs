@@ -156,7 +156,7 @@ pub async fn status_json() -> Result<Value> {
         "url": url,
         "dataDir": dir.display().to_string(),
         "health": health,
-        "ledgerPresent": dir.join("usage.db").is_file(),
+        "ledgerPresent": dir.join("usage.sqlite3").is_file(),
     }))
 }
 
@@ -396,7 +396,9 @@ pub fn status_line(style: &str) -> Result<String> {
         }
     }
     if style.eq_ignore_ascii_case("tmux") {
-        Ok(format!("#[fg=cyan]Dora#[default] {cost_str} · {tok_str}"))
+        Ok(format!(
+            "#[fg=cyan]TokenPulse#[default] {cost_str} · {tok_str}"
+        ))
     } else {
         Ok(plain)
     }

@@ -1,84 +1,83 @@
-# npm 发布与预览
+# 构建与发布指南
 
-本文适用于维护者。普通用户直接执行 `npm install -g doramonitor`，不需要运行发布步骤。
+本文面向 TokenPulse 维护者，说明版本发布前门禁、本地 Release 构建、GitHub Release 创建与发布后验证流程。
 
-## 1. 公开仓库与发布前检查
+> 历史说明：旧版 Node.js 项目的 npm 发布链路已随 `legacy-node-v1` 标签归档；当前 TokenPulse 采用原生 Rust + Tauri v2 构建与 GitHub Releases 分发。
 
-1. 公开 GitHub 仓库前审查完整 Git 历史中的凭据、私人路径、同步配置和本机数据；当前文件删除不能清除历史泄露，疑似凭据必须轮换。
-2. 确认工作区只包含准备发布的修改，版本号符合 semver。
-3. 检查 `package.json` 的名称、版本、仓库、作者、许可证和 `files` 白名单。
-4. 运行完整门禁：
+## 1. 发布前质量门禁
 
-   ```bash
-   npm ci
-   npm test
-   npm run build
-   ```
-
-5. 检查包内容，不上传本机配置、日志、凭据或会话：
-
-   ```bash
-   npm pack --dry-run
-   npm publish --dry-run
-   ```
-
-`prepack` 会自动再次执行测试和前端构建，确保 tarball 中的 `dist/` 与源码一致。
-
-## 2. 本地 tarball 预览
+发布前确保工作区干净，且已按顺序通过全部门禁：
 
 ```bash
-npm pack
-SMOKE="$(mktemp -d)"
-npm install --prefix "$SMOKE" ./doramonitor-<version>.tgz
-"$SMOKE/node_modules/.bin/doramonitor" --version
-"$SMOKE/node_modules/.bin/doramonitor" tools
-"$SMOKE/node_modules/.bin/doramonitor" web --background --no-open
+# 1. 前端依赖与生产构建（生成 frontend/dist 供 rust-embed 嵌入）
+npm --prefix frontend ci
+npm --prefix frontend run build
+node --test frontend/src/lib/routing.test.ts
+
+# 2. Rust 格式、Lint 与全量测试
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
-访问 `http://127.0.0.1:3847/api/health` 应返回 `{ "ok": true }`。验证后停止刚启动的服务并删除临时目录。
+同时确认：
+- 未将任何本机 `~/.doramonitor-rewrite/`、凭据、同步配置、密钥或临时构建产物纳入提交；
+- 文档（`README.md`、`README.en.md`、`docs/`）与当前版本功能、CLI、API 一致。
 
-Windows 使用 `npm install --prefix .tmp/smoke ./doramonitor-<version>.tgz`，入口位于 `.tmp/smoke/node_modules/.bin/doramonitor`。隔离目录安装不会改动现有全局命令。
+## 2. 本地 Release 编译验证
 
-## 3. 发版清单（建议顺序）
+### Windows（桌面端 + CLI）
 
-1. 对齐 `CHANGELOG.md` 与用户可见行为；必要时刷新 `assets/screenshot.png`（注意隐私：勿露出真实 cwd / 账号）。
-2. 跑通 §1 门禁（`npm test` + `npm run build`；`prepack` 也会再跑一遍）。
-3. bump `package.json` / `package-lock.json` 版本号并单独 commit。
-4. `git push` → 打 annotated tag → `gh release create`（见 §4）。
-5. 维护者明确要求时再 `npm publish`（见 §5）；未登录 registry 时先 `npm login`。
+```powershell
+# 完整编译前端、TokenPulse.exe 与 tokenpulse-cli.exe，并安装验证
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -InstallDir D:\TokenPulse
+```
 
-## 4. GitHub Release（自更新探测数据源）
+关键产物：
+- `target\release\TokenPulse.exe`
+- `target\release\tokenpulse-cli.exe`
 
-看板的新版本探测读取 `api.github.com/repos/DoraJasmine/DoraMonitor/releases/latest`（限额耗尽时回退解析 releases 页面 302）。`/releases/latest` 只返回**非预发布、非草稿**的 Release，且必须先 push 版本号 bump 的提交（源码部署的自更新走 `git fetch`）：
+### Linux / WSL2（CLI + 内嵌 Web 服务）
 
 ```bash
-npm version patch --no-git-tag-version
-git add package.json package-lock.json && git commit -m "chore: vX.Y.Z" && git push origin main
-git tag vX.Y.Z && git push origin vX.Y.Z
-gh release create vX.Y.Z --title "vX.Y.Z" --notes "变更摘要"
+# 编译前端与 tokenpulse-cli，安装到 ~/.local/bin/tokenpulse 并重启服务
+bash scripts/install-linux.sh --with-web --port 3848 --start
 ```
 
-GitHub Release **不上传** `DoraMonitor.exe`。对外安装渠道是 npm（`npm install -g doramonitor`）和源码部署（`npm run deploy`）。`npm run dist` 只在本机构建单文件包，产物留在 `dist-pkg/`，不进 Release，也不进 npm tarball。
+验证项：
+- Linux 平台编译 **0 警告**；
+- `tokenpulse --version`、`tokenpulse tools`、`tokenpulse status` 正常返回；
+- `http://127.0.0.1:3848/api/health` 返回 `ok: true`；若启用了 RemoteNode，`http://127.0.0.1:3849/api/remote/health` 同步保持健康。
 
-发布后在旧版本实例上验证 `GET /api/version-check?force=1` 返回 `updateAvailable: true`（运行中的进程在 require 缓存里仍是旧版本号，磁盘 bump 不影响其"当前版本"判定），再从看板触发一键更新走完全链路。tag 与 Release 均不触发 npm 发布（CI 仅跑测试），正式 npm 发布见下节。
+## 3. 版本号与 GitHub Release
 
-## 5. 正式发布（需要维护者明确执行）
+TokenPulse 内置的版本探测接口（`GET /api/version-check`，详见 `crates/dm-server/src/ops.rs`）以只读方式查询：
+
+```text
+https://api.github.com/repos/DoraJasmine/TokenPulse/releases/latest
+```
+
+发版步骤：
+
+1. 更新 `Cargo.toml` 中 `[workspace.package].version`（`dm-core`、`dm-collect`、`dm-store`、`dm-server`、`dm-cli`、`src-tauri` 统一继承 Workspace 版本）及 `src-tauri/tauri.conf.json` 中的 `version`。
+2. 重新执行完整门禁（见 §1）并确认 `Cargo.lock` 同步更新。
+3. 提交版本提交并推送到 `main`：
 
 ```bash
-npm whoami
-npm publish
+git add Cargo.toml Cargo.lock src-tauri/tauri.conf.json
+git commit -m "chore: release vX.Y.Z"
+git push origin main
 ```
 
-`publishConfig.access` 已设为 `public`。发布是不可逆的对外操作：不要通过脚本自动执行，也不要在仅要求“预览”时运行正式发布。 npm 不允许覆盖同一版本，发布后如需修正必须提升版本号。
-
-## 6. 发布后验证
-
-在一个不包含源码目录的环境执行：
+4. 打 Annotated Tag 并创建正式（非草稿、非预发布）GitHub Release：
 
 ```bash
-npm install -g doramonitor@<version>
-doramonitor --version
-doramonitor web --background --no-open
+git tag -a vX.Y.Z -m "TokenPulse vX.Y.Z"
+git push origin vX.Y.Z
+gh release create vX.Y.Z --title "TokenPulse vX.Y.Z" --notes "本次变更摘要"
 ```
 
-同时检查 GitHub Releases、README 截图、文档链接和仓库的公开可见性。公开仓库与 npm 发布是两个独立操作。
+## 4. 发布后验证
+
+1. 在运行中的实例上请求 `GET /api/version-check?force=1`，核对返回中的 `latestVersion` 与发布说明链接指向 `https://github.com/DoraJasmine/TokenPulse/releases/latest`。
+2. 在干净环境执行 Windows 与 Linux/WSL 安装脚本，确认 CLI 别名（`tokenpulse` / `doramonitor`）、桌面端图标与托盘提示均正常。

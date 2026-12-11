@@ -59,6 +59,7 @@ impl RootWatchState {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug)]
 enum RawEvent {
     Changed { tool: Tool, path: PathBuf },
@@ -96,11 +97,14 @@ fn is_wsl_unc_path(path: &Path) -> bool {
 pub(crate) struct WatcherHandle {
     pub receiver: async_mpsc::UnboundedReceiver<WatchBatch>,
     pub polled_tools: BTreeSet<Tool>,
+    cancel: CancellationToken,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl WatcherHandle {
     pub fn stop(mut self) {
+        self.cancel.cancel();
+        drop(self.receiver);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -110,11 +114,12 @@ impl WatcherHandle {
 /// Start monitoring all configured tool roots and forward debounced batches to the worker.
 pub(crate) fn spawn(
     roots_by_tool: Vec<(Tool, Vec<PathBuf>)>,
-    shutdown: CancellationToken,
+    shutdown: &CancellationToken,
 ) -> WatcherHandle {
     let (batch_tx, batch_rx) = async_mpsc::unbounded_channel();
     let mut polled_tools = BTreeSet::new();
     let mut entries = Vec::<(Tool, PathBuf, RootWatchState)>::new();
+    let cancel = shutdown.child_token();
 
     for (tool, roots) in roots_by_tool {
         for root in roots {
@@ -126,18 +131,20 @@ pub(crate) fn spawn(
         }
     }
 
+    let thread_cancel = cancel.clone();
     let thread = if entries.is_empty() {
         None
     } else {
         std::thread::Builder::new()
             .name("dm-fs-watcher".into())
-            .spawn(move || run_watcher_loop(entries, &batch_tx, &shutdown))
+            .spawn(move || run_watcher_loop(entries, &batch_tx, &thread_cancel))
             .ok()
     };
 
     WatcherHandle {
         receiver: batch_rx,
         polled_tools,
+        cancel,
         thread,
     }
 }
@@ -646,10 +653,7 @@ mod tests {
         std::fs::create_dir_all(&sessions).expect("create sessions dir");
 
         let shutdown = CancellationToken::new();
-        let mut handle = spawn(
-            vec![(Tool::Codex, vec![sessions.clone()])],
-            shutdown.clone(),
-        );
+        let mut handle = spawn(vec![(Tool::Codex, vec![sessions.clone()])], &shutdown);
         assert!(handle.polled_tools.is_empty());
 
         tokio::time::sleep(Duration::from_millis(100)).await;

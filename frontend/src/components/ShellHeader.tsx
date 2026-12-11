@@ -249,7 +249,7 @@ export function ShellHeader({
                               <span className="truncate font-medium text-foreground">
                                 {dev.id === "local" ? t("device_local") : dev.label}
                               </span>
-                              <span className="rounded bg-secondary px-1 py-0.2 text-[9px] text-muted-foreground">
+                              <span className="rounded bg-secondary px-1 py-0.5 text-[9px] text-muted-foreground">
                                 {kindLabel}
                               </span>
                             </div>

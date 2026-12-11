@@ -112,7 +112,7 @@ impl QuotaService {
         let http = reqwest::Client::builder()
             .timeout(HTTP_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("doramonitor")
+            .user_agent("TokenPulse")
             .build()
             .expect("quota HTTP client configuration is valid");
         Arc::new(Self {

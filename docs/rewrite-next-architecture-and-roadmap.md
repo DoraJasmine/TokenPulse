@@ -1,5 +1,7 @@
 # DoraMonitor 新版架构复核与剩余迁移实施方案
 
+> **历史归档**：本项目现已更名为 **TokenPulse**，全部迁移里程碑已完成并合入 `main`。最新架构与路线状态请查阅 [docs/architecture.md](./architecture.md) 与 [docs/README.md](./README.md)。
+
 > 基线：工作分支 `2845d37412`（R0a/R0b 已于后续提交并入）；旧版行为对照 `31faf7f`。**修订：本文为当前 `工作分支` 的唯一权威执行路线与验收基准，取代旧版 [全功能迁移设计](./rewrite-full-migration-design.md) 中的 Phase A–F 排期；R0a 视觉修复、R0b 来源设备化及新版 CI 门禁已完成，后续从 R0c 起按序执行。**
 >
 > 配套基线：[重构计划](./rewrite-plan.md) · [采集存储定稿设计](./rewrite-collect-store-design.md) · [旧功能清单](./features.md) · [同步协议](./sync.md) · [额度算法](./quota-capacity-estimation.md) · [会话契约](./sessions.md)。[全功能迁移设计](./rewrite-full-migration-design.md)是上一版设计，本文与其冲突时以**已提交源码和本文明确的修订**为准。

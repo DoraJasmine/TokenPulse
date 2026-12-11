@@ -284,7 +284,6 @@ pub(crate) fn read_skill_content(
     tool: &str,
     dir_name: &str,
 ) -> Result<SkillDetail, ExtError> {
-    let base = tool_skills_dir(&roots.home, tool).ok_or(ExtError::UnsupportedTool)?;
     if dir_name.is_empty()
         || dir_name.contains("..")
         || dir_name.contains('/')
@@ -292,28 +291,83 @@ pub(crate) fn read_skill_content(
     {
         return Err(ExtError::InvalidName);
     }
+    if tool == "claude-code" {
+        if let Some(stem) = dir_name.strip_prefix("cmd:") {
+            if stem.is_empty() || stem.contains("..") || stem.contains('/') || stem.contains('\\') {
+                return Err(ExtError::InvalidName);
+            }
+            let cmd_root = roots.home.join(".claude").join("commands");
+            let cmd_md = cmd_root.join(format!("{stem}.md"));
+            ensure_not_symlink(&cmd_md)?;
+            if !cmd_md.is_file() {
+                return Err(ExtError::NotFound);
+            }
+            let root_canon = cmd_root.canonicalize().map_err(|_| ExtError::IoFailed)?;
+            ensure_within_root(&root_canon, &cmd_md)?;
+            let content = fs::read_to_string(&cmd_md).map_err(|_| ExtError::IoFailed)?;
+            let (name, description) = extract_frontmatter_fields(&content, &format!("/{stem}"));
+            return Ok(SkillDetail {
+                tool: tool.to_owned(),
+                dir_name: dir_name.to_owned(),
+                name,
+                description,
+                read_only: true,
+                content,
+                path: cmd_md.display().to_string(),
+            });
+        }
+    }
+    let base = tool_skills_dir(&roots.home, tool).ok_or(ExtError::UnsupportedTool)?;
     let skill_dir = base.join(dir_name);
     ensure_not_symlink(&skill_dir)?;
     let skill_md = skill_dir.join("SKILL.md");
     ensure_not_symlink(&skill_md)?;
-    if !skill_md.is_file() {
-        return Err(ExtError::NotFound);
+    if skill_md.is_file() {
+        if base.exists() {
+            let base_canon = base.canonicalize().map_err(|_| ExtError::IoFailed)?;
+            ensure_within_root(&base_canon, &skill_md)?;
+        }
+        let content = fs::read_to_string(&skill_md).map_err(|_| ExtError::IoFailed)?;
+        let (name, description) = extract_frontmatter_fields(&content, dir_name);
+        return Ok(SkillDetail {
+            tool: tool.to_owned(),
+            dir_name: dir_name.to_owned(),
+            name,
+            description,
+            read_only: dir_name.starts_with('.'),
+            content,
+            path: skill_md.display().to_string(),
+        });
     }
-    if base.exists() {
-        let base_canon = base.canonicalize().map_err(|_| ExtError::IoFailed)?;
-        ensure_within_root(&base_canon, &skill_md)?;
+    let plugin_root = match tool {
+        "claude-code" => Some(roots.home.join(".claude").join("plugins")),
+        "antigravity" => Some(roots.home.join(".gemini").join("config").join("plugins")),
+        _ => None,
+    };
+    if let Some(plugins_dir) = plugin_root {
+        if let Ok(plugins) = fs::read_dir(&plugins_dir) {
+            let root_canon = plugins_dir.canonicalize().map_err(|_| ExtError::IoFailed)?;
+            for plug in plugins.flatten() {
+                let candidate = plug.path().join("skills").join(dir_name).join("SKILL.md");
+                if candidate.is_file() {
+                    ensure_not_symlink(&candidate)?;
+                    ensure_within_root(&root_canon, &candidate)?;
+                    let content = fs::read_to_string(&candidate).map_err(|_| ExtError::IoFailed)?;
+                    let (name, description) = extract_frontmatter_fields(&content, dir_name);
+                    return Ok(SkillDetail {
+                        tool: tool.to_owned(),
+                        dir_name: dir_name.to_owned(),
+                        name,
+                        description,
+                        read_only: true,
+                        content,
+                        path: candidate.display().to_string(),
+                    });
+                }
+            }
+        }
     }
-    let content = fs::read_to_string(&skill_md).map_err(|_| ExtError::IoFailed)?;
-    let (name, description) = extract_frontmatter_fields(&content, dir_name);
-    Ok(SkillDetail {
-        tool: tool.to_owned(),
-        dir_name: dir_name.to_owned(),
-        name,
-        description,
-        read_only: dir_name.starts_with('.'),
-        content,
-        path: skill_md.display().to_string(),
-    })
+    Err(ExtError::NotFound)
 }
 
 /// Update `name` / `description` / body while preserving any existing custom frontmatter keys.
@@ -443,7 +497,20 @@ pub(crate) fn save_skill(
     }))
 }
 
-fn copy_skill_dir_safe(src: &Path, dst: &Path) -> Result<(), ExtError> {
+const MAX_SKILL_IMPORT_FILES: usize = 256;
+const MAX_SKILL_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SKILL_IMPORT_DEPTH: usize = 8;
+
+fn copy_skill_dir_safe(
+    src: &Path,
+    dst: &Path,
+    depth: usize,
+    files: &mut usize,
+    bytes: &mut u64,
+) -> Result<(), ExtError> {
+    if depth > MAX_SKILL_IMPORT_DEPTH {
+        return Err(ExtError::InvalidSpec);
+    }
     ensure_not_symlink(src)?;
     fs::create_dir_all(dst).map_err(|_| ExtError::IoFailed)?;
     ensure_not_symlink(dst)?;
@@ -458,8 +525,17 @@ fn copy_skill_dir_safe(src: &Path, dst: &Path) -> Result<(), ExtError> {
         }
         let to = dst.join(entry.file_name());
         if ft.is_dir() {
-            copy_skill_dir_safe(&from, &to)?;
+            copy_skill_dir_safe(&from, &to, depth + 1, files, bytes)?;
         } else if ft.is_file() {
+            *files = files.saturating_add(1);
+            if *files > MAX_SKILL_IMPORT_FILES {
+                return Err(ExtError::InvalidSpec);
+            }
+            let size = entry.metadata().map_or(0, |m| m.len());
+            *bytes = bytes.saturating_add(size);
+            if *bytes > MAX_SKILL_IMPORT_BYTES {
+                return Err(ExtError::InvalidSpec);
+            }
             fs::copy(&from, &to).map_err(|_| ExtError::IoFailed)?;
         }
     }
@@ -495,9 +571,12 @@ pub(crate) fn import_skill_dir(
         return Err(ExtError::NotFound);
     }
     ensure_not_symlink(&src_dir)?;
-    if !src_dir.join("SKILL.md").is_file() {
+    let src_skill_md = src_dir.join("SKILL.md");
+    ensure_not_symlink(&src_skill_md)?;
+    if !src_skill_md.is_file() {
         return Err(ExtError::InvalidSpec);
     }
+    let src_canon = src_dir.canonicalize().map_err(|_| ExtError::IoFailed)?;
     let inferred = src_dir
         .file_name()
         .and_then(|s| s.to_str())
@@ -518,6 +597,9 @@ pub(crate) fn import_skill_dir(
     ensure_not_symlink(&dst_base)?;
     let dst_canon = dst_base.canonicalize().map_err(|_| ExtError::IoFailed)?;
     let dst_dir = dst_base.join(dir_name);
+    if dst_canon.join(dir_name).starts_with(&src_canon) {
+        return Err(ExtError::InvalidSpec);
+    }
     ensure_not_symlink(&dst_dir)?;
     if dst_dir.exists() {
         if !payload.overwrite {
@@ -530,7 +612,9 @@ pub(crate) fn import_skill_dir(
             &dst_dir.join("SKILL.md"),
         )?;
     }
-    copy_skill_dir_safe(&src_dir, &dst_dir)?;
+    let mut copied_files = 0_usize;
+    let mut copied_bytes = 0_u64;
+    copy_skill_dir_safe(&src_dir, &dst_dir, 0, &mut copied_files, &mut copied_bytes)?;
     ensure_within_root(&dst_canon, &dst_dir)?;
     let (name, description) = parse_skill_frontmatter(&dst_dir.join("SKILL.md"), dir_name);
     Ok(json!({
@@ -581,7 +665,9 @@ pub(crate) fn distribute_skill(
                 &dst_dir.join("SKILL.md"),
             )?;
         }
-        copy_skill_dir_safe(&src_dir, &dst_dir)?;
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        copy_skill_dir_safe(&src_dir, &dst_dir, 0, &mut files, &mut bytes)?;
         ensure_within_root(&dst_canon, &dst_dir)?;
         copied_to.push(target_tool.clone());
     }

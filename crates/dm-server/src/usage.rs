@@ -553,7 +553,7 @@ fn spawn_watcher(
         .iter()
         .map(|(tool, collector)| (*tool, collector.watch_roots()))
         .collect();
-    watcher::spawn(watch_roots, shutdown.clone())
+    watcher::spawn(watch_roots, shutdown)
 }
 
 pub(super) async fn meta(State(state): State<Arc<super::routes::AppState>>) -> Json<Value> {
@@ -767,11 +767,14 @@ fn serialize_sources(roots: &BTreeMap<Tool, Vec<String>>) -> Vec<Value> {
     SOURCES
         .iter()
         .map(|source| {
+            let list = roots.get(&source.tool).cloned().unwrap_or_default();
+            let installed = list.iter().any(|p| Path::new(p).exists());
             json!({
                 "id": source.tool.id(),
                 "label": source.tool.label(),
                 "overrideEnv": source.override_env,
-                "roots": roots.get(&source.tool).cloned().unwrap_or_default(),
+                "roots": list,
+                "installed": installed,
             })
         })
         .collect()

@@ -262,7 +262,7 @@ impl LocalUsage {
     pub fn open() -> Result<Self> {
         let settings = Settings::load()?;
         let reader = Reader::open(&settings.data_dir)
-            .context("could not read the rewrite ledger; start DoraMonitor first")?;
+            .context("could not read the rewrite ledger; start TokenPulse first")?;
         Ok(Self::new(
             reader,
             Some(settings.pricing),

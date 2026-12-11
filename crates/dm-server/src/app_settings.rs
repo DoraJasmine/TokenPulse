@@ -419,12 +419,12 @@ impl AppSettings {
             sync.privacy.share_request_details = false;
             sync.privacy.share_tool_paths = false;
             sync.privacy.share_quotas = false;
+            sync.privacy.share_config_manifest = false;
+            sync.privacy.advertise_session_node = false;
             if sync.privacy.workspace_mode != "none" {
                 "hashed".clone_into(&mut sync.privacy.workspace_mode);
             }
         }
-        sync.privacy.share_config_manifest = false;
-        sync.privacy.advertise_session_node = false;
 
         Self {
             currency,
@@ -460,7 +460,7 @@ impl AppSettings {
             ccswitch: CcSwitchSettings {
                 enabled: self.ccswitch.enabled,
                 db_path: self.ccswitch.db_path.trim().to_owned(),
-                interval_sec: self.ccswitch.interval_sec.clamp(30, 3600),
+                interval_sec: self.ccswitch.interval_sec.clamp(30, 86_400),
                 include_local: self.ccswitch.include_local,
                 allow_coexist: self.ccswitch.allow_coexist,
             },
@@ -505,6 +505,7 @@ impl AppSettings {
                     "enabled": self.sync.session_node.enabled,
                     "allowRemoteRead": self.sync.session_node.allow_remote_read,
                     "bindHost": self.sync.session_node.bind_host,
+                    "port": self.sync.session_node.port,
                     "advertiseUrl": self.sync.session_node.advertise_url,
                     "hasToken": !self.sync.session_node.token.is_empty(),
                 },

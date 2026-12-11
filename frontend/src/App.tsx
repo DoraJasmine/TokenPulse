@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AppTab, Currency, UsageFilterParams, UsageMeta } from "./types";
 import {
+  fetchSettings,
   fetchUsageMeta,
+  saveAppSettings,
   triggerUsageRefresh,
   useLiveEvents,
   useTheme,
@@ -13,6 +15,7 @@ import {
   saveQueryScope,
   serializeRouteUrl,
   type AppRoute,
+  type SettingsSection,
   type SharedQueryScope,
 } from "./lib/routing";
 import {
@@ -158,6 +161,25 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchSettings(controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        const serverCurrency = res.app?.currency;
+        if (serverCurrency === "USD" || serverCurrency === "CNY") {
+          setCurrency(serverCurrency);
+          try {
+            localStorage.setItem(CURRENCY_STORAGE, serverCurrency);
+          } catch {
+            /* ignore */
+          }
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+
   const toggleCurrency = useCallback(() => {
     setCurrency((prev) => {
       const next: Currency = prev === "CNY" ? "USD" : "CNY";
@@ -166,9 +188,12 @@ export function App() {
       } catch {
         /* ignore */
       }
+      if (!meta?.readOnly) {
+        void saveAppSettings({ currency: next }).catch(() => {});
+      }
       return next;
     });
-  }, []);
+  }, [meta?.readOnly]);
 
   const handleRefresh = useCallback(() => {
     if (refreshing || meta?.readOnly) return;
@@ -266,7 +291,7 @@ export function App() {
       next: AppTab,
       extra?: {
         extensionsSection?: "mcp" | "skills";
-        settingsSection?: "general" | "sync";
+        settingsSection?: SettingsSection;
       },
     ) => {
       navigateRoute({
@@ -525,6 +550,9 @@ export function App() {
           <SettingsPage
             devices={meta?.devices ?? []}
             initialSection={route.settingsSection ?? "general"}
+            onSectionChange={(section) =>
+              replaceCurrentRoute((prev) => ({ ...prev, settingsSection: section }))
+            }
             layoutPreference={layoutPref}
             onLayoutPreferenceChange={handleLayoutPrefChange}
             onPricingSaved={() => setPricingTick((n) => n + 1)}

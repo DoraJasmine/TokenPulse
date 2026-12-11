@@ -367,12 +367,16 @@ pub async fn mcp_upsert_post(
     if state.usage.is_legacy() {
         return into_response::<Value>(Err(ExtError::ReadOnly));
     }
+    let usage = state.usage.clone();
     let result = tokio::task::spawn_blocking(move || {
         let roots = ExtensionRoots::from_state(&state)?;
         mcp::upsert_server(&roots, &payload)
     })
     .await
     .unwrap_or(Err(ExtError::IoFailed));
+    if result.is_ok() {
+        usage.emit_event("extensions-updated", json!({ "kind": "mcp" }).to_string());
+    }
     into_response(result)
 }
 

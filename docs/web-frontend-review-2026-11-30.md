@@ -1,5 +1,7 @@
 # Web 前端审查报告（DoraMonitor）
 
+> **历史归档**：本报告针对已归档的旧版 `web/src` 前端（`legacy-node-v1`）。当前 TokenPulse 使用全新的 React 19 + TypeScript `frontend/` 实现，详见 [docs/architecture.md](./architecture.md)。
+
 - 日期：2026-11-30
 - 审查范围：`web/src` 前端（组件、样式、可访问性、响应式、图表）
 - 方法：`ui-ux-pro-max` skill 设计规范 + 逐文件代码审查 + 浏览器实测（InAppBrowser DOM 级测量）

@@ -790,7 +790,10 @@ pub(crate) async fn refresh_catalog_from_url(
         .map_err(|_| KimiConfigError::NetworkFailed)?;
     let resp = client
         .get(url)
-        .header("User-Agent", "DoraMonitor-Rewrite")
+        .header(
+            "User-Agent",
+            format!("TokenPulse/{}", env!("CARGO_PKG_VERSION")),
+        )
         .send()
         .await
         .map_err(|_| KimiConfigError::NetworkFailed)?;

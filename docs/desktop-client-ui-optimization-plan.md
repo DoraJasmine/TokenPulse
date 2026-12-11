@@ -1,5 +1,7 @@
 # DoraMonitor 桌面客户端（Tauri v2）界面与交互优化方案
 
+> **历史归档**：本项目现已更名为 **TokenPulse**，本文规划的桌面客户端布局与交互优化已落地并合入 `main`。最新架构与使用文档请查阅 [docs/README.md](./README.md)。
+
 > **编写背景**
 > 当前 `dm-desktop.exe` 通过 Tauri v2 `WebviewWindowBuilder` 直接加载内嵌的本地 Web 界面（`http://127.0.0.1:<port>`），**界面布局与浏览器版完全一致**。虽然功能已贯通，但直接把 Web 页面塞进桌面窗口会带来明显的「套壳感」和效率损耗。
 >

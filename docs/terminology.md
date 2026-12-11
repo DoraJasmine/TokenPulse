@@ -1,4 +1,4 @@
-# DoraMonitor 统一术语表
+# TokenPulse 统一术语表
 
 本文是全项目文档的统一术语对照表，供读者理解与后续写作者引用。写新文档或修订旧文档时，
 同一概念应使用同一译法；代码标识符（字段名、环境变量、文件名、SQL）保持英文原样，不做翻译。
@@ -29,7 +29,7 @@
 | 额度样本 | quota sample | 按窗口（5h/7d）采样的额度百分比记录，保留 90 天 |
 | 峰谷分时价 | peak / off-peak pricing | DeepSeek 等按时段区分的计价规则 |
 | 回退价 | fallback price | 无法识别模型时按 K2.6 标价估算的 `FALLBACK_PRICE` |
-| 对端缓存 | remote-cache | 本机保存的其他设备摘要缓存（`~/.doramonitor/remote-cache/`） |
+| 对端缓存 | remote-cache | 本机保存的其他设备摘要缓存（`~/.doramonitor-rewrite/remote-cache/`） |
 | 凭据 | credentials | 登录态与密钥文件；文档中一律不展示其值 |
 
 ## 2. 用语规范（写作约定）

@@ -138,11 +138,17 @@ export function SessionsPage({
   const [kimiNotice, setKimiNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   useEffect(() => {
-    fetchJson<{ peers?: { device: string }[] }>("/api/remote-node")
+    const controller = new AbortController();
+    fetchJson<{ peers?: { device: string }[] }>("/api/remote-node", {
+      signal: controller.signal,
+    })
       .then((res) => {
-        setRemotePeers((res.peers ?? []).map((p) => p.device).filter(Boolean));
+        if (!controller.signal.aborted) {
+          setRemotePeers((res.peers ?? []).map((p) => p.device).filter(Boolean));
+        }
       })
       .catch(() => {});
+    return () => controller.abort();
   }, [revision]);
 
   useEffect(() => {

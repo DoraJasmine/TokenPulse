@@ -152,9 +152,12 @@ export function TrendAreaChart({
   }, []);
 
   const width = size.width;
-  const plotHeight = matchHeight != null
-    ? Math.max(220, Math.min(matchHeight - size.legendHeight - 32, 620))
-    : Math.max(220, Math.min(width * 0.3, 340));
+  const plotHeight =
+    matchHeight != null
+      ? Math.max(220, Math.min(matchHeight - size.legendHeight - 32, 620))
+      : height !== 240
+        ? Math.max(160, height)
+        : Math.max(220, Math.min(width * 0.3, 340));
 
   const changeMode = (next: ChartMode) => {
     setMode(next);
@@ -188,7 +191,7 @@ export function TrendAreaChart({
 
   const count = labels.length;
   const plotW = Math.max(100, width - PAD_LEFT - PAD_RIGHT);
-  const plotH = Math.max(80, height - PAD_TOP - PAD_BOTTOM);
+  const plotH = Math.max(80, plotHeight - PAD_TOP - PAD_BOTTOM);
 
   const { maxVal, ticks, layers } = useMemo(() => {
     if (count === 0 || visibleSeries.length === 0) {

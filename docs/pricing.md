@@ -1,6 +1,6 @@
 # 计价体系（Pricing）
 
-DoraMonitor 的费用估算全部由 `src/pricing.js` 实现。本文说明计价的设计原则、
+TokenPulse 的费用估算全部由 `crates/dm-core` 定价引擎实现。本文说明计价的设计原则、
 全部内置价目表、特殊计价规则（峰谷、节假日、长上下文、缓存写入）、自定义价格、
 汇率处理，以及"一条用量记录如何变成一个费用数字"的完整链路。
 
@@ -23,8 +23,8 @@ DoraMonitor 的费用估算全部由 `src/pricing.js` 实现。本文说明计�
 wire 记录 (model="kimi-code/kimi-for-coding", usage={...})
    │
    ├─① 模型身份解析
-   │    kimi-code:  model-map.js（config.toml 别名/env）→ 裸 id
-   │    qoder/dsh:  model-identity.js（路由码 → pricingKey）
+   │    kimi-code:  config.toml 别名 / 环境变量 → 裸 id
+   │    dsh 等:     模型身份映射表（路由码 → pricingKey）
    │    → 得到计价键，如 "kimi-k2.7-code"
    │
    ├─② 官方价匹配 matchPrice()
@@ -274,9 +274,9 @@ Claude 原始 `usage.cache_creation.ephemeral_5m_input_tokens` 与 `ephemeral_1h
 无法识别的模型按 K2.6 标价估算，界面显示「估算」徽标。**回退价只影响显示的估算
 费用**——QoderCN CLI 等 credits-only 工具完全不进入费用路径。
 
-## 4. 自定义价格（settings.customPrices）
+## 4. 自定义价格与模型别名（`pricing.json`）
 
-在界面「价目」页编辑，存储于 `~/.doramonitor/config.json`：
+在界面「设置 → 价格与汇率」（`/settings?section=prices`）编辑，存储于 `~/.doramonitor-rewrite/pricing.json`：
 
 ```json
 { "model": "my-proxy-model", "currency": "USD", "input": 2, "cacheHit": 0.2, "output": 10, "label": "可选备注" }
@@ -298,17 +298,14 @@ Claude 原始 `usage.cache_creation.ephemeral_5m_input_tokens` 与 `ephemeral_1h
 
 ## 6. 维护指南：如何新增/更新一个价格
 
-1. 打开 `src/pricing.js`，找到对应厂商表（`KIMI_PRICES` / `DEEPSEEK_PRICES` / …）。
+1. 打开 `crates/dm-core` 中的价目表模块，找到对应厂商表。
 2. 新增行时**注意顺序**：更具体的 id（如 `-highspeed`、版本号更高的）必须排在
    泛匹配行之前。
-3. `patterns` 同时覆盖裸 id 与带前缀写法（`/^kimi-k3.1-pro$/i`、
-   `/kimi[_-]?k3[._-]1/i` 等），用 `_`/`-`/`.` 等价类放宽。
+3. 匹配规则同时覆盖裸 id 与带前缀写法，放宽 `_`/`-`/`.` 变体。
 4. 若该模型还没有公开牌价，参考 `kimi-for-coding` 的做法：先映射到最接近的
    官方行并在注释中写明依据与日期；不要发明价格。
-5. 在 `test/pricing.test.js` 加对应断言（精确价 + `estimated` 标记 +
-   `listPrices` 完整性）。
-6. 执行 `npm test`，然后**重启服务**（Node 启动时加载价格表到内存，改代码不重启
-   不生效）并刷新页面。
+5. 在对应 Rust 单元测试中补充精确价与 `estimated` 标记断言。
+6. 执行 `cargo test --workspace --locked`，重新编译并重启服务后刷新页面。
 
 历史依据举例（写在代码注释里）：K3.1 Pro 定价核实于 2026-10-24 Kimi 开放平台
 定价页；`kimi-for-coding` 按计划模型选择器显示（K2.8 Preview）暂按 K2.7 Code

@@ -1,5 +1,7 @@
 # DoraMonitor 旧版（v2.7.0）vs 新版重写（Rust + Tauri + React）深度差距评估与后续路线
 
+> **历史归档**：本项目现已更名为 **TokenPulse**，本文识别的功能与交互差距均已完成收口并合入 `main`。最新文档入口见 [docs/README.md](./README.md)。
+
 > **评估基准**
 > - **旧版实时对照**：本地运行中的 `http://127.0.0.1:3847/`（`v2.7.0 · DoraJasmine`，逐页实机检查全部 7 个一级路由、4 个设置分区与交互弹窗）+ 旧版文档（`README.md`、`docs/*.md`）+ 旧版源码（`src/*`、`web/src/*`）。
 > - **新版基线**：`工作分支` commit `66f98ca`（已完成 R0a–R7 全路线，前端已脱耦构建，Rust workspace 全部测试与 parity 通过）。

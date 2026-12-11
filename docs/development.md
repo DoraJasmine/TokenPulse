@@ -1,78 +1,95 @@
 # 开发指南
 
+本文面向 TokenPulse 的贡献者与维护者，介绍 Rust + React + Tauri v2 的本地开发、质量门禁与扩展规范。
+
 ## 1. 本地开发
 
-```bash
-npm ci
-npm run dev
-```
+### 1.1 前置环境
 
-- API：`127.0.0.1:3847`；Vite：`127.0.0.1:5173`，代理 `/api`。
-- 前端即时热更新；修改后端后需要重启 API。
-- 不需要浏览器自动化作为验收前提：至少运行测试、生产构建和实际 API/CLI 验证。
+- Rust `1.85+`（Edition 2024）
+- Node.js `22.13+`
 
-## 2. 质量门禁
+### 1.2 日常开发循环
+
+1. 安装前端依赖并启动 Vite 热更新服务：
 
 ```bash
-npm test
-npm run build
-npm pack --dry-run
+npm --prefix frontend ci
+npm --prefix frontend run dev
 ```
 
-`prepack` 自动执行测试和构建。GitHub Actions 在 Ubuntu/Windows、Node 22/24 矩阵上执行相同检查。测试使用 Node 内置 runner 和系统临时目录，不依赖本机真实会话。
+2. 启动 Rust 后端（或完整 Tauri 桌面壳）：
 
-## 3. 术语与目录
+```bash
+# 方式 A：仅运行原生 Web 后端（默认 127.0.0.1:3847）
+cargo run -p dm-cli -- web --no-open
 
-- **tool**：Kimi Code、Codex、omp 等 AI 编码工具。采集器位于 `src/tools/`，注册表导出 `TOOLS`、`listTools`、`getTool`。
-- **quotaProvider**：额度账户族，仅用于额度领域、存量额度数据及同步适配；公开额度 API 与前端统一传 tool，映射集中在 `src/quota-tool.js`。
-- **modelProvider / 配置 provider**：模型厂商或 Kimi `config.toml` 中的服务提供方，例如 OpenAI、Kimi、DeepSeek。`/api/config/providers` 等字段属于这一概念，不能改成 tool。
-- 统一用量记录：`{ tool, time, model, inputOther, output, inputCacheRead, inputCacheCreation, costCny, credits, project, session }`。
-- 内部费用统一为 CNY；展示货币只在响应边界转换。
+# 方式 B：运行桌面客户端（需先构建一次 frontend/dist）
+npm --prefix frontend run build
+cargo run -p dm-desktop --bin TokenPulse
+```
 
-主要目录：
+> **重要**：`dm-server` 使用 `rust-embed` 在编译期打包 `frontend/dist`。修改前端后若要验证内嵌静态资源或运行完整 Rust 测试，必须先运行 `npm --prefix frontend run build`。
+
+## 2. 质量门禁（提交前必跑）
+
+所有提交需通过与 CI（`.github/workflows/ci.yml`）一致的完整门禁：
+
+```bash
+# 1. 前端类型检查与生产构建
+npm --prefix frontend run build
+
+# 2. 前端路由与纯逻辑单元测试
+node --test frontend/src/lib/routing.test.ts
+
+# 3. Rust 代码格式检查
+cargo fmt --all --check
+
+# 4. Rust 全 Workspace 零警告 Clippy（含 pedantic）
+cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# 5. Rust 全 Workspace 单元测试与集成测试
+cargo test --workspace --locked
+```
+
+> Windows PowerShell 环境下请使用 `npm.cmd --prefix frontend run build` 并检查 `$LASTEXITCODE`。
+
+## 3. 代码结构与核心约束
+
+### 3.1 Workspace 分层
 
 ```text
-src/tools/          工具采集器与注册表
-src/collect.js      增量采集与快照缓存
-src/store.js        SQLite 行存与 usageQuery LRU 缓存
-src/scheduler-worker.js 单进程后台调度 Worker（采集/同步/额度/会话/桥接）
-src/aggregate.js    时间范围、模型、趋势与热力图
-src/pricing.js      官方价、自定义价与 CNY 账本
-src/quota-*.js      额度采样、估算、校准、存储 schema 与迁移
-src/quota-tool.js   公开 tool 与内部额度账户族的集中映射
-src/session-sources/ 多工具会话读取与安全预览
-src/mcp-hub.js / mcp/     9 工具 MCP 中心托管与探活
-src/skills-hub.js / skills/ 9 工具 Skills 中心托管
-src/ccswitch-bridge.js    CC Switch 多设备用量桥接
-src/server.js       HTTP、SSE /api/events、ETag 与静态托管
-web/src/            React + TanStack Query SPA
-test/               Node 测试
-scripts/            部署、安装、自启与守护脚本
+crates/dm-core/      领域类型、价目表、CNY 账本、模型身份与安全脱敏（零 IO / 零网络）
+crates/dm-collect/   8 款 AI 工具只读采集器、zstd/SQLite/Protobuf 解析、会话列表与预览
+crates/dm-store/     SQLite WAL 行存账本（usage.sqlite3）、Schema 迁移、多维聚合与对端合并
+crates/dm-server/    Axum HTTP/SSE、Watcher、Quota、Sync、RemoteNode、Extensions、Kimi/CCSwitch
+crates/dm-cli/       tokenpulse-cli 命令行解析与子命令实现
+src-tauri/           Tauri v2 桌面壳（TokenPulse.exe）、系统托盘、单实例互斥
+frontend/src/        React 19 + TypeScript + Tailwind CSS 3 + TanStack Query SPA
 ```
 
-## 4. 新增工具采集器
+### 3.2 术语与设计纪律
 
-1. 新建 `src/tools/x.js`，导出 `{ id, label, creditsOnly?, noteKey?, alwaysScan?, defaultHome, isAvailable, scan }`。
-2. `scan` 返回 `{ records, meta }`；全零记录丢弃，时间降序，明确去重规则，坏行不得影响其他工具。
-3. 在 `src/tools/index.js` 的 `TOOLS` 注册，并在 `sourceFiles()` 提供增量探测文件；
-   没有可信文件戳的数据源（如 Cursor 的网络接口）声明 `alwaysScan: true`，自行控制新鲜度。
-4. 在 `src/tools/base.js` 的 `TOOL_META` 添加名称和颜色。
-5. 对齐 Token 口径，尤其是输入是否包含缓存；路由模型码必须在 `model-identity.js` 中映射到显示名和计价键。
-6. 添加测试：缺目录、正常解析、全零、去重、坏行、增量扫描等价性。
+- **`tool` / `quotaProvider` / `modelProvider` 三者不混用**：用户侧主分类统一为 `tool`；额度账户族为 `quotaProvider`；模型上游厂商为 `modelProvider`。
+- **内部 CNY 单一账本**：所有费用在计价时按 CNY 计算，仅在输出或展示层转换显示货币。
+- **隐私与安全硬红线**：
+  - 采集器只读用量元数据，绝不读取提示词、回复、代码正文或任意明文密钥。
+  - 所有 HTTP GET 接口永不返回明文密码、API Key 或 RemoteNode Token（一律脱敏为布尔位或掩码）。
+  - 所有携带密钥/Token 的出站 HTTP 客户端（`reqwest`）必须设置 `.redirect(reqwest::redirect::Policy::none())` 并施加合理的超时与响应体积上限。
+  - 所有变更配置文件或用户数据的写入操作必须先原子写（临时文件 + rename）并视情况保留备份。
 
-不要读取提示词、回复、代码或凭据来实现用量统计。
+## 4. 新增一个 AI 工具采集器
 
-## 5. 修改价格或额度估算
+1. 在 `crates/dm-core` 中注册新的 `Tool` 枚举变体、ID、显示名称与品牌色（同时同步 `docs/design-colors.md` 与前端 `frontend/src/lib/` 中的工具映射）。
+2. 在 `crates/dm-collect` 中实现对应只读扫描器：
+   - 丢弃全零 Token 占位记录；
+   - 明确跨文件/fork/归档的去重规则；
+   - 单行或单文件损坏仅记入诊断信息，绝不中断其他工具。
+3. 在 `crates/dm-server/src/usage_paths.rs` 中接入默认数据目录与环境变量覆盖。
+4. 补充单元测试覆盖：缺目录、正常解析、全零跳过、去重、坏行容错与增量重扫一致性。
 
-- 价格行必须附官方来源链接并添加定价测试；修改后重启服务。
-- 额度估算只纳入目标厂商模型，客户端开关不能意外纳入无关模型。
-- 重置、百分比下降、未同步完整区间不能作为高质量样本。
-- 推测值必须携带方法、覆盖范围与置信度，不能展示成官方固定额度。
+## 5. 新增或修改 HTTP API
 
-## 6. 新增 API
-
-在 `src/server.js` 的路由链中添加端点，统一返回 JSON、明确错误码，复用 `collect()` 快照而不是另扫文件。前端在 `web/src/lib/backend.js` 添加同名语义的数据函数，并更新 `docs/api.md`。
-
-## 7. 依赖与发布
-
-运行时依赖只有 `smol-toml` 和 `fzstd`。新增运行时依赖必须说明必要性并验证 npm tarball 安装；前端依赖放在 devDependencies。发布预览和正式发布流程见[发布文档](./release.md)。
+1. 在 `crates/dm-server/src/routes.rs` 注册路由；所有写操作（`POST`/`PUT`/`DELETE`）必须受回环 + `Origin` 中间件保护，并在旧库只读模式（`state.usage.is_legacy()`）下返回 `403 read_only`。
+2. 响应错误码保持稳定、简洁的静态错误标识符（不直接向前端透传内部文件系统路径或底层 Rust 异常明细）。
+3. 同步更新前端 `frontend/src/lib/api.ts`、`frontend/src/types.ts` 与 `docs/api.md`。

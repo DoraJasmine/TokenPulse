@@ -426,9 +426,10 @@ impl SyncConfigInput {
         }
         settings.ssh = self.ssh;
         settings.privacy = self.privacy;
-        // These channels are not part of this sync protocol implementation.
-        settings.privacy.share_config_manifest = false;
-        settings.privacy.advertise_session_node = false;
+        if settings.privacy.preset == "strict" {
+            settings.privacy.share_config_manifest = false;
+            settings.privacy.advertise_session_node = false;
+        }
         if !matches!(
             settings.privacy.preset.as_str(),
             "standard" | "strict" | "custom"
@@ -481,6 +482,7 @@ pub(super) async fn manifests_apply_post(
     if state.usage.is_legacy() {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
     }
+    let usage = state.usage.clone();
     let result = tokio::task::spawn_blocking(move || {
         let roots = crate::extensions::ExtensionRoots::from_state(&state)?;
         manifest::apply_peer_mcp_draft(&roots, &payload)
@@ -488,7 +490,10 @@ pub(super) async fn manifests_apply_post(
     .await
     .unwrap_or(Err(crate::extensions::ExtError::IoFailed));
     match result {
-        Ok(body) => Json(body).into_response(),
+        Ok(body) => {
+            usage.emit_event("extensions-updated", json!({ "kind": "mcp" }).to_string());
+            Json(body).into_response()
+        }
         Err(err) => (err.status(), Json(json!({ "error": err.code() }))).into_response(),
     }
 }

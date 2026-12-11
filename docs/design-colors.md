@@ -1,14 +1,14 @@
 # 配色方案（Design Colors）
 
-本文是 DoraMonitor **唯一配色约定**。改色时先改代码入口，再同步本文；不要在组件里另起一套 hex。
+本文是 **TokenPulse** 唯一配色约定。改色时先改代码入口，再同步本文；不要在组件里另起一套 hex。
 
 ## 1. 入口
 
 | 层级 | 文件 | 用途 |
 |------|------|------|
-| CSS 语义色 | `web/src/styles.css`（`:root` / `:root.light`） | 背景、卡片、主色、边框、热力图层级 |
-| 工具 / 图表 / Token 类型 | `web/src/lib/palette.js` | 工具品牌色、折线系列色、按类型分段条 |
-| 后端工具元数据 | `src/tools/base.js` → `TOOL_META.color` | 与前端 `TOOL_COLORS` **必须同值** |
+| CSS 语义色 | `frontend/src/styles.css`（`:root` / `:root.light`） | 背景、卡片、主色、边框、热力图层级 |
+| 工具 / 图表 / Token 类型 | `frontend/src/lib/` 与 `frontend/src/components/Icons.tsx` | 工具品牌色、折线系列色、按类型分段条与矢量图标 |
+| 后端工具元数据 | `crates/dm-core` 工具元数据定义 | 与前端工具品牌色 **必须同值** |
 
 前端引用：
 
@@ -71,6 +71,6 @@
 
 ## 6. 变更检查清单
 
-1. 改 `palette.js` 与（若涉及工具）`src/tools/base.js`
+1. 同步修改前端色板与 `crates/dm-core` 中对应工具色
 2. 同步本表 §3–§5
-3. `npm run build` 后核对总览折线、洞察趋势、热力、明细工具列图标色
+3. 执行 `npm --prefix frontend run build` 后核对总览折线、洞察趋势、热力、明细工具列图标色

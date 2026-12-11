@@ -98,3 +98,19 @@ test("custom range bounds round-trip without leaking secrets", () => {
     "/usage?from=1700000000000&to=1700086400000",
   );
 });
+
+test("all five settings sections round-trip through URL", () => {
+  for (const section of ["general", "prices", "tools", "sync", "integrations"] as const) {
+    const query = section === "general" ? "" : `?section=${section}`;
+    const parsed = parseRouteAndScope("/settings", query, BASE_SCOPE);
+    assert.deepEqual(parsed.route, {
+      tab: "settings",
+      sessionDetail: null,
+      settingsSection: section,
+    });
+    assert.equal(
+      serializeRouteUrl(parsed.route, BASE_SCOPE),
+      section === "general" ? "/settings" : `/settings?section=${section}`,
+    );
+  }
+});

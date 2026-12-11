@@ -1,12 +1,12 @@
 # 数据源与采集（Tools）
 
-DoraMonitor 支持 8 个 AI 编码工具。本文逐一说明各工具采集器的数据目录、扫描文件、
+TokenPulse 支持 8 个 AI 编码工具（采集器实现位于 `crates/dm-collect`）。本文逐一说明各工具采集器的数据目录、扫描文件、
 解析事件、token 归一化口径、去重规则与特殊行为。模型厂商（provider）与 AI 工具
 （tool）是不同概念：同一厂商模型可以出现在多个客户端中。
 
 ## 通用约定（所有工具采集器共享）
 
-- 记录形状（`tools/base.js` 的 `emptyRecord`）：
+- 记录形状（`dm-core` 的统一 `UsageRecord` 语义）：
 
   ```js
   {
@@ -40,10 +40,8 @@ DoraMonitor 支持 8 个 AI 编码工具。本文逐一说明各工具采集器�
   `meta.filesReread` 表示本次实际重读的文件数。`collect.invalidate()`（设置
   变更、会话移动）会清空这些缓存以保证费用重算。
 - home 展开：支持 `~`、`~/`、`~\` 与 Windows `%VAR%` 环境变量。
-- SQLite 只读：优先 `node:sqlite`（**Node 22.13+** 的 `DatabaseSync`，`readOnly: true`），
-  否则回退 `sqlite3` CLI（`-readonly -json`，参数绑定，30s 超时）；两者皆无则报
-  "No SQLite backend"。
-- 缓存命中计费比例、费用计算统一由 `pricing.js` 完成（见[计价体系](./pricing.md)）。
+- SQLite 只读：内置 Rust `rusqlite`（bundled SQLite，只读打开；锁库时先复制临时副本再只读查询）。
+- 缓存命中计费比例、费用计算统一由 `crates/dm-core` 定价引擎在查询阶段完成（见[计价体系](./pricing.md)）。
 
 ## provider 总表
 
@@ -60,7 +58,7 @@ DoraMonitor 支持 8 个 AI 编码工具。本文逐一说明各工具采集器�
 
 ---
 
-## 1. Kimi Code（tools/kimi-code.js）
+## 1. Kimi Code（`kimi-code`）
 
 **扫描**：`<home>/sessions/` 树下所有名为 `wire.jsonl` 的文件（精确匹配文件名），
 路径形如 `sessions/<workspace>/session_<id>/agents/<agent>/wire.jsonl`。
@@ -97,7 +95,7 @@ DoraMonitor 支持 8 个 AI 编码工具。本文逐一说明各工具采集器�
 
 ---
 
-## 2. ZCode（tools/zcode.js）
+## 2. ZCode（`zcode`）
 
 **数据源**：`<home>/cli/db/db.sqlite` 表 `model_usage`，SQL：
 
@@ -126,13 +124,12 @@ WHERE m.started_at < 20000000000000 ORDER BY m.started_at DESC
 
 ---
 
-## 3. Codex（tools/codex.js）
+## 3. Codex（`codex`）
 
 **扫描**：`<home>/sessions/**` **加** `<home>/archived_sessions/**`，递归找后缀
 `.jsonl.zst` / `.jsonl.zstd` / `.jsonl` 的 rollout 文件。
 
-**解压**：`.zst/.zstd` 先用 `zlib.zstdDecompressSync`，失败回退纯 JS 的
-`fzstd.Decompress`（多帧兼容）。
+**解压**：内置原生 `zstd` 多帧流式解压（无需外部工具或 Node 回退）。
 
 **解析的事件**：
 
@@ -152,23 +149,22 @@ response_id、使同 id 的真实记录被误去重（这是 data-accuracy 测�
 跳过；clamp 0–100；`resets_at` 为 epoch **秒**（>1e11 的值按毫秒防御）。
 无数据 → `{available:false, reason:"no_data", windows:[]}`。
 
-**主动轮询**（`src/codex-quota.js`）：rollout 只在 Codex CLI 运行时产生，在其他
+**主动轮询**：rollout 只在 Codex CLI 运行时产生，在其他
 客户端（omp、IDE 插件等）消耗同一账号额度时快照会变旧。`/api/quota?tool=codex`
 会（60s 节流）用 `~/.codex/auth.json` 的 OAuth token 请求
 `GET https://chatgpt.com/backend-api/wham/usage`（401 时用 refresh_token 换新并
-回写 auth.json），成功快照持久化到 `~/.doramonitor/codex-quota.json`；scan 把
-rollout 快照与轮询快照按 `fetchedAt` 取新合并，失败静默回退。
+回写 auth.json），成功快照持久化到 `~/.doramonitor-rewrite/quota/`；合并
+rollout 快照与轮询快照按 `fetchedAt` 取新，失败静默回退。
 
 **额度测算样本**：与卡片只取最新快照不同，解析器还把每个 `rate_limits` 的双窗口快照
-按原始时间写入 `quotaSamples`。Web 服务首次启动时一次性回补全部 rollout 历史，后续快照
-和主动轮询结果保存到 `~/.doramonitor/quota-estimator/samples.jsonl`，供等效 Token 容量测算。
+按原始时间写入 `quotaSamples` 并持久化到 `~/.doramonitor-rewrite/quota/`，供等效 Token 容量测算。
 
 **会话/项目**：`payload.session_id || payload.thread_id || 文件名`；project =
 turn 的 `cwd`。
 
 ---
 
-## 4. Claude Code（tools/claude-code.js）
+## 4. Claude Code（`claude-code`）
 
 **扫描**：`<home>/projects/` 递归 `*.jsonl`；只解析 `type === "assistant"` 行的
 `message.usage`。
@@ -188,13 +184,11 @@ turn 的 `cwd`。
 
 ---
 
-## 5. dsh / DeepSeek Harness（tools/dsh.js）
+## 5. dsh / DeepSeek Harness（`dsh`）
 
 **扫描**：`<home>/sessions/` 下 `.jsonl.zstd` 与 `.jsonl`。
 
-**解压**：`.zstd` 是**多帧拼接**，用纯 JS 的 `fzstd.Decompress` 流式解码；
-fzstd 加载失败时记入 `meta.errors` 并跳过 .zstd 文件，**不抛异常**（明文
-`.jsonl` 仍可读）。
+**解压**：`.zstd` 为**多帧拼接**，内置原生 `zstd` 解码器逐帧解码，单文件损坏仅记录诊断并跳过，**不抛异常**（明文 `.jsonl` 仍可读）。
 
 **解析的事件**：
 
@@ -214,7 +208,7 @@ fzstd 加载失败时记入 `meta.errors` 并跳过 .zstd 文件，**不抛异�
 
 ---
 
-## 6. Oh My Pi / omp（tools/omp.js）
+## 6. Oh My Pi / omp（`omp`）
 
 **扫描**：`sessionsRoot` 树下所有 `.jsonl`（递归，含 subagent 子会话——它们写在父会话同名
 artifact 目录里，即 `<bucket>/<会话文件名去 .jsonl>/<child>.jsonl`）。
@@ -236,7 +230,7 @@ title 槽（`{type:"title",...,pad}`，合法 JSON 但非 header）；其后为
 | `toolResult`（含 task 子代理聚合 `details.usage`） | **跳过**——子代理会话有自己的 .jsonl，计入会双算 |
 
 pi 口径 `input` **不含**缓存（`totalTokens` 为四项之和），`inputOther` 原样。
-omp 自记的 `usage.cost` 是美元，不采用——费用统一经由 `pricing.js` 人民币表计算。
+omp 自记的 `usage.cost` 是美元，不采用——费用统一经由 `dm-core` 人民币表计算。
 
 **去重**：`/fork` 会把全部历史（entry id 与 timestamp 原样）复制进新文件，
 按 `id|timestamp` 全局去重（entry id 是短 hex，单用 id 可能跨会话碰撞）。
@@ -246,11 +240,11 @@ omp 自记的 `usage.cost` 是美元，不采用——费用统一经由 `pricin
 
 ---
 
-## 7. Grok Build / Cursor（tools/cursor.js，id `cursor`）
+## 7. Grok Build / Cursor（`cursor`）
 
 Cursor 已统一更名为 **Grok Build**，采集器保留工具 ID `cursor` 以兼容既有数据库、同步摘要与显隐设置，并同时整合**两条数据源**：
 
-1. **本地 CLI 逐轮用量（`src/grok-usage.js`）**：
+1. **本地 CLI 逐轮用量**：
    Grok Build 2.0 CLI（`grok` / `agent-host`）在
    `~/.grok/agent-host/sessions/<sessionId>/usage.json`（Windows 上也会在未启用对应 WSL
    同步对端时扫描 `\\wsl.localhost\...\.grok\agent-host\sessions`）保存逐轮精确用量。
@@ -259,7 +253,7 @@ Cursor 已统一更名为 **Grok Build**，采集器保留工具 ID `cursor` 以
    - `outputTokens`（已含 `reasoningTokens`）；
    - `modelCalls`（真实 `requests`）与 `workspacePaths[0]`（工作区归属），无须假定缓存命中。
 
-2. **账号级云端汇总接口（`src/cursor-usage.js`，桌面端与独立 Linux/macOS）**：
+2. **账号级云端汇总接口（桌面端与独立 Linux/macOS）**：
    桌面端（`build-desktop` / `Cursor.exe`）本地不落盘 token，需请求：
 
    ```
@@ -282,11 +276,11 @@ Cursor 已统一更名为 **Grok Build**，采集器保留工具 ID `cursor` 以
 - **纯 CLI 行不做假定**：仅来自 `usage.json` 的记录与统计组保留真实请求数与真实缓存命中率，不再强行标「假定 90%」。
 - 历史上限仍受 `cursor.com` 31 天窗口限制；两台均跑云端接口的桌面设备开启同步时仍会重复计数。
 
-**同步/异步桥接**：`collect()` 是同步的，`scan()` 结合 `~/.doramonitor/cursor-usage.json` 缓存（15 分钟 TTL）与按文件 stat 戳缓存的本地 `usage.json` 数据，后台异步刷新云端缓存（失败后 60 秒内不重试）。
+**缓存策略**：结合本地 `~/.doramonitor-rewrite/` 下的 Cursor 缓存（可用 `DORAMONITOR_REWRITE_CURSOR_CACHE` 覆盖）与本地 `usage.json` 增量扫描，后台节流刷新云端缓存。
 
 ---
 
-## 8. Antigravity（tools/antigravity.js，id `antigravity`）
+## 8. Antigravity（`antigravity`）
 
 Google Antigravity（App / IDE / CLI 合并为**一个**工具）。
 
@@ -338,17 +332,16 @@ AntigravityUsage 公开）：
   `conversation_summaries` 表按 `conversation_id` 取 `workspace_uris` 第一项，
   file URI 解码（`file:///d%3A/x` → `d:/x`）作为 project；缺库/空表时 project
   为 null，不影响采集。
-- node:sqlite 读 BLOB 时以 `CAST(x AS BLOB)` 强制返回字节，避免按文本解码后
-  无法还原 protobuf。
-- **WSL 对端自动去重**：若 Windows 已启用同步且某 WSL 发行版自身的 DoraMonitor 对端（`remote-cache/<设备名>.json`）已上报 `antigravity` 用量，Windows 采集器会自动跳过该 WSL 发行版的 `\\wsl.localhost` 扫描，避免「合并」视图双算或把 WSL 用量归到「本机」；设置 `ANTIGRAVITY_INCLUDE_WSL=1` 可强制保留。
-- **增量探测**：`sourceFiles()` 同时探测 `conversations/*.db`、活动中的 `*-wal` 与 `conversation_summaries.db`（含 `-wal`），确保运行中会话的新增量即时失效重扫。
-- **工作区与模型归并**：`workspaces.js` 统一规范化 Windows 盘符路径（`d:/proj` → `D:\proj`），使 Antigravity 解码出的 `file://` URI 与其他工具的 cwd 工作区自动合并；模型统计按基础模型归并，不分思考或编排档位（`(XHigh)` / `(High)` / `(Medium)` / `(Low)` / `(Thinking)` / `(Orchestrator)` 统一并入同一基础模型）。
-- **本机 hub 配额（BrimDeck 同构）**：`antigravity-quota.js` 读取
+- 读 BLOB 时以字节数组形式提取并解码 protobuf。
+- **WSL 对端自动去重**：若 Windows 已启用同步且某 WSL 发行版自身的 TokenPulse 对端（`remote-cache/<设备名>.json`）已上报 `antigravity` 用量，Windows 采集器会自动跳过该 WSL 发行版的 `\\wsl.localhost` 扫描，避免「合并」视图双算或把 WSL 用量归到「本机」；设置 `ANTIGRAVITY_INCLUDE_WSL=1` 可强制保留。
+- **增量探测**：同时监听/探测 `conversations/*.db`、活动中的 `*-wal` 与 `conversation_summaries.db`（含 `-wal`），确保运行中会话的新增量即时失效重扫。
+- **工作区与模型归并**：统一规范化 Windows 盘符路径（`d:/proj` → `D:\proj`），使 Antigravity 解码出的 `file://` URI 与其他工具的 cwd 工作区自动合并；模型统计按基础模型归并，不分思考或编排档位（`(XHigh)` / `(High)` / `(Medium)` / `(Low)` / `(Thinking)` / `(Orchestrator)` 统一并入同一基础模型）。
+- **本机 hub 配额（BrimDeck 同构）**：读取
   `~/.gemini/antigravity/daemon/hub_*.json`，对仍存活的 language server / `agy --hub`
   进程在 `127.0.0.1` 上调用 Connect-RPC `GetUserStatus` /
   `RetrieveUserQuotaSummary`（CSRF：`x-codeium-csrf-token`）。**不**跑 `agy -p`，
   **不**复用 Antigravity OAuth 打远端内部接口。
-  - `quota-tool.js` 注册 `antigravity`（`quotaProvider: antigravity`，`estimation: true`）。
+  - 额度模块注册 `antigravity`（`quotaProvider: antigravity`，`estimation: true`）。
   - UI 展示全部 bucket（Gemini / Claude / Argon …）；仅 **Gemini 5h → session**、
     **Gemini weekly → weekly** 写入采样并参与等效额度估算（用量只计
     `tool=antigravity` 的 Gemini 系模型）。
@@ -359,9 +352,9 @@ AntigravityUsage 公开）：
 
 ---
 
-## 9. 通用模型身份（model-identity.js）
+## 9. 通用模型身份（`crates/dm-core`）
 
-多个工具（尤其 dsh）记录的是**内部路由码**而非真实模型 id。`model-identity.js` 是唯一映射点：
+多个工具（尤其 dsh）记录的是**内部路由码**而非真实模型 id。`crates/dm-core` 中的模型身份映射是唯一映射点：
 
 - `QODER_DISPLAY_NAMES`（上游路由码，dsh 等复用）：`dfmodel`→DeepSeek-V4.1-Flash、
   `dmodel`→DeepSeek-V4-Pro、`qfmodel`→Qwen3.8-Flash、`qmodel`→Qwen3.7-Plus、
@@ -378,7 +371,7 @@ AntigravityUsage 公开）：
 - 解析规则：大小写不敏感；`provider:code`、`vendor/code` 取尾段；
   **未映射码原样透传**（`known: false`），绝不消失或抛错。
 
-## 10. 增量缓存与探测（collect.js / tools/index.js）
+## 10. 增量采集与文件监听（`dm-collect` + `dm-server/src/watcher.rs`）
 
 每个工具采集器声明自己的"源文件集"用于 stat 探测：
 
@@ -391,7 +384,7 @@ AntigravityUsage 公开）：
 | dsh | `sessions/` 下 `.jsonl.zstd` + `.jsonl` |
 | omp | `sessionsRoot(home)` 下递归 `*.jsonl` |
 | antigravity | 所有非覆盖跳过的根的 `conversations/*.db`、活动 `*-wal` 与 `conversation_summaries.db`（含 `-wal`） |
-| cursor | 无（`alwaysScan: true`，新鲜度由 `cursor-usage.js` 的缓存 TTL 决定） |
+| cursor | 本地 `usage.json` + 云端缓存按 TTL 节流刷新 |
 
 文件戳 = 路径 + mtimeMs + size；数量、路径、存在性任一变化即触发该工具
 重扫，其余工具完全跳过。声明 `alwaysScan` 的工具每个非 TTL 命中的 tick 都会进入

@@ -1,5 +1,7 @@
 # DoraMonitor 桌面 + Web 重构开发
 
+> **历史归档**：Rust + Tauri v2 重写已全面完成并更名为 **TokenPulse**。最新开发、构建与测试指南请查阅 [docs/development.md](./development.md)。
+
 新版架构复核与执行顺序见 [新版架构复核与剩余迁移实施方案](rewrite-next-architecture-and-roadmap.md)。本文保留底层采集、同步协议和底层优化基线；功能缺口以该方案为准。
 
 从仓库根目录执行。Windows 桌面开发需要 Rust MSVC 工具链、Visual Studio C++ Build Tools 和 WebView2。前端需要 Node.js 22.13 或更新版本。

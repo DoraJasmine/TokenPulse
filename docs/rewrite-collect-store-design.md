@@ -1,5 +1,7 @@
 # DoraMonitor 新版底层架构与采集存储设计（定稿）
 
+> **历史归档**：本文为 Rust 重写阶段的设计定稿，项目现已更名为 **TokenPulse** 并取代旧版（归档于 `legacy-node-v1`）。最新架构说明见 [docs/architecture.md](./architecture.md)。
+
 > 本文为 `工作分支` 新版底层（`dm-core` / `dm-collect` / `dm-store` / `dm-server`）的定稿架构方案。
 > 它基于 v6 实测基线中暴露的结构性瓶颈，并结合对 `farion1231/cc-switch` 与 `zuoliangyu/AI-Session-Viewer` 两个开源项目底层源码的调研取舍，确立一套**事件驱动、增量下沉存储、无金额日桶加速、防撕裂缓存且严格保留 DoraMonitor 核心口径**的底层实现方案。
 

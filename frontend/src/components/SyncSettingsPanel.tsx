@@ -239,16 +239,17 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
         void loadSyncStatus();
       } else if (detail?.type === "sync-progress") {
         const stage = detail.data?.stage ?? null;
+        const active = Boolean(stage && stage !== "idle");
         setStatus((prev) =>
           prev
             ? {
                 ...prev,
-                running: stage != null && stage !== "",
-                stage,
+                running: active,
+                stage: active ? stage : null,
               }
             : prev,
         );
-        if (!stage) {
+        if (!active) {
           void loadSyncStatus();
         }
       }
@@ -290,7 +291,6 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
       if (result?.ok === false) throw new Error(result.error || "服务器未能完成操作。");
       if (action === "save") {
         setEdited(null);
-        setStatus((current) => current && { ...current, settings: null });
         onChangedRef.current();
       }
       const message = {
@@ -314,32 +314,59 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
     const port = Number(ssh.port);
     if (!Number.isSafeInteger(interval) || interval < 60) {
       setFeedback({ kind: "error", text: "同步间隔必须是至少 60 秒的整数。" });
-    } else if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      setFeedback({ kind: "error", text: "SSH 端口必须是 1 至 65535 的整数。" });
-    } else {
-      void runAction("save", {
-        ...settings,
-        syncIntervalSec: interval,
-        ssh: { ...ssh, port },
-        workspaceSecret: settings.clearWorkspaceSecret ? undefined : settings.workspaceSecret || undefined,
-        webdav: {
-          ...settings.webdav,
-          password: settings.webdav.clearPassword ? undefined : settings.webdav.password || undefined,
-        },
-      });
+      return;
     }
+    if (draft.backend === "ssh" && (!Number.isInteger(port) || port < 1 || port > 65535)) {
+      setFeedback({ kind: "error", text: "SSH 端口必须是 1 至 65535 的整数。" });
+      return;
+    }
+    if (draft.enabled) {
+      if (!settings.deviceName.trim()) {
+        setFeedback({ kind: "error", text: "启用同步时必须填写设备名称。" });
+        return;
+      }
+      if (draft.backend === "local" && !settings.local.path.trim()) {
+        setFeedback({ kind: "error", text: "请填写本地或挂载共享目录路径。" });
+        return;
+      }
+      if (draft.backend === "webdav" && !settings.webdav.url.trim()) {
+        setFeedback({ kind: "error", text: "请填写有效的 WebDAV 地址（http:// 或 https://）。" });
+        return;
+      }
+      if (draft.backend === "ssh" && (!ssh.host.trim() || !ssh.user.trim())) {
+        setFeedback({ kind: "error", text: "请填写 SSH 主机与用户名。" });
+        return;
+      }
+    }
+    void runAction("save", {
+      ...settings,
+      syncIntervalSec: interval,
+      ssh: { ...ssh, port: Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 22 },
+      workspaceSecret: settings.clearWorkspaceSecret ? undefined : settings.workspaceSecret || undefined,
+      webdav: {
+        ...settings.webdav,
+        password: settings.webdav.clearPassword ? undefined : settings.webdav.password || undefined,
+      },
+    });
   }
 
   return (
-    <>
-    <section className="space-y-4 rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
-      <div>
-        <h2 className="t-label">多设备同步</h2>
-        <p className="mt-0.5 t-caption">将用量摘要同步到共享存储，不上传会话正文。每台设备须使用不同的名称。</p>
-        {readOnly && <p className="mt-0.5 t-caption">当前连接为只读，只能查看同步状态。</p>}
-        {loadError && <p role="alert" className="mt-2 text-xs text-destructive">无法刷新同步状态：{loadError}</p>}
-        {!draft && !loadError && <p className="mt-2 t-caption">正在读取同步设置…</p>}
+    <div className="space-y-5">
+    <section className="space-y-4 rounded-lg border border-border bg-card p-5 shadow-card">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-base font-semibold text-foreground">多设备同步</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">将用量摘要同步到共享存储，不上传会话正文。每台设备须使用不同的名称。</p>
+        </div>
+        {edited ? (
+          <span className="rounded bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
+            有未保存修改
+          </span>
+        ) : null}
       </div>
+      {readOnly && <p className="t-caption">当前连接为只读，只能查看同步状态。</p>}
+      {loadError && <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">无法刷新同步状态：{loadError}</p>}
+      {!draft && !loadError && <p className="t-caption">正在读取同步设置…</p>}
 
       {draft && saved && (
         <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); save(); }}>
@@ -437,7 +464,18 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
               {status.manifestSync.error ? ` · 状态：${status.manifestSync.error}` : ""}
             </p>
           ) : null}
-          {feedback && <p role={feedback.kind === "error" ? "alert" : "status"} className={feedback.kind === "error" ? "break-words text-xs text-destructive" : "t-caption"}>{feedback.text}</p>}
+          {feedback && (
+            <div
+              role={feedback.kind === "error" ? "alert" : "status"}
+              className={`rounded-md border px-3 py-2 text-xs ${
+                feedback.kind === "error"
+                  ? "border-destructive/40 bg-destructive/10 text-destructive"
+                  : "border-success/40 bg-success/10 text-success"
+              }`}
+            >
+              {feedback.text}
+            </div>
+          )}
           <h3 className="t-label">已同步的对端设备（{peers.length}）</h3>
           {peers.length === 0 ? <p className="t-caption">尚未收到其他设备的摘要。</p> : (
             <ul className="divide-y divide-border/45 text-xs">
@@ -452,9 +490,7 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
         </div>
       )}
     </section>
-      <div className="mt-4">
-        <RemoteNodePanel readOnly={readOnly} />
-      </div>
-    </>
+      <RemoteNodePanel readOnly={readOnly} deviceName={saved?.deviceName || draft?.deviceName} />
+    </div>
   );
 }

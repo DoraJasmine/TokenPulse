@@ -1,7 +1,6 @@
 //! Per-file incremental delta ingestion, conflict arbitration, and local rollup refresh.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -1296,9 +1295,7 @@ fn path_from_encoded_bytes(bytes: &[u8]) -> Option<PathBuf> {
     }
     #[cfg(not(unix))]
     {
-        std::str::from_utf8(bytes)
-            .ok()
-            .map(|text| PathBuf::from(OsString::from(text)))
+        std::str::from_utf8(bytes).ok().map(PathBuf::from)
     }
 }
 

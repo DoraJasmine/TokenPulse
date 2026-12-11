@@ -13,23 +13,19 @@
 | **额度账户族** (quota provider) | `kimi`、`openai` | 额度窗口归属、测算、样本/历史存储 | `quotaProvider`（v2）；`provider`（v1/兼容） |
 | **模型厂商** (model vendor) | `kimi`、`openai`、`qodercn`、`alibaba` 等 | 定价表、模型识别 | `modelProvider` |
 
-公开 API 和前端统一使用 `tool`，映射集中在 [quota-tool.js](../src/quota-tool.js)。
-样本、历史和状态由 [quota-schema.js](../src/quota-schema.js) 双读规范化，[quota-migration.js](../src/quota-migration.js)
-自动备份并原子迁移为 v2；键字符串、历史数值和调度锚点保持不变。三者的桥接关系：
+公开 API 和前端统一使用 `tool`，额度采样、测算、校准与持久化均实现在 `crates/dm-server/src/quota/`。
+样本、历史和状态兼容 v1/v2 格式规范化；键字符串、历史数值和调度锚点保持稳定。三者的桥接关系：
 `openai` 账户族 ⇔ `codex` 工具；`kimi` 账户族 ⇔ `kimi-code` 工具
 （但"全部客户端"范围下其他客户端的 Kimi/GPT 模型用量也计入）。
 
 ## 1. 数据来源
 
-- **额度采样**：daemon 每 60 秒（[quota-sampler.js](../src/quota-sampler.js)）拉取
-  Kimi 官方额度接口和 Codex rate-limit 快照；daemon 未运行时由 Web 自动回退承担。daemon 的 PID 文件每 15 秒刷新心跳，
-  Web 仅在心跳健康时让出采样，心跳过期约两分钟后恢复，避免重复采样和进程退出后的永久停采。按窗口（`session` 5 小时 / `weekly` 7 天）
-  写入 `~/.doramonitor/quota-estimator/samples.jsonl`，去重键为
+- **额度采样**：`dm-server` 后台任务每 60 秒拉取 Kimi 官方额度接口、Codex rate-limit 快照与 Antigravity 本机 hub 额度，按窗口（`session` 5 小时 / `weekly` 7 天）写入 `~/.doramonitor-rewrite/quota/`，去重键为
   `[provider, accountKey, window, sampledAt, source]`，保留 **90 天**。`usedPercent` 以 JSON 数值
   保存，代码不会强制取整；Kimi 官方目前提供整数百分比，因此精度主要受上游粒度限制。
-- **用量记录**：本地采集（各工具的会话文件）+ 跨设备 peer 同步（WebDAV/SSH）。
+- **用量记录**：本地 SQLite 账本（`usage.sqlite3`）+ 跨设备 peer 同步（Local / WebDAV / SSH）。
   每条用量带 `tool`、模型、四种 token 类型、成本；peer 合成记录带 `device` 与 `peer: true`。
-- **归属过滤**：[quota-models.js](../src/quota-models.js) 把用量按模型/工具映射到账户族；
+- **归属过滤**：用量按模型/工具映射到账户族；
   `usageScope`（全部客户端 / 仅 Kimi Code / 仅 Codex）决定"仅本工具"时其他客户端用量
   是否被记为 unknown。
 - **设备范围** `deviceScope`（`all` / `local` / `peer:<deviceName>`）：只过滤参与
@@ -38,7 +34,7 @@
   `peerCoverage` 在 `local` 时不要求 peer 水位；单 peer 时只检查该侧。容量缓存键含
   `deviceScope`，避免与「全部设备」串缓存。
 
-## 2. 区间构建（[buildIntervals](../src/quota-estimator.js)）
+## 2. 区间构建
 
 相邻额度样本两两配对：`usedPercent` 严格增长即形成一个区间：
 
@@ -52,7 +48,7 @@
 **兼容长程区间（功能已退役）**：`mergeLongIntervals` 把首尾相接的区间链合并，达到时长门槛即切分：
 5 小时窗口 ≥30 分钟，7 天窗口 ≥6 小时。只使用自动采样（手动校准样本排除）；目前仅供兼容 API 使用。
 
-## 3. 标准估算（[estimateWindow](../src/quota-estimator.js)）
+## 3. 标准估算
 
 先排除非有限数值、非正额度增量/时长和负成本区间；有效样本 = 覆盖率为
 complete/provisional 且 token>0 的区间。至少 5 个有效费用样本时，对 `log(成本 / dp)` 计算中位数和
@@ -130,5 +126,4 @@ provisional 只降分，不隐藏结果；剔除区间的详情会显示数量�
 6. **金额口径为 API 刊例价**，不是实际账单或厂商承诺的套餐 Token 上限。
 7. **样本保留 90 天**：读取时过滤并每天原子压缩一次磁盘文件；更早的明细无法重建。
 8. **跨客户端归属靠模型名识别**：新模型或改名模型在映射更新前可能被归为 unknown。
-9. **本地原始记录有 30 天窗口和 20,000 条驻留上限**：极高用量下，较早区间可能只有部分
-    原始记录；按日聚合桶不能还原分钟级区间，不能把这类结果当作完整覆盖。
+9. **对端历史粒度限制**：本机 `usage.sqlite3` 保存全历史逐笔记录，但跨设备同步的对端明细受同步窗口与水位限制，窗口外区间不能按完整分钟级覆盖处理。

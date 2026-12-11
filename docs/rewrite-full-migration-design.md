@@ -1,5 +1,7 @@
 # DoraMonitor 新版全功能迁移与完善方案
 
+> **历史归档**：本项目现已更名为 **TokenPulse**，全功能迁移已完成并取代旧版（`legacy-node-v1`）。最新功能总览请查阅 [docs/features.md](./features.md)。
+
 > 适用分支：`工作分支`（Rust + Tauri v2 + React/TS 重构版）  
 > 目标：在已完成的增量采集/存储底层（Schema v8 + 8 工具并发扫描 + 无金额日桶 + 原生目录监听）与 Tauri v2 桌面壳基础上，**彻底完成旧版 DoraMonitor 全部核心产品能力的迁移**，同时修正当前看板交互细节。
 

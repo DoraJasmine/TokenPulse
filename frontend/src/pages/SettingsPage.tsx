@@ -22,6 +22,7 @@ import { Switch } from "../components/Switch";
 import {
   IconBlocks,
   IconCheck,
+  IconClose,
   IconMonitor,
   IconPlus,
   IconRefresh,
@@ -29,20 +30,21 @@ import {
   IconSettings,
   IconTrash,
 } from "../components/Icons";
+import type { SettingsSection } from "../lib/routing";
 import { SyncSettingsPanel } from "../components/SyncSettingsPanel";
 import { KimiAndBridgePanel } from "../components/KimiAndBridgePanel";
 
 interface SettingsPageProps {
   devices: DeviceOptionMeta[];
-  initialSection?: "general" | "sync";
+  initialSection?: SettingsSection;
+  onSectionChange?: (next: SettingsSection) => void;
   layoutPreference?: LayoutPreference;
   onLayoutPreferenceChange?: (next: LayoutPreference) => void;
   onPricingSaved: () => void;
 }
 
-type SettingsSection = "general" | "prices" | "tools" | "sync" | "integrations";
-
 interface EditablePriceRow {
+  rowId: string;
   model: string;
   currency: "USD" | "CNY";
   input: string;
@@ -50,6 +52,11 @@ interface EditablePriceRow {
   cacheHit: string;
   cacheWrite: string;
   cacheWriteLong: string;
+}
+
+let nextPriceRowId = 1;
+function makePriceRowId(): string {
+  return `pr-${nextPriceRowId++}`;
 }
 
 interface ModelsDevPriceItem {
@@ -64,6 +71,7 @@ interface ModelsDevPriceItem {
 
 function toEditable(row: CustomPrice): EditablePriceRow {
   return {
+    rowId: makePriceRowId(),
     model: row.model,
     currency: row.currency?.toUpperCase() === "CNY" ? "CNY" : "USD",
     input: row.input != null ? String(row.input) : "",
@@ -74,11 +82,12 @@ function toEditable(row: CustomPrice): EditablePriceRow {
   };
 }
 
-function parseOptionalRate(raw: string): number | null {
+function parseOptionalRate(raw: string): { ok: true; value: number | null } | { ok: false } {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  if (!trimmed) return { ok: true, value: null };
   const n = Number(trimmed);
-  return Number.isFinite(n) && n >= 0 ? n : null;
+  if (!Number.isFinite(n) || n < 0) return { ok: false };
+  return { ok: true, value: n };
 }
 
 const SECTION_NAV: {
@@ -96,33 +105,41 @@ const SECTION_NAV: {
 export function SettingsPage({
   devices,
   initialSection = "general",
+  onSectionChange,
   layoutPreference = "auto",
   onLayoutPreferenceChange,
   onPricingSaved,
 }: SettingsPageProps) {
-  const [section, setSection] = useState<SettingsSection>(
-    initialSection === "sync" ? "sync" : "general",
-  );
+  const [section, setSectionState] = useState<SettingsSection>(initialSection);
 
   useEffect(() => {
-    setSection(initialSection === "sync" ? "sync" : "general");
+    setSectionState(initialSection);
   }, [initialSection]);
+
+  const setSection = (next: SettingsSection) => {
+    setSectionState(next);
+    onSectionChange?.(next);
+  };
 
   const [visibilityDevice, setVisibilityDevice] = useState<string>("local");
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [wslInfo, setWslInfo] = useState<WslDistrosResponse | null>(null);
   const [wslProbing, setWslProbing] = useState(false);
+  const [wslError, setWslError] = useState<string | null>(null);
   const wslAttemptedRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [fxRateInput, setFxRateInput] = useState("6.67");
   const [scanIntervalInput, setScanIntervalInput] = useState("300");
+  const [dataDirCopied, setDataDirCopied] = useState(false);
   const [includeWsl, setIncludeWsl] = useState(false);
   const [skipSyncedDistros, setSkipSyncedDistros] = useState(true);
   const [selectedDistros, setSelectedDistros] = useState<string[]>([]);
   const [rows, setRows] = useState<EditablePriceRow[]>([]);
   const [modelAliases, setModelAliases] = useState<Record<string, string>>({});
+  const [newAliasKey, setNewAliasKey] = useState("");
+  const [newAliasTarget, setNewAliasTarget] = useState("");
   const [hiddenTools, setHiddenTools] = useState<string[]>([]);
   const [workspaceAliases, setWorkspaceAliases] = useState<Record<string, string>>({});
   const [newWsKey, setNewWsKey] = useState("");
@@ -175,25 +192,33 @@ export function SettingsPage({
 
   useEffect(() => {
     if (section !== "prices") return undefined;
+    const controller = new AbortController();
     const timer = window.setTimeout(() => {
       const sp = new URLSearchParams({ limit: "30" });
       if (modelsDevQuery.trim()) sp.set("q", modelsDevQuery.trim());
       fetchJson<{ items?: ModelsDevPriceItem[] }>(
         `/api/kimi-config/catalog/prices?${sp.toString()}`,
+        { signal: controller.signal },
       )
-        .then((res) => setModelsDevPrices(res.items ?? []))
+        .then((res) => {
+          if (!controller.signal.aborted) setModelsDevPrices(res.items ?? []);
+        })
         .catch(() => {});
     }, 200);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [section, modelsDevQuery]);
 
   const probeWsl = async () => {
     setWslProbing(true);
+    setWslError(null);
     try {
       const info = await fetchWslDistros();
       setWslInfo(info);
-    } catch {
-      /* ignore */
+    } catch (err: unknown) {
+      setWslError(err instanceof Error ? `探测 WSL 发行版失败：${err.message}` : "探测 WSL 发行版失败");
     } finally {
       setWslProbing(false);
     }
@@ -217,6 +242,7 @@ export function SettingsPage({
     setRows((prev) => [
       ...prev,
       {
+        rowId: makePriceRowId(),
         model: "",
         currency: "USD",
         input: "",
@@ -229,20 +255,29 @@ export function SettingsPage({
   };
 
   const overrideCatalogEntry = (entry: CatalogEntry) => {
-    setRows((prev) => {
-      if (prev.some((r) => r.model.trim() === entry.id)) return prev;
-      return [
-        ...prev,
-        {
-          model: entry.id,
-          currency: entry.currency.toUpperCase() === "CNY" ? "CNY" : "USD",
-          input: String(entry.input),
-          output: String(entry.output),
-          cacheHit: String(entry.cacheHit),
-          cacheWrite: entry.cacheWrite != null ? String(entry.cacheWrite) : "",
-          cacheWriteLong: entry.cacheWriteLong != null ? String(entry.cacheWriteLong) : "",
-        },
-      ];
+    if (rows.some((r) => r.model.trim() === entry.id)) {
+      setSaveFeedback({
+        kind: "ok",
+        text: `${entry.id} 已在上方自定义价格覆盖表中，可直接编辑`,
+      });
+      return;
+    }
+    setRows((prev) => [
+      ...prev,
+      {
+        rowId: makePriceRowId(),
+        model: entry.id,
+        currency: entry.currency.toUpperCase() === "CNY" ? "CNY" : "USD",
+        input: String(entry.input),
+        output: String(entry.output),
+        cacheHit: String(entry.cacheHit),
+        cacheWrite: entry.cacheWrite != null ? String(entry.cacheWrite) : "",
+        cacheWriteLong: entry.cacheWriteLong != null ? String(entry.cacheWriteLong) : "",
+      },
+    ]);
+    setSaveFeedback({
+      kind: "ok",
+      text: `已将 ${entry.id} 加入上方自定义价格草稿，点击「保存定价」后生效`,
     });
   };
 
@@ -257,6 +292,7 @@ export function SettingsPage({
     setRows((prev) => [
       ...prev,
       {
+        rowId: makePriceRowId(),
         model: item.id,
         currency: "USD",
         input: item.inputUsd != null ? String(item.inputUsd) : "",
@@ -269,6 +305,28 @@ export function SettingsPage({
     setSaveFeedback({
       kind: "ok",
       text: `已将 ${item.id}（USD）加入上方自定义价格草稿，点击「保存定价」后生效`,
+    });
+  };
+
+  const addModelAliasDraft = () => {
+    const k = newAliasKey.trim();
+    const v = newAliasTarget.trim();
+    if (!k || !v || settings?.readOnly) return;
+    setModelAliases((prev) => ({ ...prev, [k]: v }));
+    setNewAliasKey("");
+    setNewAliasTarget("");
+    setSaveFeedback({
+      kind: "ok",
+      text: `已添加模型显示别名草稿（${k} → ${v}），点击「保存定价」后生效`,
+    });
+  };
+
+  const removeModelAliasDraft = (key: string) => {
+    if (settings?.readOnly) return;
+    setModelAliases((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
     });
   };
 
@@ -295,15 +353,20 @@ export function SettingsPage({
     if (settings?.readOnly) return;
     const dev = activeVisibilityDevice;
     const scopedKey = `${dev}:${toolId}`;
+    const prevHidden = hiddenTools;
     const nextHidden = visible
-      ? hiddenTools.filter((id) => id !== scopedKey && (dev !== "local" || id !== toolId))
-      : [...hiddenTools.filter((id) => id !== scopedKey), scopedKey];
+      ? prevHidden.filter((id) => id !== scopedKey && (dev !== "local" || id !== toolId))
+      : [...prevHidden.filter((id) => id !== scopedKey), scopedKey];
     setHiddenTools(nextHidden);
     try {
       await saveUiSettings({ hiddenTools: nextHidden, workspaceAliases });
       onPricingSaved();
-    } catch {
-      setHiddenTools(hiddenTools);
+    } catch (err: unknown) {
+      setHiddenTools(prevHidden);
+      setSaveFeedback({
+        kind: "err",
+        text: err instanceof Error ? `更新工具显示状态失败：${err.message}` : "更新工具显示状态失败",
+      });
     }
   };
 
@@ -311,6 +374,7 @@ export function SettingsPage({
     nextEnabled: boolean,
     nextDistros: string[],
     nextSkipSynced = skipSyncedDistros,
+    reason?: string,
   ) => {
     if (settings?.readOnly) return;
     setWslSaving(true);
@@ -337,9 +401,11 @@ export function SettingsPage({
       );
       setSaveFeedback({
         kind: "ok",
-        text: nextEnabled
-          ? "已热启用 WSL 扫描并触发后台增量扫描"
-          : "已热关闭 WSL 扫描，恢复仅扫描本机目录",
+        text:
+          reason ??
+          (nextEnabled
+            ? "已热启用 WSL 扫描并触发后台增量扫描"
+            : "已热关闭 WSL 扫描，恢复仅扫描本机目录"),
       });
       onPricingSaved();
     } catch (err: unknown) {
@@ -356,29 +422,40 @@ export function SettingsPage({
     const key = newWsKey.trim();
     const alias = newWsAlias.trim();
     if (!key || !alias || settings?.readOnly) return;
-    const nextAliases = { ...workspaceAliases, [key]: alias };
+    const prevAliases = workspaceAliases;
+    const nextAliases = { ...prevAliases, [key]: alias };
     setWorkspaceAliases(nextAliases);
-    setNewWsKey("");
-    setNewWsAlias("");
     try {
       await saveUiSettings({ hiddenTools, workspaceAliases: nextAliases });
+      setNewWsKey("");
+      setNewWsAlias("");
       setSaveFeedback({ kind: "ok", text: `已设置工作区别名：${key} → ${alias}` });
       onPricingSaved();
-    } catch {
-      setWorkspaceAliases(workspaceAliases);
+    } catch (err: unknown) {
+      setWorkspaceAliases(prevAliases);
+      setSaveFeedback({
+        kind: "err",
+        text: err instanceof Error ? `保存工作区别名失败：${err.message}` : "保存工作区别名失败",
+      });
     }
   };
 
   const removeWorkspaceAlias = async (key: string) => {
     if (settings?.readOnly) return;
-    const nextAliases = { ...workspaceAliases };
+    const prevAliases = workspaceAliases;
+    const nextAliases = { ...prevAliases };
     delete nextAliases[key];
     setWorkspaceAliases(nextAliases);
     try {
       await saveUiSettings({ hiddenTools, workspaceAliases: nextAliases });
+      setSaveFeedback({ kind: "ok", text: `已移除工作区别名：${key}` });
       onPricingSaved();
-    } catch {
-      setWorkspaceAliases(workspaceAliases);
+    } catch (err: unknown) {
+      setWorkspaceAliases(prevAliases);
+      setSaveFeedback({
+        kind: "err",
+        text: err instanceof Error ? `移除工作区别名失败：${err.message}` : "移除工作区别名失败",
+      });
     }
   };
 
@@ -392,7 +469,8 @@ export function SettingsPage({
     setSaveFeedback(null);
     try {
       await saveAppSettings({ scanIntervalSec: scanSec });
-      setSaveFeedback({ kind: "ok", text: "通用参数已保存" });
+      setSettings((prev) => (prev ? { ...prev, scanIntervalSec: scanSec } : prev));
+      setSaveFeedback({ kind: "ok", text: "通用参数已保存并即时生效" });
       onPricingSaved();
     } catch (err: unknown) {
       setSaveFeedback({
@@ -411,17 +489,48 @@ export function SettingsPage({
       return;
     }
     const cleaned: CustomPrice[] = [];
-    for (const row of rows) {
+    const seenModels = new Set<string>();
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!;
       const model = row.model.trim();
-      if (!model) continue;
+      const hasRateInput =
+        row.input.trim() ||
+        row.output.trim() ||
+        row.cacheHit.trim() ||
+        row.cacheWrite.trim() ||
+        row.cacheWriteLong.trim();
+      if (!model) {
+        if (hasRateInput) {
+          setSaveFeedback({ kind: "err", text: `第 ${i + 1} 行已填写单价，请补充模型名 / 规则 ID` });
+          return;
+        }
+        continue;
+      }
+      if (seenModels.has(model)) {
+        setSaveFeedback({ kind: "err", text: `自定义价格中存在重复的模型 ID：${model}` });
+        return;
+      }
+      seenModels.add(model);
+      const input = parseOptionalRate(row.input);
+      const output = parseOptionalRate(row.output);
+      const cacheHit = parseOptionalRate(row.cacheHit);
+      const cacheWrite = parseOptionalRate(row.cacheWrite);
+      const cacheWriteLong = parseOptionalRate(row.cacheWriteLong);
+      if (!input.ok || !output.ok || !cacheHit.ok || !cacheWrite.ok || !cacheWriteLong.ok) {
+        setSaveFeedback({
+          kind: "err",
+          text: `模型「${model}」包含非法单价，请输入大于等于 0 的数字或留空`,
+        });
+        return;
+      }
       cleaned.push({
         model,
         currency: row.currency,
-        input: parseOptionalRate(row.input),
-        output: parseOptionalRate(row.output),
-        cacheHit: parseOptionalRate(row.cacheHit),
-        cacheWrite: parseOptionalRate(row.cacheWrite),
-        cacheWriteLong: parseOptionalRate(row.cacheWriteLong),
+        input: input.value,
+        output: output.value,
+        cacheHit: cacheHit.value,
+        cacheWrite: cacheWrite.value,
+        cacheWriteLong: cacheWriteLong.value,
       });
     }
     setSaving(true);
@@ -432,9 +541,13 @@ export function SettingsPage({
         customPrices: cleaned,
         modelAliases,
       });
+      setRows(cleaned.map(toEditable));
+      setSettings((prev) =>
+        prev ? { ...prev, fxRate: fx, customPrices: cleaned, modelAliases } : prev,
+      );
       setSaveFeedback({
         kind: "ok",
-        text: "已保存汇率与模型定价，所有页面费用已按新规则实时重算",
+        text: "已保存汇率、模型定价与显示别名，所有页面费用已按新规则实时重算",
       });
       onPricingSaved();
     } catch (err: unknown) {
@@ -490,21 +603,36 @@ export function SettingsPage({
 
       {/* Right Main Content Column */}
       <div className="min-w-0 flex-1 max-w-4xl space-y-5">
+        {settings?.readOnly ? (
+          <div className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-xs text-warning">
+            当前连接处于只读模式（旧版兼容账本或只读实例），所有写入与配置修改均已禁用。
+          </div>
+        ) : null}
+
         {error ? (
-          <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+          <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
             {error}
           </div>
         ) : null}
 
         {saveFeedback ? (
           <div
-            className={`rounded-lg px-4 py-2.5 text-xs ${
+            role={saveFeedback.kind === "ok" ? "status" : "alert"}
+            className={`sticky top-2 z-20 flex items-center justify-between gap-2 rounded-lg px-4 py-2.5 text-xs shadow-sm backdrop-blur-sm ${
               saveFeedback.kind === "ok"
-                ? "border border-success/40 bg-success/10 text-success"
-                : "border border-destructive/40 bg-destructive/10 text-destructive"
+                ? "border border-success/40 bg-success/15 text-success"
+                : "border border-destructive/40 bg-destructive/15 text-destructive"
             }`}
           >
-            {saveFeedback.text}
+            <span>{saveFeedback.text}</span>
+            <button
+              type="button"
+              aria-label="关闭提示"
+              onClick={() => setSaveFeedback(null)}
+              className="shrink-0 opacity-75 hover:opacity-100"
+            >
+              <IconClose size={12} />
+            </button>
           </div>
         ) : null}
 
@@ -586,15 +714,34 @@ export function SettingsPage({
               </div>
 
               <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="space-y-1">
+                <div className="min-w-0 space-y-1">
                   <div className="text-sm font-medium text-foreground">本地数据目录</div>
-                  <p className="font-mono text-xs text-muted-foreground">
+                  <p className="break-all font-mono text-xs text-muted-foreground">
                     {settings?.dataDir || "—"}
                   </p>
                 </div>
-                <span className="shrink-0 rounded-md bg-secondary px-2.5 py-1 text-[11px] text-muted-foreground">
-                  SQLite 账本与本地配置
-                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  {settings?.dataDir ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard
+                          ?.writeText(settings.dataDir)
+                          .then(() => {
+                            setDataDirCopied(true);
+                            window.setTimeout(() => setDataDirCopied(false), 1800);
+                          })
+                          .catch(() => {});
+                      }}
+                      className="h-8 rounded-md border border-border bg-card px-2.5 text-xs text-foreground hover:bg-secondary"
+                    >
+                      {dataDirCopied ? "已复制路径" : "复制路径"}
+                    </button>
+                  ) : null}
+                  <span className="rounded-md bg-secondary px-2.5 py-1 text-[11px] text-muted-foreground">
+                    SQLite 账本与本地配置
+                  </span>
+                </div>
               </div>
 
               <div className="p-5">
@@ -756,7 +903,7 @@ export function SettingsPage({
                       </thead>
                       <tbody className="divide-y divide-border/50">
                         {rows.map((row, idx) => (
-                          <tr key={idx}>
+                          <tr key={row.rowId}>
                             <td className="py-1.5 pl-3 pr-2">
                               <input
                                 type="text"
@@ -817,6 +964,73 @@ export function SettingsPage({
                   </div>
                 )}
               </div>
+            </section>
+
+            {/* Model Display Aliases */}
+            <section className="space-y-4 rounded-lg border border-border bg-card p-5 shadow-card">
+              <div>
+                <h2 className="text-sm font-medium text-foreground">
+                  模型显示别名（{Object.keys(modelAliases).length} 条）
+                </h2>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  将冗长或内部模型 ID 映射为更易读的展示名称；编辑后点击上方「保存定价」统一落盘
+                </p>
+              </div>
+              <div className="grid gap-2.5 sm:grid-cols-[1.3fr_1fr_auto]">
+                <input
+                  type="text"
+                  aria-label="原始模型 ID"
+                  disabled={Boolean(settings?.readOnly)}
+                  value={newAliasKey}
+                  onChange={(e) => setNewAliasKey(e.target.value)}
+                  placeholder="原始模型 ID（如 claude-sonnet-4-5-20250929）"
+                  className="h-9 rounded-md border border-border bg-background px-3 font-mono text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
+                />
+                <input
+                  type="text"
+                  aria-label="模型显示名称"
+                  disabled={Boolean(settings?.readOnly)}
+                  value={newAliasTarget}
+                  onChange={(e) => setNewAliasTarget(e.target.value)}
+                  placeholder="显示名称（如 Sonnet 4.5）"
+                  className="h-9 rounded-md border border-border bg-background px-3 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
+                />
+                <button
+                  type="button"
+                  disabled={Boolean(settings?.readOnly) || !newAliasKey.trim() || !newAliasTarget.trim()}
+                  onClick={addModelAliasDraft}
+                  className="h-9 rounded-md border border-border bg-card px-3.5 text-xs text-foreground hover:bg-secondary disabled:opacity-45"
+                >
+                  添加别名
+                </button>
+              </div>
+              {Object.keys(modelAliases).length > 0 ? (
+                <ul className="divide-y divide-border/50 rounded-md border border-border/70">
+                  {Object.entries(modelAliases).map(([modelKey, display]) => (
+                    <li
+                      key={modelKey}
+                      className="flex items-center justify-between gap-3 px-3.5 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-medium text-foreground">{display}</span>
+                        <span className="ml-2 font-mono text-[11px] text-muted-foreground">
+                          {modelKey}
+                        </span>
+                      </div>
+                      {!settings?.readOnly ? (
+                        <button
+                          type="button"
+                          aria-label={`移除模型别名 ${modelKey}`}
+                          onClick={() => removeModelAliasDraft(modelKey)}
+                          className="rounded p-1 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                        >
+                          <IconTrash size={13} />
+                        </button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
             </section>
 
             {/* models.dev Price Catalog */}
@@ -1004,7 +1218,8 @@ export function SettingsPage({
                 {(settings?.sources ?? []).map((src) => {
                   const hidden = isToolHiddenForDevice(hiddenTools, src.id, activeVisibilityDevice);
                   const visible = !hidden;
-                  const installed = src.roots.length > 0;
+                  const installed = src.installed ?? src.roots.length > 0;
+                  const isLocalDevice = activeVisibilityDevice === "local";
                   return (
                     <li
                       key={src.id}
@@ -1014,22 +1229,30 @@ export function SettingsPage({
                         <div className="flex items-center gap-2">
                           <ProviderMark tool={src.id} label={src.label} size={16} />
                           <span className="text-sm font-semibold text-foreground">{src.label}</span>
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                              installed
-                                ? "bg-success/15 text-success"
-                                : "bg-secondary text-muted-foreground"
-                            }`}
-                          >
-                            {installed ? "已检测到" : "未找到"}
-                          </span>
+                          {isLocalDevice ? (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                installed
+                                  ? "bg-success/15 text-success"
+                                  : "bg-secondary text-muted-foreground"
+                              }`}
+                            >
+                              {installed ? "已检测到" : "未找到"}
+                            </span>
+                          ) : null}
                         </div>
-                        <p
-                          className="truncate font-mono text-[11px] text-muted-foreground"
-                          title={src.roots.join(" ; ")}
-                        >
-                          {src.roots.length > 0 ? src.roots.join(" · ") : "未发现默认日志目录"}
-                        </p>
+                        {isLocalDevice ? (
+                          <p
+                            className="truncate font-mono text-[11px] text-muted-foreground"
+                            title={src.roots.join(" ; ")}
+                          >
+                            {src.roots.length > 0 ? src.roots.join(" · ") : "未发现默认日志目录"}
+                          </p>
+                        ) : (
+                          <p className="text-[11px] text-muted-foreground">
+                            控制该工具在所选设备视图中的可见性
+                          </p>
+                        )}
                       </div>
                       <div className="flex shrink-0 items-center gap-2.5">
                         <span className="text-xs text-muted-foreground">在界面中显示</span>
@@ -1066,74 +1289,116 @@ export function SettingsPage({
                 </button>
               </div>
 
-              <div className="space-y-3 border-t border-border/60 pt-4">
-                <div className="flex items-center justify-between gap-4">
-                  <div className="space-y-0.5">
-                    <div className="text-sm font-medium text-foreground">启用 WSL 日志采集</div>
-                    <p className="text-xs text-muted-foreground">
-                      自动发现并增量扫描 WSL2 发行版内的本地日志目录
-                    </p>
-                  </div>
-                  <Switch
-                    checked={includeWsl}
-                    disabled={wslSaving || Boolean(settings?.readOnly)}
-                    onCheckedChange={(on) => void handleApplyWsl(on, selectedDistros)}
-                    aria-label="启用 WSL 日志采集"
-                  />
+              {wslError ? (
+                <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                  {wslError}
                 </div>
+              ) : null}
 
-                {includeWsl ? (
+              {wslInfo && !wslInfo.supported ? (
+                <div className="rounded-md border border-border/70 bg-secondary/35 px-3 py-2.5 text-xs text-muted-foreground">
+                  当前操作系统不是 Windows，WSL 跨子系统扫描仅在 Windows 主机上可用。
+                </div>
+              ) : (
+                <div className="space-y-3 border-t border-border/60 pt-4">
                   <div className="flex items-center justify-between gap-4">
                     <div className="space-y-0.5">
-                      <div className="text-sm font-medium text-foreground">
-                        跳过已同步的对端发行版（防重复统计）
-                      </div>
+                      <div className="text-sm font-medium text-foreground">启用 WSL 日志采集</div>
                       <p className="text-xs text-muted-foreground">
-                        若该 WSL 发行版已配置多设备同步，则自动跳过本地直扫避免双计
+                        自动发现并增量扫描 WSL2 发行版内的本地日志目录
                       </p>
                     </div>
                     <Switch
-                      checked={skipSyncedDistros}
+                      checked={includeWsl}
                       disabled={wslSaving || Boolean(settings?.readOnly)}
-                      onCheckedChange={(on) => void handleApplyWsl(includeWsl, selectedDistros, on)}
-                      aria-label="跳过已同步的对端发行版"
+                      onCheckedChange={(on) => void handleApplyWsl(on, selectedDistros)}
+                      aria-label="启用 WSL 日志采集"
                     />
                   </div>
-                ) : null}
 
-                {includeWsl && (wslInfo?.distros.length ?? 0) > 0 ? (
-                  <div className="rounded-md border border-border/70 bg-secondary/25 p-3">
-                    <div className="mb-2 text-xs font-medium text-foreground">
-                      选择要扫描的发行版（留空表示扫描全部）：
+                  {includeWsl ? (
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="space-y-0.5">
+                        <div className="text-sm font-medium text-foreground">
+                          跳过已同步的对端发行版（防重复统计）
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          若该 WSL 发行版已配置多设备同步，则自动跳过本地直扫避免双计
+                        </p>
+                      </div>
+                      <Switch
+                        checked={skipSyncedDistros}
+                        disabled={wslSaving || Boolean(settings?.readOnly)}
+                        onCheckedChange={(on) =>
+                          void handleApplyWsl(
+                            includeWsl,
+                            selectedDistros,
+                            on,
+                            on ? "已开启跳过已同步的 WSL 发行版" : "已关闭跳过已同步的 WSL 发行版",
+                          )
+                        }
+                        aria-label="跳过已同步的对端发行版"
+                      />
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      {wslInfo?.distros.map((d) => {
-                        const active = selectedDistros.includes(d.name);
-                        return (
-                          <button
-                            key={d.name}
-                            type="button"
-                            disabled={wslSaving || Boolean(settings?.readOnly)}
-                            onClick={() => {
-                              const next = active
-                                ? selectedDistros.filter((n) => n !== d.name)
-                                : [...selectedDistros, d.name];
-                              void handleApplyWsl(includeWsl, next);
-                            }}
-                            className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
-                              active
-                                ? "border-primary bg-primary/[0.12] font-medium text-foreground"
-                                : "border-border bg-card text-muted-foreground hover:text-foreground"
-                            }`}
-                          >
-                            {d.name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
+                  ) : null}
+
+                  {includeWsl && wslInfo ? (
+                    wslInfo.distros.length > 0 ? (
+                      <div className="rounded-md border border-border/70 bg-secondary/25 p-3">
+                        <div className="mb-2 text-xs font-medium text-foreground">
+                          选择要扫描的发行版（留空表示扫描全部）：
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {wslInfo.distros.map((d) => {
+                            const active = selectedDistros.includes(d.name);
+                            return (
+                              <button
+                                key={d.name}
+                                type="button"
+                                disabled={wslSaving || Boolean(settings?.readOnly)}
+                                onClick={() => {
+                                  const next = active
+                                    ? selectedDistros.filter((n) => n !== d.name)
+                                    : [...selectedDistros, d.name];
+                                  void handleApplyWsl(
+                                    includeWsl,
+                                    next,
+                                    skipSyncedDistros,
+                                    next.length > 0
+                                      ? `已更新 WSL 发行版白名单（${next.join(", ")}）`
+                                      : "已恢复扫描全部 WSL 发行版",
+                                  );
+                                }}
+                                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors ${
+                                  active
+                                    ? "border-primary bg-primary/[0.12] font-medium text-foreground"
+                                    : "border-border bg-card text-muted-foreground hover:text-foreground"
+                                }`}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    d.reachable ? "bg-success" : "bg-muted-foreground/45"
+                                  }`}
+                                />
+                                <span>{d.name}</span>
+                                {d.coveredByPeer ? (
+                                  <span className="rounded bg-secondary px-1 py-0.5 text-[10px] text-muted-foreground">
+                                    已同步：{d.coveredByPeer}
+                                  </span>
+                                ) : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-md border border-dashed border-border/70 px-3 py-2.5 text-xs text-muted-foreground">
+                        未探测到可访问的 WSL 发行版，请确认 WSL2 已启动后点击右上角「探测发行版」。
+                      </div>
+                    )
+                  ) : null}
+                </div>
+              )}
             </section>
 
             {/* Workspace Aliases Card */}
@@ -1186,6 +1451,8 @@ export function SettingsPage({
                       {!settings?.readOnly ? (
                         <button
                           type="button"
+                          aria-label={`移除工作区别名 ${key}`}
+                          title="移除别名"
                           onClick={() => void removeWorkspaceAlias(key)}
                           className="rounded p-1 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
                         >

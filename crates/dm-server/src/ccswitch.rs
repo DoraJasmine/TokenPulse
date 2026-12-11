@@ -954,11 +954,14 @@ pub(crate) async fn settings_put(
     .await;
     match result {
         Ok(Ok(settings)) => Json(json!({ "ok": true, "settings": settings })).into_response(),
-        Ok(Err(err)) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Ok(Err(err)) => {
+            eprintln!("ccswitch settings update failed: {err}");
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "ccswitch_settings_failed" })),
+            )
+                .into_response()
+        }
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "ccswitch_settings_failed" })),
@@ -993,11 +996,14 @@ pub(crate) async fn sync_post(
     .await;
     match result {
         Ok(Ok(report)) => Json(report).into_response(),
-        Ok(Err(err)) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Ok(Err(err)) => {
+            eprintln!("ccswitch bridge sync failed: {err}");
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "bridge_sync_failed" })),
+            )
+                .into_response()
+        }
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "bridge_failed" })),
@@ -1031,11 +1037,14 @@ pub(crate) async fn reset_post(
     .await;
     match result {
         Ok(Ok(removed)) => Json(json!({ "ok": true, "removed": removed })).into_response(),
-        Ok(Err(err)) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Ok(Err(err)) => {
+            eprintln!("ccswitch bridge reset failed: {err}");
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "bridge_reset_failed" })),
+            )
+                .into_response()
+        }
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "bridge_reset_failed" })),
@@ -1061,11 +1070,14 @@ pub(crate) async fn watermark_reset_post(
     let data_dir = state.usage.snapshot().data_dir;
     match tokio::task::spawn_blocking(move || reset_watermark_ledger(&data_dir)).await {
         Ok(Ok(cleared)) => Json(json!({ "ok": true, "cleared": cleared })).into_response(),
-        Ok(Err(err)) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Ok(Err(err)) => {
+            eprintln!("ccswitch watermark reset failed: {err}");
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "watermark_reset_failed" })),
+            )
+                .into_response()
+        }
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "watermark_reset_failed" })),

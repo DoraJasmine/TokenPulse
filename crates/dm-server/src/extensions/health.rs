@@ -205,7 +205,7 @@ pub(crate) async fn probe_stdio(spec: &ResolvedLocalSpec, limit: Duration) -> Mc
         "params": {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": { "name": "DoraMonitor", "version": env!("CARGO_PKG_VERSION") }
+            "clientInfo": { "name": "TokenPulse", "version": env!("CARGO_PKG_VERSION") }
         }
     });
     let init_line = format!("{init_req}\n");
@@ -320,7 +320,9 @@ pub(crate) async fn probe_http(spec: &ResolvedLocalSpec, limit: Duration) -> Mcp
     let started = Instant::now();
     let is_loopback =
         spec.target.starts_with("http://127.0.0.1") || spec.target.starts_with("http://localhost");
-    let mut builder = reqwest::Client::builder().timeout(limit);
+    let mut builder = reqwest::Client::builder()
+        .timeout(limit)
+        .redirect(reqwest::redirect::Policy::none());
     if is_loopback {
         builder = builder.no_proxy();
     }
@@ -360,7 +362,7 @@ pub(crate) async fn probe_http(spec: &ResolvedLocalSpec, limit: Duration) -> Mcp
         "params": {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": { "name": "DoraMonitor", "version": env!("CARGO_PKG_VERSION") }
+            "clientInfo": { "name": "TokenPulse", "version": env!("CARGO_PKG_VERSION") }
         }
     });
 

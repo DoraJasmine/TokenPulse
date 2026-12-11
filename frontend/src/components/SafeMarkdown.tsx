@@ -116,7 +116,7 @@ function highlightPlain(text: string, query: string): ReactNode {
     }
     if (idx > pos) parts.push(text.slice(pos, idx));
     parts.push(
-      <mark key={key++} className="rounded-xs bg-warning/35 px-0.5 text-foreground">
+      <mark key={key++} className="rounded-sm bg-warning/35 px-0.5 text-foreground">
         {text.slice(idx, idx + trimmed.length)}
       </mark>,
     );

@@ -258,6 +258,7 @@ export interface SourceRootInfo {
   label: string;
   overrideEnv: string;
   roots: string[];
+  installed?: boolean;
 }
 
 export interface WslDistroInfo {

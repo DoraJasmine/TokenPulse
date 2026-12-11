@@ -66,8 +66,12 @@ export function SessionDetailView({
 
   const msgRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const bottomRef = useRef<HTMLDivElement>(null);
+  const olderAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    olderAbortRef.current?.abort();
+    olderAbortRef.current = null;
+    setLoadingOlder(false);
     const controller = new AbortController();
     setLoading(true);
     setError(null);
@@ -95,26 +99,37 @@ export function SessionDetailView({
           setLoading(false);
         }
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      olderAbortRef.current?.abort();
+      olderAbortRef.current = null;
+    };
   }, [target.tool, target.sessionId, target.sessionScope, target.peerDevice]);
 
   const handleLoadOlder = useCallback(() => {
     if (loadingOlder || !hasMoreBefore || startIndex <= 0) return;
+    olderAbortRef.current?.abort();
+    const controller = new AbortController();
+    olderAbortRef.current = controller;
     setLoadingOlder(true);
     fetchSessionPreview(target.tool, target.sessionId, {
       limit: PAGE_LIMIT,
       before: startIndex,
       sessionScope: target.sessionScope,
       peerDevice: target.peerDevice,
+      signal: controller.signal,
     })
       .then((res) => {
+        if (controller.signal.aborted) return;
         setMessages((prev) => [...res.messages, ...prev]);
         setStartIndex(res.startIndex ?? 0);
         setHasMoreBefore(Boolean(res.hasMoreBefore));
         setLoadingOlder(false);
       })
       .catch(() => {
-        setLoadingOlder(false);
+        if (!controller.signal.aborted) {
+          setLoadingOlder(false);
+        }
       });
   }, [
     loadingOlder,

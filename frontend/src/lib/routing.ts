@@ -2,7 +2,15 @@ import type { AppTab, RangePreset } from "../types";
 import type { SessionDetailTarget } from "../components/SessionDetailView";
 
 export type ExtensionsSection = "mcp" | "skills";
-export type SettingsSection = "general" | "sync";
+export type SettingsSection = "general" | "prices" | "tools" | "sync" | "integrations";
+
+const VALID_SETTINGS_SECTIONS: ReadonlySet<string> = new Set([
+  "general",
+  "prices",
+  "tools",
+  "sync",
+  "integrations",
+]);
 
 export interface AppRoute {
   tab: AppTab;
@@ -114,7 +122,10 @@ export function parseRouteAndScope(
   } else if (pathname === "/sync") {
     route = { tab: "settings", sessionDetail: null, settingsSection: "sync" };
   } else if (pathname === "/settings") {
-    const sec = sp.get("section") === "sync" ? "sync" : "general";
+    const rawSec = sp.get("section") ?? "";
+    const sec: SettingsSection = VALID_SETTINGS_SECTIONS.has(rawSec)
+      ? (rawSec as SettingsSection)
+      : "general";
     route = { tab: "settings", sessionDetail: null, settingsSection: sec };
   }
 
@@ -194,8 +205,8 @@ export function serializeRouteUrl(
         break;
       case "settings":
         path = "/settings";
-        if (route.settingsSection === "sync") {
-          sp.set("section", "sync");
+        if (route.settingsSection && route.settingsSection !== "general") {
+          sp.set("section", route.settingsSection);
         }
         break;
       default:

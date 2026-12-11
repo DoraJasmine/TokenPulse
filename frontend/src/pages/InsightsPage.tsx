@@ -671,7 +671,9 @@ export function InsightsPage({
             onClick={() => {
               setSyncingNow(true);
               fetchJson("/api/sync", { method: "POST" })
-                .catch(() => {})
+                .catch((err: unknown) => {
+                  setError(err instanceof Error ? `触发同步失败：${err.message}` : "触发同步失败");
+                })
                 .finally(() => {
                   window.setTimeout(() => setSyncingNow(false), 1200);
                 });
@@ -1110,7 +1112,7 @@ export function InsightsPage({
         filter={tableFilter}
         tools={activeTableTools}
         models={activeTableModels}
-        totalTokens={selectedDay ? dayData?.totals.totalTokens ?? 0 : totalTokens}
+        totalTokens={hasDrilldown ? dayData?.totals.totalTokens ?? 0 : totalTokens}
         loading={loading}
         focusLogsSignal={focusLogsSignal}
         onSelectModel={setSelectedModel}

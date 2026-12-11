@@ -46,6 +46,12 @@ struct RunningNode {
     task: JoinHandle<()>,
 }
 
+impl Drop for RunningNode {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 struct NodeRuntime {
     running: Option<RunningNode>,
     last_error: Option<String>,
@@ -56,6 +62,7 @@ pub(crate) struct RemoteNodeService {
     data_dir: PathBuf,
     shutdown: CancellationToken,
     runtime: Mutex<NodeRuntime>,
+    lifecycle: tokio::sync::Mutex<()>,
 }
 
 struct RemoteAppState {
@@ -102,6 +109,7 @@ impl RemoteNodeService {
                 running: None,
                 last_error: None,
             }),
+            lifecycle: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -114,7 +122,8 @@ impl RemoteNodeService {
     /// Start the independent remote listener ONLY if both `enabled` and `allow_remote_read` are true
     /// and a non-empty token is configured.
     pub(crate) async fn sync_with_settings(&self) -> Result<Option<SocketAddr>, String> {
-        self.stop_listener().await;
+        let _lifecycle = self.lifecycle.lock().await;
+        self.stop_listener_unlocked().await;
         if self.usage.is_legacy() {
             return Ok(None);
         }
@@ -174,10 +183,15 @@ impl RemoteNodeService {
     }
 
     pub(crate) async fn stop_listener(&self) {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.stop_listener_unlocked().await;
+    }
+
+    async fn stop_listener_unlocked(&self) {
         let prev = self.lock().running.take();
-        if let Some(node) = prev {
+        if let Some(mut node) = prev {
             node.cancel.cancel();
-            let _ = tokio::time::timeout(Duration::from_secs(3), node.task).await;
+            let _ = tokio::time::timeout(Duration::from_secs(3), &mut node.task).await;
         }
     }
 
@@ -311,7 +325,12 @@ async fn remote_session_preview(
 ) -> Response {
     let query = state.usage.query().clone();
     match tokio::task::spawn_blocking(move || query.session_preview(&params)).await {
-        Ok(Ok(body)) => Json(body).into_response(),
+        Ok(Ok(mut body)) => {
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("sourcePath".to_owned(), Value::Null);
+            }
+            Json(body).into_response()
+        }
         _ => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "remote_preview_failed" })),
@@ -426,7 +445,14 @@ pub async fn rotate_token_post(State(state): State<Arc<AppState>>) -> Response {
             "status": state.remote_node.status_json(),
         }))
         .into_response(),
-        Err(code) => (StatusCode::FORBIDDEN, Json(json!({ "error": code }))).into_response(),
+        Err(code) => {
+            let status = if code == "read_only" {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, Json(json!({ "error": code }))).into_response()
+        }
     }
 }
 
@@ -516,7 +542,9 @@ async fn proxy_peer_get(state: &AppState, device: &str, path_and_query: &str) ->
     let target = format!("{}{}", peer.base_url.trim_end_matches('/'), path_and_query);
     let is_loopback =
         target.starts_with("http://127.0.0.1") || target.starts_with("http://localhost");
-    let mut builder = reqwest::Client::builder().timeout(PROXY_TIMEOUT);
+    let mut builder = reqwest::Client::builder()
+        .timeout(PROXY_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none());
     if is_loopback {
         builder = builder.no_proxy();
     }
@@ -543,13 +571,27 @@ async fn proxy_peer_get(state: &AppState, device: &str, path_and_query: &str) ->
         }
     };
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let bytes = resp.bytes().await.unwrap_or_default();
-    if bytes.len() > MAX_PROXY_BYTES {
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_PROXY_BYTES as u64)
+    {
         return (
             StatusCode::BAD_GATEWAY,
             Json(json!({ "error": "peer_response_too_large" })),
         )
             .into_response();
+    }
+    let mut bytes = Vec::new();
+    let mut resp = resp;
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if bytes.len().saturating_add(chunk.len()) > MAX_PROXY_BYTES {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": "peer_response_too_large" })),
+            )
+                .into_response();
+        }
+        bytes.extend_from_slice(&chunk);
     }
     match serde_json::from_slice::<Value>(&bytes) {
         Ok(val) => (status, Json(val)).into_response(),

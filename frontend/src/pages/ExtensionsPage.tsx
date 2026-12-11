@@ -1491,7 +1491,8 @@ export function ExtensionsPage({
                         插件与斜杠命令发现（只读）
                       </span>
                       <p className="t-caption mt-0.5">
-                        自动发现自 `.claude/commands`、`plugins/*/skills` 及系统内置目录
+                        自动发现自 <code className="font-mono">.claude/commands</code>、
+                        <code className="font-mono">plugins/*/skills</code> 及系统内置目录（点击可只读查看）
                       </p>
                     </div>
                     <span className="num t-caption">{pluginSkills.length}</span>
@@ -1503,9 +1504,11 @@ export function ExtensionsPage({
                   ) : (
                     <div className="max-h-96 divide-y divide-border/60 overflow-auto rounded-md border border-border bg-card">
                       {pluginSkills.map((sk) => (
-                        <div
+                        <button
                           key={`${sk.tool}:${sk.path}`}
-                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs hover:bg-secondary/30"
+                          type="button"
+                          onClick={() => void openSkillEditor(sk)}
+                          className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs transition-colors hover:bg-secondary/35"
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
@@ -1524,7 +1527,7 @@ export function ExtensionsPage({
                           <span className="hidden max-w-[240px] shrink-0 truncate font-mono text-[10px] text-muted-foreground sm:inline">
                             {sk.path}
                           </span>
-                        </div>
+                        </button>
                       ))}
                     </div>
                   )}
