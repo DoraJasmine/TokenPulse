@@ -22,6 +22,7 @@ use rust_embed::RustEmbed;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
+use crate::extensions;
 use crate::kimi_sessions;
 use crate::quota::{self, QuotaService};
 use crate::sync::{self, SyncService};
@@ -38,6 +39,7 @@ pub(crate) struct AppState {
     shutdown: CancellationToken,
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn router(
     address: SocketAddrV4,
     shutdown: CancellationToken,
@@ -107,7 +109,39 @@ pub(super) fn router(
             "/api/sessions/kimi/delete-workspace",
             post(kimi_sessions::delete_workspace_post),
         )
-        .route("/api/extensions", get(usage::extensions_get))
+        .route("/api/extensions", get(extensions::extensions_get))
+        .route(
+            "/api/extensions/mcp/upsert",
+            post(extensions::mcp_upsert_post),
+        )
+        .route(
+            "/api/extensions/mcp/toggle",
+            post(extensions::mcp_toggle_post),
+        )
+        .route(
+            "/api/extensions/mcp/delete",
+            post(extensions::mcp_delete_post),
+        )
+        .route(
+            "/api/extensions/mcp/health",
+            post(extensions::mcp_health_post),
+        )
+        .route(
+            "/api/extensions/skills/content",
+            get(extensions::skill_read_get),
+        )
+        .route(
+            "/api/extensions/skills/save",
+            post(extensions::skill_save_post),
+        )
+        .route(
+            "/api/extensions/skills/distribute",
+            post(extensions::skill_distribute_post),
+        )
+        .route(
+            "/api/extensions/skills/delete",
+            post(extensions::skill_delete_post),
+        )
         .route("/api/quota", get(quota::quota_get))
         .route("/api/quota/refresh", post(quota::quota_refresh_post))
         .route("/api/quota/consumption", get(quota::quota_consumption_get))

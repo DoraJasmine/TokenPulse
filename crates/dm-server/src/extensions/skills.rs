@@ -1,0 +1,463 @@
+//! Local Skills discovery, `SKILL.md` read/edit with frontmatter preservation,
+//! cross-tool copy distribution, and safe confirmed deletion (excluding `.system` / dot dirs).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{
+    ExtError, ExtensionRoots, SkillEntry, atomic_write_verified, backup_file, ensure_not_symlink,
+    ensure_within_root,
+};
+
+const SKILL_TOOLS: [(&str, &str); 10] = [
+    ("shared", "Shared (.agents)"),
+    ("claude-code", "Claude Code"),
+    ("codex", "Codex"),
+    ("gemini", "Gemini CLI"),
+    ("kimi-code", "Kimi Code"),
+    ("dsh", "dsh"),
+    ("omp", "Oh My Pi"),
+    ("zcode", "ZCode"),
+    ("antigravity", "Antigravity"),
+    ("cursor", "Cursor"),
+];
+
+pub(crate) fn tool_skills_dir(home: &Path, tool: &str) -> Option<PathBuf> {
+    match tool {
+        "shared" => Some(home.join(".agents").join("skills")),
+        "claude-code" => Some(home.join(".claude").join("skills")),
+        "codex" => Some(home.join(".codex").join("skills")),
+        "gemini" => Some(home.join(".gemini").join("skills")),
+        "kimi-code" => Some(home.join(".kimi-code").join("skills")),
+        "dsh" => Some(home.join(".dsh").join("skills")),
+        "omp" => Some(home.join(".omp").join("agent").join("skills")),
+        "zcode" => Some(home.join(".zcode").join("skills")),
+        "antigravity" => Some(home.join(".gemini").join("antigravity").join("skills")),
+        "cursor" => Some(home.join(".cursor").join("skills")),
+        _ => None,
+    }
+}
+
+pub(crate) fn valid_skill_dir_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-@+".contains(&b))
+}
+
+pub(crate) fn scan_all(roots: &ExtensionRoots) -> Vec<SkillEntry> {
+    let mut skills = Vec::new();
+    for (tool, label) in SKILL_TOOLS {
+        if let Some(dir) = tool_skills_dir(&roots.home, tool) {
+            collect_skills(tool, label, &dir, &mut skills);
+        }
+    }
+    skills.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.tool.cmp(b.tool))
+    });
+    skills
+}
+
+fn collect_skills(
+    tool: &'static str,
+    tool_label: &'static str,
+    dir: &Path,
+    out: &mut Vec<SkillEntry>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(folder_name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
+            continue;
+        };
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
+        }
+        let is_system = folder_name.starts_with('.');
+        let skill_md = path.join("SKILL.md");
+        if !skill_md.is_file() {
+            continue;
+        }
+        let (name, description) = parse_skill_frontmatter(&skill_md, &folder_name);
+        out.push(SkillEntry {
+            tool,
+            tool_label,
+            dir_name: folder_name,
+            name,
+            description,
+            read_only: is_system,
+            path: path.display().to_string(),
+        });
+    }
+}
+
+fn parse_skill_frontmatter(path: &Path, fallback_name: &str) -> (String, Option<String>) {
+    let Ok(text) = fs::read_to_string(path) else {
+        return (fallback_name.to_owned(), None);
+    };
+    extract_frontmatter_fields(&text, fallback_name)
+}
+
+fn extract_frontmatter_fields(text: &str, fallback_name: &str) -> (String, Option<String>) {
+    let trimmed = text.trim_start_matches('\u{feff}');
+    let Some(rest) = trimmed
+        .strip_prefix("---\r\n")
+        .or_else(|| trimmed.strip_prefix("---\n"))
+    else {
+        return (fallback_name.to_owned(), None);
+    };
+    let Some((header, _)) = rest.split_once("\n---") else {
+        return (fallback_name.to_owned(), None);
+    };
+    let mut name = fallback_name.to_owned();
+    let mut description = None;
+    for line in header.lines() {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed.strip_prefix("name:") {
+            let cleaned = val.trim().trim_matches(['"', '\'']);
+            if !cleaned.is_empty() {
+                cleaned.clone_into(&mut name);
+            }
+        } else if let Some(val) = trimmed.strip_prefix("description:") {
+            let cleaned = val.trim().trim_matches(['"', '\'']);
+            if !cleaned.is_empty() {
+                description = Some(cleaned.to_owned());
+            }
+        }
+    }
+    (name, description)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillDetail {
+    pub tool: String,
+    pub dir_name: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub read_only: bool,
+    pub content: String,
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillSavePayload {
+    pub tool: String,
+    pub dir_name: String,
+    /// Full markdown content (if provided, written directly after checking frontmatter).
+    #[serde(default)]
+    pub content: Option<String>,
+    /// Optional structured overrides that update frontmatter while preserving unknown keys.
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillDistributePayload {
+    pub source_tool: String,
+    pub dir_name: String,
+    pub target_tools: Vec<String>,
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillDeletePayload {
+    pub tool: String,
+    pub dir_name: String,
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+pub(crate) fn read_skill_content(
+    roots: &ExtensionRoots,
+    tool: &str,
+    dir_name: &str,
+) -> Result<SkillDetail, ExtError> {
+    let base = tool_skills_dir(&roots.home, tool).ok_or(ExtError::UnsupportedTool)?;
+    if dir_name.is_empty()
+        || dir_name.contains("..")
+        || dir_name.contains('/')
+        || dir_name.contains('\\')
+    {
+        return Err(ExtError::InvalidName);
+    }
+    let skill_dir = base.join(dir_name);
+    ensure_not_symlink(&skill_dir)?;
+    let skill_md = skill_dir.join("SKILL.md");
+    ensure_not_symlink(&skill_md)?;
+    if !skill_md.is_file() {
+        return Err(ExtError::NotFound);
+    }
+    if base.exists() {
+        let base_canon = base.canonicalize().map_err(|_| ExtError::IoFailed)?;
+        ensure_within_root(&base_canon, &skill_md)?;
+    }
+    let content = fs::read_to_string(&skill_md).map_err(|_| ExtError::IoFailed)?;
+    let (name, description) = extract_frontmatter_fields(&content, dir_name);
+    Ok(SkillDetail {
+        tool: tool.to_owned(),
+        dir_name: dir_name.to_owned(),
+        name,
+        description,
+        read_only: dir_name.starts_with('.'),
+        content,
+        path: skill_md.display().to_string(),
+    })
+}
+
+/// Update `name` / `description` / body while preserving any existing custom frontmatter keys.
+fn merge_frontmatter_and_body(
+    existing: Option<&str>,
+    fallback_name: &str,
+    name_override: Option<&str>,
+    desc_override: Option<&str>,
+    body_override: Option<&str>,
+) -> String {
+    let mut header_lines: Vec<String> = Vec::new();
+    let mut existing_body = String::new();
+
+    if let Some(raw) = existing {
+        let trimmed = raw.trim_start_matches('\u{feff}');
+        if let Some(rest) = trimmed
+            .strip_prefix("---\r\n")
+            .or_else(|| trimmed.strip_prefix("---\n"))
+        {
+            if let Some((hdr, tail)) = rest.split_once("\n---") {
+                header_lines = hdr.lines().map(ToOwned::to_owned).collect();
+                tail.trim_start_matches('\r')
+                    .trim_start_matches('\n')
+                    .clone_into(&mut existing_body);
+            } else {
+                trimmed.clone_into(&mut existing_body);
+            }
+        } else {
+            trimmed.clone_into(&mut existing_body);
+        }
+    }
+
+    let upsert_key = |lines: &mut Vec<String>, key: &str, value: &str| {
+        let prefix = format!("{key}:");
+        let rendered = format!("{key}: {}", value.replace(['\r', '\n'], " ").trim());
+        if let Some(slot) = lines
+            .iter_mut()
+            .find(|l| l.trim_start().starts_with(&prefix))
+        {
+            *slot = rendered;
+        } else {
+            lines.push(rendered);
+        }
+    };
+
+    if let Some(name) = name_override.map(str::trim).filter(|s| !s.is_empty()) {
+        upsert_key(&mut header_lines, "name", name);
+    } else if !header_lines
+        .iter()
+        .any(|l| l.trim_start().starts_with("name:"))
+    {
+        upsert_key(&mut header_lines, "name", fallback_name);
+    }
+    if let Some(desc) = desc_override.map(str::trim) {
+        if !desc.is_empty() {
+            upsert_key(&mut header_lines, "description", desc);
+        }
+    }
+
+    let body = body_override.map_or(existing_body, ToOwned::to_owned);
+    let mut out = String::from("---\n");
+    for line in header_lines {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out.push_str("---\n\n");
+    out.push_str(body.trim_start_matches(['\r', '\n']));
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+pub(crate) fn save_skill(
+    roots: &ExtensionRoots,
+    payload: &SkillSavePayload,
+) -> Result<Value, ExtError> {
+    let dir_name = payload.dir_name.trim();
+    if !valid_skill_dir_name(dir_name) {
+        return Err(ExtError::InvalidName);
+    }
+    let base = tool_skills_dir(&roots.home, &payload.tool).ok_or(ExtError::UnsupportedTool)?;
+    fs::create_dir_all(&base).map_err(|_| ExtError::IoFailed)?;
+    ensure_not_symlink(&base)?;
+    let base_canon = base.canonicalize().map_err(|_| ExtError::IoFailed)?;
+
+    let skill_dir = base.join(dir_name);
+    ensure_not_symlink(&skill_dir)?;
+    fs::create_dir_all(&skill_dir).map_err(|_| ExtError::IoFailed)?;
+    ensure_within_root(&base_canon, &skill_dir)?;
+
+    let skill_md = skill_dir.join("SKILL.md");
+    ensure_not_symlink(&skill_md)?;
+    let existing = fs::read_to_string(&skill_md).ok();
+
+    let next_content = if let Some(raw) = payload.content.as_deref() {
+        raw.to_owned()
+    } else {
+        merge_frontmatter_and_body(
+            existing.as_deref(),
+            dir_name,
+            payload.name.as_deref(),
+            payload.description.as_deref(),
+            payload.body.as_deref(),
+        )
+    };
+    if next_content.len() > 512 * 1024 {
+        return Err(ExtError::InvalidSpec);
+    }
+
+    let backup = backup_file(
+        &roots.data_dir,
+        &format!("skill_{}", payload.tool),
+        &skill_md,
+    )?;
+    atomic_write_verified(&skill_md, &next_content, backup.as_deref(), |written| {
+        !written.is_empty()
+    })?;
+    let (name, description) = extract_frontmatter_fields(&next_content, dir_name);
+    Ok(json!({
+        "ok": true,
+        "tool": payload.tool,
+        "dirName": dir_name,
+        "name": name,
+        "description": description,
+        "path": skill_md.display().to_string(),
+    }))
+}
+
+fn copy_skill_dir_safe(src: &Path, dst: &Path) -> Result<(), ExtError> {
+    ensure_not_symlink(src)?;
+    fs::create_dir_all(dst).map_err(|_| ExtError::IoFailed)?;
+    ensure_not_symlink(dst)?;
+    let entries = fs::read_dir(src).map_err(|_| ExtError::IoFailed)?;
+    for entry in entries.flatten() {
+        let from = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            return Err(ExtError::SymlinkRejected);
+        }
+        let to = dst.join(entry.file_name());
+        if ft.is_dir() {
+            copy_skill_dir_safe(&from, &to)?;
+        } else if ft.is_file() {
+            fs::copy(&from, &to).map_err(|_| ExtError::IoFailed)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn distribute_skill(
+    roots: &ExtensionRoots,
+    payload: &SkillDistributePayload,
+) -> Result<Value, ExtError> {
+    let dir_name = payload.dir_name.trim();
+    if !valid_skill_dir_name(dir_name) {
+        return Err(ExtError::InvalidName);
+    }
+    let src_base =
+        tool_skills_dir(&roots.home, &payload.source_tool).ok_or(ExtError::UnsupportedTool)?;
+    let src_dir = src_base.join(dir_name);
+    ensure_not_symlink(&src_dir)?;
+    if !src_dir.join("SKILL.md").is_file() {
+        return Err(ExtError::NotFound);
+    }
+    let mut copied_to = Vec::new();
+    for target_tool in &payload.target_tools {
+        if target_tool == &payload.source_tool {
+            continue;
+        }
+        let dst_base =
+            tool_skills_dir(&roots.home, target_tool).ok_or(ExtError::UnsupportedTool)?;
+        fs::create_dir_all(&dst_base).map_err(|_| ExtError::IoFailed)?;
+        ensure_not_symlink(&dst_base)?;
+        let dst_canon = dst_base.canonicalize().map_err(|_| ExtError::IoFailed)?;
+        let dst_dir = dst_base.join(dir_name);
+        ensure_not_symlink(&dst_dir)?;
+        if dst_dir.exists() {
+            if !payload.overwrite {
+                return Err(ExtError::Conflict);
+            }
+            ensure_within_root(&dst_canon, &dst_dir)?;
+            let _ = backup_file(
+                &roots.data_dir,
+                &format!("skill_{target_tool}"),
+                &dst_dir.join("SKILL.md"),
+            )?;
+        }
+        copy_skill_dir_safe(&src_dir, &dst_dir)?;
+        ensure_within_root(&dst_canon, &dst_dir)?;
+        copied_to.push(target_tool.clone());
+    }
+    Ok(json!({
+        "ok": true,
+        "dirName": dir_name,
+        "sourceTool": payload.source_tool,
+        "copiedTo": copied_to,
+    }))
+}
+
+pub(crate) fn delete_skill(
+    roots: &ExtensionRoots,
+    payload: &SkillDeletePayload,
+) -> Result<Value, ExtError> {
+    let dir_name = payload.dir_name.trim();
+    if !valid_skill_dir_name(dir_name) {
+        return Err(ExtError::InvalidName);
+    }
+    let base = tool_skills_dir(&roots.home, &payload.tool).ok_or(ExtError::UnsupportedTool)?;
+    if !base.exists() {
+        return Err(ExtError::NotFound);
+    }
+    let base_canon = base.canonicalize().map_err(|_| ExtError::IoFailed)?;
+    let skill_dir = base.join(dir_name);
+    ensure_not_symlink(&skill_dir)?;
+    if !skill_dir.is_dir() {
+        return Err(ExtError::NotFound);
+    }
+    ensure_within_root(&base_canon, &skill_dir)?;
+    let _ = backup_file(
+        &roots.data_dir,
+        &format!("skill_del_{}", payload.tool),
+        &skill_dir.join("SKILL.md"),
+    )?;
+    fs::remove_dir_all(&skill_dir).map_err(|_| ExtError::IoFailed)?;
+    Ok(json!({
+        "ok": true,
+        "tool": payload.tool,
+        "dirName": dir_name,
+        "deleted": true,
+    }))
+}

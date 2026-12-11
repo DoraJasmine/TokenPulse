@@ -344,27 +344,69 @@ export interface SessionPreviewResponse {
   reason: string | null;
 }
 
+export interface ToolExtensionCapabilities {
+  id: string;
+  label: string;
+  mcpWritable: boolean;
+  mcpFormat: "json" | "toml" | string;
+  mcpTransports: string[];
+  mcpConfigPath: string;
+  skillsWritable: boolean;
+  skillsDir: string;
+  installed: boolean;
+}
+
 export interface McpServerEntry {
   tool: string;
   toolLabel: string;
   name: string;
+  scope?: "global" | "project" | string;
+  projectPath?: string | null;
   transport: string;
   target: string;
   args: string[];
   envKeys: string[];
+  headerKeys?: string[];
   disabled: boolean;
+  writable?: boolean;
   sourceFile: string;
+}
+
+export interface McpHealthResult {
+  ok: boolean;
+  verified: boolean;
+  transport: string;
+  latencyMs: number;
+  serverName: string | null;
+  serverVersion: string | null;
+  toolCount: number | null;
+  httpStatus: number | null;
+  detail: string;
 }
 
 export interface SkillEntry {
   tool: string;
   toolLabel: string;
+  dirName?: string;
   name: string;
   description: string | null;
+  readOnly?: boolean;
+  path: string;
+}
+
+export interface SkillDetail {
+  tool: string;
+  dirName: string;
+  name: string;
+  description: string | null;
+  readOnly: boolean;
+  content: string;
   path: string;
 }
 
 export interface ExtensionsInventory {
   mcpServers: McpServerEntry[];
   skills: SkillEntry[];
+  tools?: ToolExtensionCapabilities[];
+  authorizedProjects?: string[];
 }

@@ -1,0 +1,498 @@
+//! Local MCP server & Skills discovery, format-preserving atomic writes,
+//! pre-write backups with rollback, real MCP JSON-RPC health checks, and Skills CRUD/distribution.
+
+mod health;
+pub(crate) mod mcp;
+pub(crate) mod skills;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::Json;
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::routes::AppState;
+
+const MAX_BACKUPS_RETAINED: usize = 40;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtError {
+    ReadOnly,
+    ConfirmationRequired,
+    UnsupportedTool,
+    UnsupportedTransport,
+    InvalidName,
+    InvalidSpec,
+    UnauthorizedProject,
+    PathEscape,
+    SymlinkRejected,
+    NotFound,
+    Conflict,
+    ParseFailed,
+    IoFailed,
+}
+
+impl ExtError {
+    pub const fn status(self) -> StatusCode {
+        match self {
+            Self::ReadOnly | Self::UnauthorizedProject => StatusCode::FORBIDDEN,
+            Self::ConfirmationRequired
+            | Self::UnsupportedTool
+            | Self::UnsupportedTransport
+            | Self::InvalidName
+            | Self::InvalidSpec
+            | Self::PathEscape
+            | Self::SymlinkRejected => StatusCode::BAD_REQUEST,
+            Self::NotFound => StatusCode::NOT_FOUND,
+            Self::Conflict => StatusCode::CONFLICT,
+            Self::ParseFailed => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::IoFailed => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::ConfirmationRequired => "confirmation_required",
+            Self::UnsupportedTool => "unsupported_tool",
+            Self::UnsupportedTransport => "unsupported_transport",
+            Self::InvalidName => "invalid_name",
+            Self::InvalidSpec => "invalid_spec",
+            Self::UnauthorizedProject => "unauthorized_project",
+            Self::PathEscape => "path_escape",
+            Self::SymlinkRejected => "symlink_rejected",
+            Self::NotFound => "not_found",
+            Self::Conflict => "conflict",
+            Self::ParseFailed => "parse_failed",
+            Self::IoFailed => "io_error",
+        }
+    }
+}
+
+impl fmt::Display for ExtError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for ExtError {}
+
+fn into_response<T: Serialize>(result: Result<T, ExtError>) -> Response {
+    match result {
+        Ok(body) => Json(body).into_response(),
+        Err(err) => (err.status(), Json(json!({ "error": err.code() }))).into_response(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolExtensionCapabilities {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub mcp_writable: bool,
+    pub mcp_format: &'static str,
+    pub mcp_transports: Vec<&'static str>,
+    pub mcp_config_path: String,
+    pub skills_writable: bool,
+    pub skills_dir: String,
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerEntry {
+    pub tool: &'static str,
+    pub tool_label: &'static str,
+    pub name: String,
+    pub scope: &'static str,
+    pub project_path: Option<String>,
+    pub transport: &'static str,
+    pub target: String,
+    pub args: Vec<String>,
+    pub env_keys: Vec<String>,
+    pub header_keys: Vec<String>,
+    pub disabled: bool,
+    pub writable: bool,
+    pub source_file: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillEntry {
+    pub tool: &'static str,
+    pub tool_label: &'static str,
+    pub dir_name: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub read_only: bool,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionsInventory {
+    pub mcp_servers: Vec<McpServerEntry>,
+    pub skills: Vec<SkillEntry>,
+    pub tools: Vec<ToolExtensionCapabilities>,
+    pub authorized_projects: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ExtensionRoots {
+    pub home: PathBuf,
+    pub data_dir: PathBuf,
+    pub authorized_projects: BTreeSet<PathBuf>,
+}
+
+impl ExtensionRoots {
+    #[cfg(test)]
+    pub fn from_home(home: PathBuf, data_dir: PathBuf) -> Self {
+        Self {
+            home,
+            data_dir,
+            authorized_projects: BTreeSet::new(),
+        }
+    }
+
+    pub fn from_state(state: &AppState) -> Result<Self, ExtError> {
+        let home = dirs::home_dir().ok_or(ExtError::NotFound)?;
+        let data_dir = state.usage.snapshot().data_dir;
+        let mut authorized_projects = BTreeSet::new();
+        if let Ok(summary) = state
+            .usage
+            .query()
+            .summary(&crate::usage_query::UsageQuery::default())
+        {
+            if let Some(arr) = summary.get("workspaces").and_then(Value::as_array) {
+                for row in arr {
+                    if let Some(key) = row.get("workspaceKey").and_then(Value::as_str) {
+                        if !key.is_empty() && key != "__unknown__" {
+                            let p = PathBuf::from(key);
+                            if p.is_dir() {
+                                if let Ok(canon) = p.canonicalize() {
+                                    authorized_projects.insert(canon);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            home,
+            data_dir,
+            authorized_projects,
+        })
+    }
+
+    pub fn authorize_project(&self, raw: &str) -> Result<PathBuf, ExtError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.contains("..") {
+            return Err(ExtError::UnauthorizedProject);
+        }
+        let path = PathBuf::from(trimmed);
+        ensure_not_symlink(&path)?;
+        let canon = path
+            .canonicalize()
+            .map_err(|_| ExtError::UnauthorizedProject)?;
+        if !canon.is_dir() {
+            return Err(ExtError::UnauthorizedProject);
+        }
+        if self.authorized_projects.contains(&canon) {
+            Ok(canon)
+        } else {
+            Err(ExtError::UnauthorizedProject)
+        }
+    }
+}
+
+pub(crate) fn ensure_not_symlink(path: &Path) -> Result<(), ExtError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(ExtError::SymlinkRejected),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(ExtError::IoFailed),
+    }
+}
+
+pub(crate) fn ensure_within_root(root_canon: &Path, target: &Path) -> Result<(), ExtError> {
+    let probe = if target.exists() {
+        target.canonicalize().map_err(|_| ExtError::IoFailed)?
+    } else if let Some(parent) = target.parent() {
+        if parent.exists() {
+            parent.canonicalize().map_err(|_| ExtError::IoFailed)?
+        } else {
+            return Ok(());
+        }
+    } else {
+        return Err(ExtError::PathEscape);
+    };
+    if probe == root_canon || probe.starts_with(root_canon) {
+        Ok(())
+    } else {
+        Err(ExtError::PathEscape)
+    }
+}
+
+/// Create a timestamped backup under `<data_dir>/backups/extensions/` and prune old backups.
+pub(crate) fn backup_file(
+    data_dir: &Path,
+    tool: &str,
+    source: &Path,
+) -> Result<Option<PathBuf>, ExtError> {
+    if !source.exists() {
+        return Ok(None);
+    }
+    ensure_not_symlink(source)?;
+    let backup_dir = data_dir.join("backups").join("extensions");
+    fs::create_dir_all(&backup_dir).map_err(|_| ExtError::IoFailed)?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let fname = source
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("config");
+    let dest = backup_dir.join(format!("{stamp}_{tool}_{fname}"));
+    fs::copy(source, &dest).map_err(|_| ExtError::IoFailed)?;
+    prune_backups(&backup_dir);
+    Ok(Some(dest))
+}
+
+fn prune_backups(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|ft| ft.is_file()))
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .collect();
+    if files.len() <= MAX_BACKUPS_RETAINED {
+        return;
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let remove_count = files.len().saturating_sub(MAX_BACKUPS_RETAINED);
+    for (_, path) in files.into_iter().take(remove_count) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Atomic temp-write + rename + read-back verification, rolling back from `backup` on failure.
+pub(crate) fn atomic_write_verified<F>(
+    target: &Path,
+    contents: &str,
+    backup: Option<&Path>,
+    verify: F,
+) -> Result<(), ExtError>
+where
+    F: FnOnce(&str) -> bool,
+{
+    ensure_not_symlink(target)?;
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|_| ExtError::IoFailed)?;
+        ensure_not_symlink(parent)?;
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = target.with_file_name(format!(
+        ".{}.{stamp}.tmp",
+        target
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("config")
+    ));
+    if fs::write(&tmp, contents).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return Err(ExtError::IoFailed);
+    }
+    if fs::rename(&tmp, target).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return Err(ExtError::IoFailed);
+    }
+    let read_ok = fs::read_to_string(target).is_ok_and(|text| verify(&text));
+    if !read_ok {
+        if let Some(bak) = backup {
+            let _ = fs::copy(bak, target);
+        }
+        return Err(ExtError::ParseFailed);
+    }
+    Ok(())
+}
+
+pub(crate) fn scan_with_roots(roots: &ExtensionRoots) -> ExtensionsInventory {
+    let mcp_servers = mcp::scan_all(roots);
+    let skill_entries = skills::scan_all(roots);
+    let tools = mcp::tool_capabilities(roots);
+    let authorized_projects = roots
+        .authorized_projects
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    ExtensionsInventory {
+        mcp_servers,
+        skills: skill_entries,
+        tools,
+        authorized_projects,
+    }
+}
+
+pub async fn extensions_get(State(state): State<Arc<AppState>>) -> Response {
+    let result = tokio::task::spawn_blocking(move || {
+        let roots = ExtensionRoots::from_state(&state)?;
+        Ok(scan_with_roots(&roots))
+    })
+    .await
+    .unwrap_or(Err(ExtError::IoFailed));
+    into_response(result)
+}
+
+pub async fn mcp_upsert_post(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<mcp::McpUpsertPayload>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return into_response::<Value>(Err(ExtError::ReadOnly));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let roots = ExtensionRoots::from_state(&state)?;
+        mcp::upsert_server(&roots, &payload)
+    })
+    .await
+    .unwrap_or(Err(ExtError::IoFailed));
+    into_response(result)
+}
+
+pub async fn mcp_toggle_post(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<mcp::McpTogglePayload>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return into_response::<Value>(Err(ExtError::ReadOnly));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let roots = ExtensionRoots::from_state(&state)?;
+        mcp::toggle_server(&roots, &payload)
+    })
+    .await
+    .unwrap_or(Err(ExtError::IoFailed));
+    into_response(result)
+}
+
+pub async fn mcp_delete_post(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<mcp::McpDeletePayload>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return into_response::<Value>(Err(ExtError::ReadOnly));
+    }
+    if !payload.confirm {
+        return into_response::<Value>(Err(ExtError::ConfirmationRequired));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let roots = ExtensionRoots::from_state(&state)?;
+        mcp::delete_server(&roots, &payload)
+    })
+    .await
+    .unwrap_or(Err(ExtError::IoFailed));
+    into_response(result)
+}
+
+pub async fn mcp_health_post(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<health::McpHealthPayload>,
+) -> Response {
+    let roots = match tokio::task::spawn_blocking(move || ExtensionRoots::from_state(&state))
+        .await
+        .unwrap_or(Err(ExtError::IoFailed))
+    {
+        Ok(r) => r,
+        Err(e) => return into_response::<Value>(Err(e)),
+    };
+    let result = health::probe_local_server(&roots, &payload).await;
+    into_response(result)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillReadQuery {
+    pub tool: String,
+    pub dir_name: String,
+}
+
+pub async fn skill_read_get(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<SkillReadQuery>,
+) -> Response {
+    let result = tokio::task::spawn_blocking(move || {
+        let roots = ExtensionRoots::from_state(&state)?;
+        skills::read_skill_content(&roots, &query.tool, &query.dir_name)
+    })
+    .await
+    .unwrap_or(Err(ExtError::IoFailed));
+    into_response(result)
+}
+
+pub async fn skill_save_post(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<skills::SkillSavePayload>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return into_response::<Value>(Err(ExtError::ReadOnly));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let roots = ExtensionRoots::from_state(&state)?;
+        skills::save_skill(&roots, &payload)
+    })
+    .await
+    .unwrap_or(Err(ExtError::IoFailed));
+    into_response(result)
+}
+
+pub async fn skill_distribute_post(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<skills::SkillDistributePayload>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return into_response::<Value>(Err(ExtError::ReadOnly));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let roots = ExtensionRoots::from_state(&state)?;
+        skills::distribute_skill(&roots, &payload)
+    })
+    .await
+    .unwrap_or(Err(ExtError::IoFailed));
+    into_response(result)
+}
+
+pub async fn skill_delete_post(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<skills::SkillDeletePayload>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return into_response::<Value>(Err(ExtError::ReadOnly));
+    }
+    if !payload.confirm {
+        return into_response::<Value>(Err(ExtError::ConfirmationRequired));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let roots = ExtensionRoots::from_state(&state)?;
+        skills::delete_skill(&roots, &payload)
+    })
+    .await
+    .unwrap_or(Err(ExtError::IoFailed));
+    into_response(result)
+}

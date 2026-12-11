@@ -633,15 +633,6 @@ pub(super) async fn session_preview(
     blocking(move || query.session_preview(&params)).await
 }
 
-pub(super) async fn extensions_get() -> Response {
-    blocking(move || {
-        Ok(serde_json::to_value(
-            super::extensions::scan_local_extensions(),
-        )?)
-    })
-    .await
-}
-
 pub(super) async fn wsl_distros_get(State(state): State<Arc<super::routes::AppState>>) -> Response {
     let snap = state.usage.snapshot();
     let usage = state.usage.clone();

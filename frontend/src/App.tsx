@@ -334,6 +334,7 @@ export function App() {
           />
         ) : route.tab === "extensions" ? (
           <ExtensionsPage
+            readOnly={Boolean(meta?.readOnly)}
             initialSection={route.extensionsSection ?? "mcp"}
             onSectionChange={(section) =>
               setRoute((prev) => ({ ...prev, extensionsSection: section }))

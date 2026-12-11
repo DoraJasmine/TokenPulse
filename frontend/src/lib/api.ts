@@ -5,11 +5,13 @@ import type {
   EventConnectionState,
   ExtensionsInventory,
   HealthResponse,
+  McpHealthResult,
   RecordsPageResponse,
   SavePricingPayload,
   SessionListResponse,
   SessionPreviewResponse,
   SettingsResponse,
+  SkillDetail,
   SourceRootInfo,
   ThemeMode,
   UsageFilterParams,
@@ -270,6 +272,114 @@ export function deleteKimiWorkspace(payload: {
 
 export function fetchExtensions(signal?: AbortSignal): Promise<ExtensionsInventory> {
   return fetchJson<ExtensionsInventory>("/api/extensions", { signal });
+}
+
+export function upsertMcpServer(payload: {
+  tool: string;
+  name: string;
+  scope?: "global" | "project";
+  projectPath?: string;
+  transport: string;
+  target: string;
+  args?: string[];
+  env?: Record<string, string>;
+  preserveEnvKeys?: string[];
+  headers?: Record<string, string>;
+  preserveHeaderKeys?: string[];
+  disabled?: boolean;
+}): Promise<{ ok: boolean; tool: string; name: string }> {
+  return fetchJson("/api/extensions/mcp/upsert", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function toggleMcpServer(payload: {
+  tool: string;
+  name: string;
+  scope?: string;
+  projectPath?: string | null;
+  disabled: boolean;
+}): Promise<{ ok: boolean; disabled: boolean }> {
+  return fetchJson("/api/extensions/mcp/toggle", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteMcpServer(payload: {
+  tool: string;
+  name: string;
+  scope?: string;
+  projectPath?: string | null;
+  confirm: true;
+}): Promise<{ ok: boolean; deleted: boolean }> {
+  return fetchJson("/api/extensions/mcp/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function probeMcpHealth(payload: {
+  tool: string;
+  name: string;
+  scope?: string;
+  projectPath?: string | null;
+  timeoutMs?: number;
+}): Promise<McpHealthResult> {
+  return fetchJson<McpHealthResult>("/api/extensions/mcp/health", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchSkillContent(tool: string, dirName: string): Promise<SkillDetail> {
+  const sp = new URLSearchParams({ tool, dirName });
+  return fetchJson<SkillDetail>(`/api/extensions/skills/content?${sp.toString()}`);
+}
+
+export function saveSkill(payload: {
+  tool: string;
+  dirName: string;
+  content?: string;
+  name?: string;
+  description?: string;
+  body?: string;
+}): Promise<{ ok: boolean; tool: string; dirName: string }> {
+  return fetchJson("/api/extensions/skills/save", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function distributeSkill(payload: {
+  sourceTool: string;
+  dirName: string;
+  targetTools: string[];
+  overwrite?: boolean;
+}): Promise<{ ok: boolean; copiedTo: string[] }> {
+  return fetchJson("/api/extensions/skills/distribute", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteSkill(payload: {
+  tool: string;
+  dirName: string;
+  confirm: true;
+}): Promise<{ ok: boolean; deleted: boolean }> {
+  return fetchJson("/api/extensions/skills/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }
 
 export function isToolHiddenForDevice(
