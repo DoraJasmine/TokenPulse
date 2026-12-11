@@ -93,6 +93,7 @@ pub(super) struct SettingsSnapshot {
 pub(super) struct UsageState {
     query: LocalUsage,
     status: watch::Sender<Status>,
+    events_tx: tokio::sync::broadcast::Sender<(&'static str, String)>,
     cmd_tx: Option<async_mpsc::UnboundedSender<WorkerCommand>>,
     settings: Arc<RwLock<SettingsSnapshot>>,
     legacy: bool,
@@ -127,6 +128,7 @@ impl UsageState {
             source_roots,
             path_settings: options.path_settings.clone(),
         }));
+        let (events_tx, _) = tokio::sync::broadcast::channel(64);
         if let Some(path) = options.legacy_db {
             let reader = Reader::legacy(path)
                 .context("could not open the legacy usage database read-only")?;
@@ -140,6 +142,7 @@ impl UsageState {
                         cache,
                     ),
                     status,
+                    events_tx,
                     cmd_tx: None,
                     settings,
                     legacy: true,
@@ -168,6 +171,7 @@ impl UsageState {
                     cache,
                 ),
                 status,
+                events_tx,
                 cmd_tx: Some(cmd_tx),
                 settings,
                 legacy: false,
@@ -184,6 +188,14 @@ impl UsageState {
         self.status.subscribe()
     }
 
+    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<(&'static str, String)> {
+        self.events_tx.subscribe()
+    }
+
+    pub(crate) fn emit_event(&self, event: &'static str, payload: String) {
+        let _ = self.events_tx.send((event, payload));
+    }
+
     pub fn sender(&self) -> watch::Sender<Status> {
         self.status.clone()
     }
@@ -191,12 +203,14 @@ impl UsageState {
     pub(super) fn sync_updated(&self) {
         self.refresh_wsl_sources_if_needed();
         self.query.invalidate_cache();
+        let rev = format!(
+            "sync:{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        );
         self.status.send_modify(|status| {
-            status.revision = format!(
-                "sync:{}",
-                Utc::now().timestamp_nanos_opt().unwrap_or_default()
-            );
+            status.revision.clone_from(&rev);
         });
+        self.emit_event("sync-updated", json!({ "revision": rev }).to_string());
     }
 
     pub(super) fn refresh_wsl_sources_if_needed(&self) {

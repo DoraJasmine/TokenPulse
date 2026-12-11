@@ -145,6 +145,10 @@ pub(super) fn router(
             post(extensions::skill_distribute_post),
         )
         .route(
+            "/api/extensions/skills/import",
+            post(extensions::skill_import_post),
+        )
+        .route(
             "/api/extensions/skills/delete",
             post(extensions::skill_delete_post),
         )
@@ -369,8 +373,23 @@ async fn events(
             }
         },
     );
+    let fine_events = stream::unfold(state.usage.subscribe_events(), |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok((name, data)) => {
+                    let event = Event::default().event(name).data(data);
+                    return Some((Ok(event), rx));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
     let stream = stream::iter([Ok(hello)])
-        .chain(stream::select(changed, sync_progress))
+        .chain(stream::select(
+            stream::select(changed, sync_progress),
+            fine_events,
+        ))
         .take_until(state.shutdown.clone().cancelled_owned());
 
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(25)))

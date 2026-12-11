@@ -194,7 +194,7 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
     if (busy) return;
     const controller = new AbortController();
     let timer: number | undefined;
-    async function poll() {
+    async function loadSyncStatus() {
       try {
         const result = await fetchJson<SyncStatus>("/api/sync", { signal: controller.signal });
         if (controller.signal.aborted) return;
@@ -207,18 +207,43 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
         const previous = lastResult.current;
         lastResult.current = signature;
         if (previous !== null && previous !== signature) onChangedRef.current();
+        window.clearTimeout(timer);
+        if (result.running) {
+          timer = window.setTimeout(() => void loadSyncStatus(), 15_000);
+        }
       } catch (error) {
         if (!controller.signal.aborted) {
           setLoadError(error instanceof Error ? formatError(error.message) : "未知错误");
         }
-      } finally {
-        if (!controller.signal.aborted) timer = window.setTimeout(() => void poll(), 2000);
       }
     }
-    void poll();
+    const onSse = (event: Event) => {
+      const detail = (event as CustomEvent<{ type?: string; data?: { stage?: string | null } }>)
+        .detail;
+      if (detail?.type === "sync-updated") {
+        void loadSyncStatus();
+      } else if (detail?.type === "sync-progress") {
+        const stage = detail.data?.stage ?? null;
+        setStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                running: stage != null && stage !== "",
+                stage,
+              }
+            : prev,
+        );
+        if (!stage) {
+          void loadSyncStatus();
+        }
+      }
+    };
+    void loadSyncStatus();
+    window.addEventListener("dm:sse", onSse);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
+      window.removeEventListener("dm:sse", onSse);
     };
   }, [busy]);
 

@@ -383,12 +383,16 @@ pub async fn mcp_toggle_post(
     if state.usage.is_legacy() {
         return into_response::<Value>(Err(ExtError::ReadOnly));
     }
+    let usage = state.usage.clone();
     let result = tokio::task::spawn_blocking(move || {
         let roots = ExtensionRoots::from_state(&state)?;
         mcp::toggle_server(&roots, &payload)
     })
     .await
     .unwrap_or(Err(ExtError::IoFailed));
+    if result.is_ok() {
+        usage.emit_event("extensions-updated", json!({ "kind": "mcp" }).to_string());
+    }
     into_response(result)
 }
 
@@ -402,12 +406,16 @@ pub async fn mcp_delete_post(
     if !payload.confirm {
         return into_response::<Value>(Err(ExtError::ConfirmationRequired));
     }
+    let usage = state.usage.clone();
     let result = tokio::task::spawn_blocking(move || {
         let roots = ExtensionRoots::from_state(&state)?;
         mcp::delete_server(&roots, &payload)
     })
     .await
     .unwrap_or(Err(ExtError::IoFailed));
+    if result.is_ok() {
+        usage.emit_event("extensions-updated", json!({ "kind": "mcp" }).to_string());
+    }
     into_response(result)
 }
 
@@ -453,12 +461,19 @@ pub async fn skill_save_post(
     if state.usage.is_legacy() {
         return into_response::<Value>(Err(ExtError::ReadOnly));
     }
+    let usage = state.usage.clone();
     let result = tokio::task::spawn_blocking(move || {
         let roots = ExtensionRoots::from_state(&state)?;
         skills::save_skill(&roots, &payload)
     })
     .await
     .unwrap_or(Err(ExtError::IoFailed));
+    if result.is_ok() {
+        usage.emit_event(
+            "extensions-updated",
+            json!({ "kind": "skills" }).to_string(),
+        );
+    }
     into_response(result)
 }
 
@@ -469,12 +484,42 @@ pub async fn skill_distribute_post(
     if state.usage.is_legacy() {
         return into_response::<Value>(Err(ExtError::ReadOnly));
     }
+    let usage = state.usage.clone();
     let result = tokio::task::spawn_blocking(move || {
         let roots = ExtensionRoots::from_state(&state)?;
         skills::distribute_skill(&roots, &payload)
     })
     .await
     .unwrap_or(Err(ExtError::IoFailed));
+    if result.is_ok() {
+        usage.emit_event(
+            "extensions-updated",
+            json!({ "kind": "skills" }).to_string(),
+        );
+    }
+    into_response(result)
+}
+
+pub async fn skill_import_post(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<skills::SkillImportPayload>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return into_response::<Value>(Err(ExtError::ReadOnly));
+    }
+    let usage = state.usage.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let roots = ExtensionRoots::from_state(&state)?;
+        skills::import_skill_dir(&roots, &payload)
+    })
+    .await
+    .unwrap_or(Err(ExtError::IoFailed));
+    if result.is_ok() {
+        usage.emit_event(
+            "extensions-updated",
+            json!({ "kind": "skills" }).to_string(),
+        );
+    }
     into_response(result)
 }
 
@@ -488,11 +533,18 @@ pub async fn skill_delete_post(
     if !payload.confirm {
         return into_response::<Value>(Err(ExtError::ConfirmationRequired));
     }
+    let usage = state.usage.clone();
     let result = tokio::task::spawn_blocking(move || {
         let roots = ExtensionRoots::from_state(&state)?;
         skills::delete_skill(&roots, &payload)
     })
     .await
     .unwrap_or(Err(ExtError::IoFailed));
+    if result.is_ok() {
+        usage.emit_event(
+            "extensions-updated",
+            json!({ "kind": "skills" }).to_string(),
+        );
+    }
     into_response(result)
 }

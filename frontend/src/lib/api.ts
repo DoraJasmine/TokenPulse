@@ -388,6 +388,19 @@ export function distributeSkill(payload: {
   });
 }
 
+export function importSkillFromDir(payload: {
+  sourcePath: string;
+  targetTool?: string;
+  dirName?: string;
+  overwrite?: boolean;
+}): Promise<{ ok: boolean; tool: string; dirName: string; name: string; path: string }> {
+  return fetchJson("/api/extensions/skills/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
 export function deleteSkill(payload: {
   tool: string;
   dirName: string;
@@ -494,6 +507,26 @@ export function useLiveEvents(): {
       setEventState("connected");
       applyRevision(event as MessageEvent<string>);
     });
+    for (const evtName of [
+      "sync-progress",
+      "sync-updated",
+      "extensions-updated",
+      "config-updated",
+      "quota-updated",
+    ] as const) {
+      stream.addEventListener(evtName, (event) => {
+        setEventState("connected");
+        let detailData: unknown = null;
+        try {
+          detailData = JSON.parse((event as MessageEvent<string>).data);
+        } catch {
+          detailData = (event as MessageEvent<string>).data;
+        }
+        window.dispatchEvent(
+          new CustomEvent("dm:sse", { detail: { type: evtName, data: detailData } }),
+        );
+      });
+    }
     stream.addEventListener("error", () => {
       setEventState("reconnecting");
     });
