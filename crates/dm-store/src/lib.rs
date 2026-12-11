@@ -1236,6 +1236,7 @@ pub struct Filter {
     pub workspace: Vec<String>,
     pub model: Vec<String>,
     pub resolved: Vec<String>,
+    pub local_device: Vec<String>,
     pub start: Option<String>,
     pub end: Option<String>,
     pub from: Option<i64>,
@@ -1260,6 +1261,20 @@ impl Filter {
             (resolved_column, &self.resolved),
         ] {
             append_list(&mut clause, &mut values, column, choices);
+        }
+        if !self.local_device.is_empty() {
+            let placeholders = vec!["?"; self.local_device.len()].join(",");
+            let _ = write!(
+                clause,
+                " AND (COALESCE(device, 'local') IN ({placeholders}) OR (device IS NULL AND 'local' IN ({placeholders})))"
+            );
+            values.extend(
+                self.local_device
+                    .iter()
+                    .chain(&self.local_device)
+                    .cloned()
+                    .map(Value::from),
+            );
         }
         if !self.model.is_empty() {
             let placeholders = vec!["?"; self.model.len()].join(",");

@@ -535,6 +535,7 @@ impl Collector {
             } else {
                 serde_json::to_vec(&(prepared_identity, scopes))?
             },
+            &self.locations.device_ids,
         ))?)
     }
 
@@ -972,7 +973,8 @@ impl Collector {
         let mut seen = HashSet::new();
         let mut rows = Vec::with_capacity(parsed.records.len());
         let base_seq = parsed.record_base_seq;
-        for (offset, (signature, record)) in parsed.records.into_iter().enumerate() {
+        let device = self.locations.device_for_path(path);
+        for (offset, (signature, mut record)) in parsed.records.into_iter().enumerate() {
             let global_seq = base_seq + offset;
             let row_key = usage_key(key, global_seq, signature.as_ref(), &record);
             if signature.is_none() || seen.insert(row_key.clone()) {
@@ -986,6 +988,9 @@ impl Collector {
                         })
                     })
                     .map(Arc::clone);
+                if let Some(device) = device.clone() {
+                    record.metadata.device = Some(device);
+                }
                 rows.push(UsageRow {
                     key: row_key,
                     record,

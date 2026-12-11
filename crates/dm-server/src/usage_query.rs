@@ -106,16 +106,24 @@ impl UsageQuery {
             start = Some(start.map_or(day, |start| start.max(day)));
             end = Some(end.map_or(day, |end| end.min(day)));
         }
+        let devices = list(self.device.as_deref());
+        let local_device = devices
+            .iter()
+            .filter(|device| device.as_str() != "local")
+            .cloned()
+            .collect();
         let tool = list(self.tool.as_deref());
-        let empty = self
-            .tool
-            .as_deref()
-            .is_some_and(|value| value != "all" && tool.is_empty());
+        let empty = (!devices.is_empty() && !devices.iter().any(|value| value == "local"))
+            || self
+                .tool
+                .as_deref()
+                .is_some_and(|value| value != "all" && tool.is_empty());
         Ok(Filter {
             tool,
             workspace: list(self.workspace.as_deref()),
             model: list(self.model.as_deref()),
             resolved: list(self.resolved.as_deref()),
+            local_device,
             start: start.map(|day| day.to_string()),
             end: end.map(|day| day.to_string()),
             from,
@@ -268,6 +276,19 @@ impl LocalUsage {
         let mut devices = vec![json!({"id": "local", "label": "Local"})];
         if let Some(peer_view) = self.peer_view(None) {
             devices.extend(peer_view.devices());
+        }
+        if let Some(dir) = self.data_dir.as_deref() {
+            if let Ok(app) = crate::app_settings::AppSettings::load_from_dir(dir) {
+                if app.include_wsl.unwrap_or(false) {
+                    for name in crate::usage_paths::probe_wsl_distros() {
+                        let id = crate::usage_paths::wsl_device_id(std::path::Path::new(&format!(
+                            r"\\wsl.localhost\{}",
+                            name.name
+                        )));
+                        devices.push(json!({"id": id, "label": format!("WSL · {}", name.name), "kind": "wsl", "available": name.reachable}));
+                    }
+                }
+            }
         }
         devices
     }
@@ -1048,6 +1069,33 @@ mod tests {
         assert_eq!(rolling.start, None);
         assert_eq!(rolling.from, Some(now.timestamp_millis() - 86_400_000));
         assert_eq!(rolling.to, Some(now.timestamp_millis()));
+        Ok(())
+    }
+
+    #[test]
+    fn device_scope_filters_local_rows_without_selecting_peer_ids() -> Result<()> {
+        let now = Local::now();
+        let wsl = UsageQuery {
+            device: Some("wsl:Ubuntu:fixture".into()),
+            ..UsageQuery::default()
+        };
+        let filter = wsl.filter_at(now)?;
+        assert_eq!(filter.local_device, vec!["wsl:Ubuntu:fixture"]);
+        assert!(!wsl.includes_local());
+        let both = UsageQuery {
+            device: Some("local,wsl:Ubuntu:fixture".into()),
+            ..UsageQuery::default()
+        };
+        assert_eq!(
+            both.filter_at(now)?.local_device,
+            vec!["wsl:Ubuntu:fixture"]
+        );
+        assert!(both.includes_local());
+        let all = UsageQuery {
+            device: Some("all".into()),
+            ..UsageQuery::default()
+        };
+        assert_eq!(all.filter_at(now)?.local_device, Vec::<String>::new());
         Ok(())
     }
 

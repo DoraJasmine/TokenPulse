@@ -69,6 +69,8 @@ pub(super) enum PreparedParser {
 pub struct Locations {
     pub homes: Vec<PathBuf>,
     pub account_cache: Option<PathBuf>,
+    /// Stable device id per root; empty/missing entries preserve the legacy local scope.
+    pub device_ids: Vec<String>,
 }
 
 impl Locations {
@@ -77,10 +79,26 @@ impl Locations {
         Self {
             homes: vec![home],
             account_cache: None,
+            device_ids: vec![String::new()],
         }
     }
 
-    pub(super) fn identity(&self) -> (Vec<&[u8]>, Option<&[u8]>) {
+    /// Resolve a discovered file to its configured device, preserving account cache scope.
+    pub(super) fn device_for_path(&self, path: &Path) -> Option<String> {
+        if self.account_cache.as_deref() == Some(path) {
+            return None;
+        }
+        self.homes
+            .iter()
+            .enumerate()
+            .filter(|(_, home)| path.starts_with(home))
+            .max_by_key(|(_, home)| home.as_os_str().len())
+            .and_then(|(index, _)| self.device_ids.get(index))
+            .filter(|id| !id.is_empty())
+            .cloned()
+    }
+
+    pub(super) fn identity(&self) -> (Vec<&[u8]>, Vec<u8>, &[String]) {
         (
             self.homes
                 .iter()
@@ -88,7 +106,10 @@ impl Locations {
                 .collect(),
             self.account_cache
                 .as_ref()
-                .map(|path| path.as_os_str().as_encoded_bytes()),
+                .map(|path| path.as_os_str().as_encoded_bytes())
+                .unwrap_or_default()
+                .to_vec(),
+            &self.device_ids,
         )
     }
 }
@@ -781,4 +802,28 @@ fn walk_antigravity_brain(
         }
     }
     Ok(true)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wsl_roots_map_to_device_without_touching_local_or_account_cache() {
+        let root = PathBuf::from(r"\\wsl.localhost\Ubuntu\home\test");
+        let nested = root.join("sessions").join("rollout.jsonl");
+        let local = PathBuf::from(r"C:\Users\test\.codex");
+        let local_file = local.join("sessions").join("rollout.jsonl");
+        let cache = PathBuf::from(r"C:\Users\test\cursor-usage.json");
+        let locations = Locations {
+            homes: vec![root, local.clone()],
+            account_cache: Some(cache.clone()),
+            device_ids: vec!["wsl:Ubuntu:test".into(), String::new()],
+        };
+        assert_eq!(
+            locations.device_for_path(&nested).as_deref(),
+            Some("wsl:Ubuntu:test")
+        );
+        assert_eq!(locations.device_for_path(&local_file), None);
+        assert_eq!(locations.device_for_path(&cache), None);
+    }
 }

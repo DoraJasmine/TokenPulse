@@ -60,6 +60,44 @@ fn indexed(scope: &[u8], id: &str) -> IndexedSession {
 }
 
 #[test]
+fn local_device_filter_separates_wsl_and_native_rows() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let native = request(100, 10);
+    let mut wsl = native.clone();
+    wsl.metadata.device = Some("wsl:Ubuntu:fixture".into());
+    writer.sync(
+        Tool::Codex,
+        &[usage_row(b"native", native), usage_row(b"wsl", wsl)],
+        &[],
+        &[],
+        &CheckpointUpdate {
+            identity: Vec::new(),
+            reset: false,
+            changed: BTreeMap::new(),
+            removed: Vec::new(),
+        },
+    )?;
+    let all = reader.usage(&Filter::default(), &PriceSettings::default())?;
+    assert_eq!(all.totals.total_tokens, 60);
+    let filter = Filter {
+        local_device: vec!["wsl:Ubuntu:fixture".into()],
+        ..Filter::default()
+    };
+    let only_wsl = reader.usage(&filter, &PriceSettings::default())?;
+    assert_eq!(only_wsl.totals.total_tokens, 30);
+    let local = reader.usage(
+        &Filter {
+            local_device: vec!["local".into()],
+            ..Filter::default()
+        },
+        &PriceSettings::default(),
+    )?;
+    assert_eq!(local.totals.total_tokens, 30);
+    Ok(())
+}
+
+#[test]
 fn exact_session_scope_excludes_missing_identity_and_keeps_empty_sessions() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let (mut writer, reader) = Writer::open(temp.path())?;

@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 use anyhow::{Context, Result, anyhow, ensure};
 use dm_collect::{Locations, SOURCES, Source};
 use dm_core::Tool;
@@ -127,8 +129,50 @@ impl Settings {
         if source.tool == Tool::Cursor {
             locations.account_cache = Some(self.cursor_cache.clone());
         }
+        if include_wsl {
+            locations.device_ids = locations
+                .homes
+                .iter()
+                .map(|path| {
+                    if is_wsl_path(path) {
+                        wsl_device_id(path)
+                    } else {
+                        String::new()
+                    }
+                })
+                .collect();
+        }
         locations
     }
+}
+
+fn is_wsl_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    raw.starts_with(r"\\wsl.localhost\") || raw.starts_with(r"\\wsl$\")
+}
+
+pub(super) fn wsl_device_id(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let mut segments = raw.trim_start_matches('\\').split(['\\', '/']);
+    let distro = segments.nth(1).unwrap_or("unknown");
+    let install_id = path.join(".doramonitor/device-id");
+    if let Ok(id) = std::fs::read_to_string(install_id) {
+        let id = id.trim();
+        if !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            return format!("wsl:{distro}:{id}");
+        }
+    }
+    // No DoraMonitor install id: use a deterministic host-local WSL source id.
+    // This is deliberately a source identity, not a remote peer's install id.
+    format!(
+        "wsl:{distro}:{}",
+        hex::encode(Sha256::digest(raw.as_bytes()))[..16].to_owned()
+    )
 }
 
 fn read_config(path: &Path, required: bool) -> Result<ConfigFile> {
@@ -201,6 +245,7 @@ fn native_locations(
                 }
             }
             Locations {
+                device_ids: vec![String::new(); homes.len()],
                 homes,
                 account_cache: None,
             }
@@ -211,6 +256,7 @@ fn native_locations(
                 homes.extend(get_wsl().iter().map(|user| user.join(".grok")));
             }
             Locations {
+                device_ids: vec![String::new(); homes.len()],
                 homes,
                 account_cache: None,
             }
@@ -226,6 +272,7 @@ fn native_locations(
                 }
             }
             Locations {
+                device_ids: vec![String::new(); homes.len()],
                 homes,
                 account_cache: None,
             }
@@ -241,6 +288,7 @@ fn native_locations(
                 }
             }
             Locations {
+                device_ids: vec![String::new(); homes.len()],
                 homes,
                 account_cache: None,
             }
