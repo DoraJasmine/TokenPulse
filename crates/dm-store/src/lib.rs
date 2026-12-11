@@ -184,6 +184,7 @@ pub struct Writer {
 pub struct Reader {
     path: PathBuf,
     has_credits: bool,
+    has_device: bool,
     has_rollups: bool,
     pool: Arc<Mutex<Vec<Connection>>>,
 }
@@ -264,6 +265,7 @@ impl Writer {
         let reader = Reader {
             path: ledger_path,
             has_credits: true,
+            has_device: true,
             has_rollups: true,
             pool: Arc::new(Mutex::new(Vec::new())),
         };
@@ -628,6 +630,7 @@ impl Reader {
         let mut reader = Self {
             path: directory.join(LEDGER_FILENAME),
             has_credits: false,
+            has_device: false,
             has_rollups: false,
             pool: Arc::new(Mutex::new(Vec::new())),
         };
@@ -644,6 +647,7 @@ impl Reader {
             "unsupported rewrite database schema"
         );
         reader.has_credits = has_credits(&connection)?;
+        reader.has_device = has_device(&connection)?;
         reader.has_rollups = connection.table_exists(None, "usage_daily_rollups")?;
         drop(connection);
         Ok(reader)
@@ -658,12 +662,14 @@ impl Reader {
         let mut reader = Self {
             path,
             has_credits: false,
+            has_device: false,
             has_rollups: false,
             pool: Arc::new(Mutex::new(Vec::new())),
         };
         let connection = reader.connection()?;
         connection.prepare("SELECT tool, time, day, i, o, cr, cc FROM usage_records LIMIT 0")?;
         reader.has_credits = has_credits(&connection)?;
+        reader.has_device = has_device(&connection)?;
         drop(connection);
         Ok(reader)
     }
@@ -737,7 +743,8 @@ impl Reader {
         if filter.from.is_none() && filter.to.is_none() {
             let mut select = snapshot.prepare(&format!(
                 "SELECT tool, min_time, day, model, model_display, model_resolved, workspace_key,
-                        workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, credits
+                        workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, credits,
+                        device
                  FROM usage_daily_rollups {day_clause}
                  ORDER BY tool, day, model, model_display, model_resolved, workspace_key,
                           workspace_name, rate_key, anomaly_row_id, has_credits"
@@ -746,6 +753,7 @@ impl Reader {
             while let Some(row) = rows.next()? {
                 let mut record = record(row)?;
                 record.metadata.credits = row.get(18)?;
+                record.metadata.device = row.get(19)?;
                 usage.add_record(&record, &pricer.quote(&record), true);
             }
             return Ok(());
@@ -797,7 +805,8 @@ impl Reader {
         {
             let mut select = snapshot.prepare(&format!(
                 "SELECT tool, min_time, day, model, model_display, model_resolved, workspace_key,
-                        workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, credits
+                        workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, credits,
+                        device
                  FROM usage_daily_rollups {clause}
                  ORDER BY tool, day, model, model_display, model_resolved, workspace_key,
                           workspace_name, rate_key, anomaly_row_id, has_credits"
@@ -806,6 +815,7 @@ impl Reader {
             while let Some(row) = rows.next()? {
                 let mut record = record(row)?;
                 record.metadata.credits = row.get(18)?;
+                record.metadata.device = row.get(19)?;
                 usage.add_record(&record, &pricer.quote(&record), true);
             }
         }
@@ -829,15 +839,23 @@ impl Reader {
             let _ = write!(clause, " AND day IN ({placeholders})");
             values.extend(days.iter().cloned().map(Value::from));
         }
-        let (credits, group) = if self.has_credits {
+        let (credits, base_group) = if self.has_credits {
             ("COALESCE(SUM(credits), 0.0)", usage_group!(credits))
         } else {
             ("0.0", usage_group!())
         };
+        let (device_expr, group) = if self.has_device {
+            (
+                "COALESCE(device, 'local')",
+                format!("{base_group}, COALESCE(device, 'local')"),
+            )
+        } else {
+            ("'local'", base_group.to_owned())
+        };
         let mut select = snapshot.prepare(&format!(
             "SELECT tool, MIN(time), day, model, model_display, model_resolved, workspace_key,
                     workspace_name, NULL, NULL, SUM(i), SUM(o), SUM(cr), SUM(cc),
-                    SUM(cs), SUM(cl), SUM(req), rate_key, {credits}
+                    SUM(cs), SUM(cl), SUM(req), rate_key, {credits}, {device_expr}
              FROM usage_records {clause}
              GROUP BY {group}
              ORDER BY {group}"
@@ -846,6 +864,7 @@ impl Reader {
         while let Some(row) = rows.next()? {
             let mut record = record(row)?;
             record.metadata.credits = row.get(18)?;
+            record.metadata.device = row.get(19)?;
             usage.add_record(&record, &pricer.quote(&record), true);
         }
         Ok(())
@@ -1172,6 +1191,14 @@ fn has_credits(connection: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
+fn has_device(connection: &Connection) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_records') WHERE name = 'device')",
+        [],
+        |row| row.get(0),
+    )
+}
+
 fn columns(connection: &Connection) -> Result<String> {
     let names: Vec<String> = connection
         .prepare("SELECT name FROM pragma_table_info('usage_records')")?
@@ -1474,6 +1501,7 @@ pub struct Usage {
     pub models: BTreeMap<String, Totals>,
     pub model_meta: BTreeMap<String, (String, BTreeSet<Tool>)>,
     pub workspaces: BTreeMap<String, (String, Totals)>,
+    pub workspace_meta: BTreeMap<String, (BTreeSet<String>, BTreeSet<Tool>)>,
     pub daily_by_tool: BTreeMap<(String, Tool), (i64, f64)>,
     pub daily_by_model: BTreeMap<(String, String), (i64, f64)>,
 }
@@ -1524,6 +1552,18 @@ impl Usage {
             .or_insert_with(|| (record.workspace_name.clone(), Totals::default()))
             .1
             .add(record, quote);
+        let device = record
+            .metadata
+            .device
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .unwrap_or("local");
+        let meta = self
+            .workspace_meta
+            .entry(record.workspace_key.clone())
+            .or_default();
+        meta.0.insert(device.to_owned());
+        meta.1.insert(record.tool);
     }
 }
 

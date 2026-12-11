@@ -61,12 +61,21 @@ export function App() {
   }
   const initial = initialStateRef.current;
 
-  const [route, setRoute] = useState<AppRoute>(initial.route);
-  const [navHistory, setNavHistory] = useState<AppRoute[]>([initial.route]);
-  const [navIndex, setNavIndex] = useState(0);
+  const [navState, setNavState] = useState<{ history: AppRoute[]; index: number }>({
+    history: [initial.route],
+    index: 0,
+  });
+  const route = navState.history[navState.index] ?? initial.route;
   const [layoutPref, setLayoutPref] = useState<LayoutPreference>(loadLayoutPreference);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(loadSidebarCollapsed);
   const shellMode = resolveShellMode(layoutPref);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("shell-sidebar", shellMode === "sidebar");
+    return () => {
+      document.documentElement.classList.remove("shell-sidebar");
+    };
+  }, [shellMode]);
   const [queryScope, setQueryScope] = useState<SharedQueryScope>(initial.scope);
   const [currency, setCurrency] = useState<Currency>(readInitialCurrency);
   const { theme, cycleTheme } = useTheme();
@@ -182,9 +191,8 @@ export function App() {
   }, [refreshing, meta?.readOnly]);
 
   const navigateRoute = useCallback((next: AppRoute) => {
-    setRoute(next);
-    setNavHistory((prev) => {
-      const sliced = prev.slice(0, navIndex + 1);
+    setNavState((prev) => {
+      const sliced = prev.history.slice(0, prev.index + 1);
       const last = sliced[sliced.length - 1];
       if (
         last &&
@@ -193,36 +201,36 @@ export function App() {
         last.extensionsSection === next.extensionsSection &&
         last.settingsSection === next.settingsSection
       ) {
-        return sliced;
+        return prev;
       }
       const appended = [...sliced, next].slice(-50);
-      setNavIndex(appended.length - 1);
-      return appended;
+      return { history: appended, index: appended.length - 1 };
     });
-  }, [navIndex]);
+  }, []);
 
-  const canGoBack = navIndex > 0;
-  const canGoForward = navIndex < navHistory.length - 1;
+  const replaceCurrentRoute = useCallback((updater: AppRoute | ((prev: AppRoute) => AppRoute)) => {
+    setNavState((prev) => {
+      const current = prev.history[prev.index];
+      if (!current) return prev;
+      const next = typeof updater === "function" ? updater(current) : updater;
+      const history = prev.history.slice();
+      history[prev.index] = next;
+      return { history, index: prev.index };
+    });
+  }, []);
+
+  const canGoBack = navState.index > 0;
+  const canGoForward = navState.index < navState.history.length - 1;
 
   const handleGoBack = useCallback(() => {
-    if (navIndex <= 0) return;
-    const targetIdx = navIndex - 1;
-    const target = navHistory[targetIdx];
-    if (target) {
-      setNavIndex(targetIdx);
-      setRoute(target);
-    }
-  }, [navHistory, navIndex]);
+    setNavState((prev) => (prev.index > 0 ? { ...prev, index: prev.index - 1 } : prev));
+  }, []);
 
   const handleGoForward = useCallback(() => {
-    if (navIndex >= navHistory.length - 1) return;
-    const targetIdx = navIndex + 1;
-    const target = navHistory[targetIdx];
-    if (target) {
-      setNavIndex(targetIdx);
-      setRoute(target);
-    }
-  }, [navHistory, navIndex]);
+    setNavState((prev) =>
+      prev.index < prev.history.length - 1 ? { ...prev, index: prev.index + 1 } : prev,
+    );
+  }, []);
 
   const handleLayoutPrefChange = useCallback((next: LayoutPreference) => {
     setLayoutPref(next);
@@ -273,13 +281,16 @@ export function App() {
 
   // Global desktop & web keyboard shortcuts + Tauri tray navigation + WebView hygiene
   useEffect(() => {
-    const TAB_KEYS: Record<string, AppTab> = {
-      "1": "overview",
-      "2": "insights",
-      "3": "quota",
-      "4": "sessions",
-      "5": "extensions",
-      "6": "settings",
+    const TAB_SHORTCUTS: Record<
+      string,
+      { tab: AppTab; extra?: { extensionsSection?: "mcp" | "skills"; settingsSection?: "general" | "sync" } }
+    > = {
+      "1": { tab: "overview" },
+      "2": { tab: "insights" },
+      "3": { tab: "quota" },
+      "4": { tab: "sessions" },
+      "5": { tab: "extensions", extra: { extensionsSection: "mcp" } },
+      "6": { tab: "extensions", extra: { extensionsSection: "skills" } },
     };
     const isEditable = (el: EventTarget | null) => {
       if (!(el instanceof HTMLElement)) return false;
@@ -304,9 +315,10 @@ export function App() {
         handleTabChange("settings");
         return;
       }
-      if (mod && !event.shiftKey && !event.altKey && TAB_KEYS[key] && !isEditable(event.target)) {
+      if (mod && !event.shiftKey && !event.altKey && TAB_SHORTCUTS[key] && !isEditable(event.target)) {
         event.preventDefault();
-        handleTabChange(TAB_KEYS[key]);
+        const shortcut = TAB_SHORTCUTS[key]!;
+        handleTabChange(shortcut.tab, shortcut.extra);
         return;
       }
       if (event.altKey && event.key === "ArrowLeft") {
@@ -406,13 +418,13 @@ export function App() {
         window.location.search,
         queryScope,
       );
-      setRoute(parsed.route);
+      replaceCurrentRoute(parsed.route);
       setQueryScope(parsed.scope);
       setInsightsDay(parsed.day);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [queryScope]);
+  }, [queryScope, replaceCurrentRoute]);
 
   const handleCopyFilterLink = useCallback(() => {
     const rel = serializeRouteUrl(route, queryScope, {
@@ -506,7 +518,7 @@ export function App() {
             readOnly={Boolean(meta?.readOnly)}
             initialSection={route.extensionsSection ?? "mcp"}
             onSectionChange={(section) =>
-              setRoute((prev) => ({ ...prev, extensionsSection: section }))
+              replaceCurrentRoute((prev) => ({ ...prev, extensionsSection: section }))
             }
           />
         ) : (

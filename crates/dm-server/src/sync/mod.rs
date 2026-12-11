@@ -699,8 +699,11 @@ impl PeerView {
                 has_unknown_cost |= row.unknown_cost;
                 usage.add_record(&row.record, &quote(&mut pricer, &row), false);
             }
-            for row in peer.workspace_rows(&filter, &self.secret) {
+            for mut row in peer.workspace_rows(&filter, &self.secret) {
                 has_unknown_cost |= row.unknown_cost;
+                if row.record.metadata.device.is_none() {
+                    row.record.metadata.device = Some(peer.device.clone());
+                }
                 usage.add_workspace_record(&row.record, &quote(&mut pricer, &row));
             }
             if let Some(points) = timed.as_deref_mut() {

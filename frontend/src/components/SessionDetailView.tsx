@@ -59,11 +59,13 @@ export function SessionDetailView({
 
   const [viewMode, setViewMode] = useState<"markdown" | "plain">("markdown");
   const [roleFilter, setRoleFilter] = useState<"all" | "user">("all");
+  const [showToc, setShowToc] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeMatchPos, setActiveMatchPos] = useState(0);
   const [copiedCmd, setCopiedCmd] = useState(false);
 
   const msgRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -124,21 +126,30 @@ export function SessionDetailView({
     target.peerDevice,
   ]);
 
+  const allEntries = useMemo(
+    () => messages.map((msg, idx) => ({ msg, key: msg.index ?? startIndex + idx })),
+    [messages, startIndex],
+  );
+
+  const visibleEntries = useMemo(
+    () =>
+      roleFilter === "all"
+        ? allEntries
+        : allEntries.filter(({ msg }) => msg.role === "user"),
+    [allEntries, roleFilter],
+  );
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const matchedIndices = useMemo(() => {
     if (!normalizedQuery) return [];
     const hits: number[] = [];
-    messages.forEach((msg, idx) => {
+    for (const { msg, key } of visibleEntries) {
       if (msg.text.toLowerCase().includes(normalizedQuery)) {
-        hits.push(msg.index ?? idx);
+        hits.push(key);
       }
-    });
+    }
     return hits;
-  }, [messages, normalizedQuery]);
-
-  useEffect(() => {
-    setActiveMatchPos(0);
-  }, [normalizedQuery]);
+  }, [visibleEntries, normalizedQuery]);
 
   const scrollToMessage = useCallback((msgKey: number) => {
     const el = msgRefs.current.get(msgKey);
@@ -147,11 +158,48 @@ export function SessionDetailView({
     }
   }, []);
 
+  useEffect(() => {
+    setActiveMatchPos(0);
+    if (normalizedQuery && matchedIndices.length > 0) {
+      scrollToMessage(matchedIndices[0]!);
+    }
+  }, [normalizedQuery, matchedIndices, scrollToMessage]);
+
+  useEffect(() => {
+    if (embedded) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const el = e.target;
+      if (
+        el instanceof HTMLElement &&
+        (el.tagName === "INPUT" ||
+          el.tagName === "TEXTAREA" ||
+          el.tagName === "SELECT" ||
+          el.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      onBack();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [embedded, onBack]);
+
   const jumpMatch = (delta: number) => {
     if (matchedIndices.length === 0) return;
     const nextPos = (activeMatchPos + delta + matchedIndices.length) % matchedIndices.length;
     setActiveMatchPos(nextPos);
-    scrollToMessage(matchedIndices[nextPos]);
+    scrollToMessage(matchedIndices[nextPos]!);
+  };
+
+  const handleOutlineClick = (msgKey: number, isUser: boolean) => {
+    if (roleFilter === "user" && !isUser) {
+      setRoleFilter("all");
+      window.requestAnimationFrame(() => scrollToMessage(msgKey));
+    } else {
+      scrollToMessage(msgKey);
+    }
   };
 
   const handleCopyResume = () => {
@@ -197,6 +245,25 @@ export function SessionDetailView({
                 <span className="truncate">{item.workspaceName}</span>
               </>
             ) : null}
+            {(() => {
+              const devLabel =
+                target.peerDevice ||
+                item?.deviceLabel ||
+                (item?.isLocal === false ? "WSL" : "本机");
+              return (
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                    devLabel === "本机"
+                      ? "bg-secondary/80 text-muted-foreground"
+                      : devLabel.startsWith("WSL")
+                        ? "bg-primary/15 text-primary"
+                        : "bg-accent text-accent-foreground"
+                  }`}
+                >
+                  {devLabel}
+                </span>
+              );
+            })()}
             {item?.archived ? (
               <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
                 已归档
@@ -289,7 +356,13 @@ export function SessionDetailView({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="在已加载正文中搜索..."
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && matchedIndices.length > 0) {
+                  e.preventDefault();
+                  jumpMatch(e.shiftKey ? -1 : 1);
+                }
+              }}
+              placeholder="在已加载正文中搜索（Enter 跳转）..."
               className="h-8 w-64 rounded-md border border-border/80 bg-card pl-8 pr-7 text-xs text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary"
             />
             {searchQuery ? (
@@ -338,7 +411,7 @@ export function SessionDetailView({
               onClick={() => setRoleFilter("all")}
               className={`rounded px-2 py-1 transition-colors ${
                 roleFilter === "all"
-                  ? "bg-card font-medium text-foreground shadow-xs"
+                  ? "bg-card font-medium text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -349,7 +422,7 @@ export function SessionDetailView({
               onClick={() => setRoleFilter("user")}
               className={`rounded px-2 py-1 transition-colors ${
                 roleFilter === "user"
-                  ? "bg-card font-medium text-foreground shadow-xs"
+                  ? "bg-card font-medium text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -362,7 +435,7 @@ export function SessionDetailView({
               onClick={() => setViewMode("markdown")}
               className={`rounded px-2.5 py-1 transition-colors ${
                 viewMode === "markdown"
-                  ? "bg-card font-medium text-foreground shadow-xs"
+                  ? "bg-card font-medium text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -373,13 +446,29 @@ export function SessionDetailView({
               onClick={() => setViewMode("plain")}
               className={`rounded px-2.5 py-1 transition-colors ${
                 viewMode === "plain"
-                  ? "bg-card font-medium text-foreground shadow-xs"
+                  ? "bg-card font-medium text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
               纯文本
             </button>
           </div>
+          {messages.length > 6 ? (
+            <button
+              type="button"
+              onClick={() => bottomRef.current?.scrollIntoView({ behavior: "smooth" })}
+              className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            >
+              滚到最新 ↓
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => setShowToc((v) => !v)}
+            className="hidden h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground lg:inline-flex lg:items-center"
+          >
+            {showToc ? "隐藏大纲" : "显示大纲"}
+          </button>
         </div>
       </div>
 
@@ -390,7 +479,7 @@ export function SessionDetailView({
       ) : null}
 
       {/* Main transcript + outline */}
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_240px]">
+      <div className={`grid gap-4 ${showToc ? "lg:grid-cols-[minmax(0,1fr)_240px]" : ""}`}>
         <div className="min-w-0 space-y-3">
           {loading ? (
             <div className="space-y-3">
@@ -433,10 +522,7 @@ export function SessionDetailView({
                 </div>
               ) : null}
 
-              {messages
-                .filter((msg) => roleFilter === "all" || msg.role === "user")
-                .map((msg, idx) => {
-                  const msgKey = msg.index ?? startIndex + idx;
+              {visibleEntries.map(({ msg, key: msgKey }) => {
                 const isUser = msg.role === "user";
                 const isHit = normalizedQuery.length > 0 && matchedIndices.includes(msgKey);
                 const isActiveHit =
@@ -452,7 +538,7 @@ export function SessionDetailView({
                       isActiveHit
                         ? "border-warning bg-warning/10"
                         : isUser
-                          ? "border-primary/30 bg-primary/8"
+                          ? "border-primary/30 bg-primary/[0.08]"
                           : "border-border/70 bg-card/90"
                     }`}
                   >
@@ -477,51 +563,53 @@ export function SessionDetailView({
                   </div>
                 );
               })}
+              <div ref={bottomRef} />
             </>
           )}
         </div>
 
         {/* Right sticky message outline */}
-        <aside className="hidden lg:block">
-          <div className="sticky top-4 rounded-lg border border-border/70 bg-card/85 p-3 shadow-card">
-            <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
-              <span>消息大纲</span>
-              <span className="num">{fmtInt(messages.length)} 条</span>
-            </div>
-            {messages.length === 0 ? (
-              <p className="py-4 text-center text-[11px] text-muted-foreground">暂无消息</p>
-            ) : (
-              <div className="max-h-[68vh] space-y-1 overflow-y-auto pr-1">
-                {messages.map((msg, idx) => {
-                  const msgKey = msg.index ?? startIndex + idx;
-                  const isUser = msg.role === "user";
-                  const isHit = normalizedQuery.length > 0 && matchedIndices.includes(msgKey);
-                  const snippet = msg.text.replace(/\s+/g, " ").trim().slice(0, 42);
-                  return (
-                    <button
-                      key={msgKey}
-                      type="button"
-                      onClick={() => scrollToMessage(msgKey)}
-                      className={`flex w-full items-start gap-1.5 rounded px-2 py-1.5 text-left text-[11px] transition-colors hover:bg-secondary/70 ${
-                        isHit ? "bg-warning/15 text-foreground" : "text-muted-foreground"
-                      }`}
-                    >
-                      <span
-                        className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${
-                          isUser ? "bg-primary" : "bg-muted-foreground/60"
-                        }`}
-                      />
-                      <span className="min-w-0 flex-1 truncate">
-                        <span className="mr-1 font-mono text-[10px] opacity-75">#{msgKey + 1}</span>
-                        {snippet || "(空)"}
-                      </span>
-                    </button>
-                  );
-                })}
+        {showToc ? (
+          <aside className="hidden lg:block">
+            <div className="sticky top-4 rounded-lg border border-border/70 bg-card/85 p-3 shadow-card">
+              <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+                <span>消息大纲</span>
+                <span className="num">{fmtInt(allEntries.length)} 条</span>
               </div>
-            )}
-          </div>
-        </aside>
+              {allEntries.length === 0 ? (
+                <p className="py-4 text-center text-[11px] text-muted-foreground">暂无消息</p>
+              ) : (
+                <div className="max-h-[68vh] space-y-1 overflow-y-auto pr-1">
+                  {allEntries.map(({ msg, key: msgKey }) => {
+                    const isUser = msg.role === "user";
+                    const isHit = normalizedQuery.length > 0 && matchedIndices.includes(msgKey);
+                    const snippet = msg.text.replace(/\s+/g, " ").trim().slice(0, 42);
+                    return (
+                      <button
+                        key={msgKey}
+                        type="button"
+                        onClick={() => handleOutlineClick(msgKey, isUser)}
+                        className={`flex w-full items-start gap-1.5 rounded px-2 py-1.5 text-left text-[11px] transition-colors hover:bg-secondary/70 ${
+                          isHit ? "bg-warning/15 text-foreground" : "text-muted-foreground"
+                        }`}
+                      >
+                        <span
+                          className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${
+                            isUser ? "bg-primary" : "bg-muted-foreground/60"
+                          }`}
+                        />
+                        <span className="min-w-0 flex-1 truncate">
+                          <span className="mr-1 font-mono text-[10px] opacity-75">#{msgKey + 1}</span>
+                          {snippet || "(空)"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </aside>
+        ) : null}
       </div>
     </div>
   );

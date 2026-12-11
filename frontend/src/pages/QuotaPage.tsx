@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { IconRefresh } from "../components/Icons";
+import { IconClose, IconRefresh } from "../components/Icons";
 import { ProviderMark } from "../components/ProviderMark";
 import { NativeSelect, SegmentedTabs } from "../components/SegmentedControl";
 import { fetchSettings, saveAppSettings } from "../lib/api";
@@ -225,10 +225,10 @@ export function QuotaOverview({ currency, fxRate }: QuotaProps) {
               <article key={provider.accountKey} className="min-w-0 space-y-3 rounded-md border border-border/60 p-3">
                 <ProviderHeading provider={provider} />
                 <ProviderStatus provider={provider} loading={quota.loading} onRetry={() => quota.refresh()} />
-                {provider.windows.map((window) => {
+                {provider.windows.map((window, idx) => {
                   const estimate = overviewEstimate(provider.tool, window.kind, targets);
                   return (
-                    <WindowBar key={window.kind} window={window} now={now}>
+                    <WindowBar key={`${window.kind}:${window.label ?? ""}:${idx}`} window={window} now={now}>
                       {estimate && <span className="t-caption num">全窗口等效 {estimateLabel(estimate, { currency, fxRate })} · {estimate.confidenceScore} 分</span>}
                     </WindowBar>
                   );
@@ -333,8 +333,32 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
           后台额度采样写入异常：{data.sampleError}（展示为最近缓存快照，请检查数据目录权限或磁盘空间）
         </div>
       )}
-      {failure && <LoadError message={failure} />}
-      {notice && <p role="status" className="text-xs text-success">{notice}</p>}
+      {failure && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <span>{failure}</span>
+          <button
+            type="button"
+            aria-label="关闭错误提示"
+            onClick={() => setFailure(null)}
+            className="rounded p-0.5 text-destructive/80 hover:bg-destructive/15 hover:text-destructive"
+          >
+            <IconClose size={12} />
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div role="status" className="flex items-center justify-between gap-2 rounded-md border border-success/35 bg-success/10 px-3 py-1.5 text-xs text-success">
+          <span>{notice}</span>
+          <button
+            type="button"
+            aria-label="关闭提示"
+            onClick={() => setNotice(null)}
+            className="rounded p-0.5 text-success/80 hover:bg-success/15 hover:text-success"
+          >
+            <IconClose size={12} />
+          </button>
+        </div>
+      )}
       {quota.loading && !data && <p className="t-caption" role="status">正在加载额度…</p>}
       {data?.providers.length === 0 && <p className="t-caption">没有可显示的额度账号。</p>}
       {data && data.providers.length > 0 && (
@@ -351,7 +375,9 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                   </label>
                 </header>
                 <ProviderStatus provider={provider} loading={quota.loading} onRetry={() => quota.refresh()} />
-                {provider.windows.map((window) => <WindowBar key={window.kind} window={window} now={now} />)}
+                {provider.windows.map((window, idx) => (
+                  <WindowBar key={`${window.kind}:${window.label ?? ""}:${idx}`} window={window} now={now} />
+                ))}
                 {provider.creditsBalance != null && <p className="t-caption num">积分余额：{provider.creditsBalance.toLocaleString("zh-CN")}</p>}
                 <div className="mt-auto">
                   <button type="button" onClick={() => setExpanded(open ? null : provider.accountKey)} aria-expanded={open} aria-controls={open ? "quota-account-details" : undefined} className={BUTTON}>
@@ -506,15 +532,74 @@ function buildQuotaTrend(samples: readonly QuotaSample[], start: number, end: nu
 function QuotaTrend({ samples, hours, now }: { samples: QuotaSample[]; hours: QuotaHours; now: number }) {
   const start = now - hours * 3_600_000;
   const path = useMemo(() => buildQuotaTrend(samples, start, now), [samples, start, now]);
+  const points = useMemo(() => {
+    const out: { time: number; remaining: number; x: number; y: number }[] = [];
+    for (const sample of samples) {
+      const time = Date.parse(sample.sampledAt);
+      if (!Number.isFinite(time) || time < start || time > now) continue;
+      const used = clampQuotaPercent(sample.usedPercent);
+      const x = ((time - start) / (now - start)) * PLOT_WIDTH;
+      const y = (used / 100) * PLOT_HEIGHT;
+      out.push({ time, remaining: 100 - used, x, y });
+    }
+    return out;
+  }, [samples, start, now]);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   if (!path) return <p className="t-caption">所选时段内没有采样。</p>;
+  const hovered = hoverIdx != null ? points[hoverIdx] ?? null : null;
+  const handleMove = (event: React.MouseEvent<SVGSVGElement>) => {
+    if (points.length === 0) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    const targetX = ratio * PLOT_WIDTH;
+    let best = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < points.length; i++) {
+      const dist = Math.abs(points[i]!.x - targetX);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = i;
+      }
+    }
+    setHoverIdx(best);
+  };
   return (
     <figure className="space-y-2 rounded-md border border-border/60 p-3">
-      <figcaption className="t-caption">官方额度剩余比例</figcaption>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <figcaption className="t-caption">官方额度剩余比例</figcaption>
+        {hovered ? (
+          <span className="rounded bg-secondary/80 px-2 py-0.5 text-[11px] text-foreground num">
+            {fmtShortTime(hovered.time)} · 剩余 <strong>{quotaPercent(hovered.remaining)}</strong>
+          </span>
+        ) : null}
+      </div>
       <div className="flex items-stretch gap-2">
         <div aria-hidden className="flex h-24 flex-col justify-between text-right text-[10px] leading-none text-muted-foreground"><span>100%</span><span>50%</span><span>0%</span></div>
-        <svg role="img" aria-label={`过去 ${hours} 小时官方额度剩余比例`} viewBox={`-1 -1 ${PLOT_WIDTH + 2} ${PLOT_HEIGHT + 2}`} preserveAspectRatio="none" className="h-24 min-w-0 flex-1 overflow-visible text-primary">
+        <svg
+          role="img"
+          aria-label={`过去 ${hours} 小时官方额度剩余比例`}
+          viewBox={`-1 -1 ${PLOT_WIDTH + 2} ${PLOT_HEIGHT + 2}`}
+          preserveAspectRatio="none"
+          onMouseMove={handleMove}
+          onMouseLeave={() => setHoverIdx(null)}
+          className="h-24 min-w-0 flex-1 cursor-crosshair overflow-visible text-primary"
+        >
           {[0, PLOT_HEIGHT / 2, PLOT_HEIGHT].map((y) => <path key={y} d={`M0,${y}H${PLOT_WIDTH}`} className="stroke-border" vectorEffect="non-scaling-stroke" />)}
-          <path d={path} fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+          <path d={path} fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+          {hovered ? (
+            <line
+              x1={hovered.x}
+              x2={hovered.x}
+              y1={0}
+              y2={PLOT_HEIGHT}
+              stroke="currentColor"
+              strokeOpacity={0.45}
+              strokeDasharray="3 3"
+              strokeWidth={1}
+              vectorEffect="non-scaling-stroke"
+            />
+          ) : null}
         </svg>
       </div>
       <div className="flex justify-between pl-8 text-[10px] text-muted-foreground num">

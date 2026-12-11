@@ -586,8 +586,8 @@ impl LocalUsage {
                     0.0
                 };
                 let scope_hex = hex::encode(&item.session.key.scope);
-                let is_local = !item.session.key.scope.starts_with(br"\\wsl.localhost\")
-                    && !item.session.key.scope.starts_with(br"\\wsl$\");
+                let scope_text = std::str::from_utf8(&item.session.key.scope).unwrap_or_default();
+                let (is_local, device, device_label) = extract_scope_device(scope_text);
                 let kimi_workspace_id = (item.tool == Tool::KimiCode).then(|| {
                     item.session
                         .key
@@ -604,6 +604,8 @@ impl LocalUsage {
                     "sessionScope": scope_hex,
                     "kimiWorkspaceId": kimi_workspace_id,
                     "isLocal": is_local,
+                    "device": device,
+                    "deviceLabel": device_label,
                     "workspaceKey": item.session.workspace.key,
                     "workspaceName": ui.display_workspace(&item.session.workspace.key, &item.session.workspace.name),
                     "title": item.session.title,
@@ -864,6 +866,13 @@ fn summary_payload(
         .map(|(key, (name, totals))| {
             let mut value = ranked("workspaceKey", key, totals);
             value["workspaceName"] = json!(ui.display_workspace(key, name));
+            if let Some((devices, via)) = result.workspace_meta.get(key) {
+                value["devices"] = json!(devices.iter().collect::<Vec<_>>());
+                value["tools"] = json!(via.iter().map(|tool| tool.id()).collect::<Vec<_>>());
+            } else {
+                value["devices"] = json!([]);
+                value["tools"] = json!([]);
+            }
             value
         })
         .collect();
@@ -891,6 +900,22 @@ fn ranked(key: &str, value: impl Serialize, totals: &Totals) -> Value {
     item[key] = json!(value);
     item["cacheHitRate"] = json!(totals.cache_hit_rate());
     item
+}
+
+fn extract_scope_device(scope: &str) -> (bool, String, String) {
+    let rest = if scope.len() >= 16 && scope[..16].eq_ignore_ascii_case(r"\\wsl.localhost\") {
+        Some(&scope[16..])
+    } else if scope.len() >= 7 && scope[..7].eq_ignore_ascii_case(r"\\wsl$\") {
+        Some(&scope[7..])
+    } else {
+        None
+    };
+    if let Some(rest) = rest {
+        if let Some(distro) = rest.split(['\\', '/']).next().filter(|s| !s.is_empty()) {
+            return (false, format!("wsl:{distro}"), format!("WSL · {distro}"));
+        }
+    }
+    (true, "local".to_owned(), "本机".to_owned())
 }
 
 fn build_daily_tool_series(dates: &[String], usage: &dm_store::Usage) -> Value {

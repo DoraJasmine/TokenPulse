@@ -218,7 +218,7 @@ export function DesktopShell({
   };
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground select-none">
+    <div className="flex h-screen w-full flex-col overflow-hidden bg-background text-foreground select-none">
       {/* Zone 1: Integrated Custom Titlebar (38px) */}
       <header
         data-tauri-drag-region
@@ -231,7 +231,15 @@ export function DesktopShell({
           <button
             type="button"
             onClick={onToggleSidebar}
-            title={sidebarCollapsed ? "展开侧边栏 (Ctrl+B)" : "折叠侧边栏 (Ctrl+B)"}
+            title={
+              lang === "en"
+                ? sidebarCollapsed
+                  ? "Expand sidebar (Ctrl+B)"
+                  : "Collapse sidebar (Ctrl+B)"
+                : sidebarCollapsed
+                  ? "展开侧边栏 (Ctrl+B)"
+                  : "折叠侧边栏 (Ctrl+B)"
+            }
             className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -253,7 +261,7 @@ export function DesktopShell({
               type="button"
               disabled={!canGoBack}
               onClick={onGoBack}
-              title="后退 (Alt+←)"
+              title={lang === "en" ? "Back (Alt+←)" : "后退 (Alt+←)"}
               className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-30"
             >
               <IconChevronLeft size={13} />
@@ -262,7 +270,7 @@ export function DesktopShell({
               type="button"
               disabled={!canGoForward}
               onClick={onGoForward}
-              title="前进 (Alt+→)"
+              title={lang === "en" ? "Forward (Alt+→)" : "前进 (Alt+→)"}
               className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-30"
             >
               <IconChevronRight size={13} />
@@ -296,7 +304,9 @@ export function DesktopShell({
         >
           <span className="inline-flex items-center gap-1.5 truncate">
             <IconSearch size={12} />
-            <span className="truncate">搜索页面、工具或快捷命令...</span>
+            <span className="truncate">
+              {lang === "en" ? "Search pages, tools, or commands..." : "搜索页面、工具或快捷命令..."}
+            </span>
           </span>
           <kbd className="rounded border border-border/70 bg-card px-1 py-0.5 font-mono text-[10px]">
             {platform === "macos" ? "⌘K" : "Ctrl K"}
@@ -411,7 +421,13 @@ export function DesktopShell({
                   DoraMonitor
                 </div>
                 <div className="truncate text-[10px] text-muted-foreground">
-                  {deviceCount > 1 ? `${deviceCount} 台设备已汇总` : "本机观测工作台"}
+                  {deviceCount > 1
+                    ? lang === "en"
+                      ? `${deviceCount} devices synced`
+                      : `${deviceCount} 台设备已汇总`
+                    : lang === "en"
+                      ? "Local workspace"
+                      : "本机观测工作台"}
                 </div>
               </div>
             ) : null}
@@ -447,7 +463,7 @@ export function DesktopShell({
                           : "justify-between px-2.5 py-1.5"
                       } ${
                         active
-                          ? "bg-primary/12 font-semibold text-foreground"
+                          ? "bg-primary/[0.12] font-semibold text-foreground"
                           : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
                       }`}
                     >
@@ -478,7 +494,13 @@ export function DesktopShell({
             <button
               type="button"
               onClick={() => onTabChange("settings")}
-              title={sidebarCollapsed ? "设备与同步状态" : undefined}
+              title={
+                sidebarCollapsed
+                  ? lang === "en"
+                    ? "Devices & sync status"
+                    : "设备与同步状态"
+                  : undefined
+              }
               className={`flex w-full items-center gap-2 rounded-md bg-secondary/45 px-2 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground ${
                 sidebarCollapsed ? "justify-center" : ""
               }`}
@@ -488,8 +510,12 @@ export function DesktopShell({
                 <div className="min-w-0 flex-1">
                   <div className="truncate font-medium text-foreground/90">
                     {errorTools.length > 0
-                      ? `${errorTools.length} 个数据源异常`
-                      : `${(meta?.tools ?? []).filter((x) => x.status === "ready").length} 个工具就绪`}
+                      ? lang === "en"
+                        ? `${errorTools.length} source error(s)`
+                        : `${errorTools.length} 个数据源异常`
+                      : lang === "en"
+                        ? `${(meta?.tools ?? []).filter((x) => x.status === "ready").length} tools ready`
+                        : `${(meta?.tools ?? []).filter((x) => x.status === "ready").length} 个工具就绪`}
                   </div>
                   <div className="truncate text-[10px] text-muted-foreground">
                     {fmtRelativeIso(meta?.scannedAt)}
@@ -530,7 +556,7 @@ export function DesktopShell({
             </button>
 
             {statusOpen ? (
-              <div className="absolute bottom-7 left-0 z-50 w-88 max-w-[92vw] rounded-lg border border-border bg-card p-3.5 text-xs shadow-panel select-text">
+              <div className="absolute bottom-7 left-0 z-50 w-[22rem] max-w-[92vw] rounded-lg border border-border bg-card p-3.5 text-xs shadow-panel select-text">
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <span className="font-semibold text-foreground">{t("service_status")}</span>
                   <div className="flex items-center gap-2">
@@ -596,7 +622,7 @@ export function DesktopShell({
           </div>
 
           <span className="hidden text-muted-foreground/70 sm:inline num">
-            1 USD = {(meta?.fxRate ?? 6.67).toFixed(2)} CNY
+            1 USD = {(meta?.fxRate && meta.fxRate > 0 ? meta.fxRate : 6.67).toFixed(2)} CNY
           </span>
         </div>
 

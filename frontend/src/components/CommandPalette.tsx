@@ -37,10 +37,11 @@ export function CommandPalette({
   onCycleTheme,
   onToggleLang,
 }: CommandPaletteProps) {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
     if (open) {
@@ -51,10 +52,13 @@ export function CommandPalette({
   }, [open]);
 
   const commands = useMemo<CommandItem[]>(() => {
+    const navGroup = lang === "en" ? "Navigation" : "导航";
+    const actGroup = lang === "en" ? "Actions" : "操作";
+    const toolGroup = lang === "en" ? "Tools" : "工具";
     const nav: CommandItem[] = [
       {
         id: "nav-overview",
-        group: "Navigation",
+        group: navGroup,
         label: t("nav_overview"),
         hint: "/",
         keywords: "overview home 总览 首页",
@@ -62,7 +66,7 @@ export function CommandPalette({
       },
       {
         id: "nav-insights",
-        group: "Navigation",
+        group: navGroup,
         label: t("nav_insights"),
         hint: "/usage",
         keywords: "insights usage logs 洞察 用量 请求明细",
@@ -70,7 +74,7 @@ export function CommandPalette({
       },
       {
         id: "nav-quota",
-        group: "Navigation",
+        group: navGroup,
         label: t("nav_quota"),
         hint: "/quota",
         keywords: "quota capacity limits 额度 配额",
@@ -78,7 +82,7 @@ export function CommandPalette({
       },
       {
         id: "nav-sessions",
-        group: "Navigation",
+        group: navGroup,
         label: t("nav_sessions"),
         hint: "/sessions",
         keywords: "sessions history chat 会话 记录",
@@ -86,7 +90,7 @@ export function CommandPalette({
       },
       {
         id: "nav-mcp",
-        group: "Navigation",
+        group: navGroup,
         label: `${t("nav_extensions")} · MCP`,
         hint: "/extensions",
         keywords: "extensions mcp servers 扩展",
@@ -94,7 +98,7 @@ export function CommandPalette({
       },
       {
         id: "nav-skills",
-        group: "Navigation",
+        group: navGroup,
         label: `${t("nav_extensions")} · Skills`,
         hint: "/extensions?section=skills",
         keywords: "extensions skills 技能",
@@ -102,7 +106,7 @@ export function CommandPalette({
       },
       {
         id: "nav-settings",
-        group: "Navigation",
+        group: navGroup,
         label: t("nav_settings"),
         hint: "/settings",
         keywords: "settings pricing wsl 设置 价格",
@@ -110,8 +114,8 @@ export function CommandPalette({
       },
       {
         id: "nav-sync",
-        group: "Navigation",
-        label: `${t("nav_settings")} · Sync`,
+        group: navGroup,
+        label: `${t("nav_settings")} · ${lang === "en" ? "Sync" : "同步"}`,
         hint: "/settings?section=sync",
         keywords: "sync multi device 同步 多设备",
         run: () => onNavigate("settings", { settingsSection: "sync" }),
@@ -121,35 +125,35 @@ export function CommandPalette({
     const actions: CommandItem[] = [
       {
         id: "act-rescan",
-        group: "Actions",
+        group: actGroup,
         label: t("rescan_now"),
         keywords: "rescan refresh scan 重扫 刷新",
         run: onRefresh,
       },
       {
         id: "act-copy-link",
-        group: "Actions",
+        group: actGroup,
         label: t("copy_filter_link"),
         keywords: "copy link share filter url 复制 链接 分享",
         run: onCopyFilterLink,
       },
       {
         id: "act-currency",
-        group: "Actions",
+        group: actGroup,
         label: t("switch_currency"),
         keywords: "currency cny usd 币种 美元 人民币",
         run: onToggleCurrency,
       },
       {
         id: "act-theme",
-        group: "Actions",
+        group: actGroup,
         label: t("cycle_theme"),
         keywords: "theme dark light system 主题 暗色 亮色",
         run: onCycleTheme,
       },
       {
         id: "act-lang",
-        group: "Actions",
+        group: actGroup,
         label: t("switch_lang"),
         keywords: "language english chinese i18n 语言 英文 中文",
         run: onToggleLang,
@@ -158,7 +162,7 @@ export function CommandPalette({
 
     const tools: CommandItem[] = (meta?.tools ?? []).map((tool) => ({
       id: `tool-${tool.id}`,
-      group: "Tools",
+      group: toolGroup,
       label: `${tool.label}`,
       hint: tool.status,
       keywords: `${tool.id} ${tool.label} tool filter`,
@@ -167,6 +171,7 @@ export function CommandPalette({
 
     return [...nav, ...actions, ...tools];
   }, [
+    lang,
     meta,
     t,
     onNavigate,
@@ -193,6 +198,11 @@ export function CommandPalette({
     setActiveIndex(0);
   }, [query]);
 
+  useEffect(() => {
+    if (!open) return;
+    itemRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [open, activeIndex, filtered.length]);
+
   if (!open) return null;
 
   const execute = (item: CommandItem) => {
@@ -206,7 +216,7 @@ export function CommandPalette({
       aria-modal="true"
       aria-label={t("command_palette")}
       onClick={onClose}
-      className="fixed inset-0 z-[70] flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-xs"
+      className="fixed inset-0 z-[70] flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-sm"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -258,6 +268,9 @@ export function CommandPalette({
             filtered.map((item, idx) => (
               <button
                 key={item.id}
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
                 type="button"
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => execute(item)}

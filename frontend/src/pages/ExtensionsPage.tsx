@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ExtensionsInventory,
   McpHealthResult,
@@ -146,7 +146,7 @@ function parseKvLines(raw: string): Record<string, string> {
     if (eq <= 0) continue;
     const key = trimmed.slice(0, eq).trim();
     const val = trimmed.slice(eq + 1).trim();
-    if (key) out[key] = val;
+    if (key && val) out[key] = val;
   }
   return out;
 }
@@ -173,7 +173,7 @@ function AppMatrixHeaderCell({
   return (
     <th
       scope="col"
-      className="min-w-[4.75rem] px-2 py-2 text-center text-xs font-medium text-muted-foreground"
+      className="min-w-[4.75rem] border-b border-border px-2 py-2 text-center text-xs font-medium text-muted-foreground"
       title={title || label}
     >
       <div className="inline-flex flex-col items-center justify-center gap-1">
@@ -237,10 +237,43 @@ export function ExtensionsPage({
   } | null>(null);
 
   const effectiveReadOnly = readOnly || Boolean(activePeer);
+  const loadSeqRef = useRef(0);
 
   useEffect(() => {
     setTabState(initialSection);
   }, [initialSection]);
+
+  useEffect(() => {
+    const hasModal =
+      Boolean(mcpEditor) ||
+      Boolean(confirmDeleteMcp) ||
+      Boolean(skillEditor) ||
+      Boolean(importSkillModal) ||
+      Boolean(peerDiffDraft) ||
+      Boolean(confirmDeleteSkill);
+    if (!hasModal) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      if (confirmDeleteMcp) setConfirmDeleteMcp(null);
+      else if (confirmDeleteSkill) setConfirmDeleteSkill(null);
+      else if (peerDiffDraft) setPeerDiffDraft(null);
+      else if (importSkillModal) setImportSkillModal(null);
+      else if (mcpEditor && !mcpSaving) setMcpEditor(null);
+      else if (skillEditor && !skillSaving) setSkillEditor(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    mcpEditor,
+    mcpSaving,
+    confirmDeleteMcp,
+    skillEditor,
+    skillSaving,
+    importSkillModal,
+    peerDiffDraft,
+    confirmDeleteSkill,
+  ]);
 
   const setTab = (next: ExtTab) => {
     setTabState(next);
@@ -249,6 +282,7 @@ export function ExtensionsPage({
 
   const load = (peerOverride?: string) => {
     const targetPeer = peerOverride !== undefined ? peerOverride : activePeer;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     const req = targetPeer
@@ -258,10 +292,12 @@ export function ExtensionsPage({
       : fetchExtensions();
     req
       .then((res) => {
+        if (loadSeqRef.current !== seq) return;
         setData(res);
         setLoading(false);
       })
       .catch((err: unknown) => {
+        if (loadSeqRef.current !== seq) return;
         setError(
           err instanceof Error
             ? err.message
@@ -272,11 +308,15 @@ export function ExtensionsPage({
         setLoading(false);
       });
     fetchJson<SavedPeerManifests>("/api/sync/manifests")
-      .then(setPeerManifests)
+      .then((res) => {
+        if (loadSeqRef.current === seq) setPeerManifests(res);
+      })
       .catch(() => {});
     fetchJson<{ peers?: { device: string }[] }>("/api/remote-node")
       .then((res) => {
-        setRemotePeers((res.peers ?? []).map((p) => p.device).filter(Boolean));
+        if (loadSeqRef.current === seq) {
+          setRemotePeers((res.peers ?? []).map((p) => p.device).filter(Boolean));
+        }
       })
       .catch(() => {});
   };
@@ -755,10 +795,10 @@ export function ExtensionsPage({
       <div className="max-w-full overflow-x-auto border-t border-border/60 bg-card">
         <table className="w-full border-separate border-spacing-0 text-xs">
           <thead>
-            <tr className="border-b border-border bg-secondary/75">
+            <tr className="bg-secondary/75">
               <th
                 scope="col"
-                className="sticky left-0 z-[2] min-w-[16rem] bg-secondary/95 px-4 py-2 text-left text-xs font-medium text-muted-foreground"
+                className="sticky left-0 z-[2] min-w-[16rem] border-b border-border bg-secondary/95 px-4 py-2 text-left text-xs font-medium text-muted-foreground"
               >
                 MCP 服务器
               </th>
@@ -774,7 +814,7 @@ export function ExtensionsPage({
               ))}
               <th
                 scope="col"
-                className="min-w-[6.5rem] px-3 py-2 text-right text-xs font-medium text-muted-foreground"
+                className="min-w-[6.5rem] border-b border-border px-3 py-2 text-right text-xs font-medium text-muted-foreground"
               >
                 操作
               </th>
@@ -812,11 +852,11 @@ export function ExtensionsPage({
                 return (
                   <tr
                     key={row.key}
-                    className="border-b border-border/60 transition-colors hover:bg-secondary/35"
+                    className="group transition-colors hover:bg-secondary/35"
                   >
                     <th
                       scope="row"
-                      className="sticky left-0 z-[1] max-w-[24rem] bg-card px-4 py-2.5 text-left font-normal shadow-[1px_0_0_0_hsl(var(--border)/0.6)]"
+                      className="sticky left-0 z-[1] max-w-[24rem] border-b border-border/60 bg-card px-4 py-2.5 text-left font-normal shadow-[1px_0_0_0_hsl(var(--border)/0.6)] transition-colors group-hover:bg-secondary/35"
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
@@ -859,7 +899,10 @@ export function ExtensionsPage({
                       const supports = c.mcpTransports.includes(row.sample.transport);
                       const cellBusy = busyKey === `${row.key}:${c.id}`;
                       return (
-                        <td key={c.id} className="px-2 py-2.5 text-center align-middle">
+                        <td
+                          key={c.id}
+                          className="border-b border-border/60 px-2 py-2.5 text-center align-middle"
+                        >
                           <Switch
                             checked={checked}
                             disabled={
@@ -882,7 +925,7 @@ export function ExtensionsPage({
                       );
                     })}
 
-                    <td className="px-3 py-2.5 text-right align-middle">
+                    <td className="border-b border-border/60 px-3 py-2.5 text-right align-middle">
                       <div className="inline-flex items-center justify-end gap-1">
                         {!activePeer ? (
                           <button
@@ -945,10 +988,10 @@ export function ExtensionsPage({
       <div className="max-w-full overflow-x-auto border-t border-border/60 bg-card">
         <table className="w-full border-separate border-spacing-0 text-xs">
           <thead>
-            <tr className="border-b border-border bg-secondary/75">
+            <tr className="bg-secondary/75">
               <th
                 scope="col"
-                className="sticky left-0 z-[2] min-w-[16rem] bg-secondary/95 px-4 py-2 text-left text-xs font-medium text-muted-foreground"
+                className="sticky left-0 z-[2] min-w-[16rem] border-b border-border bg-secondary/95 px-4 py-2 text-left text-xs font-medium text-muted-foreground"
               >
                 Skill 技能
               </th>
@@ -963,7 +1006,7 @@ export function ExtensionsPage({
               ))}
               <th
                 scope="col"
-                className="min-w-[5.5rem] px-3 py-2 text-right text-xs font-medium text-muted-foreground"
+                className="min-w-[5.5rem] border-b border-border px-3 py-2 text-right text-xs font-medium text-muted-foreground"
               >
                 操作
               </th>
@@ -985,11 +1028,11 @@ export function ExtensionsPage({
                 return (
                   <tr
                     key={row.dirName}
-                    className="border-b border-border/60 transition-colors hover:bg-secondary/35"
+                    className="group transition-colors hover:bg-secondary/35"
                   >
                     <th
                       scope="row"
-                      className="sticky left-0 z-[1] max-w-[24rem] bg-card px-4 py-2.5 text-left font-normal shadow-[1px_0_0_0_hsl(var(--border)/0.6)]"
+                      className="sticky left-0 z-[1] max-w-[24rem] border-b border-border/60 bg-card px-4 py-2.5 text-left font-normal shadow-[1px_0_0_0_hsl(var(--border)/0.6)] transition-colors group-hover:bg-secondary/35"
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate text-sm font-medium text-foreground">
@@ -1014,7 +1057,10 @@ export function ExtensionsPage({
                       const checked = Boolean(entry);
                       const cellBusy = busyKey === `skill:${row.dirName}:${a.id}`;
                       return (
-                        <td key={a.id} className="px-2 py-2.5 text-center align-middle">
+                        <td
+                          key={a.id}
+                          className="border-b border-border/60 px-2 py-2.5 text-center align-middle"
+                        >
                           <Switch
                             checked={checked}
                             disabled={effectiveReadOnly || cellBusy}
@@ -1030,7 +1076,7 @@ export function ExtensionsPage({
                       );
                     })}
 
-                    <td className="px-3 py-2.5 text-right align-middle">
+                    <td className="border-b border-border/60 px-3 py-2.5 text-right align-middle">
                       <div className="inline-flex items-center justify-end gap-1">
                         <button
                           type="button"
@@ -1083,7 +1129,7 @@ export function ExtensionsPage({
                   onClick={() => setTab("mcp")}
                   className={`rounded px-2 py-0.5 transition-colors ${
                     tab === "mcp"
-                      ? "bg-background font-medium text-foreground shadow-xs"
+                      ? "bg-background font-medium text-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
@@ -1094,7 +1140,7 @@ export function ExtensionsPage({
                   onClick={() => setTab("skills")}
                   className={`rounded px-2 py-0.5 transition-colors ${
                     tab === "skills"
-                      ? "bg-background font-medium text-foreground shadow-xs"
+                      ? "bg-background font-medium text-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
@@ -1193,8 +1239,18 @@ export function ExtensionsPage({
                   placeholder={
                     tab === "mcp" ? "搜索 MCP 名称、命令或项目..." : "搜索 Skill 名称、描述或目录..."
                   }
-                  className="h-8 w-full rounded-md border border-border/80 bg-background pl-8 pr-3 text-xs text-foreground outline-none focus:border-primary"
+                  className="h-8 w-full rounded-md border border-border/80 bg-background pl-8 pr-7 text-xs text-foreground outline-none focus:border-primary"
                 />
+                {search ? (
+                  <button
+                    type="button"
+                    aria-label="清除搜索"
+                    onClick={() => setSearch("")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  >
+                    <IconClose size={12} />
+                  </button>
+                ) : null}
               </div>
 
               {tab === "mcp" ? (
@@ -1427,7 +1483,7 @@ export function ExtensionsPage({
               ) : null}
 
               {/* Plugin & Slash Commands Read-only Discovery Section */}
-              {(skillScope === "all" || skillScope === "plugin") && pluginSkills.length > 0 ? (
+              {skillScope === "plugin" || (skillScope === "all" && pluginSkills.length > 0) ? (
                 <div className="flex flex-col gap-2 rounded-lg border border-border bg-secondary/20 p-3">
                   <div className="flex items-center justify-between px-1">
                     <div>
@@ -1440,32 +1496,38 @@ export function ExtensionsPage({
                     </div>
                     <span className="num t-caption">{pluginSkills.length}</span>
                   </div>
-                  <div className="max-h-96 divide-y divide-border/60 overflow-auto rounded-md border border-border bg-card">
-                    {pluginSkills.map((sk) => (
-                      <div
-                        key={`${sk.tool}:${sk.path}`}
-                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs hover:bg-secondary/30"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <ProviderMark tool={sk.tool} label={sk.toolLabel} size={14} />
-                            <span className="truncate text-sm font-medium text-foreground">
-                              {sk.name}
-                            </span>
-                            <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                              {sk.toolLabel}
-                            </span>
+                  {pluginSkills.length === 0 ? (
+                    <div className="rounded-md border border-dashed border-border bg-card py-10 text-center text-xs text-muted-foreground">
+                      未发现匹配的插件或斜杠命令 Skill
+                    </div>
+                  ) : (
+                    <div className="max-h-96 divide-y divide-border/60 overflow-auto rounded-md border border-border bg-card">
+                      {pluginSkills.map((sk) => (
+                        <div
+                          key={`${sk.tool}:${sk.path}`}
+                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs hover:bg-secondary/30"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <ProviderMark tool={sk.tool} label={sk.toolLabel} size={14} />
+                              <span className="truncate text-sm font-medium text-foreground">
+                                {sk.name}
+                              </span>
+                              <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                {sk.toolLabel}
+                              </span>
+                            </div>
+                            {sk.description ? (
+                              <p className="mt-0.5 truncate text-muted-foreground">{sk.description}</p>
+                            ) : null}
                           </div>
-                          {sk.description ? (
-                            <p className="mt-0.5 truncate text-muted-foreground">{sk.description}</p>
-                          ) : null}
+                          <span className="hidden max-w-[240px] shrink-0 truncate font-mono text-[10px] text-muted-foreground sm:inline">
+                            {sk.path}
+                          </span>
                         </div>
-                        <span className="hidden max-w-[240px] shrink-0 truncate font-mono text-[10px] text-muted-foreground sm:inline">
-                          {sk.path}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ) : null}
             </div>
@@ -1517,7 +1579,7 @@ export function ExtensionsPage({
                             {srv.target}
                           </div>
                         </div>
-                        {!readOnly ? (
+                        {!effectiveReadOnly ? (
                           <button
                             type="button"
                             onClick={() => {
@@ -1552,7 +1614,7 @@ export function ExtensionsPage({
           role="dialog"
           aria-modal="true"
           onClick={() => (!mcpSaving ? setMcpEditor(null) : undefined)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1577,9 +1639,20 @@ export function ExtensionsPage({
                 <select
                   disabled={!mcpEditor.isNew}
                   value={mcpEditor.tool}
-                  onChange={(e) =>
-                    setMcpEditor((p) => (p ? { ...p, tool: e.target.value } : p))
-                  }
+                  onChange={(e) => {
+                    const nextTool = e.target.value;
+                    const cap = toolCaps.find((c) => c.id === nextTool);
+                    setMcpEditor((p) => {
+                      if (!p) return p;
+                      const supported = cap?.mcpTransports ?? ["stdio", "http", "sse"];
+                      const nextTransport = supported.includes(p.transport)
+                        ? p.transport
+                        : supported[0] === "http" || supported[0] === "sse"
+                          ? supported[0]
+                          : "stdio";
+                      return { ...p, tool: nextTool, transport: nextTransport };
+                    });
+                  }}
                   className="h-8 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none focus:border-primary disabled:opacity-60"
                 >
                   {writableMcpTools.map((c) => (
@@ -1735,7 +1808,12 @@ export function ExtensionsPage({
                 </button>
                 <button
                   type="button"
-                  disabled={mcpSaving || !mcpEditor.name.trim() || !mcpEditor.target.trim()}
+                  disabled={
+                    mcpSaving ||
+                    !mcpEditor.name.trim() ||
+                    !mcpEditor.target.trim() ||
+                    (mcpEditor.scope === "project" && !mcpEditor.projectPath.trim())
+                  }
                   onClick={() => void handleSaveMcp()}
                   className="h-8 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
                 >
@@ -1753,7 +1831,7 @@ export function ExtensionsPage({
           role="dialog"
           aria-modal="true"
           onClick={() => setConfirmDeleteMcp(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1791,7 +1869,7 @@ export function ExtensionsPage({
           role="dialog"
           aria-modal="true"
           onClick={() => (!skillSaving ? setSkillEditor(null) : undefined)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1883,7 +1961,7 @@ export function ExtensionsPage({
           role="dialog"
           aria-modal="true"
           onClick={() => setImportSkillModal(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1970,7 +2048,7 @@ export function ExtensionsPage({
           role="dialog"
           aria-modal="true"
           onClick={() => setPeerDiffDraft(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -2013,7 +2091,7 @@ export function ExtensionsPage({
                   </div>
                 )}
               </div>
-              <div className="rounded-md border border-primary/40 bg-primary/8 p-3">
+              <div className="rounded-md border border-primary/40 bg-primary/[0.08] p-3">
                 <div className="mb-1.5 font-medium text-primary">对端即将导入（脱敏）</div>
                 <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11px] text-foreground">
                   {JSON.stringify(
@@ -2082,7 +2160,7 @@ export function ExtensionsPage({
           role="dialog"
           aria-modal="true"
           onClick={() => setConfirmDeleteSkill(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}

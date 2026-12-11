@@ -113,7 +113,19 @@ export function SessionsPage({
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [limit, setLimit] = useState(100);
-  const [pageIndex, setPageIndex] = useState(0);
+  const filterSig = `${peerDevice}|${tool}|${statusFilter}|${debouncedSearch}|${sortBy}|${order}|${limit}`;
+  const [pageState, setPageState] = useState<{ key: string; page: number }>({
+    key: filterSig,
+    page: 0,
+  });
+  const pageIndex = pageState.key === filterSig ? pageState.page : 0;
+  const setPageIndex = (updater: number | ((prev: number) => number)) => {
+    setPageState((prev) => {
+      const base = prev.key === filterSig ? prev.page : 0;
+      const next = typeof updater === "function" ? updater(base) : updater;
+      return { key: filterSig, page: next };
+    });
+  };
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
 
@@ -139,8 +151,16 @@ export function SessionsPage({
   }, [searchInput]);
 
   useEffect(() => {
-    setPageIndex(0);
-  }, [peerDevice, tool, statusFilter, debouncedSearch, sortBy, order, limit]);
+    if (!pendingKimi) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !kimiBusy) {
+        e.preventDefault();
+        setPendingKimi(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingKimi, kimiBusy]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -218,6 +238,7 @@ export function SessionsPage({
         key: string;
         name: string;
         path: string;
+        devices: string[];
         totalTokens: number;
         totalCostCny: number;
         latestAt: number;
@@ -225,13 +246,15 @@ export function SessionsPage({
       }
     >();
     for (const row of items) {
-      const key = row.workspaceKey || "__default__";
+      const devLabel = peerDevice || row.deviceLabel || (row.isLocal === false ? "WSL" : "本机");
+      const key = `${row.workspaceKey || "__default__"}::${devLabel}`;
       let group = map.get(key);
       if (!group) {
         group = {
           key,
           name: row.workspaceName || row.workspaceKey || "未分组工作区",
           path: row.workspaceKey && row.workspaceKey !== row.workspaceName ? row.workspaceKey : "",
+          devices: [devLabel],
           totalTokens: 0,
           totalCostCny: 0,
           latestAt: 0,
@@ -239,6 +262,7 @@ export function SessionsPage({
         };
         map.set(key, group);
       }
+      if (!group.devices.includes(devLabel)) group.devices.push(devLabel);
       group.sessions.push(row);
       group.totalTokens += row.totalTokens;
       group.totalCostCny += row.costCny;
@@ -254,7 +278,7 @@ export function SessionsPage({
           ? a.latestAt - b.latestAt
           : b.latestAt - a.latestAt,
     );
-  }, [items, sortBy, order]);
+  }, [items, peerDevice, sortBy, order]);
 
   const toggleGroup = (key: string) => {
     setExpandedGroups((prev) => {
@@ -357,7 +381,7 @@ export function SessionsPage({
       aria-modal="true"
       aria-label="确认 Kimi 会话操作"
       onClick={() => (!kimiBusy ? setPendingKimi(null) : undefined)}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -455,6 +479,7 @@ export function SessionsPage({
     const stamp = row.updatedAt ?? row.createdAt ?? 0;
     const isKimiWritable =
       !readOnly && !peerDevice && row.tool === "kimi-code" && (row.isLocal ?? true);
+    const devLabel = peerDevice || row.deviceLabel || (row.isLocal === false ? "WSL" : "本机");
     return (
       <li
         key={`${row.tool}:${row.sessionScope ?? ""}:${row.sessionId}`}
@@ -473,6 +498,19 @@ export function SessionsPage({
               <span className="truncate text-sm font-medium text-foreground">
                 {row.title || row.sessionId}
               </span>
+              {!indented ? (
+                <span
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                    devLabel === "本机"
+                      ? "bg-secondary/80 text-muted-foreground"
+                      : devLabel.startsWith("WSL")
+                        ? "bg-primary/15 text-primary"
+                        : "bg-accent text-accent-foreground"
+                  }`}
+                >
+                  {devLabel}
+                </span>
+              ) : null}
               {row.archived ? (
                 <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                   已归档
@@ -721,7 +759,9 @@ export function SessionsPage({
                   const canCleanEmptyKimi =
                     !readOnly &&
                     !peerDevice &&
-                    group.sessions.every((r) => r.tool === "kimi-code" && r.kimiWorkspaceId);
+                    group.sessions.every(
+                      (r) => r.tool === "kimi-code" && Boolean(r.kimiWorkspaceId) && r.archived,
+                    );
                   return (
                     <li key={group.key}>
                       <div className="flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-secondary/40">
@@ -731,7 +771,7 @@ export function SessionsPage({
                           aria-expanded={isOpen}
                           className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
                         >
-                          <div className="flex min-w-0 items-center gap-2.5">
+                          <div className="flex min-w-0 items-center gap-2">
                             {isOpen ? (
                               <IconChevronDown size={14} className="shrink-0 text-muted-foreground" />
                             ) : (
@@ -741,6 +781,20 @@ export function SessionsPage({
                             <span className="truncate text-sm font-medium text-foreground">
                               {group.name}
                             </span>
+                            {group.devices.map((devLabel) => (
+                              <span
+                                key={devLabel}
+                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                  devLabel === "本机"
+                                    ? "bg-secondary/80 text-muted-foreground"
+                                    : devLabel.startsWith("WSL")
+                                      ? "bg-primary/15 text-primary"
+                                      : "bg-accent text-accent-foreground"
+                                }`}
+                              >
+                                {devLabel}
+                              </span>
+                            ))}
                             {group.path ? (
                               <span
                                 className="hidden truncate font-mono text-xs text-muted-foreground sm:inline"

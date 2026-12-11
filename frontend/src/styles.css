@@ -144,6 +144,18 @@
     scrollbar-gutter: stable both-edges;
   }
 
+  html.shell-sidebar {
+    scrollbar-gutter: auto;
+    overflow: hidden;
+  }
+
+  html.shell-sidebar body,
+  html.shell-sidebar body[data-scroll-locked],
+  html.shell-sidebar body[data-scroll-locked][style],
+  html.shell-sidebar body[style*="overflow"] {
+    overflow: hidden !important;
+  }
+
   html.light {
     color-scheme: light;
   }

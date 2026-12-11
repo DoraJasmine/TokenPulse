@@ -26,6 +26,7 @@ import {
   fmtMoney,
   fmtPct,
   fmtTokensCompact,
+  formatWorkspaceDevices,
   toolColor,
 } from "../lib/format";
 import { RANGE_OPTIONS, SegmentedTabs } from "../components/SegmentedControl";
@@ -313,9 +314,11 @@ export function InsightsPage({
     return () => controller.abort();
   }, [range, selectedDay, customFrom, customTo, liveEnd, revision]);
 
-  // Day drill-down query for bottom tables when clicking a date
+  const hasDrilldown = Boolean(selectedDay || selectedBucket);
+
+  // Day / hourly-bucket drill-down query for bottom tables when clicking a chart point
   useEffect(() => {
-    if (!selectedDay) {
+    if (!hasDrilldown) {
       setDayData(null);
       return undefined;
     }
@@ -328,7 +331,7 @@ export function InsightsPage({
         /* ignore */
       });
     return () => controller.abort();
-  }, [selectedDay, tableFilter, revision]);
+  }, [hasDrilldown, tableFilter, revision]);
 
   // 90-day heatmap query (fixed 90d window like GitHub activity chart) + dropdown facet counts
   useEffect(() => {
@@ -385,16 +388,33 @@ export function InsightsPage({
       }));
   }, [meta, facets.tools, toolsSel, activeDevices]);
 
+  const deviceLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const dev of meta?.devices ?? []) {
+      map.set(dev.id, dev.id === "local" ? "本机" : dev.label);
+    }
+    return map;
+  }, [meta?.devices]);
+
   const workspaceOptions = useMemo(() => {
     return [...facets.workspaces]
       .sort((a, b) => b.totalTokens - a.totalTokens)
-      .map((ws) => ({
-        value: ws.workspaceKey,
-        label: ws.workspaceName || ws.workspaceKey,
-        meta: ws.workspaceKey !== "__unknown__" ? ws.workspaceKey : undefined,
-        tokens: ws.totalTokens,
-      }));
-  }, [facets.workspaces]);
+      .map((ws) => {
+        const deviceLabels = formatWorkspaceDevices(ws.devices, deviceLabelMap);
+        const pathHint =
+          ws.resolvedKey ||
+          (ws.workspaceKey !== "__unknown__" && !ws.workspaceKey.startsWith("peer:")
+            ? ws.workspaceKey
+            : undefined);
+        const metaText = [deviceLabels.join(" / "), pathHint].filter(Boolean).join(" · ");
+        return {
+          value: ws.workspaceKey,
+          label: ws.workspaceName || ws.workspaceKey,
+          meta: metaText || undefined,
+          tokens: ws.totalTokens,
+        };
+      });
+  }, [facets.workspaces, deviceLabelMap]);
 
   const modelOptions = useMemo(() => {
     return [...facets.models]
@@ -524,8 +544,8 @@ export function InsightsPage({
       ? fmtCustomRangeLabel(customFrom, customTo, liveEnd)
       : RANGE_OPTIONS.find((r) => r.value === range)?.label ?? "近 30 天";
 
-  const activeTableTools = selectedDay ? dayData?.tools ?? [] : data?.tools ?? [];
-  const activeTableModels = selectedDay ? dayData?.models ?? [] : data?.models ?? [];
+  const activeTableTools = hasDrilldown ? dayData?.tools ?? [] : data?.tools ?? [];
+  const activeTableModels = hasDrilldown ? dayData?.models ?? [] : data?.models ?? [];
 
   const exportCsv = () => {
     const rows = activeTableModels.map((m) => [
@@ -713,12 +733,20 @@ export function InsightsPage({
                 const active = workspacesSel.includes(ws.workspaceKey);
                 const color = WS_COLORS[idx % WS_COLORS.length]!;
                 const isEditing = editingWsKey === ws.workspaceKey;
+                const deviceLabels = formatWorkspaceDevices(ws.devices, deviceLabelMap);
+                const displayPath =
+                  ws.resolvedKey ||
+                  (ws.workspaceKey &&
+                  ws.workspaceKey !== "__unknown__" &&
+                  !ws.workspaceKey.startsWith("peer:")
+                    ? ws.workspaceKey
+                    : null);
                 return (
                   <div
                     key={ws.workspaceKey}
                     className={`group/ws rounded-lg border px-3 py-2.5 transition-colors ${
                       active
-                        ? "border-primary/50 bg-primary/8 ring-1 ring-primary/30"
+                        ? "border-primary/50 bg-primary/[0.08] ring-1 ring-primary/30"
                         : "border-border/60 hover:border-border"
                     }`}
                   >
@@ -731,6 +759,7 @@ export function InsightsPage({
                             value={editingWsName}
                             onChange={(e) => setEditingWsName(e.target.value)}
                             onKeyDown={(e) => {
+                              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                               if (e.key === "Enter") void commitWorkspaceRename(ws.workspaceKey);
                               if (e.key === "Escape") setEditingWsKey(null);
                             }}
@@ -759,8 +788,8 @@ export function InsightsPage({
                             onClick={() =>
                               setWorkspacesSel(active ? [] : [ws.workspaceKey])
                             }
-                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                            title={ws.workspaceKey}
+                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                            title={displayPath ?? ws.workspaceName ?? ws.workspaceKey}
                           >
                             <span
                               className="inline-block h-2 w-2 shrink-0 rounded-full"
@@ -769,6 +798,20 @@ export function InsightsPage({
                             <span className="truncate text-xs font-medium text-foreground">
                               {ws.workspaceName || ws.workspaceKey}
                             </span>
+                            {deviceLabels.map((devLabel) => (
+                              <span
+                                key={devLabel}
+                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                  devLabel === "本机"
+                                    ? "bg-secondary/80 text-muted-foreground"
+                                    : devLabel.startsWith("WSL")
+                                      ? "bg-primary/15 text-primary"
+                                      : "bg-accent text-accent-foreground"
+                                }`}
+                              >
+                                {devLabel}
+                              </span>
+                            ))}
                           </button>
                           <div className="flex shrink-0 items-center gap-1.5">
                             <span className="num text-xs text-muted-foreground">
@@ -792,12 +835,21 @@ export function InsightsPage({
                         </>
                       )}
                     </div>
-                    {ws.workspaceKey && ws.workspaceKey !== "__unknown__" ? (
-                      <div
-                        className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground"
-                        title={ws.workspaceKey}
-                      >
-                        {ws.workspaceKey}
+                    {displayPath || (ws.tools && ws.tools.length > 0) ? (
+                      <div className="mt-1 flex items-center justify-between gap-2">
+                        <div
+                          className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground"
+                          title={displayPath ?? undefined}
+                        >
+                          {displayPath ?? ""}
+                        </div>
+                        {ws.tools && ws.tools.length > 0 ? (
+                          <div className="flex shrink-0 items-center gap-1">
+                            {ws.tools.map((toolId) => (
+                              <ProviderMark key={toolId} tool={toolId} size={13} />
+                            ))}
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
                     <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-secondary">

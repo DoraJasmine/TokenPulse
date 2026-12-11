@@ -15,7 +15,7 @@ export function SegmentedTabs<T extends string>({
   onChange,
   options,
 }: {
-  value: T;
+  value: T | null;
   onChange: (next: T) => void;
   options: readonly { value: T; label: string }[];
 }) {

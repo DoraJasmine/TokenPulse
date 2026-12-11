@@ -74,6 +74,9 @@ export interface ModelRow extends Totals {
 export interface WorkspaceRow extends Totals {
   workspaceKey: string;
   workspaceName: string;
+  devices?: string[];
+  tools?: string[];
+  resolvedKey?: string | null;
 }
 
 export interface SeriesItem {
@@ -202,6 +205,8 @@ export interface SessionListItem {
   sessionScope?: string;
   kimiWorkspaceId?: string | null;
   isLocal?: boolean;
+  device?: string;
+  deviceLabel?: string;
   workspaceKey: string;
   workspaceName: string;
   title: string | null;

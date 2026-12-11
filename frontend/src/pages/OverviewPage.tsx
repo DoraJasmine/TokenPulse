@@ -110,6 +110,7 @@ export function OverviewPage({
   });
   const [detailTab, setDetailTab] = useState<"models" | "daily" | "limits">("models");
   const [quotaSnapshot, setQuotaSnapshot] = useState<QuotaSnapshot | null>(null);
+  const [quotaLoading, setQuotaLoading] = useState(false);
   const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
   const [data, setData] = useState<UsageQueryResponse | null>(null);
   const [facetTools, setFacetTools] = useState<UsageQueryResponse["tools"]>([]);
@@ -273,14 +274,31 @@ export function OverviewPage({
     return [...(data?.daily ?? [])].sort((a, b) => b.date.localeCompare(a.date));
   }, [data]);
 
+  const modelModalFilter = useMemo<UsageFilterParams>(
+    () => ({
+      range,
+      from: range === "custom" ? customFrom : undefined,
+      to: range === "custom" ? customTo : undefined,
+      tool: effectiveTool,
+      device,
+    }),
+    [range, customFrom, customTo, effectiveTool, device],
+  );
+
   useEffect(() => {
     if (detailTab !== "limits") return undefined;
     const controller = new AbortController();
+    setQuotaLoading(true);
     fetchQuota(false, controller.signal)
       .then((snap) => {
-        if (!controller.signal.aborted) setQuotaSnapshot(snap);
+        if (!controller.signal.aborted) {
+          setQuotaSnapshot(snap);
+          setQuotaLoading(false);
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted) setQuotaLoading(false);
+      });
     return () => controller.abort();
   }, [detailTab, revision]);
 
@@ -307,7 +325,7 @@ export function OverviewPage({
           />
           {devicePicker}
           <SegmentedTabs
-            value={range === "custom" ? ("today" as Exclude<RangePreset, "custom">) : range}
+            value={range === "custom" ? null : range}
             onChange={setRange}
             options={RANGE_OPTIONS}
           />
@@ -347,7 +365,7 @@ export function OverviewPage({
       ) : null}
 
       {!loading && data && totals.requests === 0 && toolsSel.length === 0 ? (
-        <section className="rounded-lg border border-primary/35 bg-primary/8 p-4 text-xs shadow-card">
+        <section className="rounded-lg border border-primary/35 bg-primary/[0.08] p-4 text-xs shadow-card">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
               <h2 className="text-sm font-semibold text-foreground">
@@ -484,7 +502,7 @@ export function OverviewPage({
                       type="button"
                       onClick={() => setToolsSel(active ? [] : [row.tool])}
                       className={`group block w-full rounded-md px-2 py-1.5 text-left transition-colors ${
-                        active ? "bg-primary/12 ring-1 ring-primary/40" : "hover:bg-secondary/60"
+                        active ? "bg-primary/[0.12] ring-1 ring-primary/40" : "hover:bg-secondary/60"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 text-xs">
@@ -603,23 +621,25 @@ export function OverviewPage({
             </span>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setDense((prev) => {
-                  const next = !prev;
-                  try {
-                    localStorage.setItem("dm_table_density", next ? "compact" : "comfortable");
-                  } catch {
-                    /* ignore */
-                  }
-                  return next;
-                });
-              }}
-              className="h-7 rounded-md border border-border/80 bg-card px-2 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground"
-            >
-              {dense ? "紧凑行高" : "舒适行高"}
-            </button>
+            {detailTab !== "limits" ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setDense((prev) => {
+                    const next = !prev;
+                    try {
+                      localStorage.setItem("dm_table_density", next ? "compact" : "comfortable");
+                    } catch {
+                      /* ignore */
+                    }
+                    return next;
+                  });
+                }}
+                className="h-7 rounded-md border border-border/80 bg-card px-2 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+              >
+                {dense ? "紧凑行高" : "舒适行高"}
+              </button>
+            ) : null}
             <SegmentedTabs value={detailTab} onChange={setDetailTab} options={DETAIL_OPTIONS} />
           </div>
         </div>
@@ -676,23 +696,23 @@ export function OverviewPage({
                             />
                           </div>
                         </td>
-                        <td className="py-2.5 px-3">
+                        <td className={`${cellPad} px-3`}>
                           <span className="inline-flex items-center gap-1.5">
                             {(m.tools ?? []).map((t) => (
                               <ProviderMark key={t} tool={t} size={15} />
                             ))}
                           </span>
                         </td>
-                        <td className="py-2.5 px-3 text-right text-muted-foreground num">
+                        <td className={`${cellPad} px-3 text-right text-muted-foreground num`}>
                           {fmtInt(m.requests)}
                         </td>
-                        <td className="py-2.5 px-3 text-right text-muted-foreground num">
+                        <td className={`${cellPad} px-3 text-right text-muted-foreground num`}>
                           {fmtPct(computeCacheHitRate(m))}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-medium text-foreground num">
+                        <td className={`${cellPad} px-3 text-right font-medium text-foreground num`}>
                           {fmtTokensCompact(m.totalTokens)}
                         </td>
-                        <td className="py-2.5 pl-3 text-right num">
+                        <td className={`${cellPad} pl-3 text-right num`}>
                           <span className="font-medium text-foreground">
                             {fmtMoney(m.costCny, currency, fxRate)}
                           </span>
@@ -708,7 +728,20 @@ export function OverviewPage({
             </div>
           )
         ) : detailTab === "limits" ? (
-          visibleQuotas.length === 0 ? (
+          quotaLoading && !quotaSnapshot ? (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {[0, 1, 2].map((i) => (
+                <div
+                  key={i}
+                  className="space-y-2.5 rounded-md border border-border/70 bg-background/60 p-3"
+                >
+                  <div className="skeleton h-4 w-28" />
+                  <div className="skeleton h-2 w-full" />
+                  <div className="skeleton h-2 w-3/4" />
+                </div>
+              ))}
+            </div>
+          ) : visibleQuotas.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-10 text-center text-xs text-muted-foreground">
               <span>暂无在首页显示的额度卡（可在额度页勾选“在首页显示”）</span>
               {onOpenQuota ? (
@@ -746,22 +779,29 @@ export function OverviewPage({
                         {q.reason || "暂无窗口数据"}
                       </div>
                     ) : (
-                      q.windows.slice(0, 3).map((w) => {
-                        const pctVal = clampQuotaPercent(w.usedPercent);
+                      q.windows.slice(0, 3).map((w, idx) => {
+                        const usedPct = clampQuotaPercent(w.usedPercent);
+                        const remainingPct = 100 - usedPct;
+                        const barColor =
+                          remainingPct <= 20
+                            ? "bg-destructive"
+                            : remainingPct <= 50
+                              ? "bg-warning"
+                              : "bg-success";
                         return (
-                          <div key={w.kind} className="space-y-1">
+                          <div key={`${w.kind}:${w.label ?? ""}:${idx}`} className="space-y-1">
                             <div className="flex items-center justify-between text-[11px]">
                               <span className="text-muted-foreground">
                                 {w.label || quotaWindowLabel(w.kind)}
                               </span>
                               <span className="font-medium text-foreground num">
-                                {quotaPercent(w.usedPercent)}
+                                剩余 {quotaPercent(remainingPct)}
                               </span>
                             </div>
                             <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
                               <div
-                                className="h-full rounded-full bg-primary transition-all"
-                                style={{ width: `${pctVal}%` }}
+                                className={`h-full rounded-full transition-all ${barColor}`}
+                                style={{ width: `${remainingPct}%` }}
                               />
                             </div>
                           </div>
@@ -804,26 +844,26 @@ export function OverviewPage({
                     className="cursor-pointer transition-colors hover:bg-secondary/50"
                     title="点击查看当日请求明细"
                   >
-                    <td className="py-2.5 pr-4 font-medium text-foreground num">{d.date}</td>
-                    <td className="py-2.5 px-3 text-right text-muted-foreground num">
+                    <td className={`${cellPad} pr-4 font-medium text-foreground num`}>{d.date}</td>
+                    <td className={`${cellPad} px-3 text-right text-muted-foreground num`}>
                       {fmtInt(d.requests)}
                     </td>
-                    <td className="py-2.5 px-3 text-right text-muted-foreground num">
+                    <td className={`${cellPad} px-3 text-right text-muted-foreground num`}>
                       {fmtTokensCompact(d.inputOther)}
                     </td>
-                    <td className="py-2.5 px-3 text-right text-muted-foreground num">
+                    <td className={`${cellPad} px-3 text-right text-muted-foreground num`}>
                       {fmtTokensCompact(d.inputCacheRead)}
                     </td>
-                    <td className="py-2.5 px-3 text-right text-muted-foreground num">
+                    <td className={`${cellPad} px-3 text-right text-muted-foreground num`}>
                       {fmtTokensCompact(d.output)}
                     </td>
-                    <td className="py-2.5 px-3 text-right text-muted-foreground num">
+                    <td className={`${cellPad} px-3 text-right text-muted-foreground num`}>
                       {fmtPct(computeCacheHitRate(d))}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-medium text-foreground num">
+                    <td className={`${cellPad} px-3 text-right font-medium text-foreground num`}>
                       {fmtTokensCompact(d.totalTokens)}
                     </td>
-                    <td className="py-2.5 pl-3 text-right font-medium text-foreground num">
+                    <td className={`${cellPad} pl-3 text-right font-medium text-foreground num`}>
                       {fmtMoney(d.costCny, currency, fxRate)}
                     </td>
                   </tr>
@@ -837,13 +877,15 @@ export function OverviewPage({
       {selectedModel ? (
         <ModelDetailModal
           model={selectedModel}
-          baseFilter={{ range, tool: effectiveTool, device }}
+          baseFilter={modelModalFilter}
           currency={currency}
           fxRate={fxRate}
           onClose={() => setSelectedModel(null)}
           onInspectRequests={() =>
             onInspectRequests({
               range,
+              from: range === "custom" ? customFrom : undefined,
+              to: range === "custom" ? customTo : undefined,
               device,
               day: undefined,
               tool: toolsSel.length > 0 ? toolsSel.join(",") : undefined,

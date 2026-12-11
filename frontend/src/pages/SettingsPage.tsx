@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   CatalogEntry,
   CustomPrice,
@@ -18,7 +18,6 @@ import {
 } from "../lib/api";
 import type { LayoutPreference } from "../lib/desktop";
 import { ProviderMark } from "../components/ProviderMark";
-import { SingleSelect } from "../components/FilterDropdown";
 import { Switch } from "../components/Switch";
 import {
   IconBlocks,
@@ -106,13 +105,14 @@ export function SettingsPage({
   );
 
   useEffect(() => {
-    if (initialSection === "sync") setSection("sync");
+    setSection(initialSection === "sync" ? "sync" : "general");
   }, [initialSection]);
 
   const [visibilityDevice, setVisibilityDevice] = useState<string>("local");
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [wslInfo, setWslInfo] = useState<WslDistrosResponse | null>(null);
   const [wslProbing, setWslProbing] = useState(false);
+  const wslAttemptedRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -200,7 +200,8 @@ export function SettingsPage({
   };
 
   useEffect(() => {
-    if (section === "tools" && !wslInfo && !wslProbing) {
+    if (section === "tools" && !wslInfo && !wslProbing && !wslAttemptedRef.current) {
+      wslAttemptedRef.current = true;
       void probeWsl();
     }
   }, [section, wslInfo, wslProbing]);
@@ -246,21 +247,25 @@ export function SettingsPage({
   };
 
   const importModelsDevPrice = (item: ModelsDevPriceItem) => {
-    setRows((prev) => {
-      if (prev.some((r) => r.model.trim() === item.id)) return prev;
-      return [
-        ...prev,
-        {
-          model: item.id,
-          currency: "USD",
-          input: item.inputUsd != null ? String(item.inputUsd) : "",
-          output: item.outputUsd != null ? String(item.outputUsd) : "",
-          cacheHit: "",
-          cacheWrite: "",
-          cacheWriteLong: "",
-        },
-      ];
-    });
+    if (rows.some((r) => r.model.trim() === item.id)) {
+      setSaveFeedback({
+        kind: "ok",
+        text: `${item.id} 已在上方自定义价格列表中，可直接编辑`,
+      });
+      return;
+    }
+    setRows((prev) => [
+      ...prev,
+      {
+        model: item.id,
+        currency: "USD",
+        input: item.inputUsd != null ? String(item.inputUsd) : "",
+        output: item.outputUsd != null ? String(item.outputUsd) : "",
+        cacheHit: "",
+        cacheWrite: "",
+        cacheWriteLong: "",
+      },
+    ]);
     setSaveFeedback({
       kind: "ok",
       text: `已将 ${item.id}（USD）加入上方自定义价格草稿，点击「保存定价」后生效`,
@@ -755,27 +760,28 @@ export function SettingsPage({
                             <td className="py-1.5 pl-3 pr-2">
                               <input
                                 type="text"
+                                disabled={Boolean(settings?.readOnly)}
                                 value={row.model}
                                 placeholder="如 claude-sonnet-4-5"
                                 onChange={(e) => updateRow(idx, { model: e.target.value })}
-                                className="h-8 w-full rounded border border-border bg-background px-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                                className="h-8 w-full rounded border border-border bg-background px-2 font-mono text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
                               />
                             </td>
                             <td className="py-1.5 px-1.5">
-                              <SingleSelect
-                                ariaLabel="币种"
+                              <select
+                                aria-label="币种"
+                                disabled={Boolean(settings?.readOnly)}
                                 value={row.currency}
-                                onChange={(val) =>
+                                onChange={(e) =>
                                   updateRow(idx, {
-                                    currency: val === "CNY" ? "CNY" : "USD",
+                                    currency: e.target.value === "CNY" ? "CNY" : "USD",
                                   })
                                 }
-                                options={[
-                                  { value: "USD", label: "USD" },
-                                  { value: "CNY", label: "CNY" },
-                                ]}
-                                className="h-8 w-full"
-                              />
+                                className="h-8 w-full rounded border border-border bg-background px-1.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
+                              >
+                                <option value="USD">USD</option>
+                                <option value="CNY">CNY</option>
+                              </select>
                             </td>
                             {(
                               ["input", "output", "cacheHit", "cacheWrite", "cacheWriteLong"] as const
@@ -785,10 +791,11 @@ export function SettingsPage({
                                   type="number"
                                   step="0.01"
                                   min="0"
+                                  disabled={Boolean(settings?.readOnly)}
                                   value={row[field]}
                                   placeholder="—"
                                   onChange={(e) => updateRow(idx, { [field]: e.target.value })}
-                                  className="h-8 w-full rounded border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-primary num"
+                                  className="h-8 w-full rounded border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50 num"
                                 />
                               </td>
                             ))}
@@ -796,8 +803,9 @@ export function SettingsPage({
                               <button
                                 type="button"
                                 aria-label="删除此行"
+                                disabled={Boolean(settings?.readOnly)}
                                 onClick={() => removeRow(idx)}
-                                className="rounded p-1.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                                className="rounded p-1.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive disabled:opacity-40"
                               >
                                 <IconTrash size={13} />
                               </button>
@@ -1114,7 +1122,7 @@ export function SettingsPage({
                             }}
                             className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
                               active
-                                ? "border-primary bg-primary/12 font-medium text-foreground"
+                                ? "border-primary bg-primary/[0.12] font-medium text-foreground"
                                 : "border-border bg-card text-muted-foreground hover:text-foreground"
                             }`}
                           >

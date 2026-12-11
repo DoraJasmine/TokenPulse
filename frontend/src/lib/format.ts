@@ -153,3 +153,35 @@ export function downloadCsv(filename: string, headers: string[], rows: unknown[]
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+export function formatDeviceLabel(
+  deviceId: string | null | undefined,
+  deviceLabelMap?: ReadonlyMap<string, string>,
+): string {
+  const raw = (deviceId ?? "").trim();
+  if (!raw || raw === "local") return "本机";
+  const mapped = deviceLabelMap?.get(raw);
+  if (mapped) return mapped;
+  if (raw.toLowerCase().startsWith("wsl:")) {
+    const distro = raw.split(":")[1]?.trim();
+    return distro ? `WSL · ${distro}` : "WSL";
+  }
+  return raw;
+}
+
+export function formatWorkspaceDevices(
+  devices: readonly string[] | null | undefined,
+  deviceLabelMap?: ReadonlyMap<string, string>,
+): string[] {
+  if (!devices || devices.length === 0) return [];
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const dev of devices) {
+    const label = formatDeviceLabel(dev, deviceLabelMap);
+    if (!seen.has(label)) {
+      seen.add(label);
+      labels.push(label);
+    }
+  }
+  return labels;
+}

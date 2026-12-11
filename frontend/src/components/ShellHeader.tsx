@@ -102,7 +102,7 @@ export function ShellHeader({
 
   return (
     <header className="sticky top-0 z-40 border-b border-border/70 bg-background/85 backdrop-blur-md">
-      <div className="mx-auto flex min-h-13 max-w-[1360px] flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2 sm:px-6">
+      <div className="mx-auto flex min-h-[52px] max-w-[1360px] flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2 sm:px-6">
         <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
           <div className="flex items-center gap-2.5">
             <BrandMark size={24} />
@@ -180,7 +180,7 @@ export function ShellHeader({
             </button>
 
             {statusOpen ? (
-              <div className="absolute right-0 top-10 z-50 w-88 max-w-[92vw] rounded-lg border border-border bg-card p-3.5 text-xs shadow-panel">
+              <div className="absolute right-0 top-10 z-50 w-[22rem] max-w-[92vw] rounded-lg border border-border bg-card p-3.5 text-xs shadow-panel">
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <span className="font-semibold text-foreground">{t("service_status")}</span>
                   <div className="flex items-center gap-2">

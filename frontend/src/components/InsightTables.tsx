@@ -19,6 +19,7 @@ import {
   fmtPct,
   fmtShortTime,
   fmtTokensCompact,
+  formatDeviceLabel,
 } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
 import { ModelMark } from "./ModelMark";
@@ -65,10 +66,22 @@ export function InsightTables({
 }: InsightTablesProps) {
   const [tab, setTab] = useState<TableTab>("logs");
   const [limit, setLimit] = useState(20);
-  const [compact, setCompact] = useState(true);
-  const [cursorStack, setCursorStack] = useState<(string | undefined)[]>([undefined]);
+  const [compact, setCompact] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("dm_table_density") !== "comfortable";
+    } catch {
+      return true;
+    }
+  });
+  const filterKey = JSON.stringify(filter);
+  const queryKey = `${filterKey}|${limit}`;
+  const [cursorState, setCursorState] = useState<{
+    key: string;
+    stack: (string | undefined)[];
+  }>({ key: queryKey, stack: [undefined] });
   const [recordsPage, setRecordsPage] = useState<RecordsPageResponse | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
   const [selectedRecord, setSelectedRecord] = useState<PricedRequestRecord | null>(null);
 
   useEffect(() => {
@@ -84,17 +97,14 @@ export function InsightTables({
     dir: "desc",
   });
 
-  const filterKey = JSON.stringify(filter);
-  const currentAfter = cursorStack[cursorStack.length - 1];
-  const pageIndex = cursorStack.length - 1;
-
-  useEffect(() => {
-    setCursorStack([undefined]);
-  }, [filterKey, limit]);
+  const activeStack = cursorState.key === queryKey ? cursorState.stack : [undefined];
+  const currentAfter = activeStack[activeStack.length - 1];
+  const pageIndex = activeStack.length - 1;
 
   useEffect(() => {
     const controller = new AbortController();
     setLogsLoading(true);
+    setLogsError(null);
     fetchUsageRecords(filter, { limit, after: currentAfter, signal: controller.signal })
       .then((res) => {
         if (!controller.signal.aborted) {
@@ -102,8 +112,11 @@ export function InsightTables({
           setLogsLoading(false);
         }
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setLogsLoading(false);
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) {
+          setLogsError(err instanceof Error ? err.message : "加载请求日志失败");
+          setLogsLoading(false);
+        }
       });
     return () => controller.abort();
   }, [filterKey, limit, currentAfter, revision]);
@@ -113,6 +126,14 @@ export function InsightTables({
     for (const item of meta?.tools ?? []) map.set(item.id, item.label);
     return map;
   }, [meta]);
+
+  const deviceLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of meta?.devices ?? []) {
+      map.set(item.id, item.id === "local" ? "本机" : item.label);
+    }
+    return map;
+  }, [meta?.devices]);
 
   const sortedTools = useMemo(() => {
     const list = [...tools];
@@ -218,7 +239,17 @@ export function InsightTables({
           ) : null}
           <button
             type="button"
-            onClick={() => setCompact((v) => !v)}
+            onClick={() =>
+              setCompact((v) => {
+                const next = !v;
+                try {
+                  localStorage.setItem("dm_table_density", next ? "compact" : "comfortable");
+                } catch {
+                  /* ignore */
+                }
+                return next;
+              })
+            }
             className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             title="切换表格行距密度"
           >
@@ -231,7 +262,7 @@ export function InsightTables({
         <>
           <div className="max-h-[480px] overflow-auto border-y border-border/60">
             <table className="w-full border-collapse text-xs">
-              <thead className="sticky top-0 z-10 bg-card/95 backdrop-blur-xs">
+              <thead className="sticky top-0 z-10 bg-card/95 backdrop-blur-sm">
                 <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                   <th className="py-2.5 pl-4 pr-3 font-medium">时间</th>
                   <th className="py-2.5 px-3 font-medium">应用</th>
@@ -245,7 +276,13 @@ export function InsightTables({
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/45">
-                {(logsLoading || loading) && rows.length === 0 ? (
+                {logsError ? (
+                  <tr>
+                    <td colSpan={9} className="py-10 text-center text-xs text-destructive">
+                      {logsError}
+                    </td>
+                  </tr>
+                ) : (logsLoading || loading) && rows.length === 0 ? (
                   <tr>
                     <td colSpan={9} className="py-10 text-center text-xs text-muted-foreground">
                       加载中...
@@ -282,6 +319,11 @@ export function InsightTables({
                           <span className="inline-flex items-center gap-2 text-foreground">
                             <ProviderMark tool={r.tool} label={toolLabel} size={15} />
                             <span>{toolLabel}</span>
+                            {r.device && r.device !== "local" ? (
+                              <span className="rounded bg-secondary/80 px-1 py-0.5 text-[10px] text-muted-foreground">
+                                {formatDeviceLabel(r.device, deviceLabelMap)}
+                              </span>
+                            ) : null}
                           </span>
                         </td>
                         <td className={`max-w-[220px] px-3 ${cellPad}`}>
@@ -328,7 +370,12 @@ export function InsightTables({
               <button
                 type="button"
                 disabled={pageIndex === 0 || logsLoading}
-                onClick={() => setCursorStack((s) => (s.length > 1 ? s.slice(0, -1) : s))}
+                onClick={() =>
+                  setCursorState((prev) => {
+                    const base = prev.key === queryKey ? prev.stack : [undefined];
+                    return { key: queryKey, stack: base.length > 1 ? base.slice(0, -1) : base };
+                  })
+                }
                 className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground hover:bg-secondary disabled:opacity-40"
               >
                 <IconChevronLeft size={13} />
@@ -340,7 +387,11 @@ export function InsightTables({
                 disabled={!recordsPage?.nextCursor || logsLoading}
                 onClick={() => {
                   if (recordsPage?.nextCursor) {
-                    setCursorStack((s) => [...s, recordsPage.nextCursor!]);
+                    const nextCursor = recordsPage.nextCursor;
+                    setCursorState((prev) => {
+                      const base = prev.key === queryKey ? prev.stack : [undefined];
+                      return { key: queryKey, stack: [...base, nextCursor] };
+                    });
                   }
                 }}
                 className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground hover:bg-secondary disabled:opacity-40"
@@ -352,9 +403,9 @@ export function InsightTables({
           </div>
         </>
       ) : tab === "tools" ? (
-        <div className="overflow-x-auto border-t border-border/60">
+        <div className="max-h-[480px] overflow-auto border-t border-border/60">
           <table className="w-full border-collapse text-xs">
-            <thead>
+            <thead className="sticky top-0 z-10 bg-card/95 backdrop-blur-sm">
               <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                 <SortTh label="应用" field="name" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} className="pl-4 pr-3" />
                 <SortTh label="请求数" field="requests" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" />
@@ -365,38 +416,46 @@ export function InsightTables({
               </tr>
             </thead>
             <tbody className="divide-y divide-border/45">
-              {sortedTools.map((row) => (
-                <tr key={row.tool} className="hover:bg-secondary/45">
-                  <td className={`pl-4 pr-3 ${cellPad}`}>
-                    <span className="inline-flex items-center gap-2 font-medium text-foreground">
-                      <ProviderMark tool={row.tool} label={row.label} size={16} />
-                      <span>{row.label}</span>
-                    </span>
-                  </td>
-                  <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
-                    {fmtInt(row.requests)}
-                  </td>
-                  <td className={`px-3 text-right font-medium text-foreground num ${cellPad}`}>
-                    {fmtMoney(row.costCny, currency, fxRate)}
-                  </td>
-                  <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
-                    {fmtPct(totalTokens > 0 ? row.totalTokens / totalTokens : 0)}
-                  </td>
-                  <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
-                    {fmtPct(computeCacheHitRate(row))}
-                  </td>
-                  <td className={`pl-3 pr-4 text-right font-medium text-foreground num ${cellPad}`}>
-                    {fmtTokensCompact(row.totalTokens)}
+              {sortedTools.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-10 text-center text-xs text-muted-foreground">
+                    所选条件下暂无工具统计
                   </td>
                 </tr>
-              ))}
+              ) : (
+                sortedTools.map((row) => (
+                  <tr key={row.tool} className="hover:bg-secondary/45">
+                    <td className={`pl-4 pr-3 ${cellPad}`}>
+                      <span className="inline-flex items-center gap-2 font-medium text-foreground">
+                        <ProviderMark tool={row.tool} label={row.label} size={16} />
+                        <span>{row.label}</span>
+                      </span>
+                    </td>
+                    <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                      {fmtInt(row.requests)}
+                    </td>
+                    <td className={`px-3 text-right font-medium text-foreground num ${cellPad}`}>
+                      {fmtMoney(row.costCny, currency, fxRate)}
+                    </td>
+                    <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                      {fmtPct(totalTokens > 0 ? row.totalTokens / totalTokens : 0)}
+                    </td>
+                    <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                      {fmtPct(computeCacheHitRate(row))}
+                    </td>
+                    <td className={`pl-3 pr-4 text-right font-medium text-foreground num ${cellPad}`}>
+                      {fmtTokensCompact(row.totalTokens)}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
       ) : (
-        <div className="overflow-x-auto border-t border-border/60">
+        <div className="max-h-[480px] overflow-auto border-t border-border/60">
           <table className="w-full border-collapse text-xs">
-            <thead>
+            <thead className="sticky top-0 z-10 bg-card/95 backdrop-blur-sm">
               <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                 <SortTh label="模型" field="name" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} className="pl-4 pr-3" />
                 <th className="py-2.5 px-3 font-medium">使用工具</th>
@@ -408,43 +467,51 @@ export function InsightTables({
               </tr>
             </thead>
             <tbody className="divide-y divide-border/45">
-              {sortedModels.map((m) => (
-                <tr
-                  key={m.model}
-                  onClick={() => onSelectModel(m)}
-                  className="cursor-pointer transition-colors hover:bg-secondary/45"
-                  title="点击查看模型详情与趋势"
-                >
-                  <td className={`pl-4 pr-3 ${cellPad}`}>
-                    <span className="inline-flex items-center gap-2 font-medium text-foreground">
-                      <ModelMark model={m.model} label={m.modelDisplay} size={15} />
-                      <span title={m.model}>{m.modelDisplay || m.model}</span>
-                    </span>
-                  </td>
-                  <td className={`px-3 ${cellPad}`}>
-                    <span className="inline-flex items-center gap-1.5">
-                      {(m.tools ?? []).map((t) => (
-                        <ProviderMark key={t} tool={t} size={15} />
-                      ))}
-                    </span>
-                  </td>
-                  <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
-                    {fmtInt(m.requests)}
-                  </td>
-                  <td className={`px-3 text-right font-medium text-foreground num ${cellPad}`}>
-                    {fmtMoney(m.costCny, currency, fxRate)}
-                  </td>
-                  <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
-                    {fmtPct(totalTokens > 0 ? m.totalTokens / totalTokens : 0)}
-                  </td>
-                  <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
-                    {fmtPct(computeCacheHitRate(m))}
-                  </td>
-                  <td className={`pl-3 pr-4 text-right font-medium text-foreground num ${cellPad}`}>
-                    {fmtTokensCompact(m.totalTokens)}
+              {sortedModels.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-xs text-muted-foreground">
+                    所选条件下暂无模型统计
                   </td>
                 </tr>
-              ))}
+              ) : (
+                sortedModels.map((m) => (
+                  <tr
+                    key={m.model}
+                    onClick={() => onSelectModel(m)}
+                    className="cursor-pointer transition-colors hover:bg-secondary/45"
+                    title="点击查看模型详情与趋势"
+                  >
+                    <td className={`pl-4 pr-3 ${cellPad}`}>
+                      <span className="inline-flex items-center gap-2 font-medium text-foreground">
+                        <ModelMark model={m.model} label={m.modelDisplay} size={15} />
+                        <span title={m.model}>{m.modelDisplay || m.model}</span>
+                      </span>
+                    </td>
+                    <td className={`px-3 ${cellPad}`}>
+                      <span className="inline-flex items-center gap-1.5">
+                        {(m.tools ?? []).map((t) => (
+                          <ProviderMark key={t} tool={t} size={15} />
+                        ))}
+                      </span>
+                    </td>
+                    <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                      {fmtInt(m.requests)}
+                    </td>
+                    <td className={`px-3 text-right font-medium text-foreground num ${cellPad}`}>
+                      {fmtMoney(m.costCny, currency, fxRate)}
+                    </td>
+                    <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                      {fmtPct(totalTokens > 0 ? m.totalTokens / totalTokens : 0)}
+                    </td>
+                    <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                      {fmtPct(computeCacheHitRate(m))}
+                    </td>
+                    <td className={`pl-3 pr-4 text-right font-medium text-foreground num ${cellPad}`}>
+                      {fmtTokensCompact(m.totalTokens)}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
