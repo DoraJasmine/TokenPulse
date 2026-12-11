@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -37,7 +37,7 @@ impl Default for SyncPrivacySettings {
             workspace_mode: "auto".to_owned(),
             share_tool_paths: true,
             share_quotas: true,
-            share_config_manifest: true,
+            share_config_manifest: false,
             advertise_session_node: false,
         }
     }
@@ -259,15 +259,23 @@ impl AppSettings {
         }
     }
 
-    pub fn save_to_dir(&self, data_dir: &Path) -> Result<PathBuf> {
+    /// Serialize read-modify-write across all settings endpoints.
+    pub(super) fn update_in_dir(
+        data_dir: &Path,
+        update: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<Self> {
+        static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = WRITES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut app = Self::load_from_dir(data_dir)?;
+        update(&mut app)?;
+        let app = app.sanitized();
         std::fs::create_dir_all(data_dir)?;
-        let path = data_dir.join(FILENAME);
-        let temp = data_dir.join("app-settings.json.tmp");
-        let sanitized = self.sanitized();
-        let body = serde_json::to_string_pretty(&sanitized)?;
-        std::fs::write(&temp, body)?;
-        std::fs::rename(&temp, &path)?;
-        Ok(path)
+        let mut temp = tempfile::NamedTempFile::new_in(data_dir)?;
+        serde_json::to_writer_pretty(temp.as_file_mut(), &app)?;
+        temp.persist(data_dir.join(FILENAME))?;
+        Ok(app)
     }
 
     pub fn apply_patch(&mut self, patch: AppSettingsPatch) {
@@ -374,6 +382,16 @@ impl AppSettings {
         ) {
             "auto".clone_into(&mut sync.privacy.workspace_mode);
         }
+        if sync.privacy.preset == "strict" {
+            sync.privacy.share_request_details = false;
+            sync.privacy.share_tool_paths = false;
+            sync.privacy.share_quotas = false;
+            if sync.privacy.workspace_mode != "none" {
+                "hashed".clone_into(&mut sync.privacy.workspace_mode);
+            }
+        }
+        sync.privacy.share_config_manifest = false;
+        sync.privacy.advertise_session_node = false;
 
         Self {
             currency,
@@ -411,6 +429,7 @@ impl AppSettings {
     /// Return a redacted JSON view safe for HTTP GET responses (never contains plaintext secrets).
     #[must_use]
     pub fn redacted_json(&self, effective_include_wsl: bool) -> Value {
+        let dav_url = valid_webdav_url(&self.sync.webdav.url).unwrap_or("");
         json!({
             "currency": self.currency,
             "scanIntervalSec": self.scan_interval_sec,
@@ -435,7 +454,7 @@ impl AppSettings {
                 "privacy": self.sync.privacy,
                 "local": self.sync.local,
                 "webdav": {
-                    "url": self.sync.webdav.url,
+                    "url": dav_url,
                     "username": self.sync.webdav.username,
                     "hasPassword": !self.sync.webdav.password.is_empty(),
                 },
@@ -455,6 +474,18 @@ impl AppSettings {
             },
         })
     }
+}
+
+pub(super) fn valid_webdav_url(raw: &str) -> Option<&str> {
+    let raw = raw.trim();
+    let url = reqwest::Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then_some(raw)
 }
 
 /// Sanitize `hiddenTools`, accepting both bare `<tool>` and device-scoped `<device>:<tool>`.

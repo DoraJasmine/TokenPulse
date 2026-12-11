@@ -1,7 +1,7 @@
 //! Local UI preferences (workspace aliases and hidden tools), backed by `AppSettings`.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -24,12 +24,14 @@ impl UiSettings {
         })
     }
 
-    pub fn save_to_dir(&self, data_dir: &Path) -> Result<PathBuf> {
-        let mut app = AppSettings::load_from_dir(data_dir).unwrap_or_default();
+    pub fn save_to_dir(&self, data_dir: &Path) -> Result<()> {
         let sanitized = self.sanitized();
-        app.hidden_tools = sanitized.hidden_tools;
-        app.workspace_aliases = sanitized.workspace_aliases;
-        app.save_to_dir(data_dir)
+        AppSettings::update_in_dir(data_dir, |app| {
+            app.hidden_tools = sanitized.hidden_tools;
+            app.workspace_aliases = sanitized.workspace_aliases;
+            Ok(())
+        })?;
+        Ok(())
     }
 
     #[must_use]

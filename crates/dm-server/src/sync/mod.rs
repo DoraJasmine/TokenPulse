@@ -1,0 +1,629 @@
+//! Local-first device synchronization. HTTP usage queries read only the committed peer cache.
+
+mod cache;
+mod summary;
+mod transport;
+mod ws_crypt;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use anyhow::Result;
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
+use dm_core::{PriceSettings, Pricer, Quote, Tool};
+use dm_store::{Filter, TimedPoint, Usage};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, watch};
+use tokio_util::sync::CancellationToken;
+
+use crate::app_settings::{
+    AppSettings, LocalSyncBackend, SshSyncBackend, SyncPrivacySettings, SyncSettings,
+};
+use crate::routes::AppState;
+use crate::usage::UsageState;
+
+pub(super) use cache::Cache as PeerCache;
+use cache::{atomic_json, peer_id};
+use summary::{PeerRow, Summary};
+
+const STATE_FILE: &str = "sync.state";
+const DEVICE_FILE: &str = "device-id";
+const SALT_FILE: &str = "ws-salt";
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Checkpoint {
+    last_attempt_at: Option<String>,
+    last_sync: Option<String>,
+    error: Option<String>,
+}
+
+struct Job {
+    settings: SyncSettings,
+    cancel: CancellationToken,
+}
+
+struct Runtime {
+    checkpoint: Checkpoint,
+    pending: Option<Job>,
+    cancel: Option<CancellationToken>,
+}
+
+pub(super) struct SyncService {
+    usage: UsageState,
+    data_dir: PathBuf,
+    runtime: Mutex<Runtime>,
+    wake: Notify,
+    stage: watch::Sender<&'static str>,
+    shutdown: CancellationToken,
+}
+
+impl SyncService {
+    pub(super) fn new(usage: UsageState, shutdown: CancellationToken) -> Arc<Self> {
+        let data_dir = usage.snapshot().data_dir;
+        let checkpoint = fs::read(data_dir.join(STATE_FILE))
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default();
+        Arc::new(Self {
+            usage,
+            data_dir,
+            shutdown,
+            runtime: Mutex::new(Runtime {
+                checkpoint,
+                pending: None,
+                cancel: None,
+            }),
+            wake: Notify::new(),
+            stage: watch::Sender::new("idle"),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, Runtime> {
+        self.runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn subscribe(&self) -> watch::Receiver<&'static str> {
+        self.stage.subscribe()
+    }
+
+    fn queue(&self, cfg: SyncSettings) -> Result<(), &'static str> {
+        if self.usage.is_legacy() {
+            return Err("read_only");
+        }
+        if !cfg.enabled {
+            return Err("sync_disabled");
+        }
+        if !valid_settings(&cfg) {
+            return Err("invalid_sync_settings");
+        }
+        let mut state = self.state();
+        if state.cancel.is_some() {
+            return Err("sync_busy");
+        }
+        let cancel = self.shutdown.child_token();
+        state.pending = Some(Job {
+            settings: cfg,
+            cancel: cancel.clone(),
+        });
+        state.cancel = Some(cancel);
+        self.stage.send_replace("queued");
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    fn schedule_due(&self) {
+        let Ok(app) = AppSettings::load_from_dir(&self.data_dir) else {
+            return;
+        };
+        if !app.sync.enabled {
+            return;
+        }
+        let previous = self
+            .state()
+            .checkpoint
+            .last_attempt_at
+            .as_deref()
+            .and_then(|date| DateTime::parse_from_rfc3339(date).ok());
+        if previous.is_none_or(|prev| {
+            (Utc::now().timestamp() - prev.timestamp()).unsigned_abs() >= app.sync.sync_interval_sec
+        }) {
+            let _ = self.queue(app.sync);
+        }
+    }
+
+    pub(super) async fn run(self: Arc<Self>) {
+        let mut clock = tokio::time::interval(Duration::from_secs(10));
+        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                () = self.shutdown.cancelled() => break,
+                _ = clock.tick() => self.schedule_due(),
+                () = self.wake.notified() => {},
+            }
+            let job = self.state().pending.take();
+            if let Some(job) = job {
+                self.state().checkpoint.last_attempt_at = Some(Utc::now().to_rfc3339());
+                self.stage.send_replace("building");
+                let result = self.sync_once(job).await;
+                self.finish(result);
+            }
+        }
+    }
+
+    fn finish(&self, result: Result<(), &'static str>) {
+        let mut state = self.state();
+        state.cancel = None;
+        if result.is_ok() {
+            state.checkpoint.last_sync = Some(Utc::now().to_rfc3339());
+        }
+        state.checkpoint.error = result.err().map(str::to_owned);
+        if atomic_json(&self.data_dir.join(STATE_FILE), &state.checkpoint).is_err() {
+            state.checkpoint.error = Some("sync_storage_failed".to_owned());
+        }
+        self.stage.send_replace("idle");
+    }
+
+    async fn sync_once(&self, job: Job) -> Result<(), &'static str> {
+        let Job { settings, cancel } = job;
+        ensure_running(&cancel)?;
+        let path = self.data_dir.clone();
+        let usage = self.usage.clone();
+        let export_settings = settings.clone();
+        let build = tokio::task::spawn_blocking(move || -> Result<_> {
+            let id = device_id(&path)?;
+            let salt = persistent_random(&path, SALT_FILE, false)?;
+            let summary = summary::build(&usage, &export_settings, &id, &salt)?;
+            Ok((id, serde_json::to_vec(&summary)?))
+        });
+        let (id, payload) = build
+            .await
+            .map_err(|_| "sync_storage_failed")?
+            .map_err(|_| "sync_storage_failed")?;
+        ensure_running(&cancel)?;
+        self.stage.send_replace("transferring");
+        let filename = format!("{}.json", safe_device_name(&settings.device_name));
+        let peer_payloads = transport::exchange(&settings, &filename, &payload, &id, &cancel)
+            .await
+            .map_err(|err| transport_error(&err, &cancel))?;
+        drop(payload);
+        ensure_running(&cancel)?;
+        self.stage.send_replace("saving");
+        let usage = self.usage.clone();
+        let path = self.data_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut peers = BTreeMap::new();
+            for bytes in peer_payloads {
+                let Ok(summary) = summary::decode(&bytes) else {
+                    continue;
+                };
+                if summary.device_id.as_deref() == Some(id.as_str())
+                    || summary.device == settings.device_name
+                {
+                    continue;
+                }
+                let key = peer_id(&summary);
+                let replace = peers
+                    .get(&key)
+                    .is_none_or(|old: &Summary| old.generated_at() < summary.generated_at());
+                if replace {
+                    peers.insert(key, summary);
+                }
+            }
+            ensure_running(&cancel)?;
+            let cache = usage.query().peer_cache().ok_or("sync_storage_failed")?;
+            cache
+                .publish(&path, &settings, peers.into_values().collect())
+                .map_err(|_| "sync_storage_failed")?;
+            usage.sync_updated();
+            Ok(())
+        })
+        .await
+        .map_err(|_| "sync_storage_failed")?
+    }
+
+    fn status(&self) -> Value {
+        let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+        let peers = self
+            .usage
+            .query()
+            .peer_cache()
+            .map_or_else(Vec::new, |cache| {
+                cache.snapshot(&app.sync).iter().map(|peer| json!({
+                "id": peer_id(peer), "label": peer.device, "generatedAt": peer.generated_at(),
+            })).collect()
+            });
+        let state = self.state();
+        json!({
+            "settings": app.redacted_json(false)["sync"],
+            "running": state.cancel.is_some(),
+            "stage": *self.stage.borrow(),
+            "lastAttemptAt": state.checkpoint.last_attempt_at,
+            "lastSync": state.checkpoint.last_sync,
+            "error": state.checkpoint.error,
+            "peers": peers,
+        })
+    }
+}
+
+fn safe_device_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn device_id(path: &Path) -> Result<String> {
+    persistent_random(path, DEVICE_FILE, true)
+}
+
+fn persistent_random(path: &Path, file: &str, uuid: bool) -> Result<String> {
+    let path = path.join(file);
+    match fs::read_to_string(&path) {
+        Ok(value) if !value.trim().is_empty() => return Ok(value.trim().to_owned()),
+        Ok(_) => anyhow::bail!("blank sync identity"),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    let mut bytes = [0_u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("random generation failed"))?;
+    if uuid {
+        bytes[6] = bytes[6] & 0x0f | 0x40;
+        bytes[8] = bytes[8] & 0x3f | 0x80;
+    }
+    let hex = hex::encode(bytes);
+    let value = if uuid {
+        format!(
+            "{}-{}-{}-{}-{}",
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..]
+        )
+    } else {
+        hex
+    };
+    let mut target = OpenOptions::new().write(true).create_new(true).open(path)?;
+    target.write_all(value.as_bytes())?;
+    Ok(value)
+}
+
+fn ensure_running(cancel: &CancellationToken) -> Result<(), &'static str> {
+    if cancel.is_cancelled() {
+        Err("sync_cancelled")
+    } else {
+        Ok(())
+    }
+}
+
+fn transport_error(error: &anyhow::Error, cancel: &CancellationToken) -> &'static str {
+    if cancel.is_cancelled() {
+        return "sync_cancelled";
+    }
+    if error
+        .chain()
+        .any(|cause| cause.to_string() == "duplicate_device_name")
+    {
+        return "duplicate_device_name";
+    }
+    "sync_connection_failed"
+}
+
+fn valid_settings(settings: &SyncSettings) -> bool {
+    let name = settings.device_name.trim();
+    if name.is_empty()
+        || name.len() > 80
+        || name.chars().any(char::is_control)
+        || matches!(name.to_ascii_lowercase().as_str(), "local" | "all")
+    {
+        return false;
+    }
+    match settings.backend.as_str() {
+        "local" => Path::new(settings.local.path.trim()).is_absolute(),
+        "webdav" => crate::app_settings::valid_webdav_url(&settings.webdav.url).is_some(),
+        "ssh" => !settings.ssh.host.trim().is_empty() && settings.ssh.port != 0,
+        _ => false,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncConfigInput {
+    enabled: bool,
+    backend: String,
+    device_name: String,
+    sync_interval_sec: u64,
+    privacy: SyncPrivacySettings,
+    workspace_secret: Option<String>,
+    #[serde(default)]
+    clear_workspace_secret: bool,
+    local: LocalSyncBackend,
+    webdav: WebDavInput,
+    ssh: SshSyncBackend,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WebDavInput {
+    url: String,
+    username: String,
+    password: Option<String>,
+    #[serde(default)]
+    clear_password: bool,
+}
+
+impl SyncConfigInput {
+    fn apply(self, settings: &mut SyncSettings) -> Result<(), &'static str> {
+        let clean = |s: String| s.trim().to_owned();
+        settings.enabled = self.enabled;
+        settings.backend = self.backend;
+        settings.device_name = clean(self.device_name);
+        settings.sync_interval_sec = self.sync_interval_sec.clamp(60, 86_400);
+        settings.local.path = clean(self.local.path);
+        settings.webdav.url = clean(self.webdav.url);
+        settings.webdav.username = clean(self.webdav.username);
+        if self.webdav.clear_password {
+            settings.webdav.password.clear();
+        } else if let Some(password) = self.webdav.password.filter(|s| !s.trim().is_empty()) {
+            settings.webdav.password = password;
+        }
+        if self.clear_workspace_secret {
+            settings.workspace_secret.clear();
+        } else if let Some(secret) = self.workspace_secret.filter(|s| !s.trim().is_empty()) {
+            settings.workspace_secret = clean(secret);
+        }
+        settings.ssh = self.ssh;
+        settings.privacy = self.privacy;
+        // These channels are not part of this sync protocol implementation.
+        settings.privacy.share_config_manifest = false;
+        settings.privacy.advertise_session_node = false;
+        if !matches!(
+            settings.privacy.preset.as_str(),
+            "standard" | "strict" | "custom"
+        ) || !matches!(
+            settings.privacy.workspace_mode.as_str(),
+            "auto" | "hashed" | "none"
+        ) || !matches!(settings.backend.as_str(), "local" | "webdav" | "ssh")
+            || !settings.webdav.url.is_empty()
+                && crate::app_settings::valid_webdav_url(&settings.webdav.url).is_none()
+            || settings.enabled && !valid_settings(settings)
+        {
+            return Err("invalid_sync_settings");
+        }
+        Ok(())
+    }
+}
+
+fn response(result: Result<(), &'static str>) -> Response {
+    match result {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(error) => {
+            let status = match error {
+                "read_only" => StatusCode::FORBIDDEN,
+                "sync_busy" | "duplicate_device_name" => StatusCode::CONFLICT,
+                "sync_connection_failed" => StatusCode::BAD_GATEWAY,
+                "sync_storage_failed" => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            (status, Json(json!({"error": error}))).into_response()
+        }
+    }
+}
+
+pub(super) async fn get(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(state.sync.status())
+}
+
+pub(super) async fn start(State(state): State<Arc<AppState>>) -> Response {
+    let result = AppSettings::load_from_dir(&state.sync.data_dir)
+        .map_err(|_| "sync_storage_failed")
+        .and_then(|app| state.sync.queue(app.sync));
+    response(result)
+}
+
+pub(super) async fn cancel(State(state): State<Arc<AppState>>) -> Response {
+    if state.usage.is_legacy() {
+        return response(Err("read_only"));
+    }
+    if let Some(token) = state.sync.state().cancel.as_ref() {
+        state.sync.stage.send_replace("cancelling");
+        token.cancel();
+    }
+    response(Ok(()))
+}
+
+pub(super) async fn test(State(state): State<Arc<AppState>>) -> Response {
+    if state.usage.is_legacy() {
+        return response(Err("read_only"));
+    }
+    let Ok(app) = AppSettings::load_from_dir(&state.sync.data_dir) else {
+        return response(Err("sync_storage_failed"));
+    };
+    if !valid_settings(&app.sync) {
+        return response(Err("invalid_sync_settings"));
+    }
+    response(
+        transport::test(&app.sync)
+            .await
+            .map_err(|err| transport_error(&err, &state.sync.shutdown)),
+    )
+}
+
+pub(super) async fn put(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<SyncConfigInput>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return response(Err("read_only"));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let runtime = state.sync.state();
+        if runtime.cancel.is_some() {
+            return Err("sync_busy");
+        }
+        let path = &state.sync.data_dir;
+        AppSettings::update_in_dir(path, |app| {
+            input.apply(&mut app.sync).map_err(anyhow::Error::msg)
+        })
+        .map_err(|err| {
+            if err.to_string() == "invalid_sync_settings" {
+                "invalid_sync_settings"
+            } else {
+                "sync_storage_failed"
+            }
+        })?;
+        state.usage.sync_updated();
+        Ok(())
+    })
+    .await
+    .unwrap_or(Err("sync_storage_failed"));
+    response(result)
+}
+
+pub(super) struct PeerView {
+    summaries: Arc<[Summary]>,
+    device: Option<String>,
+    secret: String,
+    hidden: Vec<String>,
+}
+
+impl PeerView {
+    pub(super) fn load(
+        cache: &PeerCache,
+        data_dir: &Path,
+        device: Option<&str>,
+        hidden: Vec<String>,
+    ) -> Self {
+        let settings = AppSettings::load_from_dir(data_dir)
+            .unwrap_or_default()
+            .sync;
+        Self {
+            summaries: cache.snapshot(&settings),
+            device: device.map(str::to_owned),
+            secret: settings.workspace_secret,
+            hidden,
+        }
+    }
+
+    pub(super) fn devices(&self) -> Vec<Value> {
+        self.summaries
+            .iter()
+            .map(|peer| json!({ "id": peer_id(peer), "label": peer.device }))
+            .collect()
+    }
+
+    fn selected(&self) -> impl Iterator<Item = &Summary> {
+        self.summaries.iter().filter(|peer| {
+            self.device.as_deref().is_some_and(|selection| {
+                if selection == "all" {
+                    return true;
+                }
+                let key = peer_id(peer);
+                selection.split(',').map(str::trim).any(|id| id == key)
+            })
+        })
+    }
+
+    pub(super) fn has_selection(&self) -> bool {
+        self.selected().next().is_some()
+    }
+
+    fn filter_for(&self, filter: &Filter, peer: &Summary) -> Filter {
+        let id = peer_id(peer);
+        let mut filter = filter.clone();
+        let allowed: Vec<_> = Tool::ALL
+            .iter()
+            .map(|t| t.id())
+            .filter(|tool| {
+                (filter.tool.is_empty() || filter.tool.iter().any(|t| t == tool))
+                    && !self.hidden.iter().any(|entry| {
+                        entry.rsplit_once(':').is_some_and(|(device, hidden_tool)| {
+                            hidden_tool == *tool && (device == peer.device || device == id)
+                        })
+                    })
+            })
+            .map(str::to_owned)
+            .collect();
+        filter.empty |= allowed.is_empty();
+        filter.tool = allowed;
+        filter
+    }
+
+    pub(super) fn aggregate(
+        &self,
+        filter: &Filter,
+        pricing: &PriceSettings,
+        usage: &mut Usage,
+        timed: Option<&mut Vec<TimedPoint>>,
+    ) {
+        let mut pricer = Pricer::new(pricing);
+        let mut timed = timed;
+        for peer in self.selected() {
+            let filter = self.filter_for(filter, peer);
+            if filter.empty {
+                continue;
+            }
+            for row in peer.rows(&filter, &self.secret) {
+                usage.add_record(&row.record, &quote(&mut pricer, &row), false);
+            }
+            for row in peer.workspace_rows(&filter, &self.secret) {
+                usage.add_workspace_record(&row.record, &quote(&mut pricer, &row));
+            }
+            if let Some(points) = timed.as_deref_mut() {
+                for row in peer.timed_rows(&filter, &self.secret) {
+                    let cost_cny = quote(&mut pricer, &row).cost_cny;
+                    points.push(TimedPoint {
+                        time: row.record.time,
+                        tool: row.record.tool,
+                        model: row.record.model_resolved,
+                        model_display: row.record.model_display,
+                        tokens: row.record.tokens.total(),
+                        cost_cny,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn quote(pricer: &mut Pricer<'_>, row: &PeerRow) -> Quote {
+    if row.record.model == "unknown"
+        && row.record.native_id.is_none()
+        && !row.record.workspace_key.is_empty()
+    {
+        return Quote {
+            cost_cny: row.cost_cny.unwrap_or_default(),
+            cache_saved_cny: 0.0,
+            price_id: String::new(),
+            cost_estimated: false,
+        };
+    }
+    let mut quote = pricer.quote(&row.record);
+    if let Some(cost_cny) = row.cost_cny {
+        quote.cost_cny = cost_cny;
+    }
+    quote
+}

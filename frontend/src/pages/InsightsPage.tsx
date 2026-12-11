@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import type {
   Currency,
   ModelRow,
@@ -47,6 +48,8 @@ interface InsightsPageProps {
   currency: Currency;
   fxRate: number;
   revision: string;
+  device?: string;
+  devicePicker: ReactNode;
   initialDay: string | null;
   initialDrilldown: Partial<UsageFilterParams> | null;
   onClearInitialDay: () => void;
@@ -79,6 +82,8 @@ export function InsightsPage({
   currency,
   fxRate,
   revision,
+  device,
+  devicePicker,
   initialDay,
   initialDrilldown,
   onClearInitialDay,
@@ -92,7 +97,7 @@ export function InsightsPage({
     } catch {
       /* ignore */
     }
-    return "30d";
+    return "today";
   });
   const [customFrom, setCustomFrom] = useState<number | null>(null);
   const [customTo, setCustomTo] = useState<number | null>(null);
@@ -197,7 +202,15 @@ export function InsightsPage({
     }
   };
 
-  const effectiveTool = useMemo(() => resolveVisibleToolFilter(toolsSel, meta), [toolsSel, meta]);
+  const multiDevice = device !== undefined && device !== "local";
+  const localSessions = !multiDevice || device === "all" || device?.split(",").includes("local")
+    ? meta?.sessions
+    : undefined;
+  const sessionLabel = multiDevice ? "本机会话" : "会话";
+  const effectiveTool = useMemo(
+    () => multiDevice ? toolsSel.join(",") || undefined : resolveVisibleToolFilter(toolsSel, meta),
+    [multiDevice, toolsSel, meta],
+  );
   const wsParam = workspacesSel.length > 0 ? workspacesSel.join(",") : undefined;
   const modelParam = modelsSel.length > 0 ? modelsSel.join(",") : undefined;
 
@@ -207,10 +220,11 @@ export function InsightsPage({
       from: range === "custom" ? customFrom ?? undefined : undefined,
       to: range === "custom" && !liveEnd ? customTo ?? undefined : undefined,
       tool: effectiveTool,
+      device,
       workspace: wsParam,
       model: modelParam,
     }),
-    [range, customFrom, customTo, liveEnd, effectiveTool, wsParam, modelParam],
+    [range, customFrom, customTo, liveEnd, effectiveTool, device, wsParam, modelParam],
   );
 
   const tableFilter: UsageFilterParams = useMemo(() => {
@@ -270,6 +284,7 @@ export function InsightsPage({
     const heatParams: UsageFilterParams = {
       range: "all",
       tool: effectiveTool,
+      device,
       workspace: wsParam,
       model: modelParam,
     };
@@ -286,7 +301,8 @@ export function InsightsPage({
         range,
         from: range === "custom" ? customFrom ?? undefined : undefined,
         to: range === "custom" && !liveEnd ? customTo ?? undefined : undefined,
-        tool: resolveVisibleToolFilter([], meta),
+        device,
+        tool: multiDevice ? undefined : resolveVisibleToolFilter([], meta),
       },
       controller.signal,
     )
@@ -299,7 +315,7 @@ export function InsightsPage({
         /* ignore */
       });
     return () => controller.abort();
-  }, [range, customFrom, customTo, liveEnd, effectiveTool, wsParam, modelParam, meta, revision]);
+  }, [range, customFrom, customTo, liveEnd, effectiveTool, device, multiDevice, wsParam, modelParam, meta, revision]);
 
   const hiddenSet = useMemo(() => new Set(meta?.hiddenTools ?? []), [meta]);
 
@@ -387,12 +403,12 @@ export function InsightsPage({
 
   const totalTokens = data?.totals.totalTokens ?? 0;
   const totalSessions = useMemo(() => {
-    if (!meta?.sessions) return 0;
+    if (!localSessions) return 0;
     if (toolsSel.length > 0) {
-      return toolsSel.reduce((sum, id) => sum + (meta.sessions.byTool[id] ?? 0), 0);
+      return toolsSel.reduce((sum, id) => sum + (localSessions.byTool[id] ?? 0), 0);
     }
-    return meta.sessions.total;
-  }, [meta, toolsSel]);
+    return localSessions.total;
+  }, [localSessions, toolsSel]);
 
   // Adaptive trend chart directly from backend `data.trend` (1h / 2h / 3h / 1d for both tools & models)
   const trendBundle = useMemo(() => {
@@ -488,6 +504,7 @@ export function InsightsPage({
           onChange={setToolsSel}
           options={toolOptions}
         />
+        {devicePicker}
 
         <RangePicker
           range={range}
@@ -751,7 +768,8 @@ export function InsightsPage({
                 </span>
               </div>
               <div className="mt-1 text-xs text-muted-foreground num">
-                {fmtInt(totalSessions)} 会话 · {fmtInt(data?.totals.requests ?? 0)} 请求 · 缓存命中{" "}
+                {localSessions ? `${fmtInt(totalSessions)} ${sessionLabel} · ` : ""}
+                {fmtInt(data?.totals.requests ?? 0)} 请求 · 缓存命中{" "}
                 {fmtPct(data ? computeCacheHitRate(data.totals) : 0)}
               </div>
 
@@ -765,7 +783,7 @@ export function InsightsPage({
                       >
                         {col.map((row) => {
                           const share = totalTokens > 0 ? row.totalTokens / totalTokens : 0;
-                          const toolSessions = meta?.sessions?.byTool?.[row.tool] ?? 0;
+                          const toolSessions = localSessions?.byTool?.[row.tool] ?? 0;
                           const caption = `占 ${fmtPct(share)} · ${fmtMoney(row.costCny, currency, fxRate)} · 缓存 ${fmtPct(computeCacheHitRate(row))}`;
                           return (
                             <div
@@ -781,7 +799,7 @@ export function InsightsPage({
                                     </span>
                                     {toolSessions > 0 ? (
                                       <span className="whitespace-nowrap text-[11px] text-muted-foreground num">
-                                        {fmtInt(toolSessions)} 会话
+                                        {fmtInt(toolSessions)} {sessionLabel}
                                       </span>
                                     ) : null}
                                   </div>
@@ -891,6 +909,12 @@ export function InsightsPage({
         focusLogsSignal={focusLogsSignal}
         onSelectModel={setSelectedModel}
       />
+      {multiDevice ? (
+        <p className="t-caption">
+          对端用量参与汇总。「请求日志」只显示选中范围内的本机请求。
+          {data?.peerHourlyLimited ? " 小时趋势仅包含可用的逐笔数据。" : ""}
+        </p>
+      ) : null}
 
       {/* Tool Call Events Distribution */}
       {data?.toolEvents && data.toolEvents.byName.length > 0 ? (

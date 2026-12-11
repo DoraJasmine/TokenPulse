@@ -17,12 +17,13 @@ import {
 import { ProviderMark } from "../components/ProviderMark";
 import { SingleSelect } from "../components/FilterDropdown";
 import { IconCheck, IconPlus, IconRefresh, IconSearch, IconTrash } from "../components/Icons";
+import { SyncSettingsPanel } from "../components/SyncSettingsPanel";
 
 interface SettingsPageProps {
   onPricingSaved: () => void;
 }
 
-type SettingsSection = "pricing" | "tools" | "workspaces" | "security";
+type SettingsSection = "pricing" | "tools" | "workspaces" | "security" | "sync";
 
 interface EditablePriceRow {
   model: string;
@@ -55,6 +56,7 @@ const SECTION_TABS: { id: SettingsSection; label: string }[] = [
   { id: "pricing", label: "通用与价目" },
   { id: "tools", label: "工具与 WSL" },
   { id: "workspaces", label: "工作区别名" },
+  { id: "sync", label: "多设备同步" },
   { id: "security", label: "隐私与安全" },
 ];
 
@@ -810,6 +812,10 @@ export function SettingsPage({ onPricingSaved }: SettingsPageProps) {
             </div>
           )}
         </section>
+      ) : null}
+
+      {section === "sync" ? (
+        <SyncSettingsPanel readOnly={Boolean(settings?.readOnly)} onChanged={onPricingSaved} />
       ) : null}
 
       {/* Section 4: Privacy & Security */}

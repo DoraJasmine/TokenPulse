@@ -7,6 +7,7 @@ import {
   useTheme,
 } from "./lib/api";
 import { ShellHeader } from "./components/ShellHeader";
+import { FilterDropdown } from "./components/FilterDropdown";
 import { OverviewPage } from "./pages/OverviewPage";
 import { InsightsPage } from "./pages/InsightsPage";
 import { SessionsPage } from "./pages/SessionsPage";
@@ -38,6 +39,7 @@ export function App() {
   const [metaError, setMetaError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [pricingTick, setPricingTick] = useState(0);
+  const [devices, setDevices] = useState<string[]>([]);
   const refreshTimerRef = useRef<number | null>(null);
 
   const [insightsDay, setInsightsDay] = useState<string | null>(null);
@@ -46,6 +48,23 @@ export function App() {
   );
 
   const effectiveRevision = `${revision}#p${pricingTick}`;
+  const deviceOptions = (meta?.devices ?? []).map(({ id, label }) => ({
+    value: id,
+    label: id === "local" ? "本机" : label,
+  }));
+  const hasPeers = deviceOptions.length > 1;
+  const visibleDevices = devices.filter((id) => deviceOptions.some((option) => option.value === id));
+  const device = hasPeers ? visibleDevices.join(",") || "all" : undefined;
+  const devicePicker = hasPeers ? (
+    <FilterDropdown
+      allLabel="全部设备"
+      ariaLabel="筛选设备"
+      triggerClassName="w-[168px]"
+      value={visibleDevices}
+      onChange={setDevices}
+      options={deviceOptions}
+    />
+  ) : null;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -166,6 +185,8 @@ export function App() {
             currency={currency}
             fxRate={fxRate}
             revision={effectiveRevision}
+            device={device}
+            devicePicker={devicePicker}
             onInspectRequests={handleInspectRequests}
             onOpenInsightsDay={handleOpenInsightsDay}
           />
@@ -175,6 +196,8 @@ export function App() {
             currency={currency}
             fxRate={fxRate}
             revision={effectiveRevision}
+            device={device}
+            devicePicker={devicePicker}
             initialDay={insightsDay}
             initialDrilldown={insightsDrilldown}
             onClearInitialDay={() => setInsightsDay(null)}

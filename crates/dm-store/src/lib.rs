@@ -715,7 +715,7 @@ impl Reader {
             while let Some(row) = rows.next()? {
                 let mut record = record(row)?;
                 record.metadata.credits = row.get(18)?;
-                usage.add(&record, &pricer.quote(&record), false);
+                usage.add_record(&record, &pricer.quote(&record), false);
             }
         }
         Ok(usage)
@@ -741,7 +741,7 @@ impl Reader {
             while let Some(row) = rows.next()? {
                 let mut record = record(row)?;
                 record.metadata.credits = row.get(18)?;
-                usage.add(&record, &pricer.quote(&record), true);
+                usage.add_record(&record, &pricer.quote(&record), true);
             }
             return Ok(());
         }
@@ -801,7 +801,7 @@ impl Reader {
             while let Some(row) = rows.next()? {
                 let mut record = record(row)?;
                 record.metadata.credits = row.get(18)?;
-                usage.add(&record, &pricer.quote(&record), true);
+                usage.add_record(&record, &pricer.quote(&record), true);
             }
         }
         if !partial_days.is_empty() {
@@ -841,7 +841,7 @@ impl Reader {
         while let Some(row) = rows.next()? {
             let mut record = record(row)?;
             record.metadata.credits = row.get(18)?;
-            usage.add(&record, &pricer.quote(&record), true);
+            usage.add_record(&record, &pricer.quote(&record), true);
         }
         Ok(())
     }
@@ -1395,7 +1395,8 @@ pub struct Usage {
 }
 
 impl Usage {
-    fn add(&mut self, record: &Record, quote: &Quote, include_workspace: bool) {
+    /// Fold a priced record, including a summary bucket represented as a record.
+    pub fn add_record(&mut self, record: &Record, quote: &Quote, include_workspace: bool) {
         self.totals.add(record, quote);
         self.daily
             .entry(record.day.clone())
@@ -1428,12 +1429,17 @@ impl Usage {
         model_cell.0 = model_cell.0.saturating_add(tokens_total);
         model_cell.1 += quote.cost_cny;
         if include_workspace {
-            self.workspaces
-                .entry(record.workspace_key.clone())
-                .or_insert_with(|| (record.workspace_name.clone(), Totals::default()))
-                .1
-                .add(record, quote);
+            self.add_workspace_record(record, quote);
         }
+    }
+
+    /// Fold a workspace-only bucket without duplicating the overall usage totals.
+    pub fn add_workspace_record(&mut self, record: &Record, quote: &Quote) {
+        self.workspaces
+            .entry(record.workspace_key.clone())
+            .or_insert_with(|| (record.workspace_name.clone(), Totals::default()))
+            .1
+            .add(record, quote);
     }
 }
 

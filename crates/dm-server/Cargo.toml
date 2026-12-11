@@ -9,20 +9,25 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 axum = "0.8"
+base64 = "0.22"
 chrono.workspace = true
 dirs = "6"
 dm-collect.workspace = true
 dm-core.workspace = true
 dm-store.workspace = true
+fs2 = "0.4"
 futures-util = "0.3"
 hex = "0.4"
 mime_guess = "2"
+quick-xml = "0.38.4"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+ring = "0.17"
 rust-embed = { version = "8", features = ["debug-embed"] }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 sha2 = "0.10"
-tokio = { workspace = true, features = ["net", "rt", "time"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "time"] }
 tokio-util = "0.7"
 toml = "0.9"
 zstd = "0.13"
@@ -35,9 +40,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
-[dev-dependencies]
-tempfile = "3"
-tokio = { workspace = true, features = ["io-util", "macros"] }
 
 [lints]
 workspace = true

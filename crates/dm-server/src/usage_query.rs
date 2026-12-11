@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::session_preview;
+use super::sync::{PeerCache, PeerView};
 use super::ui_settings::UiSettings;
 use super::usage_cache::UsageCache;
 use super::usage_paths::Settings;
@@ -105,13 +106,11 @@ impl UsageQuery {
             start = Some(start.map_or(day, |start| start.max(day)));
             end = Some(end.map_or(day, |end| end.min(day)));
         }
-        let devices = list(self.device.as_deref());
         let tool = list(self.tool.as_deref());
-        let empty = (!devices.is_empty() && !devices.iter().any(|value| value == "local"))
-            || self
-                .tool
-                .as_deref()
-                .is_some_and(|value| value != "all" && tool.is_empty());
+        let empty = self
+            .tool
+            .as_deref()
+            .is_some_and(|value| value != "all" && tool.is_empty());
         Ok(Filter {
             tool,
             workspace: list(self.workspace.as_deref()),
@@ -122,6 +121,14 @@ impl UsageQuery {
             from,
             to,
             empty,
+        })
+    }
+
+    fn includes_local(&self) -> bool {
+        self.device.as_deref().is_none_or(|devices| {
+            devices.trim().is_empty()
+                || devices == "all"
+                || devices.split(',').any(|device| device.trim() == "local")
         })
     }
 
@@ -169,6 +176,7 @@ pub struct LocalUsage {
     pricing: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     cache: Option<Arc<UsageCache>>,
+    peers: Option<Arc<PeerCache>>,
 }
 
 impl LocalUsage {
@@ -188,11 +196,15 @@ impl LocalUsage {
     }
 
     pub(super) fn new(reader: Reader, pricing: Option<PathBuf>, data_dir: Option<PathBuf>) -> Self {
+        let peers = data_dir
+            .as_deref()
+            .map(|path| Arc::new(PeerCache::open(path)));
         Self {
             reader,
             pricing,
             data_dir,
             cache: None,
+            peers,
         }
     }
 
@@ -202,12 +214,9 @@ impl LocalUsage {
         data_dir: Option<PathBuf>,
         cache: Arc<UsageCache>,
     ) -> Self {
-        Self {
-            reader,
-            pricing,
-            data_dir,
-            cache: Some(cache),
-        }
+        let mut query = Self::new(reader, pricing, data_dir);
+        query.cache = Some(cache);
+        query
     }
 
     /// Return totals and dimensions for the selected records.
@@ -217,6 +226,13 @@ impl LocalUsage {
     pub fn summary(&self, params: &UsageQuery) -> Result<Value> {
         let now = Local::now();
         let filter = params.filter_at(now)?;
+        let peers = params
+            .device
+            .as_deref()
+            .filter(|selection| *selection != "local")
+            .and_then(|device| self.peer_view(Some(device)))
+            .filter(PeerView::has_selection);
+        let local = params.includes_local();
         let subday = resolve_subday_window(params, &filter, now);
         let include_hourly = matches!(params.range.as_deref(), Some("24h" | "today"))
             && params.start.is_none()
@@ -224,15 +240,36 @@ impl LocalUsage {
             && params.day.is_none()
             && params.from.is_none()
             && params.to.is_none();
-        if subday.is_none() {
+        if subday.is_none() && local && peers.is_none() {
             if let Some(cache) = &self.cache {
                 let value = cache.get_or_load_summary(self.pricing.as_deref(), &filter, || {
-                    self.compute_summary(&filter, None, false, now)
+                    self.compute_summary(&filter, None, false, now, None, true)
                 })?;
                 return Ok((*value).clone());
             }
         }
-        self.compute_summary(&filter, subday, include_hourly, now)
+        self.compute_summary(&filter, subday, include_hourly, now, peers.as_ref(), local)
+    }
+
+    pub(super) fn peer_cache(&self) -> Option<&PeerCache> {
+        self.peers.as_deref()
+    }
+
+    fn peer_view(&self, device: Option<&str>) -> Option<PeerView> {
+        Some(PeerView::load(
+            self.peer_cache()?,
+            self.data_dir.as_deref()?,
+            device,
+            self.ui_settings().hidden_tools,
+        ))
+    }
+
+    pub(super) fn devices(&self) -> Vec<Value> {
+        let mut devices = vec![json!({"id": "local", "label": "Local"})];
+        if let Some(peer_view) = self.peer_view(None) {
+            devices.extend(peer_view.devices());
+        }
+        devices
     }
 
     pub(super) fn meta_details(&self) -> Result<(f64, BTreeMap<Tool, u64>, Vec<String>)> {
@@ -413,76 +450,38 @@ impl LocalUsage {
         subday: Option<SubdayWindow>,
         include_hourly: bool,
         now: DateTime<Local>,
+        peers: Option<&PeerView>,
+        local: bool,
     ) -> Result<Value> {
         let pricing = self.pricing()?;
         let ui = self.ui_settings();
-        let result = self.reader.usage(filter, &pricing)?;
+        let local_filter = (local && peers.is_some() && filter.tool.is_empty())
+            .then(|| visible_local_filter(filter, &ui));
+        let result_filter = local_filter.as_ref().unwrap_or(filter);
+        let mut result = if local {
+            self.reader.usage(result_filter, &pricing)?
+        } else {
+            dm_store::Usage::default()
+        };
+        let mut points = if local && subday.is_some() {
+            self.reader.timed_points(result_filter, &pricing)?
+        } else {
+            Vec::new()
+        };
+        if let Some(peers) = peers {
+            peers.aggregate(filter, &pricing, &mut result, subday.map(|_| &mut points));
+        }
         let dates: Vec<String> = result.daily.keys().cloned().collect();
-        let daily: Vec<_> = result
-            .daily
-            .iter()
-            .map(|(day, totals)| ranked("date", day, totals))
-            .collect();
-        let tools: Vec<_> = result
-            .tools
-            .iter()
-            .map(|(tool, totals)| {
-                let mut value = ranked("tool", tool.id(), totals);
-                value["label"] = json!(tool.label());
-                value
-            })
-            .collect();
-        let models: Vec<_> = result
-            .models
-            .iter()
-            .map(|(model, totals)| {
-                let mut value = ranked("model", model, totals);
-                if let Some((display, via)) = result.model_meta.get(model) {
-                    let display = pricing.display_alias(model).unwrap_or(display.as_str());
-                    value["modelDisplay"] = json!(display);
-                    let via_ids: Vec<&str> = via.iter().map(|tool| tool.id()).collect();
-                    value["tools"] = json!(via_ids);
-                }
-                value
-            })
-            .collect();
-        let workspaces: Vec<_> = result
-            .workspaces
-            .iter()
-            .map(|(key, (name, totals))| {
-                let mut value = ranked("workspaceKey", key, totals);
-                value["workspaceName"] = json!(ui.display_workspace(key, name));
-                value
-            })
-            .collect();
 
-        let event_rows = self.reader.event_counts(filter).unwrap_or_default();
-        let event_total: i64 = event_rows.iter().map(|(_, count)| *count).sum();
-        let event_by_name: Vec<Value> = event_rows
-            .into_iter()
-            .map(|(name, count)| json!({ "name": name, "count": count }))
-            .collect();
+        let event_rows = if local {
+            self.reader.event_counts(result_filter).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
-        let daily_by_tool = build_daily_tool_series(&dates, &result);
-        let daily_by_model = build_daily_model_series(&dates, &result, &pricing);
-        let mut totals_json = json!(result.totals);
-        totals_json["cacheHitRate"] = json!(result.totals.cache_hit_rate());
-
-        let mut payload = json!({
-            "totals": totals_json,
-            "daily": daily,
-            "tools": tools,
-            "models": models,
-            "workspaces": workspaces,
-            "dailyByTool": daily_by_tool,
-            "dailyByModel": daily_by_model,
-            "toolEvents": {
-                "total": event_total,
-                "byName": event_by_name,
-            },
-        });
+        let mut payload = summary_payload(&dates, &result, &pricing, &ui, event_rows);
         if let Some(window) = subday {
-            let points = self.reader.timed_points(filter, &pricing)?;
+            payload["peerHourlyLimited"] = json!(peers.is_some());
             payload["trend"] = build_subday_trend(&points, window, &pricing);
             if include_hourly {
                 let tool_points: Vec<(i64, Tool, i64, f64)> = points
@@ -518,7 +517,18 @@ impl LocalUsage {
     /// # Errors
     /// Returns an error for invalid filters, pagination, pricing configuration or SQLite queries.
     pub fn records(&self, params: &UsageQuery) -> Result<Value> {
-        let filter = params.filter_at(Local::now())?;
+        let mut filter = params.filter_at(Local::now())?;
+        filter.empty |= !params.includes_local();
+        let ui = self.ui_settings();
+        if params
+            .device
+            .as_deref()
+            .is_some_and(|device| device != "local")
+            && filter.tool.is_empty()
+            && !filter.empty
+        {
+            filter = visible_local_filter(&filter, &ui);
+        }
         let position = params.position()?;
         let limit = params.limit.unwrap_or(50).clamp(1, 500);
         let pricing = self.pricing()?;
@@ -534,7 +544,6 @@ impl LocalUsage {
         } else {
             self.reader.records(&filter, limit, position, &pricing)?
         };
-        let ui = self.ui_settings();
         if !ui.workspace_aliases.is_empty() {
             for row in &mut page.rows {
                 if let Some(alias) = ui.workspace_aliases.get(&row.record.workspace_key) {
@@ -550,6 +559,84 @@ impl LocalUsage {
             .as_deref()
             .map_or_else(|| Ok(PriceSettings::default()), load_pricing)
     }
+}
+
+fn visible_local_filter(filter: &Filter, ui: &UiSettings) -> Filter {
+    let mut visible = filter.clone();
+    visible.tool = Tool::ALL
+        .iter()
+        .map(|tool| tool.id())
+        .filter(|tool| {
+            !ui.hidden_tools
+                .iter()
+                .any(|entry| entry == *tool || entry.strip_prefix("local:") == Some(*tool))
+        })
+        .map(str::to_owned)
+        .collect();
+    visible.empty |= visible.tool.is_empty();
+    visible
+}
+
+fn summary_payload(
+    dates: &[String],
+    result: &dm_store::Usage,
+    pricing: &PriceSettings,
+    ui: &UiSettings,
+    event_rows: Vec<(String, i64)>,
+) -> Value {
+    let daily: Vec<_> = result
+        .daily
+        .iter()
+        .map(|(day, totals)| ranked("date", day, totals))
+        .collect();
+    let tools: Vec<_> = result
+        .tools
+        .iter()
+        .map(|(tool, totals)| {
+            let mut value = ranked("tool", tool.id(), totals);
+            value["label"] = json!(tool.label());
+            value
+        })
+        .collect();
+    let models: Vec<_> = result
+        .models
+        .iter()
+        .map(|(model, totals)| {
+            let mut value = ranked("model", model, totals);
+            if let Some((display, via)) = result.model_meta.get(model) {
+                value["modelDisplay"] =
+                    json!(pricing.display_alias(model).unwrap_or(display.as_str()));
+                value["tools"] = json!(via.iter().map(|tool| tool.id()).collect::<Vec<_>>());
+            }
+            value
+        })
+        .collect();
+    let workspaces: Vec<_> = result
+        .workspaces
+        .iter()
+        .map(|(key, (name, totals))| {
+            let mut value = ranked("workspaceKey", key, totals);
+            value["workspaceName"] = json!(ui.display_workspace(key, name));
+            value
+        })
+        .collect();
+    let event_total: i64 = event_rows.iter().map(|(_, count)| *count).sum();
+    let event_by_name: Vec<_> = event_rows
+        .into_iter()
+        .map(|(name, count)| json!({ "name": name, "count": count }))
+        .collect();
+    let mut totals = json!(result.totals);
+    totals["cacheHitRate"] = json!(result.totals.cache_hit_rate());
+    json!({
+        "totals": totals,
+        "daily": daily,
+        "tools": tools,
+        "models": models,
+        "workspaces": workspaces,
+        "dailyByTool": build_daily_tool_series(dates, result),
+        "dailyByModel": build_daily_model_series(dates, result, pricing),
+        "toolEvents": { "total": event_total, "byName": event_by_name },
+    })
 }
 
 fn ranked(key: &str, value: impl Serialize, totals: &Totals) -> Value {

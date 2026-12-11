@@ -1,4 +1,4 @@
-﻿use std::borrow::Cow;
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::net::SocketAddrV4;
 use std::sync::Arc;
@@ -23,6 +23,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::quota::{self, QuotaService};
+use crate::sync::{self, SyncService};
 use crate::usage::{self, UsageState};
 
 #[derive(RustEmbed)]
@@ -32,6 +33,7 @@ struct Frontend;
 pub(crate) struct AppState {
     pub usage: UsageState,
     pub quota: Arc<QuotaService>,
+    pub sync: Arc<SyncService>,
     shutdown: CancellationToken,
 }
 
@@ -40,6 +42,7 @@ pub(super) fn router(
     shutdown: CancellationToken,
     usage: UsageState,
     quota: Arc<QuotaService>,
+    sync: Arc<SyncService>,
 ) -> Router {
     Router::new()
         .route("/", get(|| async { serve_file("index.html") }))
@@ -83,6 +86,10 @@ pub(super) fn router(
             "/api/quota/capacity/calibration",
             post(quota::quota_calibration_post),
         )
+        .route("/api/sync", get(sync::get).post(sync::start))
+        .route("/api/sync/settings", put(sync::put))
+        .route("/api/sync/cancel", post(sync::cancel))
+        .route("/api/sync/test", post(sync::test))
         .route("/api/wsl/distros", get(usage::wsl_distros_get))
         .route("/api/settings", get(usage::settings_get))
         .route("/api/settings/app", put(usage::app_settings_put))
@@ -96,6 +103,7 @@ pub(super) fn router(
         .with_state(Arc::new(AppState {
             usage,
             quota,
+            sync,
             shutdown,
         }))
         .layer(middleware::from_fn_with_state(address, loopback_only))
@@ -198,6 +206,14 @@ async fn events(
     let mut updates = state.usage.subscribe();
     let revision = updates.borrow_and_update().revision.clone();
     let hello = live_event("hello", &revision);
+    let sync_progress = stream::unfold(state.sync.subscribe(), |mut progress| async move {
+        progress.changed().await.ok()?;
+        let phase = *progress.borrow_and_update();
+        let event = Event::default()
+            .event("sync-progress")
+            .data(json!({ "stage": phase }).to_string());
+        Some((Ok(event), progress))
+    });
     let changed = stream::unfold(
         (updates, revision),
         |(mut updates, mut revision)| async move {
@@ -215,7 +231,7 @@ async fn events(
         },
     );
     let stream = stream::iter([Ok(hello)])
-        .chain(changed)
+        .chain(stream::select(changed, sync_progress))
         .take_until(state.shutdown.clone().cancelled_owned());
 
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(25)))

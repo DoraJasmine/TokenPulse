@@ -51,6 +51,7 @@ export function buildUsageSearchParams(filter: UsageFilterParams): URLSearchPara
   if (filter.tool && filter.tool !== "all") params.set("tool", filter.tool);
   if (filter.model && filter.model !== "all") params.set("model", filter.model);
   if (filter.workspace && filter.workspace !== "all") params.set("workspace", filter.workspace);
+  if (filter.device) params.set("device", filter.device);
   return params;
 }
 
@@ -299,7 +300,7 @@ export function useTheme(): { theme: ThemeMode; cycleTheme: () => void } {
     } catch {
       /* ignore */
     }
-    return "dark";
+    return "system";
   });
 
   const apply = useCallback((mode: ThemeMode) => {

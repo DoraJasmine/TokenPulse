@@ -15,6 +15,7 @@ mod extensions;
 mod quota;
 mod routes;
 mod session_preview;
+mod sync;
 mod ui_settings;
 mod usage;
 mod usage_cache;
@@ -55,7 +56,9 @@ impl LocalServer {
             .then(|| tokio::spawn(Arc::clone(&quota).run_sampler(shutdown.clone())));
         let worker =
             worker.map(|worker| tokio::spawn(worker.run(shutdown.clone(), usage.sender())));
-        let router = routes::router(address, shutdown.clone(), usage, quota);
+        let sync = sync::SyncService::new(usage.clone(), shutdown.clone());
+        let sync_worker = (!usage.is_legacy()).then(|| tokio::spawn(Arc::clone(&sync).run()));
+        let router = routes::router(address, shutdown.clone(), usage, quota, sync);
         let signal = shutdown.clone();
 
         let task = tokio::spawn(async move {
@@ -68,6 +71,9 @@ impl LocalServer {
             }
             if let Some(sampler) = sampler {
                 sampler.await.map_err(io::Error::other)?;
+            }
+            if let Some(sync_worker) = sync_worker {
+                sync_worker.await.map_err(io::Error::other)?;
             }
             result
         });

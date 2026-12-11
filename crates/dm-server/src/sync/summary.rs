@@ -1,0 +1,1793 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::Path;
+
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, Days, Local, NaiveDate, SecondsFormat, TimeZone, Utc};
+use dm_core::{Record, RecordMetadata, Tokens, Tool, model_display, model_pricing_key};
+use dm_store::{Filter, RecordPage};
+use ring::{aead, hmac};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::ws_crypt;
+use crate::{app_settings::SyncSettings, usage::UsageState};
+
+const VERSION: u8 = 7;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_REQUESTS: usize = 25_000;
+const MAX_QUOTA_POINTS: usize = 50_000;
+const MAX_WIRE_REQUESTS: usize = 100_000;
+const MAX_CELLS: usize = 120_000;
+const MAX_WORKSPACES: usize = 20_000;
+const MAX_DAYS: usize = 6_000;
+const MAX_COUNT: i64 = (1 << 53) - 1;
+const MAX_VALUE: f64 = 1e15;
+const MAX_TIME: i64 = 253_402_300_799_999;
+const MAX_MODEL: usize = 512;
+const MAX_PATH: usize = 4096;
+
+type DayBuckets<T> = BTreeMap<String, BTreeMap<String, T>>;
+type CoverageKey<'a> = (NaiveDate, Tool, &'a str);
+
+#[derive(Default)]
+struct Coverage {
+    tokens: Tokens,
+    requests: i64,
+    replaces_day: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Summary {
+    version: u8,
+    pub(super) device: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) device_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generated_at: Option<WireTime>,
+    #[serde(rename = "usageWaterMark", skip_serializing_if = "Option::is_none")]
+    usage_watermark: Option<WireTime>,
+    updated_range: Option<DayRange>,
+    days: DayBuckets<BTreeMap<String, Cell>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    requests: Vec<Request>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    requests_days: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    ws_daily: DayBuckets<WorkspaceBuckets>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    ws_names: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    ws_keys: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    ws_enc_names: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ws_salt: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<ToolMeta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex_quota: Option<QuotaSnapshot>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    quotas: Vec<QuotaEntry>,
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "quota_usage"
+    )]
+    quota_usage: Vec<QuotaBin>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    quota_samples: Vec<QuotaSample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum WireTime {
+    Millis(i64),
+    Iso(String),
+}
+
+impl WireTime {
+    fn time(&self) -> Option<DateTime<Utc>> {
+        let at = match self {
+            Self::Millis(ms) => instant(*ms)?,
+            Self::Iso(value) if value.len() <= 40 => {
+                DateTime::parse_from_rfc3339(value).ok()?.to_utc()
+            }
+            Self::Iso(_) => return None,
+        };
+        instant(at.timestamp_millis()).map(|_| at)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct DayRange {
+    start: String,
+    end: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum WorkspaceBuckets {
+    BySlot(BTreeMap<String, Cell>),
+    Flat(Cell),
+}
+
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
+struct Amounts {
+    o: i64,
+    cr: i64,
+    cc: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cs: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cl: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    c: Option<f64>,
+}
+
+impl Amounts {
+    fn tokens(self, input: i64) -> Tokens {
+        Tokens {
+            input_other: input,
+            output: self.o,
+            input_cache_read: self.cr,
+            input_cache_creation: self.cc,
+        }
+    }
+
+    fn from_record(record: &Record, cost: Option<f64>) -> Self {
+        Self {
+            o: record.tokens.output,
+            cr: record.tokens.input_cache_read,
+            cc: record.tokens.input_cache_creation,
+            cs: record.cache_creation_short,
+            cl: record.cache_creation_long,
+            c: cost,
+        }
+    }
+
+    fn valid(self, input: i64) -> bool {
+        [
+            input,
+            self.o,
+            self.cr,
+            self.cc,
+            self.cs.unwrap_or(0),
+            self.cl.unwrap_or(0),
+        ]
+        .into_iter()
+        .all(valid_count)
+            && self.c.is_none_or(valid_value)
+    }
+}
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+struct Cell {
+    i: i64,
+    #[serde(flatten)]
+    amounts: Amounts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    req: Option<i64>,
+    #[serde(default)]
+    credits: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lat: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ft: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dur: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mr: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<String>,
+}
+
+impl Cell {
+    fn add(&mut self, record: &Record, cost: Option<f64>) {
+        self.i = self.i.saturating_add(record.tokens.input_other);
+        self.amounts.o = self.amounts.o.saturating_add(record.tokens.output);
+        self.amounts.cr = self
+            .amounts
+            .cr
+            .saturating_add(record.tokens.input_cache_read);
+        self.amounts.cc = self
+            .amounts
+            .cc
+            .saturating_add(record.tokens.input_cache_creation);
+        add_count(&mut self.amounts.cs, record.cache_creation_short);
+        add_count(&mut self.amounts.cl, record.cache_creation_long);
+        self.amounts.c = if self.req.is_none() {
+            cost
+        } else {
+            self.amounts.c.zip(cost).map(|(a, b)| a + b)
+        };
+        add_count(&mut self.req, Some(record.requests));
+        self.credits += record.metadata.credits;
+    }
+
+    fn valid(&self) -> bool {
+        self.amounts.valid(self.i)
+            && valid_value(self.credits)
+            && [self.req, self.lat, self.ft, self.dur]
+                .into_iter()
+                .flatten()
+                .all(valid_count)
+            && optional_text(self.mr.as_deref(), MAX_MODEL)
+            && optional_text(self.tool.as_deref(), 64)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Request {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    i: Option<String>,
+    t: i64,
+    l: String,
+    m: String,
+    #[serde(default)]
+    iv: i64,
+    #[serde(flatten)]
+    amounts: Amounts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    w: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    d: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    la: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ft: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    du: Option<i64>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    e: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    s: Option<String>,
+}
+
+impl Request {
+    fn day(&self) -> Option<NaiveDate> {
+        match &self.d {
+            Some(day) => parse_day(day),
+            None => Some(instant(self.t)?.with_timezone(&Local).date_naive()),
+        }
+    }
+
+    fn valid(&self) -> bool {
+        self.t > 0
+            && instant(self.t).is_some()
+            && valid_text(&self.l, 64)
+            && valid_text(&self.m, MAX_MODEL)
+            && optional_text(self.i.as_deref(), 200)
+            && optional_text(self.mr.as_deref(), MAX_MODEL)
+            && optional_text(self.s.as_deref(), 300)
+            && self.w.as_deref().is_none_or(valid_slot)
+            && self.d.as_deref().is_none_or(|day| {
+                parse_day(day).is_some_and(|day| {
+                    instant(self.t)
+                        .is_some_and(|time| (day - time.date_naive()).num_days().abs() <= 1)
+                })
+            })
+            && self.amounts.valid(self.iv)
+            && valid_value(self.e)
+            && [self.la, self.ft, self.du]
+                .into_iter()
+                .flatten()
+                .all(valid_count)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ToolMeta {
+    id: String,
+    available: bool,
+    home: Option<String>,
+}
+
+pub(super) struct PeerRow {
+    pub(super) record: Record,
+    pub(super) cost_cny: Option<f64>,
+}
+
+pub(super) fn build(
+    usage: &UsageState,
+    settings: &SyncSettings,
+    device_id: &str,
+    salt: &str,
+) -> Result<Summary> {
+    let now = Local::now();
+    let generated_at = WireTime::Iso(iso(now.to_utc()));
+    let snapshot = usage.snapshot();
+    let privacy = &settings.privacy;
+    let workspace_mode = privacy.share_usage && privacy.workspace_mode != "none";
+    let auto = privacy.workspace_mode == "auto";
+    let workspace_auth = (workspace_mode && !salt.is_empty()).then(|| hmac_key(salt));
+    let crypt = (workspace_auth.is_some() && auto)
+        .then(|| ws_crypt::derive_key(&settings.workspace_secret))
+        .flatten();
+    let mut summary = Summary {
+        version: VERSION,
+        device: settings.device_name.clone(),
+        device_id: Some(device_id.to_owned()),
+        generated_at: Some(generated_at.clone()),
+        usage_watermark: privacy.share_usage.then_some(generated_at),
+        ws_salt: workspace_auth.as_ref().map(|_| salt.to_owned()),
+        ..Summary::default()
+    };
+    let mut used_tools = [false; Tool::ALL.len()];
+    if privacy.share_usage {
+        let query = usage.query();
+        let pricing = query.current_pricing()?;
+        let reader = query.reader();
+        let filter = Filter::default();
+        let mut position = RecordPage::Offset(0);
+        let mut known_total = None;
+        let mut builder = PublishRows {
+            summary: &mut summary,
+            min_detail: now
+                .date_naive()
+                .checked_sub_days(Days::new(6))
+                .context("invalid sync clock")?,
+            today: now.date_naive(),
+            min_quota_time: now.timestamp_millis() - 35 * 86_400_000,
+            detail: BTreeMap::new(),
+            detail_count: 0,
+            quota: BTreeMap::new(),
+            slots: HashMap::new(),
+            used_tools: &mut used_tools,
+            ws_key: workspace_auth.as_ref(),
+            ws_crypt: crypt.as_ref(),
+            share_names: auto,
+            share_details: privacy.share_request_details,
+            share_quotas: privacy.share_quotas,
+        };
+        loop {
+            let page = reader.records_with_total(&filter, 1024, position, &pricing, known_total)?;
+            known_total = Some(page.total);
+            for row in page.rows {
+                builder.add(&row.record, row.quote.cost_cny)?;
+            }
+            let Some(cursor) = page.next_cursor else {
+                break;
+            };
+            position = RecordPage::After(cursor);
+        }
+        builder.finish();
+        if let (Some((start, _)), Some((end, _))) = (
+            summary.days.first_key_value(),
+            summary.days.last_key_value(),
+        ) {
+            summary.updated_range = Some(DayRange {
+                start: start.clone(),
+                end: end.clone(),
+            });
+        }
+    }
+    summary.tools = Tool::ALL
+        .into_iter()
+        .zip(used_tools)
+        .map(|(tool, used)| {
+            let roots = snapshot.source_roots.get(&tool);
+            let available = used
+                || roots.is_some_and(|roots| roots.iter().any(|root| Path::new(root).is_dir()));
+            let home = if privacy.share_tool_paths && auto {
+                roots
+                    .and_then(|roots| roots.first())
+                    .filter(|root| valid_text(root, MAX_PATH))
+                    .cloned()
+            } else {
+                None
+            };
+            ToolMeta {
+                id: tool.id().to_owned(),
+                available,
+                home,
+            }
+        })
+        .collect();
+    if privacy.share_quotas {
+        summary.add_quotas(&snapshot.data_dir, now.to_utc());
+    }
+    summary.validate()?;
+    summary.fit_wire_limit()?;
+    Ok(summary)
+}
+
+struct PublishRows<'a> {
+    summary: &'a mut Summary,
+    min_detail: NaiveDate,
+    today: NaiveDate,
+    min_quota_time: i64,
+    detail: BTreeMap<String, Option<Vec<Request>>>,
+    detail_count: usize,
+    quota: BTreeMap<(i64, Tool, String, String), Cell>,
+    slots: HashMap<String, String>,
+    used_tools: &'a mut [bool; Tool::ALL.len()],
+    ws_key: Option<&'a hmac::Key>,
+    ws_crypt: Option<&'a aead::LessSafeKey>,
+    share_names: bool,
+    share_details: bool,
+    share_quotas: bool,
+}
+
+impl PublishRows<'_> {
+    fn add(&mut self, record: &Record, cost: f64) -> Result<()> {
+        let Some(day) = parse_day(&record.day) else {
+            return Ok(());
+        };
+        let cost = if record.metadata.credits > 0.0 {
+            Some(0.0)
+        } else {
+            valid_value(cost).then_some(cost)
+        };
+        let model = if valid_text(&record.model, MAX_MODEL) {
+            record.model.as_str()
+        } else {
+            "unknown"
+        };
+        let resolved =
+            valid_text(&record.model_resolved, MAX_MODEL).then_some(record.model_resolved.as_str());
+        if let Some(index) = Tool::ALL.iter().position(|tool| *tool == record.tool) {
+            self.used_tools[index] = true;
+        }
+        self.add_daily(record, model, resolved, cost);
+
+        let slot = if let Some(hmac) = self.ws_key {
+            let key = record.workspace_key.as_str();
+            let slot = match key {
+                "" | "__unknown__" => "unknown",
+                "__legacy__" => "legacy",
+                workspace => match self.slots.entry(workspace.to_owned()) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut().as_str(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let slot = ws_crypt::slot(hmac, workspace);
+                        if let Some(crypt) = self.ws_crypt {
+                            if valid_text(workspace, MAX_PATH) {
+                                self.summary
+                                    .ws_keys
+                                    .insert(slot.clone(), ws_crypt::encrypt(crypt, workspace)?);
+                                if valid_text(&record.workspace_name, MAX_PATH) {
+                                    self.summary.ws_enc_names.insert(
+                                        slot.clone(),
+                                        ws_crypt::encrypt(crypt, &record.workspace_name)?,
+                                    );
+                                }
+                            }
+                        } else if self.share_names {
+                            if let Some(name) =
+                                bare_name(&record.workspace_name).or_else(|| bare_name(workspace))
+                            {
+                                self.summary.ws_names.insert(slot.clone(), name.to_owned());
+                            }
+                        }
+                        entry.insert(slot).as_str()
+                    }
+                },
+            };
+            let level = self
+                .summary
+                .ws_daily
+                .entry(record.day.clone())
+                .or_default()
+                .entry(record.tool.id().to_owned())
+                .or_insert_with(|| WorkspaceBuckets::BySlot(BTreeMap::new()));
+            if let WorkspaceBuckets::BySlot(level) = level {
+                level.entry(slot.to_owned()).or_default().add(record, cost);
+            }
+            Some(slot)
+        } else {
+            None
+        };
+        // Own the slot only for the detail rows that actually use it.
+        let detailed = self.share_details && (self.min_detail..=self.today).contains(&day);
+        let slot = if detailed {
+            slot.map(str::to_owned)
+        } else {
+            None
+        };
+
+        if self.share_quotas && record.time >= self.min_quota_time {
+            let minute = record.time.div_euclid(60_000) * 60_000;
+            if self.quota.len() < MAX_QUOTA_POINTS
+                || self
+                    .quota
+                    .first_key_value()
+                    .is_some_and(|(key, _)| key.0 == minute)
+            {
+                self.quota
+                    .entry((
+                        minute,
+                        record.tool,
+                        model.to_owned(),
+                        resolved.unwrap_or(model).to_owned(),
+                    ))
+                    .or_default()
+                    .add(record, cost);
+            }
+        }
+        if detailed {
+            self.add_detail(record, model, resolved, cost, slot);
+        }
+        Ok(())
+    }
+
+    fn add_daily(
+        &mut self,
+        record: &Record,
+        model: &str,
+        resolved: Option<&str>,
+        cost: Option<f64>,
+    ) {
+        let daily = self
+            .summary
+            .days
+            .entry(record.day.clone())
+            .or_default()
+            .entry(record.tool.id().to_owned())
+            .or_default()
+            .entry(model.to_owned())
+            .or_default();
+        if daily.req.is_none() {
+            daily.mr = resolved
+                .filter(|resolved| *resolved != model)
+                .map(str::to_owned);
+        } else if daily
+            .mr
+            .as_deref()
+            .is_some_and(|value| Some(value) != resolved)
+        {
+            daily.mr = None;
+        }
+        let (lat, ft, dur) = timing(&record.metadata);
+        add_count(&mut daily.lat, lat);
+        add_count(&mut daily.ft, ft);
+        add_count(&mut daily.dur, dur);
+        daily.add(record, cost);
+    }
+
+    fn add_detail(
+        &mut self,
+        record: &Record,
+        model: &str,
+        resolved: Option<&str>,
+        cost: Option<f64>,
+        slot: Option<String>,
+    ) {
+        let details = self
+            .detail
+            .entry(record.day.clone())
+            .or_insert_with(|| Some(Vec::new()));
+        let Some(rows) = details else { return };
+        if record.requests != 1
+            || record.metadata.estimated_requests > 0
+            || instant(record.time).is_none()
+            || self.detail_count == MAX_REQUESTS
+        {
+            // Legacy consumers infer covered days from requests themselves, so omit incomplete days entirely.
+            self.detail_count -= rows.len();
+            *details = None;
+            return;
+        }
+        let (lat, ft, dur) = timing(&record.metadata);
+        let request = Request {
+            i: Some(request_id(record)),
+            t: record.time,
+            l: record.tool.id().to_owned(),
+            m: model.to_owned(),
+            iv: record.tokens.input_other,
+            amounts: Amounts::from_record(record, cost),
+            w: slot,
+            d: Some(record.day.clone()),
+            mr: resolved
+                .filter(|resolved| *resolved != model)
+                .map(str::to_owned),
+            la: lat,
+            ft,
+            du: dur,
+            e: record.metadata.credits,
+            s: None,
+        };
+        if request.valid() {
+            rows.push(request);
+            self.detail_count += 1;
+        } else {
+            self.detail_count -= rows.len();
+            *details = None;
+        }
+    }
+
+    fn finish(self) {
+        let mut ids = HashMap::<String, usize>::new();
+        for (day, rows) in self.detail {
+            if let Some(mut rows) = rows.filter(|rows| !rows.is_empty()) {
+                for row in &mut rows {
+                    if let Some(id) = &mut row.i {
+                        let count = ids.entry(id.clone()).or_default();
+                        if *count > 0 {
+                            *id = format!("{id}:{count}");
+                        }
+                        *count += 1;
+                    }
+                }
+                self.summary.requests_days.push(day);
+                self.summary.requests.append(&mut rows);
+            }
+        }
+        self.summary.quota_usage = self
+            .quota
+            .into_iter()
+            .rev()
+            .take(MAX_QUOTA_POINTS)
+            .filter_map(|((time, tool, model, resolved), cell)| {
+                Some(QuotaBin {
+                    start: iso(instant(time)?),
+                    tool: tool.id().to_owned(),
+                    model,
+                    model_resolved: Some(resolved),
+                    i: cell.i,
+                    amounts: cell.amounts,
+                    req: cell.req,
+                })
+            })
+            .collect();
+    }
+}
+
+pub(super) fn decode(bytes: &[u8]) -> Result<Summary> {
+    ensure!(
+        bytes.len() <= MAX_BYTES,
+        "sync summary exceeds the size limit"
+    );
+    let summary: Summary = serde_json::from_slice(bytes).context("invalid sync summary JSON")?;
+    summary.validate()?;
+    Ok(summary)
+}
+
+impl Summary {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=VERSION).contains(&self.version),
+            "unsupported sync summary version"
+        );
+        ensure!(
+            valid_text(&self.device, 256) && optional_text(self.device_id.as_deref(), 128),
+            "invalid sync device identity"
+        );
+        ensure!(
+            [&self.generated_at, &self.usage_watermark]
+                .into_iter()
+                .flatten()
+                .all(|time| time.time().is_some()),
+            "invalid sync timestamp"
+        );
+        ensure!(
+            self.updated_range.as_ref().is_none_or(|range| {
+                parse_day(&range.start)
+                    .zip(parse_day(&range.end))
+                    .is_some_and(|(a, b)| a <= b)
+            }),
+            "invalid sync day range"
+        );
+        ensure!(
+            self.days.len() <= MAX_DAYS && self.ws_daily.len() <= MAX_DAYS,
+            "too many sync days"
+        );
+        ensure!(
+            self.requests.len() <= MAX_WIRE_REQUESTS && self.requests_days.len() <= MAX_DAYS,
+            "too many sync request rows"
+        );
+        ensure!(
+            self.requests_days
+                .iter()
+                .all(|day| parse_day(day).is_some())
+                && self.requests.iter().all(Request::valid),
+            "invalid sync request detail"
+        );
+        ensure!(
+            optional_text(self.ws_salt.as_deref(), 128),
+            "invalid sync workspace salt"
+        );
+        for (map, limit) in [
+            (&self.ws_names, MAX_PATH),
+            (&self.ws_keys, MAX_PATH * 2),
+            (&self.ws_enc_names, MAX_PATH * 2),
+        ] {
+            ensure!(
+                map.len() <= MAX_WORKSPACES
+                    && map
+                        .iter()
+                        .all(|(slot, value)| valid_slot(slot) && valid_text(value, limit)),
+                "invalid sync workspace metadata"
+            );
+        }
+        self.validate_buckets()?;
+        self.validate_quota()
+    }
+
+    fn validate_buckets(&self) -> Result<()> {
+        let mut count = 0;
+        for (day, tools) in &self.days {
+            ensure!(
+                parse_day(day).is_some() && tools.len() <= 64,
+                "invalid sync usage day"
+            );
+            for (tool, models) in tools {
+                count += models.len();
+                ensure!(
+                    valid_text(tool, 64)
+                        && count <= MAX_CELLS
+                        && models
+                            .iter()
+                            .all(|(id, cell)| valid_text(id, MAX_MODEL) && cell.valid()),
+                    "invalid sync model usage"
+                );
+            }
+        }
+        for (day, tools) in &self.ws_daily {
+            ensure!(
+                parse_day(day).is_some() && tools.len() <= MAX_WORKSPACES,
+                "invalid sync workspace day"
+            );
+            for (key, level) in tools {
+                ensure!(valid_text(key, 64), "invalid sync workspace bucket");
+                match level {
+                    WorkspaceBuckets::BySlot(slots) => {
+                        count += slots.len();
+                        ensure!(
+                            count <= MAX_CELLS
+                                && slots
+                                    .iter()
+                                    .all(|(slot, cell)| valid_slot(slot) && cell.valid()),
+                            "invalid sync workspace usage"
+                        );
+                    }
+                    WorkspaceBuckets::Flat(cell) => {
+                        count += 1;
+                        ensure!(
+                            count <= MAX_CELLS && valid_slot(key) && cell.valid(),
+                            "invalid sync workspace usage"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_quota(&self) -> Result<()> {
+        ensure!(
+            self.tools.len() <= 64
+                && self.tools.iter().all(|tool| valid_text(&tool.id, 64)
+                    && optional_text(tool.home.as_deref(), MAX_PATH)),
+            "invalid sync tools"
+        );
+        ensure!(
+            self.quota_usage.len() <= MAX_CELLS
+                && self.quota_samples.len() <= MAX_QUOTA_POINTS
+                && self.quotas.len() <= 256,
+            "too much sync quota data"
+        );
+        ensure!(
+            self.quota_usage.iter().all(QuotaBin::valid)
+                && self.quota_samples.iter().all(QuotaSample::valid)
+                && self.codex_quota.as_ref().is_none_or(QuotaSnapshot::valid)
+                && self.quotas.iter().all(QuotaEntry::valid),
+            "invalid sync quota data"
+        );
+        Ok(())
+    }
+
+    fn fit_wire_limit(&mut self) -> Result<()> {
+        #[derive(Default)]
+        struct Size(usize);
+        impl Write for Size {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0 += bytes.len();
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        for trim in [Self::trim_quota, Self::trim_detail] {
+            let mut size = Size::default();
+            serde_json::to_writer(&mut size, &self)?;
+            if size.0 <= MAX_BYTES {
+                return Ok(());
+            }
+            trim(self);
+        }
+        let mut size = Size::default();
+        serde_json::to_writer(&mut size, &self)?;
+        ensure!(
+            size.0 <= MAX_BYTES,
+            "sync daily aggregates exceed the size limit"
+        );
+        Ok(())
+    }
+
+    fn trim_quota(&mut self) {
+        self.quota_usage.clear();
+        self.quota_samples.clear();
+    }
+
+    fn trim_detail(&mut self) {
+        self.requests.clear();
+        self.requests_days.clear();
+    }
+
+    pub(super) fn generated_at(&self) -> Option<String> {
+        self.generated_at.as_ref()?.time().map(iso)
+    }
+
+    pub(super) fn rows(&self, filter: &Filter, workspace_secret: &str) -> Vec<PeerRow> {
+        if filter.empty {
+            return Vec::new();
+        }
+        if filter.from.is_some() || filter.to.is_some() {
+            return self.timed_rows(filter, workspace_secret);
+        }
+        if !filter.workspace.is_empty() {
+            return self.workspace_rows(filter, workspace_secret);
+        }
+        let mut workspaces = Workspaces::new(self, workspace_secret);
+        let mut detail = BTreeMap::<CoverageKey<'_>, Coverage>::new();
+        for request in &self.requests {
+            if let Some(key) = request
+                .day()
+                .zip(Tool::from_id(&request.l))
+                .map(|(day, tool)| (day, tool, request.m.as_str()))
+            {
+                let coverage = detail.entry(key).or_default();
+                let tokens = &mut coverage.tokens;
+                let source = request.amounts.tokens(request.iv);
+                tokens.input_other = tokens.input_other.saturating_add(source.input_other);
+                tokens.output = tokens.output.saturating_add(source.output);
+                tokens.input_cache_read = tokens
+                    .input_cache_read
+                    .saturating_add(source.input_cache_read);
+                tokens.input_cache_creation = tokens
+                    .input_cache_creation
+                    .saturating_add(source.input_cache_creation);
+                coverage.requests += 1;
+            }
+        }
+        let mut rows = Vec::new();
+        for (day, tools) in &self.days {
+            let Some(date) = parse_day(day) else { continue };
+            let Some(time) = day_noon(date) else { continue };
+            for (tool, models) in tools {
+                let Some(tool) = Tool::from_id(tool) else {
+                    continue;
+                };
+                for (model, cell) in models {
+                    let key = (date, tool, model.as_str());
+                    if let Some(coverage) = detail.get_mut(&key) {
+                        if coverage.tokens == cell.amounts.tokens(cell.i)
+                            && cell.req.is_none_or(|req| req == coverage.requests)
+                        {
+                            coverage.replaces_day = true;
+                            continue;
+                        }
+                    }
+                    if selected(
+                        filter,
+                        day,
+                        time,
+                        tool,
+                        model,
+                        resolved_model(model, cell.mr.as_deref()),
+                        "",
+                    ) {
+                        rows.push(workspaces.cell_row(day, time, tool, model, None, cell));
+                    }
+                }
+            }
+        }
+        for request in &self.requests {
+            let Some((day, tool)) = request.day().zip(Tool::from_id(&request.l)) else {
+                continue;
+            };
+            // A legacy sender may use a different timezone. Only add detail on top of a
+            // populated daily ledger when replacing a matching aggregate.
+            if !self.days.is_empty()
+                && !detail
+                    .get(&(day, tool, request.m.as_str()))
+                    .is_some_and(|coverage| coverage.replaces_day)
+            {
+                continue;
+            }
+            workspaces.push_request(&mut rows, filter, request, day, tool);
+        }
+        rows
+    }
+
+    pub(super) fn timed_rows(&self, filter: &Filter, workspace_secret: &str) -> Vec<PeerRow> {
+        if filter.empty {
+            return Vec::new();
+        }
+        let mut workspaces = Workspaces::new(self, workspace_secret);
+        let mut rows = Vec::new();
+        for request in &self.requests {
+            if let Some((day, tool)) = request.day().zip(Tool::from_id(&request.l)) {
+                workspaces.push_request(&mut rows, filter, request, day, tool);
+            }
+        }
+        rows
+    }
+
+    pub(super) fn workspace_rows(&self, filter: &Filter, workspace_secret: &str) -> Vec<PeerRow> {
+        if filter.empty {
+            return Vec::new();
+        }
+        let detailed_only = !filter.model.is_empty()
+            || !filter.resolved.is_empty()
+            || filter.from.is_some()
+            || filter.to.is_some();
+        let mut workspaces = Workspaces::new(self, workspace_secret);
+        let mut rows = Vec::new();
+        let mut aggregates = BTreeSet::new();
+        let mut legacy_slots = BTreeSet::new();
+        if !detailed_only {
+            for (day, tools) in &self.ws_daily {
+                let Some(date) = parse_day(day) else { continue };
+                let Some(time) = day_noon(date) else { continue };
+                for (key, level) in tools {
+                    match level {
+                        WorkspaceBuckets::BySlot(slots) => {
+                            let Some(tool) = Tool::from_id(key) else {
+                                continue;
+                            };
+                            for (slot, cell) in slots {
+                                aggregates.insert((date, tool, slot.as_str()));
+                                legacy_slots.insert((tool, slot.as_str()));
+                                workspaces.push_workspace_cell(
+                                    &mut rows,
+                                    filter,
+                                    (day, time),
+                                    tool,
+                                    slot,
+                                    cell,
+                                );
+                            }
+                        }
+                        WorkspaceBuckets::Flat(cell) => {
+                            if let Some(tool) = cell.tool.as_deref().and_then(Tool::from_id) {
+                                aggregates.insert((date, tool, key.as_str()));
+                                legacy_slots.insert((tool, key.as_str()));
+                                workspaces.push_workspace_cell(
+                                    &mut rows,
+                                    filter,
+                                    (day, time),
+                                    tool,
+                                    key,
+                                    cell,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for request in &self.requests {
+            let Some(slot) = request.w.as_deref() else {
+                continue;
+            };
+            let Some((day, tool)) = request.day().zip(Tool::from_id(&request.l)) else {
+                continue;
+            };
+            if !aggregates.contains(&(day, tool, slot))
+                && (request.d.is_some() || !legacy_slots.contains(&(tool, slot)))
+            {
+                workspaces.push_request(&mut rows, filter, request, day, tool);
+            }
+        }
+        rows
+    }
+}
+
+struct Workspaces<'a> {
+    summary: &'a Summary,
+    secret: &'a str,
+    crypt: Option<aead::LessSafeKey>,
+    auth: Option<hmac::Key>,
+    namespace: String,
+    slots: HashMap<String, (String, String)>,
+}
+
+impl<'a> Workspaces<'a> {
+    fn new(summary: &'a Summary, secret: &'a str) -> Self {
+        let raw_id = summary.device_id.as_deref().unwrap_or(&summary.device);
+        let source: &[u8] = if summary.device_id.is_some() {
+            b"id"
+        } else {
+            b"name"
+        };
+        let mut hash = Sha256::new();
+        hash.update(source);
+        hash.update(raw_id.as_bytes());
+        Self {
+            summary,
+            secret,
+            crypt: None,
+            auth: (!summary.ws_keys.is_empty() && !secret.trim().is_empty())
+                .then(|| summary.ws_salt.as_deref().map(hmac_key))
+                .flatten(),
+            namespace: hex::encode(&hash.finalize()[..16]),
+            slots: HashMap::new(),
+        }
+    }
+
+    fn identity(&mut self, slot: Option<&str>) -> (&str, &str) {
+        let Some(slot) = slot else { return ("", "") };
+        let identity = self.slots.entry(slot.to_owned()).or_insert_with(|| {
+            if let (Some(auth), Some(payload)) = (&self.auth, self.summary.ws_keys.get(slot)) {
+                self.crypt = self
+                    .crypt
+                    .take()
+                    .or_else(|| ws_crypt::derive_key(self.secret));
+                if let Some(crypt) = &self.crypt {
+                    if let Some(key) = ws_crypt::decrypt(crypt, payload)
+                        .filter(|key| valid_workspace_key(key) && ws_crypt::slot(auth, key) == slot)
+                    {
+                        let name = self
+                            .summary
+                            .ws_enc_names
+                            .get(slot)
+                            .and_then(|payload| ws_crypt::decrypt(crypt, payload))
+                            .filter(|name| valid_text(name, MAX_PATH))
+                            .unwrap_or_else(|| bare_name(&key).unwrap_or(slot).to_owned());
+                        return (key, name);
+                    }
+                }
+            }
+            let name = self
+                .summary
+                .ws_names
+                .get(slot)
+                .and_then(|name| bare_name(name))
+                .unwrap_or(slot);
+            (format!("peer:{}:{slot}", self.namespace), name.to_owned())
+        });
+        (&identity.0, &identity.1)
+    }
+
+    fn push_request(
+        &mut self,
+        rows: &mut Vec<PeerRow>,
+        filter: &Filter,
+        request: &Request,
+        day: NaiveDate,
+        tool: Tool,
+    ) {
+        let day = day.to_string();
+        let resolved = resolved_model(&request.m, request.mr.as_deref());
+        let summary = self.summary;
+        let (key, name) = self.identity(request.w.as_deref());
+        if selected(filter, &day, request.t, tool, &request.m, resolved, key) {
+            rows.push(PeerRow {
+                record: Record {
+                    tool,
+                    time: request.t,
+                    day,
+                    model: request.m.clone(),
+                    model_display: model_display(&request.m),
+                    model_resolved: resolved.to_owned(),
+                    workspace_key: key.to_owned(),
+                    workspace_name: name.to_owned(),
+                    session: request
+                        .s
+                        .as_deref()
+                        .filter(|id| session_id(id))
+                        .map(str::to_owned),
+                    native_id: request.i.clone(),
+                    tokens: request.amounts.tokens(request.iv),
+                    cache_creation_short: request.amounts.cs,
+                    cache_creation_long: request.amounts.cl,
+                    requests: 1,
+                    metadata: RecordMetadata {
+                        device: Some(summary.device.clone()),
+                        latency_ms: request.la,
+                        first_token_ms: request.ft,
+                        duration_ms: request.du,
+                        credits: request.e,
+                        ..RecordMetadata::default()
+                    },
+                    rate_key: None,
+                },
+                cost_cny: peer_cost(request.amounts.c, request.e),
+            });
+        }
+    }
+
+    fn push_workspace_cell(
+        &mut self,
+        rows: &mut Vec<PeerRow>,
+        filter: &Filter,
+        (day, time): (&str, i64),
+        tool: Tool,
+        slot: &str,
+        cell: &Cell,
+    ) {
+        let (key, _) = self.identity(Some(slot));
+        if selected(filter, day, time, tool, "unknown", "unknown", key) {
+            rows.push(self.cell_row(day, time, tool, "unknown", Some(slot), cell));
+        }
+    }
+
+    fn cell_row(
+        &mut self,
+        day: &str,
+        time: i64,
+        tool: Tool,
+        model: &str,
+        slot: Option<&str>,
+        cell: &Cell,
+    ) -> PeerRow {
+        let summary = self.summary;
+        let (key, name) = self.identity(slot);
+        PeerRow {
+            record: Record {
+                tool,
+                time,
+                day: day.to_owned(),
+                model: model.to_owned(),
+                model_display: model_display(model),
+                model_resolved: resolved_model(model, cell.mr.as_deref()).to_owned(),
+                workspace_key: key.to_owned(),
+                workspace_name: name.to_owned(),
+                session: None,
+                native_id: None,
+                tokens: cell.amounts.tokens(cell.i),
+                cache_creation_short: cell.amounts.cs,
+                cache_creation_long: cell.amounts.cl,
+                requests: cell.req.unwrap_or(1),
+                metadata: RecordMetadata {
+                    device: Some(summary.device.clone()),
+                    latency_ms: cell.lat,
+                    first_token_ms: cell.ft,
+                    duration_ms: cell.dur,
+                    credits: cell.credits,
+                    ..RecordMetadata::default()
+                },
+                rate_key: None,
+            },
+            cost_cny: peer_cost(cell.amounts.c, cell.credits),
+        }
+    }
+}
+
+fn peer_cost(cost: Option<f64>, credits: f64) -> Option<f64> {
+    cost.or_else(|| (credits > 0.0).then_some(0.0))
+}
+
+fn selected(
+    filter: &Filter,
+    day: &str,
+    time: i64,
+    tool: Tool,
+    model: &str,
+    resolved: &str,
+    workspace: &str,
+) -> bool {
+    fn includes(values: &[String], key: &str) -> bool {
+        values.is_empty() || values.iter().any(|value| value == key)
+    }
+    includes(&filter.tool, tool.id())
+        && includes(&filter.workspace, workspace)
+        && (includes(&filter.model, model) || includes(&filter.model, resolved))
+        && includes(&filter.resolved, resolved)
+        && filter.start.as_deref().is_none_or(|start| day >= start)
+        && filter.end.as_deref().is_none_or(|end| day <= end)
+        && filter.from.is_none_or(|from| time >= from)
+        && filter.to.is_none_or(|to| time < to)
+}
+
+fn resolved_model<'a>(model: &'a str, resolved: Option<&'a str>) -> &'a str {
+    resolved
+        .or_else(|| model_pricing_key(model))
+        .unwrap_or(model)
+}
+
+fn timing(metadata: &RecordMetadata) -> (Option<i64>, Option<i64>, Option<i64>) {
+    let lat = metadata.latency_ms.filter(|&value| valid_count(value));
+    let first = metadata.first_token_ms.filter(|&value| valid_count(value));
+    let duration = metadata
+        .duration_ms
+        .filter(|&value| valid_count(value))
+        .or_else(|| lat.zip(first).map(|(lat, first)| (lat - first).max(0)));
+    (lat, first, duration)
+}
+
+fn request_id(record: &Record) -> String {
+    let mut hash = Sha256::new();
+    for value in [record.tool.id(), &record.model, &record.model_resolved] {
+        hash.update((value.len() as u64).to_le_bytes());
+        hash.update(value.as_bytes());
+    }
+    for value in [
+        record.time,
+        record.tokens.input_other,
+        record.tokens.output,
+        record.tokens.input_cache_read,
+        record.tokens.input_cache_creation,
+    ] {
+        hash.update(value.to_le_bytes());
+    }
+    hash.update(record.metadata.credits.to_le_bytes());
+    format!("h:{}", hex::encode(&hash.finalize()[..20]))
+}
+
+fn add_count(sum: &mut Option<i64>, value: Option<i64>) {
+    if let Some(value) = value {
+        *sum = Some(sum.unwrap_or(0).saturating_add(value));
+    }
+}
+
+fn instant(ms: i64) -> Option<DateTime<Utc>> {
+    (0..=MAX_TIME)
+        .contains(&ms)
+        .then(|| DateTime::from_timestamp_millis(ms))
+        .flatten()
+}
+
+fn iso(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn parse_day(day: &str) -> Option<NaiveDate> {
+    let bytes = day.as_bytes();
+    (bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| matches!(i, 4 | 7) || b.is_ascii_digit()))
+    .then(|| NaiveDate::parse_from_str(day, "%Y-%m-%d").ok())
+    .flatten()
+}
+
+fn day_noon(day: NaiveDate) -> Option<i64> {
+    let noon = day.and_hms_opt(12, 0, 0)?;
+    Some(
+        Local
+            .from_local_datetime(&noon)
+            .earliest()?
+            .timestamp_millis(),
+    )
+}
+
+fn hmac_key(salt: &str) -> hmac::Key {
+    hmac::Key::new(hmac::HMAC_SHA256, salt.as_bytes())
+}
+
+fn valid_count(value: i64) -> bool {
+    (0..=MAX_COUNT).contains(&value)
+}
+
+fn valid_value(value: f64) -> bool {
+    (0.0..=MAX_VALUE).contains(&value)
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip predicate receives a reference"
+)]
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+fn valid_text(value: &str, max: usize) -> bool {
+    value.len() <= max && !value.trim().is_empty() && !value.chars().any(char::is_control)
+}
+
+fn optional_text(value: Option<&str>, max: usize) -> bool {
+    value.is_none_or(|value| valid_text(value, max))
+}
+
+fn valid_slot(slot: &str) -> bool {
+    !slot.is_empty()
+        && slot.len() <= 32
+        && !slot.starts_with("__")
+        && slot
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn valid_workspace_key(key: &str) -> bool {
+    valid_text(key, MAX_PATH) && !key.starts_with("peer:") && !key.starts_with("__")
+}
+
+fn bare_name(value: &str) -> Option<&str> {
+    let name = value
+        .trim()
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\', ':'])
+        .next()?;
+    (valid_text(name, 255) && !matches!(name, "." | "..")).then_some(name)
+}
+
+fn session_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuotaBin {
+    start: String,
+    tool: String,
+    model: String,
+    model_resolved: Option<String>,
+    #[serde(default)]
+    i: i64,
+    #[serde(flatten)]
+    amounts: Amounts,
+    req: Option<i64>,
+}
+
+impl QuotaBin {
+    fn valid(&self) -> bool {
+        self.start.len() <= 40
+            && DateTime::parse_from_rfc3339(&self.start).is_ok()
+            && valid_text(&self.tool, 64)
+            && valid_text(&self.model, MAX_MODEL)
+            && optional_text(self.model_resolved.as_deref(), MAX_MODEL)
+            && self.amounts.valid(self.i)
+            && self.req.is_none_or(valid_count)
+    }
+}
+
+fn quota_usage<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<Vec<QuotaBin>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Rows(Vec<QuotaBin>),
+        Empty(EmptyQuotaUsage),
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct EmptyQuotaUsage {}
+    Ok(match Option::<Wire>::deserialize(de)? {
+        Some(Wire::Rows(rows)) => rows,
+        Some(Wire::Empty(_)) | None => Vec::new(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuotaWindow {
+    kind: String,
+    label: String,
+    used_percent: f64,
+    resets_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuotaSnapshot {
+    available: bool,
+    fetched_at: Option<String>,
+    account_key: Option<String>,
+    windows: Vec<QuotaWindow>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuotaEntry {
+    tool: String,
+    account_key: Option<String>,
+    label: Option<String>,
+    snapshot: QuotaSnapshot,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuotaSample {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<u8>,
+    provider: Option<String>,
+    quota_provider: Option<String>,
+    account_key: Option<String>,
+    window: String,
+    sampled_at: String,
+    resets_at: Option<String>,
+    used_percent: f64,
+    source: Option<String>,
+}
+
+impl QuotaSnapshot {
+    fn valid(&self) -> bool {
+        optional_text(self.fetched_at.as_deref(), 40)
+            && optional_text(self.account_key.as_deref(), 120)
+            && self.windows.len() <= 64
+            && self.windows.iter().all(|window| {
+                valid_text(&window.kind, 64)
+                    && valid_text(&window.label, 120)
+                    && optional_text(window.resets_at.as_deref(), 40)
+                    && valid_value(window.used_percent)
+            })
+    }
+}
+
+impl QuotaEntry {
+    fn valid(&self) -> bool {
+        valid_text(&self.tool, 64)
+            && optional_text(self.account_key.as_deref(), 120)
+            && optional_text(self.label.as_deref(), 120)
+            && self.snapshot.valid()
+    }
+}
+
+impl QuotaSample {
+    fn valid(&self) -> bool {
+        optional_text(self.provider.as_deref(), 64)
+            && optional_text(self.quota_provider.as_deref(), 64)
+            && optional_text(self.account_key.as_deref(), 120)
+            && optional_text(self.source.as_deref(), 64)
+            && optional_text(self.resets_at.as_deref(), 40)
+            && valid_text(&self.window, 64)
+            && valid_text(&self.sampled_at, 40)
+            && valid_value(self.used_percent)
+    }
+}
+
+impl Summary {
+    fn add_quotas(&mut self, data_dir: &Path, now: DateTime<Utc>) {
+        for (file, provider, tool) in [
+            ("codex-quota.json", "openai", Tool::Codex),
+            ("kimi-quota.json", "kimi", Tool::KimiCode),
+        ] {
+            let Ok(file) = File::open(data_dir.join(file)) else {
+                continue;
+            };
+            let Ok(mut quota) = serde_json::from_reader::<_, QuotaSnapshot>(file.take(64 * 1024))
+            else {
+                continue;
+            };
+            if !quota.available {
+                continue;
+            }
+            let Some(account) = quota
+                .account_key
+                .as_deref()
+                .and_then(|key| safe_account(provider, key))
+            else {
+                continue;
+            };
+            quota.account_key = Some(account);
+            quota.fetched_at = safe_time(quota.fetched_at.as_deref());
+            quota.windows.retain_mut(|window| {
+                let Some(label) = window_label(&window.kind) else {
+                    return false;
+                };
+                window.label = label.to_owned();
+                window.resets_at = safe_time(window.resets_at.as_deref());
+                (0.0..=100.0).contains(&window.used_percent)
+            });
+            quota.windows.truncate(12);
+            if quota.windows.is_empty() {
+                continue;
+            }
+            if tool == Tool::Codex {
+                self.codex_quota = Some(quota.clone());
+            }
+            self.quotas.push(QuotaEntry {
+                tool: tool.id().to_owned(),
+                account_key: quota.account_key.clone(),
+                label: Some(tool.label().to_owned()),
+                snapshot: quota,
+            });
+        }
+        self.add_quota_samples(data_dir, now);
+    }
+
+    fn add_quota_samples(&mut self, data_dir: &Path, now: DateTime<Utc>) {
+        let Ok(file) = File::open(data_dir.join("quota-estimator").join("samples.jsonl")) else {
+            return;
+        };
+        let cutoff = now.timestamp_millis() - 35 * 86_400_000;
+        let mut previous = HashMap::new();
+        for line in BufReader::new(file.take(32 * 1024 * 1024))
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            let Ok(mut sample) = serde_json::from_str::<QuotaSample>(&line) else {
+                continue;
+            };
+            let provider = match sample.provider.as_deref() {
+                Some("openai") => "openai",
+                Some("kimi") => "kimi",
+                _ => continue,
+            };
+            let Some(account) = sample
+                .account_key
+                .as_deref()
+                .and_then(|key| safe_account(provider, key))
+            else {
+                continue;
+            };
+            let Ok(sampled_at) = DateTime::parse_from_rfc3339(&sample.sampled_at) else {
+                continue;
+            };
+            if sampled_at.timestamp_millis() < cutoff
+                || window_label(&sample.window).is_none()
+                || !(0.0..=100.0).contains(&sample.used_percent)
+            {
+                continue;
+            }
+            let Some(source @ ("auto" | "manual-calibration")) = sample.source.as_deref() else {
+                continue;
+            };
+            sample.resets_at = safe_time(sample.resets_at.as_deref());
+            if source == "auto" {
+                let key = (provider, account.clone(), sample.window.clone());
+                let value = (sample.used_percent, sample.resets_at.clone());
+                if previous
+                    .insert(key, value.clone())
+                    .is_some_and(|prev| prev == value)
+                {
+                    continue;
+                }
+            }
+            sample.version = Some(2);
+            sample.quota_provider = Some(provider.to_owned());
+            sample.account_key = Some(account);
+            sample.sampled_at = iso(sampled_at.to_utc());
+            self.quota_samples.push(sample);
+            if self.quota_samples.len() == MAX_QUOTA_POINTS {
+                break;
+            }
+        }
+    }
+}
+
+fn safe_time(value: Option<&str>) -> Option<String> {
+    let time = DateTime::parse_from_rfc3339(value?).ok()?;
+    Some(iso(time.to_utc()))
+}
+
+fn safe_account(provider: &str, key: &str) -> Option<String> {
+    let suffix = key.strip_prefix(provider)?.strip_prefix(':')?;
+    let hex = if provider == "kimi" {
+        suffix.strip_prefix("default:").unwrap_or(suffix)
+    } else {
+        suffix
+    };
+    (suffix == "default" || (hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit())))
+        .then(|| key.to_owned())
+}
+
+fn window_label(kind: &str) -> Option<&'static str> {
+    match kind {
+        "session" => Some("5-hour"),
+        "weekly" => Some("Weekly"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn daily_totals_only_replace_cells_with_complete_detail() -> Result<()> {
+        let day = "2026-12-08";
+        let timestamp = DateTime::parse_from_rfc3339("2026-12-08T12:00:00Z")?.timestamp_millis();
+        let wire = json!({
+            "version": 7,
+            "device": "remote workstation",
+            "generatedAt": timestamp,
+            "days": {
+                (day): {
+                    "codex": {
+                        "complete": {"i": 2, "req": 1},
+                        "partial": {"i": 9, "req": 2, "c": 1.75}
+                    }
+                }
+            },
+            "requestsDays": [day],
+            "requests": [
+                {"i": "h:a", "t": timestamp, "l": "codex", "m": "complete", "iv": 2, "d": day},
+                {"i": "h:b", "t": timestamp + 1, "l": "codex", "m": "partial", "iv": 3, "d": day}
+            ]
+        });
+        let summary = decode(&serde_json::to_vec(&wire)?)?;
+        assert_eq!(
+            summary.generated_at().as_deref(),
+            Some("2026-12-08T12:00:00.000Z")
+        );
+        let rows = summary.rows(&Filter::default(), "");
+        let usage = rows
+            .iter()
+            .map(|r| r.record.tokens.input_other)
+            .sum::<i64>();
+        assert_eq!(usage, 11);
+        assert_eq!(rows.iter().map(|r| r.record.requests).sum::<i64>(), 3);
+        let partial = rows
+            .iter()
+            .find(|r| r.record.model == "partial")
+            .context("missing partial aggregate")?;
+        assert_eq!(
+            partial.record.metadata.device.as_deref(),
+            Some("remote workstation")
+        );
+        assert_eq!(partial.cost_cny, Some(1.75));
+        assert!(partial.record.native_id.is_none());
+        let time = Filter {
+            from: Some(timestamp + 1),
+            to: Some(timestamp + 2),
+            ..Filter::default()
+        };
+        let details = summary.timed_rows(&time, "");
+        assert_eq!(
+            details
+                .iter()
+                .map(|r| r.record.tokens.input_other)
+                .sum::<i64>(),
+            3
+        );
+        assert_eq!(details[0].record.time, timestamp + 1);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_workspace_cells_do_not_claim_model_or_time_precision() -> Result<()> {
+        let summary = decode(
+            br#"{
+            "version": 4, "device": "linux",
+            "days": {"2026-12-08": {"codex": {"gpt-5": {"i": 60, "req": 4}}}},
+            "wsDaily": {"2026-12-08": {"codex": {"0123456789abcdef": {"i": 25, "req": 2}}}},
+            "wsNames": {"0123456789abcdef": "/private/local/project"},
+            "quotaUsage": {}
+        }"#,
+        )?;
+        let filter = Filter::default();
+        let workspace = summary.workspace_rows(&filter, "");
+        assert_eq!(workspace[0].record.workspace_name, "project");
+        let selected = Filter {
+            workspace: vec![workspace[0].record.workspace_key.clone()],
+            ..filter.clone()
+        };
+        assert_eq!(summary.rows(&selected, "")[0].record.tokens.input_other, 25);
+        let model = Filter {
+            model: vec!["gpt-5".to_owned()],
+            ..selected
+        };
+        assert!(summary.workspace_rows(&model, "").is_empty());
+        assert!(summary.timed_rows(&filter, "").is_empty());
+        assert_eq!(summary.rows(&filter, "")[0].record.tokens.input_other, 60);
+        Ok(())
+    }
+
+    #[test]
+    fn only_authenticated_workspace_keys_merge_across_peers() -> Result<()> {
+        let secret = "test workspace wire validation";
+        let key = ws_crypt::derive_key(secret).context("missing encryption key")?;
+        let salt = "cccccccccccccccccccccccccccccccc";
+        let path = "/remote/project";
+        let slot = ws_crypt::slot(&hmac_key(salt), path);
+        let make_summary = |device, encrypted| {
+            decode(&serde_json::to_vec(&json!({
+                "version": 7, "device": device, "wsSalt": salt,
+                "wsDaily": {"2026-12-08": {"codex": {(&slot): {"i": 25, "req": 2}}}},
+                "wsKeys": {(&slot): encrypted}
+            }))?)
+        };
+        let encrypted = ws_crypt::encrypt(&key, path)?;
+        let left = make_summary("left", &encrypted)?;
+        let right = make_summary("right", &encrypted)?;
+        let filter = Filter::default();
+        let left_hash = left.workspace_rows(&filter, "")[0]
+            .record
+            .workspace_key
+            .clone();
+        let right_hash = right.workspace_rows(&filter, "")[0]
+            .record
+            .workspace_key
+            .clone();
+        assert_ne!(left_hash, right_hash);
+        assert_eq!(
+            left.workspace_rows(&filter, secret)[0].record.workspace_key,
+            path
+        );
+        assert_eq!(
+            right.workspace_rows(&filter, secret)[0]
+                .record
+                .workspace_key,
+            path
+        );
+        let other = ws_crypt::encrypt(&key, "/different/path")?;
+        let invalid = make_summary("left", &other)?;
+        assert_eq!(
+            invalid.workspace_rows(&filter, secret)[0]
+                .record
+                .workspace_key,
+            left_hash
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn synthetic_rows_never_publish_a_partial_request_day() -> Result<()> {
+        let day = "2026-12-08";
+        let date = parse_day(day).context("expected a valid test date")?;
+        let time = DateTime::parse_from_rfc3339("2026-12-08T12:00:00Z")?.timestamp_millis();
+        let mut summary = Summary {
+            version: VERSION,
+            device: "workstation".to_owned(),
+            ..Summary::default()
+        };
+        let mut used_tools = [false; Tool::ALL.len()];
+        let salt = hmac_key("test");
+        let mut publish = PublishRows {
+            summary: &mut summary,
+            min_detail: date,
+            today: date,
+            min_quota_time: 0,
+            detail: BTreeMap::new(),
+            detail_count: 0,
+            quota: BTreeMap::new(),
+            slots: HashMap::new(),
+            used_tools: &mut used_tools,
+            ws_key: Some(&salt),
+            ws_crypt: None,
+            share_names: true,
+            share_details: true,
+            share_quotas: false,
+        };
+        let record = Record {
+            tool: Tool::Codex,
+            time,
+            day: day.to_owned(),
+            model: "gpt-5".to_owned(),
+            model_display: "gpt-5".to_owned(),
+            model_resolved: "gpt-5".to_owned(),
+            workspace_key: "/sensitive/root/project".to_owned(),
+            workspace_name: "/sensitive/root/project".to_owned(),
+            session: Some("sessions/private-path".to_owned()),
+            native_id: Some("private-source-id".to_owned()),
+            tokens: Tokens {
+                input_other: 10,
+                ..Tokens::default()
+            },
+            cache_creation_short: None,
+            cache_creation_long: None,
+            requests: 1,
+            metadata: RecordMetadata::default(),
+            rate_key: None,
+        };
+        publish.add(&record, 1.0)?;
+        publish.add(
+            &Record {
+                requests: 3,
+                ..record
+            },
+            2.5,
+        )?;
+        publish.finish();
+        let json = serde_json::to_string(&summary)?;
+        assert!(!json.contains("/sensitive/root"));
+        assert!(!json.contains("sessions/private-path"));
+        assert!(json.contains("project"));
+        let decoded = decode(json.as_bytes())?;
+        assert!(decoded.timed_rows(&Filter::default(), "").is_empty());
+        assert_eq!(decoded.rows(&Filter::default(), "")[0].record.requests, 4);
+        Ok(())
+    }
+}

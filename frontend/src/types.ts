@@ -109,6 +109,7 @@ export interface UsageQueryResponse {
   dailyByTool?: DailySeriesBundle;
   dailyByModel?: DailySeriesBundle;
   hourlyByTool?: HourlySeriesBundle;
+  peerHourlyLimited?: boolean;
   trend?: TrendBundle;
   toolEvents?: {
     total: number;
@@ -169,6 +170,7 @@ export interface UsageFilterParams {
   tool?: string;
   model?: string;
   workspace?: string;
+  device?: string;
 }
 
 export interface SessionListItem {

@@ -28,12 +28,15 @@ import { TokenShareBar } from "../components/TokenShareBar";
 import { TrendAreaChart } from "../components/TrendAreaChart";
 import { ModelDetailModal } from "../components/ModelDetailModal";
 import { QuotaOverview } from "./QuotaPage";
+import type { ReactNode } from "react";
 
 interface OverviewPageProps {
   meta: UsageMeta | null;
   currency: Currency;
   fxRate: number;
   revision: string;
+  device?: string;
+  devicePicker: ReactNode;
   onInspectRequests: (patch: Partial<UsageFilterParams>) => void;
   onOpenInsightsDay: (date: string) => void;
 }
@@ -73,7 +76,7 @@ function readSavedRange(): Exclude<RangePreset, "custom"> {
   } catch {
     /* ignore */
   }
-  return "30d";
+  return "today";
 }
 
 export function OverviewPage({
@@ -81,6 +84,8 @@ export function OverviewPage({
   currency,
   fxRate,
   revision,
+  device,
+  devicePicker,
   onInspectRequests,
   onOpenInsightsDay,
 }: OverviewPageProps) {
@@ -104,13 +109,21 @@ export function OverviewPage({
     }
   };
 
-  const effectiveTool = useMemo(() => resolveVisibleToolFilter(toolsSel, meta), [toolsSel, meta]);
+  const multiDevice = device !== undefined && device !== "local";
+  const localSessions = !multiDevice || device === "all" || device?.split(",").includes("local")
+    ? meta?.sessions
+    : undefined;
+  const sessionLabel = multiDevice ? "本机会话" : "会话";
+  const effectiveTool = useMemo(
+    () => multiDevice ? toolsSel.join(",") || undefined : resolveVisibleToolFilter(toolsSel, meta),
+    [multiDevice, toolsSel, meta],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    fetchUsageQuery({ range, tool: effectiveTool }, controller.signal)
+    fetchUsageQuery({ range, tool: effectiveTool, device }, controller.signal)
       .then((res) => {
         if (!controller.signal.aborted) {
           setData(res);
@@ -125,12 +138,12 @@ export function OverviewPage({
         }
       });
     return () => controller.abort();
-  }, [range, effectiveTool, toolsSel.length, revision]);
+  }, [range, effectiveTool, device, toolsSel.length, revision]);
 
   useEffect(() => {
     if (toolsSel.length === 0) return undefined;
     const controller = new AbortController();
-    fetchUsageQuery({ range, tool: resolveVisibleToolFilter([], meta) }, controller.signal)
+    fetchUsageQuery({ range, tool: multiDevice ? undefined : resolveVisibleToolFilter([], meta), device }, controller.signal)
       .then((res) => {
         if (!controller.signal.aborted) setFacetTools(res.tools);
       })
@@ -138,30 +151,30 @@ export function OverviewPage({
         /* ignore */
       });
     return () => controller.abort();
-  }, [range, toolsSel.length, meta, revision]);
+  }, [range, toolsSel.length, multiDevice, device, meta, revision]);
 
   const toolOptions = useMemo(() => {
     const hidden = new Set(meta?.hiddenTools ?? []);
     const byId = new Map(facetTools.map((r) => [r.tool, r]));
     return (meta?.tools ?? [])
-      .filter((item) => !hidden.has(item.id) || toolsSel.includes(item.id))
+      .filter((item) => multiDevice || !hidden.has(item.id) || toolsSel.includes(item.id))
       .map((item) => ({
         value: item.id,
         label: item.label,
         icon: <ProviderMark tool={item.id} label={item.label} size={14} />,
         tokens: byId.get(item.id)?.totalTokens,
       }));
-  }, [meta, facetTools, toolsSel]);
+  }, [meta, facetTools, toolsSel, multiDevice]);
 
   const totals = data?.totals ?? EMPTY_TOTALS;
   const cacheRate = computeCacheHitRate(totals);
   const sessionTotal = useMemo(() => {
-    if (!meta?.sessions) return 0;
+    if (!localSessions) return 0;
     if (toolsSel.length > 0) {
-      return toolsSel.reduce((sum, id) => sum + (meta.sessions.byTool[id] ?? 0), 0);
+      return toolsSel.reduce((sum, id) => sum + (localSessions.byTool[id] ?? 0), 0);
     }
-    return meta.sessions.total;
-  }, [meta, toolsSel]);
+    return localSessions.total;
+  }, [localSessions, toolsSel]);
 
   const sortedTools = useMemo(() => {
     const rows = [...(data?.tools ?? [])];
@@ -248,10 +261,15 @@ export function OverviewPage({
             onChange={setToolsSel}
             options={toolOptions}
           />
+          {devicePicker}
           <SegmentedTabs value={range} onChange={setRange} options={RANGE_OPTIONS} />
         </div>
         <SegmentedTabs value={overviewMetric} onChange={setOverviewMetric} options={METRIC_OPTIONS} />
       </div>
+
+      {data?.peerHourlyLimited ? (
+        <p className="t-caption">小时趋势仅包含已同步逐笔数据的设备；每日总量仍包含仅共享日汇总的设备。</p>
+      ) : null}
 
       {error ? (
         <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
@@ -299,7 +317,7 @@ export function OverviewPage({
                   {sessionTotal > 0 ? (
                     <>
                       <span>·</span>
-                      <span>{fmtInt(sessionTotal)} 会话</span>
+                      <span>{fmtInt(sessionTotal)} {sessionLabel}</span>
                     </>
                   ) : null}
                   {totals.credits > 0 ? (
@@ -334,7 +352,7 @@ export function OverviewPage({
                   const rowVal = metric === "cost" ? row.costCny : row.totalTokens;
                   const ratio = heroTotalVal > 0 ? rowVal / heroTotalVal : 0;
                   const active = toolsSel.length === 1 && toolsSel[0] === row.tool;
-                  const toolSessions = meta?.sessions?.byTool?.[row.tool] ?? 0;
+                  const toolSessions = localSessions?.byTool?.[row.tool] ?? 0;
                   return (
                     <button
                       key={row.tool}
@@ -367,7 +385,7 @@ export function OverviewPage({
                       <div className="mt-1 flex items-center justify-between text-[11px] text-muted-foreground num">
                         <span>
                           {fmtPct(ratio)} · {fmtInt(row.requests)} 请求
-                          {toolSessions > 0 ? ` · ${fmtInt(toolSessions)} 会话` : ""}
+                          {toolSessions > 0 ? ` · ${fmtInt(toolSessions)} ${sessionLabel}` : ""}
                         </span>
                         <span>缓存 {fmtPct(computeCacheHitRate(row))}</span>
                       </div>
@@ -600,13 +618,14 @@ export function OverviewPage({
       {selectedModel ? (
         <ModelDetailModal
           model={selectedModel}
-          baseFilter={{ range, tool: effectiveTool }}
+          baseFilter={{ range, tool: effectiveTool, device }}
           currency={currency}
           fxRate={fxRate}
           onClose={() => setSelectedModel(null)}
           onInspectRequests={() =>
             onInspectRequests({
               range,
+              device,
               day: undefined,
               tool: toolsSel.length > 0 ? toolsSel.join(",") : undefined,
               model: selectedModel.model,

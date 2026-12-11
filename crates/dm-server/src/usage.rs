@@ -181,6 +181,15 @@ impl UsageState {
         self.status.clone()
     }
 
+    pub(super) fn sync_updated(&self) {
+        self.status.send_modify(|status| {
+            status.revision = format!(
+                "sync:{}",
+                Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            );
+        });
+    }
+
     pub fn command_sender(&self) -> Option<async_mpsc::UnboundedSender<WorkerCommand>> {
         self.cmd_tx.clone()
     }
@@ -487,12 +496,21 @@ pub(super) async fn meta(State(state): State<Arc<super::routes::AppState>>) -> J
     let usage = &state.usage;
     let status = usage.status();
     let query = usage.query.clone();
-    let (fx_rate, session_counts, hidden_tools) =
-        tokio::task::spawn_blocking(move || query.meta_details())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_else(|| (6.67, BTreeMap::new(), Vec::new()));
+    let (fx_rate, session_counts, hidden_tools, devices) = tokio::task::spawn_blocking(move || {
+        let (fx, sessions, hidden) = query.meta_details()?;
+        Ok::<_, anyhow::Error>((fx, sessions, hidden, query.devices()))
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_else(|| {
+        (
+            6.67,
+            BTreeMap::new(),
+            Vec::new(),
+            vec![json!({"id": "local", "label": "Local"})],
+        )
+    });
     let session_total: u64 = session_counts.values().copied().sum();
     let sessions_by_tool: BTreeMap<&str, u64> = session_counts
         .iter()
@@ -520,7 +538,7 @@ pub(super) async fn meta(State(state): State<Arc<super::routes::AppState>>) -> J
             "byTool": sessions_by_tool,
         },
         "tools": tools,
-        "devices": [{ "id": "local", "label": "Local" }],
+        "devices": devices,
     }))
 }
 
@@ -631,19 +649,17 @@ async fn apply_app_settings_patch(
     let usage = state.usage.clone();
     blocking(move || {
         let snap = usage.snapshot();
-        let mut app = AppSettings::load_from_dir(&snap.data_dir).unwrap_or_default();
-        let prev_wsl = app.include_wsl.unwrap_or(snap.include_wsl);
-        let prev_distros = app.wsl_distros.clone();
-        let prev_interval = app.scan_interval_sec;
-
-        app.apply_patch(patch);
-        app.save_to_dir(&snap.data_dir)?;
+        let app = AppSettings::update_in_dir(&snap.data_dir, |app| {
+            app.apply_patch(patch);
+            Ok(())
+        })?;
 
         let next_wsl = app.include_wsl.unwrap_or(snap.include_wsl);
         let next_distros = app.wsl_distros.clone();
         let next_interval = app.scan_interval_sec;
-        let needs_reload =
-            next_wsl != prev_wsl || next_distros != prev_distros || next_interval != prev_interval;
+        let needs_reload = next_wsl != snap.include_wsl
+            || next_distros != snap.wsl_distros
+            || next_interval != snap.scan_interval_sec;
 
         let mut updated_roots = snap.source_roots.clone();
         if needs_reload {

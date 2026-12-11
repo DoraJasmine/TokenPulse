@@ -1,0 +1,404 @@
+import { useEffect, useRef, useState } from "react";
+import type { ComponentPropsWithoutRef } from "react";
+import { fetchJson } from "../lib/api";
+
+interface Privacy {
+  preset: string;
+  shareUsage: boolean;
+  shareRequestDetails: boolean;
+  workspaceMode: string;
+  shareToolPaths: boolean;
+  shareQuotas: boolean;
+  shareConfigManifest: boolean;
+  advertiseSessionNode: boolean;
+}
+
+type NullableFields<T> = { [K in keyof T]: T[K] | null };
+
+interface SavedSettings {
+  enabled: boolean | null;
+  backend: string | null;
+  deviceName: string | null;
+  syncIntervalSec: number | null;
+  hasWorkspaceSecret: boolean | null;
+  privacy: NullableFields<Privacy> | null;
+  local: { path: string | null } | null;
+  webdav: { url: string | null; username: string | null; hasPassword: boolean | null } | null;
+  ssh: { host: string | null; port: number | null; user: string | null; remotePath: string | null; identityFile: string | null } | null;
+}
+
+interface SyncStatus {
+  settings: SavedSettings | null;
+  running: boolean | null;
+  stage?: string | null;
+  lastAttemptAt?: string | null;
+  lastSync?: string | null;
+  error?: string | null;
+  peers: { id: string; label: string | null; generatedAt?: string | null }[] | null;
+}
+
+interface SyncDraft {
+  enabled: boolean;
+  backend: string;
+  deviceName: string;
+  syncIntervalSec: string;
+  privacy: Privacy;
+  local: { path: string };
+  webdav: { url: string; username: string; password: string; clearPassword: boolean };
+  ssh: { host: string; port: string; user: string; remotePath: string; identityFile: string };
+  workspaceSecret: string;
+  clearWorkspaceSecret: boolean;
+}
+
+const PRIVACY_SWITCHES = [
+  ["shareUsage", "共享每日用量汇总"],
+  ["shareRequestDetails", "共享单次请求明细"],
+  ["shareToolPaths", "共享工具安装路径"],
+  ["shareQuotas", "共享额度快照与测算用量"],
+] as const;
+
+function privacyPreset(preset: "standard" | "strict"): Privacy {
+  const standard = preset === "standard";
+  return {
+    preset,
+    shareUsage: true,
+    shareRequestDetails: standard,
+    workspaceMode: standard ? "auto" : "hashed",
+    shareToolPaths: standard,
+    shareQuotas: standard,
+    shareConfigManifest: false,
+    advertiseSessionNode: false,
+  };
+}
+
+function toDraft(settings: SavedSettings): SyncDraft {
+  const { privacy, local, webdav, ssh } = settings;
+  const defaults = privacyPreset(privacy?.preset === "strict" ? "strict" : "standard");
+  return {
+    enabled: settings.enabled ?? false,
+    backend: settings.backend ?? "local",
+    deviceName: settings.deviceName ?? "",
+    syncIntervalSec: String(settings.syncIntervalSec ?? 300),
+    privacy: {
+      ...defaults,
+      preset: privacy?.preset ?? defaults.preset,
+      shareUsage: privacy?.shareUsage ?? defaults.shareUsage,
+      shareRequestDetails: privacy?.shareRequestDetails ?? defaults.shareRequestDetails,
+      workspaceMode: privacy?.workspaceMode ?? defaults.workspaceMode,
+      shareToolPaths: privacy?.shareToolPaths ?? defaults.shareToolPaths,
+      shareQuotas: privacy?.shareQuotas ?? defaults.shareQuotas,
+    },
+    local: { path: local?.path ?? "" },
+    webdav: { url: webdav?.url ?? "", username: webdav?.username ?? "", password: "", clearPassword: false },
+    ssh: {
+      host: ssh?.host ?? "",
+      port: String(ssh?.port ?? 22),
+      user: ssh?.user ?? "",
+      remotePath: ssh?.remotePath ?? "~/ai-usage-monitor",
+      identityFile: ssh?.identityFile ?? "",
+    },
+    workspaceSecret: "",
+    clearWorkspaceSecret: false,
+  };
+}
+
+const ERROR_LABELS: Readonly<Record<string, string>> = {
+  duplicate_device_name: "共享目录中已有同名设备。请更改本机设备名称后重试。",
+  invalid_device_name: "设备名称无效。请使用不同于其他设备的名称。",
+  invalid_backend: "请选择有效的同步后端。",
+  sync_disabled: "请启用多设备同步并保存设置后重试。",
+  already_running: "同步已经在运行。",
+  sync_already_running: "同步已经在运行。",
+  sync_busy: "已有同步操作正在进行，请稍后重试。",
+  sync_connection_failed: "无法连接共享存储。请检查地址、目录、凭据与访问权限。",
+  invalid_sync_settings: "同步设置无效，请检查设备名称、同步间隔与存储后端配置。",
+  sync_storage_failed: "无法读取或写入同步存储。请检查目录是否存在以及读写权限。",
+  cancelled: "同步已取消。",
+  sync_cancelled: "同步已取消。",
+  read_only: "当前为只读模式，无法修改同步设置。",
+  forbidden: "当前连接无权执行同步操作。",
+  "HTTP 401": "同步服务拒绝了认证，请检查凭据。",
+  "HTTP 403": "当前连接无权执行同步操作。",
+  "HTTP 404": "当前服务未提供此同步接口。",
+  "Failed to fetch": "无法连接本机服务，请检查服务是否正在运行。",
+};
+
+const STAGE_LABELS: Readonly<Record<string, string>> = {
+  queued: "等待同步",
+  transferring: "正在上传本机摘要并获取对端摘要",
+  saving: "正在保存对端缓存",
+  cancelling: "正在取消",
+  building: "正在生成本机摘要",
+};
+
+function formatError(error: string) {
+  return Object.hasOwn(ERROR_LABELS, error) ? ERROR_LABELS[error] : error;
+}
+
+function formatTime(value: string | null | undefined) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+const inputClass = "h-8 w-full rounded-md border border-border/80 bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-45";
+const buttonClass = "h-8 rounded-md border border-border/80 bg-secondary/50 px-3 text-xs hover:bg-secondary disabled:opacity-45";
+
+function SyncInput({ label, ...props }: ComponentPropsWithoutRef<"input"> & { label: string }) {
+  return (
+    <label className="flex min-w-0 flex-col gap-1 text-xs">
+      {label}
+      <input className={inputClass} {...props} />
+    </label>
+  );
+}
+
+function SyncCheckbox({ label, ...props }: ComponentPropsWithoutRef<"input"> & { label: string }) {
+  return (
+    <label className="flex items-center gap-2 text-xs">
+      <input type="checkbox" className="accent-primary disabled:opacity-45" {...props} />
+      {label}
+    </label>
+  );
+}
+
+type SyncAction = "save" | "test" | "run" | "cancel";
+
+const ACTIONS = {
+  save: { path: "/settings", method: "PUT", label: "保存设置" },
+  test: { path: "/test", method: "POST", label: "测试连接" },
+  run: { path: "", method: "POST", label: "立即同步" },
+  cancel: { path: "/cancel", method: "POST", label: "取消同步" },
+} as const;
+
+export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; onChanged: () => void }) {
+  const [status, setStatus] = useState<SyncStatus | null>(null);
+  const [edited, setEdited] = useState<SyncDraft | null>(null);
+  const [busy, setBusy] = useState<SyncAction | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const onChangedRef = useRef(onChanged);
+  const lastResult = useRef<string | null>(null);
+
+  useEffect(() => {
+    onChangedRef.current = onChanged;
+  }, [onChanged]);
+
+  useEffect(() => {
+    if (busy) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    async function poll() {
+      try {
+        const result = await fetchJson<SyncStatus>("/api/sync", { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setStatus(result);
+        setLoadError(null);
+        const signature = JSON.stringify([
+          result.lastSync,
+          (result.peers ?? []).map((peer) => JSON.stringify([peer.id, peer.label, peer.generatedAt])).sort(),
+        ]);
+        const previous = lastResult.current;
+        lastResult.current = signature;
+        if (previous !== null && previous !== signature) onChangedRef.current();
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setLoadError(error instanceof Error ? formatError(error.message) : "未知错误");
+        }
+      } finally {
+        if (!controller.signal.aborted) timer = window.setTimeout(() => void poll(), 2000);
+      }
+    }
+    void poll();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [busy]);
+
+  const saved = status?.settings;
+  const draft = edited ?? (saved ? toDraft(saved) : null);
+  const peers = status?.peers ?? [];
+  const locked = readOnly || busy !== null;
+
+  const change = (patch: Partial<SyncDraft>) => {
+    if (!draft || locked) return;
+    setEdited({ ...draft, ...patch });
+    setFeedback(null);
+  };
+
+  const changePrivacy = (patch: Partial<Privacy>) => {
+    if (draft) change({ privacy: { ...draft.privacy, ...patch, preset: "custom" } });
+  };
+
+  async function runAction(action: SyncAction, payload?: object) {
+    if (locked) return;
+    const { path, method, label } = ACTIONS[action];
+    setBusy(action);
+    setFeedback(null);
+    try {
+      const result = await fetchJson<{ ok?: boolean; error?: string | null } | null>(`/api/sync${path}`, {
+        method,
+        ...(payload ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) } : {}),
+      });
+      if (result?.ok === false) throw new Error(result.error || "服务器未能完成操作。");
+      if (action === "save") {
+        setEdited(null);
+        setStatus((current) => current && { ...current, settings: null });
+        onChangedRef.current();
+      }
+      const message = {
+        save: "同步设置已保存。",
+        test: "已保存的同步连接测试通过。",
+        run: "已请求立即同步，请查看同步状态。",
+        cancel: "已请求取消同步，请查看同步状态。",
+      }[action];
+      setFeedback({ kind: "ok", text: message });
+    } catch (error) {
+      setFeedback({ kind: "error", text: `${label}失败：${error instanceof Error ? formatError(error.message) : "未知错误"}` });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function save() {
+    if (!draft || !edited) return;
+    const { syncIntervalSec, ssh, ...settings } = draft;
+    const interval = Number(syncIntervalSec);
+    const port = Number(ssh.port);
+    if (!Number.isSafeInteger(interval) || interval < 60) {
+      setFeedback({ kind: "error", text: "同步间隔必须是至少 60 秒的整数。" });
+    } else if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      setFeedback({ kind: "error", text: "SSH 端口必须是 1 至 65535 的整数。" });
+    } else {
+      void runAction("save", {
+        ...settings,
+        syncIntervalSec: interval,
+        ssh: { ...ssh, port },
+        workspaceSecret: settings.clearWorkspaceSecret ? undefined : settings.workspaceSecret || undefined,
+        webdav: {
+          ...settings.webdav,
+          password: settings.webdav.clearPassword ? undefined : settings.webdav.password || undefined,
+        },
+      });
+    }
+  }
+
+  return (
+    <section className="space-y-4 rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
+      <div>
+        <h2 className="t-label">多设备同步</h2>
+        <p className="mt-0.5 t-caption">将用量摘要同步到共享存储，不上传会话正文。每台设备须使用不同的名称。</p>
+        {readOnly && <p className="mt-0.5 t-caption">当前连接为只读，只能查看同步状态。</p>}
+        {loadError && <p role="alert" className="mt-2 text-xs text-destructive">无法刷新同步状态：{loadError}</p>}
+        {!draft && !loadError && <p className="mt-2 t-caption">正在读取同步设置…</p>}
+      </div>
+
+      {draft && saved && (
+        <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); save(); }}>
+          <fieldset disabled={locked} className="space-y-3">
+            <SyncCheckbox label="启用多设备同步" checked={draft.enabled} onChange={(e) => change({ enabled: e.target.checked })} />
+            <div className="grid gap-3 sm:grid-cols-3">
+              <label className="flex flex-col gap-1 text-xs">
+                存储后端
+                <select className={inputClass} value={draft.backend} onChange={(e) => change({ backend: e.target.value })}>
+                  <option value="local">本地或挂载目录</option>
+                  <option value="webdav">WebDAV</option>
+                  <option value="ssh">SSH / SCP</option>
+                </select>
+              </label>
+              <SyncInput label="设备名称" value={draft.deviceName} onChange={(e) => change({ deviceName: e.target.value })} />
+              <SyncInput label="自动同步间隔（秒）" type="number" min={60} step={1} required value={draft.syncIntervalSec} onChange={(e) => change({ syncIntervalSec: e.target.value })} />
+            </div>
+            {draft.backend === "local" && (
+              <SyncInput label="共享目录路径" value={draft.local.path} onChange={(e) => change({ local: { path: e.target.value } })} />
+            )}
+            {draft.backend === "webdav" && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <SyncInput label="WebDAV 地址" placeholder="https://example.com/dav/" value={draft.webdav.url} onChange={(e) => change({ webdav: { ...draft.webdav, url: e.target.value } })} />
+                <SyncInput label="用户名" autoComplete="off" value={draft.webdav.username} onChange={(e) => change({ webdav: { ...draft.webdav, username: e.target.value } })} />
+                <SyncInput label="WebDAV 密码" type="password" autoComplete="new-password" placeholder={saved.webdav?.hasPassword ? "已设置，留空保留" : "未设置"} disabled={draft.webdav.clearPassword} value={draft.webdav.password} onChange={(e) => change({ webdav: { ...draft.webdav, password: e.target.value } })} />
+                {saved.webdav?.hasPassword && <SyncCheckbox label="保存时清除 WebDAV 密码" checked={draft.webdav.clearPassword} onChange={(e) => change({ webdav: { ...draft.webdav, clearPassword: e.target.checked } })} />}
+              </div>
+            )}
+            {draft.backend === "ssh" && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <SyncInput label="SSH 主机" value={draft.ssh.host} onChange={(e) => change({ ssh: { ...draft.ssh, host: e.target.value } })} />
+                <SyncInput label="SSH 端口" type="number" min={1} max={65535} step={1} required value={draft.ssh.port} onChange={(e) => change({ ssh: { ...draft.ssh, port: e.target.value } })} />
+                <SyncInput label="SSH 用户名" value={draft.ssh.user} onChange={(e) => change({ ssh: { ...draft.ssh, user: e.target.value } })} />
+                <SyncInput label="远端目录" value={draft.ssh.remotePath} onChange={(e) => change({ ssh: { ...draft.ssh, remotePath: e.target.value } })} />
+                <SyncInput label="本机私钥文件路径（可选）" value={draft.ssh.identityFile} onChange={(e) => change({ ssh: { ...draft.ssh, identityFile: e.target.value } })} />
+              </div>
+            )}
+            <div className="space-y-3 border-t border-border/60 pt-3">
+              <h3 className="t-label">同步隐私</h3>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="flex flex-col gap-1 text-xs">
+                  隐私预设
+                  <select className={inputClass} value={draft.privacy.preset} onChange={(e) => {
+                    const preset = e.target.value;
+                    if (preset === "standard" || preset === "strict") change({ privacy: privacyPreset(preset) });
+                    else changePrivacy({});
+                  }}>
+                    <option value="standard">标准同步</option>
+                    <option value="strict">严格隐私</option>
+                    <option value="custom">自定义</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1 text-xs">
+                  工作区共享方式
+                  <select className={inputClass} value={draft.privacy.workspaceMode} onChange={(e) => changePrivacy({ workspaceMode: e.target.value })}>
+                    <option value="auto">设置口令时加密，否则仅共享目录名</option>
+                    <option value="hashed">仅共享不可逆哈希</option>
+                    <option value="none">不共享工作区</option>
+                  </select>
+                </label>
+                {PRIVACY_SWITCHES.map(([key, label]) => (
+                  <SyncCheckbox key={key} label={label} checked={draft.privacy[key]} onChange={(e) => changePrivacy({ [key]: e.target.checked })} />
+                ))}
+                <span className="t-caption">MCP / Skills 脱敏清单：当前不可用</span>
+                <span className="t-caption">会话节点广播：当前不可用</span>
+                <SyncInput label="工作区加密口令" type="password" autoComplete="new-password" placeholder={saved.hasWorkspaceSecret ? "已设置，留空保留" : "未设置"} disabled={draft.clearWorkspaceSecret} value={draft.workspaceSecret} onChange={(e) => change({ workspaceSecret: e.target.value })} />
+                {saved.hasWorkspaceSecret && <SyncCheckbox label="保存时清除工作区口令" checked={draft.clearWorkspaceSecret} onChange={(e) => change({ clearWorkspaceSecret: e.target.checked })} />}
+              </div>
+              <p className="t-caption">使用自动模式时，在各设备设置相同口令才能解密对端工作区。</p>
+            </div>
+            <button type="submit" disabled={!edited} className="h-8 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45">
+              {busy === "save" ? "正在保存…" : "保存同步设置"}
+            </button>
+          </fieldset>
+        </form>
+      )}
+
+      {status && (
+        <div className="space-y-2 border-t border-border/60 pt-3">
+          <h3 className="t-label">同步状态</h3>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={buttonClass} disabled={locked || !saved || Boolean(status.running)} onClick={() => void runAction("test")}>{busy === "test" ? "正在测试…" : "测试已保存的连接"}</button>
+            <button type="button" className={buttonClass} disabled={locked || !saved?.enabled || Boolean(status.running)} onClick={() => void runAction("run")}>立即同步</button>
+            <button type="button" className={buttonClass} disabled={locked || !status.running} onClick={() => void runAction("cancel")}>取消同步</button>
+          </div>
+          {edited && <p className="t-caption">测试与立即同步均使用已保存的设置。</p>}
+          <div className="flex flex-wrap gap-x-4 gap-y-1 t-caption">
+            <span>{status.running ? (status.stage ? STAGE_LABELS[status.stage] ?? "正在同步" : "正在同步") : "当前未运行"}</span>
+            <span>最近尝试：{formatTime(status.lastAttemptAt)}</span>
+            <span>最近成功：{formatTime(status.lastSync)}</span>
+          </div>
+          {status.error && <p className="break-words text-xs text-destructive">上次同步结果：{formatError(status.error)}</p>}
+          {feedback && <p role={feedback.kind === "error" ? "alert" : "status"} className={feedback.kind === "error" ? "break-words text-xs text-destructive" : "t-caption"}>{feedback.text}</p>}
+          <h3 className="t-label">已同步的对端设备（{peers.length}）</h3>
+          {peers.length === 0 ? <p className="t-caption">尚未收到其他设备的摘要。</p> : (
+            <ul className="divide-y divide-border/45 text-xs">
+              {peers.map((peer) => (
+                <li key={peer.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
+                  <span className="break-all" title={peer.id}>{peer.label || peer.id}</span>
+                  <span className="text-muted-foreground">摘要时间：{formatTime(peer.generatedAt)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
