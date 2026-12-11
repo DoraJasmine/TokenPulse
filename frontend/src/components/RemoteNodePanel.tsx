@@ -35,6 +35,7 @@ export function RemoteNodePanel({ readOnly }: { readOnly: boolean }) {
   const [peerDevice, setPeerDevice] = useState("");
   const [peerUrl, setPeerUrl] = useState("");
   const [peerToken, setPeerToken] = useState("");
+  const [pairCodeInput, setPairCodeInput] = useState("");
   const [peerTestResult, setPeerTestResult] = useState<Record<string, string>>({});
 
   const load = useCallback(() => {
@@ -109,6 +110,50 @@ export function RemoteNodePanel({ readOnly }: { readOnly: boolean }) {
       });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleCopyPairCode = () => {
+    if (!revealedToken) return;
+    const baseUrl = advertiseUrl.trim() || status?.listenUrl || "";
+    const payload = JSON.stringify({
+      device: window.location.hostname || "device",
+      baseUrl,
+      token: revealedToken,
+    });
+    const encoded = `dora-pair:${btoa(unescape(encodeURIComponent(payload)))}`;
+    navigator.clipboard
+      ?.writeText(encoded)
+      .then(() => {
+        setNotice({
+          kind: "ok",
+          text: "已复制配对码（包含地址与一次性令牌，请在目标设备的“粘贴配对码”框中导入）",
+        });
+      })
+      .catch(() => {
+        setNotice({ kind: "error", text: "复制失败，请手动复制上方令牌" });
+      });
+  };
+
+  const handleImportPairCode = (raw: string) => {
+    setPairCodeInput(raw);
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("dora-pair:")) return;
+    try {
+      const b64 = trimmed.slice("dora-pair:".length).trim();
+      const jsonStr = decodeURIComponent(escape(atob(b64)));
+      const parsed = JSON.parse(jsonStr) as {
+        device?: string;
+        baseUrl?: string;
+        token?: string;
+      };
+      if (parsed.device) setPeerDevice(parsed.device);
+      if (parsed.baseUrl) setPeerUrl(parsed.baseUrl);
+      if (parsed.token) setPeerToken(parsed.token);
+      setPairCodeInput("");
+      setNotice({ kind: "ok", text: "已解析配对码，请核对设备名与地址后点击“添加对端”" });
+    } catch {
+      setNotice({ kind: "error", text: "配对码格式无效，请检查是否完整复制" });
     }
   };
 
@@ -304,14 +349,31 @@ export function RemoteNodePanel({ readOnly }: { readOnly: boolean }) {
               }}
               className="h-7 shrink-0 rounded border border-border bg-card px-2 text-xs text-foreground hover:bg-secondary"
             >
-              复制
+              复制令牌
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyPairCode}
+              className="h-7 shrink-0 rounded bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+            >
+              复制配对码
             </button>
           </div>
         </div>
       ) : null}
 
       <div className="space-y-2 border-t border-border/60 pt-3">
-        <h3 className="t-label">已配对的远端只读对端（{status?.peers.length ?? 0}）</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="t-label">已配对的远端只读对端（{status?.peers.length ?? 0}）</h3>
+          <input
+            type="text"
+            disabled={readOnly || busy}
+            value={pairCodeInput}
+            onChange={(e) => handleImportPairCode(e.target.value)}
+            placeholder="粘贴对端配对码 (dora-pair:...) 自动填充"
+            className={`${inputClass} w-64`}
+          />
+        </div>
         <div className="grid gap-2 sm:grid-cols-[1fr_1.4fr_1.2fr_auto]">
           <input
             type="text"

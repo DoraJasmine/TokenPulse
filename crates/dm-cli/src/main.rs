@@ -74,7 +74,7 @@ enum CcSwitchCommand {
         #[arg(long)]
         db_path: Option<PathBuf>,
     },
-    /// Bridge local usage rows idempotently into cc-switch.db
+    /// Bridge usage rows idempotently into cc-switch.db
     Sync {
         /// Optional path to cc-switch.db
         #[arg(long)]
@@ -82,12 +82,21 @@ enum CcSwitchCommand {
         /// Allow writing even when ccs-ssh-sync (`remote_sync`) rows exist
         #[arg(long)]
         allow_coexist: bool,
+        /// Also bridge local machine records in addition to synced peers
+        #[arg(long)]
+        include_local: bool,
     },
     /// Delete only `dora_bridge` rows from cc-switch.db and clear the sidecar ledger
     Reset {
         /// Optional path to cc-switch.db
         #[arg(long)]
         db_path: Option<PathBuf>,
+        /// Required explicit confirmation flag
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Clear only the sidecar bridge ledger without deleting rows from cc-switch.db
+    WatermarkReset {
         /// Required explicit confirmation flag
         #[arg(long)]
         confirm: bool,
@@ -220,9 +229,13 @@ async fn main() -> Result<()> {
                 CcSwitchCommand::Sync {
                     db_path,
                     allow_coexist,
-                } => ops::ccswitch_sync(db_path.as_deref(), allow_coexist)?,
+                    include_local,
+                } => ops::ccswitch_sync(db_path.as_deref(), allow_coexist, include_local)?,
                 CcSwitchCommand::Reset { db_path, confirm } => {
                     ops::ccswitch_reset(db_path.as_deref(), confirm)?
+                }
+                CcSwitchCommand::WatermarkReset { confirm } => {
+                    ops::ccswitch_watermark_reset(confirm)?
                 }
             };
             println!("{out}");

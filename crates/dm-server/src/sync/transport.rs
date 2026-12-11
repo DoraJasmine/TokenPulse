@@ -110,6 +110,72 @@ async fn exchange_inner(
     }
 }
 
+pub(super) async fn exchange_manifests(
+    settings: &SyncSettings,
+    filename: &str,
+    payload: &[u8],
+    cancel: &CancellationToken,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => bail!("sync_cancelled"),
+        result = tokio::time::timeout(
+            RUN_TIMEOUT,
+            exchange_manifests_inner(settings, filename, payload, cancel),
+        ) => {
+            result.context("manifest sync transport timed out")?
+        }
+    }
+}
+
+async fn exchange_manifests_inner(
+    settings: &SyncSettings,
+    filename: &str,
+    payload: &[u8],
+    cancel: &CancellationToken,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    let stem = filename
+        .strip_suffix(".mcp-skills.json")
+        .context("invalid manifest filename")?;
+    ensure!(
+        is_manifest_name(filename)
+            && !stem.is_empty()
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+        "invalid manifest filename"
+    );
+    ensure!(
+        payload.len() <= 2 * 1024 * 1024,
+        "manifest payload exceeds size limit"
+    );
+    match settings.backend.as_str() {
+        "local" => {
+            let root = local_root(&settings.local.path)?.to_owned();
+            let filename = filename.to_owned();
+            let payload = payload.to_vec();
+            let local_cancel = cancel.child_token();
+            let _guard = local_cancel.clone().drop_guard();
+            tokio::task::spawn_blocking(move || {
+                local_exchange_manifests(&root, &filename, &payload, &local_cancel)
+            })
+            .await
+            .context("joining local manifest sync worker")?
+        }
+        "webdav" => {
+            WebDav::new(&settings.webdav)?
+                .exchange_manifests(filename, payload)
+                .await
+        }
+        "ssh" => {
+            Ssh::new(&settings.ssh)?
+                .exchange_manifests(filename, payload)
+                .await
+        }
+        _ => bail!("unsupported sync backend"),
+    }
+}
+
 pub(super) async fn test(settings: &SyncSettings) -> Result<()> {
     tokio::time::timeout(SSH_TIMEOUT, async {
         match settings.backend.as_str() {
@@ -133,6 +199,15 @@ fn is_summary_name(name: &str) -> bool {
         && name.len() > ".json".len()
         && Path::new(name).extension().is_some_and(|ext| ext == "json")
         && !name.ends_with(".mcp-skills.json")
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+}
+
+fn is_manifest_name(name: &str) -> bool {
+    name.len() <= 255
+        && name.len() > ".mcp-skills.json".len()
+        && name.ends_with(".mcp-skills.json")
         && !name
             .chars()
             .any(|c| c.is_control() || matches!(c, '/' | '\\'))
@@ -349,6 +424,68 @@ fn local_exchange(
     Ok(peers.payloads)
 }
 
+fn local_exchange_manifests(
+    root: &Path,
+    filename: &str,
+    payload: &[u8],
+    cancel: &CancellationToken,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    check_cancel(cancel)?;
+    let dir = root.join(COLLECTION);
+    if local_collection_metadata(&dir)?.is_none() {
+        match fs::create_dir(&dir) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                local_collection_metadata(&dir)?.context("local sync collection disappeared")?;
+            }
+            Err(error) => return Err(error).context("creating local sync collection"),
+        }
+    }
+    let _lock = local_lock(&dir, cancel)?;
+    let mut peers = Vec::new();
+    let mut total_bytes = 0usize;
+    let mut count = 0usize;
+    for entry in fs::read_dir(&dir).context("listing local sync collection")? {
+        check_cancel(cancel)?;
+        let entry = entry.context("reading local sync directory entry")?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|name| is_manifest_name(name)) else {
+            continue;
+        };
+        count += 1;
+        ensure!(
+            count <= MAX_FILES,
+            "manifest sync collection exceeds file count limit"
+        );
+        if name == filename {
+            continue;
+        }
+        if let SummaryFile::Present(bytes) = local_read(&entry.path())? {
+            if bytes.len() <= 2 * 1024 * 1024 {
+                total_bytes = total_bytes.saturating_add(bytes.len());
+                if total_bytes <= MAX_PEER_BYTES {
+                    peers.push((name.to_owned(), bytes));
+                }
+            }
+        }
+    }
+    check_cancel(cancel)?;
+    let target = dir.join(filename);
+    let mut temp = tempfile::Builder::new()
+        .prefix(".dora-manifest-")
+        .tempfile_in(dir)
+        .context("creating local manifest temporary file")?;
+    temp.write_all(payload)
+        .context("writing local manifest payload")?;
+    temp.as_file()
+        .sync_all()
+        .context("flushing local manifest payload")?;
+    check_cancel(cancel)?;
+    temp.persist(target)
+        .context("replacing local manifest file")?;
+    Ok(peers)
+}
+
 fn local_read(path: &Path) -> Result<SummaryFile> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -454,6 +591,71 @@ impl<'a> WebDav<'a> {
     async fn test(&self) -> Result<()> {
         let body = self.propfind(&self.root, "0").await?;
         dav_hrefs(&body, |_| Ok(()))
+    }
+
+    async fn exchange_manifests(
+        &self,
+        filename: &str,
+        payload: &[u8],
+    ) -> Result<Vec<(String, Vec<u8>)>> {
+        let status = self
+            .request(Method::from_bytes(b"MKCOL")?, self.collection.clone())
+            .send()
+            .await
+            .map_err(|_| anyhow!("WebDAV MKCOL request failed"))?
+            .status();
+        ensure!(
+            matches!(
+                status,
+                StatusCode::CREATED | StatusCode::NO_CONTENT | StatusCode::METHOD_NOT_ALLOWED
+            ),
+            "WebDAV MKCOL failed (HTTP {})",
+            status.as_u16()
+        );
+        let mut files = BTreeSet::new();
+        let listing = self.propfind(&self.collection, "1").await?;
+        dav_hrefs(&listing, |href| {
+            if let Some(name) = dav_child_matching(&self.collection, href, is_manifest_name) {
+                files.insert(name);
+                ensure!(
+                    files.len() <= MAX_FILES,
+                    "manifest sync collection exceeds file count limit"
+                );
+            }
+            Ok(())
+        })?;
+        let mut peers = Vec::new();
+        let mut total_bytes = 0usize;
+        for name in files {
+            if name == filename {
+                continue;
+            }
+            if let SummaryFile::Present(bytes) = self.read(self.file_url(&name)?).await?.0 {
+                if bytes.len() <= 2 * 1024 * 1024 {
+                    total_bytes = total_bytes.saturating_add(bytes.len());
+                    if total_bytes <= MAX_PEER_BYTES {
+                        peers.push((name, bytes));
+                    }
+                }
+            }
+        }
+        let status = self
+            .request(Method::PUT, self.file_url(filename)?)
+            .header(CONTENT_TYPE, "application/json")
+            .body(payload.to_vec())
+            .send()
+            .await
+            .map_err(|_| anyhow!("WebDAV manifest PUT request failed"))?
+            .status();
+        ensure!(
+            matches!(
+                status,
+                StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT
+            ),
+            "WebDAV manifest PUT failed (HTTP {})",
+            status.as_u16()
+        );
+        Ok(peers)
     }
 
     async fn exchange(
@@ -594,6 +796,14 @@ async fn dav_body(mut response: Response, limit: usize) -> Result<Option<Vec<u8>
 }
 
 fn dav_child(collection: &Url, href: &str) -> Option<String> {
+    dav_child_matching(collection, href, is_summary_name)
+}
+
+fn dav_child_matching(
+    collection: &Url,
+    href: &str,
+    predicate: impl Fn(&str) -> bool,
+) -> Option<String> {
     let href = collection.join(href.trim()).ok()?;
     if href.origin() != collection.origin()
         || href.query().is_some()
@@ -608,7 +818,7 @@ fn dav_child(collection: &Url, href: &str) -> Option<String> {
         return None;
     }
     let name = decode_segment(encoded)?;
-    is_summary_name(&name).then_some(name)
+    predicate(&name).then_some(name)
 }
 
 fn decode_segment(encoded: &str) -> Option<String> {
@@ -879,6 +1089,62 @@ impl<'a> Ssh<'a> {
     async fn test(&self) -> Result<()> {
         self.required(&["probe"], None, 0).await?;
         Ok(())
+    }
+
+    async fn exchange_manifests(
+        &self,
+        filename: &str,
+        payload: &[u8],
+    ) -> Result<Vec<(String, Vec<u8>)>> {
+        let listing = self.required(&["list"], None, MAX_LIST_BYTES).await?;
+        ensure!(
+            listing.is_empty() || listing.ends_with(&[0]),
+            "invalid SSH sync listing"
+        );
+        let mut files = BTreeSet::new();
+        for entry in listing.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
+            let entry = entry
+                .strip_prefix(b"./")
+                .context("invalid SSH sync listing entry")?;
+            let Ok(name) = std::str::from_utf8(entry) else {
+                continue;
+            };
+            if is_manifest_name(name) {
+                files.insert(name);
+                ensure!(
+                    files.len() <= MAX_FILES,
+                    "manifest sync collection exceeds file count limit"
+                );
+            }
+        }
+        let target = self.read(filename).await?;
+        let mut peers = Vec::new();
+        let mut total_bytes = 0usize;
+        for name in files {
+            if name == filename {
+                continue;
+            }
+            if let SummaryFile::Present(bytes) = self.read(name).await? {
+                if bytes.len() <= 2 * 1024 * 1024 {
+                    total_bytes = total_bytes.saturating_add(bytes.len());
+                    if total_bytes <= MAX_PEER_BYTES {
+                        peers.push((name.to_owned(), bytes));
+                    }
+                }
+            }
+        }
+        let size = payload.len().to_string();
+        let checksum;
+        let args = match target {
+            SummaryFile::Present(bytes) => {
+                checksum = posix_cksum(&bytes);
+                ["write", filename, "replace", &size, &checksum]
+            }
+            SummaryFile::Missing => ["write", filename, "new", &size, ""],
+            SummaryFile::Invalid => bail!("invalid_remote_manifest_target"),
+        };
+        self.required(&args, Some(payload), 0).await?;
+        Ok(peers)
     }
 
     async fn exchange(

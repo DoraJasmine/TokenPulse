@@ -829,6 +829,88 @@ impl Summary {
         self.generated_at.as_ref()?.time().map(iso)
     }
 
+    /// Export daily per-tool, per-model aggregates for CC Switch bridging (`dora_bridge`).
+    #[must_use]
+    pub(crate) fn ccswitch_daily_rows(&self, fx_rate: f64) -> Vec<crate::ccswitch::BridgeRowInput> {
+        #[derive(Default)]
+        struct ReqTiming {
+            lat_sum: i64,
+            lat_cnt: i64,
+            ft_sum: i64,
+            ft_cnt: i64,
+            dur_sum: i64,
+            dur_cnt: i64,
+        }
+        let fx = fx_rate.max(0.01);
+        let device = if self.device.trim().is_empty() {
+            "peer".to_owned()
+        } else {
+            self.device.clone()
+        };
+        let mut req_timing: HashMap<(String, String, String), ReqTiming> = HashMap::new();
+        for req in &self.requests {
+            let Some(ts) = instant(req.t) else {
+                continue;
+            };
+            let day = ts.with_timezone(&Local).format("%Y-%m-%d").to_string();
+            let model = req.mr.as_deref().unwrap_or(&req.m).to_owned();
+            let entry = req_timing.entry((day, req.l.clone(), model)).or_default();
+            if let Some(lat) = req.la.filter(|v| *v > 0) {
+                entry.lat_sum = entry.lat_sum.saturating_add(lat);
+                entry.lat_cnt += 1;
+            }
+            if let Some(ft) = req.ft.filter(|v| *v > 0) {
+                entry.ft_sum = entry.ft_sum.saturating_add(ft);
+                entry.ft_cnt += 1;
+            }
+            if let Some(dur) = req.du.filter(|v| *v > 0) {
+                entry.dur_sum = entry.dur_sum.saturating_add(dur);
+                entry.dur_cnt += 1;
+            }
+        }
+        let mut rows = Vec::new();
+        for (day, tools) in &self.days {
+            for (tool, models) in tools {
+                if Tool::from_id(tool).is_none() {
+                    continue;
+                }
+                for (model_key, cell) in models {
+                    let model = cell.mr.as_deref().unwrap_or(model_key).to_owned();
+                    let timing = req_timing.get(&(day.clone(), tool.clone(), model.clone()));
+                    let latency_ms = cell.lat.filter(|v| *v > 0).or_else(|| {
+                        timing
+                            .filter(|t| t.lat_cnt > 0)
+                            .map(|t| t.lat_sum / t.lat_cnt)
+                    });
+                    let first_token_ms = cell
+                        .ft
+                        .filter(|v| *v > 0)
+                        .or_else(|| timing.filter(|t| t.ft_cnt > 0).map(|t| t.ft_sum / t.ft_cnt));
+                    let duration_ms = cell.dur.filter(|v| *v > 0).or_else(|| {
+                        timing
+                            .filter(|t| t.dur_cnt > 0)
+                            .map(|t| t.dur_sum / t.dur_cnt)
+                    });
+                    rows.push(crate::ccswitch::BridgeRowInput {
+                        device: device.clone(),
+                        tool: tool.clone(),
+                        model,
+                        day: day.clone(),
+                        input_tokens: cell.i,
+                        output_tokens: cell.amounts.o,
+                        cache_read_tokens: cell.amounts.cr,
+                        cache_creation_tokens: cell.amounts.cc,
+                        total_cost_usd: cell.amounts.c.unwrap_or(0.0) / fx,
+                        latency_ms,
+                        first_token_ms,
+                        duration_ms,
+                    });
+                }
+            }
+        }
+        rows
+    }
+
     pub(crate) fn covered_tools(&self) -> std::collections::BTreeSet<Tool> {
         let mut tools = std::collections::BTreeSet::new();
         for day_tools in self.days.values() {

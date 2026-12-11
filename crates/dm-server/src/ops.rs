@@ -246,25 +246,20 @@ pub async fn sync_action(run_now: bool) -> Result<Value> {
 /// Returns an error if settings cannot be loaded.
 pub fn ccswitch_status(db_path: Option<&Path>) -> Result<Value> {
     let dir = data_dir()?;
-    let target = db_path.map_or_else(
-        || {
-            dirs::home_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join(".cc-switch")
-                .join("cc-switch.db")
-        },
-        Path::to_path_buf,
-    );
     Ok(serde_json::to_value(ccswitch::inspect_status(
-        &dir, &target,
+        &dir, db_path,
     ))?)
 }
 
-/// Offline CC Switch bridge sync via CLI (reads local ledger read-only and bridges to `cc-switch.db`).
+/// Offline CC Switch bridge sync via CLI (bridges synced peers + optional local ledger to `cc-switch.db`).
 ///
 /// # Errors
 /// Returns an error if local ledger or target DB cannot be read/written.
-pub fn ccswitch_sync(db_path: Option<&Path>, allow_coexist: bool) -> Result<Value> {
+pub fn ccswitch_sync(
+    db_path: Option<&Path>,
+    allow_coexist: bool,
+    include_local: bool,
+) -> Result<Value> {
     let dir = data_dir()?;
     let target = db_path.map_or_else(
         || {
@@ -276,9 +271,23 @@ pub fn ccswitch_sync(db_path: Option<&Path>, allow_coexist: bool) -> Result<Valu
         Path::to_path_buf,
     );
     let local = LocalUsage::open()?;
-    let rows = ccswitch::collect_usage_rows_for_bridge(&local)?;
-    let report = ccswitch::run_bridge_rows(&dir, &target, &rows, allow_coexist)?;
+    let (rows, peer_rows, local_rows) =
+        ccswitch::collect_usage_rows_for_bridge(&dir, &local, include_local)?;
+    let mut report = ccswitch::run_bridge_rows(&dir, &target, &rows, allow_coexist)?;
+    report.peer_rows = peer_rows;
+    report.local_rows = local_rows;
     Ok(serde_json::to_value(report)?)
+}
+
+/// Clear only the sidecar watermark ledger without modifying `cc-switch.db`.
+///
+/// # Errors
+/// Returns an error if confirmation is missing or SQLite fails.
+pub fn ccswitch_watermark_reset(confirm: bool) -> Result<Value> {
+    anyhow::ensure!(confirm, "pass --confirm to clear the bridge ledger");
+    let dir = data_dir()?;
+    let cleared = ccswitch::reset_watermark_ledger(&dir)?;
+    Ok(json!({ "ok": true, "cleared": cleared }))
 }
 
 /// Reset `dora_bridge` rows in `cc-switch.db` and clear sidecar ledger.

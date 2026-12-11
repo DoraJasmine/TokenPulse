@@ -14,6 +14,14 @@ import {
   resolveActiveDevices,
 } from "../lib/api";
 import {
+  clampQuotaPercent,
+  fetchQuota,
+  isQuotaCardHidden,
+  quotaPercent,
+  quotaWindowLabel,
+  type QuotaSnapshot,
+} from "../lib/quota";
+import {
   computeCacheHitRate,
   fmtInt,
   fmtMoney,
@@ -47,6 +55,7 @@ interface OverviewPageProps {
   linkCopied: boolean;
   onInspectRequests: (patch: Partial<UsageFilterParams>) => void;
   onOpenInsightsDay: (date: string) => void;
+  onOpenQuota?: () => void;
 }
 
 const METRIC_OPTIONS: { value: MetricMode; label: string }[] = [
@@ -54,9 +63,10 @@ const METRIC_OPTIONS: { value: MetricMode; label: string }[] = [
   { value: "tokens", label: "Token" },
 ];
 
-const DETAIL_OPTIONS: { value: "models" | "daily"; label: string }[] = [
+const DETAIL_OPTIONS: { value: "models" | "daily" | "limits"; label: string }[] = [
   { value: "models", label: "按模型" },
   { value: "daily", label: "按天" },
+  { value: "limits", label: "额度" },
 ];
 
 const EMPTY_TOTALS = {
@@ -86,11 +96,13 @@ export function OverviewPage({
   linkCopied,
   onInspectRequests,
   onOpenInsightsDay,
+  onOpenQuota,
 }: OverviewPageProps) {
   const range = queryScope.range;
   const toolsSel = queryScope.tools;
   const [metric, setMetric] = useState<MetricMode>("tokens");
-  const [detailTab, setDetailTab] = useState<"models" | "daily">("models");
+  const [detailTab, setDetailTab] = useState<"models" | "daily" | "limits">("models");
+  const [quotaSnapshot, setQuotaSnapshot] = useState<QuotaSnapshot | null>(null);
   const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
   const [data, setData] = useState<UsageQueryResponse | null>(null);
   const [facetTools, setFacetTools] = useState<UsageQueryResponse["tools"]>([]);
@@ -237,6 +249,23 @@ export function OverviewPage({
   const sortedDaily = useMemo(() => {
     return [...(data?.daily ?? [])].sort((a, b) => b.date.localeCompare(a.date));
   }, [data]);
+
+  useEffect(() => {
+    if (detailTab !== "limits") return undefined;
+    const controller = new AbortController();
+    fetchQuota(false, controller.signal)
+      .then((snap) => {
+        if (!controller.signal.aborted) setQuotaSnapshot(snap);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [detailTab, revision]);
+
+  const visibleQuotas = useMemo(() => {
+    const list = quotaSnapshot?.providers ?? [];
+    const hidden = quotaSnapshot?.hiddenQuotaCards ?? [];
+    return list.filter((q) => !isQuotaCardHidden(hidden, q));
+  }, [quotaSnapshot]);
 
   const inputTotal = totals.inputOther + totals.inputCacheRead + totals.inputCacheCreation;
 
@@ -489,7 +518,9 @@ export function OverviewPage({
             <span className="t-caption num">
               {detailTab === "models"
                 ? `${sortedModels.length} 个模型`
-                : `${sortedDaily.length} 个活跃日`}
+                : detailTab === "daily"
+                  ? `${sortedDaily.length} 个活跃日`
+                  : `${visibleQuotas.length} 张可见额度卡`}
             </span>
           </div>
           <SegmentedTabs value={detailTab} onChange={setDetailTab} options={DETAIL_OPTIONS} />
@@ -568,6 +599,72 @@ export function OverviewPage({
                   })}
                 </tbody>
               </table>
+            </div>
+          )
+        ) : detailTab === "limits" ? (
+          visibleQuotas.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-10 text-center text-xs text-muted-foreground">
+              <span>暂无在首页显示的额度卡（可在额度页勾选“在首页显示”）</span>
+              {onOpenQuota ? (
+                <button
+                  type="button"
+                  onClick={onOpenQuota}
+                  className="h-7 rounded-md border border-border/80 bg-card px-3 text-xs text-foreground hover:bg-secondary"
+                >
+                  前往额度页配置
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {visibleQuotas.map((q) => (
+                <div
+                  key={`${q.provider}:${q.accountKey ?? "default"}`}
+                  onClick={onOpenQuota}
+                  className="cursor-pointer rounded-md border border-border/70 bg-background/60 p-3 transition-colors hover:bg-secondary/40"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <ProviderMark tool={q.tool} label={q.label} size={16} />
+                      <span className="truncate font-medium text-foreground">{q.label}</span>
+                    </div>
+                    {q.planType ? (
+                      <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        {q.planType}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mt-2.5 space-y-2">
+                    {q.windows.length === 0 ? (
+                      <div className="text-[11px] text-muted-foreground">
+                        {q.reason || "暂无窗口数据"}
+                      </div>
+                    ) : (
+                      q.windows.slice(0, 3).map((w) => {
+                        const pctVal = clampQuotaPercent(w.usedPercent);
+                        return (
+                          <div key={w.kind} className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-muted-foreground">
+                                {w.label || quotaWindowLabel(w.kind)}
+                              </span>
+                              <span className="font-medium text-foreground num">
+                                {quotaPercent(w.usedPercent)}
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                              <div
+                                className="h-full rounded-full bg-primary transition-all"
+                                style={{ width: `${pctVal}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
           )
         ) : sortedDaily.length === 0 ? (

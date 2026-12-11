@@ -172,6 +172,28 @@ fn valid_quota_account_key(key: &str) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+pub struct CcSwitchSettings {
+    pub enabled: bool,
+    pub db_path: String,
+    pub interval_sec: u64,
+    pub include_local: bool,
+    pub allow_coexist: bool,
+}
+
+impl Default for CcSwitchSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            db_path: String::new(),
+            interval_sec: 300,
+            include_local: false,
+            allow_coexist: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
     pub currency: String,
     pub scan_interval_sec: u64,
@@ -186,6 +208,7 @@ pub struct AppSettings {
     pub kimi_quota_accounts: BTreeMap<String, KimiQuotaAccount>,
     pub codex_quota_oauth: bool,
     pub sync: SyncSettings,
+    pub ccswitch: CcSwitchSettings,
 }
 
 impl Default for AppSettings {
@@ -203,6 +226,7 @@ impl Default for AppSettings {
             kimi_quota_accounts: BTreeMap::new(),
             codex_quota_oauth: false,
             sync: SyncSettings::default(),
+            ccswitch: CcSwitchSettings::default(),
         }
     }
 }
@@ -433,6 +457,13 @@ impl AppSettings {
                 .collect(),
             codex_quota_oauth: self.codex_quota_oauth,
             sync,
+            ccswitch: CcSwitchSettings {
+                enabled: self.ccswitch.enabled,
+                db_path: self.ccswitch.db_path.trim().to_owned(),
+                interval_sec: self.ccswitch.interval_sec.clamp(30, 3600),
+                include_local: self.ccswitch.include_local,
+                allow_coexist: self.ccswitch.allow_coexist,
+            },
         }
     }
 
@@ -483,6 +514,7 @@ impl AppSettings {
                     "hasToken": !peer.token.is_empty(),
                 })).collect::<Vec<_>>(),
             },
+            "ccswitch": self.ccswitch,
         })
     }
 }

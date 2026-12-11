@@ -114,8 +114,11 @@ export function ExtensionsPage({
   const [tab, setTabState] = useState<ExtTab>(initialSection);
   const [search, setSearch] = useState("");
   const [toolFilter, setToolFilter] = useState<string>("all");
+  const [activePeer, setActivePeer] = useState<string>("");
+  const [remotePeers, setRemotePeers] = useState<string[]>([]);
   const [data, setData] = useState<ExtensionsInventory | null>(null);
   const [peerManifests, setPeerManifests] = useState<SavedPeerManifests | null>(null);
+  const effectiveReadOnly = readOnly || Boolean(activePeer);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
@@ -151,16 +154,28 @@ export function ExtensionsPage({
     onSectionChange?.(next);
   };
 
-  const load = () => {
+  const load = (peerOverride?: string) => {
+    const targetPeer = peerOverride !== undefined ? peerOverride : activePeer;
     setLoading(true);
     setError(null);
-    fetchExtensions()
+    const req = targetPeer
+      ? fetchJson<ExtensionsInventory>(
+          `/api/remote-node/peer/${encodeURIComponent(targetPeer)}/extensions`,
+        )
+      : fetchExtensions();
+    req
       .then((res) => {
         setData(res);
         setLoading(false);
       })
       .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : "扫描本地扩展失败");
+        setError(
+          err instanceof Error
+            ? err.message
+            : targetPeer
+              ? `读取远端设备「${targetPeer}」扩展失败`
+              : "扫描本地扩展失败",
+        );
         setLoading(false);
       });
     fetchJson<SavedPeerManifests>("/api/sync/manifests")
@@ -168,11 +183,19 @@ export function ExtensionsPage({
       .catch(() => {
         /* ignore */
       });
+    fetchJson<{ peers?: { device: string }[] }>("/api/remote-node")
+      .then((res) => {
+        setRemotePeers((res.peers ?? []).map((p) => p.device).filter(Boolean));
+      })
+      .catch(() => {
+        /* ignore */
+      });
   };
 
   useEffect(() => {
-    load();
-  }, []);
+    load(activePeer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePeer]);
 
   const q = search.trim().toLowerCase();
   const filteredMcp = useMemo(() => {
@@ -358,13 +381,23 @@ export function ExtensionsPage({
   const openSkillEditor = async (sk: SkillEntry) => {
     const dirName = sk.dirName ?? sk.name;
     setNotice(null);
+    if (activePeer) {
+      setSkillEditor({
+        isNew: false,
+        tool: sk.tool,
+        dirName,
+        readOnly: true,
+        content: `# ${sk.name}\n\n${sk.description || "（远端只读视图仅展示摘要元数据，不远程拉取磁盘正文）"}`,
+      });
+      return;
+    }
     try {
       const detail: SkillDetail = await fetchSkillContent(sk.tool, dirName);
       setSkillEditor({
         isNew: false,
         tool: detail.tool,
         dirName: detail.dirName,
-        readOnly: detail.readOnly || readOnly,
+        readOnly: detail.readOnly || effectiveReadOnly,
         content: detail.content,
       });
     } catch (err: unknown) {
@@ -462,6 +495,21 @@ export function ExtensionsPage({
               className="h-8 w-60 rounded-md border border-border/80 bg-card pl-8 pr-3 text-xs text-foreground outline-none focus:border-primary"
             />
           </div>
+          {remotePeers.length > 0 ? (
+            <select
+              aria-label="切换扩展设备"
+              value={activePeer}
+              onChange={(e) => setActivePeer(e.target.value)}
+              className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground outline-none focus:border-primary"
+            >
+              <option value="">本机扩展</option>
+              {remotePeers.map((dev) => (
+                <option key={dev} value={dev}>
+                  远端只读 · {dev}
+                </option>
+              ))}
+            </select>
+          ) : null}
           <select
             aria-label="按工具筛选"
             value={toolFilter}
@@ -482,7 +530,7 @@ export function ExtensionsPage({
           <span className="t-caption num">
             {data?.mcpServers.length ?? 0} 个 MCP · {data?.skills.length ?? 0} 个 Skills
           </span>
-          {!readOnly && tab === "mcp" ? (
+          {!effectiveReadOnly && tab === "mcp" ? (
             <button
               type="button"
               onClick={openNewMcp}
@@ -492,7 +540,7 @@ export function ExtensionsPage({
               <span>新增 MCP</span>
             </button>
           ) : null}
-          {!readOnly && tab === "skills" ? (
+          {!effectiveReadOnly && tab === "skills" ? (
             <button
               type="button"
               onClick={() =>
@@ -513,7 +561,7 @@ export function ExtensionsPage({
           <button
             type="button"
             disabled={loading}
-            onClick={load}
+            onClick={() => load()}
             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
           >
             <IconRefresh size={13} className={loading ? "animate-spin" : ""} />
@@ -574,7 +622,7 @@ export function ExtensionsPage({
                 const key = mcpKey(srv);
                 const health = healthMap[key];
                 const probing = probingKey === key;
-                const canWrite = !readOnly && srv.writable !== false;
+                const canWrite = !effectiveReadOnly && srv.writable !== false;
                 return (
                   <div
                     key={key}
@@ -755,9 +803,9 @@ export function ExtensionsPage({
                         onClick={() => openSkillEditor(sk)}
                         className="rounded border border-border/80 bg-card px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
                       >
-                        {sk.readOnly || readOnly ? "查看" : "编辑"}
+                        {sk.readOnly || effectiveReadOnly ? "查看" : "编辑"}
                       </button>
-                      {!readOnly && !sk.readOnly ? (
+                      {!effectiveReadOnly && !sk.readOnly ? (
                         <>
                           <button
                             type="button"

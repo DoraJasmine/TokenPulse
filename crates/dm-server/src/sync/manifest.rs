@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
+#[cfg(test)]
+use anyhow::ensure;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,7 +25,9 @@ use super::cache::atomic_json;
 pub(crate) const MANIFEST_KIND: &str = "doramonitor-mcp-skills";
 pub(crate) const MANIFEST_SUFFIX: &str = ".mcp-skills.json";
 const MANIFEST_CACHE_FILE: &str = "peer-manifests.json";
+#[cfg(test)]
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(test)]
 const MAX_MANIFEST_FILES: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -268,6 +272,7 @@ pub(crate) fn save_cached(data_dir: &Path, saved: &SavedManifests) -> Result<()>
 }
 
 /// Exchange `<device>.mcp-skills.json` over local sync folder independently of usage sync.
+#[cfg(test)]
 pub(crate) fn exchange_local(
     root: &Path,
     filename: &str,
@@ -335,8 +340,79 @@ pub(crate) fn exchange_local(
     Ok(peers.into_values().collect())
 }
 
-/// Best-effort manifest sync invoked after usage sync completes.
-/// Errors are recorded in `SavedManifests.error` and NEVER fail usage sync.
+/// Parse peer manifest bytes into deduplicated peer `ManifestFile` entries.
+pub(crate) fn decode_peer_manifests(
+    payloads: Vec<Vec<u8>>,
+    own_device_id: &str,
+    own_device: &str,
+) -> Vec<ManifestFile> {
+    let mut peers = BTreeMap::new();
+    for raw in payloads {
+        let Ok(parsed) = serde_json::from_slice::<ManifestFile>(&raw) else {
+            continue;
+        };
+        if parsed.kind != MANIFEST_KIND {
+            continue;
+        }
+        if parsed.device_id == own_device_id || parsed.device == own_device {
+            continue;
+        }
+        let key = if parsed.device_id.is_empty() {
+            parsed.device.clone()
+        } else {
+            parsed.device_id.clone()
+        };
+        let replace = peers
+            .get(&key)
+            .is_none_or(|old: &ManifestFile| old.exported_at < parsed.exported_at);
+        if replace {
+            peers.insert(key, parsed);
+        }
+    }
+    peers.into_values().collect()
+}
+
+/// Async manifest exchange over Local, `WebDAV`, or SSH backends.
+/// Errors are stored strictly in `peer-manifests.json` and NEVER fail usage sync.
+pub(crate) async fn sync_manifest_async(
+    data_dir: &Path,
+    settings: &SyncSettings,
+    device_id: &str,
+    safe_device: &str,
+    cancel: &tokio_util::sync::CancellationToken,
+) {
+    if !settings.privacy.share_config_manifest {
+        return;
+    }
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let roots = ExtensionRoots {
+        home,
+        data_dir: data_dir.to_path_buf(),
+        authorized_projects: std::collections::BTreeSet::new(),
+    };
+    let own = build_local_manifest(&roots, settings, device_id);
+    let Ok(bytes) = serde_json::to_vec_pretty(&own) else {
+        return;
+    };
+    let filename = format!("{safe_device}{MANIFEST_SUFFIX}");
+    let mut saved = load_cached(data_dir);
+    match super::transport::exchange_manifests(settings, &filename, &bytes, cancel).await {
+        Ok(raw_peers) => {
+            let payloads = raw_peers.into_iter().map(|(_, bytes)| bytes).collect();
+            saved.manifests = decode_peer_manifests(payloads, &own.device_id, &own.device);
+            saved.last_sync = Some(Utc::now().to_rfc3339());
+            saved.error = None;
+        }
+        Err(_) => {
+            saved.error = Some("manifest_sync_failed".to_owned());
+        }
+    }
+    let _ = save_cached(data_dir, &saved);
+}
+
+#[cfg(test)]
 pub(crate) fn sync_manifest_best_effort(
     data_dir: &Path,
     roots: &ExtensionRoots,

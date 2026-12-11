@@ -209,6 +209,9 @@ impl SyncService {
         let usage = self.usage.clone();
         let path = self.data_dir.clone();
         let safe_name = safe_device_name(&settings.device_name);
+        let manifest_settings = settings.clone();
+        let manifest_id = id.clone();
+        let manifest_cancel = cancel.clone();
         tokio::task::spawn_blocking(move || {
             let mut peers = BTreeMap::new();
             for bytes in peer_payloads {
@@ -240,20 +243,21 @@ impl SyncService {
                 .publish(&path, &settings, peers.into_values().collect())
                 .map_err(|_| "sync_storage_failed")?;
             usage.sync_updated();
-            if settings.privacy.share_config_manifest {
-                if let Some(home) = dirs::home_dir() {
-                    let roots = crate::extensions::ExtensionRoots {
-                        home,
-                        data_dir: path.clone(),
-                        authorized_projects: std::collections::BTreeSet::new(),
-                    };
-                    manifest::sync_manifest_best_effort(&path, &roots, &settings, &id, &safe_name);
-                }
-            }
-            Ok(())
+            Ok::<(), &'static str>(())
         })
         .await
-        .map_err(|_| "sync_storage_failed")?
+        .map_err(|_| "sync_storage_failed")??;
+
+        // Isolated async manifest exchange (Local / WebDAV / SSH): never fails usage sync.
+        manifest::sync_manifest_async(
+            &self.data_dir,
+            &manifest_settings,
+            &manifest_id,
+            &safe_name,
+            &manifest_cancel,
+        )
+        .await;
+        Ok(())
     }
 
     fn status(&self) -> Value {

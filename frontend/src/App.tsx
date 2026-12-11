@@ -18,6 +18,7 @@ import {
 import { ShellHeader } from "./components/ShellHeader";
 import { FilterDropdown } from "./components/FilterDropdown";
 import { CommandPalette } from "./components/CommandPalette";
+import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { OverviewPage } from "./pages/OverviewPage";
 import { InsightsPage } from "./pages/InsightsPage";
 import { SessionsPage } from "./pages/SessionsPage";
@@ -281,72 +282,75 @@ export function App() {
           </div>
         ) : null}
 
-        {route.tab === "overview" ? (
-          <OverviewPage
-            meta={meta}
-            currency={currency}
-            fxRate={fxRate}
-            revision={effectiveRevision}
-            device={device}
-            devicePicker={devicePicker}
-            queryScope={queryScope}
-            onUpdateScope={updateQueryScope}
-            onCopyFilterLink={handleCopyFilterLink}
-            linkCopied={linkCopied}
-            onInspectRequests={handleInspectRequests}
-            onOpenInsightsDay={handleOpenInsightsDay}
-          />
-        ) : route.tab === "insights" ? (
-          <InsightsPage
-            meta={meta}
-            currency={currency}
-            fxRate={fxRate}
-            revision={effectiveRevision}
-            device={device}
-            devicePicker={devicePicker}
-            queryScope={queryScope}
-            onUpdateScope={updateQueryScope}
-            onCopyFilterLink={handleCopyFilterLink}
-            linkCopied={linkCopied}
-            initialDay={insightsDay}
-            initialDrilldown={insightsDrilldown}
-            onClearInitialDay={() => setInsightsDay(null)}
-            onClearDrilldown={() => setInsightsDrilldown(null)}
-            onUiSettingsChanged={() => setPricingTick((n) => n + 1)}
-            onOpenQuota={() => handleTabChange("quota")}
-          />
-        ) : route.tab === "quota" ? (
-          <QuotaPage currency={currency} fxRate={fxRate} readOnly={Boolean(meta?.readOnly)} />
-        ) : route.tab === "sessions" ? (
-          <SessionsPage
-            meta={meta}
-            currency={currency}
-            fxRate={fxRate}
-            revision={effectiveRevision}
-            readOnly={Boolean(meta?.readOnly)}
-            activeDetail={route.sessionDetail}
-            onOpenDetail={(detail) =>
-              setRoute({ tab: "sessions", sessionDetail: detail })
-            }
-            onCloseDetail={() => setRoute({ tab: "sessions", sessionDetail: null })}
-            onInspectRequests={handleInspectRequests}
-            onSessionsMutated={() => setPricingTick((n) => n + 1)}
-          />
-        ) : route.tab === "extensions" ? (
-          <ExtensionsPage
-            readOnly={Boolean(meta?.readOnly)}
-            initialSection={route.extensionsSection ?? "mcp"}
-            onSectionChange={(section) =>
-              setRoute((prev) => ({ ...prev, extensionsSection: section }))
-            }
-          />
-        ) : (
-          <SettingsPage
-            devices={meta?.devices ?? []}
-            initialSection={route.settingsSection ?? "general"}
-            onPricingSaved={() => setPricingTick((n) => n + 1)}
-          />
-        )}
+        <PageErrorBoundary resetKey={`${route.tab}:${route.sessionDetail?.sessionId ?? ""}`}>
+          {route.tab === "overview" ? (
+            <OverviewPage
+              meta={meta}
+              currency={currency}
+              fxRate={fxRate}
+              revision={effectiveRevision}
+              device={device}
+              devicePicker={devicePicker}
+              queryScope={queryScope}
+              onUpdateScope={updateQueryScope}
+              onCopyFilterLink={handleCopyFilterLink}
+              linkCopied={linkCopied}
+              onInspectRequests={handleInspectRequests}
+              onOpenInsightsDay={handleOpenInsightsDay}
+              onOpenQuota={() => handleTabChange("quota")}
+            />
+          ) : route.tab === "insights" ? (
+            <InsightsPage
+              meta={meta}
+              currency={currency}
+              fxRate={fxRate}
+              revision={effectiveRevision}
+              device={device}
+              devicePicker={devicePicker}
+              queryScope={queryScope}
+              onUpdateScope={updateQueryScope}
+              onCopyFilterLink={handleCopyFilterLink}
+              linkCopied={linkCopied}
+              initialDay={insightsDay}
+              initialDrilldown={insightsDrilldown}
+              onClearInitialDay={() => setInsightsDay(null)}
+              onClearDrilldown={() => setInsightsDrilldown(null)}
+              onUiSettingsChanged={() => setPricingTick((n) => n + 1)}
+              onOpenQuota={() => handleTabChange("quota")}
+            />
+          ) : route.tab === "quota" ? (
+            <QuotaPage currency={currency} fxRate={fxRate} readOnly={Boolean(meta?.readOnly)} />
+          ) : route.tab === "sessions" ? (
+            <SessionsPage
+              meta={meta}
+              currency={currency}
+              fxRate={fxRate}
+              revision={effectiveRevision}
+              readOnly={Boolean(meta?.readOnly)}
+              activeDetail={route.sessionDetail}
+              onOpenDetail={(detail) =>
+                setRoute({ tab: "sessions", sessionDetail: detail })
+              }
+              onCloseDetail={() => setRoute({ tab: "sessions", sessionDetail: null })}
+              onInspectRequests={handleInspectRequests}
+              onSessionsMutated={() => setPricingTick((n) => n + 1)}
+            />
+          ) : route.tab === "extensions" ? (
+            <ExtensionsPage
+              readOnly={Boolean(meta?.readOnly)}
+              initialSection={route.extensionsSection ?? "mcp"}
+              onSectionChange={(section) =>
+                setRoute((prev) => ({ ...prev, extensionsSection: section }))
+              }
+            />
+          ) : (
+            <SettingsPage
+              devices={meta?.devices ?? []}
+              initialSection={route.settingsSection ?? "general"}
+              onPricingSaved={() => setPricingTick((n) => n + 1)}
+            />
+          )}
+        </PageErrorBoundary>
       </main>
 
       <CommandPalette

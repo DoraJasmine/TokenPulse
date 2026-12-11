@@ -208,8 +208,13 @@ pub(super) fn router(
             post(kimi_config::catalog_refresh_post),
         )
         .route("/api/ccswitch/status", get(ccswitch::status_get))
+        .route("/api/ccswitch/settings", put(ccswitch::settings_put))
         .route("/api/ccswitch/sync", post(ccswitch::sync_post))
         .route("/api/ccswitch/reset", post(ccswitch::reset_post))
+        .route(
+            "/api/ccswitch/watermark-reset",
+            post(ccswitch::watermark_reset_post),
+        )
         .route("/api/wsl/distros", get(usage::wsl_distros_get))
         .route("/api/settings", get(usage::settings_get))
         .route("/api/settings/app", put(usage::app_settings_put))

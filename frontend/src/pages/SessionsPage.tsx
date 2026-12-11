@@ -12,6 +12,7 @@ import type {
 import {
   archiveKimiSession,
   deleteKimiSession,
+  fetchJson,
   fetchSessionPreview,
   fetchSessions,
   fetchUsageQuery,
@@ -90,6 +91,8 @@ export function SessionsPage({
   onInspectRequests,
   onSessionsMutated,
 }: SessionsPageProps) {
+  const [peerDevice, setPeerDevice] = useState<string>("");
+  const [remotePeers, setRemotePeers] = useState<string[]>([]);
   const [tool, setTool] = useState("all");
   const [workspace, setWorkspace] = useState("all");
   const [archiveFilter, setArchiveFilter] = useState<ArchiveFilter>("all");
@@ -117,6 +120,17 @@ export function SessionsPage({
   const [pendingKimi, setPendingKimi] = useState<KimiPendingAction | null>(null);
   const [kimiBusy, setKimiBusy] = useState(false);
   const [kimiNotice, setKimiNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  // Load configured RemoteNode peers for cross-device read-only session browsing
+  useEffect(() => {
+    fetchJson<{ peers?: { device: string }[] }>("/api/remote-node")
+      .then((res) => {
+        setRemotePeers((res.peers ?? []).map((p) => p.device).filter(Boolean));
+      })
+      .catch(() => {
+        /* ignore */
+      });
+  }, [revision]);
 
   // Load workspace facet options once per revision
   useEffect(() => {
@@ -147,6 +161,7 @@ export function SessionsPage({
     fetchSessionPreview(selectedSession.tool, selectedSession.sessionId, {
       limit: 60,
       sessionScope: selectedSession.sessionScope,
+      peerDevice: peerDevice || undefined,
       signal: controller.signal,
     })
       .then((res) => {
@@ -173,7 +188,7 @@ export function SessionsPage({
       controller.abort();
       window.removeEventListener("keydown", onKey);
     };
-  }, [selectedSession]);
+  }, [selectedSession, peerDevice]);
 
   const handleLoadOlderDrawer = useCallback(() => {
     if (!selectedSession || loadingOlder || !drawerHasMore || drawerStartIndex <= 0) return;
@@ -182,6 +197,7 @@ export function SessionsPage({
       limit: 60,
       before: drawerStartIndex,
       sessionScope: selectedSession.sessionScope,
+      peerDevice: peerDevice || undefined,
     })
       .then((res) => {
         setDrawerMessages((prev) => [...res.messages, ...prev]);
@@ -190,7 +206,7 @@ export function SessionsPage({
         setLoadingOlder(false);
       })
       .catch(() => setLoadingOlder(false));
-  }, [selectedSession, loadingOlder, drawerHasMore, drawerStartIndex]);
+  }, [selectedSession, loadingOlder, drawerHasMore, drawerStartIndex, peerDevice]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(searchInput), 220);
@@ -199,7 +215,8 @@ export function SessionsPage({
 
   useEffect(() => {
     setPageIndex(0);
-  }, [tool, workspace, archiveFilter, debouncedSearch, limit]);
+    setSelectedSession(null);
+  }, [peerDevice, tool, workspace, archiveFilter, debouncedSearch, limit]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -215,6 +232,7 @@ export function SessionsPage({
         q: debouncedSearch || undefined,
         limit,
         offset: pageIndex * limit,
+        peerDevice: peerDevice || undefined,
       },
       controller.signal,
     )
@@ -231,7 +249,7 @@ export function SessionsPage({
         }
       });
     return () => controller.abort();
-  }, [tool, workspace, archiveFilter, debouncedSearch, limit, pageIndex, revision, refreshNonce]);
+  }, [peerDevice, tool, workspace, archiveFilter, debouncedSearch, limit, pageIndex, revision, refreshNonce]);
 
   const toolOptions = useMemo(() => {
     const list: { value: string; label: string; icon?: React.ReactNode }[] = [
@@ -346,6 +364,7 @@ export function SessionsPage({
       tool: item.tool,
       sessionId: item.sessionId,
       sessionScope: item.sessionScope,
+      peerDevice: peerDevice || undefined,
       item,
     });
   };
@@ -455,7 +474,7 @@ export function SessionsPage({
           target={enrichedDetail}
           currency={currency}
           fxRate={fxRate}
-          readOnly={readOnly}
+          readOnly={readOnly || Boolean(enrichedDetail.peerDevice)}
           onBack={onCloseDetail}
           onInspectRequests={onInspectRequests}
           onKimiAction={(action, item) => setPendingKimi({ action, item })}
@@ -467,7 +486,8 @@ export function SessionsPage({
 
   const renderSessionRow = (item: SessionListItem) => {
     const stamp = item.updatedAt ?? item.createdAt ?? 0;
-    const isKimiWritable = !readOnly && item.tool === "kimi-code" && (item.isLocal ?? true);
+    const isKimiWritable =
+      !readOnly && !peerDevice && item.tool === "kimi-code" && (item.isLocal ?? true);
     return (
       <tr
         key={`${item.tool}-${item.sessionId}-${item.sessionScope ?? item.workspaceKey}`}
@@ -581,6 +601,22 @@ export function SessionsPage({
               </button>
             ) : null}
           </div>
+
+          {remotePeers.length > 0 ? (
+            <select
+              aria-label="切换设备来源"
+              value={peerDevice}
+              onChange={(e) => setPeerDevice(e.target.value)}
+              className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground outline-none focus:border-primary"
+            >
+              <option value="">本机会话</option>
+              {remotePeers.map((dev) => (
+                <option key={dev} value={dev}>
+                  远端只读 · {dev}
+                </option>
+              ))}
+            </select>
+          ) : null}
 
           <SingleSelect
             ariaLabel="筛选工具"

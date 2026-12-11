@@ -64,6 +64,8 @@ impl LocalServer {
             worker.map(|worker| tokio::spawn(worker.run(shutdown.clone(), usage.sender())));
         let sync = sync::SyncService::new(usage.clone(), shutdown.clone());
         let sync_worker = (!usage.is_legacy()).then(|| tokio::spawn(Arc::clone(&sync).run()));
+        let ccswitch_worker = (!usage.is_legacy())
+            .then(|| tokio::spawn(ccswitch::run_scheduler(usage.clone(), shutdown.clone())));
         let remote_node = remote_node::RemoteNodeService::new(usage.clone(), shutdown.clone());
         let _ = remote_node.sync_with_settings().await;
         let data_dir = usage.snapshot().data_dir;
@@ -96,6 +98,9 @@ impl LocalServer {
             }
             if let Some(sync_worker) = sync_worker {
                 sync_worker.await.map_err(io::Error::other)?;
+            }
+            if let Some(ccswitch_worker) = ccswitch_worker {
+                ccswitch_worker.await.map_err(io::Error::other)?;
             }
             result
         });

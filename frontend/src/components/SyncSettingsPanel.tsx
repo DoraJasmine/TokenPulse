@@ -91,6 +91,8 @@ function toDraft(settings: SavedSettings): SyncDraft {
       workspaceMode: privacy?.workspaceMode ?? defaults.workspaceMode,
       shareToolPaths: privacy?.shareToolPaths ?? defaults.shareToolPaths,
       shareQuotas: privacy?.shareQuotas ?? defaults.shareQuotas,
+      shareConfigManifest: privacy?.shareConfigManifest ?? defaults.shareConfigManifest,
+      advertiseSessionNode: privacy?.advertiseSessionNode ?? defaults.advertiseSessionNode,
     },
     local: { path: local?.path ?? "" },
     webdav: { url: webdav?.url ?? "", username: webdav?.username ?? "", password: "", clearPassword: false },

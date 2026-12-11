@@ -41,6 +41,14 @@ interface CatalogResp {
   providers: CatalogProvider[];
 }
 
+interface CcSwitchSettings {
+  enabled: boolean;
+  dbPath: string;
+  intervalSec: number;
+  includeLocal: boolean;
+  allowCoexist: boolean;
+}
+
 interface BridgeStatus {
   dbPath: string;
   dbExists: boolean;
@@ -48,6 +56,8 @@ interface BridgeStatus {
   remoteSyncRows: number;
   ledgerRows: number;
   conflictDetected: boolean;
+  watermarks?: Record<string, number>;
+  settings?: CcSwitchSettings;
 }
 
 export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
@@ -65,7 +75,11 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
   const [defaultModel, setDefaultModel] = useState("");
   const [secondaryModel, setSecondaryModel] = useState("");
 
-  // CC Switch bridge options
+  // CC Switch bridge options (persisted)
+  const [bridgeEnabled, setBridgeEnabled] = useState(false);
+  const [bridgeDbPath, setBridgeDbPath] = useState("");
+  const [bridgeIntervalSec, setBridgeIntervalSec] = useState("300");
+  const [includeLocal, setIncludeLocal] = useState(false);
   const [allowCoexist, setAllowCoexist] = useState(false);
 
   const loadAll = useCallback(() => {
@@ -80,7 +94,16 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
       .then(setCatalog)
       .catch(() => {});
     fetchJson<BridgeStatus>("/api/ccswitch/status")
-      .then(setBridge)
+      .then((st) => {
+        setBridge(st);
+        if (st.settings) {
+          setBridgeEnabled(st.settings.enabled);
+          setBridgeDbPath(st.settings.dbPath);
+          setBridgeIntervalSec(String(st.settings.intervalSec || 300));
+          setIncludeLocal(st.settings.includeLocal);
+          setAllowCoexist(st.settings.allowCoexist);
+        }
+      })
       .catch(() => {});
   }, []);
 
@@ -159,6 +182,33 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
     }
   };
 
+  const handleSaveBridgeSettings = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await fetchJson("/api/ccswitch/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: bridgeEnabled,
+          dbPath: bridgeDbPath.trim(),
+          intervalSec: Math.max(30, Number(bridgeIntervalSec) || 300),
+          includeLocal,
+          allowCoexist,
+        }),
+      });
+      loadAll();
+      setNotice({ kind: "ok", text: "已保存 CC Switch 桥接设置（定时调度已生效）" });
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `保存桥接设置失败：${err instanceof Error ? err.message : "未知错误"}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleBridgeSync = async () => {
     setBusy(true);
     setNotice(null);
@@ -170,10 +220,17 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
         updated: number;
         skippedUnchanged: number;
         skippedArchived: number;
+        skippedWatermark?: number;
+        peerRows?: number;
+        localRows?: number;
       }>("/api/ccswitch/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ allowCoexist }),
+        body: JSON.stringify({
+          dbPath: bridgeDbPath.trim() || undefined,
+          allowCoexist,
+          includeLocal,
+        }),
       });
       loadAll();
       if (report.paused) {
@@ -184,13 +241,37 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
       } else {
         setNotice({
           kind: "ok",
-          text: `桥接完成：新增 ${report.inserted}、更新 ${report.updated}、未变跳过 ${report.skippedUnchanged}、归档防复活 ${report.skippedArchived}`,
+          text: `桥接完成（对端 ${report.peerRows ?? 0} 行 / 本机 ${report.localRows ?? 0} 行）：新增 ${report.inserted}、更新 ${report.updated}、未变 ${report.skippedUnchanged}、归档防复活 ${report.skippedArchived}、水位线跳过 ${report.skippedWatermark ?? 0}`,
         });
       }
     } catch (err: unknown) {
       setNotice({
         kind: "error",
         text: `桥接失败：${err instanceof Error ? err.message : "未知错误"}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleWatermarkReset = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetchJson<{ cleared: number }>("/api/ccswitch/watermark-reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: true }),
+      });
+      loadAll();
+      setNotice({
+        kind: "ok",
+        text: `已清空 ${res.cleared} 条 sidecar 水位线账本（cc-switch.db 数据保持不变）`,
+      });
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `重置账本失败：${err instanceof Error ? err.message : "未知错误"}`,
       });
     } finally {
       setBusy(false);
@@ -404,23 +485,88 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
           <span>sidecar 账本：{bridge?.ledgerRows ?? 0}</span>
         </div>
 
-        {bridge?.conflictDetected ? (
-          <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[11px] text-warning">
-            检测到 `ccs-ssh-sync` 的 `remote_sync` 数据行，默认暂停桥接以防重复计数。
+        {bridge?.watermarks && Object.keys(bridge.watermarks).length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            <span className="font-medium text-foreground">remote_sync 水位线：</span>
+            {Object.entries(bridge.watermarks).map(([tool, ts]) => (
+              <span key={tool} className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px]">
+                {tool}: {new Date(ts * 1000).toLocaleDateString()}
+              </span>
+            ))}
           </div>
         ) : null}
 
-        <label className="flex items-center gap-2 text-muted-foreground">
-          <input
-            type="checkbox"
-            disabled={readOnly || busy}
-            checked={allowCoexist}
-            onChange={(e) => setAllowCoexist(e.target.checked)}
-          />
-          <span>允许与 `ccs-ssh-sync` 共存写入（明确知悉双通道计费范围）</span>
-        </label>
+        {bridge?.conflictDetected ? (
+          <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[11px] text-warning">
+            检测到 `ccs-ssh-sync` 的 `remote_sync` 数据行，默认暂停桥接以防重复计数；开启共存后仍会按工具水位线自动跳过旧记录。
+          </div>
+        ) : null}
+
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          <label className="flex flex-col gap-1">
+            <span className="text-muted-foreground">cc-switch.db 路径（留空自动探测）</span>
+            <input
+              type="text"
+              disabled={readOnly || busy}
+              value={bridgeDbPath}
+              onChange={(e) => setBridgeDbPath(e.target.value)}
+              placeholder="~/.cc-switch/cc-switch.db"
+              className={inputClass}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-muted-foreground">后台定时间隔（秒，最小 30）</span>
+            <input
+              type="number"
+              min={30}
+              max={86400}
+              disabled={readOnly || busy}
+              value={bridgeIntervalSec}
+              onChange={(e) => setBridgeIntervalSec(e.target.value)}
+              className={inputClass}
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap gap-x-5 gap-y-2 text-muted-foreground">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              disabled={readOnly || busy}
+              checked={bridgeEnabled}
+              onChange={(e) => setBridgeEnabled(e.target.checked)}
+            />
+            <span>启用后台定时桥接</span>
+          </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              disabled={readOnly || busy}
+              checked={includeLocal}
+              onChange={(e) => setIncludeLocal(e.target.checked)}
+            />
+            <span>同时桥接本机记录（默认仅桥接同步对端，避免与 CC Switch 本机代理重复）</span>
+          </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              disabled={readOnly || busy}
+              checked={allowCoexist}
+              onChange={(e) => setAllowCoexist(e.target.checked)}
+            />
+            <span>允许与 `ccs-ssh-sync` 按水位线共存</span>
+          </label>
+        </div>
 
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={readOnly || busy}
+            onClick={handleSaveBridgeSettings}
+            className="h-8 rounded-md border border-border bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
+          >
+            保存桥接设置
+          </button>
           <button
             type="button"
             disabled={readOnly || busy || !bridge?.dbExists}
@@ -428,6 +574,14 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
             className="h-8 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
           >
             立即执行桥接同步
+          </button>
+          <button
+            type="button"
+            disabled={readOnly || busy}
+            onClick={handleWatermarkReset}
+            className="h-8 rounded-md border border-border bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
+          >
+            仅重置 sidecar 账本
           </button>
           <button
             type="button"

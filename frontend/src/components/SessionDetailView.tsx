@@ -22,6 +22,7 @@ export interface SessionDetailTarget {
   tool: string;
   sessionId: string;
   sessionScope?: string;
+  peerDevice?: string;
   item?: SessionListItem;
 }
 
@@ -71,6 +72,7 @@ export function SessionDetailView({
     fetchSessionPreview(target.tool, target.sessionId, {
       limit: PAGE_LIMIT,
       sessionScope: target.sessionScope,
+      peerDevice: target.peerDevice,
       signal: controller.signal,
     })
       .then((res) => {
@@ -89,7 +91,7 @@ export function SessionDetailView({
         }
       });
     return () => controller.abort();
-  }, [target.tool, target.sessionId, target.sessionScope]);
+  }, [target.tool, target.sessionId, target.sessionScope, target.peerDevice]);
 
   const handleLoadOlder = useCallback(() => {
     if (loadingOlder || !hasMoreBefore || startIndex <= 0) return;
@@ -98,6 +100,7 @@ export function SessionDetailView({
       limit: PAGE_LIMIT,
       before: startIndex,
       sessionScope: target.sessionScope,
+      peerDevice: target.peerDevice,
     })
       .then((res) => {
         setMessages((prev) => [...res.messages, ...prev]);
@@ -108,7 +111,15 @@ export function SessionDetailView({
       .catch(() => {
         setLoadingOlder(false);
       });
-  }, [loadingOlder, hasMoreBefore, startIndex, target.tool, target.sessionId, target.sessionScope]);
+  }, [
+    loadingOlder,
+    hasMoreBefore,
+    startIndex,
+    target.tool,
+    target.sessionId,
+    target.sessionScope,
+    target.peerDevice,
+  ]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const matchedIndices = useMemo(() => {

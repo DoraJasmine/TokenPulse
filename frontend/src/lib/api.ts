@@ -103,6 +103,7 @@ export function fetchSessions(
     q?: string;
     limit?: number;
     offset?: number;
+    peerDevice?: string;
   },
   signal?: AbortSignal,
 ): Promise<SessionListResponse> {
@@ -113,7 +114,10 @@ export function fetchSessions(
   if (params.q && params.q.trim()) sp.set("q", params.q.trim());
   if (params.limit) sp.set("limit", String(params.limit));
   if (params.offset && params.offset > 0) sp.set("offset", String(params.offset));
-  return fetchJson<SessionListResponse>(`/api/sessions?${sp.toString()}`, { signal });
+  const base = params.peerDevice
+    ? `/api/remote-node/peer/${encodeURIComponent(params.peerDevice)}/sessions`
+    : "/api/sessions";
+  return fetchJson<SessionListResponse>(`${base}?${sp.toString()}`, { signal });
 }
 
 export function fetchSettings(signal?: AbortSignal): Promise<SettingsResponse> {
@@ -194,7 +198,13 @@ export function saveWorkspaceAliases(
 export function fetchSessionPreview(
   tool: string,
   sessionId: string,
-  options: { limit?: number; before?: number; sessionScope?: string; signal?: AbortSignal } = {},
+  options: {
+    limit?: number;
+    before?: number;
+    sessionScope?: string;
+    peerDevice?: string;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<SessionPreviewResponse> {
   const sp = new URLSearchParams({
     tool,
@@ -203,7 +213,10 @@ export function fetchSessionPreview(
   });
   if (options.before != null) sp.set("before", String(options.before));
   if (options.sessionScope) sp.set("sessionScope", options.sessionScope);
-  return fetchJson<SessionPreviewResponse>(`/api/sessions/preview?${sp.toString()}`, {
+  const base = options.peerDevice
+    ? `/api/remote-node/peer/${encodeURIComponent(options.peerDevice)}/sessions/preview`
+    : "/api/sessions/preview";
+  return fetchJson<SessionPreviewResponse>(`${base}?${sp.toString()}`, {
     signal: options.signal,
   });
 }
