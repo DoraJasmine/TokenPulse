@@ -22,7 +22,9 @@ use rust_embed::RustEmbed;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
+use crate::ccswitch;
 use crate::extensions;
+use crate::kimi_config;
 use crate::kimi_sessions;
 use crate::quota::{self, QuotaService};
 use crate::remote_node::{self, RemoteNodeService};
@@ -182,6 +184,31 @@ pub(super) fn router(
             "/api/remote-node/peer/{device}/extensions",
             get(remote_node::peer_extensions_get),
         )
+        .route("/api/kimi-config", get(kimi_config::config_get))
+        .route(
+            "/api/kimi-config/provider",
+            post(kimi_config::provider_upsert_post),
+        )
+        .route(
+            "/api/kimi-config/provider/delete",
+            post(kimi_config::provider_delete_post),
+        )
+        .route(
+            "/api/kimi-config/model",
+            post(kimi_config::model_upsert_post),
+        )
+        .route(
+            "/api/kimi-config/defaults",
+            post(kimi_config::defaults_post),
+        )
+        .route("/api/kimi-config/catalog", get(kimi_config::catalog_get))
+        .route(
+            "/api/kimi-config/catalog/refresh",
+            post(kimi_config::catalog_refresh_post),
+        )
+        .route("/api/ccswitch/status", get(ccswitch::status_get))
+        .route("/api/ccswitch/sync", post(ccswitch::sync_post))
+        .route("/api/ccswitch/reset", post(ccswitch::reset_post))
         .route("/api/wsl/distros", get(usage::wsl_distros_get))
         .route("/api/settings", get(usage::settings_get))
         .route("/api/settings/app", put(usage::app_settings_put))

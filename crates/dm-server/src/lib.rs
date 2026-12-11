@@ -11,7 +11,9 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 mod app_settings;
+pub mod ccswitch;
 mod extensions;
+mod kimi_config;
 mod kimi_sessions;
 mod quota;
 mod remote_node;

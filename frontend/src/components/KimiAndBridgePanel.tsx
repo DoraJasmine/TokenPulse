@@ -1,0 +1,444 @@
+import { useCallback, useEffect, useState } from "react";
+import { fetchJson } from "../lib/api";
+
+interface RedactedProvider {
+  id: string;
+  providerType: string;
+  baseUrl: string | null;
+  hasApiKey: boolean;
+  envKeys: string[];
+  defaultModel: string | null;
+}
+
+interface KimiModelView {
+  alias: string;
+  provider: string | null;
+  model: string | null;
+  maxContextSize: number | null;
+}
+
+interface KimiConfigView {
+  exists: boolean;
+  configPath: string;
+  defaultModel: string | null;
+  secondaryModel: string | null;
+  providers: RedactedProvider[];
+  models: KimiModelView[];
+  providerTypes: string[];
+}
+
+interface CatalogProvider {
+  id: string;
+  name: string;
+  api: string | null;
+  models: { id: string; name: string; contextLimit: number | null }[];
+}
+
+interface CatalogResp {
+  source: string;
+  fetchedAt: string | null;
+  providerCount: number;
+  providers: CatalogProvider[];
+}
+
+interface BridgeStatus {
+  dbPath: string;
+  dbExists: boolean;
+  doraBridgeRows: number;
+  remoteSyncRows: number;
+  ledgerRows: number;
+  conflictDetected: boolean;
+}
+
+export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
+  const [kimi, setKimi] = useState<KimiConfigView | null>(null);
+  const [catalog, setCatalog] = useState<CatalogResp | null>(null);
+  const [bridge, setBridge] = useState<BridgeStatus | null>(null);
+  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // Provider form
+  const [provId, setProvId] = useState("");
+  const [provType, setProvType] = useState("openai");
+  const [provUrl, setProvUrl] = useState("");
+  const [provKey, setProvKey] = useState("");
+  const [defaultModel, setDefaultModel] = useState("");
+  const [secondaryModel, setSecondaryModel] = useState("");
+
+  // CC Switch bridge options
+  const [allowCoexist, setAllowCoexist] = useState(false);
+
+  const loadAll = useCallback(() => {
+    fetchJson<KimiConfigView>("/api/kimi-config")
+      .then((res) => {
+        setKimi(res);
+        setDefaultModel(res.defaultModel ?? "");
+        setSecondaryModel(res.secondaryModel ?? "");
+      })
+      .catch(() => {});
+    fetchJson<CatalogResp>("/api/kimi-config/catalog")
+      .then(setCatalog)
+      .catch(() => {});
+    fetchJson<BridgeStatus>("/api/ccswitch/status")
+      .then(setBridge)
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const handleSaveProvider = async () => {
+    if (!provId.trim()) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const updated = await fetchJson<KimiConfigView>("/api/kimi-config/provider", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: provId.trim(),
+          providerType: provType,
+          baseUrl: provUrl.trim() || undefined,
+          apiKey: provKey.trim() || undefined,
+        }),
+      });
+      setKimi(updated);
+      setProvId("");
+      setProvUrl("");
+      setProvKey("");
+      setNotice({ kind: "ok", text: "已通过 toml_edit 保格式保存 Kimi Provider（已自动备份 config.toml）" });
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `保存 Provider 失败：${err instanceof Error ? err.message : "未知错误"}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveDefaults = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const updated = await fetchJson<KimiConfigView>("/api/kimi-config/defaults", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          defaultModel: defaultModel.trim(),
+          secondaryModel: secondaryModel.trim(),
+        }),
+      });
+      setKimi(updated);
+      setNotice({ kind: "ok", text: "已更新 Kimi 默认 / 次选模型" });
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `保存失败：${err instanceof Error ? err.message : "未知错误"}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRefreshCatalog = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await fetchJson("/api/kimi-config/catalog/refresh", { method: "POST" });
+      loadAll();
+      setNotice({ kind: "ok", text: "已从 models.dev 刷新并白名单过滤模型目录" });
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `刷新目录失败：${err instanceof Error ? err.message : "网络不可达"}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBridgeSync = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const report = await fetchJson<{
+        paused: boolean;
+        pauseReason?: string | null;
+        inserted: number;
+        updated: number;
+        skippedUnchanged: number;
+        skippedArchived: number;
+      }>("/api/ccswitch/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ allowCoexist }),
+      });
+      loadAll();
+      if (report.paused) {
+        setNotice({
+          kind: "error",
+          text: `桥接已暂停（检测到 ${report.pauseReason}，为防重复计数已自动保护）`,
+        });
+      } else {
+        setNotice({
+          kind: "ok",
+          text: `桥接完成：新增 ${report.inserted}、更新 ${report.updated}、未变跳过 ${report.skippedUnchanged}、归档防复活 ${report.skippedArchived}`,
+        });
+      }
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `桥接失败：${err instanceof Error ? err.message : "未知错误"}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBridgeReset = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetchJson<{ removed: number }>("/api/ccswitch/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: true }),
+      });
+      loadAll();
+      setNotice({
+        kind: "ok",
+        text: `已清理 ${res.removed} 条 dora_bridge 记录并重置 sidecar 账本（未触及 CC Switch 原生与 remote_sync 数据）`,
+      });
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `重置失败：${err instanceof Error ? err.message : "未知错误"}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const inputClass =
+    "h-8 rounded-md border border-border/80 bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50";
+
+  return (
+    <div className="space-y-4">
+      {notice ? (
+        <div
+          className={`rounded-md border px-3 py-2 text-xs ${
+            notice.kind === "error"
+              ? "border-destructive/40 bg-destructive/10 text-destructive"
+              : "border-primary/40 bg-primary/10 text-foreground"
+          }`}
+        >
+          {notice.text}
+        </div>
+      ) : null}
+
+      {/* Kimi config.toml editor */}
+      <section className="space-y-3 rounded-lg border border-border/70 bg-card/80 p-4 text-xs shadow-card">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="t-label">Kimi Code `config.toml` 代管（toml_edit 保注释/钩子/权限）</h2>
+            <p className="t-caption">
+              仅编辑 `[providers.*]`、`[models.*]`、`default_model`、`[secondary_model]`；密钥永不回显明文
+            </p>
+          </div>
+          <span className="truncate font-mono text-[10px] text-muted-foreground">
+            {kimi?.configPath ?? "~/.kimi/config.toml"}
+          </span>
+        </div>
+
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          <label className="flex flex-col gap-1">
+            <span className="text-muted-foreground">默认模型别名 (default_model)</span>
+            <input
+              type="text"
+              disabled={readOnly || busy}
+              value={defaultModel}
+              onChange={(e) => setDefaultModel(e.target.value)}
+              className={inputClass}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-muted-foreground">次选模型 ([secondary_model].model)</span>
+            <input
+              type="text"
+              disabled={readOnly || busy}
+              value={secondaryModel}
+              onChange={(e) => setSecondaryModel(e.target.value)}
+              className={inputClass}
+            />
+          </label>
+        </div>
+        <button
+          type="button"
+          disabled={readOnly || busy}
+          onClick={handleSaveDefaults}
+          className="h-8 rounded-md border border-border bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
+        >
+          保存默认模型
+        </button>
+
+        <div className="border-t border-border/60 pt-3">
+          <div className="mb-2 font-medium text-foreground">
+            Providers（{kimi?.providers.length ?? 0}）
+          </div>
+          <div className="grid gap-2 sm:grid-cols-4">
+            <input
+              type="text"
+              disabled={readOnly || busy}
+              value={provId}
+              onChange={(e) => setProvId(e.target.value)}
+              placeholder="Provider ID (如 moon)"
+              className={inputClass}
+            />
+            <select
+              disabled={readOnly || busy}
+              value={provType}
+              onChange={(e) => setProvType(e.target.value)}
+              className={inputClass}
+            >
+              {(kimi?.providerTypes ?? ["kimi", "anthropic", "openai", "openai_responses", "google-genai", "vertexai"]).map(
+                (t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ),
+              )}
+            </select>
+            <input
+              type="text"
+              disabled={readOnly || busy}
+              value={provUrl}
+              onChange={(e) => setProvUrl(e.target.value)}
+              placeholder="Base URL"
+              className={inputClass}
+            />
+            <input
+              type="password"
+              disabled={readOnly || busy}
+              value={provKey}
+              onChange={(e) => setProvKey(e.target.value)}
+              placeholder="API Key（留空保留旧值）"
+              className={inputClass}
+            />
+          </div>
+          <button
+            type="button"
+            disabled={readOnly || busy || !provId.trim()}
+            onClick={handleSaveProvider}
+            className="mt-2 h-8 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+          >
+            备份并保存 Provider
+          </button>
+
+          {(kimi?.providers.length ?? 0) > 0 ? (
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              {kimi?.providers.map((p) => (
+                <div
+                  key={p.id}
+                  className="rounded-md border border-border/60 bg-secondary/25 px-3 py-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-foreground">{p.id}</span>
+                    <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                      {p.providerType}
+                    </span>
+                  </div>
+                  <div className="mt-1 truncate font-mono text-[10px] text-muted-foreground">
+                    {p.baseUrl || "默认端点"} · {p.hasApiKey ? "已存 api_key" : "未存 api_key"}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        {/* models.dev catalog */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+          <div>
+            <div className="font-medium text-foreground">
+              models.dev 目录（当前来源：{catalog?.source ?? "builtin"} · {catalog?.providerCount ?? 0} 个提供商）
+            </div>
+            <p className="t-caption">
+              独立于内置价目表；刷新时经过超时、大小上限与字段白名单过滤，损坏缓存自动回退
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={readOnly || busy}
+            onClick={handleRefreshCatalog}
+            className="h-8 rounded-md border border-border bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
+          >
+            刷新 models.dev 目录
+          </button>
+        </div>
+      </section>
+
+      {/* CC Switch Bridge */}
+      <section className="space-y-3 rounded-lg border border-border/70 bg-card/80 p-4 text-xs shadow-card">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="t-label">CC Switch 幂等桥接（`data_source = 'dora_bridge'`）</h2>
+            <p className="t-caption">
+              使用独立 sidecar 账本防重复写入与 30 天归档复活，与 `ccs-ssh-sync` (`remote_sync`) 自动冲突保护
+            </p>
+          </div>
+          <span
+            className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+              bridge?.dbExists ? "bg-success/15 text-success" : "bg-secondary text-muted-foreground"
+            }`}
+          >
+            {bridge?.dbExists ? "已检测到 cc-switch.db" : "未检测到 cc-switch.db"}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground num">
+          <span>数据库：{bridge?.dbPath ?? "~/.cc-switch/cc-switch.db"}</span>
+          <span>dora_bridge 行：{bridge?.doraBridgeRows ?? 0}</span>
+          <span>remote_sync 行：{bridge?.remoteSyncRows ?? 0}</span>
+          <span>sidecar 账本：{bridge?.ledgerRows ?? 0}</span>
+        </div>
+
+        {bridge?.conflictDetected ? (
+          <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[11px] text-warning">
+            检测到 `ccs-ssh-sync` 的 `remote_sync` 数据行，默认暂停桥接以防重复计数。
+          </div>
+        ) : null}
+
+        <label className="flex items-center gap-2 text-muted-foreground">
+          <input
+            type="checkbox"
+            disabled={readOnly || busy}
+            checked={allowCoexist}
+            onChange={(e) => setAllowCoexist(e.target.checked)}
+          />
+          <span>允许与 `ccs-ssh-sync` 共存写入（明确知悉双通道计费范围）</span>
+        </label>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={readOnly || busy || !bridge?.dbExists}
+            onClick={handleBridgeSync}
+            className="h-8 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+          >
+            立即执行桥接同步
+          </button>
+          <button
+            type="button"
+            disabled={readOnly || busy}
+            onClick={handleBridgeReset}
+            className="h-8 rounded-md border border-destructive/40 bg-destructive/10 px-3 text-destructive hover:bg-destructive/20 disabled:opacity-45"
+          >
+            清理 dora_bridge 并重置账本
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}

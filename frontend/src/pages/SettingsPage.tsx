@@ -19,6 +19,7 @@ import { ProviderMark } from "../components/ProviderMark";
 import { SingleSelect } from "../components/FilterDropdown";
 import { IconCheck, IconPlus, IconRefresh, IconSearch, IconTrash } from "../components/Icons";
 import { SyncSettingsPanel } from "../components/SyncSettingsPanel";
+import { KimiAndBridgePanel } from "../components/KimiAndBridgePanel";
 
 interface SettingsPageProps {
   devices: DeviceOptionMeta[];
@@ -26,7 +27,7 @@ interface SettingsPageProps {
   onPricingSaved: () => void;
 }
 
-type SettingsSection = "pricing" | "tools" | "workspaces" | "security" | "sync";
+type SettingsSection = "pricing" | "tools" | "workspaces" | "security" | "sync" | "integrations";
 
 interface EditablePriceRow {
   model: string;
@@ -60,6 +61,7 @@ const SECTION_TABS: { id: SettingsSection; label: string }[] = [
   { id: "tools", label: "工具与 WSL" },
   { id: "workspaces", label: "工作区别名" },
   { id: "sync", label: "多设备同步" },
+  { id: "integrations", label: "Kimi 与 CC Switch" },
   { id: "security", label: "隐私与安全" },
 ];
 
@@ -913,6 +915,10 @@ export function SettingsPage({
 
       {section === "sync" ? (
         <SyncSettingsPanel readOnly={Boolean(settings?.readOnly)} onChanged={onPricingSaved} />
+      ) : null}
+
+      {section === "integrations" ? (
+        <KimiAndBridgePanel readOnly={Boolean(settings?.readOnly)} />
       ) : null}
 
       {/* Section 4: Privacy & Security */}
