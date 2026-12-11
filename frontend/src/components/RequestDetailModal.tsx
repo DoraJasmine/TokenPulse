@@ -1,0 +1,261 @@
+import { useEffect } from "react";
+import type { Currency, PricedRequestRecord } from "../types";
+import {
+  computeCacheHitRate,
+  fmtFullTime,
+  fmtInt,
+  fmtLatency,
+  fmtMoney,
+  fmtPct,
+  fmtTokensCompact,
+  TOKEN_TYPE_COLORS,
+} from "../lib/format";
+import { ProviderMark } from "./ProviderMark";
+import { ModelMark } from "./ModelMark";
+import { IconClose } from "./Icons";
+
+const STANDARD_RECORD_KEYS = new Set([
+  "tool",
+  "time",
+  "day",
+  "model",
+  "modelDisplay",
+  "modelResolved",
+  "workspaceKey",
+  "workspaceName",
+  "session",
+  "nativeId",
+  "inputOther",
+  "output",
+  "inputCacheRead",
+  "inputCacheCreation",
+  "cacheCreationShort",
+  "cacheCreationLong",
+  "requests",
+  "totalTokens",
+  "device",
+  "modelProvider",
+  "latencyMs",
+  "firstTokenMs",
+  "durationMs",
+  "latencyApprox",
+  "ttftApprox",
+  "credits",
+  "estimatedRequests",
+  "sourceCostEstimated",
+  "costCny",
+  "cacheSavedCny",
+  "priceId",
+  "costEstimated",
+]);
+
+export function RequestDetailModal({
+  record,
+  toolLabel,
+  currency,
+  fxRate,
+  onClose,
+}: {
+  record: PricedRequestRecord;
+  toolLabel: string;
+  currency: Currency;
+  fxRate: number;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const extraEntries = Object.entries(record).filter(
+    ([key, val]) => !STANDARD_RECORD_KEYS.has(key) && val !== null && val !== undefined,
+  );
+  const cacheRate = computeCacheHitRate(record);
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="请求详情"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="max-h-[85vh] w-full max-w-xl overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-panel"
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-border/70 pb-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <ProviderMark tool={record.tool} label={toolLabel} size={16} />
+              <span className="text-xs font-medium text-muted-foreground">{toolLabel}</span>
+              <span className="text-xs text-muted-foreground">·</span>
+              <span className="text-xs text-muted-foreground num">{fmtFullTime(record.time)}</span>
+            </div>
+            <div className="mt-1.5 flex items-center gap-2">
+              <ModelMark model={record.model} label={record.modelDisplay} size={16} />
+              <h3 className="truncate text-base font-semibold text-foreground">
+                {record.modelDisplay || record.model}
+              </h3>
+            </div>
+            {record.modelResolved && record.modelResolved !== record.modelDisplay ? (
+              <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                {record.model} → {record.modelResolved}
+              </p>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭弹窗"
+            className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+          >
+            <IconClose size={16} />
+          </button>
+        </div>
+
+        {/* Cost highlight */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-secondary/45 px-3.5 py-3">
+          <div>
+            <div className="text-[11px] text-muted-foreground">预估费用</div>
+            <div className="mt-0.5 flex items-baseline gap-2.5 num">
+              <span className="text-xl font-semibold text-foreground">
+                {fmtMoney(record.costCny, currency, fxRate)}
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {fmtMoney(record.costCny, currency === "CNY" ? "USD" : "CNY", fxRate)}
+              </span>
+            </div>
+          </div>
+          <div className="text-right text-[11px] text-muted-foreground">
+            <div className="font-mono text-foreground">{record.priceId || "unpriced"}</div>
+            <div className="mt-0.5">
+              {record.costEstimated || record.sourceCostEstimated ? "包含估算定价" : "精确目录匹配"}
+              {record.credits > 0 ? ` · ${record.credits.toFixed(2)} Credits` : ""}
+            </div>
+          </div>
+        </div>
+
+        {/* Token breakdown grid */}
+        <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+          <TokenCell label="总 Token" value={fmtInt(record.totalTokens)} />
+          <TokenCell
+            label="新增输入"
+            value={fmtInt(record.inputOther)}
+            color={TOKEN_TYPE_COLORS.input}
+          />
+          <TokenCell
+            label="缓存读取"
+            value={fmtInt(record.inputCacheRead)}
+            sub={`命中 ${fmtPct(cacheRate)}`}
+            color={TOKEN_TYPE_COLORS.cacheRead}
+          />
+          <TokenCell
+            label="缓存写入"
+            value={fmtInt(record.inputCacheCreation)}
+            sub={
+              record.cacheCreationShort != null || record.cacheCreationLong != null
+                ? `5m ${fmtTokensCompact(record.cacheCreationShort ?? 0)} / 1h ${fmtTokensCompact(record.cacheCreationLong ?? 0)}`
+                : undefined
+            }
+            color={TOKEN_TYPE_COLORS.cacheWrite}
+          />
+          <TokenCell
+            label="模型输出"
+            value={fmtInt(record.output)}
+            color={TOKEN_TYPE_COLORS.output}
+          />
+          <TokenCell label="计费请求数" value={fmtInt(record.requests)} />
+        </div>
+
+        {/* Timing & metadata */}
+        <dl className="mt-4 grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-2 border-t border-border/60 pt-3.5 text-xs">
+          <dt className="text-muted-foreground">响应延迟</dt>
+          <dd className="num text-foreground">
+            {fmtLatency(record.latencyMs, record.latencyApprox)}
+            {record.firstTokenMs ? (
+              <span className="ml-2 text-muted-foreground">
+                (TTFT {fmtLatency(record.firstTokenMs, record.ttftApprox)})
+              </span>
+            ) : null}
+          </dd>
+
+          {record.durationMs ? (
+            <>
+              <dt className="text-muted-foreground">总耗时</dt>
+              <dd className="num text-foreground">{fmtLatency(record.durationMs)}</dd>
+            </>
+          ) : null}
+
+          <dt className="text-muted-foreground">工作区</dt>
+          <dd className="break-all font-mono text-[11px] text-foreground">
+            {record.workspaceName || record.workspaceKey || "—"}
+          </dd>
+
+          {record.session ? (
+            <>
+              <dt className="text-muted-foreground">会话 ID</dt>
+              <dd className="break-all font-mono text-[11px] text-foreground">{record.session}</dd>
+            </>
+          ) : null}
+
+          {record.nativeId ? (
+            <>
+              <dt className="text-muted-foreground">原生记录 ID</dt>
+              <dd className="break-all font-mono text-[11px] text-foreground">{record.nativeId}</dd>
+            </>
+          ) : null}
+
+          {record.modelProvider ? (
+            <>
+              <dt className="text-muted-foreground">模型提供方</dt>
+              <dd className="text-foreground">{record.modelProvider}</dd>
+            </>
+          ) : null}
+        </dl>
+
+        {extraEntries.length > 0 ? (
+          <div className="mt-4 border-t border-border/60 pt-3">
+            <div className="mb-1.5 text-[11px] font-medium text-muted-foreground">扩展属性</div>
+            <dl className="grid grid-cols-[130px_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md bg-secondary/40 p-2.5 text-[11px]">
+              {extraEntries.map(([k, v]) => (
+                <div key={k} className="contents">
+                  <dt className="truncate font-mono text-muted-foreground">{k}</dt>
+                  <dd className="break-all font-mono text-foreground">
+                    {typeof v === "object" ? JSON.stringify(v) : String(v)}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function TokenCell({
+  label,
+  value,
+  sub,
+  color,
+}: {
+  label: string;
+  value: string;
+  sub?: string;
+  color?: string;
+}) {
+  return (
+    <div className="rounded-md border border-border/60 bg-background/40 px-3 py-2">
+      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+        {color ? <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} /> : null}
+        <span>{label}</span>
+      </div>
+      <div className="mt-1 text-sm font-semibold text-foreground num">{value}</div>
+      {sub ? <div className="mt-0.5 text-[10px] text-muted-foreground num">{sub}</div> : null}
+    </div>
+  );
+}

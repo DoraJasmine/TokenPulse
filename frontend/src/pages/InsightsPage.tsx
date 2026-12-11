@@ -48,8 +48,9 @@ interface InsightsPageProps {
   fxRate: number;
   revision: string;
   initialDay: string | null;
+  initialDrilldown: Partial<UsageFilterParams> | null;
   onClearInitialDay: () => void;
-  onInspectRequests: (patch: Partial<UsageFilterParams>) => void;
+  onClearDrilldown: () => void;
   onUiSettingsChanged: () => void;
 }
 
@@ -79,8 +80,9 @@ export function InsightsPage({
   fxRate,
   revision,
   initialDay,
+  initialDrilldown,
   onClearInitialDay,
-  onInspectRequests,
+  onClearDrilldown,
   onUiSettingsChanged,
 }: InsightsPageProps) {
   const [range, setRangeState] = useState<RangePreset>(() => {
@@ -97,6 +99,12 @@ export function InsightsPage({
   const [liveEnd, setLiveEnd] = useState(false);
 
   const [selectedDay, setSelectedDay] = useState<string | null>(initialDay);
+  const [selectedBucket, setSelectedBucket] = useState<{
+    from: number;
+    to: number;
+    label: string;
+  } | null>(null);
+  const [focusLogsSignal, setFocusLogsSignal] = useState(0);
   const [toolsSel, setToolsSel] = useState<string[]>([]);
   const [workspacesSel, setWorkspacesSel] = useState<string[]>([]);
   const [modelsSel, setModelsSel] = useState<string[]>([]);
@@ -127,12 +135,41 @@ export function InsightsPage({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (initialDay) setSelectedDay(initialDay);
+    if (initialDay) {
+      setSelectedDay(initialDay);
+      setSelectedBucket(null);
+    }
   }, [initialDay]);
+
+  useEffect(() => {
+    if (!initialDrilldown) return;
+    if (initialDrilldown.range && initialDrilldown.range !== "custom") {
+      setRangeState(initialDrilldown.range);
+      setCustomFrom(null);
+      setCustomTo(null);
+      setLiveEnd(false);
+    }
+    if (initialDrilldown.from != null) {
+      setRangeState("custom");
+      setCustomFrom(initialDrilldown.from);
+      setCustomTo(initialDrilldown.to ?? null);
+      setLiveEnd(initialDrilldown.to == null);
+    }
+    setSelectedDay(initialDrilldown.day ?? null);
+    setSelectedBucket(null);
+    setToolsSel(initialDrilldown.tool ? initialDrilldown.tool.split(",").filter(Boolean) : []);
+    setWorkspacesSel(
+      initialDrilldown.workspace ? initialDrilldown.workspace.split(",").filter(Boolean) : [],
+    );
+    setModelsSel(initialDrilldown.model ? initialDrilldown.model.split(",").filter(Boolean) : []);
+    setFocusLogsSignal((n) => n + 1);
+    onClearDrilldown();
+  }, [initialDrilldown, onClearDrilldown]);
 
   const setRange = (next: Exclude<RangePreset, "custom">) => {
     setRangeState(next);
     setSelectedDay(null);
+    setSelectedBucket(null);
     onClearInitialDay();
     try {
       localStorage.setItem("dm_range", next);
@@ -147,6 +184,7 @@ export function InsightsPage({
     setCustomTo(bounds.to);
     setLiveEnd(bounds.liveEnd);
     setSelectedDay(null);
+    setSelectedBucket(null);
     onClearInitialDay();
   };
 
@@ -175,10 +213,18 @@ export function InsightsPage({
     [range, customFrom, customTo, liveEnd, effectiveTool, wsParam, modelParam],
   );
 
-  const tableFilter: UsageFilterParams = useMemo(
-    () => (selectedDay ? { ...mainFilter, day: selectedDay } : mainFilter),
-    [mainFilter, selectedDay],
-  );
+  const tableFilter: UsageFilterParams = useMemo(() => {
+    if (selectedBucket) {
+      return {
+        ...mainFilter,
+        range: "custom",
+        day: undefined,
+        from: selectedBucket.from,
+        to: selectedBucket.to,
+      };
+    }
+    return selectedDay ? { ...mainFilter, day: selectedDay } : mainFilter;
+  }, [mainFilter, selectedDay, selectedBucket]);
 
   // Main insights query
   useEffect(() => {
@@ -292,13 +338,18 @@ export function InsightsPage({
   }, [facets.models]);
 
   const hasFilters =
-    toolsSel.length > 0 || workspacesSel.length > 0 || modelsSel.length > 0 || Boolean(selectedDay);
+    toolsSel.length > 0 ||
+    workspacesSel.length > 0 ||
+    modelsSel.length > 0 ||
+    Boolean(selectedDay) ||
+    Boolean(selectedBucket);
 
   const clearAllFilters = () => {
     setToolsSel([]);
     setWorkspacesSel([]);
     setModelsSel([]);
     setSelectedDay(null);
+    setSelectedBucket(null);
     onClearInitialDay();
   };
 
@@ -343,20 +394,17 @@ export function InsightsPage({
     return meta.sessions.total;
   }, [meta, toolsSel]);
 
-  // Trend chart capped at recent 90 days (matching legacy CHART_MAX_DAYS)
+  // Adaptive trend chart directly from backend `data.trend` (1h / 2h / 3h / 1d for both tools & models)
   const trendBundle = useMemo(() => {
-    const isHourly =
-      range === "today" ||
-      range === "24h" ||
-      (range === "custom" &&
-        customFrom != null &&
-        (liveEnd ? Date.now() : customTo ?? Date.now()) - customFrom <= 48 * 3_600_000);
-    if (isHourly && trendDim === "tool" && data?.hourlyByTool && data.hourlyByTool.labels.length > 0) {
+    const trend = data?.trend;
+    if (trend && trend.labels.length > 0) {
       return {
-        labels: data.hourlyByTool.labels,
-        rawDates: undefined,
-        series: data.hourlyByTool.series,
-        clickable: false,
+        granularity: trend.granularity,
+        bucketMs: trend.bucketMs,
+        labels: trend.labels,
+        rawDates: trend.rawDates,
+        bucketStarts: trend.bucketStarts,
+        series: trendDim === "model" ? trend.byModel : trend.byTool,
       };
     }
     const src = trendDim === "model" ? data?.dailyByModel : data?.dailyByTool;
@@ -369,12 +417,23 @@ export function InsightsPage({
       valuesCost: s.valuesCost.slice(sliceStart),
     }));
     return {
+      granularity: "1d" as const,
+      bucketMs: 86_400_000,
       labels: rawDates.map((d) => d.slice(5)),
       rawDates,
+      bucketStarts: undefined,
       series,
-      clickable: true,
     };
-  }, [data, trendDim, range, customFrom, customTo, liveEnd]);
+  }, [data, trendDim]);
+
+  const trendSubtitle =
+    trendBundle.granularity === "1h"
+      ? "按 1 小时聚合（点击时段筛选下方日志）"
+      : trendBundle.granularity === "2h"
+        ? "按 2 小时聚合（点击时段筛选下方日志）"
+        : trendBundle.granularity === "3h"
+          ? "按 3 小时聚合（点击时段筛选下方日志）"
+          : "按日聚合（图窗上限近 90 天，默认非堆叠展示）";
 
   const sortedWorkspaces = useMemo(
     () => [...(data?.workspaces ?? [])].sort((a, b) => b.totalTokens - a.totalTokens),
@@ -472,6 +531,18 @@ export function InsightsPage({
             title="点击清除单日筛选"
           >
             <span className="num">单日 {selectedDay.slice(5)}</span>
+            <IconClose size={12} />
+          </button>
+        ) : null}
+
+        {selectedBucket ? (
+          <button
+            type="button"
+            onClick={() => setSelectedBucket(null)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-primary/50 bg-accent px-2.5 text-xs font-medium text-accent-foreground"
+            title="点击清除时段筛选"
+          >
+            <span className="num">时段 {selectedBucket.label}</span>
             <IconClose size={12} />
           </button>
         ) : null}
@@ -764,12 +835,12 @@ export function InsightsPage({
             </div>
           </div>
 
-          {/* Row 2: Full-width Daily Trend */}
+          {/* Row 2: Full-width Adaptive Trend Chart */}
           <div className="border-t border-border/60 pt-4">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-baseline gap-2">
-                <h3 className="text-sm font-medium tracking-tight text-foreground">每日趋势</h3>
-                <span className="t-caption">图窗上限近 90 天，默认非堆叠展示</span>
+                <h3 className="text-sm font-medium tracking-tight text-foreground">趋势图</h3>
+                <span className="t-caption">{trendSubtitle}</span>
               </div>
               <SegmentedTabs value={trendDim} onChange={changeTrendDim} options={TREND_DIM_OPTIONS} />
             </div>
@@ -783,14 +854,24 @@ export function InsightsPage({
               fxRate={fxRate}
               height={240}
               loading={loading && !data}
-              onPointClick={
-                trendBundle.clickable
-                  ? (_idx, rawDate) => {
-                      if (!rawDate) return;
-                      setSelectedDay((prev) => (prev === rawDate ? null : rawDate));
-                    }
-                  : undefined
+              pointClickHint={
+                trendBundle.granularity === "1d" ? "点击筛选该日明细" : "点击筛选该时段请求日志"
               }
+              onPointClick={(idx, rawDate) => {
+                if (trendBundle.granularity === "1d" && rawDate) {
+                  setSelectedBucket(null);
+                  setSelectedDay((prev) => (prev === rawDate ? null : rawDate));
+                } else if (trendBundle.bucketStarts?.[idx] != null) {
+                  const from = trendBundle.bucketStarts[idx]!;
+                  const to = from + trendBundle.bucketMs;
+                  const label = trendBundle.labels[idx] ?? "";
+                  setSelectedDay(null);
+                  setSelectedBucket((prev) =>
+                    prev?.from === from && prev?.to === to ? null : { from, to, label },
+                  );
+                  setFocusLogsSignal((n) => n + 1);
+                }
+              }}
             />
           </div>
         </section>
@@ -807,8 +888,8 @@ export function InsightsPage({
         models={activeTableModels}
         totalTokens={selectedDay ? dayData?.totals.totalTokens ?? 0 : totalTokens}
         loading={loading}
+        focusLogsSignal={focusLogsSignal}
         onSelectModel={setSelectedModel}
-        onInspectRequests={onInspectRequests}
       />
 
       {/* Tool Call Events Distribution */}
@@ -850,12 +931,10 @@ export function InsightsPage({
           currency={currency}
           fxRate={fxRate}
           onClose={() => setSelectedModel(null)}
-          onInspectRequests={() =>
-            onInspectRequests({
-              ...tableFilter,
-              model: selectedModel.model,
-            })
-          }
+          onInspectRequests={() => {
+            setModelsSel([selectedModel.model]);
+            setFocusLogsSignal((n) => n + 1);
+          }}
         />
       ) : null}
     </div>

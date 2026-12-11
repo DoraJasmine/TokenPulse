@@ -1,13 +1,7 @@
 export type Currency = "CNY" | "USD";
 export type MetricMode = "tokens" | "cost";
 export type RangePreset = "today" | "24h" | "7d" | "14d" | "30d" | "all" | "custom";
-export type AppTab =
-  | "overview"
-  | "insights"
-  | "requests"
-  | "sessions"
-  | "extensions"
-  | "settings";
+export type AppTab = "overview" | "insights" | "sessions" | "extensions" | "settings";
 export type ThemeMode = "dark" | "light" | "system";
 export type EventConnectionState = "connecting" | "connected" | "reconnecting";
 
@@ -96,6 +90,16 @@ export interface ToolEventCount {
   count: number;
 }
 
+export interface TrendBundle {
+  granularity: "1h" | "2h" | "3h" | "1d";
+  bucketMs: number;
+  labels: string[];
+  rawDates?: string[];
+  bucketStarts?: number[];
+  byTool: SeriesItem[];
+  byModel: SeriesItem[];
+}
+
 export interface UsageQueryResponse {
   totals: Totals;
   daily: DailyRow[];
@@ -105,6 +109,7 @@ export interface UsageQueryResponse {
   dailyByTool?: DailySeriesBundle;
   dailyByModel?: DailySeriesBundle;
   hourlyByTool?: HourlySeriesBundle;
+  trend?: TrendBundle;
   toolEvents?: {
     total: number;
     byName: ToolEventCount[];

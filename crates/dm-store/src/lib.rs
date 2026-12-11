@@ -872,14 +872,17 @@ impl Reader {
 
     /// Return `(time_ms, tool, total_tokens, cost_cny)` tuples for hourly bucketing.
     ///
+    /// Read timestamped `(time_ms, tool, model, model_display, tokens, cost_cny)` points for
+    /// sub-day adaptive trend charts (`1h` / `2h` / `3h`).
+    ///
     /// # Errors
     ///
     /// Returns a SQLite error if the read-only query fails.
-    pub fn timed_tool_points(
+    pub fn timed_points(
         &self,
         filter: &Filter,
         settings: &PriceSettings,
-    ) -> Result<Vec<(i64, Tool, i64, f64)>> {
+    ) -> Result<Vec<TimedPoint>> {
         let mut connection = self.connection()?;
         let snapshot = connection.transaction()?;
         let (clause, values) = filter.sql("model_resolved");
@@ -896,9 +899,33 @@ impl Reader {
             let mut rec = record(row)?;
             rec.metadata.credits = row.get(18)?;
             let quote = pricer.quote(&rec);
-            points.push((rec.time, rec.tool, rec.tokens.total(), quote.cost_cny));
+            points.push(TimedPoint {
+                time: rec.time,
+                tool: rec.tool,
+                model: rec.model_resolved,
+                model_display: rec.model_display,
+                tokens: rec.tokens.total(),
+                cost_cny: quote.cost_cny,
+            });
         }
         Ok(points)
+    }
+
+    /// Read timestamped `(time_ms, tool, tokens, cost_cny)` points for hourly breakdown charts.
+    ///
+    /// # Errors
+    ///
+    /// Returns a SQLite error if the read-only query fails.
+    pub fn timed_tool_points(
+        &self,
+        filter: &Filter,
+        settings: &PriceSettings,
+    ) -> Result<Vec<(i64, Tool, i64, f64)>> {
+        Ok(self
+            .timed_points(filter, settings)?
+            .into_iter()
+            .map(|p| (p.time, p.tool, p.tokens, p.cost_cny))
+            .collect())
     }
 
     /// Read a stable request page and its total from the same SQLite snapshot.
@@ -1284,6 +1311,17 @@ fn append_list(clause: &mut String, values: &mut Vec<Value>, column: &str, choic
         );
         values.extend(choices.iter().cloned().map(Value::from));
     }
+}
+
+/// A lightweight timestamped record projection for sub-day trend bucketing.
+#[derive(Debug)]
+pub struct TimedPoint {
+    pub time: i64,
+    pub tool: Tool,
+    pub model: String,
+    pub model_display: String,
+    pub tokens: i64,
+    pub cost_cny: f64,
 }
 
 /// A total, denominated internally in CNY.

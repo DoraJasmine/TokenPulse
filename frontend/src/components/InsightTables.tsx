@@ -11,6 +11,8 @@ import type {
 import { fetchUsageRecords } from "../lib/api";
 import {
   computeCacheHitRate,
+  downloadCsv,
+  fmtFullTime,
   fmtInt,
   fmtLatency,
   fmtMoney,
@@ -22,7 +24,8 @@ import { ProviderMark } from "./ProviderMark";
 import { ModelMark } from "./ModelMark";
 import { SingleSelect } from "./FilterDropdown";
 import { SegmentedTabs } from "./SegmentedControl";
-import { IconChevronLeft, IconChevronRight } from "./Icons";
+import { RequestDetailModal } from "./RequestDetailModal";
+import { IconChevronLeft, IconChevronRight, IconDownload } from "./Icons";
 
 interface InsightTablesProps {
   meta: UsageMeta | null;
@@ -34,8 +37,8 @@ interface InsightTablesProps {
   models: ModelRow[];
   totalTokens: number;
   loading?: boolean;
+  focusLogsSignal?: number;
   onSelectModel: (model: ModelRow) => void;
-  onInspectRequests: (patch: Partial<UsageFilterParams>) => void;
 }
 
 type TableTab = "logs" | "tools" | "models";
@@ -57,8 +60,8 @@ export function InsightTables({
   models,
   totalTokens,
   loading = false,
+  focusLogsSignal = 0,
   onSelectModel,
-  onInspectRequests,
 }: InsightTablesProps) {
   const [tab, setTab] = useState<TableTab>("logs");
   const [limit, setLimit] = useState(20);
@@ -66,6 +69,11 @@ export function InsightTables({
   const [cursorStack, setCursorStack] = useState<(string | undefined)[]>([undefined]);
   const [recordsPage, setRecordsPage] = useState<RecordsPageResponse | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
+  const [selectedRecord, setSelectedRecord] = useState<PricedRequestRecord | null>(null);
+
+  useEffect(() => {
+    if (focusLogsSignal > 0) setTab("logs");
+  }, [focusLogsSignal]);
 
   const [toolSort, setToolSort] = useState<{ field: SortField; dir: "asc" | "desc" }>({
     field: "tokens",
@@ -157,6 +165,29 @@ export function InsightTables({
     { value: "models", label: `模型 (${models.length})` },
   ];
 
+  const exportLogsCsv = () => {
+    const dataRows = rows.map((r) => [
+      fmtFullTime(r.time),
+      toolLabelMap.get(r.tool) ?? r.tool,
+      r.modelDisplay || r.model,
+      r.workspaceName || r.workspaceKey,
+      r.inputOther,
+      r.inputCacheRead,
+      r.inputCacheCreation,
+      r.output,
+      r.totalTokens,
+      r.latencyMs ?? "",
+      r.firstTokenMs ?? "",
+      r.costCny.toFixed(6),
+      r.priceId,
+    ]);
+    downloadCsv(
+      `doramonitor-logs-p${pageIndex + 1}.csv`,
+      ["时间", "工具", "模型", "工作区", "新增输入", "缓存读取", "缓存写入", "输出", "总Token", "延迟(ms)", "TTFT(ms)", "费用(CNY)", "定价规则"],
+      dataRows,
+    );
+  };
+
   return (
     <section className="overflow-hidden rounded-lg border border-border/70 bg-card/85 shadow-card">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
@@ -164,14 +195,26 @@ export function InsightTables({
 
         <div className="flex items-center gap-2">
           {tab === "logs" ? (
-            <SingleSelect
-              ariaLabel="每页条数"
-              value={String(limit)}
-              onChange={(v) => setLimit(Number(v) || 20)}
-              options={PAGE_SIZE_OPTIONS}
-              className="w-[96px]"
-              align="right"
-            />
+            <>
+              <SingleSelect
+                ariaLabel="每页条数"
+                value={String(limit)}
+                onChange={(v) => setLimit(Number(v) || 20)}
+                options={PAGE_SIZE_OPTIONS}
+                className="w-[96px]"
+                align="right"
+              />
+              <button
+                type="button"
+                disabled={rows.length === 0}
+                onClick={exportLogsCsv}
+                className="inline-flex h-8 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-40"
+                title="导出当前页请求日志为 CSV"
+              >
+                <IconDownload size={12} />
+                <span>导出本页</span>
+              </button>
+            </>
           ) : null}
           <button
             type="button"
@@ -228,15 +271,9 @@ export function InsightTables({
                     return (
                       <tr
                         key={`${r.tool}-${r.time}-${r.nativeId ?? i}`}
-                        onClick={() =>
-                          onInspectRequests({
-                            ...filter,
-                            tool: r.tool,
-                            model: r.model,
-                          })
-                        }
+                        onClick={() => setSelectedRecord(r)}
                         className="cursor-pointer transition-colors hover:bg-secondary/45"
-                        title="点击跳转请求明细查看完整参数"
+                        title="点击查看该条请求的完整拆解与元数据"
                       >
                         <td className={`whitespace-nowrap pl-4 pr-3 text-muted-foreground num ${cellPad}`}>
                           {fmtShortTime(r.time)}
@@ -412,6 +449,16 @@ export function InsightTables({
           </table>
         </div>
       )}
+
+      {selectedRecord ? (
+        <RequestDetailModal
+          record={selectedRecord}
+          toolLabel={toolLabelMap.get(selectedRecord.tool) ?? selectedRecord.tool}
+          currency={currency}
+          fxRate={fxRate}
+          onClose={() => setSelectedRecord(null)}
+        />
+      ) : null}
     </section>
   );
 }

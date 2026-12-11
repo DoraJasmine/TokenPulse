@@ -9,7 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Timelike};
 use dm_core::{PriceSettings, Tool};
-use dm_store::{Filter, Reader, RecordPage, SessionListFilter, Totals};
+use dm_store::{Filter, Reader, RecordPage, SessionListFilter, TimedPoint, Totals};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -217,22 +217,22 @@ impl LocalUsage {
     pub fn summary(&self, params: &UsageQuery) -> Result<Value> {
         let now = Local::now();
         let filter = params.filter_at(now)?;
+        let subday = resolve_subday_window(params, &filter, now);
         let include_hourly = matches!(params.range.as_deref(), Some("24h" | "today"))
             && params.start.is_none()
             && params.end.is_none()
             && params.day.is_none()
             && params.from.is_none()
             && params.to.is_none();
-        let rolling_24h = include_hourly && params.range.as_deref() == Some("24h");
-        if !rolling_24h {
+        if subday.is_none() {
             if let Some(cache) = &self.cache {
                 let value = cache.get_or_load_summary(self.pricing.as_deref(), &filter, || {
-                    self.compute_summary(&filter, include_hourly, now)
+                    self.compute_summary(&filter, None, false, now)
                 })?;
                 return Ok((*value).clone());
             }
         }
-        self.compute_summary(&filter, include_hourly, now)
+        self.compute_summary(&filter, subday, include_hourly, now)
     }
 
     pub(super) fn meta_details(&self) -> Result<(f64, BTreeMap<Tool, u64>, Vec<String>)> {
@@ -400,6 +400,7 @@ impl LocalUsage {
     fn compute_summary(
         &self,
         filter: &Filter,
+        subday: Option<SubdayWindow>,
         include_hourly: bool,
         now: DateTime<Local>,
     ) -> Result<Value> {
@@ -470,9 +471,34 @@ impl LocalUsage {
                 "byName": event_by_name,
             },
         });
-        if include_hourly {
-            let points = self.reader.timed_tool_points(filter, &pricing)?;
-            payload["hourlyByTool"] = build_hourly_tool_series(&points, now, filter.from.is_some());
+        if let Some(window) = subday {
+            let points = self.reader.timed_points(filter, &pricing)?;
+            payload["trend"] = build_subday_trend(&points, window, &pricing);
+            if include_hourly {
+                let tool_points: Vec<(i64, Tool, i64, f64)> = points
+                    .iter()
+                    .map(|p| (p.time, p.tool, p.tokens, p.cost_cny))
+                    .collect();
+                payload["hourlyByTool"] =
+                    build_hourly_tool_series(&tool_points, now, filter.from.is_some());
+            }
+        } else {
+            let slice_start = dates.len().saturating_sub(90);
+            let recent_dates: Vec<String> = dates[slice_start..].to_vec();
+            let recent_labels: Vec<String> = recent_dates
+                .iter()
+                .map(|d| d.get(5..).unwrap_or(d).to_owned())
+                .collect();
+            let by_tool = build_daily_tool_series(&recent_dates, &result);
+            let by_model = build_daily_model_series(&recent_dates, &result, &pricing);
+            payload["trend"] = json!({
+                "granularity": "1d",
+                "bucketMs": 86_400_000_i64,
+                "labels": recent_labels,
+                "rawDates": recent_dates,
+                "byTool": by_tool["series"],
+                "byModel": by_model["series"],
+            });
         }
         Ok(payload)
     }
@@ -597,6 +623,241 @@ fn build_daily_model_series(
     json!({ "dates": dates, "series": series })
 }
 
+#[derive(Clone, Copy)]
+struct SubdayWindow {
+    start_ms: i64,
+    end_ms: i64,
+    bucket_ms: i64,
+    granularity: &'static str,
+}
+
+fn local_day_start_ms(day: NaiveDate) -> Option<i64> {
+    let naive = day.and_hms_opt(0, 0, 0)?;
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|dt| dt.timestamp_millis())
+}
+
+fn resolve_subday_window(
+    params: &UsageQuery,
+    filter: &Filter,
+    now: DateTime<Local>,
+) -> Option<SubdayWindow> {
+    const HOUR_MS: i64 = 3_600_000;
+    const DAY_MS: i64 = 86_400_000;
+
+    let now_ms = now.timestamp_millis();
+    let current_hour_ms = now
+        .with_minute(0)
+        .and_then(|dt| dt.with_second(0))
+        .and_then(|dt| dt.with_nanosecond(0))
+        .map_or(now_ms, |dt| dt.timestamp_millis());
+
+    // Single calendar day filter -> 1h buckets across that day (up to now if today).
+    if let (Some(start), Some(end)) = (filter.start.as_deref(), filter.end.as_deref()) {
+        if start == end && filter.from.is_none() && filter.to.is_none() {
+            let day = NaiveDate::parse_from_str(start, "%Y-%m-%d").ok()?;
+            let day_start = local_day_start_ms(day)?;
+            let day_end = if day == now.date_naive() {
+                current_hour_ms + HOUR_MS
+            } else {
+                day_start + DAY_MS
+            };
+            return Some(SubdayWindow {
+                start_ms: day_start,
+                end_ms: day_end.max(day_start + HOUR_MS),
+                bucket_ms: HOUR_MS,
+                granularity: "1h",
+            });
+        }
+    }
+
+    // Explicit `24h` rolling preset -> 24 one-hour buckets ending at current hour.
+    if params.range.as_deref() == Some("24h")
+        && params.day.is_none()
+        && params.start.is_none()
+        && params.end.is_none()
+        && params.from.is_none()
+        && params.to.is_none()
+    {
+        return Some(SubdayWindow {
+            start_ms: current_hour_ms - 23 * HOUR_MS,
+            end_ms: current_hour_ms + HOUR_MS,
+            bucket_ms: HOUR_MS,
+            granularity: "1h",
+        });
+    }
+
+    // Custom [from, to) or short date span <= 5 days -> adaptive 1h / 2h / 3h buckets.
+    let (raw_start, raw_end) = if let Some(from) = filter.from {
+        (from, filter.to.unwrap_or(now_ms).min(now_ms + HOUR_MS))
+    } else if let (Some(start), Some(end)) = (filter.start.as_deref(), filter.end.as_deref()) {
+        let s = NaiveDate::parse_from_str(start, "%Y-%m-%d").ok()?;
+        let e = NaiveDate::parse_from_str(end, "%Y-%m-%d").ok()?;
+        let days = (e - s).num_days();
+        if !(0..=4).contains(&days) {
+            return None;
+        }
+        let s_ms = local_day_start_ms(s)?;
+        let e_ms = if e >= now.date_naive() {
+            current_hour_ms + HOUR_MS
+        } else {
+            local_day_start_ms(e)? + DAY_MS
+        };
+        (s_ms, e_ms)
+    } else {
+        return None;
+    };
+
+    let span = (raw_end - raw_start).max(HOUR_MS);
+    let (granularity, bucket_ms) = if span <= 36 * HOUR_MS {
+        ("1h", HOUR_MS)
+    } else if span <= 72 * HOUR_MS {
+        ("2h", 2 * HOUR_MS)
+    } else if span <= 120 * HOUR_MS {
+        ("3h", 3 * HOUR_MS)
+    } else {
+        return None;
+    };
+
+    // Align start down to the local hour multiple so labels are crisp (00:00, 02:00, ...).
+    let bucket_hours = u32::try_from(bucket_ms / HOUR_MS).unwrap_or(1);
+    let aligned_start = Local
+        .timestamp_millis_opt(raw_start)
+        .single()
+        .and_then(|dt| {
+            let h = (dt.hour() / bucket_hours) * bucket_hours;
+            dt.with_hour(h)?
+                .with_minute(0)?
+                .with_second(0)?
+                .with_nanosecond(0)
+        })
+        .map_or(raw_start, |dt| dt.timestamp_millis());
+    let aligned_end = raw_end.max(aligned_start + bucket_ms);
+
+    Some(SubdayWindow {
+        start_ms: aligned_start,
+        end_ms: aligned_end,
+        bucket_ms,
+        granularity,
+    })
+}
+
+fn build_subday_trend(
+    points: &[TimedPoint],
+    window: SubdayWindow,
+    pricing: &PriceSettings,
+) -> Value {
+    let mut bucket_starts = Vec::new();
+    let mut cursor = window.start_ms;
+    while cursor < window.end_ms && bucket_starts.len() < 96 {
+        bucket_starts.push(cursor);
+        cursor += window.bucket_ms;
+    }
+    if bucket_starts.is_empty() {
+        bucket_starts.push(window.start_ms);
+    }
+    let count = bucket_starts.len();
+
+    let first_day = Local
+        .timestamp_millis_opt(bucket_starts[0])
+        .single()
+        .map(|dt| dt.date_naive());
+    let last_day = Local
+        .timestamp_millis_opt(*bucket_starts.last().unwrap_or(&window.start_ms))
+        .single()
+        .map(|dt| dt.date_naive());
+    let multi_day = first_day != last_day;
+
+    let labels: Vec<String> = bucket_starts
+        .iter()
+        .map(|&ms| {
+            Local
+                .timestamp_millis_opt(ms)
+                .single()
+                .map_or_else(String::new, |dt| {
+                    if multi_day {
+                        dt.format("%m-%d %H:00").to_string()
+                    } else {
+                        dt.format("%H:00").to_string()
+                    }
+                })
+        })
+        .collect();
+
+    let mut tool_buckets: BTreeMap<Tool, (Vec<i64>, Vec<f64>, i64)> = BTreeMap::new();
+    let mut model_buckets: BTreeMap<String, (String, Vec<i64>, Vec<f64>, i64)> = BTreeMap::new();
+
+    for point in points {
+        if point.time < window.start_ms {
+            continue;
+        }
+        let idx =
+            usize::try_from((point.time - window.start_ms) / window.bucket_ms).unwrap_or(count);
+        if idx >= count {
+            continue;
+        }
+        let tool_entry = tool_buckets
+            .entry(point.tool)
+            .or_insert_with(|| (vec![0; count], vec![0.0; count], 0));
+        tool_entry.0[idx] = tool_entry.0[idx].saturating_add(point.tokens);
+        tool_entry.1[idx] += point.cost_cny;
+        tool_entry.2 = tool_entry.2.saturating_add(point.tokens);
+
+        let model_entry = model_buckets.entry(point.model.clone()).or_insert_with(|| {
+            (
+                point.model_display.clone(),
+                vec![0; count],
+                vec![0.0; count],
+                0,
+            )
+        });
+        model_entry.1[idx] = model_entry.1[idx].saturating_add(point.tokens);
+        model_entry.2[idx] += point.cost_cny;
+        model_entry.3 = model_entry.3.saturating_add(point.tokens);
+    }
+
+    let mut tool_list: Vec<_> = tool_buckets.into_iter().collect();
+    tool_list.sort_by_key(|item| std::cmp::Reverse(item.1.2));
+    let by_tool: Vec<Value> = tool_list
+        .into_iter()
+        .map(|(tool, (values, values_cost, _))| {
+            json!({
+                "key": tool.id(),
+                "label": tool.label(),
+                "values": values,
+                "valuesCost": values_cost,
+            })
+        })
+        .collect();
+
+    let mut model_list: Vec<_> = model_buckets.into_iter().collect();
+    model_list.sort_by_key(|item| std::cmp::Reverse(item.1.3));
+    model_list.truncate(8);
+    let by_model: Vec<Value> = model_list
+        .into_iter()
+        .map(|(model, (display, values, values_cost, _))| {
+            let label = pricing.display_alias(&model).unwrap_or(display.as_str());
+            json!({
+                "key": model,
+                "label": label,
+                "values": values,
+                "valuesCost": values_cost,
+            })
+        })
+        .collect();
+
+    json!({
+        "granularity": window.granularity,
+        "bucketMs": window.bucket_ms,
+        "labels": labels,
+        "bucketStarts": bucket_starts,
+        "byTool": by_tool,
+        "byModel": by_model,
+    })
+}
+
 fn build_hourly_tool_series(
     points: &[(i64, Tool, i64, f64)],
     now: DateTime<Local>,
@@ -690,6 +951,98 @@ mod tests {
         assert_eq!(rolling.start, None);
         assert_eq!(rolling.from, Some(now.timestamp_millis() - 86_400_000));
         assert_eq!(rolling.to, Some(now.timestamp_millis()));
+        Ok(())
+    }
+
+    #[test]
+    fn subday_window_adapts_granularity_to_span() -> Result<()> {
+        let now = Local
+            .with_ymd_and_hms(2035, 6, 4, 13, 30, 0)
+            .single()
+            .context("fixed midday fixture")?;
+
+        let today_q = UsageQuery {
+            range: Some("today".into()),
+            ..UsageQuery::default()
+        };
+        let today_w = resolve_subday_window(&today_q, &today_q.filter_at(now)?, now)
+            .context("today should use 1h buckets")?;
+        assert_eq!(today_w.granularity, "1h");
+        assert_eq!(today_w.bucket_ms, 3_600_000);
+
+        let h24_q = UsageQuery {
+            range: Some("24h".into()),
+            ..UsageQuery::default()
+        };
+        let h24_w = resolve_subday_window(&h24_q, &h24_q.filter_at(now)?, now)
+            .context("24h should use 1h buckets")?;
+        assert_eq!(h24_w.granularity, "1h");
+
+        let two_day_q = UsageQuery {
+            start: Some("2035-06-02".into()),
+            end: Some("2035-06-04".into()),
+            ..UsageQuery::default()
+        };
+        let two_day_w = resolve_subday_window(&two_day_q, &two_day_q.filter_at(now)?, now)
+            .context("<=72h custom range should use 2h buckets")?;
+        assert_eq!(two_day_w.granularity, "2h");
+        assert_eq!(two_day_w.bucket_ms, 7_200_000);
+
+        let four_day_q = UsageQuery {
+            start: Some("2035-05-31".into()),
+            end: Some("2035-06-03".into()),
+            ..UsageQuery::default()
+        };
+        let four_day_w = resolve_subday_window(&four_day_q, &four_day_q.filter_at(now)?, now)
+            .context("<=120h custom range should use 3h buckets")?;
+        assert_eq!(four_day_w.granularity, "3h");
+        assert_eq!(four_day_w.bucket_ms, 10_800_000);
+
+        let week_q = UsageQuery {
+            range: Some("7d".into()),
+            ..UsageQuery::default()
+        };
+        assert!(resolve_subday_window(&week_q, &week_q.filter_at(now)?, now).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn subday_trend_populates_both_tools_and_models() -> Result<()> {
+        let now = Local
+            .with_ymd_and_hms(2035, 6, 4, 13, 30, 0)
+            .single()
+            .context("fixed midday fixture")?;
+        let q = UsageQuery {
+            range: Some("today".into()),
+            ..UsageQuery::default()
+        };
+        let w = resolve_subday_window(&q, &q.filter_at(now)?, now).context("today window")?;
+        let points = vec![
+            TimedPoint {
+                time: w.start_ms + 1_000,
+                tool: Tool::Codex,
+                model: "gpt-5".into(),
+                model_display: "GPT-5".into(),
+                tokens: 1_200,
+                cost_cny: 0.42,
+            },
+            TimedPoint {
+                time: w.start_ms + 3_600_000 + 5_000,
+                tool: Tool::Antigravity,
+                model: "gemini-2.5-pro".into(),
+                model_display: "Gemini 2.5 Pro".into(),
+                tokens: 3_400,
+                cost_cny: 1.15,
+            },
+        ];
+        let trend = build_subday_trend(&points, w, &PriceSettings::default());
+        assert_eq!(trend["granularity"], "1h");
+        assert_eq!(trend["byTool"].as_array().map(Vec::len), Some(2));
+        assert_eq!(trend["byModel"].as_array().map(Vec::len), Some(2));
+        assert_eq!(trend["byModel"][0]["key"], "gemini-2.5-pro");
+        assert_eq!(trend["byModel"][0]["values"][1], 3_400);
+        assert_eq!(trend["byModel"][1]["key"], "gpt-5");
+        assert_eq!(trend["byModel"][1]["values"][0], 1_200);
         Ok(())
     }
 }

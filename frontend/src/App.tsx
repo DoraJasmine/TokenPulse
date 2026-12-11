@@ -9,7 +9,6 @@ import {
 import { ShellHeader } from "./components/ShellHeader";
 import { OverviewPage } from "./pages/OverviewPage";
 import { InsightsPage } from "./pages/InsightsPage";
-import { RequestsPage } from "./pages/RequestsPage";
 import { SessionsPage } from "./pages/SessionsPage";
 import { ExtensionsPage } from "./pages/ExtensionsPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -39,7 +38,9 @@ export function App() {
   const refreshTimerRef = useRef<number | null>(null);
 
   const [insightsDay, setInsightsDay] = useState<string | null>(null);
-  const [requestsFilter, setRequestsFilter] = useState<UsageFilterParams>({ range: "30d" });
+  const [insightsDrilldown, setInsightsDrilldown] = useState<Partial<UsageFilterParams> | null>(
+    null,
+  );
 
   const effectiveRevision = `${revision}#p${pricingTick}`;
 
@@ -111,16 +112,8 @@ export function App() {
   }, [refreshing, meta?.readOnly]);
 
   const handleInspectRequests = useCallback((patch: Partial<UsageFilterParams>) => {
-    setRequestsFilter({
-      range: patch.range ?? (patch.day ? "custom" : "30d"),
-      start: patch.start,
-      end: patch.end,
-      day: patch.day,
-      tool: patch.tool,
-      model: patch.model,
-      workspace: patch.workspace,
-    });
-    setActiveTab("requests");
+    setInsightsDrilldown(patch);
+    setActiveTab("insights");
   }, []);
 
   const handleOpenInsightsDay = useCallback((date: string) => {
@@ -175,18 +168,10 @@ export function App() {
             fxRate={fxRate}
             revision={effectiveRevision}
             initialDay={insightsDay}
+            initialDrilldown={insightsDrilldown}
             onClearInitialDay={() => setInsightsDay(null)}
-            onInspectRequests={handleInspectRequests}
+            onClearDrilldown={() => setInsightsDrilldown(null)}
             onUiSettingsChanged={() => setPricingTick((t) => t + 1)}
-          />
-        ) : activeTab === "requests" ? (
-          <RequestsPage
-            meta={meta}
-            currency={currency}
-            fxRate={fxRate}
-            revision={effectiveRevision}
-            filter={requestsFilter}
-            onFilterChange={setRequestsFilter}
           />
         ) : activeTab === "sessions" ? (
           <SessionsPage

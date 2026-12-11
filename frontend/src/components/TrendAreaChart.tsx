@@ -11,6 +11,7 @@ interface TrendAreaChartProps {
   fxRate: number;
   height?: number;
   loading?: boolean;
+  pointClickHint?: string;
   onPointClick?: (index: number, rawDate?: string) => void;
 }
 
@@ -122,6 +123,7 @@ export function TrendAreaChart({
   fxRate,
   height = 240,
   loading = false,
+  pointClickHint = "点击筛选该时段明细",
   onPointClick,
 }: TrendAreaChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -476,7 +478,7 @@ export function TrendAreaChart({
               )}
               {onPointClick ? (
                 <div className="mt-1.5 border-t border-border/50 pt-1 text-[10px] text-muted-foreground">
-                  点击查看该日明细
+                  {pointClickHint}
                 </div>
               ) : null}
             </div>

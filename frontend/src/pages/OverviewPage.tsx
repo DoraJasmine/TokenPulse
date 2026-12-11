@@ -169,25 +169,36 @@ export function OverviewPage({
 
   const heroTotalVal = metric === "cost" ? totals.costCny : totals.totalTokens;
 
-  const isHourly = range === "today" || range === "24h";
   const chartBundle = useMemo(() => {
-    if (isHourly && data?.hourlyByTool && data.hourlyByTool.labels.length > 0) {
+    const trend = data?.trend;
+    if (trend && trend.labels.length > 0) {
       return {
-        labels: data.hourlyByTool.labels,
-        rawDates: undefined,
-        series: data.hourlyByTool.series,
-        clickable: false,
+        granularity: trend.granularity,
+        labels: trend.labels,
+        rawDates: trend.rawDates,
+        series: trend.byTool,
+        clickable: trend.granularity === "1d",
       };
     }
     const bundle = data?.dailyByTool;
     const rawDates = bundle?.dates ?? [];
     return {
+      granularity: "1d" as const,
       labels: rawDates.map((d) => d.slice(5)),
       rawDates,
       series: bundle?.series ?? [],
       clickable: true,
     };
-  }, [isHourly, data]);
+  }, [data]);
+
+  const trendGranularityLabel =
+    chartBundle.granularity === "1h"
+      ? "按 1 小时聚合（按工具拆解）"
+      : chartBundle.granularity === "2h"
+        ? "按 2 小时聚合（按工具拆解）"
+        : chartBundle.granularity === "3h"
+          ? "按 3 小时聚合（按工具拆解）"
+          : "按日聚合（按工具拆解，点击日期下钻）";
 
   const sortedModels = useMemo(() => {
     const rows = [...(data?.models ?? [])];
@@ -356,10 +367,8 @@ export function OverviewPage({
         <section className="rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
           <div className="mb-2 flex items-center justify-between gap-2">
             <div>
-              <h2 className="t-label">用量趋势</h2>
-              <p className="t-caption">
-                {isHourly ? "按小时分布（按工具拆解）" : "按日分布（按工具拆解，点击日期下钻）"}
-              </p>
+              <h2 className="t-label">趋势图</h2>
+              <p className="t-caption">{trendGranularityLabel}</p>
             </div>
           </div>
           <TrendAreaChart

@@ -10,7 +10,6 @@ import {
   IconMoon,
   IconOverview,
   IconRefresh,
-  IconRequests,
   IconSessions,
   IconSettings,
   IconSun,
@@ -33,7 +32,6 @@ interface ShellHeaderProps {
 const NAV_ITEMS: { id: AppTab; label: string; icon: typeof IconOverview }[] = [
   { id: "overview", label: "总览", icon: IconOverview },
   { id: "insights", label: "洞察", icon: IconInsights },
-  { id: "requests", label: "请求明细", icon: IconRequests },
   { id: "sessions", label: "会话", icon: IconSessions },
   { id: "extensions", label: "扩展", icon: IconBlocks },
   { id: "settings", label: "设置", icon: IconSettings },
