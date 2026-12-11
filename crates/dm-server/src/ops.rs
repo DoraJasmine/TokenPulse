@@ -15,6 +15,40 @@ use crate::usage_paths::Settings;
 use crate::usage_query::LocalUsage;
 
 const SERVER_STATE_FILE: &str = "server.json";
+const WINDOW_STATE_FILE: &str = "window-state.json";
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowState {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+/// Read persisted desktop window geometry from `<data_dir>/window-state.json`.
+#[must_use]
+pub fn read_window_state(data_dir: &Path) -> Option<WindowState> {
+    let raw = fs::read_to_string(data_dir.join(WINDOW_STATE_FILE)).ok()?;
+    let state: WindowState = serde_json::from_str(&raw).ok()?;
+    if state.width < 640 || state.height < 420 || state.width > 16_384 || state.height > 16_384 {
+        return None;
+    }
+    Some(state)
+}
+
+/// Atomically persist desktop window geometry to `<data_dir>/window-state.json`.
+pub fn write_window_state(data_dir: &Path, state: WindowState) {
+    if fs::create_dir_all(data_dir).is_ok() {
+        let tmp = data_dir.join(format!(".{WINDOW_STATE_FILE}.{}.tmp", std::process::id()));
+        if let Ok(body) = serde_json::to_vec_pretty(&state) {
+            if fs::write(&tmp, body).is_ok() {
+                let _ = fs::rename(&tmp, data_dir.join(WINDOW_STATE_FILE));
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

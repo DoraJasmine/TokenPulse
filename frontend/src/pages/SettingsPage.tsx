@@ -18,12 +18,15 @@ import {
 import { ProviderMark } from "../components/ProviderMark";
 import { SingleSelect } from "../components/FilterDropdown";
 import { IconCheck, IconPlus, IconRefresh, IconSearch, IconTrash } from "../components/Icons";
+import type { LayoutPreference } from "../lib/desktop";
 import { SyncSettingsPanel } from "../components/SyncSettingsPanel";
 import { KimiAndBridgePanel } from "../components/KimiAndBridgePanel";
 
 interface SettingsPageProps {
   devices: DeviceOptionMeta[];
   initialSection?: "general" | "sync";
+  layoutPreference?: LayoutPreference;
+  onLayoutPreferenceChange?: (next: LayoutPreference) => void;
   onPricingSaved: () => void;
 }
 
@@ -68,6 +71,8 @@ const SECTION_TABS: { id: SettingsSection; label: string }[] = [
 export function SettingsPage({
   devices,
   initialSection = "general",
+  layoutPreference = "auto",
+  onLayoutPreferenceChange,
   onPricingSaved,
 }: SettingsPageProps) {
   const [section, setSection] = useState<SettingsSection>(
@@ -428,6 +433,38 @@ export function SettingsPage({
             </div>
 
             <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {onLayoutPreferenceChange ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-secondary/25 px-3 py-2 sm:col-span-2">
+                  <div>
+                    <div className="text-xs font-medium text-foreground">界面布局模式</div>
+                    <div className="t-caption">
+                      桌面客户端默认使用左侧分组导航与自定义标题栏，浏览器默认使用顶栏；可随时手动切换
+                    </div>
+                  </div>
+                  <div className="inline-flex rounded-md border border-border/80 bg-background p-0.5 text-xs">
+                    {(
+                      [
+                        ["auto", "自动适配"],
+                        ["sidebar", "桌面侧边栏"],
+                        ["topbar", "Web 顶栏"],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => onLayoutPreferenceChange(val)}
+                        className={`rounded px-2.5 py-1 font-medium transition-colors ${
+                          layoutPreference === val
+                            ? "bg-primary text-primary-foreground"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
               <div className="flex flex-wrap items-center gap-2.5">
                 <label className="text-xs font-medium text-foreground" htmlFor="dm-fx-rate">
                   参考汇率（1 USD = CNY）

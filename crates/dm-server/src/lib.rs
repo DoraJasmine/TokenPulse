@@ -32,6 +32,7 @@ mod watcher;
 pub struct LocalServer {
     address: SocketAddrV4,
     data_dir: std::path::PathBuf,
+    usage: usage::UsageState,
     shutdown: CancellationToken,
     cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<usage::WorkerCommand>>,
     task: JoinHandle<io::Result<()>>,
@@ -72,7 +73,7 @@ impl LocalServer {
         let router = routes::router(
             address,
             shutdown.clone(),
-            usage,
+            usage.clone(),
             quota,
             sync,
             Arc::clone(&remote_node),
@@ -108,10 +109,57 @@ impl LocalServer {
         Ok(Self {
             address,
             data_dir,
+            usage,
             shutdown,
             cmd_tx,
             task,
         })
+    }
+
+    /// Return the resolved data directory used by this server instance.
+    #[must_use]
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.data_dir
+    }
+
+    /// Build a compact single-line tray tooltip summarizing today's usage.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn today_tray_tooltip(&self) -> String {
+        let query = self.usage.query();
+        let Ok(summary) = query.summary(&usage_query::UsageQuery {
+            range: Some("today".to_owned()),
+            device: Some("all".to_owned()),
+            ..usage_query::UsageQuery::default()
+        }) else {
+            return "DoraMonitor".to_owned();
+        };
+        let totals = summary.get("totals");
+        let tokens = totals
+            .and_then(|t| t.get("totalTokens"))
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0);
+        let cost_cny = totals
+            .and_then(|t| t.get("costCny"))
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0);
+        let app = app_settings::AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+        let fx = query
+            .current_pricing()
+            .map_or(6.67, |p| p.effective_fx_rate().max(0.01));
+        let cost_str = if app.currency.eq_ignore_ascii_case("USD") {
+            format!("${:.2}", cost_cny / fx)
+        } else {
+            format!("¥{cost_cny:.2}")
+        };
+        let tok_str = if tokens >= 1_000_000 {
+            format!("{:.1}M", (tokens as f64) / 1_000_000.0)
+        } else if tokens >= 1_000 {
+            format!("{:.1}K", (tokens as f64) / 1_000.0)
+        } else {
+            tokens.to_string()
+        };
+        format!("DoraMonitor · 今日 {cost_str} · {tok_str} tokens")
     }
 
     /// Return the browser URL for this server instance.

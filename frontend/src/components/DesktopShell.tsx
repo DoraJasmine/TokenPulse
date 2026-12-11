@@ -1,0 +1,602 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { AppTab, Currency, EventConnectionState, ThemeMode, UsageMeta } from "../types";
+import { fmtRelativeIso } from "../lib/format";
+import { useI18n } from "../lib/i18n";
+import {
+  desktopClose,
+  desktopIsMaximized,
+  desktopMinimize,
+  desktopStartDragging,
+  desktopToggleMaximize,
+  getDesktopPlatform,
+  getDesktopVersion,
+  isDesktopRuntime,
+} from "../lib/desktop";
+import { ProviderMark } from "./ProviderMark";
+import {
+  BrandMark,
+  IconBlocks,
+  IconChevronLeft,
+  IconChevronRight,
+  IconInsights,
+  IconMonitor,
+  IconMoon,
+  IconOverview,
+  IconRefresh,
+  IconSearch,
+  IconSessions,
+  IconSettings,
+  IconSun,
+} from "./Icons";
+
+interface DesktopShellProps {
+  activeTab: AppTab;
+  breadcrumbSub?: string | null;
+  onTabChange: (tab: AppTab) => void;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  onGoBack: () => void;
+  onGoForward: () => void;
+  sidebarCollapsed: boolean;
+  onToggleSidebar: () => void;
+  currency: Currency;
+  onToggleCurrency: () => void;
+  theme: ThemeMode;
+  onCycleTheme: () => void;
+  health: { status: "checking" } | { status: "ready"; pid: number } | { status: "unavailable" };
+  eventState: EventConnectionState;
+  meta: UsageMeta | null;
+  refreshing: boolean;
+  onRefresh: () => void;
+  onOpenCommandPalette: () => void;
+  children: ReactNode;
+}
+
+interface NavGroup {
+  label: string;
+  items: { id: AppTab; label: string; shortcut: string; icon: typeof IconOverview }[];
+}
+
+export function DesktopShell({
+  activeTab,
+  breadcrumbSub,
+  onTabChange,
+  canGoBack,
+  canGoForward,
+  onGoBack,
+  onGoForward,
+  sidebarCollapsed,
+  onToggleSidebar,
+  currency,
+  onToggleCurrency,
+  theme,
+  onCycleTheme,
+  health,
+  eventState,
+  meta,
+  refreshing,
+  onRefresh,
+  onOpenCommandPalette,
+  children,
+}: DesktopShellProps) {
+  const { lang, toggleLang, t } = useI18n();
+  const isDesktop = isDesktopRuntime();
+  const platform = getDesktopPlatform();
+  const version = getDesktopVersion();
+  const showWinControls = isDesktop && platform !== "macos";
+  const isMacDesktop = isDesktop && platform === "macos";
+
+  const [maximized, setMaximized] = useState(false);
+  const [statusOpen, setStatusOpen] = useState(false);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showWinControls) return undefined;
+    let active = true;
+    const syncMax = () => {
+      desktopIsMaximized()
+        .then((val) => {
+          if (active) setMaximized(val);
+        })
+        .catch(() => {});
+    };
+    syncMax();
+    window.addEventListener("resize", syncMax);
+    return () => {
+      active = false;
+      window.removeEventListener("resize", syncMax);
+    };
+  }, [showWinControls]);
+
+  useEffect(() => {
+    if (!statusOpen) return undefined;
+    const onPointerDown = (event: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
+        setStatusOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setStatusOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [statusOpen]);
+
+  const navGroups: NavGroup[] = [
+    {
+      label: lang === "en" ? "MONITOR" : "监控观测",
+      items: [
+        { id: "overview", label: t("nav_overview"), shortcut: "1", icon: IconOverview },
+        { id: "insights", label: t("nav_insights"), shortcut: "2", icon: IconInsights },
+        { id: "quota", label: t("nav_quota"), shortcut: "3", icon: IconMonitor },
+      ],
+    },
+    {
+      label: lang === "en" ? "ASSETS" : "资产与会话",
+      items: [
+        { id: "sessions", label: t("nav_sessions"), shortcut: "4", icon: IconSessions },
+        { id: "extensions", label: t("nav_extensions"), shortcut: "5", icon: IconBlocks },
+      ],
+    },
+    {
+      label: lang === "en" ? "SYSTEM" : "系统",
+      items: [{ id: "settings", label: t("nav_settings"), shortcut: "6", icon: IconSettings }],
+    },
+  ];
+
+  const activeNavLabel =
+    navGroups.flatMap((g) => g.items).find((item) => item.id === activeTab)?.label ??
+    t("nav_overview");
+
+  const statusBadge: Record<string, { label: string; dot: string }> = {
+    ready: { label: t("status_ready"), dot: "bg-success" },
+    "read-only": { label: t("status_readonly"), dot: "bg-primary" },
+    unavailable: { label: t("status_unavailable"), dot: "bg-muted-foreground/40" },
+    pending: { label: t("status_pending"), dot: "bg-warning" },
+    error: { label: t("status_error"), dot: "bg-destructive" },
+  };
+
+  const errorTools = (meta?.tools ?? []).filter((tool) => tool.status === "error");
+  const liveDotClass =
+    health.status === "unavailable" || errorTools.length > 0
+      ? "bg-destructive"
+      : eventState === "connected"
+        ? "bg-success"
+        : "bg-warning";
+
+  const deviceCount = meta?.devices?.length ?? 1;
+
+  const handleTitlebarMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isDesktop || e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, input, a, [data-no-drag='true']")) return;
+    if (e.detail === 2) {
+      desktopToggleMaximize()
+        .then(setMaximized)
+        .catch(() => {});
+    } else {
+      desktopStartDragging();
+    }
+  };
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground select-none">
+      {/* Zone 1: Integrated Custom Titlebar (38px) */}
+      <header
+        data-tauri-drag-region
+        onMouseDown={handleTitlebarMouseDown}
+        className="flex h-[38px] shrink-0 items-center justify-between border-b border-border/70 bg-card/75 backdrop-blur-md"
+      >
+        <div
+          className={`flex min-w-0 items-center gap-1.5 ${isMacDesktop ? "pl-[76px]" : "pl-2.5"}`}
+        >
+          <button
+            type="button"
+            onClick={onToggleSidebar}
+            title={sidebarCollapsed ? "展开侧边栏 (Ctrl+B)" : "折叠侧边栏 (Ctrl+B)"}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect
+                x="1.5"
+                y="2.5"
+                width="13"
+                height="11"
+                rx="2"
+                stroke="currentColor"
+                strokeWidth="1.3"
+              />
+              <path d="M5.5 2.5v11" stroke="currentColor" strokeWidth="1.3" />
+            </svg>
+          </button>
+
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              disabled={!canGoBack}
+              onClick={onGoBack}
+              title="后退 (Alt+←)"
+              className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-30"
+            >
+              <IconChevronLeft size={13} />
+            </button>
+            <button
+              type="button"
+              disabled={!canGoForward}
+              onClick={onGoForward}
+              title="前进 (Alt+→)"
+              className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-30"
+            >
+              <IconChevronRight size={13} />
+            </button>
+          </div>
+
+          <div className="ml-1 flex min-w-0 items-center gap-1.5 text-xs">
+            <span className="font-semibold tracking-tight text-foreground">DoraMonitor</span>
+            <span className="text-muted-foreground/50">/</span>
+            <span className="truncate font-medium text-muted-foreground">{activeNavLabel}</span>
+            {breadcrumbSub ? (
+              <>
+                <span className="text-muted-foreground/50">/</span>
+                <span className="max-w-[200px] truncate text-foreground/85">{breadcrumbSub}</span>
+              </>
+            ) : null}
+            {meta?.readOnly ? (
+              <span className="ml-1 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                {t("readonly")}
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Center Command Palette Pill */}
+        <button
+          type="button"
+          onClick={onOpenCommandPalette}
+          title={`${t("command_palette")} (Ctrl+K)`}
+          className="hidden h-[26px] w-64 items-center justify-between rounded-md border border-border/80 bg-background/70 px-2.5 text-[11px] text-muted-foreground transition-colors hover:border-primary/40 hover:bg-secondary/70 hover:text-foreground md:flex lg:w-80"
+        >
+          <span className="inline-flex items-center gap-1.5 truncate">
+            <IconSearch size={12} />
+            <span className="truncate">搜索页面、工具或快捷命令...</span>
+          </span>
+          <kbd className="rounded border border-border/70 bg-card px-1 py-0.5 font-mono text-[10px]">
+            {platform === "macos" ? "⌘K" : "Ctrl K"}
+          </kbd>
+        </button>
+
+        {/* Right: Quick refresh + Windows/Linux native window controls */}
+        <div className="flex h-full items-center">
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            title={`${t("command_palette")} (Ctrl+K)`}
+            className="mr-1 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground md:hidden"
+          >
+            <IconSearch size={13} />
+          </button>
+
+          <button
+            type="button"
+            disabled={refreshing || Boolean(meta?.readOnly)}
+            onClick={onRefresh}
+            title={refreshing ? t("rescanning") : `${t("rescan_now")} (Ctrl+R)`}
+            className="mr-1.5 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-40"
+          >
+            <IconRefresh size={13} className={refreshing ? "icon-spin text-primary" : ""} />
+          </button>
+
+          {showWinControls ? (
+            <div className="flex h-full items-stretch">
+              <button
+                type="button"
+                aria-label="Minimize"
+                onClick={desktopMinimize}
+                className="inline-flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              >
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <path d="M1 5.5h8" stroke="currentColor" strokeWidth="1.2" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                aria-label={maximized ? "Restore" : "Maximize"}
+                onClick={() => {
+                  desktopToggleMaximize()
+                    .then(setMaximized)
+                    .catch(() => {});
+                }}
+                className="inline-flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              >
+                {maximized ? (
+                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                    <rect
+                      x="1.5"
+                      y="3"
+                      width="5.5"
+                      height="5.5"
+                      stroke="currentColor"
+                      strokeWidth="1.1"
+                    />
+                    <path
+                      d="M3 3V1.5h5.5V7H7"
+                      stroke="currentColor"
+                      strokeWidth="1.1"
+                    />
+                  </svg>
+                ) : (
+                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                    <rect
+                      x="1.5"
+                      y="1.5"
+                      width="7"
+                      height="7"
+                      stroke="currentColor"
+                      strokeWidth="1.1"
+                    />
+                  </svg>
+                )}
+              </button>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={desktopClose}
+                className="inline-flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
+              >
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <path
+                    d="M2 2l6 6M8 2l-6 6"
+                    stroke="currentColor"
+                    strokeWidth="1.2"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </header>
+
+      {/* Middle Area: Zone 2 (Left Sidebar) + Zone 3 (Main Viewport) */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Zone 2: Collapsible Grouped Sidebar */}
+        <aside
+          className={`flex shrink-0 flex-col border-r border-border/70 bg-card/45 transition-[width] duration-150 ${
+            sidebarCollapsed ? "w-[56px]" : "w-[216px]"
+          }`}
+        >
+          <div className="flex items-center gap-2.5 px-3.5 pt-3 pb-2">
+            <BrandMark size={22} />
+            {!sidebarCollapsed ? (
+              <div className="min-w-0">
+                <div className="truncate text-xs font-semibold tracking-tight text-foreground">
+                  DoraMonitor
+                </div>
+                <div className="truncate text-[10px] text-muted-foreground">
+                  {deviceCount > 1 ? `${deviceCount} 台设备已汇总` : "本机观测工作台"}
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          <nav aria-label="Main navigation" className="flex-1 space-y-4 overflow-y-auto px-2 py-2">
+            {navGroups.map((group) => (
+              <div key={group.label} className="space-y-0.5">
+                {!sidebarCollapsed ? (
+                  <div className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-muted-foreground/75 uppercase">
+                    {group.label}
+                  </div>
+                ) : (
+                  <div className="mx-2 my-1 border-t border-border/50" />
+                )}
+                {group.items.map(({ id, label, shortcut, icon: Icon }) => {
+                  const active = activeTab === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => onTabChange(id)}
+                      title={sidebarCollapsed ? `${label} (Ctrl+${shortcut})` : undefined}
+                      className={`group relative flex w-full items-center rounded-md text-xs transition-colors ${
+                        sidebarCollapsed
+                          ? "justify-center px-0 py-2"
+                          : "justify-between px-2.5 py-1.5"
+                      } ${
+                        active
+                          ? "bg-primary/12 font-semibold text-foreground"
+                          : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
+                      }`}
+                    >
+                      {active ? (
+                        <span className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r bg-primary" />
+                      ) : null}
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <Icon
+                          size={15}
+                          className={active ? "text-primary" : "text-muted-foreground group-hover:text-foreground"}
+                        />
+                        {!sidebarCollapsed ? <span className="truncate">{label}</span> : null}
+                      </span>
+                      {!sidebarCollapsed ? (
+                        <span className="font-mono text-[10px] text-muted-foreground/60 opacity-0 transition-opacity group-hover:opacity-100">
+                          ^{shortcut}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </nav>
+
+          {/* Compact sidebar bottom summary */}
+          <div className="border-t border-border/60 p-2">
+            <button
+              type="button"
+              onClick={() => onTabChange("settings")}
+              title={sidebarCollapsed ? "设备与同步状态" : undefined}
+              className={`flex w-full items-center gap-2 rounded-md bg-secondary/45 px-2 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground ${
+                sidebarCollapsed ? "justify-center" : ""
+              }`}
+            >
+              <span className={`h-2 w-2 shrink-0 rounded-full ${liveDotClass}`} />
+              {!sidebarCollapsed ? (
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium text-foreground/90">
+                    {errorTools.length > 0
+                      ? `${errorTools.length} 个数据源异常`
+                      : `${(meta?.tools ?? []).filter((x) => x.status === "ready").length} 个工具就绪`}
+                  </div>
+                  <div className="truncate text-[10px] text-muted-foreground">
+                    {fmtRelativeIso(meta?.scannedAt)}
+                  </div>
+                </div>
+              ) : null}
+            </button>
+          </div>
+        </aside>
+
+        {/* Zone 3: Independent Scrollable Main Viewport */}
+        <main className="min-w-0 flex-1 overflow-y-auto select-text">
+          <div className="mx-auto w-full max-w-[1680px] px-5 py-4">{children}</div>
+        </main>
+      </div>
+
+      {/* Zone 4: Compact Bottom Status Bar (26px) */}
+      <footer className="flex h-[26px] shrink-0 items-center justify-between border-t border-border/70 bg-card/70 px-3 text-[11px] text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-3">
+          {/* Upward Service & Device Diagnostics Popover */}
+          <div ref={popoverRef} className="relative">
+            <button
+              type="button"
+              aria-expanded={statusOpen}
+              onClick={() => setStatusOpen((prev) => !prev)}
+              className="inline-flex h-[22px] items-center gap-1.5 rounded px-1.5 transition-colors hover:bg-secondary hover:text-foreground"
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${liveDotClass}`} />
+              <span className="truncate">
+                {errorTools.length > 0
+                  ? `${errorTools.length} ${t("sources_error_suffix")}`
+                  : eventState === "connected"
+                    ? `${t("live")} · ${fmtRelativeIso(meta?.scannedAt)}`
+                    : eventState === "reconnecting"
+                      ? t("reconnecting")
+                      : t("connecting")}
+              </span>
+            </button>
+
+            {statusOpen ? (
+              <div className="absolute bottom-7 left-0 z-50 w-88 max-w-[92vw] rounded-lg border border-border bg-card p-3.5 text-xs shadow-panel select-text">
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <span className="font-semibold text-foreground">{t("service_status")}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="num text-[11px] text-muted-foreground">
+                      {health.status === "ready" ? `PID ${health.pid}` : health.status}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={refreshing || Boolean(meta?.readOnly)}
+                      onClick={onRefresh}
+                      className="inline-flex items-center gap-1 rounded border border-border/80 bg-secondary/50 px-2 py-0.5 text-[11px] text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
+                    >
+                      <IconRefresh size={11} className={refreshing ? "icon-spin text-primary" : ""} />
+                      <span>{refreshing ? t("rescanning") : t("rescan_now")}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <dl className="mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-md bg-secondary/50 p-2.5 text-[11px]">
+                  <dt className="text-muted-foreground">{t("service_url")}</dt>
+                  <dd className="truncate text-right font-mono text-foreground">
+                    {window.location.origin}
+                  </dd>
+                  <dt className="text-muted-foreground">{t("live_channel")}</dt>
+                  <dd className="text-right text-foreground">
+                    {eventState === "connected"
+                      ? t("sse_connected")
+                      : eventState === "reconnecting"
+                        ? t("reconnecting")
+                        : t("connecting")}
+                  </dd>
+                  <dt className="text-muted-foreground">{t("last_scan")}</dt>
+                  <dd className="text-right text-foreground">{fmtRelativeIso(meta?.scannedAt)}</dd>
+                </dl>
+
+                {(meta?.tools?.length ?? 0) > 0 ? (
+                  <div className="max-h-48 space-y-1 overflow-y-auto rounded-md border border-border/60 bg-secondary/20 p-2">
+                    {(meta?.tools ?? []).map((tool) => {
+                      const badge = statusBadge[tool.status] ?? {
+                        label: tool.status,
+                        dot: "bg-muted-foreground/40",
+                      };
+                      return (
+                        <div
+                          key={tool.id}
+                          className="flex items-center justify-between gap-2 text-[11px]"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <ProviderMark tool={tool.id} label={tool.label} size={13} />
+                            <span className="truncate text-foreground">{tool.label}</span>
+                          </div>
+                          <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground">
+                            <span className={`h-1.5 w-1.5 rounded-full ${badge.dot}`} />
+                            {badge.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          <span className="hidden text-muted-foreground/70 sm:inline num">
+            1 USD = {(meta?.fxRate ?? 6.67).toFixed(2)} CNY
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onToggleCurrency}
+            title={lang === "en" ? "Switch currency" : "切换币种"}
+            className="h-[20px] rounded px-1.5 font-mono text-[10px] font-medium hover:bg-secondary hover:text-foreground"
+          >
+            {currency}
+          </button>
+          <button
+            type="button"
+            onClick={toggleLang}
+            title={lang === "en" ? "Switch language" : "切换语言"}
+            className="h-[20px] rounded px-1.5 text-[10px] font-medium hover:bg-secondary hover:text-foreground"
+          >
+            {lang === "zh-CN" ? "中" : "EN"}
+          </button>
+          <button
+            type="button"
+            onClick={onCycleTheme}
+            title={t("cycle_theme")}
+            className="inline-flex h-[20px] items-center gap-1 rounded px-1.5 text-[10px] hover:bg-secondary hover:text-foreground"
+          >
+            {theme === "dark" ? (
+              <IconMoon size={11} />
+            ) : theme === "light" ? (
+              <IconSun size={11} />
+            ) : (
+              <IconMonitor size={11} />
+            )}
+            <span className="hidden sm:inline">{theme}</span>
+          </button>
+          <span className="ml-1 hidden font-mono text-[10px] text-muted-foreground/65 sm:inline">
+            v{version}
+          </span>
+        </div>
+      </footer>
+    </div>
+  );
+}

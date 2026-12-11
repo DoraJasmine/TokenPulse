@@ -15,7 +15,18 @@ import {
   type AppRoute,
   type SharedQueryScope,
 } from "./lib/routing";
+import {
+  desktopSetTitle,
+  isDesktopRuntime,
+  loadLayoutPreference,
+  loadSidebarCollapsed,
+  resolveShellMode,
+  saveLayoutPreference,
+  saveSidebarCollapsed,
+  type LayoutPreference,
+} from "./lib/desktop";
 import { ShellHeader } from "./components/ShellHeader";
+import { DesktopShell } from "./components/DesktopShell";
 import { FilterDropdown } from "./components/FilterDropdown";
 import { CommandPalette } from "./components/CommandPalette";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
@@ -51,6 +62,11 @@ export function App() {
   const initial = initialStateRef.current;
 
   const [route, setRoute] = useState<AppRoute>(initial.route);
+  const [navHistory, setNavHistory] = useState<AppRoute[]>([initial.route]);
+  const [navIndex, setNavIndex] = useState(0);
+  const [layoutPref, setLayoutPref] = useState<LayoutPreference>(loadLayoutPreference);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(loadSidebarCollapsed);
+  const shellMode = resolveShellMode(layoutPref);
   const [queryScope, setQueryScope] = useState<SharedQueryScope>(initial.scope);
   const [currency, setCurrency] = useState<Currency>(readInitialCurrency);
   const { theme, cycleTheme } = useTheme();
@@ -133,18 +149,6 @@ export function App() {
     };
   }, []);
 
-  // Global Ctrl+K / Cmd+K shortcut for Command Palette
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setPaletteOpen((prev) => !prev);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
   const toggleCurrency = useCallback(() => {
     setCurrency((prev) => {
       const next: Currency = prev === "CNY" ? "USD" : "CNY";
@@ -177,15 +181,77 @@ export function App() {
       });
   }, [refreshing, meta?.readOnly]);
 
-  const handleInspectRequests = useCallback((patch: Partial<UsageFilterParams>) => {
-    setInsightsDrilldown(patch);
-    setRoute({ tab: "insights", sessionDetail: null });
+  const navigateRoute = useCallback((next: AppRoute) => {
+    setRoute(next);
+    setNavHistory((prev) => {
+      const sliced = prev.slice(0, navIndex + 1);
+      const last = sliced[sliced.length - 1];
+      if (
+        last &&
+        last.tab === next.tab &&
+        last.sessionDetail?.sessionId === next.sessionDetail?.sessionId &&
+        last.extensionsSection === next.extensionsSection &&
+        last.settingsSection === next.settingsSection
+      ) {
+        return sliced;
+      }
+      const appended = [...sliced, next].slice(-50);
+      setNavIndex(appended.length - 1);
+      return appended;
+    });
+  }, [navIndex]);
+
+  const canGoBack = navIndex > 0;
+  const canGoForward = navIndex < navHistory.length - 1;
+
+  const handleGoBack = useCallback(() => {
+    if (navIndex <= 0) return;
+    const targetIdx = navIndex - 1;
+    const target = navHistory[targetIdx];
+    if (target) {
+      setNavIndex(targetIdx);
+      setRoute(target);
+    }
+  }, [navHistory, navIndex]);
+
+  const handleGoForward = useCallback(() => {
+    if (navIndex >= navHistory.length - 1) return;
+    const targetIdx = navIndex + 1;
+    const target = navHistory[targetIdx];
+    if (target) {
+      setNavIndex(targetIdx);
+      setRoute(target);
+    }
+  }, [navHistory, navIndex]);
+
+  const handleLayoutPrefChange = useCallback((next: LayoutPreference) => {
+    setLayoutPref(next);
+    saveLayoutPreference(next);
   }, []);
 
-  const handleOpenInsightsDay = useCallback((date: string) => {
-    setInsightsDay(date);
-    setRoute({ tab: "insights", sessionDetail: null });
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      saveSidebarCollapsed(next);
+      return next;
+    });
   }, []);
+
+  const handleInspectRequests = useCallback(
+    (patch: Partial<UsageFilterParams>) => {
+      setInsightsDrilldown(patch);
+      navigateRoute({ tab: "insights", sessionDetail: null });
+    },
+    [navigateRoute],
+  );
+
+  const handleOpenInsightsDay = useCallback(
+    (date: string) => {
+      setInsightsDay(date);
+      navigateRoute({ tab: "insights", sessionDetail: null });
+    },
+    [navigateRoute],
+  );
 
   const handleTabChange = useCallback(
     (
@@ -195,15 +261,131 @@ export function App() {
         settingsSection?: "general" | "sync";
       },
     ) => {
-      setRoute({
+      navigateRoute({
         tab: next,
         sessionDetail: null,
         extensionsSection: extra?.extensionsSection,
         settingsSection: extra?.settingsSection,
       });
     },
-    [],
+    [navigateRoute],
   );
+
+  // Global desktop & web keyboard shortcuts + Tauri tray navigation + WebView hygiene
+  useEffect(() => {
+    const TAB_KEYS: Record<string, AppTab> = {
+      "1": "overview",
+      "2": "insights",
+      "3": "quota",
+      "4": "sessions",
+      "5": "extensions",
+      "6": "settings",
+    };
+    const isEditable = (el: EventTarget | null) => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      if (mod && key === "k") {
+        event.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (mod && key === "b" && !isEditable(event.target)) {
+        event.preventDefault();
+        handleToggleSidebar();
+        return;
+      }
+      if (mod && key === ",") {
+        event.preventDefault();
+        handleTabChange("settings");
+        return;
+      }
+      if (mod && !event.shiftKey && !event.altKey && TAB_KEYS[key] && !isEditable(event.target)) {
+        event.preventDefault();
+        handleTabChange(TAB_KEYS[key]);
+        return;
+      }
+      if (event.altKey && event.key === "ArrowLeft") {
+        event.preventDefault();
+        handleGoBack();
+        return;
+      }
+      if (event.altKey && event.key === "ArrowRight") {
+        event.preventDefault();
+        handleGoForward();
+        return;
+      }
+      if (isDesktopRuntime() && ((mod && !event.shiftKey && key === "r") || event.key === "F5")) {
+        event.preventDefault();
+        handleRefresh();
+      }
+    };
+    const onMouseUp = (event: MouseEvent) => {
+      if (event.button === 3) {
+        event.preventDefault();
+        handleGoBack();
+      } else if (event.button === 4) {
+        event.preventDefault();
+        handleGoForward();
+      }
+    };
+    const onTrayNavigate = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      if (
+        detail === "overview" ||
+        detail === "insights" ||
+        detail === "quota" ||
+        detail === "sessions" ||
+        detail === "extensions" ||
+        detail === "settings"
+      ) {
+        handleTabChange(detail);
+      }
+    };
+    const preventFileDrop = (event: DragEvent) => {
+      if (event.dataTransfer?.types?.includes("Files")) {
+        event.preventDefault();
+      }
+    };
+    const onContextMenu = (event: MouseEvent) => {
+      if (!isDesktopRuntime()) return;
+      if (isEditable(event.target)) return;
+      const sel = window.getSelection()?.toString();
+      if (sel && sel.length > 0) return;
+      event.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("dm:navigate", onTrayNavigate);
+    window.addEventListener("dragover", preventFileDrop);
+    window.addEventListener("drop", preventFileDrop);
+    window.addEventListener("contextmenu", onContextMenu);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("dm:navigate", onTrayNavigate);
+      window.removeEventListener("dragover", preventFileDrop);
+      window.removeEventListener("drop", preventFileDrop);
+      window.removeEventListener("contextmenu", onContextMenu);
+    };
+  }, [handleGoBack, handleGoForward, handleRefresh, handleTabChange, handleToggleSidebar]);
+
+  // Keep native desktop window title synced with active module
+  useEffect(() => {
+    const labelMap: Record<AppTab, string> = {
+      overview: t("nav_overview"),
+      insights: t("nav_insights"),
+      quota: t("nav_quota"),
+      sessions: t("nav_sessions"),
+      extensions: t("nav_extensions"),
+      settings: t("nav_settings"),
+    };
+    desktopSetTitle(`DoraMonitor — ${labelMap[route.tab]}`);
+  }, [route.tab, t]);
 
   // Sync browser URL cleanly with non-secret route & query scope
   useEffect(() => {
@@ -251,6 +433,148 @@ export function App() {
 
   const fxRate = meta?.fxRate && meta.fxRate > 0 ? meta.fxRate : 6.67;
 
+  const pageBody = (
+    <>
+      {health.status === "unavailable" ? (
+        <div className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+          {t("service_unavailable_banner")}
+        </div>
+      ) : null}
+
+      {metaError ? (
+        <div className="mb-4 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-xs text-warning">
+          {t("meta_error_prefix")}
+          {metaError}
+        </div>
+      ) : null}
+
+      <PageErrorBoundary resetKey={`${route.tab}:${route.sessionDetail?.sessionId ?? ""}`}>
+        {route.tab === "overview" ? (
+          <OverviewPage
+            meta={meta}
+            currency={currency}
+            fxRate={fxRate}
+            revision={effectiveRevision}
+            device={device}
+            devicePicker={devicePicker}
+            queryScope={queryScope}
+            onUpdateScope={updateQueryScope}
+            onCopyFilterLink={handleCopyFilterLink}
+            linkCopied={linkCopied}
+            onInspectRequests={handleInspectRequests}
+            onOpenInsightsDay={handleOpenInsightsDay}
+            onOpenQuota={() => handleTabChange("quota")}
+          />
+        ) : route.tab === "insights" ? (
+          <InsightsPage
+            meta={meta}
+            currency={currency}
+            fxRate={fxRate}
+            revision={effectiveRevision}
+            device={device}
+            devicePicker={devicePicker}
+            queryScope={queryScope}
+            onUpdateScope={updateQueryScope}
+            onCopyFilterLink={handleCopyFilterLink}
+            linkCopied={linkCopied}
+            initialDay={insightsDay}
+            initialDrilldown={insightsDrilldown}
+            onClearInitialDay={() => setInsightsDay(null)}
+            onClearDrilldown={() => setInsightsDrilldown(null)}
+            onUiSettingsChanged={() => setPricingTick((n) => n + 1)}
+            onOpenQuota={() => handleTabChange("quota")}
+          />
+        ) : route.tab === "quota" ? (
+          <QuotaPage currency={currency} fxRate={fxRate} readOnly={Boolean(meta?.readOnly)} />
+        ) : route.tab === "sessions" ? (
+          <SessionsPage
+            meta={meta}
+            currency={currency}
+            fxRate={fxRate}
+            revision={effectiveRevision}
+            readOnly={Boolean(meta?.readOnly)}
+            activeDetail={route.sessionDetail}
+            onOpenDetail={(detail) =>
+              navigateRoute({ tab: "sessions", sessionDetail: detail })
+            }
+            onCloseDetail={() => navigateRoute({ tab: "sessions", sessionDetail: null })}
+            onInspectRequests={handleInspectRequests}
+            onSessionsMutated={() => setPricingTick((n) => n + 1)}
+          />
+        ) : route.tab === "extensions" ? (
+          <ExtensionsPage
+            readOnly={Boolean(meta?.readOnly)}
+            initialSection={route.extensionsSection ?? "mcp"}
+            onSectionChange={(section) =>
+              setRoute((prev) => ({ ...prev, extensionsSection: section }))
+            }
+          />
+        ) : (
+          <SettingsPage
+            devices={meta?.devices ?? []}
+            initialSection={route.settingsSection ?? "general"}
+            layoutPreference={layoutPref}
+            onLayoutPreferenceChange={handleLayoutPrefChange}
+            onPricingSaved={() => setPricingTick((n) => n + 1)}
+          />
+        )}
+      </PageErrorBoundary>
+    </>
+  );
+
+  const commandPalette = (
+    <CommandPalette
+      open={paletteOpen}
+      onClose={() => setPaletteOpen(false)}
+      meta={meta}
+      onNavigate={handleTabChange}
+      onFilterTool={(toolId) => {
+        updateQueryScope({ tools: [toolId] });
+        if (route.tab !== "overview" && route.tab !== "insights") {
+          navigateRoute({ tab: "insights", sessionDetail: null });
+        }
+      }}
+      onRefresh={handleRefresh}
+      onCopyFilterLink={handleCopyFilterLink}
+      onToggleCurrency={toggleCurrency}
+      onCycleTheme={cycleTheme}
+      onToggleLang={toggleLang}
+    />
+  );
+
+  if (shellMode === "sidebar") {
+    return (
+      <>
+        <DesktopShell
+          activeTab={route.tab}
+          breadcrumbSub={
+            route.sessionDetail?.item?.title || route.sessionDetail?.sessionId || null
+          }
+          onTabChange={handleTabChange}
+          canGoBack={canGoBack}
+          canGoForward={canGoForward}
+          onGoBack={handleGoBack}
+          onGoForward={handleGoForward}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={handleToggleSidebar}
+          currency={currency}
+          onToggleCurrency={toggleCurrency}
+          theme={theme}
+          onCycleTheme={cycleTheme}
+          health={health}
+          eventState={eventState}
+          meta={meta}
+          refreshing={refreshing}
+          onRefresh={handleRefresh}
+          onOpenCommandPalette={() => setPaletteOpen(true)}
+        >
+          {pageBody}
+        </DesktopShell>
+        {commandPalette}
+      </>
+    );
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
       <ShellHeader
@@ -268,108 +592,9 @@ export function App() {
         onOpenCommandPalette={() => setPaletteOpen(true)}
       />
 
-      <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 sm:px-6">
-        {health.status === "unavailable" ? (
-          <div className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
-            {t("service_unavailable_banner")}
-          </div>
-        ) : null}
+      <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 sm:px-6">{pageBody}</main>
 
-        {metaError ? (
-          <div className="mb-4 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-xs text-warning">
-            {t("meta_error_prefix")}
-            {metaError}
-          </div>
-        ) : null}
-
-        <PageErrorBoundary resetKey={`${route.tab}:${route.sessionDetail?.sessionId ?? ""}`}>
-          {route.tab === "overview" ? (
-            <OverviewPage
-              meta={meta}
-              currency={currency}
-              fxRate={fxRate}
-              revision={effectiveRevision}
-              device={device}
-              devicePicker={devicePicker}
-              queryScope={queryScope}
-              onUpdateScope={updateQueryScope}
-              onCopyFilterLink={handleCopyFilterLink}
-              linkCopied={linkCopied}
-              onInspectRequests={handleInspectRequests}
-              onOpenInsightsDay={handleOpenInsightsDay}
-              onOpenQuota={() => handleTabChange("quota")}
-            />
-          ) : route.tab === "insights" ? (
-            <InsightsPage
-              meta={meta}
-              currency={currency}
-              fxRate={fxRate}
-              revision={effectiveRevision}
-              device={device}
-              devicePicker={devicePicker}
-              queryScope={queryScope}
-              onUpdateScope={updateQueryScope}
-              onCopyFilterLink={handleCopyFilterLink}
-              linkCopied={linkCopied}
-              initialDay={insightsDay}
-              initialDrilldown={insightsDrilldown}
-              onClearInitialDay={() => setInsightsDay(null)}
-              onClearDrilldown={() => setInsightsDrilldown(null)}
-              onUiSettingsChanged={() => setPricingTick((n) => n + 1)}
-              onOpenQuota={() => handleTabChange("quota")}
-            />
-          ) : route.tab === "quota" ? (
-            <QuotaPage currency={currency} fxRate={fxRate} readOnly={Boolean(meta?.readOnly)} />
-          ) : route.tab === "sessions" ? (
-            <SessionsPage
-              meta={meta}
-              currency={currency}
-              fxRate={fxRate}
-              revision={effectiveRevision}
-              readOnly={Boolean(meta?.readOnly)}
-              activeDetail={route.sessionDetail}
-              onOpenDetail={(detail) =>
-                setRoute({ tab: "sessions", sessionDetail: detail })
-              }
-              onCloseDetail={() => setRoute({ tab: "sessions", sessionDetail: null })}
-              onInspectRequests={handleInspectRequests}
-              onSessionsMutated={() => setPricingTick((n) => n + 1)}
-            />
-          ) : route.tab === "extensions" ? (
-            <ExtensionsPage
-              readOnly={Boolean(meta?.readOnly)}
-              initialSection={route.extensionsSection ?? "mcp"}
-              onSectionChange={(section) =>
-                setRoute((prev) => ({ ...prev, extensionsSection: section }))
-              }
-            />
-          ) : (
-            <SettingsPage
-              devices={meta?.devices ?? []}
-              initialSection={route.settingsSection ?? "general"}
-              onPricingSaved={() => setPricingTick((n) => n + 1)}
-            />
-          )}
-        </PageErrorBoundary>
-      </main>
-
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        meta={meta}
-        onNavigate={handleTabChange}
-        onFilterTool={(toolId) => {
-          updateQueryScope({ tools: [toolId] });
-          if (route.tab !== "overview" && route.tab !== "insights") {
-            setRoute({ tab: "insights", sessionDetail: null });
-          }
-        }}
-        onRefresh={handleRefresh}
-        onCopyFilterLink={handleCopyFilterLink}
-        onToggleCurrency={toggleCurrency}
-        onCycleTheme={cycleTheme}
-        onToggleLang={toggleLang}
-      />
+      {commandPalette}
     </div>
   );
 }

@@ -2,13 +2,17 @@
 
 mod autostart;
 mod single_instance;
+mod window_state;
 
+use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use dm_server::LocalServer;
+use dm_server::ops::{self, WindowState};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
@@ -17,11 +21,35 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, a
 const APP_TITLE: &str = "DoraMonitor";
 const TRAY_ID: &str = "doramonitor-tray";
 
+fn desktop_platform() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "windows"
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        "linux"
+    }
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+    }
+}
+
+fn navigate_window(app: &AppHandle, path: &str) {
+    show_main_window(app);
+    if let Some(window) = app.get_webview_window("main") {
+        let script =
+            format!("window.dispatchEvent(new CustomEvent('dm:navigate',{{detail:{path:?}}}));");
+        let _ = window.eval(&script);
     }
 }
 
@@ -45,13 +73,19 @@ fn open_in_browser(url: &str) {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn setup_tray(
     app: &AppHandle,
     server_url: String,
-    server_handle: Arc<std::sync::Mutex<Option<LocalServer>>>,
+    server_handle: Arc<Mutex<Option<LocalServer>>>,
     quitting: Arc<AtomicBool>,
+    pending_bounds: Arc<Mutex<Option<WindowState>>>,
+    data_dir: PathBuf,
 ) -> tauri::Result<()> {
     let show_item = MenuItemBuilder::with_id("show", "显示主窗口").build(app)?;
+    let overview_item = MenuItemBuilder::with_id("nav_overview", "总览").build(app)?;
+    let quota_item = MenuItemBuilder::with_id("nav_quota", "额度监控").build(app)?;
+    let sessions_item = MenuItemBuilder::with_id("nav_sessions", "会话历史").build(app)?;
     let refresh_item = MenuItemBuilder::with_id("refresh", "立即刷新用量").build(app)?;
     let open_web_item = MenuItemBuilder::with_id("open_web", "在浏览器中打开").build(app)?;
     let autostart_label = if autostart::is_enabled() {
@@ -64,6 +98,11 @@ fn setup_tray(
 
     let menu = MenuBuilder::new(app)
         .item(&show_item)
+        .separator()
+        .item(&overview_item)
+        .item(&quota_item)
+        .item(&sessions_item)
+        .separator()
         .item(&refresh_item)
         .item(&open_web_item)
         .item(&autostart_item)
@@ -72,6 +111,8 @@ fn setup_tray(
         .build()?;
 
     let autostart_handle = autostart_item.clone();
+    let tooltip_server = Arc::clone(&server_handle);
+    let tooltip_quitting = Arc::clone(&quitting);
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(APP_TITLE)
@@ -79,6 +120,9 @@ fn setup_tray(
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
+            "nav_overview" => navigate_window(app, "overview"),
+            "nav_quota" => navigate_window(app, "quota"),
+            "nav_sessions" => navigate_window(app, "sessions"),
             "refresh" => {
                 if let Ok(guard) = server_handle.lock() {
                     if let Some(server) = guard.as_ref() {
@@ -98,6 +142,11 @@ fn setup_tray(
                 }
             }
             "quit" => {
+                if let Ok(guard) = pending_bounds.lock() {
+                    if let Some(st) = *guard {
+                        ops::write_window_state(&data_dir, st);
+                    }
+                }
                 quitting.store(true, Ordering::SeqCst);
                 app.exit(0);
             }
@@ -126,10 +175,38 @@ fn setup_tray(
     if let Some(icon) = app.default_window_icon().cloned() {
         builder = builder.icon(icon);
     }
-    builder.build(app)?;
+    let tray = builder.build(app)?;
+
+    // Periodically refresh dynamic tray tooltip with today's cost & token count.
+    std::thread::spawn(move || {
+        let mut first = true;
+        loop {
+            if !first {
+                for _ in 0..30 {
+                    if tooltip_quitting.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+            first = false;
+            if tooltip_quitting.load(Ordering::SeqCst) {
+                break;
+            }
+            let tip = tooltip_server
+                .lock()
+                .ok()
+                .and_then(|guard| guard.as_ref().map(LocalServer::today_tray_tooltip));
+            if let Some(text) = tip {
+                let _ = tray.set_tooltip(Some(&text));
+            }
+        }
+    });
+
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 fn main() -> Result<()> {
     let Some(_instance_guard) = single_instance::acquire(APP_TITLE) else {
         return Ok(());
@@ -138,37 +215,92 @@ fn main() -> Result<()> {
     let server = async_runtime::block_on(LocalServer::start(0))
         .context("could not start the desktop HTTP server")?;
     let server_url = server.url();
+    let data_dir = server.data_dir().to_path_buf();
     let url: tauri::Url = server_url.parse().context("invalid local server URL")?;
     let origin = url.origin();
-    let server_slot = Arc::new(std::sync::Mutex::new(Some(server)));
+    let server_slot = Arc::new(Mutex::new(Some(server)));
     let quitting = Arc::new(AtomicBool::new(false));
+    let pending_bounds: Arc<Mutex<Option<WindowState>>> = Arc::new(Mutex::new(None));
 
     let tray_server = Arc::clone(&server_slot);
     let tray_quitting = Arc::clone(&quitting);
+    let tray_bounds = Arc::clone(&pending_bounds);
+    let tray_data_dir = data_dir.clone();
     let close_quitting = Arc::clone(&quitting);
+    let close_bounds = Arc::clone(&pending_bounds);
+    let close_data_dir = data_dir.clone();
     let tray_url = server_url;
+
+    let init_script = format!(
+        "window.__DM_DESKTOP__ = {{ platform: {:?}, version: {:?} }};",
+        desktop_platform(),
+        env!("CARGO_PKG_VERSION")
+    );
 
     let app = tauri::Builder::default()
         .setup(move |app| {
-            setup_tray(app.handle(), tray_url, tray_server, tray_quitting)?;
+            setup_tray(
+                app.handle(),
+                tray_url,
+                tray_server,
+                tray_quitting,
+                tray_bounds,
+                tray_data_dir,
+            )?;
 
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+            let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title(APP_TITLE)
-                .inner_size(1280.0, 840.0)
+                .inner_size(1320.0, 860.0)
                 .min_inner_size(960.0, 620.0)
                 .background_color(Color(15, 23, 42, 255))
-                .center()
-                .on_navigation(move |target| target.origin() == origin)
-                .build()?;
+                .initialization_script(&init_script)
+                .on_navigation(move |target| {
+                    if target.origin() == origin {
+                        return true;
+                    }
+                    if matches!(target.scheme(), "http" | "https") {
+                        open_in_browser(target.as_str());
+                    }
+                    false
+                });
 
-            let close_window = window.clone();
-            window.on_window_event(move |event| {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    if !close_quitting.load(Ordering::SeqCst) {
-                        api.prevent_close();
-                        let _ = close_window.hide();
+            #[cfg(not(target_os = "macos"))]
+            {
+                builder = builder.decorations(false);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                builder = builder
+                    .title_bar_style(tauri::TitleBarStyle::Overlay)
+                    .hidden_title(true);
+            }
+
+            let window = builder.build()?;
+            window_state::restore(&window, &close_data_dir);
+
+            let event_window = window.clone();
+            window.on_window_event(move |event| match event {
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    if let Some(st) = window_state::capture(&event_window) {
+                        if let Ok(mut guard) = close_bounds.lock() {
+                            *guard = Some(st);
+                        }
                     }
                 }
+                WindowEvent::CloseRequested { api, .. } => {
+                    if let Some(st) = window_state::capture(&event_window) {
+                        ops::write_window_state(&close_data_dir, st);
+                    } else if let Ok(guard) = close_bounds.lock() {
+                        if let Some(st) = *guard {
+                            ops::write_window_state(&close_data_dir, st);
+                        }
+                    }
+                    if !close_quitting.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                        let _ = event_window.hide();
+                    }
+                }
+                _ => {}
             });
             Ok(())
         })
@@ -176,6 +308,11 @@ fn main() -> Result<()> {
         .context("could not initialize Tauri")?;
 
     let exit_code = app.run_return(|_, _| {});
+    if let Ok(guard) = pending_bounds.lock() {
+        if let Some(st) = *guard {
+            ops::write_window_state(&data_dir, st);
+        }
+    }
     let server = server_slot.lock().ok().and_then(|mut guard| guard.take());
     if let Some(server) = server {
         async_runtime::block_on(server.stop()).context("could not stop the desktop HTTP server")?;
