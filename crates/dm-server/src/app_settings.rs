@@ -175,6 +175,8 @@ pub struct AppSettings {
     pub scan_interval_sec: u64,
     pub include_wsl: Option<bool>,
     pub wsl_distros: Vec<String>,
+    #[serde(default = "default_true")]
+    pub skip_synced_distros: bool,
     pub hidden_tools: Vec<String>,
     pub hidden_quota_cards: Vec<String>,
     pub workspace_aliases: BTreeMap<String, String>,
@@ -191,6 +193,7 @@ impl Default for AppSettings {
             scan_interval_sec: 300,
             include_wsl: None,
             wsl_distros: Vec::new(),
+            skip_synced_distros: true,
             hidden_tools: Vec::new(),
             hidden_quota_cards: Vec::new(),
             workspace_aliases: BTreeMap::new(),
@@ -209,6 +212,7 @@ pub struct AppSettingsPatch {
     pub scan_interval_sec: Option<u64>,
     pub include_wsl: Option<bool>,
     pub wsl_distros: Option<Vec<String>>,
+    pub skip_synced_distros: Option<bool>,
     pub hidden_tools: Option<Vec<String>>,
     pub hidden_quota_cards: Option<Vec<String>>,
     pub workspace_aliases: Option<BTreeMap<String, String>>,
@@ -290,6 +294,9 @@ impl AppSettings {
         }
         if let Some(distros) = patch.wsl_distros {
             self.wsl_distros = distros;
+        }
+        if let Some(skip_synced) = patch.skip_synced_distros {
+            self.skip_synced_distros = skip_synced;
         }
         if let Some(hidden) = patch.hidden_tools {
             self.hidden_tools = hidden;
@@ -398,6 +405,7 @@ impl AppSettings {
             scan_interval_sec,
             include_wsl: self.include_wsl,
             wsl_distros,
+            skip_synced_distros: self.skip_synced_distros,
             hidden_tools,
             hidden_quota_cards,
             workspace_aliases,
@@ -435,6 +443,7 @@ impl AppSettings {
             "scanIntervalSec": self.scan_interval_sec,
             "includeWsl": effective_include_wsl,
             "wslDistros": self.wsl_distros,
+            "skipSyncedDistros": self.skip_synced_distros,
             "hiddenTools": self.hidden_tools,
             "hiddenQuotaCards": self.hidden_quota_cards,
             "workspaceAliases": self.workspace_aliases,
@@ -498,7 +507,7 @@ pub fn sanitize_hidden_tools(raw: &[String]) -> Vec<String> {
             if trimmed.is_empty() {
                 return None;
             }
-            if let Some((device, tool)) = trimmed.split_once(':') {
+            if let Some((device, tool)) = trimmed.rsplit_once(':') {
                 let d = device.trim();
                 let t = tool.trim();
                 if !d.is_empty() && dm_core::Tool::from_id(t).is_some() {
@@ -519,6 +528,10 @@ pub fn sanitize_hidden_tools(raw: &[String]) -> Vec<String> {
 struct LegacyUiFile {
     hidden_tools: Vec<String>,
     workspace_aliases: BTreeMap<String, String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_device_name() -> String {
@@ -543,6 +556,8 @@ mod tests {
                 "cursor".into(),
                 "local:antigravity".into(),
                 "mac-pro:codex".into(),
+                "wsl:Ubuntu:u1:codex".into(),
+                "peer:abcdef:kimi-code".into(),
                 "invalid-tool".into(),
                 "mac-pro:unknown".into(),
             ]),
@@ -551,7 +566,13 @@ mod tests {
         assert_eq!(settings.kimi_api_key, "sk-kimi-super-secret-value");
         assert_eq!(
             settings.hidden_tools,
-            vec!["cursor", "local:antigravity", "mac-pro:codex"]
+            vec![
+                "cursor",
+                "local:antigravity",
+                "mac-pro:codex",
+                "peer:abcdef:kimi-code",
+                "wsl:Ubuntu:u1:codex"
+            ]
         );
 
         let redacted = settings.redacted_json(false);

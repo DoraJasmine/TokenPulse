@@ -61,7 +61,7 @@ fn connection_key(settings: &SyncSettings) -> String {
     hex::encode(digest.finalize())
 }
 
-pub(super) fn peer_id(summary: &Summary) -> String {
+pub(crate) fn peer_id(summary: &Summary) -> String {
     let mut digest = Sha256::new();
     digest.update(summary.device.as_bytes());
     digest.update([0]);
@@ -85,7 +85,7 @@ impl Cache {
         }
     }
 
-    pub(super) fn snapshot(&self, settings: &SyncSettings) -> Arc<[Summary]> {
+    pub(crate) fn snapshot(&self, settings: &SyncSettings) -> Arc<[Summary]> {
         if !settings.enabled {
             return Arc::default();
         }

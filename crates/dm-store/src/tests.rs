@@ -1145,3 +1145,95 @@ fn delta_reconciles_cursor_days_and_rebounds_on_remove() -> Result<()> {
     assert_eq!(summary.totals.requests, 0);
     Ok(())
 }
+
+#[test]
+fn local_device_and_excluded_device_tools_filter_rollups_and_records() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(dir.path())?;
+    let mut local_codex = request(1_000, 10);
+    local_codex.tool = Tool::Codex;
+    let mut wsl_codex = request(2_000, 20);
+    wsl_codex.tool = Tool::Codex;
+    wsl_codex.metadata.device = Some("wsl:Ubuntu:u1".to_owned());
+    let mut wsl_kimi = request(3_000, 30);
+    wsl_kimi.tool = Tool::KimiCode;
+    wsl_kimi.metadata.device = Some("wsl:Ubuntu:u1".to_owned());
+
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::Codex,
+        parser_version: 8,
+        config_hash: b"c".to_vec(),
+        order_by_mtime: false,
+        reset: true,
+        actions: vec![
+            dm_core::FileAction::Replace(dm_core::FileContribution {
+                checkpoint: file_cp(b"win.jsonl", 0, 100, 1),
+                rows: vec![usage_row(b"win-1", local_codex)],
+                events: Vec::new(),
+                observations: Vec::new(),
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+            dm_core::FileAction::Replace(dm_core::FileContribution {
+                checkpoint: file_cp(b"wsl.jsonl", 0, 200, 1),
+                rows: vec![usage_row(b"wsl-1", wsl_codex)],
+                events: Vec::new(),
+                observations: Vec::new(),
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+        ],
+    })?;
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::KimiCode,
+        parser_version: 8,
+        config_hash: b"k".to_vec(),
+        order_by_mtime: false,
+        reset: true,
+        actions: vec![dm_core::FileAction::Replace(dm_core::FileContribution {
+            checkpoint: file_cp(b"wsl-kimi.jsonl", 0, 300, 1),
+            rows: vec![usage_row(b"kimi-1", wsl_kimi)],
+            events: Vec::new(),
+            observations: Vec::new(),
+            timing_patches: Vec::new(),
+            is_account_cache: false,
+        })],
+    })?;
+
+    assert_eq!(
+        reader.recorded_devices()?,
+        vec!["local".to_owned(), "wsl:Ubuntu:u1".to_owned()]
+    );
+
+    let pricing = PriceSettings::default();
+    let only_local = Filter {
+        local_device: vec!["local".to_owned()],
+        ..Filter::default()
+    };
+    assert_eq!(reader.usage(&only_local, &pricing)?.totals.total_tokens, 30);
+    assert_eq!(
+        reader
+            .records(&only_local, 10, RecordPage::Offset(0), &pricing)?
+            .total,
+        1
+    );
+
+    let only_wsl = Filter {
+        local_device: vec!["wsl:Ubuntu:u1".to_owned()],
+        ..Filter::default()
+    };
+    assert_eq!(reader.usage(&only_wsl, &pricing)?.totals.total_tokens, 90);
+
+    let hide_local_codex = Filter {
+        excluded_device_tools: vec![("local".to_owned(), "codex".to_owned())],
+        ..Filter::default()
+    };
+    assert_eq!(
+        reader
+            .usage(&hide_local_codex, &pricing)?
+            .totals
+            .total_tokens,
+        90
+    );
+    Ok(())
+}

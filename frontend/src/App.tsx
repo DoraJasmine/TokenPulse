@@ -217,7 +217,10 @@ export function App() {
         ) : activeTab === "extensions" ? (
           <ExtensionsPage />
         ) : (
-          <SettingsPage onPricingSaved={() => setPricingTick((t) => t + 1)} />
+          <SettingsPage
+            devices={meta?.devices ?? []}
+            onPricingSaved={() => setPricingTick((t) => t + 1)}
+          />
         )}
       </main>
     </div>

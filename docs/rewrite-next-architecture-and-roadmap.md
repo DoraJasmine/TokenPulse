@@ -1,6 +1,6 @@
 # DoraMonitor 新版架构复核与剩余迁移实施方案
 
-> 基线：工作分支 `2845d37412`；旧版行为对照 `31faf7f`。**修订：已重新读取更新后的 `local/计划.md`（九项，含截图），新增 R0a 视觉修复和 R0b 来源设备化，优先于原先的功能扩展。**本方案描述从当前源码继续执行的路线，不是既有功能的完成声明。
+> 基线：工作分支 `2845d37412`（R0a/R0b 已于后续提交并入）；旧版行为对照 `31faf7f`。**修订：本文为当前 `工作分支` 的唯一权威执行路线与验收基准，取代旧版 [全功能迁移设计](./rewrite-full-migration-design.md) 中的 Phase A–F 排期；R0a 视觉修复、R0b 来源设备化及新版 CI 门禁已完成，后续从 R0c 起按序执行。**
 >
 > 配套基线：[重构计划](./rewrite-plan.md) · [采集存储定稿设计](./rewrite-collect-store-design.md) · [旧功能清单](./features.md) · [同步协议](./sync.md) · [额度算法](./quota-capacity-estimation.md) · [会话契约](./sessions.md)。[全功能迁移设计](./rewrite-full-migration-design.md)是上一版设计，本文与其冲突时以**已提交源码和本文明确的修订**为准。
 
@@ -289,13 +289,13 @@ API 分别提供 archive/unarchive/delete/delete-workspace，全部要求操作�
 1. **路由**：先实现 `AppRoute` 和 deep-link，不另加框架；将当前所有页面与旧 URL 映射纳入测试。
 2. **筛选**：单一 `QueryScope` 驱动总览/洞察/请求日志；设备/工具/时间范围跨页保留，工作区/模型专属筛选明确生命周期。提供复制筛选链接能力时只编码非秘密查询参数。
 3. **布局**：对齐旧版总览指标和「限制」、洞察筛选/热力/趋势/工作区/三表、会话分组和详情；设置与扩展不再塞入不相关分区。
-4. **性能与壳层**：聚合/facet 请求去重，取消过期请求；大消息分页渲染；长列表虚拟化只在实测需要时加入，不预先引入依赖。补齐命令面板、中英文切换、按设备查看工具安装状态与重扫入口、更新提示；更新渠道未接入前只显示不可用的明确状态，不做模拟更新。
+4. **性能与壳层**：聚合/facet 请求去重，取消过期请求；大消息分页渲染；长列表虚拟化只在实测需要时加入，不预先引入依赖。补齐命令面板、中英文切换、按设备查看工具安装状态与重扫入口、更新提示；更新渠道未接入前只显示不可用的明确状态，不做模拟更新。**同时解除 `frontend/vite.config.ts` 对旧版 `../web/` 与根 `package.json` 的构建耦合，将复用的基础 UI 组件、静态资源与 Tailwind 配置迁入 `frontend/` 独立托管。**
 5. **可访问性**：键盘选择、下拉 Escape、焦点恢复、加载/错误/空状态、深浅色和窄屏；图例、进度条和表头具备可理解的标签。
 6. **验证**：无偏好默认 system/today；保存偏好后刷新保留；深链直达；总览↔洞察筛选一致；对端/本机切换不混淆请求日志；实际 Orca 浏览器截图检查宽屏和窄屏。
 
 **出口条件**：`local/计划.md` 九项中①–⑨均通过相应验收；R0a 的九条视觉/菜单修复与 R0b 的设备模型、WSL 去重和筛选矩阵通过；趋势在短区间仍为小时粒度；总览不再出现「限制」；典型页面无重复并发请求和明显布局断裂。
 
-**R0b 实施记录（已验证，待提交）：**已把来源路径映射为设备身份：WSL UNC 根生成稳定 `wsl:<distro>:<id>`（读取发行版内已有 `device-id`，否则按路径生成），本机与 Cursor 账号缓存保持 local；解析出的用量记录带设备字段，SQLite 聚合/明细按 `local_device` 过滤，设备元数据同时包含 local、WSL 和同步 peers。新增来源映射、SQL 过滤和查询多选测试并通过。真实 WSL 环境尚未实测。
+**R0b 实施记录（已加固修复）：**已补齐并修复以下闭环问题：（1）统一按 WSL 用户主目录（而非各工具子目录或裸发行版根）生成稳定的 `wsl:<distro>:<id>`，优先读取 `.doramonitor-rewrite/device-id` / `.doramonitor/device-id`，回退按 `(distro, user_home)` 哈希；（2）接入 `skipSyncedDistros` 来源级去重，对端已覆盖工具跳过 UNC 扫描而保留未覆盖工具，同步缓存发布后按需热重载 WSL 来源；（3）以 `DeviceSelection` 拆分 SQL 设备（`local`/`wsl:...`）与同步对端（`peer:...`），修复了此前单选 `peer` 返回 0、单选 `wsl` 不查 SQLite、单选 `local` 无法排除 WSL 及 `usage_daily_legacy` 列缺失风险，同时让 `/api/usage/meta.devices` 包含历史离线 WSL 记录；（4）修复 `sanitize_hidden_tools` 支持多冒号 `wsl:...:<tool>` / `peer:...:<tool>` 键，对齐本机/WSL/peer 在默认隐藏与显式 `?tool=` 覆盖上的一致语义，前端同步提供 `skipSyncedDistros` 与多设备工具可见性切换，并把新版检查接入 `.github/workflows/ci.yml`。真实 WSL 发行版环境尚未现场实测。
 
 **R0a 实施记录（已提交 `1686e4d4da`）：**已对照旧版 `HomePage.jsx` 的排行/趋势独立布局、`ProviderAreaChart.jsx` 的胶囊图例与「非堆叠」命名。工具曲线使用品牌色，模型曲线使用交替的 fallback 色；总览移除「限制」，图表按容器约束高度，排行与图表独立撑高，导航增加选中边界并允许窄屏换行。已用 Orca 实测多工具、多模型、7d/14d、窄屏和空区间；模型颜色与截图中红线已分离。另修复并测试空 `quotaSamples` 不被解析为默认 0% 样本的问题。
 
@@ -363,7 +363,7 @@ JSON / toml_edit Adapter + Global / Project Scope
 
 1. **CLI**：后台启动/健康识别、status、stop、sync、ccswitch、tools；保持 `usage` 离线只读，不获取写锁。
 2. **桌面**：单实例、托盘、关闭生命周期已保留；补开机自启、应用标识、安装/卸载、WebView2 运行时检查、签名与升级回滚。不将 Windows x64 打包成功等同跨平台验收。
-3. **性能**：独立执行既定采集/存储四阶段优化（无金额日桶和缓存 → 事件驱动与并行兜底 → 增量下沉和冲突补位 → 去除全量快照驻留）。同时复测同步/额度/会话新增的查询和内存成本。
+3. **性能**：Schema v7 无金额日桶、Schema v8 按文件增量入库（`dm-store/src/delta.rs`）、原生目录监听（`dm-server/src/watcher.rs`）与 `UsageCache` 主体已在 `5b0e974` 落地；R7 性能收口聚焦清理旧 `scan_state`/`scan_files` 过渡残留，并重跑 `rewrite-benchmark.cjs` 复测多设备、额度与会话负载下的查询延迟和空闲 RSS。
 4. **测试分层**：纯函数/协议测试；SQLite/文件系统集成测试；两个真实服务实例；真实外部配置与受控 MCP/SSH；Orca Web 和 Tauri WebView 冒烟；隔离全新安装和升级恢复。
 5. **发布门槛**：锁定依赖、Rust fmt/clippy/test、TS build、旧版回归、Node 对账、无秘密扫描、产物校验；Windows/macOS/Linux 目标构建按平台实际运行。
 6. **切换 main**：记录新版支持范围与接受差异，更新默认构建/CI/安装/文档；预发布→升级恢复→回退演练后才正式发布。没有证据的能力在 UI 和文档中明确标为未支持。

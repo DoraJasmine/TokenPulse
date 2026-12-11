@@ -1,5 +1,4 @@
-use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -10,12 +9,28 @@ use dm_collect::{Locations, SOURCES, Source};
 use dm_core::Tool;
 use serde::{Deserialize, Serialize};
 
+use crate::sync::Summary;
+use crate::sync::peer_id;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct WslDistroInfo {
     pub name: String,
     pub reachable: bool,
     pub readable_homes: Vec<String>,
+    pub covered_by_peer: Option<String>,
+    pub covered_tools: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WslDeviceScope {
+    pub id: String,
+    pub distro: String,
+    pub user_home: PathBuf,
+    pub label: String,
+    pub available: bool,
+    pub covered_peer_id: Option<String>,
+    pub covered_tools: BTreeSet<Tool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -89,14 +104,35 @@ impl Settings {
         &self,
         include_wsl: bool,
         selected_distros: &[String],
+        skip_synced_distros: bool,
+        peers: &[Summary],
     ) -> BTreeMap<Tool, Locations> {
-        let wsl = OnceCell::new();
+        let wsl_scopes = if include_wsl {
+            wsl_device_scopes(selected_distros, peers)
+        } else {
+            Vec::new()
+        };
+        self.sources_with_scopes(include_wsl, &wsl_scopes, skip_synced_distros)
+    }
+
+    pub(super) fn sources_with_scopes(
+        &self,
+        include_wsl: bool,
+        wsl_scopes: &[WslDeviceScope],
+        skip_synced_distros: bool,
+    ) -> BTreeMap<Tool, Locations> {
         SOURCES
             .iter()
             .map(|source| {
                 (
                     source.tool,
-                    self.locations_with_wsl(source, &env_path, &wsl, include_wsl, selected_distros),
+                    self.locations_with_scopes(
+                        source,
+                        &env_path,
+                        include_wsl,
+                        wsl_scopes,
+                        skip_synced_distros,
+                    ),
                 )
             })
             .collect()
@@ -107,72 +143,170 @@ impl Settings {
         &self,
         source: &Source,
         env: &impl Fn(&str) -> Option<PathBuf>,
-        wsl: &OnceCell<Vec<PathBuf>>,
+        wsl_scopes: &[WslDeviceScope],
     ) -> Locations {
-        self.locations_with_wsl(source, env, wsl, self.include_wsl, &[])
+        self.locations_with_scopes(source, env, self.include_wsl, wsl_scopes, true)
     }
 
-    fn locations_with_wsl(
+    fn locations_with_scopes(
         &self,
         source: &Source,
         env: &impl Fn(&str) -> Option<PathBuf>,
-        wsl: &OnceCell<Vec<PathBuf>>,
         include_wsl: bool,
-        selected_distros: &[String],
+        wsl_scopes: &[WslDeviceScope],
+        skip_synced_distros: bool,
     ) -> Locations {
         let mut locations = env(source.override_env)
             .or_else(|| self.source_dirs.get(&source.tool).cloned())
             .map_or_else(
-                || native_locations(source, &self.home, env, wsl, include_wsl, selected_distros),
+                || {
+                    native_locations(
+                        source,
+                        &self.home,
+                        env,
+                        include_wsl,
+                        wsl_scopes,
+                        skip_synced_distros,
+                    )
+                },
                 Locations::new,
             );
         if source.tool == Tool::Cursor {
             locations.account_cache = Some(self.cursor_cache.clone());
         }
-        if include_wsl {
-            locations.device_ids = locations
-                .homes
-                .iter()
-                .map(|path| {
-                    if is_wsl_path(path) {
-                        wsl_device_id(path)
-                    } else {
-                        String::new()
-                    }
-                })
-                .collect();
-        }
         locations
     }
 }
 
-fn is_wsl_path(path: &Path) -> bool {
-    let raw = path.to_string_lossy();
-    raw.starts_with(r"\\wsl.localhost\") || raw.starts_with(r"\\wsl$\")
-}
-
-pub(super) fn wsl_device_id(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    let mut segments = raw.trim_start_matches('\\').split(['\\', '/']);
-    let distro = segments.nth(1).unwrap_or("unknown");
-    let install_id = path.join(".doramonitor/device-id");
-    if let Ok(id) = std::fs::read_to_string(install_id) {
-        let id = id.trim();
-        if !id.is_empty()
-            && id.len() <= 128
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-        {
-            return format!("wsl:{distro}:{id}");
+pub(super) fn wsl_device_id_for_home(distro: &str, user_home: &Path) -> (String, Option<String>) {
+    for rel in [".doramonitor-rewrite/device-id", ".doramonitor/device-id"] {
+        if let Ok(id) = std::fs::read_to_string(user_home.join(rel)) {
+            let id = id.trim();
+            if !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            {
+                return (format!("wsl:{distro}:{id}"), Some(id.to_owned()));
+            }
         }
     }
-    // No DoraMonitor install id: use a deterministic host-local WSL source id.
-    // This is deliberately a source identity, not a remote peer's install id.
-    format!(
-        "wsl:{distro}:{}",
-        hex::encode(Sha256::digest(raw.as_bytes()))[..16].to_owned()
-    )
+    let normalized = format!(
+        "{}\0{}",
+        distro.to_ascii_lowercase(),
+        user_home
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase()
+    );
+    let hash = hex::encode(Sha256::digest(normalized.as_bytes()));
+    (format!("wsl:{distro}:{}", &hash[..16]), None)
+}
+
+fn read_json_device_name(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let sync = value.get("sync")?;
+    if !sync
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    sync.get("deviceName")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+fn wsl_sync_device_name(user_home: &Path) -> Option<String> {
+    if let Some(name) =
+        read_json_device_name(&user_home.join(".doramonitor-rewrite/app-settings.json"))
+    {
+        return Some(name);
+    }
+    if let Some(name) = read_json_device_name(&user_home.join(".doramonitor/config.json")) {
+        return Some(name);
+    }
+    let sync_state = std::fs::read_to_string(user_home.join(".doramonitor/sync.state")).ok()?;
+    let state: serde_json::Value =
+        serde_json::from_str(sync_state.trim_start_matches('\u{feff}')).ok()?;
+    state
+        .get("device")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+fn match_covered_peer(
+    install_id: Option<&str>,
+    sync_device_name: Option<&str>,
+    peers: &[Summary],
+) -> Option<(String, BTreeSet<Tool>)> {
+    for peer in peers {
+        let id_match = install_id
+            .zip(peer.device_id.as_deref())
+            .is_some_and(|(a, b)| a == b);
+        let name_match =
+            sync_device_name.is_some_and(|name| peer.device.eq_ignore_ascii_case(name));
+        if id_match || name_match {
+            return Some((peer_id(peer), peer.covered_tools()));
+        }
+    }
+    None
+}
+
+pub(super) fn wsl_device_scopes_from_homes(
+    homes: Vec<(String, PathBuf)>,
+    peers: &[Summary],
+) -> Vec<WslDeviceScope> {
+    let mut distro_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (distro, _) in &homes {
+        *distro_counts.entry(distro.clone()).or_default() += 1;
+    }
+    homes
+        .into_iter()
+        .map(|(distro, user_home)| {
+            let (id, install_id) = wsl_device_id_for_home(&distro, &user_home);
+            let sync_name = wsl_sync_device_name(&user_home);
+            let (covered_peer_id, covered_tools) =
+                match_covered_peer(install_id.as_deref(), sync_name.as_deref(), peers)
+                    .map_or((None, BTreeSet::new()), |(pid, tools)| (Some(pid), tools));
+            let multi = distro_counts.get(&distro).copied().unwrap_or(1) > 1;
+            let user_seg = user_home
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("user");
+            let label = if multi {
+                format!("WSL · {distro} ({user_seg})")
+            } else {
+                format!("WSL · {distro}")
+            };
+            WslDeviceScope {
+                id,
+                distro,
+                user_home,
+                label,
+                available: true,
+                covered_peer_id,
+                covered_tools,
+            }
+        })
+        .collect()
+}
+
+pub(super) fn wsl_device_scopes(
+    selected_distros: &[String],
+    peers: &[Summary],
+) -> Vec<WslDeviceScope> {
+    wsl_device_scopes_from_homes(wsl_homes_filtered(selected_distros), peers)
 }
 
 fn read_config(path: &Path, required: bool) -> Result<ConfigFile> {
@@ -219,80 +353,117 @@ fn config_relative(path: PathBuf, home: &Path, config_path: &Path, field: &str) 
     }
 }
 
+fn push_scoped_location(
+    homes: &mut Vec<PathBuf>,
+    device_ids: &mut Vec<String>,
+    path: PathBuf,
+    device: &str,
+) {
+    homes.push(path);
+    device_ids.push(device.to_owned());
+}
+
 fn native_locations(
     source: &Source,
     home: &Path,
     env: &impl Fn(&str) -> Option<PathBuf>,
-    wsl: &OnceCell<Vec<PathBuf>>,
     include_wsl: bool,
-    selected_distros: &[String],
+    wsl_scopes: &[WslDeviceScope],
+    skip_synced_distros: bool,
 ) -> Locations {
     let legacy = env(source.legacy_env);
     let default = || home.join(source.default_directory);
-    let get_wsl = || wsl.get_or_init(|| wsl_homes_filtered(selected_distros));
+    let mut homes = Vec::new();
+    let mut device_ids = Vec::new();
+    let should_skip_wsl =
+        |scope: &WslDeviceScope| skip_synced_distros && scope.covered_tools.contains(&source.tool);
     match source.tool {
         Tool::Antigravity => {
-            let mut homes: Vec<_> = [env("ANTIGRAVITY_HOME"), env("ANTIGRAVITY_CLI_HOME")]
+            let explicit: Vec<_> = [env("ANTIGRAVITY_HOME"), env("ANTIGRAVITY_CLI_HOME")]
                 .into_iter()
                 .flatten()
                 .collect();
-            if homes.is_empty() {
-                add_antigravity(&mut homes, &legacy.unwrap_or_else(default), home);
+            if explicit.is_empty() {
+                let mut local_homes = Vec::new();
+                add_antigravity(&mut local_homes, &legacy.unwrap_or_else(default), home);
+                for root in local_homes {
+                    push_scoped_location(&mut homes, &mut device_ids, root, "");
+                }
                 if include_wsl || env_truthy(env, "ANTIGRAVITY_INCLUDE_WSL") {
-                    for user in get_wsl() {
-                        add_antigravity(&mut homes, &user.join(".gemini"), user);
+                    for scope in wsl_scopes {
+                        if should_skip_wsl(scope) {
+                            continue;
+                        }
+                        let mut wsl_roots = Vec::new();
+                        add_antigravity(
+                            &mut wsl_roots,
+                            &scope.user_home.join(".gemini"),
+                            &scope.user_home,
+                        );
+                        for root in wsl_roots {
+                            push_scoped_location(&mut homes, &mut device_ids, root, &scope.id);
+                        }
                     }
                 }
-            }
-            Locations {
-                device_ids: vec![String::new(); homes.len()],
-                homes,
-                account_cache: None,
+            } else {
+                for root in explicit {
+                    push_scoped_location(&mut homes, &mut device_ids, root, "");
+                }
             }
         }
         Tool::Cursor if legacy.is_none() => {
-            let mut homes = vec![default()];
+            push_scoped_location(&mut homes, &mut device_ids, default(), "");
             if include_wsl || env_truthy(env, "GROK_INCLUDE_WSL") {
-                homes.extend(get_wsl().iter().map(|user| user.join(".grok")));
-            }
-            Locations {
-                device_ids: vec![String::new(); homes.len()],
-                homes,
-                account_cache: None,
+                for scope in wsl_scopes {
+                    if !should_skip_wsl(scope) {
+                        push_scoped_location(
+                            &mut homes,
+                            &mut device_ids,
+                            scope.user_home.join(".grok"),
+                            &scope.id,
+                        );
+                    }
+                }
             }
         }
         Tool::Omp => {
-            let mut homes = vec![omp_home(home, legacy, env)];
+            push_scoped_location(&mut homes, &mut device_ids, omp_home(home, legacy, env), "");
             if include_wsl {
-                for user in get_wsl() {
-                    let cand = user.join(".omp/agent");
+                for scope in wsl_scopes {
+                    if should_skip_wsl(scope) {
+                        continue;
+                    }
+                    let cand = scope.user_home.join(".omp/agent");
                     if cand.join("sessions").is_dir() {
-                        homes.push(cand);
+                        push_scoped_location(&mut homes, &mut device_ids, cand, &scope.id);
                     }
                 }
-            }
-            Locations {
-                device_ids: vec![String::new(); homes.len()],
-                homes,
-                account_cache: None,
             }
         }
         _ => {
-            let mut homes = vec![legacy.unwrap_or_else(default)];
+            push_scoped_location(
+                &mut homes,
+                &mut device_ids,
+                legacy.unwrap_or_else(default),
+                "",
+            );
             if include_wsl {
-                for user in get_wsl() {
-                    let cand = user.join(source.default_directory);
+                for scope in wsl_scopes {
+                    if should_skip_wsl(scope) {
+                        continue;
+                    }
+                    let cand = scope.user_home.join(source.default_directory);
                     if cand.is_dir() {
-                        homes.push(cand);
+                        push_scoped_location(&mut homes, &mut device_ids, cand, &scope.id);
                     }
                 }
             }
-            Locations {
-                device_ids: vec![String::new(); homes.len()],
-                homes,
-                account_cache: None,
-            }
         }
+    }
+    Locations {
+        homes,
+        account_cache: None,
+        device_ids,
     }
 }
 
@@ -347,12 +518,13 @@ fn child_directories(parent: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(not(windows))]
-pub(super) fn probe_wsl_distros() -> Vec<WslDistroInfo> {
+pub(super) fn probe_wsl_distros(peers: &[Summary]) -> Vec<WslDistroInfo> {
+    let _ = peers;
     Vec::new()
 }
 
 #[cfg(not(windows))]
-fn wsl_homes_filtered(_selected: &[String]) -> Vec<PathBuf> {
+fn wsl_homes_filtered(_selected: &[String]) -> Vec<(String, PathBuf)> {
     Vec::new()
 }
 
@@ -403,26 +575,43 @@ fn readable_distro_homes(name: &str) -> Vec<PathBuf> {
 }
 
 #[cfg(windows)]
-pub(super) fn probe_wsl_distros() -> Vec<WslDistroInfo> {
+pub(super) fn probe_wsl_distros(peers: &[Summary]) -> Vec<WslDistroInfo> {
     registered_wsl_distro_names()
         .into_iter()
         .map(|name| {
             let homes = readable_distro_homes(&name);
+            let scopes = wsl_device_scopes_from_homes(
+                homes.iter().cloned().map(|h| (name.clone(), h)).collect(),
+                peers,
+            );
+            let covered_by_peer = scopes.iter().find_map(|s| s.covered_peer_id.clone());
+            let mut covered_tools: Vec<String> = scopes
+                .iter()
+                .flat_map(|s| s.covered_tools.iter().map(|t| t.id().to_owned()))
+                .collect();
+            covered_tools.sort();
+            covered_tools.dedup();
             WslDistroInfo {
                 name,
                 reachable: !homes.is_empty(),
                 readable_homes: homes.into_iter().map(|p| p.display().to_string()).collect(),
+                covered_by_peer,
+                covered_tools,
             }
         })
         .collect()
 }
 
 #[cfg(windows)]
-fn wsl_homes_filtered(selected: &[String]) -> Vec<PathBuf> {
+fn wsl_homes_filtered(selected: &[String]) -> Vec<(String, PathBuf)> {
     registered_wsl_distro_names()
         .into_iter()
         .filter(|name| selected.is_empty() || selected.iter().any(|s| s.eq_ignore_ascii_case(name)))
-        .flat_map(|name| readable_distro_homes(&name))
+        .flat_map(|name| {
+            readable_distro_homes(&name)
+                .into_iter()
+                .map(move |home| (name.clone(), home))
+        })
         .collect()
 }
 
@@ -475,12 +664,11 @@ mod tests {
                 .find(|source| source.tool == tool)
                 .expect("registered source")
         });
-        let wsl = OnceCell::new();
         assert_eq!(
-            settings.locations(codex, &env, &wsl).homes,
+            settings.locations(codex, &env, &[]).homes,
             [config_dir.join("logs")]
         );
-        let cursor_locations = settings.locations(cursor, &env, &wsl);
+        let cursor_locations = settings.locations(cursor, &env, &[]);
         assert_eq!(cursor_locations.homes, [root.join("grok")]);
         assert_eq!(
             cursor_locations.account_cache,
@@ -497,9 +685,82 @@ mod tests {
         assert_eq!(settings.pricing, root.join("rewrite-pricing.json"));
         assert_eq!(settings.cursor_cache, root.join("rewrite-cache.json"));
         assert_eq!(
-            settings.locations(codex, &overrides, &wsl).homes,
+            settings.locations(codex, &overrides, &[]).homes,
             [root.join("rewrite-codex")]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn wsl_scopes_assign_same_device_id_across_tools_and_dedup_covered_sources() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let local_home = dir.path().join("win-home");
+        let wsl_home = dir.path().join("wsl-ubuntu-home");
+        std::fs::create_dir_all(wsl_home.join(".codex"))?;
+        std::fs::create_dir_all(wsl_home.join(".kimi-code"))?;
+        std::fs::create_dir_all(wsl_home.join(".doramonitor-rewrite"))?;
+        std::fs::write(
+            wsl_home.join(".doramonitor-rewrite/device-id"),
+            "ubuntu-install-1\n",
+        )?;
+        std::fs::write(
+            wsl_home.join(".doramonitor-rewrite/app-settings.json"),
+            r#"{"sync":{"enabled":true,"deviceName":"wsl-ubuntu"}}"#,
+        )?;
+
+        let peer_json = serde_json::json!({
+            "version": 7,
+            "device": "wsl-ubuntu",
+            "deviceId": "ubuntu-install-1",
+            "days": {
+                "2026-12-10": {
+                    "codex": { "gpt-5": { "i": 10, "o": 5 } }
+                }
+            }
+        });
+        let peer: Summary = serde_json::from_value(peer_json)?;
+        let scopes =
+            wsl_device_scopes_from_homes(vec![("Ubuntu".to_owned(), wsl_home.clone())], &[peer]);
+        assert_eq!(scopes.len(), 1);
+        assert_eq!(scopes[0].id, "wsl:Ubuntu:ubuntu-install-1");
+        assert!(scopes[0].covered_peer_id.is_some());
+        assert!(scopes[0].covered_tools.contains(&Tool::Codex));
+        assert!(!scopes[0].covered_tools.contains(&Tool::KimiCode));
+
+        let settings = Settings::load_with(local_home.clone(), &|_| None)?;
+        let deduped = settings.sources_with_scopes(true, &scopes, true);
+        // Codex in WSL is covered by peer, so only local Codex root remains.
+        assert_eq!(deduped[&Tool::Codex].homes, vec![local_home.join(".codex")]);
+        assert_eq!(deduped[&Tool::Codex].device_ids, vec![String::new()]);
+        // Kimi Code in WSL is NOT covered by peer, so both local and WSL Kimi roots remain.
+        assert_eq!(
+            deduped[&Tool::KimiCode].homes,
+            vec![local_home.join(".kimi-code"), wsl_home.join(".kimi-code")]
+        );
+        assert_eq!(
+            deduped[&Tool::KimiCode].device_ids,
+            vec![String::new(), "wsl:Ubuntu:ubuntu-install-1".to_owned()]
+        );
+
+        // When skip_synced_distros is disabled, covered WSL Codex is included again.
+        let unskipped = settings.sources_with_scopes(true, &scopes, false);
+        assert_eq!(
+            unskipped[&Tool::Codex].homes,
+            vec![local_home.join(".codex"), wsl_home.join(".codex")]
+        );
+        assert_eq!(
+            unskipped[&Tool::Codex].device_ids,
+            vec![String::new(), "wsl:Ubuntu:ubuntu-install-1".to_owned()]
+        );
+
+        // Without device-id file, fallback hash uses (distro, user_home), stable across tools.
+        let fallback_home = dir.path().join("wsl-debian-home");
+        std::fs::create_dir_all(&fallback_home)?;
+        let (id1, raw1) = wsl_device_id_for_home("Debian", &fallback_home);
+        let (id2, raw2) = wsl_device_id_for_home("Debian", &fallback_home);
+        assert!(raw1.is_none() && raw2.is_none());
+        assert_eq!(id1, id2);
+        assert!(id1.starts_with("wsl:Debian:"));
         Ok(())
     }
 

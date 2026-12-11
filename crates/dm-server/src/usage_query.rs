@@ -1,6 +1,6 @@
 //! Shared, read-only local usage contract for the HTTP and CLI entry points.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use super::session_preview;
 use super::sync::{PeerCache, PeerView};
 use super::ui_settings::UiSettings;
 use super::usage_cache::UsageCache;
-use super::usage_paths::Settings;
+use super::usage_paths::{Settings, wsl_device_scopes};
 
 /// Local query parameters. All entry points share these filters and defaults.
 #[derive(Default, Deserialize)]
@@ -106,38 +106,58 @@ impl UsageQuery {
             start = Some(start.map_or(day, |start| start.max(day)));
             end = Some(end.map_or(day, |end| end.min(day)));
         }
-        let devices = list(self.device.as_deref());
-        let local_device = devices
-            .iter()
-            .filter(|device| device.as_str() != "local")
-            .cloned()
-            .collect();
         let tool = list(self.tool.as_deref());
-        let empty = (!devices.is_empty() && !devices.iter().any(|value| value == "local"))
-            || self
-                .tool
-                .as_deref()
-                .is_some_and(|value| value != "all" && tool.is_empty());
+        let tool_empty = self
+            .tool
+            .as_deref()
+            .is_some_and(|value| value != "all" && (tool.is_empty() || tool == ["__hidden__"]));
         Ok(Filter {
             tool,
             workspace: list(self.workspace.as_deref()),
             model: list(self.model.as_deref()),
             resolved: list(self.resolved.as_deref()),
-            local_device,
+            local_device: Vec::new(),
+            excluded_device_tools: Vec::new(),
             start: start.map(|day| day.to_string()),
             end: end.map(|day| day.to_string()),
             from,
             to,
-            empty,
+            empty: tool_empty,
         })
     }
 
-    fn includes_local(&self) -> bool {
-        self.device.as_deref().is_none_or(|devices| {
-            devices.trim().is_empty()
-                || devices == "all"
-                || devices.split(',').any(|device| device.trim() == "local")
-        })
+    fn device_selection(&self) -> DeviceSelection {
+        let Some(raw) = self.device.as_deref().map(str::trim) else {
+            return DeviceSelection {
+                query_all_sql: true,
+                query_all_peers: false,
+                sql_devices: Vec::new(),
+                peer_devices: Vec::new(),
+            };
+        };
+        if raw.is_empty() || raw == "all" {
+            return DeviceSelection {
+                query_all_sql: true,
+                query_all_peers: true,
+                sql_devices: Vec::new(),
+                peer_devices: Vec::new(),
+            };
+        }
+        let mut sql_devices = BTreeSet::new();
+        let mut peer_devices = BTreeSet::new();
+        for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if item == "local" || item.starts_with("wsl:") {
+                sql_devices.insert(item.to_owned());
+            } else if item.starts_with("peer:") {
+                peer_devices.insert(item.to_owned());
+            }
+        }
+        DeviceSelection {
+            query_all_sql: false,
+            query_all_peers: false,
+            sql_devices: sql_devices.into_iter().collect(),
+            peer_devices: peer_devices.into_iter().collect(),
+        }
     }
 
     fn position(&self) -> Result<RecordPage, InvalidQuery> {
@@ -175,6 +195,29 @@ fn list(value: Option<&str>) -> Vec<String> {
                 .map(str::to_owned)
                 .collect()
         })
+}
+
+struct DeviceSelection {
+    query_all_sql: bool,
+    query_all_peers: bool,
+    sql_devices: Vec<String>,
+    peer_devices: Vec<String>,
+}
+
+impl DeviceSelection {
+    fn run_sql(&self) -> bool {
+        self.query_all_sql || !self.sql_devices.is_empty()
+    }
+
+    fn peer_arg(&self) -> Option<String> {
+        if self.query_all_peers {
+            Some("all".to_owned())
+        } else if !self.peer_devices.is_empty() {
+            Some(self.peer_devices.join(","))
+        } else {
+            None
+        }
+    }
 }
 
 /// A reader for the local ledger. It never starts a collector or takes the writer lock.
@@ -234,13 +277,14 @@ impl LocalUsage {
     pub fn summary(&self, params: &UsageQuery) -> Result<Value> {
         let now = Local::now();
         let filter = params.filter_at(now)?;
-        let peers = params
-            .device
-            .as_deref()
-            .filter(|selection| *selection != "local")
-            .and_then(|device| self.peer_view(Some(device)))
+        let selection = params.device_selection();
+        let run_sql = selection.run_sql();
+        let ui = self.ui_settings();
+        let sql_filter = build_sql_filter(&filter, &selection, &ui);
+        let peers = selection
+            .peer_arg()
+            .and_then(|arg| self.peer_view(Some(&arg)))
             .filter(PeerView::has_selection);
-        let local = params.includes_local();
         let subday = resolve_subday_window(params, &filter, now);
         let include_hourly = matches!(params.range.as_deref(), Some("24h" | "today"))
             && params.start.is_none()
@@ -248,15 +292,24 @@ impl LocalUsage {
             && params.day.is_none()
             && params.from.is_none()
             && params.to.is_none();
-        if subday.is_none() && local && peers.is_none() {
+        if subday.is_none() && run_sql && peers.is_none() {
             if let Some(cache) = &self.cache {
-                let value = cache.get_or_load_summary(self.pricing.as_deref(), &filter, || {
-                    self.compute_summary(&filter, None, false, now, None, true)
-                })?;
+                let value =
+                    cache.get_or_load_summary(self.pricing.as_deref(), &sql_filter, || {
+                        self.compute_summary(&filter, &sql_filter, None, false, now, None, true)
+                    })?;
                 return Ok((*value).clone());
             }
         }
-        self.compute_summary(&filter, subday, include_hourly, now, peers.as_ref(), local)
+        self.compute_summary(
+            &filter,
+            &sql_filter,
+            subday,
+            include_hourly,
+            now,
+            peers.as_ref(),
+            run_sql,
+        )
     }
 
     pub(super) fn peer_cache(&self) -> Option<&PeerCache> {
@@ -273,20 +326,58 @@ impl LocalUsage {
     }
 
     pub(super) fn devices(&self) -> Vec<Value> {
-        let mut devices = vec![json!({"id": "local", "label": "Local"})];
+        let mut devices = vec![json!({
+            "id": "local",
+            "label": "Local",
+            "kind": "local",
+            "available": true,
+            "coveredSources": [],
+        })];
+        let mut peer_summaries: Arc<[crate::sync::Summary]> = Arc::default();
         if let Some(peer_view) = self.peer_view(None) {
             devices.extend(peer_view.devices());
+            peer_summaries = peer_view.summaries();
         }
+        let recorded = self.reader.recorded_devices().unwrap_or_default();
+        let mut seen_wsl = BTreeSet::new();
         if let Some(dir) = self.data_dir.as_deref() {
             if let Ok(app) = crate::app_settings::AppSettings::load_from_dir(dir) {
                 if app.include_wsl.unwrap_or(false) {
-                    for name in crate::usage_paths::probe_wsl_distros() {
-                        let id = crate::usage_paths::wsl_device_id(std::path::Path::new(&format!(
-                            r"\\wsl.localhost\{}",
-                            name.name
-                        )));
-                        devices.push(json!({"id": id, "label": format!("WSL · {}", name.name), "kind": "wsl", "available": name.reachable}));
+                    for scope in wsl_device_scopes(&app.wsl_distros, &peer_summaries) {
+                        let covered_sources: Vec<String> = scope
+                            .covered_tools
+                            .iter()
+                            .map(|t| t.id().to_owned())
+                            .collect();
+                        let has_local_rows = recorded.iter().any(|id| id == &scope.id);
+                        let all_tools_covered = app.skip_synced_distros
+                            && scope.covered_peer_id.is_some()
+                            && !has_local_rows;
+                        if !all_tools_covered {
+                            seen_wsl.insert(scope.id.clone());
+                            devices.push(json!({
+                                "id": scope.id,
+                                "label": scope.label,
+                                "kind": "wsl",
+                                "available": scope.available,
+                                "coveredSources": covered_sources,
+                            }));
+                        }
                     }
+                }
+            }
+        }
+        for id in recorded {
+            if let Some(rest) = id.strip_prefix("wsl:") {
+                if seen_wsl.insert(id.clone()) {
+                    let distro = rest.split(':').next().unwrap_or("WSL");
+                    devices.push(json!({
+                        "id": id,
+                        "label": format!("WSL · {distro}"),
+                        "kind": "wsl",
+                        "available": false,
+                        "coveredSources": [],
+                    }));
                 }
             }
         }
@@ -465,27 +556,26 @@ impl LocalUsage {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn compute_summary(
         &self,
         filter: &Filter,
+        sql_filter: &Filter,
         subday: Option<SubdayWindow>,
         include_hourly: bool,
         now: DateTime<Local>,
         peers: Option<&PeerView>,
-        local: bool,
+        run_sql: bool,
     ) -> Result<Value> {
         let pricing = self.pricing()?;
         let ui = self.ui_settings();
-        let local_filter = (local && peers.is_some() && filter.tool.is_empty())
-            .then(|| visible_local_filter(filter, &ui));
-        let result_filter = local_filter.as_ref().unwrap_or(filter);
-        let mut result = if local {
-            self.reader.usage(result_filter, &pricing)?
+        let mut result = if run_sql {
+            self.reader.usage(sql_filter, &pricing)?
         } else {
             dm_store::Usage::default()
         };
-        let mut points = if local && subday.is_some() {
-            self.reader.timed_points(result_filter, &pricing)?
+        let mut points = if run_sql && subday.is_some() {
+            self.reader.timed_points(sql_filter, &pricing)?
         } else {
             Vec::new()
         };
@@ -494,8 +584,11 @@ impl LocalUsage {
         }
         let dates: Vec<String> = result.daily.keys().cloned().collect();
 
-        let event_rows = if local {
-            self.reader.event_counts(result_filter).unwrap_or_default()
+        let includes_local_events = run_sql
+            && (sql_filter.local_device.is_empty()
+                || sql_filter.local_device.iter().any(|d| d == "local"));
+        let event_rows = if includes_local_events {
+            self.reader.event_counts(sql_filter).unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -538,32 +631,30 @@ impl LocalUsage {
     /// # Errors
     /// Returns an error for invalid filters, pagination, pricing configuration or SQLite queries.
     pub fn records(&self, params: &UsageQuery) -> Result<Value> {
-        let mut filter = params.filter_at(Local::now())?;
-        filter.empty |= !params.includes_local();
+        let filter = params.filter_at(Local::now())?;
+        let selection = params.device_selection();
         let ui = self.ui_settings();
-        if params
-            .device
-            .as_deref()
-            .is_some_and(|device| device != "local")
-            && filter.tool.is_empty()
-            && !filter.empty
-        {
-            filter = visible_local_filter(&filter, &ui);
-        }
+        let sql_filter = build_sql_filter(&filter, &selection, &ui);
         let position = params.position()?;
         let limit = params.limit.unwrap_or(50).clamp(1, 500);
         let pricing = self.pricing()?;
         let mut page = if let Some(cache) = &self.cache {
-            let (generation, cached_total) = cache.cached_count(self.pricing.as_deref(), &filter);
-            let page =
-                self.reader
-                    .records_with_total(&filter, limit, position, &pricing, cached_total)?;
+            let (generation, cached_total) =
+                cache.cached_count(self.pricing.as_deref(), &sql_filter);
+            let page = self.reader.records_with_total(
+                &sql_filter,
+                limit,
+                position,
+                &pricing,
+                cached_total,
+            )?;
             if cached_total.is_none() {
-                cache.put_count(generation, filter, page.total);
+                cache.put_count(generation, sql_filter, page.total);
             }
             page
         } else {
-            self.reader.records(&filter, limit, position, &pricing)?
+            self.reader
+                .records(&sql_filter, limit, position, &pricing)?
         };
         if !ui.workspace_aliases.is_empty() {
             for row in &mut page.rows {
@@ -582,20 +673,29 @@ impl LocalUsage {
     }
 }
 
-fn visible_local_filter(filter: &Filter, ui: &UiSettings) -> Filter {
-    let mut visible = filter.clone();
-    visible.tool = Tool::ALL
-        .iter()
-        .map(|tool| tool.id())
-        .filter(|tool| {
-            !ui.hidden_tools
-                .iter()
-                .any(|entry| entry == *tool || entry.strip_prefix("local:") == Some(*tool))
-        })
-        .map(str::to_owned)
-        .collect();
-    visible.empty |= visible.tool.is_empty();
-    visible
+fn build_sql_filter(base: &Filter, selection: &DeviceSelection, ui: &UiSettings) -> Filter {
+    let mut filter = base.clone();
+    if !selection.run_sql() {
+        filter.empty = true;
+        return filter;
+    }
+    if !selection.query_all_sql {
+        filter.local_device.clone_from(&selection.sql_devices);
+    }
+    if filter.tool.is_empty() {
+        let mut excluded = BTreeSet::new();
+        for entry in &ui.hidden_tools {
+            if let Some((device, tool)) = entry.rsplit_once(':') {
+                if device == "local" || device.starts_with("wsl:") {
+                    excluded.insert((device.to_owned(), tool.to_owned()));
+                }
+            } else if Tool::from_id(entry).is_some() {
+                excluded.insert(("local".to_owned(), entry.clone()));
+            }
+        }
+        filter.excluded_device_tools = excluded.into_iter().collect();
+    }
+    filter
 }
 
 fn summary_payload(
@@ -1073,29 +1173,51 @@ mod tests {
     }
 
     #[test]
-    fn device_scope_filters_local_rows_without_selecting_peer_ids() -> Result<()> {
+    fn device_scope_splits_sql_and_peer_devices_cleanly() -> Result<()> {
         let now = Local::now();
         let wsl = UsageQuery {
             device: Some("wsl:Ubuntu:fixture".into()),
             ..UsageQuery::default()
         };
-        let filter = wsl.filter_at(now)?;
-        assert_eq!(filter.local_device, vec!["wsl:Ubuntu:fixture"]);
-        assert!(!wsl.includes_local());
-        let both = UsageQuery {
-            device: Some("local,wsl:Ubuntu:fixture".into()),
+        assert!(!wsl.filter_at(now)?.empty);
+        let wsl_sel = wsl.device_selection();
+        assert!(!wsl_sel.query_all_sql);
+        assert_eq!(wsl_sel.sql_devices, vec!["wsl:Ubuntu:fixture"]);
+        assert_eq!(wsl_sel.peer_devices, Vec::<String>::new());
+
+        let peer_only = UsageQuery {
+            device: Some("peer:abc".into()),
             ..UsageQuery::default()
         };
-        assert_eq!(
-            both.filter_at(now)?.local_device,
-            vec!["wsl:Ubuntu:fixture"]
-        );
-        assert!(both.includes_local());
+        assert!(!peer_only.filter_at(now)?.empty);
+        let peer_sel = peer_only.device_selection();
+        assert!(!peer_sel.run_sql());
+        assert_eq!(peer_sel.peer_devices, vec!["peer:abc"]);
+
+        let mixed = UsageQuery {
+            device: Some("local,wsl:Ubuntu:fixture,peer:abc".into()),
+            ..UsageQuery::default()
+        };
+        let mixed_sel = mixed.device_selection();
+        assert!(!mixed_sel.query_all_sql);
+        assert_eq!(mixed_sel.sql_devices, vec!["local", "wsl:Ubuntu:fixture"]);
+        assert_eq!(mixed_sel.peer_devices, vec!["peer:abc"]);
+
+        let unknown = UsageQuery {
+            device: Some("unknown-id".into()),
+            ..UsageQuery::default()
+        };
+        let unknown_sel = unknown.device_selection();
+        assert!(!unknown_sel.run_sql());
+        assert!(unknown_sel.peer_arg().is_none());
+
         let all = UsageQuery {
             device: Some("all".into()),
             ..UsageQuery::default()
         };
-        assert_eq!(all.filter_at(now)?.local_device, Vec::<String>::new());
+        let all_sel = all.device_selection();
+        assert!(all_sel.query_all_sql && all_sel.query_all_peers);
+        assert_eq!(all_sel.sql_devices, Vec::<String>::new());
         Ok(())
     }
 

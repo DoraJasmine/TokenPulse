@@ -8,7 +8,11 @@ import type {
   UsageMeta,
   UsageQueryResponse,
 } from "../types";
-import { fetchUsageQuery, resolveVisibleToolFilter } from "../lib/api";
+import {
+  fetchUsageQuery,
+  isToolHiddenInActiveDevices,
+  resolveActiveDevices,
+} from "../lib/api";
 import {
   computeCacheHitRate,
   fmtInt,
@@ -105,15 +109,11 @@ export function OverviewPage({
     }
   };
 
-  const multiDevice = device !== undefined && device !== "local";
-  const localSessions = !multiDevice || device === "all" || device?.split(",").includes("local")
-    ? meta?.sessions
-    : undefined;
+  const activeDevices = useMemo(() => resolveActiveDevices(device, meta), [device, meta]);
+  const multiDevice = activeDevices.length > 1 || activeDevices[0] !== "local";
+  const localSessions = activeDevices.includes("local") ? meta?.sessions : undefined;
   const sessionLabel = multiDevice ? "本机会话" : "会话";
-  const effectiveTool = useMemo(
-    () => multiDevice ? toolsSel.join(",") || undefined : resolveVisibleToolFilter(toolsSel, meta),
-    [multiDevice, toolsSel, meta],
-  );
+  const effectiveTool = toolsSel.length > 0 ? toolsSel.join(",") : undefined;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -139,7 +139,7 @@ export function OverviewPage({
   useEffect(() => {
     if (toolsSel.length === 0) return undefined;
     const controller = new AbortController();
-    fetchUsageQuery({ range, tool: multiDevice ? undefined : resolveVisibleToolFilter([], meta), device }, controller.signal)
+    fetchUsageQuery({ range, tool: undefined, device }, controller.signal)
       .then((res) => {
         if (!controller.signal.aborted) setFacetTools(res.tools);
       })
@@ -147,20 +147,23 @@ export function OverviewPage({
         /* ignore */
       });
     return () => controller.abort();
-  }, [range, toolsSel.length, multiDevice, device, meta, revision]);
+  }, [range, toolsSel.length, device, revision]);
 
   const toolOptions = useMemo(() => {
-    const hidden = new Set(meta?.hiddenTools ?? []);
     const byId = new Map(facetTools.map((r) => [r.tool, r]));
     return (meta?.tools ?? [])
-      .filter((item) => multiDevice || !hidden.has(item.id) || toolsSel.includes(item.id))
+      .filter(
+        (item) =>
+          !isToolHiddenInActiveDevices(meta?.hiddenTools, item.id, activeDevices) ||
+          toolsSel.includes(item.id),
+      )
       .map((item) => ({
         value: item.id,
         label: item.label,
         icon: <ProviderMark tool={item.id} label={item.label} size={14} />,
         tokens: byId.get(item.id)?.totalTokens,
       }));
-  }, [meta, facetTools, toolsSel, multiDevice]);
+  }, [meta, facetTools, toolsSel, activeDevices]);
 
   const totals = data?.totals ?? EMPTY_TOTALS;
   const cacheRate = computeCacheHitRate(totals);

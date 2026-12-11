@@ -35,9 +35,10 @@ use crate::app_settings::{
 use crate::routes::AppState;
 use crate::usage::UsageState;
 
-pub(super) use cache::Cache as PeerCache;
-use cache::{atomic_json, peer_id};
-use summary::{PeerRow, Summary};
+use cache::atomic_json;
+pub(super) use cache::{Cache as PeerCache, peer_id};
+use summary::PeerRow;
+pub(super) use summary::Summary;
 
 const STATE_FILE: &str = "sync.state";
 const DEVICE_FILE: &str = "device-id";
@@ -536,8 +537,19 @@ impl PeerView {
     pub(super) fn devices(&self) -> Vec<Value> {
         self.summaries
             .iter()
-            .map(|peer| json!({ "id": peer_id(peer), "label": peer.device }))
+            .map(|peer| {
+                json!({
+                    "id": peer_id(peer),
+                    "label": peer.device,
+                    "kind": "peer",
+                    "available": true,
+                })
+            })
             .collect()
+    }
+
+    pub(super) fn summaries(&self) -> Arc<[Summary]> {
+        Arc::clone(&self.summaries)
     }
 
     fn selected(&self) -> impl Iterator<Item = &Summary> {
@@ -559,16 +571,18 @@ impl PeerView {
     fn filter_for(&self, filter: &Filter, peer: &Summary) -> Filter {
         let id = peer_id(peer);
         let mut filter = filter.clone();
+        if !filter.tool.is_empty() {
+            return filter;
+        }
         let allowed: Vec<_> = Tool::ALL
             .iter()
             .map(|t| t.id())
             .filter(|tool| {
-                (filter.tool.is_empty() || filter.tool.iter().any(|t| t == tool))
-                    && !self.hidden.iter().any(|entry| {
-                        entry.rsplit_once(':').is_some_and(|(device, hidden_tool)| {
-                            hidden_tool == *tool && (device == peer.device || device == id)
-                        })
+                !self.hidden.iter().any(|entry| {
+                    entry.rsplit_once(':').is_some_and(|(device, hidden_tool)| {
+                        hidden_tool == *tool && (device == peer.device || device == id)
                     })
+                })
             })
             .map(str::to_owned)
             .collect();

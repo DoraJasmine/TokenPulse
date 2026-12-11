@@ -123,6 +123,7 @@ export function fetchWslDistros(signal?: AbortSignal): Promise<WslDistrosRespons
 export function saveWslSettings(payload: {
   includeWsl: boolean;
   wslDistros?: string[];
+  skipSyncedDistros?: boolean;
 }): Promise<{
   ok: boolean;
   reloaded: boolean;
@@ -206,7 +207,30 @@ export function isToolHiddenForDevice(
   device = "local",
 ): boolean {
   if (!hiddenTools || hiddenTools.length === 0) return false;
-  return hiddenTools.includes(toolId) || hiddenTools.includes(`${device}:${toolId}`);
+  if (device === "local" && hiddenTools.includes(toolId)) return true;
+  return hiddenTools.includes(`${device}:${toolId}`);
+}
+
+export function resolveActiveDevices(
+  device: string | undefined,
+  meta: UsageMeta | null,
+): string[] {
+  if (device === undefined) return ["local"];
+  if (device === "all") {
+    const ids = (meta?.devices ?? []).map((d) => d.id);
+    return ids.length > 0 ? ids : ["local"];
+  }
+  const picked = device.split(",").map((s) => s.trim()).filter(Boolean);
+  return picked.length > 0 ? picked : ["local"];
+}
+
+export function isToolHiddenInActiveDevices(
+  hiddenTools: string[] | undefined,
+  toolId: string,
+  activeDevices: string[],
+): boolean {
+  if (!hiddenTools || hiddenTools.length === 0 || activeDevices.length === 0) return false;
+  return activeDevices.every((dev) => isToolHiddenForDevice(hiddenTools, toolId, dev));
 }
 
 /** Resolve effective `tool` query param respecting hiddenTools when user selected "all" (or empty multi-select). */

@@ -13,7 +13,8 @@ import type {
 import {
   fetchUsageQuery,
   fetchWorkspaceAliases,
-  resolveVisibleToolFilter,
+  isToolHiddenInActiveDevices,
+  resolveActiveDevices,
   saveWorkspaceAliases,
 } from "../lib/api";
 import {
@@ -202,15 +203,11 @@ export function InsightsPage({
     }
   };
 
-  const multiDevice = device !== undefined && device !== "local";
-  const localSessions = !multiDevice || device === "all" || device?.split(",").includes("local")
-    ? meta?.sessions
-    : undefined;
+  const activeDevices = useMemo(() => resolveActiveDevices(device, meta), [device, meta]);
+  const multiDevice = activeDevices.length > 1 || activeDevices[0] !== "local";
+  const localSessions = activeDevices.includes("local") ? meta?.sessions : undefined;
   const sessionLabel = multiDevice ? "本机会话" : "会话";
-  const effectiveTool = useMemo(
-    () => multiDevice ? toolsSel.join(",") || undefined : resolveVisibleToolFilter(toolsSel, meta),
-    [multiDevice, toolsSel, meta],
-  );
+  const effectiveTool = toolsSel.length > 0 ? toolsSel.join(",") : undefined;
   const wsParam = workspacesSel.length > 0 ? workspacesSel.join(",") : undefined;
   const modelParam = modelsSel.length > 0 ? modelsSel.join(",") : undefined;
 
@@ -302,7 +299,7 @@ export function InsightsPage({
         from: range === "custom" ? customFrom ?? undefined : undefined,
         to: range === "custom" && !liveEnd ? customTo ?? undefined : undefined,
         device,
-        tool: multiDevice ? undefined : resolveVisibleToolFilter([], meta),
+        tool: undefined,
       },
       controller.signal,
     )
@@ -315,21 +312,23 @@ export function InsightsPage({
         /* ignore */
       });
     return () => controller.abort();
-  }, [range, customFrom, customTo, liveEnd, effectiveTool, device, multiDevice, wsParam, modelParam, meta, revision]);
-
-  const hiddenSet = useMemo(() => new Set(meta?.hiddenTools ?? []), [meta]);
+  }, [range, customFrom, customTo, liveEnd, effectiveTool, device, wsParam, modelParam, revision]);
 
   const toolOptions = useMemo(() => {
     const byId = new Map(facets.tools.map((r) => [r.tool, r]));
     return (meta?.tools ?? [])
-      .filter((item) => !hiddenSet.has(item.id) || toolsSel.includes(item.id))
+      .filter(
+        (item) =>
+          !isToolHiddenInActiveDevices(meta?.hiddenTools, item.id, activeDevices) ||
+          toolsSel.includes(item.id),
+      )
       .map((item) => ({
         value: item.id,
         label: item.label,
         icon: <ProviderMark tool={item.id} label={item.label} size={14} />,
         tokens: byId.get(item.id)?.totalTokens,
       }));
-  }, [meta, facets.tools, hiddenSet, toolsSel]);
+  }, [meta, facets.tools, toolsSel, activeDevices]);
 
   const workspaceOptions = useMemo(() => {
     return [...facets.workspaces]

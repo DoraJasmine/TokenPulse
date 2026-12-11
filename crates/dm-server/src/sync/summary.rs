@@ -40,11 +40,11 @@ struct Coverage {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(super) struct Summary {
+pub(crate) struct Summary {
     version: u8,
-    pub(super) device: String,
+    pub(crate) device: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) device_id: Option<String>,
+    pub(crate) device_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     generated_at: Option<WireTime>,
     #[serde(rename = "usageWaterMark", skip_serializing_if = "Option::is_none")]
@@ -825,6 +825,30 @@ impl Summary {
 
     pub(super) fn generated_at(&self) -> Option<String> {
         self.generated_at.as_ref()?.time().map(iso)
+    }
+
+    pub(crate) fn covered_tools(&self) -> std::collections::BTreeSet<Tool> {
+        let mut tools = std::collections::BTreeSet::new();
+        for day_tools in self.days.values() {
+            for tool_id in day_tools.keys() {
+                if let Some(tool) = Tool::from_id(tool_id) {
+                    tools.insert(tool);
+                }
+            }
+        }
+        for req in &self.requests {
+            if let Some(tool) = Tool::from_id(&req.l) {
+                tools.insert(tool);
+            }
+        }
+        for meta in &self.tools {
+            if meta.available {
+                if let Some(tool) = Tool::from_id(&meta.id) {
+                    tools.insert(tool);
+                }
+            }
+        }
+        tools
     }
 
     pub(super) fn rows(&self, filter: &Filter, workspace_secret: &str) -> Vec<PeerRow> {

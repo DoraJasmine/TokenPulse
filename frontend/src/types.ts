@@ -19,6 +19,14 @@ export interface ToolSourceMeta {
   sessions?: number;
 }
 
+export interface DeviceOptionMeta {
+  id: string;
+  label: string;
+  kind?: "local" | "wsl" | "peer";
+  available?: boolean;
+  coveredSources?: string[];
+}
+
 export interface UsageMeta {
   storeEnabled: boolean;
   readOnly: boolean;
@@ -31,7 +39,7 @@ export interface UsageMeta {
     byTool: Record<string, number>;
   };
   tools: ToolSourceMeta[];
-  devices: { id: string; label: string }[];
+  devices: DeviceOptionMeta[];
 }
 
 export interface Totals {
@@ -233,11 +241,14 @@ export interface WslDistroInfo {
   name: string;
   reachable: boolean;
   readableHomes: string[];
+  coveredByPeer?: string | null;
+  coveredTools?: string[];
 }
 
 export interface WslDistrosResponse {
   supported: boolean;
   includeWsl: boolean;
+  skipSyncedDistros?: boolean;
   selectedDistros: string[];
   distros: WslDistroInfo[];
 }
@@ -246,6 +257,7 @@ export interface AppSettingsRedacted {
   currency: "CNY" | "USD" | string;
   scanIntervalSec: number;
   includeWsl: boolean;
+  skipSyncedDistros?: boolean;
   wslDistros: string[];
   hiddenTools: string[];
   hiddenQuotaCards: string[];
@@ -259,6 +271,7 @@ export interface AppSettingsPatchPayload {
   currency?: string;
   scanIntervalSec?: number;
   includeWsl?: boolean;
+  skipSyncedDistros?: boolean;
   wslDistros?: string[];
   hiddenTools?: string[];
   hiddenQuotaCards?: string[];
@@ -275,6 +288,7 @@ export interface SettingsResponse {
   pricingFile: string | null;
   readOnly: boolean;
   includeWsl: boolean;
+  skipSyncedDistros?: boolean;
   wslDistros?: string[];
   scanIntervalSec?: number;
   fxRate: number;

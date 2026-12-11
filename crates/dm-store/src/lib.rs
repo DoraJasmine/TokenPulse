@@ -700,12 +700,15 @@ impl Reader {
         } else {
             self.usage_from_records(&snapshot, filter, None, &mut pricer, &mut usage)?;
         }
-        if filter.workspace.is_empty()
+        let includes_local_legacy =
+            filter.local_device.is_empty() || filter.local_device.iter().any(|d| d == "local");
+        if includes_local_legacy
+            && filter.workspace.is_empty()
             && filter.from.is_none()
             && filter.to.is_none()
             && snapshot.table_exists(None, "usage_daily_legacy")?
         {
-            let (clause, values) = filter.sql("pricing_key");
+            let (clause, values) = filter.legacy_sql();
             let mut select = snapshot.prepare(&format!(
                 "SELECT tool, 0, day, model, display, pricing_key, '__legacy__', NULL,
                         NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, credits
@@ -1111,6 +1114,29 @@ impl Reader {
         }
         Ok(out)
     }
+
+    /// Return distinct local/WSL device IDs persisted in the local ledger.
+    ///
+    /// # Errors
+    ///
+    /// Returns a SQLite error if the database cannot be queried.
+    pub fn recorded_devices(&self) -> Result<Vec<String>> {
+        let connection = self.connection()?;
+        let sql = if self.has_rollups {
+            "SELECT DISTINCT COALESCE(device, 'local') FROM usage_daily_rollups ORDER BY 1"
+        } else if connection.table_exists(None, "usage_records")? {
+            "SELECT DISTINCT COALESCE(device, 'local') FROM usage_records ORDER BY 1"
+        } else {
+            return Ok(vec!["local".to_owned()]);
+        };
+        let Ok(mut stmt) = connection.prepare(sql) else {
+            return Ok(vec!["local".to_owned()]);
+        };
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
 }
 
 fn ledger_identity(connection: &Connection) -> rusqlite::Result<(i32, i32)> {
@@ -1237,6 +1263,7 @@ pub struct Filter {
     pub model: Vec<String>,
     pub resolved: Vec<String>,
     pub local_device: Vec<String>,
+    pub excluded_device_tools: Vec<(String, String)>,
     pub start: Option<String>,
     pub end: Option<String>,
     pub from: Option<i64>,
@@ -1246,6 +1273,32 @@ pub struct Filter {
 
 impl Filter {
     fn sql_without_time(&self, resolved_column: &str) -> (String, Vec<Value>) {
+        let (mut clause, mut values) = self.sql_common(resolved_column);
+        if !self.local_device.is_empty() {
+            let placeholders = vec!["?"; self.local_device.len()].join(",");
+            let _ = write!(clause, " AND COALESCE(device, 'local') IN ({placeholders})");
+            values.extend(self.local_device.iter().cloned().map(Value::from));
+        }
+        for (device, tool) in &self.excluded_device_tools {
+            clause.push_str(" AND NOT (COALESCE(device, 'local') = ? AND tool = ?)");
+            values.push(Value::from(device.clone()));
+            values.push(Value::from(tool.clone()));
+        }
+        (clause, values)
+    }
+
+    fn legacy_sql(&self) -> (String, Vec<Value>) {
+        let (mut clause, mut values) = self.sql_common("pricing_key");
+        for (device, tool) in &self.excluded_device_tools {
+            if device == "local" {
+                clause.push_str(" AND tool != ?");
+                values.push(Value::from(tool.clone()));
+            }
+        }
+        (clause, values)
+    }
+
+    fn sql_common(&self, resolved_column: &str) -> (String, Vec<Value>) {
         let placeholders = vec!["?"; Tool::ALL.len()].join(",");
         let mut clause = format!("WHERE tool IN ({placeholders})");
         let mut values: Vec<_> = Tool::ALL
@@ -1261,20 +1314,6 @@ impl Filter {
             (resolved_column, &self.resolved),
         ] {
             append_list(&mut clause, &mut values, column, choices);
-        }
-        if !self.local_device.is_empty() {
-            let placeholders = vec!["?"; self.local_device.len()].join(",");
-            let _ = write!(
-                clause,
-                " AND (COALESCE(device, 'local') IN ({placeholders}) OR (device IS NULL AND 'local' IN ({placeholders})))"
-            );
-            values.extend(
-                self.local_device
-                    .iter()
-                    .chain(&self.local_device)
-                    .cloned()
-                    .map(Value::from),
-            );
         }
         if !self.model.is_empty() {
             let placeholders = vec!["?"; self.model.len()].join(",");

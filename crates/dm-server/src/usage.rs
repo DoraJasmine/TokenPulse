@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -19,6 +19,7 @@ use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
 use super::app_settings::{AppSettings, AppSettingsPatch};
+use super::sync::{PeerCache, Summary};
 use super::ui_settings::UiSettings;
 use super::usage_cache::UsageCache;
 use super::usage_paths::{Settings, env_path, probe_wsl_distros};
@@ -42,6 +43,7 @@ pub(super) struct Options {
     pub pricing: Option<PathBuf>,
     pub include_wsl: bool,
     pub wsl_distros: Vec<String>,
+    pub skip_synced_distros: bool,
     pub scan_interval_sec: u64,
     pub path_settings: Option<Settings>,
 }
@@ -52,12 +54,14 @@ impl Options {
         let app = AppSettings::load_from_dir(&settings.data_dir).unwrap_or_default();
         let include_wsl = app.include_wsl.unwrap_or(settings.include_wsl);
         let wsl_distros = app.wsl_distros.clone();
+        let skip_synced_distros = app.skip_synced_distros;
         let scan_interval_sec = app.scan_interval_sec;
         let legacy_db = env_path("DORAMONITOR_REWRITE_LEGACY_DB");
         let sources = if legacy_db.is_some() {
             BTreeMap::new()
         } else {
-            settings.sources_with_wsl(include_wsl, &wsl_distros)
+            let peers = PeerCache::open(&settings.data_dir).snapshot(&app.sync);
+            settings.sources_with_wsl(include_wsl, &wsl_distros, skip_synced_distros, &peers)
         };
         Ok(Self {
             pricing: Some(settings.pricing.clone()),
@@ -66,6 +70,7 @@ impl Options {
             legacy_db,
             include_wsl,
             wsl_distros,
+            skip_synced_distros,
             scan_interval_sec,
             path_settings: Some(settings),
         })
@@ -78,6 +83,7 @@ pub(super) struct SettingsSnapshot {
     pub pricing_file: Option<PathBuf>,
     pub include_wsl: bool,
     pub wsl_distros: Vec<String>,
+    pub skip_synced_distros: bool,
     pub scan_interval_sec: u64,
     pub source_roots: BTreeMap<Tool, Vec<String>>,
     pub path_settings: Option<Settings>,
@@ -116,6 +122,7 @@ impl UsageState {
             pricing_file: options.pricing.clone(),
             include_wsl: options.include_wsl,
             wsl_distros: options.wsl_distros.clone(),
+            skip_synced_distros: options.skip_synced_distros,
             scan_interval_sec: options.scan_interval_sec.clamp(15, 3600),
             source_roots,
             path_settings: options.path_settings.clone(),
@@ -182,12 +189,54 @@ impl UsageState {
     }
 
     pub(super) fn sync_updated(&self) {
+        self.refresh_wsl_sources_if_needed();
         self.status.send_modify(|status| {
             status.revision = format!(
                 "sync:{}",
                 Utc::now().timestamp_nanos_opt().unwrap_or_default()
             );
         });
+    }
+
+    pub(super) fn refresh_wsl_sources_if_needed(&self) {
+        if self.legacy {
+            return;
+        }
+        let snap = self.snapshot();
+        if !snap.include_wsl || !snap.skip_synced_distros {
+            return;
+        }
+        let Some(path_settings) = snap.path_settings.as_ref() else {
+            return;
+        };
+        let peers = self.peer_snapshot(&snap.data_dir);
+        let new_sources = path_settings.sources_with_wsl(
+            snap.include_wsl,
+            &snap.wsl_distros,
+            snap.skip_synced_distros,
+            &peers,
+        );
+        let updated_roots = format_source_roots(&new_sources);
+        if updated_roots == snap.source_roots {
+            return;
+        }
+        if let Some(tx) = self.cmd_tx.as_ref() {
+            let _ = tx.send(WorkerCommand::ReloadSources {
+                sources: new_sources,
+                fallback_interval_sec: snap.scan_interval_sec,
+            });
+        }
+        if let Ok(mut guard) = self.settings.write() {
+            guard.source_roots = updated_roots;
+        }
+        self.query.invalidate_cache();
+    }
+
+    fn peer_snapshot(&self, data_dir: &Path) -> Arc<[Summary]> {
+        let app = AppSettings::load_from_dir(data_dir).unwrap_or_default();
+        self.query
+            .peer_cache()
+            .map_or_else(Arc::default, |cache| cache.snapshot(&app.sync))
     }
 
     pub fn command_sender(&self) -> Option<async_mpsc::UnboundedSender<WorkerCommand>> {
@@ -594,11 +643,14 @@ pub(super) async fn extensions_get() -> Response {
 
 pub(super) async fn wsl_distros_get(State(state): State<Arc<super::routes::AppState>>) -> Response {
     let snap = state.usage.snapshot();
+    let usage = state.usage.clone();
     blocking(move || {
-        let distros = probe_wsl_distros();
+        let peers = usage.peer_snapshot(&snap.data_dir);
+        let distros = probe_wsl_distros(&peers);
         Ok(json!({
             "supported": cfg!(windows),
             "includeWsl": snap.include_wsl,
+            "skipSyncedDistros": snap.skip_synced_distros,
             "selectedDistros": snap.wsl_distros,
             "distros": distros,
         }))
@@ -612,6 +664,8 @@ pub(super) struct WslSettingsPayload {
     pub include_wsl: bool,
     #[serde(default)]
     pub wsl_distros: Option<Vec<String>>,
+    #[serde(default)]
+    pub skip_synced_distros: Option<bool>,
 }
 
 pub(super) async fn wsl_settings_put(
@@ -624,6 +678,7 @@ pub(super) async fn wsl_settings_put(
     let patch = AppSettingsPatch {
         include_wsl: Some(payload.include_wsl),
         wsl_distros: payload.wsl_distros,
+        skip_synced_distros: payload.skip_synced_distros,
         ..AppSettingsPatch::default()
     };
     apply_app_settings_patch(state, patch).await
@@ -656,15 +711,23 @@ async fn apply_app_settings_patch(
 
         let next_wsl = app.include_wsl.unwrap_or(snap.include_wsl);
         let next_distros = app.wsl_distros.clone();
+        let next_skip_synced = app.skip_synced_distros;
         let next_interval = app.scan_interval_sec;
         let needs_reload = next_wsl != snap.include_wsl
             || next_distros != snap.wsl_distros
+            || next_skip_synced != snap.skip_synced_distros
             || next_interval != snap.scan_interval_sec;
 
         let mut updated_roots = snap.source_roots.clone();
         if needs_reload {
             if let Some(path_settings) = snap.path_settings.as_ref() {
-                let new_sources = path_settings.sources_with_wsl(next_wsl, &next_distros);
+                let peers = usage.peer_snapshot(&snap.data_dir);
+                let new_sources = path_settings.sources_with_wsl(
+                    next_wsl,
+                    &next_distros,
+                    next_skip_synced,
+                    &peers,
+                );
                 updated_roots = format_source_roots(&new_sources);
                 if let Some(tx) = usage.cmd_tx.as_ref() {
                     let _ = tx.send(WorkerCommand::ReloadSources {
@@ -676,6 +739,7 @@ async fn apply_app_settings_patch(
             if let Ok(mut guard) = usage.settings.write() {
                 guard.include_wsl = next_wsl;
                 guard.wsl_distros.clone_from(&next_distros);
+                guard.skip_synced_distros = next_skip_synced;
                 guard.scan_interval_sec = next_interval;
                 guard.source_roots.clone_from(&updated_roots);
             }
@@ -721,6 +785,7 @@ pub(super) async fn settings_get(State(state): State<Arc<super::routes::AppState
             "readOnly": read_only,
             "includeWsl": snap.include_wsl,
             "wslDistros": snap.wsl_distros,
+            "skipSyncedDistros": snap.skip_synced_distros,
             "scanIntervalSec": snap.scan_interval_sec,
             "fxRate": pricing.effective_fx_rate(),
             "customPrices": pricing.custom_prices,

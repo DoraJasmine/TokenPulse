@@ -5,6 +5,10 @@ use serde_json::{Value, json};
 
 use crate::{LocalServer, usage::Options};
 
+fn http_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder().no_proxy().build()?)
+}
+
 async fn test_server(parent: &Path, name: &str, input: u32) -> Result<LocalServer> {
     let home = parent.join(name).join("codex");
     let sessions = home.join("sessions");
@@ -38,12 +42,13 @@ async fn test_server(parent: &Path, name: &str, input: u32) -> Result<LocalServe
             pricing: None,
             include_wsl: false,
             wsl_distros: Vec::new(),
+            skip_synced_distros: true,
             scan_interval_sec: 300,
             path_settings: None,
         },
     )
     .await?;
-    let client = reqwest::Client::new();
+    let client = http_client()?;
     wait_for(|| async {
         let body = get(&client, &server, "/api/usage/query").await?;
         Ok((body["totals"]["totalTokens"] == input).then_some(()))
@@ -127,7 +132,7 @@ async fn local_sync_merges_independent_devices_and_keeps_cache_offline() -> Resu
     fs::create_dir(&share)?;
     let alice = test_server(root, "alice", 100).await?;
     let bob = test_server(root, "bob", 300).await?;
-    let client = reqwest::Client::new();
+    let client = http_client()?;
     configure(&client, &alice, &share, "alice", false).await?;
     configure(&client, &bob, &share, "bob", true).await?;
     assert_eq!(trigger(&client, &alice).await?["error"], Value::Null);
@@ -186,6 +191,211 @@ async fn local_sync_merges_independent_devices_and_keeps_cache_offline() -> Resu
         get(&client, &alice, "/api/usage/query?device=all").await?["totals"]["totalTokens"],
         400
     );
+    alice.stop().await?;
+    bob.stop().await?;
+    Ok(())
+}
+
+async fn start_wsl_and_local_server(root: &Path) -> Result<LocalServer> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let win_codex = root.join("alice").join("codex");
+    let wsl_codex = root.join("alice").join("wsl-codex");
+    for (dir, id, tokens) in [(&win_codex, "win-1", 100), (&wsl_codex, "wsl-1", 200)] {
+        fs::create_dir_all(dir.join("sessions"))?;
+        let ws = root.join("proj");
+        fs::create_dir_all(&ws)?;
+        let lines = [
+            json!({"type":"session_meta","timestamp":now,"payload":{"id":id,"cwd":ws}}),
+            json!({"type":"turn_context","payload":{"turn_id":"t1","model":"gpt-5.2","cwd":ws}}),
+            json!({"type":"token_usage_record","timestamp":now,"payload":{
+                "response_id":id,"session_id":id,"turn_id":"t1","usage":{"input_tokens":tokens},
+            }}),
+        ];
+        fs::write(
+            dir.join("sessions/rollout.jsonl"),
+            format!("{}\n{}\n{}\n", lines[0], lines[1], lines[2]),
+        )?;
+    }
+    let mut sources: std::collections::BTreeMap<dm_core::Tool, dm_collect::Locations> =
+        dm_collect::SOURCES
+            .iter()
+            .map(|s| {
+                (
+                    s.tool,
+                    dm_collect::Locations::new(root.join("alice").join(s.tool.id())),
+                )
+            })
+            .collect();
+    sources.insert(
+        dm_core::Tool::Codex,
+        dm_collect::Locations {
+            homes: vec![win_codex, wsl_codex],
+            account_cache: None,
+            device_ids: vec![String::new(), "wsl:Ubuntu:u1".to_owned()],
+        },
+    );
+    let server = LocalServer::start_with(
+        0,
+        Options {
+            data_dir: root.join("alice").join("data"),
+            sources,
+            legacy_db: None,
+            pricing: None,
+            include_wsl: false,
+            wsl_distros: Vec::new(),
+            skip_synced_distros: true,
+            scan_interval_sec: 300,
+            path_settings: None,
+        },
+    )
+    .await?;
+    let client = http_client()?;
+    wait_for(|| async {
+        let body = get(&client, &server, "/api/usage/query").await?;
+        Ok((body["totals"]["totalTokens"] == 300).then_some(()))
+    })
+    .await?;
+    Ok(server)
+}
+
+async fn assert_total(
+    client: &reqwest::Client,
+    server: &LocalServer,
+    query: &str,
+    expected: i64,
+) -> Result<()> {
+    let body = get(client, server, query).await?;
+    assert_eq!(body["totals"]["totalTokens"], expected, "query: {query}");
+    Ok(())
+}
+
+async fn setup_alice_with_wsl_and_bob(
+    root: &Path,
+) -> Result<(LocalServer, LocalServer, reqwest::Client, String)> {
+    let share = root.join("share");
+    fs::create_dir_all(&share)?;
+    let alice = start_wsl_and_local_server(root).await?;
+    let bob = test_server(root, "bob", 400).await?;
+    let client = http_client()?;
+    configure(&client, &alice, &share, "alice", false).await?;
+    configure(&client, &bob, &share, "bob", false).await?;
+    assert_eq!(trigger(&client, &bob).await?["error"], Value::Null);
+    let status = trigger(&client, &alice).await?;
+    let peer_id = status["peers"][0]["id"]
+        .as_str()
+        .context("peer id")?
+        .to_owned();
+    Ok((alice, bob, client, peer_id))
+}
+
+#[tokio::test]
+async fn multi_device_query_filters_accurately() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (alice, bob, client, peer_id) = setup_alice_with_wsl_and_bob(root.path()).await?;
+
+    assert_total(&client, &alice, "/api/usage/query?device=local", 100).await?;
+    assert_total(
+        &client,
+        &alice,
+        "/api/usage/query?device=wsl:Ubuntu:u1",
+        200,
+    )
+    .await?;
+    assert_total(
+        &client,
+        &alice,
+        &format!("/api/usage/query?device={peer_id}"),
+        400,
+    )
+    .await?;
+    assert_total(
+        &client,
+        &alice,
+        "/api/usage/query?device=local,wsl:Ubuntu:u1",
+        300,
+    )
+    .await?;
+    assert_total(
+        &client,
+        &alice,
+        &format!("/api/usage/query?device=local,{peer_id}"),
+        500,
+    )
+    .await?;
+    assert_total(
+        &client,
+        &alice,
+        &format!("/api/usage/query?device=wsl:Ubuntu:u1,{peer_id}"),
+        600,
+    )
+    .await?;
+    assert_total(&client, &alice, "/api/usage/query?device=all", 700).await?;
+    assert_total(&client, &alice, "/api/usage/query?device=unknown-dev", 0).await?;
+
+    // Offline recorded WSL device must appear in /api/usage/meta.devices even when includeWsl=false.
+    let meta = get(&client, &alice, "/api/usage/meta").await?;
+    let meta_ids: Vec<&str> = meta["devices"]
+        .as_array()
+        .context("devices array")?
+        .iter()
+        .filter_map(|d| d["id"].as_str())
+        .collect();
+    assert!(meta_ids.contains(&"local"));
+    assert!(meta_ids.contains(&"wsl:Ubuntu:u1"));
+    assert!(meta_ids.contains(&peer_id.as_str()));
+
+    alice.stop().await?;
+    bob.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hidden_tools_respect_device_scope_and_explicit_override() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (alice, bob, client, peer_id) = setup_alice_with_wsl_and_bob(root.path()).await?;
+
+    for (hidden, checks) in [
+        (
+            vec!["local:codex".to_owned()],
+            vec![
+                ("/api/usage/query?device=local".to_owned(), 0),
+                ("/api/usage/query?device=wsl:Ubuntu:u1".to_owned(), 200),
+                (format!("/api/usage/query?device={peer_id}"), 400),
+                ("/api/usage/query?device=all".to_owned(), 600),
+                ("/api/usage/query?device=all&tool=codex".to_owned(), 700),
+            ],
+        ),
+        (
+            vec![format!("{peer_id}:codex")],
+            vec![
+                (format!("/api/usage/query?device={peer_id}"), 0),
+                (format!("/api/usage/query?device={peer_id}&tool=codex"), 400),
+            ],
+        ),
+        (
+            vec!["wsl:Ubuntu:u1:codex".to_owned()],
+            vec![
+                ("/api/usage/query?device=wsl:Ubuntu:u1".to_owned(), 0),
+                ("/api/usage/query?device=local".to_owned(), 100),
+                ("/api/usage/query?device=all".to_owned(), 500),
+                (
+                    "/api/usage/query?device=wsl:Ubuntu:u1&tool=codex".to_owned(),
+                    200,
+                ),
+            ],
+        ),
+    ] {
+        client
+            .put(format!("{}/api/settings/ui", alice.url()))
+            .json(&json!({"hiddenTools": hidden, "workspaceAliases": {}}))
+            .send()
+            .await?
+            .error_for_status()?;
+        for (query, expected) in checks {
+            assert_total(&client, &alice, &query, expected).await?;
+        }
+    }
+
     alice.stop().await?;
     bob.stop().await?;
     Ok(())

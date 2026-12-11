@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type {
   CatalogEntry,
   CustomPrice,
+  DeviceOptionMeta,
   SettingsResponse,
   WslDistrosResponse,
 } from "../types";
@@ -20,6 +21,7 @@ import { IconCheck, IconPlus, IconRefresh, IconSearch, IconTrash } from "../comp
 import { SyncSettingsPanel } from "../components/SyncSettingsPanel";
 
 interface SettingsPageProps {
+  devices: DeviceOptionMeta[];
   onPricingSaved: () => void;
 }
 
@@ -60,8 +62,9 @@ const SECTION_TABS: { id: SettingsSection; label: string }[] = [
   { id: "security", label: "隐私与安全" },
 ];
 
-export function SettingsPage({ onPricingSaved }: SettingsPageProps) {
+export function SettingsPage({ devices, onPricingSaved }: SettingsPageProps) {
   const [section, setSection] = useState<SettingsSection>("pricing");
+  const [visibilityDevice, setVisibilityDevice] = useState<string>("local");
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [wslInfo, setWslInfo] = useState<WslDistrosResponse | null>(null);
   const [wslProbing, setWslProbing] = useState(false);
@@ -71,6 +74,7 @@ export function SettingsPage({ onPricingSaved }: SettingsPageProps) {
   const [fxRateInput, setFxRateInput] = useState("6.67");
   const [scanIntervalInput, setScanIntervalInput] = useState("300");
   const [includeWsl, setIncludeWsl] = useState(false);
+  const [skipSyncedDistros, setSkipSyncedDistros] = useState(true);
   const [selectedDistros, setSelectedDistros] = useState<string[]>([]);
   const [rows, setRows] = useState<EditablePriceRow[]>([]);
   const [modelAliases, setModelAliases] = useState<Record<string, string>>({});
@@ -95,6 +99,7 @@ export function SettingsPage({ onPricingSaved }: SettingsPageProps) {
           setFxRateInput(String(res.fxRate));
           setScanIntervalInput(String(res.scanIntervalSec ?? res.app?.scanIntervalSec ?? 300));
           setIncludeWsl(Boolean(res.includeWsl));
+          setSkipSyncedDistros(res.skipSyncedDistros ?? res.app?.skipSyncedDistros ?? true);
           setSelectedDistros(res.wslDistros ?? res.app?.wslDistros ?? []);
           setRows((res.customPrices ?? []).map(toEditable));
           setModelAliases(res.modelAliases ?? {});
@@ -169,12 +174,24 @@ export function SettingsPage({ onPricingSaved }: SettingsPageProps) {
     setRows((prev) => prev.filter((_, idx) => idx !== index));
   };
 
+  const deviceList = useMemo(
+    () =>
+      devices.length > 0
+        ? devices.map((d) => ({ ...d, label: d.id === "local" ? "本机" : d.label }))
+        : [{ id: "local", label: "本机", kind: "local" as const, available: true }],
+    [devices],
+  );
+  const activeVisibilityDevice = deviceList.some((d) => d.id === visibilityDevice)
+    ? visibilityDevice
+    : "local";
+
   const toggleHiddenTool = async (toolId: string) => {
     if (settings?.readOnly) return;
-    const currentlyHidden = isToolHiddenForDevice(hiddenTools, toolId, "local");
-    const scopedKey = `local:${toolId}`;
+    const dev = activeVisibilityDevice;
+    const currentlyHidden = isToolHiddenForDevice(hiddenTools, toolId, dev);
+    const scopedKey = `${dev}:${toolId}`;
     const nextHidden = currentlyHidden
-      ? hiddenTools.filter((id) => id !== toolId && id !== scopedKey)
+      ? hiddenTools.filter((id) => id !== scopedKey && (dev !== "local" || id !== toolId))
       : [...hiddenTools, scopedKey];
     setHiddenTools(nextHidden);
     try {
@@ -185,7 +202,11 @@ export function SettingsPage({ onPricingSaved }: SettingsPageProps) {
     }
   };
 
-  const handleApplyWsl = async (nextEnabled: boolean, nextDistros: string[]) => {
+  const handleApplyWsl = async (
+    nextEnabled: boolean,
+    nextDistros: string[],
+    nextSkipSynced = skipSyncedDistros,
+  ) => {
     if (settings?.readOnly) return;
     setWslSaving(true);
     setSaveFeedback(null);
@@ -193,14 +214,17 @@ export function SettingsPage({ onPricingSaved }: SettingsPageProps) {
       const res = await saveWslSettings({
         includeWsl: nextEnabled,
         wslDistros: nextDistros,
+        skipSyncedDistros: nextSkipSynced,
       });
       setIncludeWsl(nextEnabled);
+      setSkipSyncedDistros(res.app.skipSyncedDistros ?? nextSkipSynced);
       setSelectedDistros(res.app.wslDistros);
       setSettings((prev) =>
         prev
           ? {
               ...prev,
               includeWsl: nextEnabled,
+              skipSyncedDistros: res.app.skipSyncedDistros ?? nextSkipSynced,
               wslDistros: res.app.wslDistros,
               sources: res.sources,
             }
@@ -636,6 +660,32 @@ export function SettingsPage({ onPricingSaved }: SettingsPageProps) {
             </div>
 
             <div className="mt-3 space-y-2.5 text-xs">
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-md border border-border/60 bg-secondary/25 px-3 py-2">
+                <div>
+                  <div className="font-medium text-foreground">
+                    跳过已通过多设备同步覆盖的 WSL 工具来源（防重复计数）
+                  </div>
+                  <div className="t-caption">
+                    若 WSL 发行版自身已运行 DoraMonitor 并同步了某工具，自动跳过该工具的 UNC 扫描，保留其余未同步工具。
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={skipSyncedDistros}
+                  disabled={wslSaving || Boolean(settings?.readOnly)}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setSkipSyncedDistros(next);
+                    if (includeWsl) {
+                      void handleApplyWsl(true, selectedDistros, next);
+                    } else {
+                      void handleApplyWsl(false, selectedDistros, next);
+                    }
+                  }}
+                  className="h-4 w-4 accent-primary"
+                />
+              </label>
+
               {wslInfo && !wslInfo.supported ? (
                 <div className="rounded-md bg-secondary/40 px-3 py-2 text-muted-foreground">
                   当前非 Windows 宿主机，无需 WSL 桥接探测。
@@ -680,6 +730,11 @@ export function SettingsPage({ onPricingSaved }: SettingsPageProps) {
                                 {d.readableHomes.join(" ; ")}
                               </div>
                             ) : null}
+                            {d.coveredTools && d.coveredTools.length > 0 ? (
+                              <div className="mt-0.5 truncate text-[10px] text-primary">
+                                已同步覆盖：{d.coveredTools.join(", ")}
+                              </div>
+                            ) : null}
                           </div>
                           <span className="shrink-0 text-[11px] text-primary">
                             {picked ? "已限定" : "自动"}
@@ -698,13 +753,44 @@ export function SettingsPage({ onPricingSaved }: SettingsPageProps) {
           </section>
 
           <section className="rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
-            <h2 className="t-label">本机 8 工具可见性与扫描路径</h2>
-            <p className="mt-0.5 t-caption">
-              隐藏工具仅作用于「总览」和「洞察」默认视图（采用设备级 <code className="font-mono">local:&lt;tool&gt;</code> 键），不影响后台采集与多设备汇总。
-            </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="t-label">工具可见性与扫描路径</h2>
+                <p className="mt-0.5 t-caption">
+                  隐藏工具仅作用于「总览」和「洞察」默认视图（采用设备级{" "}
+                  <code className="font-mono">&lt;device&gt;:&lt;tool&gt;</code>{" "}
+                  键），不影响后台采集与多设备汇总；显式选中该工具时仍可查看。
+                </p>
+              </div>
+              {deviceList.length > 1 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {deviceList.map((dev) => {
+                    const active = dev.id === activeVisibilityDevice;
+                    return (
+                      <button
+                        key={dev.id}
+                        type="button"
+                        onClick={() => setVisibilityDevice(dev.id)}
+                        className={`rounded-md border px-2.5 py-1 text-[11px] transition-colors ${
+                          active
+                            ? "border-primary/60 bg-primary/12 font-medium text-primary"
+                            : "border-border/70 bg-secondary/40 text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {dev.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
             <div className="mt-3 divide-y divide-border/45 text-xs">
               {(settings?.sources ?? []).map((src) => {
-                const isHidden = isToolHiddenForDevice(hiddenTools, src.id, "local");
+                const isHidden = isToolHiddenForDevice(
+                  hiddenTools,
+                  src.id,
+                  activeVisibilityDevice,
+                );
                 return (
                   <div
                     key={src.id}
