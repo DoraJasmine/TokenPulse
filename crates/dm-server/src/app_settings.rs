@@ -85,6 +85,7 @@ pub struct SessionNodeSettings {
     pub enabled: bool,
     pub allow_remote_read: bool,
     pub bind_host: String,
+    pub port: u16,
     pub advertise_url: String,
     pub token: String,
 }
@@ -95,6 +96,7 @@ impl Default for SessionNodeSettings {
             enabled: false,
             allow_remote_read: false,
             bind_host: "127.0.0.1".to_owned(),
+            port: 0,
             advertise_url: String::new(),
             token: String::new(),
         }

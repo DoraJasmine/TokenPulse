@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 use crate::extensions;
 use crate::kimi_sessions;
 use crate::quota::{self, QuotaService};
+use crate::remote_node::{self, RemoteNodeService};
 use crate::sync::{self, SyncService};
 use crate::usage::{self, UsageState};
 
@@ -36,6 +37,7 @@ pub(crate) struct AppState {
     pub usage: UsageState,
     pub quota: Arc<QuotaService>,
     pub sync: Arc<SyncService>,
+    pub remote_node: Arc<RemoteNodeService>,
     shutdown: CancellationToken,
 }
 
@@ -46,6 +48,7 @@ pub(super) fn router(
     usage: UsageState,
     quota: Arc<QuotaService>,
     sync: Arc<SyncService>,
+    remote_node: Arc<RemoteNodeService>,
 ) -> Router {
     Router::new()
         .route("/", get(|| async { serve_file("index.html") }))
@@ -155,6 +158,30 @@ pub(super) fn router(
         .route("/api/sync/settings", put(sync::put))
         .route("/api/sync/cancel", post(sync::cancel))
         .route("/api/sync/test", post(sync::test))
+        .route("/api/sync/manifests", get(sync::manifests_get))
+        .route(
+            "/api/sync/manifests/apply",
+            post(sync::manifests_apply_post),
+        )
+        .route("/api/remote-node", get(remote_node::status_get))
+        .route("/api/remote-node/config", post(remote_node::config_post))
+        .route(
+            "/api/remote-node/rotate-token",
+            post(remote_node::rotate_token_post),
+        )
+        .route("/api/remote-node/peers", put(remote_node::peers_put))
+        .route(
+            "/api/remote-node/peer/{device}/sessions",
+            get(remote_node::peer_sessions_get),
+        )
+        .route(
+            "/api/remote-node/peer/{device}/sessions/preview",
+            get(remote_node::peer_session_preview_get),
+        )
+        .route(
+            "/api/remote-node/peer/{device}/extensions",
+            get(remote_node::peer_extensions_get),
+        )
         .route("/api/wsl/distros", get(usage::wsl_distros_get))
         .route("/api/settings", get(usage::settings_get))
         .route("/api/settings/app", put(usage::app_settings_put))
@@ -169,6 +196,7 @@ pub(super) fn router(
             usage,
             quota,
             sync,
+            remote_node,
             shutdown,
         }))
         .layer(middleware::from_fn_with_state(address, loopback_only))

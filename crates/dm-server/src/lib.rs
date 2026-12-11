@@ -14,6 +14,7 @@ mod app_settings;
 mod extensions;
 mod kimi_sessions;
 mod quota;
+mod remote_node;
 mod routes;
 mod session_preview;
 mod sync;
@@ -59,7 +60,16 @@ impl LocalServer {
             worker.map(|worker| tokio::spawn(worker.run(shutdown.clone(), usage.sender())));
         let sync = sync::SyncService::new(usage.clone(), shutdown.clone());
         let sync_worker = (!usage.is_legacy()).then(|| tokio::spawn(Arc::clone(&sync).run()));
-        let router = routes::router(address, shutdown.clone(), usage, quota, sync);
+        let remote_node = remote_node::RemoteNodeService::new(usage.clone(), shutdown.clone());
+        let _ = remote_node.sync_with_settings().await;
+        let router = routes::router(
+            address,
+            shutdown.clone(),
+            usage,
+            quota,
+            sync,
+            Arc::clone(&remote_node),
+        );
         let signal = shutdown.clone();
 
         let task = tokio::spawn(async move {
@@ -67,6 +77,7 @@ impl LocalServer {
                 .with_graceful_shutdown(signal.clone().cancelled_owned())
                 .await;
             signal.cancel();
+            remote_node.stop_listener().await;
             if let Some(worker) = worker {
                 worker.await.map_err(io::Error::other)?;
             }

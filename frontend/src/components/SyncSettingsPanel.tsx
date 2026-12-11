@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef } from "react";
 import { fetchJson } from "../lib/api";
+import { RemoteNodePanel } from "./RemoteNodePanel";
 
 interface Privacy {
   preset: string;
@@ -35,6 +36,7 @@ interface SyncStatus {
   lastSync?: string | null;
   error?: string | null;
   peers: { id: string; label: string | null; generatedAt?: string | null }[] | null;
+  manifestSync?: { lastSync?: string | null; error?: string | null; count?: number } | null;
 }
 
 interface SyncDraft {
@@ -55,6 +57,8 @@ const PRIVACY_SWITCHES = [
   ["shareRequestDetails", "共享单次请求明细"],
   ["shareToolPaths", "共享工具安装路径"],
   ["shareQuotas", "共享额度快照与测算用量"],
+  ["shareConfigManifest", "共享 MCP / Skills 脱敏清单（独立文件，不含秘密）"],
+  ["advertiseSessionNode", "在脱敏清单中广播只读会话节点地址（不含令牌）"],
 ] as const;
 
 function privacyPreset(preset: "standard" | "strict"): Privacy {
@@ -285,6 +289,7 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
   }
 
   return (
+    <>
     <section className="space-y-4 rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
       <div>
         <h2 className="t-label">多设备同步</h2>
@@ -356,8 +361,6 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
                 {PRIVACY_SWITCHES.map(([key, label]) => (
                   <SyncCheckbox key={key} label={label} checked={draft.privacy[key]} onChange={(e) => changePrivacy({ [key]: e.target.checked })} />
                 ))}
-                <span className="t-caption">MCP / Skills 脱敏清单：当前不可用</span>
-                <span className="t-caption">会话节点广播：当前不可用</span>
                 <SyncInput label="工作区加密口令" type="password" autoComplete="new-password" placeholder={saved.hasWorkspaceSecret ? "已设置，留空保留" : "未设置"} disabled={draft.clearWorkspaceSecret} value={draft.workspaceSecret} onChange={(e) => change({ workspaceSecret: e.target.value })} />
                 {saved.hasWorkspaceSecret && <SyncCheckbox label="保存时清除工作区口令" checked={draft.clearWorkspaceSecret} onChange={(e) => change({ clearWorkspaceSecret: e.target.checked })} />}
               </div>
@@ -384,7 +387,14 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
             <span>最近尝试：{formatTime(status.lastAttemptAt)}</span>
             <span>最近成功：{formatTime(status.lastSync)}</span>
           </div>
-          {status.error && <p className="break-words text-xs text-destructive">上次同步结果：{formatError(status.error)}</p>}
+          {status.error && <p className="break-words text-xs text-destructive">上次用量同步结果：{formatError(status.error)}</p>}
+          {status.manifestSync && (status.manifestSync.count || status.manifestSync.error) ? (
+            <p className="t-caption">
+              扩展脱敏清单通道：{status.manifestSync.count ?? 0} 台对端
+              {status.manifestSync.lastSync ? ` · 更新于 ${formatTime(status.manifestSync.lastSync)}` : ""}
+              {status.manifestSync.error ? ` · 状态：${status.manifestSync.error}` : ""}
+            </p>
+          ) : null}
           {feedback && <p role={feedback.kind === "error" ? "alert" : "status"} className={feedback.kind === "error" ? "break-words text-xs text-destructive" : "t-caption"}>{feedback.text}</p>}
           <h3 className="t-label">已同步的对端设备（{peers.length}）</h3>
           {peers.length === 0 ? <p className="t-caption">尚未收到其他设备的摘要。</p> : (
@@ -400,5 +410,9 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
         </div>
       )}
     </section>
+      <div className="mt-4">
+        <RemoteNodePanel readOnly={readOnly} />
+      </div>
+    </>
   );
 }

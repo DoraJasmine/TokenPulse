@@ -11,12 +11,38 @@ import {
   deleteSkill,
   distributeSkill,
   fetchExtensions,
+  fetchJson,
   fetchSkillContent,
   probeMcpHealth,
   saveSkill,
   toggleMcpServer,
   upsertMcpServer,
 } from "../lib/api";
+
+interface PeerManifestMcp {
+  tool: string;
+  toolLabel: string;
+  name: string;
+  transport: string;
+  target: string;
+  args: string[];
+  envKeys: string[];
+  headerKeys: string[];
+  disabled: boolean;
+}
+
+interface PeerManifestFile {
+  device: string;
+  exportedAt: string;
+  mcpServers: PeerManifestMcp[];
+  skills: { tool: string; toolLabel: string; dirName: string; name: string; description?: string | null }[];
+}
+
+interface SavedPeerManifests {
+  lastSync: string | null;
+  error: string | null;
+  manifests: PeerManifestFile[];
+}
 import { SegmentedTabs } from "../components/SegmentedControl";
 import { ProviderMark } from "../components/ProviderMark";
 import { IconClose, IconPlus, IconRefresh, IconSearch } from "../components/Icons";
@@ -89,6 +115,7 @@ export function ExtensionsPage({
   const [search, setSearch] = useState("");
   const [toolFilter, setToolFilter] = useState<string>("all");
   const [data, setData] = useState<ExtensionsInventory | null>(null);
+  const [peerManifests, setPeerManifests] = useState<SavedPeerManifests | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
@@ -135,6 +162,11 @@ export function ExtensionsPage({
       .catch((err: unknown) => {
         setError(err instanceof Error ? err.message : "扫描本地扩展失败");
         setLoading(false);
+      });
+    fetchJson<SavedPeerManifests>("/api/sync/manifests")
+      .then(setPeerManifests)
+      .catch(() => {
+        /* ignore */
       });
   };
 
@@ -757,6 +789,93 @@ export function ExtensionsPage({
           )}
         </section>
       )}
+
+      {/* Synced Peer Redacted Manifests (read-only discovery -> local confirmed draft) */}
+      {(peerManifests?.manifests.length ?? 0) > 0 ? (
+        <section className="rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="t-label">对端同步的脱敏扩展清单（只读发现，导入需本机确认并补填秘密）</h2>
+              <p className="t-caption">
+                来自 `.mcp-skills.json` 独立通道，不含任何对端密钥或环境变量明文；点击导入将打开本机编辑草稿
+              </p>
+            </div>
+            <span className="t-caption num">{peerManifests?.manifests.length ?? 0} 台对端</span>
+          </div>
+          <div className="space-y-3">
+            {peerManifests?.manifests.map((peer) => (
+              <div
+                key={peer.device}
+                className="rounded-md border border-border/60 bg-background/40 p-3 text-xs"
+              >
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="font-semibold text-foreground">{peer.device}</span>
+                  <span className="t-caption">
+                    {peer.mcpServers.length} 个 MCP · {peer.skills.length} 个 Skills
+                  </span>
+                </div>
+                {peer.mcpServers.length > 0 ? (
+                  <div className="grid gap-2 md:grid-cols-2">
+                    {peer.mcpServers.map((srv) => (
+                      <div
+                        key={`${peer.device}-${srv.tool}-${srv.name}`}
+                        className="flex items-center justify-between gap-2 rounded border border-border/50 bg-secondary/25 px-2.5 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-medium text-foreground">{srv.name}</span>
+                            <span className="rounded bg-secondary px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
+                              {srv.toolLabel}
+                            </span>
+                          </div>
+                          <div className="truncate font-mono text-[10px] text-muted-foreground">
+                            {srv.target}
+                          </div>
+                          {srv.envKeys.length > 0 || srv.headerKeys.length > 0 ? (
+                            <div className="mt-0.5 text-[10px] text-warning">
+                              需本机补填密钥：{[...srv.envKeys, ...srv.headerKeys].join(", ")}
+                            </div>
+                          ) : null}
+                        </div>
+                        {!readOnly ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMcpEditor({
+                                isNew: true,
+                                tool: srv.tool,
+                                name: srv.name,
+                                scope: "global",
+                                projectPath: "",
+                                transport:
+                                  srv.transport === "http" || srv.transport === "sse"
+                                    ? srv.transport
+                                    : "stdio",
+                                target: srv.target,
+                                argsText: srv.args.join(" "),
+                                preservedEnvKeys: [],
+                                preservedHeaderKeys: [],
+                                kvLines: [
+                                  ...srv.envKeys.map((k) => `${k}=`),
+                                  ...srv.headerKeys.map((k) => `${k}=`),
+                                ].join("\n"),
+                                disabled: srv.disabled,
+                              })
+                            }
+                            className="shrink-0 rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground hover:bg-secondary"
+                          >
+                            作为草稿导入
+                          </button>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       {/* MCP Add/Edit Modal */}
       {mcpEditor ? (

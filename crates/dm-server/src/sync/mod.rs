@@ -1,6 +1,7 @@
 //! Local-first device synchronization. HTTP usage queries read only the committed peer cache.
 
 mod cache;
+pub(crate) mod manifest;
 mod summary;
 mod transport;
 mod ws_crypt;
@@ -207,6 +208,7 @@ impl SyncService {
         self.stage.send_replace("saving");
         let usage = self.usage.clone();
         let path = self.data_dir.clone();
+        let safe_name = safe_device_name(&settings.device_name);
         tokio::task::spawn_blocking(move || {
             let mut peers = BTreeMap::new();
             for bytes in peer_payloads {
@@ -237,6 +239,16 @@ impl SyncService {
                 .publish(&path, &settings, peers.into_values().collect())
                 .map_err(|_| "sync_storage_failed")?;
             usage.sync_updated();
+            if settings.privacy.share_config_manifest {
+                if let Some(home) = dirs::home_dir() {
+                    let roots = crate::extensions::ExtensionRoots {
+                        home,
+                        data_dir: path.clone(),
+                        authorized_projects: std::collections::BTreeSet::new(),
+                    };
+                    manifest::sync_manifest_best_effort(&path, &roots, &settings, &id, &safe_name);
+                }
+            }
             Ok(())
         })
         .await
@@ -254,6 +266,7 @@ impl SyncService {
                 "id": peer_id(peer), "label": peer.device, "generatedAt": peer.generated_at(),
             })).collect()
             });
+        let manifest_cache = manifest::load_cached(&self.data_dir);
         let state = self.state();
         json!({
             "settings": app.redacted_json(false)["sync"],
@@ -263,6 +276,11 @@ impl SyncService {
             "lastSync": state.checkpoint.last_sync,
             "error": state.checkpoint.error,
             "peers": peers,
+            "manifestSync": {
+                "lastSync": manifest_cache.last_sync,
+                "error": manifest_cache.error,
+                "count": manifest_cache.manifests.len(),
+            },
         })
     }
 }
@@ -441,6 +459,33 @@ fn response(result: Result<(), &'static str>) -> Response {
 
 pub(super) async fn get(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(state.sync.status())
+}
+
+pub(super) async fn manifests_get(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let data_dir = state.usage.snapshot().data_dir;
+    let saved = tokio::task::spawn_blocking(move || manifest::load_cached(&data_dir))
+        .await
+        .unwrap_or_default();
+    Json(saved)
+}
+
+pub(super) async fn manifests_apply_post(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<manifest::ApplyPeerMcpDraftPayload>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let roots = crate::extensions::ExtensionRoots::from_state(&state)?;
+        manifest::apply_peer_mcp_draft(&roots, &payload)
+    })
+    .await
+    .unwrap_or(Err(crate::extensions::ExtError::IoFailed));
+    match result {
+        Ok(body) => Json(body).into_response(),
+        Err(err) => (err.status(), Json(json!({ "error": err.code() }))).into_response(),
+    }
 }
 
 pub(super) async fn start(State(state): State<Arc<AppState>>) -> Response {
