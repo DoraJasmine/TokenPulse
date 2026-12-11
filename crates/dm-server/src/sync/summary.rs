@@ -290,6 +290,8 @@ struct ToolMeta {
 pub(super) struct PeerRow {
     pub(super) record: Record,
     pub(super) cost_cny: Option<f64>,
+    pub(super) from_detail: bool,
+    pub(super) unknown_cost: bool,
 }
 
 pub(super) fn build(
@@ -647,7 +649,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Summary> {
 }
 
 impl Summary {
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             (1..=VERSION).contains(&self.version),
             "unsupported sync summary version"
@@ -933,6 +935,48 @@ impl Summary {
         rows
     }
 
+    pub(super) fn has_uncovered_daily_in_window(&self, filter: &Filter) -> bool {
+        if filter.empty || (filter.from.is_none() && filter.to.is_none()) {
+            return false;
+        }
+        let min_day = filter
+            .from
+            .and_then(instant)
+            .map(|t| t.with_timezone(&Local).date_naive());
+        let max_day = filter
+            .to
+            .and_then(|to| instant(to.saturating_sub(1)))
+            .map(|t| t.with_timezone(&Local).date_naive());
+        for (day, tools) in &self.days {
+            let Some(date) = parse_day(day) else { continue };
+            if min_day.is_some_and(|min| date < min) || max_day.is_some_and(|max| date > max) {
+                continue;
+            }
+            if self.requests_days.iter().any(|covered| covered == day) {
+                continue;
+            }
+            for (tool_id, models) in tools {
+                let Some(tool) = Tool::from_id(tool_id) else {
+                    continue;
+                };
+                if !filter.tool.is_empty() && !filter.tool.iter().any(|t| t == tool.id()) {
+                    continue;
+                }
+                for (model, cell) in models {
+                    let resolved = resolved_model(model, cell.mr.as_deref());
+                    let model_ok = filter.model.is_empty()
+                        || filter.model.iter().any(|m| m == model || m == resolved);
+                    let resolved_ok =
+                        filter.resolved.is_empty() || filter.resolved.iter().any(|r| r == resolved);
+                    if model_ok && resolved_ok && cell.amounts.tokens(cell.i).total() > 0 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     pub(super) fn timed_rows(&self, filter: &Filter, workspace_secret: &str) -> Vec<PeerRow> {
         if filter.empty {
             return Vec::new();
@@ -1127,6 +1171,8 @@ impl<'a> Workspaces<'a> {
                     rate_key: None,
                 },
                 cost_cny: peer_cost(request.amounts.c, request.e),
+                from_detail: true,
+                unknown_cost: false,
             });
         }
     }
@@ -1157,6 +1203,8 @@ impl<'a> Workspaces<'a> {
     ) -> PeerRow {
         let summary = self.summary;
         let (key, name) = self.identity(slot);
+        let cost_cny = peer_cost(cell.amounts.c, cell.credits);
+        let unknown_cost = model == "unknown" && cost_cny.is_none();
         PeerRow {
             record: Record {
                 tool,
@@ -1183,7 +1231,9 @@ impl<'a> Workspaces<'a> {
                 },
                 rate_key: None,
             },
-            cost_cny: peer_cost(cell.amounts.c, cell.credits),
+            cost_cny,
+            from_detail: false,
+            unknown_cost,
         }
     }
 }
@@ -1815,6 +1865,53 @@ mod tests {
         let decoded = decode(json.as_bytes())?;
         assert!(decoded.timed_rows(&Filter::default(), "").is_empty());
         assert_eq!(decoded.rows(&Filter::default(), "")[0].record.requests, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_v1_to_v7_and_invalid_payload_matrix() -> Result<()> {
+        // v1/v3/v5/v7 without deviceId, with unknown tools, flat wsDaily, and corrupted ciphertext.
+        for version in [1_u8, 3, 5, 7] {
+            let wire = json!({
+                "version": version,
+                "device": format!("legacy-v{version}"),
+                "days": {
+                    "2026-12-08": {
+                        "codex": { "gpt-5": { "i": 50, "o": 10, "req": 2 } },
+                        "unknown-future-tool": { "foo": { "i": 999 } }
+                    }
+                },
+                "wsSalt": "0123456789abcdef0123456789abcdef",
+                "wsDaily": {
+                    "2026-12-08": {
+                        "aaaaaaaaaaaaaaaa": { "tool": "codex", "i": 20, "req": 1 }
+                    }
+                },
+                "wsKeys": {
+                    "aaaaaaaaaaaaaaaa": "v1.corrupted_not_valid_base64_or_tag"
+                }
+            });
+            let summary = decode(&serde_json::to_vec(&wire)?)?;
+            let rows = summary.rows(&Filter::default(), "any-secret");
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].record.tokens.total(), 60);
+            assert!(!rows[0].from_detail);
+            let ws_rows = summary.workspace_rows(&Filter::default(), "any-secret");
+            assert_eq!(ws_rows.len(), 1);
+            // Corrupted ciphertext must fall back to namespaced hash slot and flag unknown cost.
+            assert!(ws_rows[0].record.workspace_key.starts_with("peer:"));
+            assert!(ws_rows[0].unknown_cost);
+        }
+
+        // Invalid versions, dates, or counts must be rejected cleanly.
+        for bad in [
+            json!({"version": 0, "device": "bad"}),
+            json!({"version": 99, "device": "bad"}),
+            json!({"version": 7, "device": "bad", "days": {"not-a-date": {"codex": {"m": {"i": 1}}}}}),
+            json!({"version": 7, "device": "bad", "days": {"2026-12-08": {"codex": {"m": {"i": -5}}}}}),
+        ] {
+            assert!(decode(&serde_json::to_vec(&bad)?).is_err());
+        }
         Ok(())
     }
 }

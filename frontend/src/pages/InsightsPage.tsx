@@ -911,7 +911,12 @@ export function InsightsPage({
       {multiDevice ? (
         <p className="t-caption">
           对端用量参与汇总。「请求日志」只显示选中范围内的本机请求。
-          {data?.peerHourlyLimited ? " 小时趋势仅包含可用的逐笔数据。" : ""}
+          {data?.coverage?.status === "aggregate_only" ||
+          data?.coverage?.status === "partial_requests" ||
+          (!data?.coverage && data?.peerHourlyLimited)
+            ? " 含对端日汇总补充，小时趋势仅包含可定位时间的逐笔数据。"
+            : ""}
+          {data?.coverage?.hasUnknownCost ? " 部分对端汇总缺少费用字段，金额仅供参考。" : ""}
         </p>
       ) : null}
 

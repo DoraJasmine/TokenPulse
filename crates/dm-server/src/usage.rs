@@ -190,6 +190,7 @@ impl UsageState {
 
     pub(super) fn sync_updated(&self) {
         self.refresh_wsl_sources_if_needed();
+        self.query.invalidate_cache();
         self.status.send_modify(|status| {
             status.revision = format!(
                 "sync:{}",

@@ -509,11 +509,36 @@ pub(super) async fn put(
     response(result)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PeerCoverage {
+    pub status: &'static str,
+    pub peer_total_tokens: i64,
+    pub peer_timed_tokens: i64,
+    pub aggregate_only_tokens: i64,
+    pub has_unknown_cost: bool,
+    pub peer_generation: u64,
+}
+
+impl PeerCoverage {
+    pub(super) const fn complete(peer_generation: u64) -> Self {
+        Self {
+            status: "complete",
+            peer_total_tokens: 0,
+            peer_timed_tokens: 0,
+            aggregate_only_tokens: 0,
+            has_unknown_cost: false,
+            peer_generation,
+        }
+    }
+}
+
 pub(super) struct PeerView {
     summaries: Arc<[Summary]>,
     device: Option<String>,
     secret: String,
     hidden: Vec<String>,
+    generation: u64,
 }
 
 impl PeerView {
@@ -531,6 +556,7 @@ impl PeerView {
             device: device.map(str::to_owned),
             secret: settings.workspace_secret,
             hidden,
+            generation: cache.generation(),
         }
     }
 
@@ -597,33 +623,68 @@ impl PeerView {
         pricing: &PriceSettings,
         usage: &mut Usage,
         timed: Option<&mut Vec<TimedPoint>>,
-    ) {
+    ) -> PeerCoverage {
         let mut pricer = Pricer::new(pricing);
         let mut timed = timed;
+        let want_timed = timed.is_some();
+        let mut peer_total_tokens = 0_i64;
+        let mut peer_timed_tokens = 0_i64;
+        let mut aggregate_only_tokens = 0_i64;
+        let mut has_unknown_cost = false;
+        let mut uncovered_in_window = false;
         for peer in self.selected() {
             let filter = self.filter_for(filter, peer);
             if filter.empty {
                 continue;
             }
+            if want_timed && peer.has_uncovered_daily_in_window(&filter) {
+                uncovered_in_window = true;
+            }
             for row in peer.rows(&filter, &self.secret) {
+                let tok = row.record.tokens.total();
+                peer_total_tokens = peer_total_tokens.saturating_add(tok);
+                if !row.from_detail {
+                    aggregate_only_tokens = aggregate_only_tokens.saturating_add(tok);
+                }
+                has_unknown_cost |= row.unknown_cost;
                 usage.add_record(&row.record, &quote(&mut pricer, &row), false);
             }
             for row in peer.workspace_rows(&filter, &self.secret) {
+                has_unknown_cost |= row.unknown_cost;
                 usage.add_workspace_record(&row.record, &quote(&mut pricer, &row));
             }
             if let Some(points) = timed.as_deref_mut() {
                 for row in peer.timed_rows(&filter, &self.secret) {
+                    let tokens = row.record.tokens.total();
+                    peer_timed_tokens = peer_timed_tokens.saturating_add(tokens);
                     let cost_cny = quote(&mut pricer, &row).cost_cny;
                     points.push(TimedPoint {
                         time: row.record.time,
                         tool: row.record.tool,
                         model: row.record.model_resolved,
                         model_display: row.record.model_display,
-                        tokens: row.record.tokens.total(),
+                        tokens,
                         cost_cny,
                     });
                 }
             }
+        }
+        let status = if want_timed && (aggregate_only_tokens > 0 || uncovered_in_window) {
+            if peer_timed_tokens == 0 {
+                "aggregate_only"
+            } else {
+                "partial_requests"
+            }
+        } else {
+            "complete"
+        };
+        PeerCoverage {
+            status,
+            peer_total_tokens,
+            peer_timed_tokens,
+            aggregate_only_tokens,
+            has_unknown_cost,
+            peer_generation: self.generation,
         }
     }
 }
@@ -637,7 +698,7 @@ fn quote(pricer: &mut Pricer<'_>, row: &PeerRow) -> Quote {
             cost_cny: row.cost_cny.unwrap_or_default(),
             cache_saved_cny: 0.0,
             price_id: String::new(),
-            cost_estimated: false,
+            cost_estimated: row.unknown_cost,
         };
     }
     let mut quote = pricer.quote(&row.record);

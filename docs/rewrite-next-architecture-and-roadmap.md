@@ -295,6 +295,8 @@ API 分别提供 archive/unarchive/delete/delete-workspace，全部要求操作�
 
 **出口条件**：`local/计划.md` 九项中①–⑨均通过相应验收；R0a 的九条视觉/菜单修复与 R0b 的设备模型、WSL 去重和筛选矩阵通过；趋势在短区间仍为小时粒度；总览不再出现「限制」；典型页面无重复并发请求和明显布局断裂。
 
+**R0c 实施记录（已验证）：**已补齐 `PeerCoverage` 精度契约（区分 `complete` / `partial_requests` / `aggregate_only`，24h 滚动窗口不从日汇总伪造小时柱，缺失费用的未知模型工作区行标记 `hasUnknownCost` / `cost_estimated` 而不伪装为 0 元）；`PeerCache` 增加 `AtomicU64` 代次、`saved_at`/`peer_count` 与启动 `Summary::validate()` 损坏隔离，`sync_updated()` 同步失效 `UsageCache`；新增 v1–v7 兼容与坏密文/非法输入矩阵、`PeerCache` 损坏/连接隔离测试、传输取消与 WebDAV XXE/SSH 参数转义测试及混合精度集成测试，前端按 `coverage` 精准提示。真实远程 SSH 服务器尚未实机连测。
+
 **R0b 实施记录（已加固修复）：**已补齐并修复以下闭环问题：（1）统一按 WSL 用户主目录（而非各工具子目录或裸发行版根）生成稳定的 `wsl:<distro>:<id>`，优先读取 `.doramonitor-rewrite/device-id` / `.doramonitor/device-id`，回退按 `(distro, user_home)` 哈希；（2）接入 `skipSyncedDistros` 来源级去重，对端已覆盖工具跳过 UNC 扫描而保留未覆盖工具，同步缓存发布后按需热重载 WSL 来源；（3）以 `DeviceSelection` 拆分 SQL 设备（`local`/`wsl:...`）与同步对端（`peer:...`），修复了此前单选 `peer` 返回 0、单选 `wsl` 不查 SQLite、单选 `local` 无法排除 WSL 及 `usage_daily_legacy` 列缺失风险，同时让 `/api/usage/meta.devices` 包含历史离线 WSL 记录；（4）修复 `sanitize_hidden_tools` 支持多冒号 `wsl:...:<tool>` / `peer:...:<tool>` 键，对齐本机/WSL/peer 在默认隐藏与显式 `?tool=` 覆盖上的一致语义，前端同步提供 `skipSyncedDistros` 与多设备工具可见性切换，并把新版检查接入 `.github/workflows/ci.yml`。真实 WSL 发行版环境尚未现场实测。
 
 **R0a 实施记录（已提交 `1686e4d4da`）：**已对照旧版 `HomePage.jsx` 的排行/趋势独立布局、`ProviderAreaChart.jsx` 的胶囊图例与「非堆叠」命名。工具曲线使用品牌色，模型曲线使用交替的 fallback 色；总览移除「限制」，图表按容器约束高度，排行与图表独立撑高，导航增加选中边界并允许窄屏换行。已用 Orca 实测多工具、多模型、7d/14d、窄屏和空区间；模型颜色与截图中红线已分离。另修复并测试空 `quotaSamples` 不被解析为默认 0% 样本的问题。

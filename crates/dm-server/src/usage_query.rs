@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::session_preview;
-use super::sync::{PeerCache, PeerView};
+use super::sync::{PeerCache, PeerCoverage, PeerView};
 use super::ui_settings::UiSettings;
 use super::usage_cache::UsageCache;
 use super::usage_paths::{Settings, wsl_device_scopes};
@@ -579,9 +579,11 @@ impl LocalUsage {
         } else {
             Vec::new()
         };
-        if let Some(peers) = peers {
-            peers.aggregate(filter, &pricing, &mut result, subday.map(|_| &mut points));
-        }
+        let coverage = if let Some(peers) = peers {
+            peers.aggregate(filter, &pricing, &mut result, subday.map(|_| &mut points))
+        } else {
+            PeerCoverage::complete(self.peer_cache().map_or(0, PeerCache::generation))
+        };
         let dates: Vec<String> = result.daily.keys().cloned().collect();
 
         let includes_local_events = run_sql
@@ -594,8 +596,12 @@ impl LocalUsage {
         };
 
         let mut payload = summary_payload(&dates, &result, &pricing, &ui, event_rows);
+        payload["coverage"] = serde_json::to_value(&coverage)?;
         if let Some(window) = subday {
-            payload["peerHourlyLimited"] = json!(peers.is_some());
+            payload["peerHourlyLimited"] = json!(matches!(
+                coverage.status,
+                "partial_requests" | "aggregate_only"
+            ));
             payload["trend"] = build_subday_trend(&points, window, &pricing);
             if include_hourly {
                 let tool_points: Vec<(i64, Tool, i64, f64)> = points

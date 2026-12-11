@@ -108,6 +108,15 @@ export interface TrendBundle {
   byModel: SeriesItem[];
 }
 
+export interface UsageCoverage {
+  status: "complete" | "partial_requests" | "aggregate_only" | "unavailable";
+  peerTotalTokens: number;
+  peerTimedTokens: number;
+  aggregateOnlyTokens: number;
+  hasUnknownCost: boolean;
+  peerGeneration: number;
+}
+
 export interface UsageQueryResponse {
   totals: Totals;
   daily: DailyRow[];
@@ -118,6 +127,7 @@ export interface UsageQueryResponse {
   dailyByModel?: DailySeriesBundle;
   hourlyByTool?: HourlySeriesBundle;
   peerHourlyLimited?: boolean;
+  coverage?: UsageCoverage;
   trend?: TrendBundle;
   toolEvents?: {
     total: number;

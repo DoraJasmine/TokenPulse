@@ -1264,4 +1264,34 @@ mod tests {
         server.abort();
         Ok(())
     }
+
+    #[tokio::test]
+    async fn local_exchange_honors_cancellation_token() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut settings = SyncSettings::default();
+        settings.local.path = root.path().to_string_lossy().into_owned();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let err = exchange(
+            &settings,
+            "alpha.json",
+            br#"{"device":"alpha","days":{}}"#,
+            "id-1",
+            &cancel,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), "sync_cancelled");
+        Ok(())
+    }
+
+    #[test]
+    fn webdav_rejects_doctype_and_ssh_quotes_metacharacters() {
+        let xxe = br#"<!DOCTYPE foo [<!ENTITY xxe "boom">]><d:multistatus xmlns:d="DAV:"/>"#;
+        assert!(dav_hrefs(xxe, |_| Ok(())).is_err());
+
+        let mut quoted = String::new();
+        quote_shell_arg(&mut quoted, "a'b; rm -rf /; $(whoami)");
+        assert_eq!(quoted, "'a'\\''b; rm -rf /; $(whoami)'");
+    }
 }

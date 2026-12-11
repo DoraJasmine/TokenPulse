@@ -400,3 +400,84 @@ async fn hidden_tools_respect_device_scope_and_explicit_override() -> Result<()>
     bob.stop().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn peer_coverage_distinguishes_complete_and_aggregate_only_windows() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let share = root.path().join("share");
+    fs::create_dir_all(&share)?;
+    let alice = test_server(root.path(), "alice", 100).await?;
+    let bob_std = test_server(root.path(), "bob-std", 250).await?;
+    let carol_strict = test_server(root.path(), "carol-strict", 350).await?;
+    let client = http_client()?;
+    configure(&client, &alice, &share, "alice", false).await?;
+    configure(&client, &bob_std, &share, "bob-std", false).await?;
+    configure(&client, &carol_strict, &share, "carol-strict", true).await?;
+    assert_eq!(trigger(&client, &bob_std).await?["error"], Value::Null);
+    assert_eq!(trigger(&client, &carol_strict).await?["error"], Value::Null);
+    let status = trigger(&client, &alice).await?;
+    let peers = status["peers"].as_array().context("peers array")?;
+    let std_id = peers
+        .iter()
+        .find(|p| p["label"] == "bob-std")
+        .and_then(|p| p["id"].as_str())
+        .context("bob-std id")?
+        .to_owned();
+    let strict_id = peers
+        .iter()
+        .find(|p| p["label"] == "carol-strict")
+        .and_then(|p| p["id"].as_str())
+        .context("carol-strict id")?
+        .to_owned();
+
+    // Standard peer has full today detail -> complete coverage, not hourly limited.
+    let std_today = get(
+        &client,
+        &alice,
+        &format!("/api/usage/query?range=today&device={std_id}"),
+    )
+    .await?;
+    assert_eq!(std_today["totals"]["totalTokens"], 250);
+    assert_eq!(std_today["coverage"]["status"], "complete");
+    assert_eq!(std_today["peerHourlyLimited"], false);
+
+    // Strict peer has only daily aggregate -> aggregate_only on today & 24h, and 24h trend stays 0.
+    let strict_today = get(
+        &client,
+        &alice,
+        &format!("/api/usage/query?range=today&device={strict_id}"),
+    )
+    .await?;
+    assert_eq!(strict_today["totals"]["totalTokens"], 350);
+    assert_eq!(strict_today["coverage"]["status"], "aggregate_only");
+    assert_eq!(strict_today["peerHourlyLimited"], true);
+
+    let strict_24h = get(
+        &client,
+        &alice,
+        &format!("/api/usage/query?range=24h&device={strict_id}"),
+    )
+    .await?;
+    assert_eq!(strict_24h["totals"]["totalTokens"], 0);
+    assert_eq!(strict_24h["coverage"]["status"], "aggregate_only");
+    assert_eq!(strict_24h["peerHourlyLimited"], true);
+    let trend_sum: i64 = strict_24h["trend"]["byTool"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|s| s["values"].as_array().into_iter().flatten())
+        .filter_map(Value::as_i64)
+        .sum();
+    assert_eq!(trend_sum, 0);
+
+    // Mixing standard + strict peers on today yields partial_requests.
+    let mixed_today = get(&client, &alice, "/api/usage/query?range=today&device=all").await?;
+    assert_eq!(mixed_today["totals"]["totalTokens"], 700);
+    assert_eq!(mixed_today["coverage"]["status"], "partial_requests");
+    assert_eq!(mixed_today["peerHourlyLimited"], true);
+
+    alice.stop().await?;
+    bob_std.stop().await?;
+    carol_strict.stop().await?;
+    Ok(())
+}

@@ -255,8 +255,15 @@ export function OverviewPage({
         <SegmentedTabs value={metric} onChange={setMetric} options={METRIC_OPTIONS} />
       </div>
 
-      {data?.peerHourlyLimited ? (
-        <p className="t-caption">小时趋势仅包含已同步逐笔数据的设备；每日总量仍包含仅共享日汇总的设备。</p>
+      {data?.coverage?.status === "aggregate_only" ||
+      data?.coverage?.status === "partial_requests" ||
+      (!data?.coverage && data?.peerHourlyLimited) ? (
+        <p className="t-caption">
+          含对端日汇总补充：小时趋势仅展示可定位时间的逐笔数据，总量与按日汇总包含仅共享日汇总的设备。
+          {data?.coverage?.hasUnknownCost ? " 部分对端汇总缺少费用字段，金额仅供参考。" : ""}
+        </p>
+      ) : data?.coverage?.hasUnknownCost ? (
+        <p className="t-caption">部分对端工作区汇总缺少费用字段，金额仅供参考。</p>
       ) : null}
 
       {error ? (
