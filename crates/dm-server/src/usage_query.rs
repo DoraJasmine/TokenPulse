@@ -280,6 +280,10 @@ impl LocalUsage {
             .unwrap_or_default()
     }
 
+    pub(super) fn reader(&self) -> &Reader {
+        &self.reader
+    }
+
     pub(super) fn invalidate_cache(&self) {
         if let Some(cache) = &self.cache {
             cache.invalidate();

@@ -27,6 +27,7 @@ import { ModelMark } from "../components/ModelMark";
 import { TokenShareBar } from "../components/TokenShareBar";
 import { TrendAreaChart } from "../components/TrendAreaChart";
 import { ModelDetailModal } from "../components/ModelDetailModal";
+import { QuotaOverview } from "./QuotaPage";
 
 interface OverviewPageProps {
   meta: UsageMeta | null;
@@ -37,9 +38,11 @@ interface OverviewPageProps {
   onOpenInsightsDay: (date: string) => void;
 }
 
-const METRIC_OPTIONS: { value: MetricMode; label: string }[] = [
-  { value: "tokens", label: "Token" },
+type OverviewMetric = MetricMode | "limits";
+const METRIC_OPTIONS: { value: OverviewMetric; label: string }[] = [
   { value: "cost", label: "费用" },
+  { value: "tokens", label: "Token" },
+  { value: "limits", label: "限制" },
 ];
 
 const DETAIL_OPTIONS: { value: "models" | "daily"; label: string }[] = [
@@ -83,7 +86,8 @@ export function OverviewPage({
 }: OverviewPageProps) {
   const [range, setRangeState] = useState<Exclude<RangePreset, "custom">>(readSavedRange);
   const [toolsSel, setToolsSel] = useState<string[]>([]);
-  const [metric, setMetric] = useState<MetricMode>("tokens");
+  const [overviewMetric, setOverviewMetric] = useState<OverviewMetric>("tokens");
+  const metric = overviewMetric === "cost" ? "cost" : "tokens";
   const [detailTab, setDetailTab] = useState<"models" | "daily">("models");
   const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
   const [data, setData] = useState<UsageQueryResponse | null>(null);
@@ -220,6 +224,17 @@ export function OverviewPage({
 
   const inputTotal = totals.inputOther + totals.inputCacheRead + totals.inputCacheCreation;
 
+  if (overviewMetric === "limits") {
+    return (
+      <div className="space-y-4">
+        <div className="flex justify-end">
+          <SegmentedTabs value={overviewMetric} onChange={setOverviewMetric} options={METRIC_OPTIONS} />
+        </div>
+        <QuotaOverview currency={currency} fxRate={fxRate} readOnly={Boolean(meta?.readOnly)} />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       {/* Controls bar */}
@@ -235,7 +250,7 @@ export function OverviewPage({
           />
           <SegmentedTabs value={range} onChange={setRange} options={RANGE_OPTIONS} />
         </div>
-        <SegmentedTabs value={metric} onChange={setMetric} options={METRIC_OPTIONS} />
+        <SegmentedTabs value={overviewMetric} onChange={setOverviewMetric} options={METRIC_OPTIONS} />
       </div>
 
       {error ? (

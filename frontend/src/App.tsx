@@ -12,6 +12,7 @@ import { InsightsPage } from "./pages/InsightsPage";
 import { SessionsPage } from "./pages/SessionsPage";
 import { ExtensionsPage } from "./pages/ExtensionsPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { QuotaPage } from "./pages/QuotaPage";
 
 const CURRENCY_STORAGE = "dm_currency";
 
@@ -26,7 +27,9 @@ function readInitialCurrency(): Currency {
 }
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<AppTab>("overview");
+  const [activeTab, setActiveTab] = useState<AppTab>(() =>
+    window.location.pathname === "/quota" ? "quota" : "overview",
+  );
   const [currency, setCurrency] = useState<Currency>(readInitialCurrency);
   const { theme, cycleTheme } = useTheme();
   const { health, eventState, revision } = useLiveEvents();
@@ -121,6 +124,11 @@ export function App() {
     setActiveTab("insights");
   }, []);
 
+  useEffect(() => {
+    const path = activeTab === "quota" ? "/quota" : "/";
+    if (window.location.pathname !== path) window.history.replaceState(null, "", path);
+  }, [activeTab]);
+
   const fxRate = meta?.fxRate && meta.fxRate > 0 ? meta.fxRate : 6.67;
 
   return (
@@ -173,6 +181,8 @@ export function App() {
             onClearDrilldown={() => setInsightsDrilldown(null)}
             onUiSettingsChanged={() => setPricingTick((t) => t + 1)}
           />
+        ) : activeTab === "quota" ? (
+          <QuotaPage currency={currency} fxRate={fxRate} readOnly={Boolean(meta?.readOnly)} />
         ) : activeTab === "sessions" ? (
           <SessionsPage
             meta={meta}

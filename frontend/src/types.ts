@@ -1,7 +1,7 @@
 export type Currency = "CNY" | "USD";
 export type MetricMode = "tokens" | "cost";
 export type RangePreset = "today" | "24h" | "7d" | "14d" | "30d" | "all" | "custom";
-export type AppTab = "overview" | "insights" | "sessions" | "extensions" | "settings";
+export type AppTab = "overview" | "insights" | "quota" | "sessions" | "extensions" | "settings";
 export type ThemeMode = "dark" | "light" | "system";
 export type EventConnectionState = "connecting" | "connected" | "reconnecting";
 
@@ -249,6 +249,7 @@ export interface AppSettingsRedacted {
   hiddenQuotaCards: string[];
   workspaceAliases: Record<string, string>;
   hasKimiApiKey: boolean;
+  kimiQuotaAccounts: { accountKey: string; label: string; hasApiKey: boolean }[];
   codexQuotaOauth: boolean;
 }
 
@@ -262,6 +263,8 @@ export interface AppSettingsPatchPayload {
   workspaceAliases?: Record<string, string>;
   kimiApiKey?: string;
   clearKimiApiKey?: boolean;
+  kimiQuotaAccount?: { accountKey: string; label: string; apiKey?: string };
+  removeKimiQuotaAccount?: string;
   codexQuotaOauth?: boolean;
 }
 

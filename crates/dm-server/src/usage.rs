@@ -191,6 +191,14 @@ impl UsageState {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
+
+    pub fn query(&self) -> &LocalUsage {
+        &self.query
+    }
+
+    pub const fn is_legacy(&self) -> bool {
+        self.legacy
+    }
 }
 
 fn format_source_roots(sources: &BTreeMap<Tool, Locations>) -> BTreeMap<Tool, Vec<String>> {
@@ -609,6 +617,9 @@ pub(super) async fn app_settings_put(
 ) -> Response {
     if state.usage.legacy {
         return failure(StatusCode::FORBIDDEN, "read_only");
+    }
+    if !patch.has_valid_quota_account() {
+        return failure(StatusCode::BAD_REQUEST, "invalid_quota_account");
     }
     apply_app_settings_patch(state, patch).await
 }

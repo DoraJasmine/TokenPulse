@@ -32,6 +32,7 @@ interface ShellHeaderProps {
 const NAV_ITEMS: { id: AppTab; label: string; icon: typeof IconOverview }[] = [
   { id: "overview", label: "总览", icon: IconOverview },
   { id: "insights", label: "洞察", icon: IconInsights },
+  { id: "quota", label: "额度", icon: IconMonitor },
   { id: "sessions", label: "会话", icon: IconSessions },
   { id: "extensions", label: "扩展", icon: IconBlocks },
   { id: "settings", label: "设置", icon: IconSettings },

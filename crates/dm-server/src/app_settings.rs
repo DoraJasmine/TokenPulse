@@ -144,6 +144,31 @@ impl Default for SyncSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KimiQuotaAccount {
+    pub label: String,
+    pub api_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KimiQuotaAccountPatch {
+    account_key: String,
+    label: String,
+    api_key: Option<String>,
+}
+
+fn valid_quota_account_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 64
+        && key.as_bytes()[0].is_ascii_alphanumeric()
+        && key != "default"
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
     pub currency: String,
@@ -154,6 +179,7 @@ pub struct AppSettings {
     pub hidden_quota_cards: Vec<String>,
     pub workspace_aliases: BTreeMap<String, String>,
     pub kimi_api_key: String,
+    pub kimi_quota_accounts: BTreeMap<String, KimiQuotaAccount>,
     pub codex_quota_oauth: bool,
     pub sync: SyncSettings,
 }
@@ -169,6 +195,7 @@ impl Default for AppSettings {
             hidden_quota_cards: Vec::new(),
             workspace_aliases: BTreeMap::new(),
             kimi_api_key: String::new(),
+            kimi_quota_accounts: BTreeMap::new(),
             codex_quota_oauth: false,
             sync: SyncSettings::default(),
         }
@@ -187,7 +214,21 @@ pub struct AppSettingsPatch {
     pub workspace_aliases: Option<BTreeMap<String, String>>,
     pub kimi_api_key: Option<String>,
     pub clear_kimi_api_key: Option<bool>,
+    pub kimi_quota_account: Option<KimiQuotaAccountPatch>,
+    pub remove_kimi_quota_account: Option<String>,
     pub codex_quota_oauth: Option<bool>,
+}
+
+impl AppSettingsPatch {
+    pub fn has_valid_quota_account(&self) -> bool {
+        self.kimi_quota_account
+            .as_ref()
+            .is_none_or(|account| valid_quota_account_key(&account.account_key))
+            && self
+                .remove_kimi_quota_account
+                .as_deref()
+                .is_none_or(valid_quota_account_key)
+    }
 }
 
 impl AppSettings {
@@ -259,6 +300,22 @@ impl AppSettings {
                 trimmed.clone_into(&mut self.kimi_api_key);
             }
         }
+        if let Some(key) = patch.remove_kimi_quota_account {
+            self.kimi_quota_accounts.remove(&key);
+        }
+        if let Some(account) = patch.kimi_quota_account {
+            let entry = self
+                .kimi_quota_accounts
+                .entry(account.account_key)
+                .or_insert_with(|| KimiQuotaAccount {
+                    label: String::new(),
+                    api_key: String::new(),
+                });
+            entry.label = account.label;
+            if let Some(key) = account.api_key.filter(|key| !key.trim().is_empty()) {
+                entry.api_key = key;
+            }
+        }
         if let Some(oauth) = patch.codex_quota_oauth {
             self.codex_quota_oauth = oauth;
         }
@@ -327,6 +384,25 @@ impl AppSettings {
             hidden_quota_cards,
             workspace_aliases,
             kimi_api_key: self.kimi_api_key.trim().to_owned(),
+            kimi_quota_accounts: self
+                .kimi_quota_accounts
+                .iter()
+                .filter(|(key, _)| valid_quota_account_key(key))
+                .map(|(key, account)| {
+                    let label = account.label.trim();
+                    (
+                        key.clone(),
+                        KimiQuotaAccount {
+                            label: if label.is_empty() {
+                                key.clone()
+                            } else {
+                                label.chars().take(80).collect()
+                            },
+                            api_key: account.api_key.trim().to_owned(),
+                        },
+                    )
+                })
+                .collect(),
             codex_quota_oauth: self.codex_quota_oauth,
             sync,
         }
@@ -344,6 +420,11 @@ impl AppSettings {
             "hiddenQuotaCards": self.hidden_quota_cards,
             "workspaceAliases": self.workspace_aliases,
             "hasKimiApiKey": !self.kimi_api_key.is_empty(),
+            "kimiQuotaAccounts": self.kimi_quota_accounts.iter().map(|(key, account)| json!({
+                "accountKey": key,
+                "label": account.label,
+                "hasApiKey": !account.api_key.is_empty(),
+            })).collect::<Vec<_>>(),
             "codexQuotaOauth": self.codex_quota_oauth,
             "sync": {
                 "enabled": self.sync.enabled,
@@ -461,5 +542,36 @@ mod tests {
         });
         assert_eq!(settings.kimi_api_key, "");
         assert_eq!(settings.redacted_json(false)["hasKimiApiKey"], false);
+    }
+
+    #[test]
+    fn named_quota_account_rename_preserves_key_without_returning_it() {
+        let mut settings = AppSettings::default();
+        for (label, api_key) in [
+            ("Original", Some("private-key".to_owned())),
+            ("Renamed", None),
+        ] {
+            let patch = AppSettingsPatch {
+                kimi_quota_account: Some(KimiQuotaAccountPatch {
+                    account_key: "work".into(),
+                    label: label.into(),
+                    api_key,
+                }),
+                ..AppSettingsPatch::default()
+            };
+            assert!(patch.has_valid_quota_account());
+            settings.apply_patch(patch);
+        }
+        assert_eq!(settings.kimi_quota_accounts["work"].api_key, "private-key");
+        let redacted = settings.redacted_json(false);
+        assert_eq!(
+            redacted["kimiQuotaAccounts"],
+            json!([{
+                "accountKey": "work",
+                "hasApiKey": true,
+                "label": "Renamed",
+            }])
+        );
+        assert!(!redacted.to_string().contains("private-key"));
     }
 }

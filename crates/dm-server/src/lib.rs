@@ -2,6 +2,7 @@
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
@@ -11,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 mod app_settings;
 mod extensions;
+mod quota;
 mod routes;
 mod session_preview;
 mod ui_settings;
@@ -48,9 +50,12 @@ impl LocalServer {
                 .map_err(io::Error::other)?
                 .map_err(io::Error::other)?;
         let cmd_tx = usage.command_sender();
+        let quota = quota::QuotaService::new(usage.clone());
+        let sampler = (!usage.is_legacy())
+            .then(|| tokio::spawn(Arc::clone(&quota).run_sampler(shutdown.clone())));
         let worker =
             worker.map(|worker| tokio::spawn(worker.run(shutdown.clone(), usage.sender())));
-        let router = routes::router(address, shutdown.clone(), usage);
+        let router = routes::router(address, shutdown.clone(), usage, quota);
         let signal = shutdown.clone();
 
         let task = tokio::spawn(async move {
@@ -60,6 +65,9 @@ impl LocalServer {
             signal.cancel();
             if let Some(worker) = worker {
                 worker.await.map_err(io::Error::other)?;
+            }
+            if let Some(sampler) = sampler {
+                sampler.await.map_err(io::Error::other)?;
             }
             result
         });

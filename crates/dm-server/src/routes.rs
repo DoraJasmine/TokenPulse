@@ -22,14 +22,16 @@ use rust_embed::RustEmbed;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
+use crate::quota::{self, QuotaService};
 use crate::usage::{self, UsageState};
 
 #[derive(RustEmbed)]
 #[folder = "../../frontend/dist/"]
 struct Frontend;
 
-pub(super) struct AppState {
+pub(crate) struct AppState {
     pub usage: UsageState,
+    pub quota: Arc<QuotaService>,
     shutdown: CancellationToken,
 }
 
@@ -37,9 +39,11 @@ pub(super) fn router(
     address: SocketAddrV4,
     shutdown: CancellationToken,
     usage: UsageState,
+    quota: Arc<QuotaService>,
 ) -> Router {
     Router::new()
         .route("/", get(|| async { serve_file("index.html") }))
+        .route("/quota", get(|| async { serve_file("index.html") }))
         .route("/assets/{*path}", get(asset))
         .route("/tools/{*path}", get(tool_asset))
         .route("/favicon.svg", get(|| async { serve_file("favicon.svg") }))
@@ -72,6 +76,13 @@ pub(super) fn router(
         .route("/api/sessions", get(usage::sessions))
         .route("/api/sessions/preview", get(usage::session_preview))
         .route("/api/extensions", get(usage::extensions_get))
+        .route("/api/quota", get(quota::quota_get))
+        .route("/api/quota/samples", get(quota::quota_samples_get))
+        .route("/api/quota/capacity/history", get(quota::quota_history_get))
+        .route(
+            "/api/quota/capacity/calibration",
+            post(quota::quota_calibration_post),
+        )
         .route("/api/wsl/distros", get(usage::wsl_distros_get))
         .route("/api/settings", get(usage::settings_get))
         .route("/api/settings/app", put(usage::app_settings_put))
@@ -82,7 +93,11 @@ pub(super) fn router(
             "/api/workspace-aliases",
             get(usage::workspace_aliases_get).put(usage::workspace_aliases_put),
         )
-        .with_state(Arc::new(AppState { usage, shutdown }))
+        .with_state(Arc::new(AppState {
+            usage,
+            quota,
+            shutdown,
+        }))
         .layer(middleware::from_fn_with_state(address, loopback_only))
 }
 

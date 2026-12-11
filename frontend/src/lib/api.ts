@@ -18,7 +18,7 @@ import type {
   WslDistrosResponse,
 } from "../types";
 
-async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   if (!response.ok) {
     let code = `HTTP ${response.status}`;
