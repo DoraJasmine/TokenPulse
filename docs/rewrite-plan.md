@@ -15,7 +15,7 @@
 | 采集存储基础 | 八工具用量已入库；SQLite 按明确来源身份索引七种会话来源，采集游标、用量和会话元数据在同一事务提交。新版 schema v6 增加聚合索引，升级不重扫。 |
 | 共享查询与配置 | CLI 与 HTTP 共用筛选和读库；请求明细支持时间＋行 ID 游标。新版使用独立路径配置，价目和显示别名在查询时更新；改来源后重启，只重扫对应工具。 |
 
-[新版运行方法](rewrite-development.md) · [底层采集与存储定稿设计](rewrite-collect-store-design.md) · [全功能迁移与完善方案](rewrite-full-migration-design.md) · [旧版架构](architecture.md) · [旧版功能清单](features.md) · [旧版 API](api.md)
+[新版运行方法](rewrite-development.md) · [底层采集与存储定稿设计](rewrite-collect-store-design.md) · [全功能迁移设计](rewrite-full-migration-design.md) · [新版架构复核与剩余迁移实施方案](rewrite-next-architecture-and-roadmap.md) · [旧版架构](architecture.md) · [旧版功能清单](features.md) · [旧版 API](api.md)
 
 ## 目标结构
 
