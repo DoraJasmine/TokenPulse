@@ -1,6 +1,11 @@
+use std::path::PathBuf;
+use std::process::{Command as StdCommand, Stdio};
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use dm_server::LocalServer;
+use dm_server::ops;
 use dm_server::usage_query::{LocalUsage, UsageQuery};
 
 #[derive(Parser)]
@@ -25,11 +30,67 @@ enum Command {
         /// Print the URL without opening the default browser
         #[arg(long)]
         no_open: bool,
+
+        /// Start in the background, wait for /api/health, and exit
+        #[arg(long)]
+        background: bool,
+    },
+    /// Show running daemon health and local ledger status
+    Status,
+    /// Gracefully stop the running background `DoraMonitor` server
+    Stop,
+    /// Inspect local AI coding tool roots and MCP/Skills capabilities (offline, read-only)
+    Tools,
+    /// Inspect or trigger multi-device sync on the running server
+    Sync {
+        #[command(subcommand)]
+        action: Option<SyncCommand>,
+    },
+    /// Inspect, run, or reset the idempotent CC Switch bridge (`dora_bridge`)
+    Ccswitch {
+        #[command(subcommand)]
+        action: CcSwitchCommand,
     },
     /// Query the local ledger without starting a collector
     Usage {
         #[command(subcommand)]
         query: UsageCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum SyncCommand {
+    /// Show sync status and cached peers
+    Status,
+    /// Queue an immediate sync run
+    Run,
+}
+
+#[derive(Subcommand)]
+enum CcSwitchCommand {
+    /// Show CC Switch DB, `dora_bridge`, `remote_sync`, and sidecar ledger counts
+    Status {
+        /// Optional path to cc-switch.db
+        #[arg(long)]
+        db_path: Option<PathBuf>,
+    },
+    /// Bridge local usage rows idempotently into cc-switch.db
+    Sync {
+        /// Optional path to cc-switch.db
+        #[arg(long)]
+        db_path: Option<PathBuf>,
+        /// Allow writing even when ccs-ssh-sync (`remote_sync`) rows exist
+        #[arg(long)]
+        allow_coexist: bool,
+    },
+    /// Delete only `dora_bridge` rows from cc-switch.db and clear the sidecar ledger
+    Reset {
+        /// Optional path to cc-switch.db
+        #[arg(long)]
+        db_path: Option<PathBuf>,
+        /// Required explicit confirmation flag
+        #[arg(long)]
+        confirm: bool,
     },
 }
 
@@ -125,9 +186,81 @@ impl From<Filters> for UsageQuery {
 #[tokio::main]
 async fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Web { port, no_open } => web(port, no_open).await,
+        Command::Web {
+            port,
+            no_open,
+            background,
+        } => {
+            if background {
+                spawn_background(port).await
+            } else {
+                web(port, no_open).await
+            }
+        }
+        Command::Status => {
+            println!("{}", ops::status_json().await?);
+            Ok(())
+        }
+        Command::Stop => {
+            println!("{}", ops::stop_running().await?);
+            Ok(())
+        }
+        Command::Tools => {
+            println!("{}", ops::tools_json()?);
+            Ok(())
+        }
+        Command::Sync { action } => {
+            let run_now = matches!(action, Some(SyncCommand::Run));
+            println!("{}", ops::sync_action(run_now).await?);
+            Ok(())
+        }
+        Command::Ccswitch { action } => {
+            let out = match action {
+                CcSwitchCommand::Status { db_path } => ops::ccswitch_status(db_path.as_deref())?,
+                CcSwitchCommand::Sync {
+                    db_path,
+                    allow_coexist,
+                } => ops::ccswitch_sync(db_path.as_deref(), allow_coexist)?,
+                CcSwitchCommand::Reset { db_path, confirm } => {
+                    ops::ccswitch_reset(db_path.as_deref(), confirm)?
+                }
+            };
+            println!("{out}");
+            Ok(())
+        }
         Command::Usage { query } => usage(query),
     }
+}
+
+async fn spawn_background(port: u16) -> Result<()> {
+    let exe = std::env::current_exe().context("locating current doramonitor binary")?;
+    let mut cmd = StdCommand::new(exe);
+    cmd.args(["web", "--port", &port.to_string(), "--no-open"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    }
+    let child = cmd
+        .spawn()
+        .context("spawning background DoraMonitor server")?;
+    let child_pid = child.id();
+    let dir = ops::data_dir()?;
+    for _ in 0..35 {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        if let Some(st) = ops::read_runtime_state(&dir) {
+            if st.pid == child_pid && ops::probe_health(&st.url).await.is_some() {
+                println!("{}", ops::format_runtime_state(&st)?);
+                return Ok(());
+            }
+        }
+    }
+    anyhow::bail!("background server (pid {child_pid}) did not become healthy within timeout")
 }
 
 fn usage(query: UsageCommand) -> Result<()> {

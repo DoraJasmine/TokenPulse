@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod single_instance;
 
 use std::process::Command;
@@ -53,15 +54,24 @@ fn setup_tray(
     let show_item = MenuItemBuilder::with_id("show", "显示主窗口").build(app)?;
     let refresh_item = MenuItemBuilder::with_id("refresh", "立即刷新用量").build(app)?;
     let open_web_item = MenuItemBuilder::with_id("open_web", "在浏览器中打开").build(app)?;
+    let autostart_label = if autostart::is_enabled() {
+        "✓ 开机自启动"
+    } else {
+        "开机自启动"
+    };
+    let autostart_item = MenuItemBuilder::with_id("autostart", autostart_label).build(app)?;
     let quit_item = MenuItemBuilder::with_id("quit", "退出 DoraMonitor").build(app)?;
 
     let menu = MenuBuilder::new(app)
         .item(&show_item)
         .item(&refresh_item)
         .item(&open_web_item)
+        .item(&autostart_item)
         .separator()
         .item(&quit_item)
         .build()?;
+
+    let autostart_handle = autostart_item.clone();
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(APP_TITLE)
@@ -77,6 +87,16 @@ fn setup_tray(
                 }
             }
             "open_web" => open_in_browser(&server_url),
+            "autostart" => {
+                let next = !autostart::is_enabled();
+                if autostart::set_enabled(next).is_ok() {
+                    let _ = autostart_handle.set_text(if next {
+                        "✓ 开机自启动"
+                    } else {
+                        "开机自启动"
+                    });
+                }
+            }
             "quit" => {
                 quitting.store(true, Ordering::SeqCst);
                 app.exit(0);

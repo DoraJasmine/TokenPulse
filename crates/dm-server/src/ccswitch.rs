@@ -503,7 +503,7 @@ pub(crate) fn reset_bridge(data_dir: &Path, db_path: &Path) -> Result<usize> {
     Ok(removed)
 }
 
-fn collect_usage_rows_for_bridge(query: &LocalUsage) -> Result<Vec<BridgeRowInput>> {
+pub(crate) fn collect_usage_rows_for_bridge(query: &LocalUsage) -> Result<Vec<BridgeRowInput>> {
     let summary = query.summary(&UsageQuery {
         range: Some("30d".into()),
         device: Some("all".into()),

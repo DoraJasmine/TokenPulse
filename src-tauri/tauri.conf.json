@@ -1,6 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "DoraMonitor",
+  "version": "0.1.0",
   "identifier": "com.dorajasmine.doramonitor.rewrite",
   "build": {
     "beforeDevCommand": "npm --prefix frontend run build",
@@ -13,7 +14,15 @@
     }
   },
   "bundle": {
-    "active": false,
-    "icon": ["../assets/doramonitor.ico", "icons/icon.png"]
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "Local, privacy-first AI coding tool usage, quota, session & extension dashboard",
+    "icon": ["../assets/doramonitor.ico", "icons/icon.png"],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    }
   }
 }

@@ -91,6 +91,7 @@ pub(super) fn router(
             get(|| async { serve_file("tool-cursor.svg") }),
         )
         .route("/api/health", get(health))
+        .route("/api/admin/shutdown", post(admin_shutdown))
         .route("/api/events", get(events))
         .route("/api/usage/meta", get(usage::meta))
         .route("/api/usage/query", get(usage::query))
@@ -318,6 +319,11 @@ async fn health() -> impl IntoResponse {
             "pid": std::process::id(),
         })),
     )
+}
+
+async fn admin_shutdown(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    state.shutdown.cancel();
+    Json(json!({ "ok": true, "stopping": true }))
 }
 
 async fn events(

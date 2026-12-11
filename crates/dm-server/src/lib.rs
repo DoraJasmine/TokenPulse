@@ -15,6 +15,7 @@ pub mod ccswitch;
 mod extensions;
 mod kimi_config;
 mod kimi_sessions;
+pub mod ops;
 mod quota;
 mod remote_node;
 mod routes;
@@ -30,6 +31,7 @@ mod watcher;
 /// A running HTTP server. Dropping the handle initiates shutdown.
 pub struct LocalServer {
     address: SocketAddrV4,
+    data_dir: std::path::PathBuf,
     shutdown: CancellationToken,
     cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<usage::WorkerCommand>>,
     task: JoinHandle<io::Result<()>>,
@@ -64,6 +66,7 @@ impl LocalServer {
         let sync_worker = (!usage.is_legacy()).then(|| tokio::spawn(Arc::clone(&sync).run()));
         let remote_node = remote_node::RemoteNodeService::new(usage.clone(), shutdown.clone());
         let _ = remote_node.sync_with_settings().await;
+        let data_dir = usage.snapshot().data_dir;
         let router = routes::router(
             address,
             shutdown.clone(),
@@ -74,12 +77,17 @@ impl LocalServer {
         );
         let signal = shutdown.clone();
 
+        let url_str = format!("http://{address}");
+        ops::write_runtime_state(&data_dir, address.port(), &url_str);
+        let state_dir = data_dir.clone();
+
         let task = tokio::spawn(async move {
             let result = axum::serve(listener, router)
                 .with_graceful_shutdown(signal.clone().cancelled_owned())
                 .await;
             signal.cancel();
             remote_node.stop_listener().await;
+            ops::clear_runtime_state(&state_dir);
             if let Some(worker) = worker {
                 worker.await.map_err(io::Error::other)?;
             }
@@ -94,6 +102,7 @@ impl LocalServer {
 
         Ok(Self {
             address,
+            data_dir,
             shutdown,
             cmd_tx,
             task,
@@ -145,6 +154,7 @@ impl LocalServer {
 impl Drop for LocalServer {
     fn drop(&mut self) {
         self.shutdown.cancel();
+        ops::clear_runtime_state(&self.data_dir);
     }
 }
 

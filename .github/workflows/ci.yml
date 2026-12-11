@@ -26,7 +26,7 @@ jobs:
   rewrite:
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +40,7 @@ jobs:
       - run: npm ci
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend run build
+      - run: node --experimental-strip-types --test frontend/src/lib/routing.test.ts
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked

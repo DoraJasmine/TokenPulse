@@ -214,6 +214,7 @@ impl SyncService {
             for bytes in peer_payloads {
                 let summary = match summary::decode(&bytes) {
                     Ok(summary) => summary,
+                    #[allow(unused_variables)]
                     Err(error) => {
                         #[cfg(debug_assertions)]
                         eprintln!("skipping invalid sync summary: {error:#}");
