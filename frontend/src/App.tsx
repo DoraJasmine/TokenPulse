@@ -547,6 +547,7 @@ export function App() {
       <>
         <DesktopShell
           activeTab={route.tab}
+          activeExtensionsSection={route.extensionsSection ?? "mcp"}
           breadcrumbSub={
             route.sessionDetail?.item?.title || route.sessionDetail?.sessionId || null
           }

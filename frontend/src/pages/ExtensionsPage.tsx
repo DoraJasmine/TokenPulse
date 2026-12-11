@@ -5,6 +5,7 @@ import type {
   McpServerEntry,
   SkillDetail,
   SkillEntry,
+  ToolExtensionCapabilities,
 } from "../types";
 import {
   deleteMcpServer,
@@ -19,6 +20,19 @@ import {
   toggleMcpServer,
   upsertMcpServer,
 } from "../lib/api";
+import { ProviderMark } from "../components/ProviderMark";
+import { Switch } from "../components/Switch";
+import {
+  IconChevronDown,
+  IconChevronRight,
+  IconClose,
+  IconEdit,
+  IconFolder,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+  IconTrash,
+} from "../components/Icons";
 
 interface PeerManifestMcp {
   tool: string;
@@ -36,7 +50,13 @@ interface PeerManifestFile {
   device: string;
   exportedAt: string;
   mcpServers: PeerManifestMcp[];
-  skills: { tool: string; toolLabel: string; dirName: string; name: string; description?: string | null }[];
+  skills: {
+    tool: string;
+    toolLabel: string;
+    dirName: string;
+    name: string;
+    description?: string | null;
+  }[];
 }
 
 interface SavedPeerManifests {
@@ -44,29 +64,36 @@ interface SavedPeerManifests {
   error: string | null;
   manifests: PeerManifestFile[];
 }
-import { SegmentedTabs } from "../components/SegmentedControl";
-import { ProviderMark } from "../components/ProviderMark";
-import { IconClose, IconPlus, IconRefresh, IconSearch } from "../components/Icons";
 
 type ExtTab = "mcp" | "skills";
+type McpScopeFilter = "all" | "global" | "project";
+type SkillScopeFilter = "all" | "global" | "plugin";
 
-const EXT_TABS: { value: ExtTab; label: string }[] = [
-  { value: "mcp", label: "MCP 服务器" },
-  { value: "skills", label: "Skills 技能" },
-];
-
-const SKILL_TOOL_OPTIONS: { id: string; label: string }[] = [
-  { id: "shared", label: "Shared (.agents)" },
-  { id: "claude-code", label: "Claude Code" },
+const SKILL_APPS: { id: string; label: string }[] = [
+  { id: "shared", label: "Shared" },
+  { id: "claude-code", label: "Claude" },
   { id: "codex", label: "Codex" },
-  { id: "gemini", label: "Gemini CLI" },
-  { id: "kimi-code", label: "Kimi Code" },
+  { id: "gemini", label: "Gemini" },
+  { id: "kimi-code", label: "Kimi" },
   { id: "dsh", label: "dsh" },
-  { id: "omp", label: "Oh My Pi" },
+  { id: "omp", label: "OMP" },
   { id: "zcode", label: "ZCode" },
-  { id: "antigravity", label: "Antigravity" },
+  { id: "antigravity", label: "Agy" },
   { id: "cursor", label: "Cursor" },
 ];
+
+const SHORT_TOOL_LABEL: Record<string, string> = {
+  "claude-code": "Claude",
+  codex: "Codex",
+  gemini: "Gemini",
+  "kimi-code": "Kimi",
+  dsh: "dsh",
+  omp: "OMP",
+  zcode: "ZCode",
+  antigravity: "Agy",
+  cursor: "Cursor",
+  shared: "Shared",
+};
 
 interface ExtensionsPageProps {
   readOnly?: boolean;
@@ -89,6 +116,23 @@ interface McpEditorState {
   disabled: boolean;
 }
 
+interface McpMatrixRow {
+  key: string;
+  name: string;
+  scope: "global" | "project";
+  projectPath: string;
+  sample: McpServerEntry;
+  byTool: Record<string, McpServerEntry>;
+}
+
+interface SkillMatrixRow {
+  dirName: string;
+  name: string;
+  description: string | null;
+  sample: SkillEntry;
+  byTool: Record<string, SkillEntry>;
+}
+
 function mcpKey(srv: McpServerEntry): string {
   return `${srv.tool}:${srv.scope ?? "global"}:${srv.projectPath ?? ""}:${srv.name}`;
 }
@@ -107,19 +151,79 @@ function parseKvLines(raw: string): Record<string, string> {
   return out;
 }
 
+function projectBaseName(p: string): string {
+  const cleaned = p.replace(/[\\/]+$/, "");
+  const parts = cleaned.split(/[\\/]/);
+  return parts[parts.length - 1] || p;
+}
+
+function AppMatrixHeaderCell({
+  id,
+  label,
+  count,
+  present = true,
+  title,
+}: {
+  id: string;
+  label: string;
+  count: number;
+  present?: boolean;
+  title?: string;
+}) {
+  return (
+    <th
+      scope="col"
+      className="min-w-[4.75rem] px-2 py-2 text-center text-xs font-medium text-muted-foreground"
+      title={title || label}
+    >
+      <div className="inline-flex flex-col items-center justify-center gap-1">
+        <span className={`inline-flex items-center justify-center ${!present ? "opacity-45" : ""}`}>
+          <ProviderMark tool={id} label={label} size={15} />
+        </span>
+        <span className="t-micro whitespace-nowrap leading-none">
+          {SHORT_TOOL_LABEL[id] ?? label}
+        </span>
+        <span className="num t-caption font-medium leading-none">{count}</span>
+      </div>
+    </th>
+  );
+}
+
 export function ExtensionsPage({
   readOnly = false,
   initialSection = "mcp",
   onSectionChange,
 }: ExtensionsPageProps) {
   const [tab, setTabState] = useState<ExtTab>(initialSection);
-  const [viewMode, setViewMode] = useState<"list" | "matrix">("list");
   const [search, setSearch] = useState("");
-  const [toolFilter, setToolFilter] = useState<string>("all");
+  const [mcpScope, setMcpScope] = useState<McpScopeFilter>("all");
+  const [skillScope, setSkillScope] = useState<SkillScopeFilter>("all");
+  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set());
   const [activePeer, setActivePeer] = useState<string>("");
   const [remotePeers, setRemotePeers] = useState<string[]>([]);
   const [data, setData] = useState<ExtensionsInventory | null>(null);
   const [peerManifests, setPeerManifests] = useState<SavedPeerManifests | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const [healthMap, setHealthMap] = useState<Record<string, McpHealthResult>>({});
+  const [probingKey, setProbingKey] = useState<string | null>(null);
+
+  const [mcpEditor, setMcpEditor] = useState<McpEditorState | null>(null);
+  const [mcpSaving, setMcpSaving] = useState(false);
+  const [confirmDeleteMcp, setConfirmDeleteMcp] = useState<McpMatrixRow | null>(null);
+
+  const [skillEditor, setSkillEditor] = useState<{
+    isNew: boolean;
+    tool: string;
+    dirName: string;
+    readOnly: boolean;
+    content: string;
+  } | null>(null);
+  const [skillSaving, setSkillSaving] = useState(false);
+  const [confirmDeleteSkill, setConfirmDeleteSkill] = useState<SkillEntry | null>(null);
   const [importSkillModal, setImportSkillModal] = useState<{
     sourcePath: string;
     targetTool: string;
@@ -131,32 +235,8 @@ export function ExtensionsPage({
     incoming: PeerManifestMcp;
     existing: McpServerEntry | null;
   } | null>(null);
+
   const effectiveReadOnly = readOnly || Boolean(activePeer);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-
-  const [healthMap, setHealthMap] = useState<Record<string, McpHealthResult>>({});
-  const [probingKey, setProbingKey] = useState<string | null>(null);
-
-  const [mcpEditor, setMcpEditor] = useState<McpEditorState | null>(null);
-  const [mcpSaving, setMcpSaving] = useState(false);
-  const [confirmDeleteMcp, setConfirmDeleteMcp] = useState<McpServerEntry | null>(null);
-
-  const [skillEditor, setSkillEditor] = useState<{
-    isNew: boolean;
-    tool: string;
-    dirName: string;
-    readOnly: boolean;
-    content: string;
-  } | null>(null);
-  const [skillSaving, setSkillSaving] = useState(false);
-  const [distributeTarget, setDistributeTarget] = useState<{
-    skill: SkillEntry;
-    selectedTools: string[];
-    overwrite: boolean;
-  } | null>(null);
-  const [confirmDeleteSkill, setConfirmDeleteSkill] = useState<SkillEntry | null>(null);
 
   useEffect(() => {
     setTabState(initialSection);
@@ -193,16 +273,12 @@ export function ExtensionsPage({
       });
     fetchJson<SavedPeerManifests>("/api/sync/manifests")
       .then(setPeerManifests)
-      .catch(() => {
-        /* ignore */
-      });
+      .catch(() => {});
     fetchJson<{ peers?: { device: string }[] }>("/api/remote-node")
       .then((res) => {
         setRemotePeers((res.peers ?? []).map((p) => p.device).filter(Boolean));
       })
-      .catch(() => {
-        /* ignore */
-      });
+      .catch(() => {});
   };
 
   useEffect(() => {
@@ -222,161 +298,134 @@ export function ExtensionsPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePeer]);
 
-  const q = search.trim().toLowerCase();
-  const filteredMcp = useMemo(() => {
-    const list = data?.mcpServers ?? [];
-    return list.filter((item) => {
-      if (toolFilter !== "all" && item.tool !== toolFilter) return false;
-      if (!q) return true;
-      return (
-        item.name.toLowerCase().includes(q) ||
-        item.toolLabel.toLowerCase().includes(q) ||
-        item.target.toLowerCase().includes(q) ||
-        (item.projectPath ?? "").toLowerCase().includes(q)
-      );
-    });
-  }, [data, q, toolFilter]);
-
-  const filteredSkills = useMemo(() => {
-    const list = data?.skills ?? [];
-    return list.filter((item) => {
-      if (toolFilter !== "all" && item.tool !== toolFilter) return false;
-      if (!q) return true;
-      return (
-        item.name.toLowerCase().includes(q) ||
-        (item.dirName ?? "").toLowerCase().includes(q) ||
-        (item.description ?? "").toLowerCase().includes(q) ||
-        item.toolLabel.toLowerCase().includes(q)
-      );
-    });
-  }, [data, q, toolFilter]);
-
-  const toolCaps = data?.tools ?? [];
-  const authorizedProjects = data?.authorizedProjects ?? [];
-
+  const toolCaps: ToolExtensionCapabilities[] = useMemo(() => data?.tools ?? [], [data]);
   const writableMcpTools = useMemo(
     () => toolCaps.filter((c) => c.mcpWritable),
     [toolCaps],
   );
+  const installedToolSet = useMemo(() => {
+    const set = new Set<string>(["shared"]);
+    for (const c of toolCaps) {
+      if (c.installed) set.add(c.id);
+    }
+    return set;
+  }, [toolCaps]);
+  const authorizedProjects = data?.authorizedProjects ?? [];
 
-  const mcpMatrixRows = useMemo(() => {
-    const byName = new Map<
-      string,
-      { name: string; sample: McpServerEntry; byTool: Record<string, McpServerEntry> }
-    >();
-    for (const srv of filteredMcp) {
-      let row = byName.get(srv.name);
-      if (!row) {
-        row = { name: srv.name, sample: srv, byTool: {} };
-        byName.set(srv.name, row);
+  const q = search.trim().toLowerCase();
+
+  // Build deduplicated MCP rows separated into Global vs Project-scoped
+  const { globalMcpRows, projectMcpGroups, totalProjectMcp } = useMemo(() => {
+    const globalMap = new Map<string, McpMatrixRow>();
+    const projectMap = new Map<string, Map<string, McpMatrixRow>>();
+
+    for (const srv of data?.mcpServers ?? []) {
+      const isProject = srv.scope === "project" && Boolean(srv.projectPath);
+      if (q) {
+        const hit =
+          srv.name.toLowerCase().includes(q) ||
+          srv.target.toLowerCase().includes(q) ||
+          srv.toolLabel.toLowerCase().includes(q) ||
+          (srv.projectPath ?? "").toLowerCase().includes(q);
+        if (!hit) continue;
       }
-      if (!row.byTool[srv.tool] || srv.scope === "global") {
+      if (isProject) {
+        const pPath = srv.projectPath!;
+        let bucket = projectMap.get(pPath);
+        if (!bucket) {
+          bucket = new Map();
+          projectMap.set(pPath, bucket);
+        }
+        let row = bucket.get(srv.name);
+        if (!row) {
+          row = {
+            key: `project:${pPath}:${srv.name}`,
+            name: srv.name,
+            scope: "project",
+            projectPath: pPath,
+            sample: srv,
+            byTool: {},
+          };
+          bucket.set(srv.name, row);
+        }
+        row.byTool[srv.tool] = srv;
+      } else {
+        let row = globalMap.get(srv.name);
+        if (!row) {
+          row = {
+            key: `global:${srv.name}`,
+            name: srv.name,
+            scope: "global",
+            projectPath: "",
+            sample: srv,
+            byTool: {},
+          };
+          globalMap.set(srv.name, row);
+        }
         row.byTool[srv.tool] = srv;
       }
     }
-    return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
-  }, [filteredMcp]);
 
-  const skillMatrixRows = useMemo(() => {
-    const byDir = new Map<
-      string,
-      { dirName: string; name: string; sample: SkillEntry; byTool: Record<string, SkillEntry> }
-    >();
-    for (const sk of filteredSkills) {
-      const key = sk.dirName ?? sk.name;
-      let row = byDir.get(key);
-      if (!row) {
-        row = { dirName: key, name: sk.name, sample: sk, byTool: {} };
-        byDir.set(key, row);
+    const globalRows = [...globalMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const groups = [...projectMap.entries()]
+      .map(([projectPath, map]) => ({
+        projectPath,
+        projectName: projectBaseName(projectPath),
+        items: [...map.values()].sort((a, b) => a.name.localeCompare(b.name)),
+      }))
+      .sort((a, b) => a.projectName.localeCompare(b.projectName));
+    const totalProj = groups.reduce((sum, g) => sum + g.items.length, 0);
+    return { globalMcpRows: globalRows, projectMcpGroups: groups, totalProjectMcp: totalProj };
+  }, [data, q]);
+
+  // Build deduplicated Skills rows separated into Global (editable) vs Read-only Plugin/Command discovery
+  const { globalSkillRows, pluginSkills } = useMemo(() => {
+    const globalMap = new Map<string, SkillMatrixRow>();
+    const plugins: SkillEntry[] = [];
+
+    for (const sk of data?.skills ?? []) {
+      if (q) {
+        const hit =
+          sk.name.toLowerCase().includes(q) ||
+          (sk.dirName ?? "").toLowerCase().includes(q) ||
+          (sk.description ?? "").toLowerCase().includes(q) ||
+          sk.toolLabel.toLowerCase().includes(q);
+        if (!hit) continue;
       }
+      if (sk.readOnly) {
+        plugins.push(sk);
+        continue;
+      }
+      const key = sk.dirName ?? sk.name;
+      let row = globalMap.get(key);
+      if (!row) {
+        row = {
+          dirName: key,
+          name: sk.name,
+          description: sk.description ?? null,
+          sample: sk,
+          byTool: {},
+        };
+        globalMap.set(key, row);
+      }
+      if (!row.description && sk.description) row.description = sk.description;
       row.byTool[sk.tool] = sk;
     }
-    return [...byDir.values()].sort((a, b) => a.name.localeCompare(b.name));
-  }, [filteredSkills]);
 
-  const handleMatrixMcpDeploy = async (sample: McpServerEntry, targetTool: string) => {
-    if (effectiveReadOnly) return;
-    setNotice(null);
-    try {
-      await upsertMcpServer({
-        tool: targetTool,
-        name: sample.name,
-        scope: "global",
-        transport:
-          sample.transport === "http" || sample.transport === "sse" ? sample.transport : "stdio",
-        target: sample.target,
-        args: sample.args,
-        disabled: false,
-      });
-      setNotice({
-        kind: "ok",
-        text: `已将 MCP「${sample.name}」部署到 ${targetTool}${
-          sample.envKeys.length > 0 || (sample.headerKeys?.length ?? 0) > 0
-            ? "（若依赖密钥请点击编辑补填环境变量/请求头）"
-            : ""
-        }`,
-      });
-      load();
-    } catch (err: unknown) {
-      setNotice({
-        kind: "error",
-        text: `跨工具部署失败：${err instanceof Error ? err.message : "目标工具不支持该传输类型"}`,
-      });
-    }
-  };
+    return {
+      globalSkillRows: [...globalMap.values()].sort((a, b) => a.name.localeCompare(b.name)),
+      pluginSkills: plugins,
+    };
+  }, [data, q]);
 
-  const handleMatrixSkillDeploy = async (sample: SkillEntry, targetTool: string) => {
-    if (effectiveReadOnly) return;
-    setNotice(null);
-    try {
-      await distributeSkill({
-        sourceTool: sample.tool,
-        dirName: sample.dirName ?? sample.name,
-        targetTools: [targetTool],
-        overwrite: true,
-      });
-      setNotice({
-        kind: "ok",
-        text: `已将 Skill「${sample.name}」同步到 ${targetTool}`,
-      });
-      load();
-    } catch (err: unknown) {
-      setNotice({
-        kind: "error",
-        text: `同步失败：${err instanceof Error ? err.message : "未知错误"}`,
-      });
-    }
-  };
-
-  const handleImportSkillDir = async () => {
-    if (!importSkillModal || !importSkillModal.sourcePath.trim()) return;
-    setNotice(null);
-    try {
-      const res = await importSkillFromDir({
-        sourcePath: importSkillModal.sourcePath.trim(),
-        targetTool: importSkillModal.targetTool,
-        dirName: importSkillModal.dirName.trim() || undefined,
-        overwrite: importSkillModal.overwrite,
-      });
-      setNotice({ kind: "ok", text: `已导入 Skill「${res.name}」到 ${res.tool}` });
-      setImportSkillModal(null);
-      load();
-    } catch (err: unknown) {
-      setNotice({
-        kind: "error",
-        text: `导入失败：${err instanceof Error ? err.message : "请确认目录存在且包含 SKILL.md"}`,
-      });
-    }
-  };
-
-  const openNewMcp = () => {
-    const defaultTool = toolCaps.find((t) => t.installed)?.id ?? "claude-code";
+  const openNewMcp = (scope: "global" | "project" = "global", projectPath = "") => {
+    const defaultTool = writableMcpTools.find((t) => t.installed)?.id ?? "claude-code";
     setMcpEditor({
       isNew: true,
       tool: defaultTool,
       name: "",
-      scope: "global",
-      projectPath: authorizedProjects[0] ?? "",
+      scope,
+      projectPath: projectPath || (scope === "project" ? authorizedProjects[0] ?? "" : ""),
       transport: "stdio",
       target: "",
       argsText: "",
@@ -410,73 +459,112 @@ export function ExtensionsPage({
     setMcpSaving(true);
     setNotice(null);
     try {
-      const args = mcpEditor.argsText
-        .split(/\s+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
       const kv = parseKvLines(mcpEditor.kvLines);
+      const isStdio = mcpEditor.transport === "stdio";
       await upsertMcpServer({
         tool: mcpEditor.tool,
         name: mcpEditor.name.trim(),
         scope: mcpEditor.scope,
-        projectPath: mcpEditor.scope === "project" ? mcpEditor.projectPath : undefined,
+        projectPath: mcpEditor.scope === "project" ? mcpEditor.projectPath.trim() : undefined,
         transport: mcpEditor.transport,
         target: mcpEditor.target.trim(),
-        args: mcpEditor.transport === "stdio" ? args : [],
-        env: mcpEditor.transport === "stdio" ? kv : {},
-        preserveEnvKeys: mcpEditor.transport === "stdio" ? mcpEditor.preservedEnvKeys : [],
-        headers: mcpEditor.transport !== "stdio" ? kv : {},
-        preserveHeaderKeys: mcpEditor.transport !== "stdio" ? mcpEditor.preservedHeaderKeys : [],
+        args: isStdio
+          ? mcpEditor.argsText
+              .split(/\s+/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [],
+        env: isStdio ? kv : {},
+        headers: isStdio ? {} : kv,
+        preserveEnvKeys: mcpEditor.preservedEnvKeys,
+        preserveHeaderKeys: mcpEditor.preservedHeaderKeys,
         disabled: mcpEditor.disabled,
       });
-      setNotice({ kind: "ok", text: `已保存 MCP 服务器「${mcpEditor.name.trim()}」（已自动备份原配置）` });
+      setNotice({ kind: "ok", text: `已备份并保存 MCP「${mcpEditor.name.trim()}」` });
       setMcpEditor(null);
       load();
     } catch (err: unknown) {
       setNotice({
         kind: "error",
-        text: `保存失败：${err instanceof Error ? err.message : "未知错误"}`,
+        text: `保存 MCP 失败：${err instanceof Error ? err.message : "未知错误"}`,
       });
     } finally {
       setMcpSaving(false);
     }
   };
 
-  const handleToggleMcp = async (srv: McpServerEntry) => {
+  const handleSwitchMcpApp = async (
+    row: McpMatrixRow,
+    toolCap: ToolExtensionCapabilities,
+    nextChecked: boolean,
+  ) => {
+    if (effectiveReadOnly) return;
+    const cellKey = `${row.key}:${toolCap.id}`;
+    setBusyKey(cellKey);
     setNotice(null);
+    const existing = row.byTool[toolCap.id];
     try {
-      await toggleMcpServer({
-        tool: srv.tool,
-        name: srv.name,
-        scope: srv.scope,
-        projectPath: srv.projectPath,
-        disabled: !srv.disabled,
-      });
-      setNotice({
-        kind: "ok",
-        text: `${!srv.disabled ? "已禁用" : "已启用"} ${srv.toolLabel} · ${srv.name}`,
-      });
+      if (existing) {
+        await toggleMcpServer({
+          tool: existing.tool,
+          name: existing.name,
+          scope: existing.scope,
+          projectPath: existing.projectPath,
+          disabled: !nextChecked,
+        });
+        setNotice({
+          kind: "ok",
+          text: `${nextChecked ? "已启用" : "已禁用"} ${toolCap.label} 中的 MCP「${row.name}」`,
+        });
+      } else if (nextChecked) {
+        await upsertMcpServer({
+          tool: toolCap.id,
+          name: row.name,
+          scope: row.scope,
+          projectPath: row.scope === "project" ? row.projectPath : undefined,
+          transport:
+            row.sample.transport === "http" || row.sample.transport === "sse"
+              ? row.sample.transport
+              : "stdio",
+          target: row.sample.target,
+          args: row.sample.args,
+          disabled: false,
+        });
+        setNotice({
+          kind: "ok",
+          text: `已将 MCP「${row.name}」启用并写入 ${toolCap.label}${
+            row.sample.envKeys.length > 0 || (row.sample.headerKeys?.length ?? 0) > 0
+              ? "（若依赖密钥请点击编辑补填环境变量/请求头）"
+              : ""
+          }`,
+        });
+      }
       load();
     } catch (err: unknown) {
       setNotice({
         kind: "error",
-        text: `切换失败：${err instanceof Error ? err.message : "未知错误"}`,
+        text: `切换失败：${err instanceof Error ? err.message : "目标工具不支持或配置不可写"}`,
       });
+    } finally {
+      setBusyKey(null);
     }
   };
 
-  const handleDeleteMcp = async () => {
+  const handleDeleteMcpRow = async () => {
     if (!confirmDeleteMcp) return;
     setNotice(null);
+    const targets = Object.values(confirmDeleteMcp.byTool).filter((s) => s.writable !== false);
     try {
-      await deleteMcpServer({
-        tool: confirmDeleteMcp.tool,
-        name: confirmDeleteMcp.name,
-        scope: confirmDeleteMcp.scope,
-        projectPath: confirmDeleteMcp.projectPath,
-        confirm: true,
-      });
-      setNotice({ kind: "ok", text: `已删除 MCP「${confirmDeleteMcp.name}」（已留存配置备份）` });
+      for (const srv of targets) {
+        await deleteMcpServer({
+          tool: srv.tool,
+          name: srv.name,
+          scope: srv.scope,
+          projectPath: srv.projectPath,
+          confirm: true,
+        });
+      }
+      setNotice({ kind: "ok", text: `已从 ${targets.length} 个工具移除 MCP「${confirmDeleteMcp.name}」` });
       setConfirmDeleteMcp(null);
       load();
     } catch (err: unknown) {
@@ -518,6 +606,44 @@ export function ExtensionsPage({
     }
   };
 
+  const handleSwitchSkillApp = async (
+    row: SkillMatrixRow,
+    targetToolId: string,
+    nextChecked: boolean,
+  ) => {
+    if (effectiveReadOnly) return;
+    const existing = row.byTool[targetToolId];
+    if (!nextChecked) {
+      if (existing && !existing.readOnly) {
+        setConfirmDeleteSkill(existing);
+      }
+      return;
+    }
+    const cellKey = `skill:${row.dirName}:${targetToolId}`;
+    setBusyKey(cellKey);
+    setNotice(null);
+    try {
+      await distributeSkill({
+        sourceTool: row.sample.tool,
+        dirName: row.dirName,
+        targetTools: [targetToolId],
+        overwrite: true,
+      });
+      setNotice({
+        kind: "ok",
+        text: `已将 Skill「${row.name}」启用并同步到 ${SHORT_TOOL_LABEL[targetToolId] ?? targetToolId}`,
+      });
+      load();
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `同步 Skill 失败：${err instanceof Error ? err.message : "未知错误"}`,
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const openSkillEditor = async (sk: SkillEntry) => {
     const dirName = sk.dirName ?? sk.name;
     setNotice(null);
@@ -527,7 +653,7 @@ export function ExtensionsPage({
         tool: sk.tool,
         dirName,
         readOnly: true,
-        content: `# ${sk.name}\n\n${sk.description || "（远端只读视图仅展示摘要元数据，不远程拉取磁盘正文）"}`,
+        content: `# ${sk.name}\n\n${sk.description || "（远端只读视图仅展示摘要元数据）"}`,
       });
       return;
     }
@@ -564,34 +690,10 @@ export function ExtensionsPage({
     } catch (err: unknown) {
       setNotice({
         kind: "error",
-        text: `保存 Skill 失败：${err instanceof Error ? err.message : "未知错误"}`,
+        text: `保存失败：${err instanceof Error ? err.message : "未知错误"}`,
       });
     } finally {
       setSkillSaving(false);
-    }
-  };
-
-  const handleDistributeSkill = async () => {
-    if (!distributeTarget || distributeTarget.selectedTools.length === 0) return;
-    setNotice(null);
-    try {
-      const res = await distributeSkill({
-        sourceTool: distributeTarget.skill.tool,
-        dirName: distributeTarget.skill.dirName ?? distributeTarget.skill.name,
-        targetTools: distributeTarget.selectedTools,
-        overwrite: distributeTarget.overwrite,
-      });
-      setNotice({
-        kind: "ok",
-        text: `已分发到 ${res.copiedTo.length} 个工具：${res.copiedTo.join(", ")}`,
-      });
-      setDistributeTarget(null);
-      load();
-    } catch (err: unknown) {
-      setNotice({
-        kind: "error",
-        text: `分发失败：${err instanceof Error ? err.message : "未知错误"}`,
-      });
     }
   };
 
@@ -604,7 +706,10 @@ export function ExtensionsPage({
         dirName: confirmDeleteSkill.dirName ?? confirmDeleteSkill.name,
         confirm: true,
       });
-      setNotice({ kind: "ok", text: `已删除 Skill「${confirmDeleteSkill.name}」` });
+      setNotice({
+        kind: "ok",
+        text: `已从 ${confirmDeleteSkill.toolLabel} 移除 Skill「${confirmDeleteSkill.name}」`,
+      });
       setConfirmDeleteSkill(null);
       load();
     } catch (err: unknown) {
@@ -615,81 +720,406 @@ export function ExtensionsPage({
     }
   };
 
+  const handleImportSkillDir = async () => {
+    if (!importSkillModal || !importSkillModal.sourcePath.trim()) return;
+    setNotice(null);
+    try {
+      const res = await importSkillFromDir({
+        sourcePath: importSkillModal.sourcePath.trim(),
+        targetTool: importSkillModal.targetTool,
+        dirName: importSkillModal.dirName.trim() || undefined,
+        overwrite: importSkillModal.overwrite,
+      });
+      setNotice({ kind: "ok", text: `已导入 Skill「${res.name}」到 ${res.tool}` });
+      setImportSkillModal(null);
+      load();
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `导入失败：${err instanceof Error ? err.message : "请确认目录存在且包含 SKILL.md"}`,
+      });
+    }
+  };
+
+  const renderMcpMatrix = (rows: McpMatrixRow[], emptyText: string) => {
+    const colCounts: Record<string, number> = {};
+    for (const c of writableMcpTools) colCounts[c.id] = 0;
+    for (const row of rows) {
+      for (const c of writableMcpTools) {
+        const entry = row.byTool[c.id];
+        if (entry && !entry.disabled) colCounts[c.id] += 1;
+      }
+    }
+
+    return (
+      <div className="max-w-full overflow-x-auto border-t border-border/60 bg-card">
+        <table className="w-full border-separate border-spacing-0 text-xs">
+          <thead>
+            <tr className="border-b border-border bg-secondary/75">
+              <th
+                scope="col"
+                className="sticky left-0 z-[2] min-w-[16rem] bg-secondary/95 px-4 py-2 text-left text-xs font-medium text-muted-foreground"
+              >
+                MCP 服务器
+              </th>
+              {writableMcpTools.map((c) => (
+                <AppMatrixHeaderCell
+                  key={c.id}
+                  id={c.id}
+                  label={c.label}
+                  count={colCounts[c.id] ?? 0}
+                  present={c.installed}
+                  title={c.mcpConfigPath || c.label}
+                />
+              ))}
+              <th
+                scope="col"
+                className="min-w-[6.5rem] px-3 py-2 text-right text-xs font-medium text-muted-foreground"
+              >
+                操作
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={2 + writableMcpTools.length}
+                  className="px-4 py-8 text-center text-xs text-muted-foreground"
+                >
+                  {emptyText}
+                </td>
+              </tr>
+            ) : (
+              rows.map((row) => {
+                const enabledAny = writableMcpTools.some(
+                  (c) => row.byTool[c.id] && !row.byTool[c.id].disabled,
+                );
+                const probeKey = mcpKey(row.sample);
+                const health = healthMap[probeKey];
+                const dotColor = health
+                  ? health.ok
+                    ? "bg-success"
+                    : "bg-destructive"
+                  : enabledAny
+                    ? "bg-success"
+                    : "bg-muted-foreground/45";
+                const summaryLine =
+                  row.sample.args.length > 0
+                    ? `${row.sample.target} ${row.sample.args.join(" ")}`
+                    : row.sample.target;
+
+                return (
+                  <tr
+                    key={row.key}
+                    className="border-b border-border/60 transition-colors hover:bg-secondary/35"
+                  >
+                    <th
+                      scope="row"
+                      className="sticky left-0 z-[1] max-w-[24rem] bg-card px-4 py-2.5 text-left font-normal shadow-[1px_0_0_0_hsl(var(--border)/0.6)]"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
+                        <span className="truncate text-sm font-medium text-foreground">
+                          {row.name}
+                        </span>
+                        <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                          {row.sample.transport}
+                        </span>
+                        {!enabledAny ? (
+                          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                            已停用
+                          </span>
+                        ) : null}
+                        {health ? (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium num ${
+                              health.ok
+                                ? "bg-success/15 text-success"
+                                : "bg-warning/15 text-warning"
+                            }`}
+                          >
+                            {health.ok
+                              ? `就绪 ${health.latencyMs}ms${health.toolCount != null ? ` · ${health.toolCount} tools` : ""}`
+                              : health.detail || "不可达"}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div
+                        className="mt-1 truncate pl-4 font-mono text-[11px] text-muted-foreground"
+                        title={summaryLine}
+                      >
+                        {summaryLine}
+                      </div>
+                    </th>
+
+                    {writableMcpTools.map((c) => {
+                      const entry = row.byTool[c.id];
+                      const checked = Boolean(entry && !entry.disabled);
+                      const supports = c.mcpTransports.includes(row.sample.transport);
+                      const cellBusy = busyKey === `${row.key}:${c.id}`;
+                      return (
+                        <td key={c.id} className="px-2 py-2.5 text-center align-middle">
+                          <Switch
+                            checked={checked}
+                            disabled={
+                              effectiveReadOnly ||
+                              cellBusy ||
+                              !supports ||
+                              (!entry && row.scope !== "project" && !c.installed)
+                            }
+                            onCheckedChange={(v) => void handleSwitchMcpApp(row, c, v)}
+                            aria-label={`${row.name} → ${c.label}`}
+                            title={
+                              !supports
+                                ? `${c.label} 不支持 ${row.sample.transport}`
+                                : checked
+                                  ? `点击在 ${c.label} 停用`
+                                  : `点击在 ${c.label} 启用`
+                            }
+                          />
+                        </td>
+                      );
+                    })}
+
+                    <td className="px-3 py-2.5 text-right align-middle">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        {!activePeer ? (
+                          <button
+                            type="button"
+                            disabled={probingKey === probeKey}
+                            onClick={() => void handleProbeMcp(row.sample)}
+                            title="探测真实连通性 (JSON-RPC / HTTP)"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
+                          >
+                            <IconRefresh
+                              size={13}
+                              className={probingKey === probeKey ? "icon-spin text-primary" : ""}
+                            />
+                          </button>
+                        ) : null}
+                        {!effectiveReadOnly ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditMcp(row.sample)}
+                              title="编辑配置"
+                              aria-label={`编辑 ${row.name}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                            >
+                              <IconEdit size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteMcp(row)}
+                              title="删除此 MCP"
+                              aria-label={`删除 ${row.name}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-destructive/80 transition-colors hover:bg-destructive/15 hover:text-destructive"
+                            >
+                              <IconTrash size={13} />
+                            </button>
+                          </>
+                        ) : null}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+
+  const renderSkillsMatrix = (rows: SkillMatrixRow[]) => {
+    const colCounts: Record<string, number> = {};
+    for (const a of SKILL_APPS) colCounts[a.id] = 0;
+    for (const row of rows) {
+      for (const a of SKILL_APPS) {
+        if (row.byTool[a.id]) colCounts[a.id] += 1;
+      }
+    }
+
+    return (
+      <div className="max-w-full overflow-x-auto border-t border-border/60 bg-card">
+        <table className="w-full border-separate border-spacing-0 text-xs">
+          <thead>
+            <tr className="border-b border-border bg-secondary/75">
+              <th
+                scope="col"
+                className="sticky left-0 z-[2] min-w-[16rem] bg-secondary/95 px-4 py-2 text-left text-xs font-medium text-muted-foreground"
+              >
+                Skill 技能
+              </th>
+              {SKILL_APPS.map((a) => (
+                <AppMatrixHeaderCell
+                  key={a.id}
+                  id={a.id}
+                  label={a.label}
+                  count={colCounts[a.id] ?? 0}
+                  present={installedToolSet.has(a.id)}
+                />
+              ))}
+              <th
+                scope="col"
+                className="min-w-[5.5rem] px-3 py-2 text-right text-xs font-medium text-muted-foreground"
+              >
+                操作
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={2 + SKILL_APPS.length}
+                  className="px-4 py-8 text-center text-xs text-muted-foreground"
+                >
+                  未发现匹配的本地 Skill 技能目录
+                </td>
+              </tr>
+            ) : (
+              rows.map((row) => {
+                const hasShared = Boolean(row.byTool["shared"]);
+                return (
+                  <tr
+                    key={row.dirName}
+                    className="border-b border-border/60 transition-colors hover:bg-secondary/35"
+                  >
+                    <th
+                      scope="row"
+                      className="sticky left-0 z-[1] max-w-[24rem] bg-card px-4 py-2.5 text-left font-normal shadow-[1px_0_0_0_hsl(var(--border)/0.6)]"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-sm font-medium text-foreground">
+                          {row.name}
+                        </span>
+                        {hasShared ? (
+                          <span className="rounded border border-border/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                            .agents 共享
+                          </span>
+                        ) : null}
+                      </div>
+                      <div
+                        className="mt-1 truncate text-xs text-muted-foreground"
+                        title={row.description || row.dirName}
+                      >
+                        {row.description || row.dirName}
+                      </div>
+                    </th>
+
+                    {SKILL_APPS.map((a) => {
+                      const entry = row.byTool[a.id];
+                      const checked = Boolean(entry);
+                      const cellBusy = busyKey === `skill:${row.dirName}:${a.id}`;
+                      return (
+                        <td key={a.id} className="px-2 py-2.5 text-center align-middle">
+                          <Switch
+                            checked={checked}
+                            disabled={effectiveReadOnly || cellBusy}
+                            onCheckedChange={(v) => void handleSwitchSkillApp(row, a.id, v)}
+                            aria-label={`${row.dirName} → ${a.label}`}
+                            title={
+                              checked
+                                ? `已安装在 ${a.label}（点击移除）`
+                                : `点击同步复制到 ${a.label}`
+                            }
+                          />
+                        </td>
+                      );
+                    })}
+
+                    <td className="px-3 py-2.5 text-right align-middle">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void openSkillEditor(row.sample)}
+                          title="编辑 SKILL.md"
+                          aria-label={`编辑 ${row.name}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                        >
+                          <IconEdit size={13} />
+                        </button>
+                        {!effectiveReadOnly ? (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteSkill(row.sample)}
+                            title="删除主副本"
+                            aria-label={`删除 ${row.name}`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-destructive/80 transition-colors hover:bg-destructive/15 hover:text-destructive"
+                          >
+                            <IconTrash size={13} />
+                          </button>
+                        ) : null}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+
   const editorToolCap = mcpEditor ? toolCaps.find((c) => c.id === mcpEditor.tool) : null;
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <SegmentedTabs value={tab} onChange={setTab} options={EXT_TABS} />
-          <SegmentedTabs
-            value={viewMode}
-            onChange={setViewMode}
-            options={[
-              { value: "list", label: "列表视图" },
-              { value: "matrix", label: "9 工具矩阵" },
-            ]}
-          />
-          <div className="relative">
-            <IconSearch
-              size={13}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-            />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={tab === "mcp" ? "搜索 MCP 名称、工具或命令..." : "搜索 Skill 名称或描述..."}
-              className="h-8 w-60 rounded-md border border-border/80 bg-card pl-8 pr-3 text-xs text-foreground outline-none focus:border-primary"
-            />
+    <div className="flex flex-col gap-4 pb-6">
+      <section className="overflow-hidden rounded-lg border border-border/75 bg-card/85 shadow-card">
+        {/* Hub Card Header (exact legacy header pattern) */}
+        <div className="flex flex-col gap-3 border-b border-border/60 px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <h1 className="text-base font-semibold tracking-tight text-foreground">
+                {tab === "mcp" ? "MCP 服务器" : "Skills 技能"}
+              </h1>
+              {/* Compact inline switcher for WebShell / quick switch */}
+              <div className="inline-flex rounded-md border border-border/70 bg-secondary/50 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setTab("mcp")}
+                  className={`rounded px-2 py-0.5 transition-colors ${
+                    tab === "mcp"
+                      ? "bg-background font-medium text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  MCP
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab("skills")}
+                  className={`rounded px-2 py-0.5 transition-colors ${
+                    tab === "skills"
+                      ? "bg-background font-medium text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Skills
+                </button>
+              </div>
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {tab === "mcp"
+                ? "跨 9 个 AI 编程工具统一开关、编辑与探测 MCP 服务器；修改前自动备份并保格式原子写入"
+                : "跨 .agents 共享库与各工具目录统一管理、编辑与分发 SKILL.md，并自动发现插件与斜杠命令"}
+            </p>
           </div>
-          {remotePeers.length > 0 ? (
-            <select
-              aria-label="切换扩展设备"
-              value={activePeer}
-              onChange={(e) => setActivePeer(e.target.value)}
-              className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground outline-none focus:border-primary"
-            >
-              <option value="">本机扩展</option>
-              {remotePeers.map((dev) => (
-                <option key={dev} value={dev}>
-                  远端只读 · {dev}
-                </option>
-              ))}
-            </select>
-          ) : null}
-          <select
-            aria-label="按工具筛选"
-            value={toolFilter}
-            onChange={(e) => setToolFilter(e.target.value)}
-            className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground outline-none focus:border-primary"
-          >
-            <option value="all">全部工具</option>
-            {tab === "skills" ? <option value="shared">Shared (.agents)</option> : null}
-            {toolCaps.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.label}
-              </option>
-            ))}
-          </select>
-        </div>
 
-        <div className="flex items-center gap-2">
-          <span className="t-caption num">
-            {data?.mcpServers.length ?? 0} 个 MCP · {data?.skills.length ?? 0} 个 Skills
-          </span>
-          {!effectiveReadOnly && tab === "mcp" ? (
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={openNewMcp}
-              className="inline-flex h-8 items-center gap-1 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+              disabled={loading}
+              onClick={() => load()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-card px-3 text-xs text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
             >
-              <IconPlus size={13} />
-              <span>新增 MCP</span>
+              <IconRefresh size={13} className={loading ? "icon-spin text-primary" : ""} />
+              <span>刷新</span>
             </button>
-          ) : null}
-          {!effectiveReadOnly && tab === "skills" ? (
-            <>
+            {!effectiveReadOnly && tab === "skills" ? (
               <button
                 type="button"
                 onClick={() =>
@@ -700,437 +1130,359 @@ export function ExtensionsPage({
                     overwrite: false,
                   })
                 }
-                className="inline-flex h-8 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground transition-colors hover:bg-secondary"
+                className="inline-flex h-8 items-center gap-1 rounded-md border border-border/80 bg-card px-3 text-xs text-foreground transition-colors hover:bg-secondary"
               >
                 <span>从目录导入</span>
               </button>
+            ) : null}
+            {!effectiveReadOnly ? (
               <button
                 type="button"
-                onClick={() =>
-                  setSkillEditor({
-                    isNew: true,
-                    tool: "shared",
-                    dirName: "",
-                    readOnly: false,
-                    content: "---\nname: my-skill\ndescription: Brief description\n---\n\n# Instructions\n",
-                  })
-                }
+                onClick={() => {
+                  if (tab === "mcp") {
+                    openNewMcp(mcpScope === "project" ? "project" : "global");
+                  } else {
+                    setSkillEditor({
+                      isNew: true,
+                      tool: "shared",
+                      dirName: "",
+                      readOnly: false,
+                      content:
+                        "---\nname: my-skill\ndescription: Brief description\n---\n\n# Instructions\n",
+                    });
+                  }
+                }}
                 className="inline-flex h-8 items-center gap-1 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
               >
                 <IconPlus size={13} />
-                <span>新建 Skill</span>
+                <span>{tab === "mcp" ? "新增 MCP" : "新建 Skill"}</span>
               </button>
-            </>
-          ) : null}
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => load()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
-          >
-            <IconRefresh size={13} className={loading ? "animate-spin" : ""} />
-            <span>重新扫描</span>
-          </button>
-        </div>
-      </div>
-
-      {notice ? (
-        <div
-          className={`flex items-center justify-between rounded-lg border px-4 py-2.5 text-xs ${
-            notice.kind === "error"
-              ? "border-destructive/40 bg-destructive/10 text-destructive"
-              : "border-primary/40 bg-primary/10 text-foreground"
-          }`}
-        >
-          <span>{notice.text}</span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <IconClose size={12} />
-          </button>
-        </div>
-      ) : null}
-
-      {error ? (
-        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
-          {error}
-        </div>
-      ) : null}
-
-      {tab === "mcp" ? (
-        <section className="rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="t-label">本机 MCP 服务器托管（9 工具 JSON / TOML 原子写 + 探活）</h2>
-              <p className="t-caption">
-                编辑与删改前自动备份到数据目录并保格式原子写入；环境变量与请求头仅显示键名，不回显明文秘密
-              </p>
-            </div>
-            <span className="t-caption num">{filteredMcp.length} 项</span>
+            ) : null}
           </div>
+        </div>
 
-          {loading && !data ? (
-            <div className="space-y-2.5">
-              <div className="skeleton h-16 w-full" />
-              <div className="skeleton h-16 w-full" />
-            </div>
-          ) : filteredMcp.length === 0 ? (
-            <div className="py-12 text-center text-xs text-muted-foreground">
-              未发现匹配的本机 MCP 服务器配置
-            </div>
-          ) : viewMode === "matrix" ? (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
-                    <th className="py-2 pr-3 font-medium">MCP 名称 / 目标</th>
-                    {writableMcpTools.map((t) => (
-                      <th key={t.id} className="px-2 py-2 text-center font-medium">
-                        <div className="inline-flex flex-col items-center gap-0.5">
-                          <ProviderMark tool={t.id} label={t.label} size={14} />
-                          <span className="max-w-[72px] truncate text-[10px]">{t.label}</span>
-                        </div>
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/45">
-                  {mcpMatrixRows.map((row) => (
-                    <tr key={row.name} className="hover:bg-secondary/25">
-                      <td className="max-w-[220px] py-2 pr-3">
-                        <div className="truncate font-medium text-foreground">{row.name}</div>
-                        <div className="truncate font-mono text-[10px] text-muted-foreground">
-                          [{row.sample.transport}] {row.sample.target}
-                        </div>
-                      </td>
-                      {writableMcpTools.map((t) => {
-                        const existing = row.byTool[t.id];
-                        const supportsTransport = t.mcpTransports.includes(row.sample.transport);
-                        return (
-                          <td key={t.id} className="px-2 py-2 text-center">
-                            {existing ? (
-                              <button
-                                type="button"
-                                disabled={effectiveReadOnly}
-                                onClick={() => void handleToggleMcp(existing)}
-                                title={existing.disabled ? "点击启用" : "点击禁用"}
-                                className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                                  existing.disabled
-                                    ? "bg-secondary text-muted-foreground hover:bg-secondary/80"
-                                    : "bg-success/15 text-success hover:bg-success/25"
-                                }`}
-                              >
-                                {existing.disabled ? "已禁用" : "✓ 启用"}
-                              </button>
-                            ) : supportsTransport ? (
-                              <button
-                                type="button"
-                                disabled={effectiveReadOnly}
-                                onClick={() => void handleMatrixMcpDeploy(row.sample, t.id)}
-                                title={`将 ${row.name} 同步配置到 ${t.label}`}
-                                className="rounded border border-dashed border-border/70 px-2 py-0.5 text-[10px] text-muted-foreground hover:border-primary/50 hover:text-foreground disabled:opacity-35"
-                              >
-                                + 部署
-                              </button>
-                            ) : (
-                              <span className="text-[10px] text-muted-foreground/40">—</span>
-                            )}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="grid gap-3 md:grid-cols-2">
-              {filteredMcp.map((srv) => {
-                const key = mcpKey(srv);
-                const health = healthMap[key];
-                const probing = probingKey === key;
-                const canWrite = !effectiveReadOnly && srv.writable !== false;
-                return (
-                  <div
-                    key={key}
-                    className="flex flex-col justify-between rounded-lg border border-border/65 bg-background/40 p-3.5 text-xs"
-                  >
-                    <div>
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <ProviderMark tool={srv.tool} label={srv.toolLabel} size={16} />
-                          <span className="font-semibold text-foreground">{srv.name}</span>
-                          <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
-                            {srv.transport}
-                          </span>
-                          {srv.scope === "project" ? (
-                            <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] text-primary">
-                              项目级
-                            </span>
-                          ) : null}
-                        </div>
-                        <span
-                          className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                            srv.disabled
-                              ? "bg-muted text-muted-foreground"
-                              : "bg-success/15 text-success"
-                          }`}
-                        >
-                          {srv.disabled ? "已禁用" : "已启用"}
-                        </span>
-                      </div>
-
-                      <div
-                        className="mt-2 truncate font-mono text-[11px] text-foreground"
-                        title={`${srv.target} ${srv.args.join(" ")}`}
-                      >
-                        {srv.target}
-                        {srv.args.length > 0 ? ` ${srv.args.join(" ")}` : ""}
-                      </div>
-
-                      {srv.envKeys.length > 0 || (srv.headerKeys?.length ?? 0) > 0 ? (
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {srv.envKeys.map((k) => (
-                            <span
-                              key={`env-${k}`}
-                              className="rounded bg-secondary/75 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
-                            >
-                              {k}=***
-                            </span>
-                          ))}
-                          {(srv.headerKeys ?? []).map((k) => (
-                            <span
-                              key={`hdr-${k}`}
-                              className="rounded bg-secondary/75 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
-                            >
-                              H:{k}=***
-                            </span>
-                          ))}
-                        </div>
-                      ) : null}
-
-                      {health ? (
-                        <div
-                          className={`mt-2 rounded px-2 py-1 text-[11px] ${
-                            health.ok
-                              ? "bg-success/10 text-success"
-                              : "bg-destructive/10 text-destructive"
-                          }`}
-                        >
-                          {health.ok ? "✓ " : "✕ "}
-                          {health.serverName ? `${health.serverName}` : health.detail}
-                          {health.toolCount != null ? ` · ${health.toolCount} tools` : ""}
-                          {health.latencyMs > 0 ? ` · ${health.latencyMs}ms` : ""}
-                        </div>
-                      ) : null}
-                    </div>
-
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5 text-[10px] text-muted-foreground">
-                      <span className="truncate font-mono" title={srv.sourceFile}>
-                        {srv.toolLabel} · {srv.sourceFile}
-                      </span>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={probing}
-                          onClick={() => handleProbeMcp(srv)}
-                          className="rounded border border-border/80 bg-card px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary disabled:opacity-45"
-                        >
-                          {probing ? "探活中..." : "探活"}
-                        </button>
-                        {canWrite ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleMcp(srv)}
-                              className="rounded border border-border/80 bg-card px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
-                            >
-                              {srv.disabled ? "启用" : "禁用"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditMcp(srv)}
-                              className="rounded border border-border/80 bg-card px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
-                            >
-                              编辑
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteMcp(srv)}
-                              className="rounded border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[11px] text-destructive hover:bg-destructive/20"
-                            >
-                              删除
-                            </button>
-                          </>
-                        ) : null}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      ) : (
-        <section className="rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
-          <div className="mb-3 flex items-center justify-between">
-            <div>
-              <h2 className="t-label">本机 Skills 技能托管（查看 / 编辑 / 跨工具分发）</h2>
-              <p className="t-caption">
-                覆盖 ~/.agents/skills 及 9 工具目录；内置 `.system` 目录严格只读保护，编辑与覆盖前自动备份
-              </p>
-            </div>
-            <span className="t-caption num">{filteredSkills.length} 项</span>
-          </div>
-
-          {loading && !data ? (
-            <div className="space-y-2.5">
-              <div className="skeleton h-14 w-full" />
-              <div className="skeleton h-14 w-full" />
-            </div>
-          ) : filteredSkills.length === 0 ? (
-            <div className="py-12 text-center text-xs text-muted-foreground">
-              未发现匹配的本机 Skill
-            </div>
-          ) : viewMode === "matrix" ? (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
-                    <th className="py-2 pr-3 font-medium">Skill 名称</th>
-                    {SKILL_TOOL_OPTIONS.map((t) => (
-                      <th key={t.id} className="px-1.5 py-2 text-center font-medium">
-                        <span className="inline-block max-w-[68px] truncate text-[10px]">
-                          {t.id === "shared" ? "Shared" : t.label}
-                        </span>
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/45">
-                  {skillMatrixRows.map((row) => (
-                    <tr key={row.dirName} className="hover:bg-secondary/25">
-                      <td className="max-w-[220px] py-2 pr-3">
-                        <div className="truncate font-medium text-foreground">{row.name}</div>
-                        <div className="truncate font-mono text-[10px] text-muted-foreground">
-                          {row.dirName}
-                        </div>
-                      </td>
-                      {SKILL_TOOL_OPTIONS.map((t) => {
-                        const existing = row.byTool[t.id];
-                        return (
-                          <td key={t.id} className="px-1.5 py-2 text-center">
-                            {existing ? (
-                              <button
-                                type="button"
-                                onClick={() => void openSkillEditor(existing)}
-                                className="rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-medium text-success hover:bg-success/25"
-                              >
-                                ✓ 已装
-                              </button>
-                            ) : !row.sample.readOnly ? (
-                              <button
-                                type="button"
-                                disabled={effectiveReadOnly}
-                                onClick={() => void handleMatrixSkillDeploy(row.sample, t.id)}
-                                className="rounded border border-dashed border-border/70 px-1.5 py-0.5 text-[10px] text-muted-foreground hover:border-primary/50 hover:text-foreground disabled:opacity-35"
-                              >
-                                + 同步
-                              </button>
-                            ) : (
-                              <span className="text-[10px] text-muted-foreground/40">—</span>
-                            )}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-              {filteredSkills.map((sk, idx) => (
-                <div
-                  key={`${sk.tool}-${sk.dirName ?? sk.name}-${idx}`}
-                  className="flex flex-col justify-between rounded-lg border border-border/65 bg-background/40 p-3.5 text-xs"
+        <div className="flex flex-col gap-4 p-4">
+          {/* Device bar + Search + HubScopeTabs */}
+          <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {remotePeers.length > 0 ? (
+                <select
+                  aria-label="切换设备"
+                  value={activePeer}
+                  onChange={(e) => setActivePeer(e.target.value)}
+                  className="h-8 rounded-md border border-border/80 bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary"
                 >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-semibold text-foreground">{sk.name}</span>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {sk.readOnly ? (
-                          <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] text-warning">
-                            只读
-                          </span>
-                        ) : null}
-                        <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                          {sk.toolLabel}
-                        </span>
-                      </div>
-                    </div>
-                    <p className="mt-1.5 line-clamp-3 text-[11px] leading-relaxed text-muted-foreground">
-                      {sk.description || "无描述"}
-                    </p>
-                  </div>
-                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-border/50 pt-2">
-                    <span
-                      className="truncate font-mono text-[10px] text-muted-foreground/80"
-                      title={sk.path}
+                  <option value="">本机</option>
+                  {remotePeers.map((dev) => (
+                    <option key={dev} value={dev}>
+                      {dev}（远端只读）
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+
+              <div className="relative w-full sm:w-64">
+                <IconSearch
+                  size={13}
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+                />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={
+                    tab === "mcp" ? "搜索 MCP 名称、命令或项目..." : "搜索 Skill 名称、描述或目录..."
+                  }
+                  className="h-8 w-full rounded-md border border-border/80 bg-background pl-8 pr-3 text-xs text-foreground outline-none focus:border-primary"
+                />
+              </div>
+
+              {tab === "mcp" ? (
+                <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-secondary/50 p-0.5 text-xs">
+                  {(
+                    [
+                      ["all", "全部", globalMcpRows.length + totalProjectMcp],
+                      ["global", "全局", globalMcpRows.length],
+                      ["project", "项目级", totalProjectMcp],
+                    ] as const
+                  ).map(([val, lbl, cnt]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setMcpScope(val)}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
+                        mcpScope === val
+                          ? "bg-background font-medium text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
                     >
-                      {sk.dirName ?? sk.name}
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1">
+                      <span>{lbl}</span>
+                      <span className="num rounded bg-secondary/80 px-1 text-[10px]">{cnt}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-secondary/50 p-0.5 text-xs">
+                  {(
+                    [
+                      ["all", "全部", globalSkillRows.length + pluginSkills.length],
+                      ["global", "全局技能", globalSkillRows.length],
+                      ["plugin", "插件 / 命令", pluginSkills.length],
+                    ] as const
+                  ).map(([val, lbl, cnt]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setSkillScope(val)}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
+                        skillScope === val
+                          ? "bg-background font-medium text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      <span>{lbl}</span>
+                      <span className="num rounded bg-secondary/80 px-1 text-[10px]">{cnt}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <span className="t-caption">
+              {tab === "mcp"
+                ? "切换开关直接原子写入对应工具配置，密钥永不回显明文"
+                : "切换开关即刻复制同步到对应工具目录"}
+            </span>
+          </div>
+
+          {notice ? (
+            <div
+              className={`flex items-center justify-between rounded-md border px-3.5 py-2 text-xs ${
+                notice.kind === "error"
+                  ? "border-destructive/40 bg-destructive/10 text-destructive"
+                  : "border-primary/40 bg-primary/10 text-foreground"
+              }`}
+            >
+              <span>{notice.text}</span>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <IconClose size={12} />
+              </button>
+            </div>
+          ) : null}
+
+          {error ? (
+            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+              {error}
+            </div>
+          ) : null}
+
+          {loading && !data ? (
+            <div className="space-y-3">
+              <div className="skeleton h-40 w-full" />
+              <div className="skeleton h-28 w-full" />
+            </div>
+          ) : tab === "mcp" ? (
+            <div className="flex flex-col gap-4">
+              {/* HubGlobalSection: Global MCP */}
+              {mcpScope === "all" || mcpScope === "global" ? (
+                <div className="flex flex-col overflow-hidden rounded-lg border border-border bg-card">
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-secondary/35 px-4 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-medium text-foreground">全局 MCP 配置</span>
+                      <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                        Global
+                      </span>
+                      <span className="num rounded bg-secondary px-1.5 py-0.5 t-caption font-medium">
+                        {globalMcpRows.length}
+                      </span>
+                    </div>
+                    {!effectiveReadOnly ? (
                       <button
                         type="button"
-                        onClick={() => openSkillEditor(sk)}
-                        className="rounded border border-border/80 bg-card px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
+                        onClick={() => openNewMcp("global")}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground hover:bg-secondary"
                       >
-                        {sk.readOnly || effectiveReadOnly ? "查看" : "编辑"}
+                        <IconPlus size={12} />
+                        <span>添加全局</span>
                       </button>
-                      {!effectiveReadOnly && !sk.readOnly ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDistributeTarget({
-                                skill: sk,
-                                selectedTools: [],
-                                overwrite: false,
-                              })
-                            }
-                            className="rounded border border-border/80 bg-card px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
+                    ) : null}
+                  </div>
+                  {renderMcpMatrix(globalMcpRows, "暂无全局 MCP 服务器配置")}
+                </div>
+              ) : null}
+
+              {/* HubProjectSection: Project-scoped MCP */}
+              {mcpScope === "all" || mcpScope === "project" ? (
+                <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-secondary/20 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                    <div className="flex items-center gap-2">
+                      <IconFolder size={15} className="text-muted-foreground" />
+                      <span className="text-sm font-medium text-foreground">项目级 MCP 配置</span>
+                      <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                        Project
+                      </span>
+                      <span className="num text-xs text-muted-foreground">
+                        {projectMcpGroups.length} 个项目 · {totalProjectMcp} 项
+                      </span>
+                    </div>
+                    {!effectiveReadOnly ? (
+                      <button
+                        type="button"
+                        onClick={() => openNewMcp("project")}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground hover:bg-secondary"
+                      >
+                        <IconPlus size={12} />
+                        <span>添加项目级</span>
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {projectMcpGroups.length === 0 ? (
+                    <div className="rounded-md border border-dashed border-border bg-card/60 px-4 py-6 text-center text-xs text-muted-foreground">
+                      暂无项目级 MCP 配置（已扫描授权工作区下的 .mcp.json 等配置文件）
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2.5">
+                      {projectMcpGroups.map((group) => {
+                        const isOpen = q.length > 0 || expandedProjects.has(group.projectPath);
+                        return (
+                          <div
+                            key={group.projectPath}
+                            className="overflow-hidden rounded-md border border-border bg-card"
                           >
-                            分发
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteSkill(sk)}
-                            className="rounded border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[11px] text-destructive hover:bg-destructive/20"
-                          >
-                            删除
-                          </button>
-                        </>
-                      ) : null}
+                            <div className="flex flex-wrap items-center justify-between gap-2 bg-secondary/30 px-3.5 py-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedProjects((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(group.projectPath)) next.delete(group.projectPath);
+                                    else next.add(group.projectPath);
+                                    return next;
+                                  })
+                                }
+                                className="flex min-w-0 flex-1 items-center gap-2 text-left hover:opacity-85"
+                              >
+                                {isOpen ? (
+                                  <IconChevronDown size={14} className="shrink-0 text-muted-foreground" />
+                                ) : (
+                                  <IconChevronRight size={14} className="shrink-0 text-muted-foreground" />
+                                )}
+                                <IconFolder size={14} className="shrink-0 text-primary/80" />
+                                <span className="truncate text-sm font-medium text-foreground">
+                                  {group.projectName}
+                                </span>
+                                <span
+                                  className="hidden truncate font-mono text-xs text-muted-foreground sm:inline"
+                                  title={group.projectPath}
+                                >
+                                  {group.projectPath}
+                                </span>
+                                <span className="num shrink-0 rounded bg-secondary px-1.5 py-0.5 t-caption">
+                                  {group.items.length}
+                                </span>
+                              </button>
+                              {!effectiveReadOnly ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openNewMcp("project", group.projectPath)}
+                                  className="inline-flex h-7 items-center gap-1 rounded px-2 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                                >
+                                  <IconPlus size={12} />
+                                  <span>添加</span>
+                                </button>
+                              ) : null}
+                            </div>
+                            {isOpen ? renderMcpMatrix(group.items, "此项目暂无 MCP 配置") : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-4">
+              {/* HubGlobalSection: Global Skills Matrix */}
+              {skillScope === "all" || skillScope === "global" ? (
+                <div className="flex flex-col overflow-hidden rounded-lg border border-border bg-card">
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-secondary/35 px-4 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-medium text-foreground">全局 Skills 矩阵</span>
+                      <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                        Global
+                      </span>
+                      <span className="num rounded bg-secondary px-1.5 py-0.5 t-caption font-medium">
+                        {globalSkillRows.length}
+                      </span>
                     </div>
                   </div>
+                  {renderSkillsMatrix(globalSkillRows)}
                 </div>
-              ))}
+              ) : null}
+
+              {/* Plugin & Slash Commands Read-only Discovery Section */}
+              {(skillScope === "all" || skillScope === "plugin") && pluginSkills.length > 0 ? (
+                <div className="flex flex-col gap-2 rounded-lg border border-border bg-secondary/20 p-3">
+                  <div className="flex items-center justify-between px-1">
+                    <div>
+                      <span className="text-sm font-medium text-foreground">
+                        插件与斜杠命令发现（只读）
+                      </span>
+                      <p className="t-caption mt-0.5">
+                        自动发现自 `.claude/commands`、`plugins/*/skills` 及系统内置目录
+                      </p>
+                    </div>
+                    <span className="num t-caption">{pluginSkills.length}</span>
+                  </div>
+                  <div className="max-h-96 divide-y divide-border/60 overflow-auto rounded-md border border-border bg-card">
+                    {pluginSkills.map((sk) => (
+                      <div
+                        key={`${sk.tool}:${sk.path}`}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs hover:bg-secondary/30"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <ProviderMark tool={sk.tool} label={sk.toolLabel} size={14} />
+                            <span className="truncate text-sm font-medium text-foreground">
+                              {sk.name}
+                            </span>
+                            <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                              {sk.toolLabel}
+                            </span>
+                          </div>
+                          {sk.description ? (
+                            <p className="mt-0.5 truncate text-muted-foreground">{sk.description}</p>
+                          ) : null}
+                        </div>
+                        <span className="hidden max-w-[240px] shrink-0 truncate font-mono text-[10px] text-muted-foreground sm:inline">
+                          {sk.path}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
           )}
-        </section>
-      )}
+        </div>
+      </section>
 
-      {/* Synced Peer Redacted Manifests (read-only discovery -> local confirmed draft) */}
+      {/* Synced Peer Redacted Manifests (read-only discovery -> Diff preview -> local confirmed draft) */}
       {(peerManifests?.manifests.length ?? 0) > 0 ? (
-        <section className="rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
+        <section className="rounded-lg border border-border/75 bg-card/85 p-4 shadow-card">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="t-label">对端同步的脱敏扩展清单（只读发现，导入需本机确认并补填秘密）</h2>
-              <p className="t-caption">
-                来自 `.mcp-skills.json` 独立通道，不含任何对端密钥或环境变量明文；点击导入将打开本机编辑草稿
+              <h2 className="text-sm font-medium text-foreground">
+                对端同步的脱敏扩展清单（.mcp-skills.json）
+              </h2>
+              <p className="t-caption mt-0.5">
+                不含任何对端密钥明文；点击「对比并导入」可查看 Diff 并在本机补填密钥后保存
               </p>
             </div>
             <span className="t-caption num">{peerManifests?.manifests.length ?? 0} 台对端</span>
@@ -1164,11 +1516,6 @@ export function ExtensionsPage({
                           <div className="truncate font-mono text-[10px] text-muted-foreground">
                             {srv.target}
                           </div>
-                          {srv.envKeys.length > 0 || srv.headerKeys.length > 0 ? (
-                            <div className="mt-0.5 text-[10px] text-warning">
-                              需本机补填密钥：{[...srv.envKeys, ...srv.headerKeys].join(", ")}
-                            </div>
-                          ) : null}
                         </div>
                         {!readOnly ? (
                           <button
@@ -1199,7 +1546,7 @@ export function ExtensionsPage({
         </section>
       ) : null}
 
-      {/* MCP Add/Edit Modal */}
+      {/* MCP Editor Modal */}
       {mcpEditor ? (
         <div
           role="dialog"
@@ -1209,206 +1556,192 @@ export function ExtensionsPage({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-lg border border-border bg-card p-5 text-xs shadow-panel"
+            className="w-full max-w-lg space-y-3 rounded-lg border border-border bg-card p-5 text-xs shadow-panel"
           >
-            <h3 className="text-sm font-semibold text-foreground">
-              {mcpEditor.isNew ? "新增 MCP 服务器" : `编辑 MCP：${mcpEditor.name}`}
-            </h3>
-            <div className="mt-3 space-y-3">
-              <div className="grid grid-cols-2 gap-2.5">
-                <label className="space-y-1">
-                  <span className="text-muted-foreground">目标工具</span>
-                  <select
-                    disabled={!mcpEditor.isNew}
-                    value={mcpEditor.tool}
-                    onChange={(e) => setMcpEditor({ ...mcpEditor, tool: e.target.value })}
-                    className="h-8 w-full rounded-md border border-border bg-background px-2 text-foreground disabled:opacity-60"
-                  >
-                    {toolCaps.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.label} ({t.mcpFormat.toUpperCase()})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="text-muted-foreground">服务器名称</span>
-                  <input
-                    disabled={!mcpEditor.isNew}
-                    type="text"
-                    value={mcpEditor.name}
-                    onChange={(e) => setMcpEditor({ ...mcpEditor, name: e.target.value })}
-                    placeholder="例如 context7 / github"
-                    className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-foreground disabled:opacity-60"
-                  />
-                </label>
-              </div>
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-foreground">
+                {mcpEditor.isNew ? "新增 MCP 服务器" : `编辑 MCP：${mcpEditor.name}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMcpEditor(null)}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <IconClose size={14} />
+              </button>
+            </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <label className="space-y-1">
-                  <span className="text-muted-foreground">作用域</span>
-                  <select
-                    disabled={!mcpEditor.isNew}
-                    value={mcpEditor.scope}
-                    onChange={(e) =>
-                      setMcpEditor({
-                        ...mcpEditor,
-                        scope: e.target.value === "project" ? "project" : "global",
-                      })
-                    }
-                    className="h-8 w-full rounded-md border border-border bg-background px-2 text-foreground disabled:opacity-60"
-                  >
-                    <option value="global">全局配置</option>
-                    {authorizedProjects.length > 0 &&
-                    ["claude-code", "cursor", "codex"].includes(mcpEditor.tool) ? (
-                      <option value="project">已授权项目工作区</option>
-                    ) : null}
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="text-muted-foreground">传输协议</span>
-                  <select
-                    value={mcpEditor.transport}
-                    onChange={(e) =>
-                      setMcpEditor({
-                        ...mcpEditor,
-                        transport: e.target.value as "stdio" | "http" | "sse",
-                      })
-                    }
-                    className="h-8 w-full rounded-md border border-border bg-background px-2 text-foreground"
-                  >
-                    {(editorToolCap?.mcpTransports ?? ["stdio", "http", "sse"]).map((tr) => (
-                      <option key={tr} value={tr}>
-                        {tr.toUpperCase()}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-
-              {mcpEditor.scope === "project" ? (
-                <label className="block space-y-1">
-                  <span className="text-muted-foreground">已授权本地工作区</span>
-                  <select
-                    disabled={!mcpEditor.isNew}
-                    value={mcpEditor.projectPath}
-                    onChange={(e) => setMcpEditor({ ...mcpEditor, projectPath: e.target.value })}
-                    className="h-8 w-full rounded-md border border-border bg-background px-2 font-mono text-[11px] text-foreground disabled:opacity-60"
-                  >
-                    {authorizedProjects.map((p) => (
-                      <option key={p} value={p}>
-                        {p}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-
-              <label className="block space-y-1">
-                <span className="text-muted-foreground">
-                  {mcpEditor.transport === "stdio" ? "启动命令" : "服务 URL（http:// 或 https://）"}
-                </span>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <label className="flex flex-col gap-1">
+                <span className="text-muted-foreground">目标工具</span>
+                <select
+                  disabled={!mcpEditor.isNew}
+                  value={mcpEditor.tool}
+                  onChange={(e) =>
+                    setMcpEditor((p) => (p ? { ...p, tool: e.target.value } : p))
+                  }
+                  className="h-8 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none focus:border-primary disabled:opacity-60"
+                >
+                  {writableMcpTools.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label} ({c.mcpFormat})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-muted-foreground">服务器名称</span>
                 <input
                   type="text"
-                  value={mcpEditor.target}
-                  onChange={(e) => setMcpEditor({ ...mcpEditor, target: e.target.value })}
-                  placeholder={mcpEditor.transport === "stdio" ? "npx" : "https://mcp.example.com/mcp"}
-                  className="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono text-foreground"
+                  disabled={!mcpEditor.isNew}
+                  value={mcpEditor.name}
+                  onChange={(e) =>
+                    setMcpEditor((p) => (p ? { ...p, name: e.target.value } : p))
+                  }
+                  placeholder="如 context7"
+                  className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary disabled:opacity-60"
                 />
               </label>
 
-              {mcpEditor.transport === "stdio" ? (
-                <label className="block space-y-1">
-                  <span className="text-muted-foreground">启动参数（空格分隔）</span>
-                  <input
-                    type="text"
-                    value={mcpEditor.argsText}
-                    onChange={(e) => setMcpEditor({ ...mcpEditor, argsText: e.target.value })}
-                    placeholder="-y @modelcontextprotocol/server-filesystem /path"
-                    className="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono text-foreground"
-                  />
-                </label>
-              ) : null}
-
-              {(mcpEditor.transport === "stdio"
-                ? mcpEditor.preservedEnvKeys
-                : mcpEditor.preservedHeaderKeys
-              ).length > 0 ? (
-                <div className="rounded-md border border-border/70 bg-secondary/35 p-2.5">
-                  <div className="mb-1 text-[11px] text-muted-foreground">
-                    已保留的原有秘密键（勾选保留；如需更新请在下方重新填写 `KEY=VALUE`）：
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(mcpEditor.transport === "stdio"
-                      ? mcpEditor.preservedEnvKeys
-                      : mcpEditor.preservedHeaderKeys
-                    ).map((k) => (
-                      <button
-                        key={k}
-                        type="button"
-                        onClick={() => {
-                          if (mcpEditor.transport === "stdio") {
-                            setMcpEditor({
-                              ...mcpEditor,
-                              preservedEnvKeys: mcpEditor.preservedEnvKeys.filter((x) => x !== k),
-                            });
-                          } else {
-                            setMcpEditor({
-                              ...mcpEditor,
-                              preservedHeaderKeys: mcpEditor.preservedHeaderKeys.filter(
-                                (x) => x !== k,
-                              ),
-                            });
-                          }
-                        }}
-                        title="点击移除该保留键"
-                        className="inline-flex items-center gap-1 rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-foreground hover:bg-destructive/15 hover:text-destructive"
-                      >
-                        <span>{k}=***</span>
-                        <IconClose size={10} />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-
-              <label className="block space-y-1">
-                <span className="text-muted-foreground">
-                  {mcpEditor.transport === "stdio"
-                    ? "新增/覆盖环境变量（每行 KEY=VALUE，不回显）"
-                    : "新增/覆盖 HTTP 请求头（每行 Header=Value，不回显）"}
-                </span>
-                <textarea
-                  rows={3}
-                  value={mcpEditor.kvLines}
-                  onChange={(e) => setMcpEditor({ ...mcpEditor, kvLines: e.target.value })}
-                  placeholder={
-                    mcpEditor.transport === "stdio"
-                      ? "API_KEY=sk-..."
-                      : "Authorization=Bearer ..."
+              <label className="flex flex-col gap-1">
+                <span className="text-muted-foreground">作用域</span>
+                <select
+                  disabled={!mcpEditor.isNew}
+                  value={mcpEditor.scope}
+                  onChange={(e) =>
+                    setMcpEditor((p) =>
+                      p
+                        ? { ...p, scope: e.target.value === "project" ? "project" : "global" }
+                        : p,
+                    )
                   }
-                  className="w-full rounded-md border border-border bg-background p-2 font-mono text-[11px] text-foreground"
-                />
+                  className="h-8 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none focus:border-primary disabled:opacity-60"
+                >
+                  <option value="global">全局配置</option>
+                  <option value="project">项目级配置</option>
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-muted-foreground">传输协议</span>
+                <select
+                  value={mcpEditor.transport}
+                  onChange={(e) =>
+                    setMcpEditor((p) =>
+                      p
+                        ? {
+                            ...p,
+                            transport:
+                              e.target.value === "http" || e.target.value === "sse"
+                                ? e.target.value
+                                : "stdio",
+                          }
+                        : p,
+                    )
+                  }
+                  className="h-8 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none focus:border-primary"
+                >
+                  {(editorToolCap?.mcpTransports ?? ["stdio", "http", "sse"]).map((tr) => (
+                    <option key={tr} value={tr}>
+                      {tr}
+                    </option>
+                  ))}
+                </select>
               </label>
             </div>
 
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={mcpSaving}
-                onClick={() => setMcpEditor(null)}
-                className="h-8 rounded-md border border-border px-3 text-foreground hover:bg-secondary"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={mcpSaving || !mcpEditor.name.trim() || !mcpEditor.target.trim()}
-                onClick={handleSaveMcp}
-                className="h-8 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
-              >
-                {mcpSaving ? "保存中..." : "备份并保存"}
-              </button>
+            {mcpEditor.scope === "project" ? (
+              <label className="flex flex-col gap-1">
+                <span className="text-muted-foreground">授权项目路径</span>
+                <input
+                  type="text"
+                  value={mcpEditor.projectPath}
+                  onChange={(e) =>
+                    setMcpEditor((p) => (p ? { ...p, projectPath: e.target.value } : p))
+                  }
+                  placeholder="已索引工作区的绝对路径"
+                  className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                />
+              </label>
+            ) : null}
+
+            <label className="flex flex-col gap-1">
+              <span className="text-muted-foreground">
+                {mcpEditor.transport === "stdio" ? "启动命令 (command)" : "服务端 URL"}
+              </span>
+              <input
+                type="text"
+                value={mcpEditor.target}
+                onChange={(e) =>
+                  setMcpEditor((p) => (p ? { ...p, target: e.target.value } : p))
+                }
+                placeholder={mcpEditor.transport === "stdio" ? "npx" : "https://example.com/mcp"}
+                className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+              />
+            </label>
+
+            {mcpEditor.transport === "stdio" ? (
+              <label className="flex flex-col gap-1">
+                <span className="text-muted-foreground">命令行参数（空格分隔）</span>
+                <input
+                  type="text"
+                  value={mcpEditor.argsText}
+                  onChange={(e) =>
+                    setMcpEditor((p) => (p ? { ...p, argsText: e.target.value } : p))
+                  }
+                  placeholder="-y @modelcontextprotocol/server-filesystem"
+                  className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                />
+              </label>
+            ) : null}
+
+            <label className="flex flex-col gap-1">
+              <span className="text-muted-foreground">
+                {mcpEditor.transport === "stdio"
+                  ? "新增/覆盖环境变量（KEY=VALUE，每行一条；留空保留已存密钥）"
+                  : "新增/覆盖请求头（Header=Value，每行一条；留空保留已存密钥）"}
+              </span>
+              <textarea
+                rows={3}
+                value={mcpEditor.kvLines}
+                onChange={(e) =>
+                  setMcpEditor((p) => (p ? { ...p, kvLines: e.target.value } : p))
+                }
+                placeholder="API_KEY=..."
+                className="rounded-md border border-border/80 bg-background p-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              />
+            </label>
+
+            <div className="flex items-center justify-between pt-2">
+              <div className="flex items-center gap-2">
+                <Switch
+                  checked={!mcpEditor.disabled}
+                  onCheckedChange={(on) =>
+                    setMcpEditor((p) => (p ? { ...p, disabled: !on } : p))
+                  }
+                />
+                <span className="text-muted-foreground">
+                  {mcpEditor.disabled ? "保存为已停用" : "保存并启用"}
+                </span>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={mcpSaving}
+                  onClick={() => setMcpEditor(null)}
+                  className="h-8 rounded-md border border-border px-3 text-foreground hover:bg-secondary"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={mcpSaving || !mcpEditor.name.trim() || !mcpEditor.target.trim()}
+                  onClick={() => void handleSaveMcp()}
+                  className="h-8 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+                >
+                  {mcpSaving ? "保存中..." : "备份并保存"}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1428,9 +1761,9 @@ export function ExtensionsPage({
           >
             <h3 className="text-sm font-semibold text-foreground">确认删除 MCP 服务器？</h3>
             <p className="mt-2 text-muted-foreground">
-              将从 <span className="font-mono text-foreground">{confirmDeleteMcp.sourceFile}</span>{" "}
-              中移除 <span className="font-semibold text-foreground">{confirmDeleteMcp.name}</span>
-              （写入前会自动备份原文件）。
+              将从已配置的 {Object.keys(confirmDeleteMcp.byTool).length} 个工具中移除{" "}
+              <span className="font-mono font-medium text-foreground">{confirmDeleteMcp.name}</span>
+              （写入前自动备份原配置文件）。
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button
@@ -1442,7 +1775,7 @@ export function ExtensionsPage({
               </button>
               <button
                 type="button"
-                onClick={handleDeleteMcp}
+                onClick={() => void handleDeleteMcpRow()}
                 className="h-8 rounded-md bg-destructive px-3 font-medium text-destructive-foreground hover:opacity-90"
               >
                 确认删除
@@ -1452,7 +1785,7 @@ export function ExtensionsPage({
         </div>
       ) : null}
 
-      {/* Skill View / Edit Modal */}
+      {/* Skill Editor Modal */}
       {skillEditor ? (
         <div
           role="dialog"
@@ -1462,54 +1795,68 @@ export function ExtensionsPage({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-lg border border-border bg-card p-5 text-xs shadow-panel"
+            className="flex w-full max-w-2xl flex-col gap-3 rounded-lg border border-border bg-card p-5 text-xs shadow-panel"
           >
-            <h3 className="text-sm font-semibold text-foreground">
-              {skillEditor.isNew
-                ? "新建 Skill (SKILL.md)"
-                : skillEditor.readOnly
-                  ? `查看只读 Skill：${skillEditor.dirName}`
-                  : `编辑 Skill：${skillEditor.dirName}`}
-            </h3>
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-foreground">
+                {skillEditor.isNew
+                  ? "新建 Skill"
+                  : skillEditor.readOnly
+                    ? `查看 Skill：${skillEditor.dirName}`
+                    : `编辑 Skill：${skillEditor.dirName}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSkillEditor(null)}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <IconClose size={14} />
+              </button>
+            </div>
             {skillEditor.isNew ? (
-              <div className="mt-3 grid grid-cols-2 gap-2.5">
-                <label className="space-y-1">
-                  <span className="text-muted-foreground">安装位置</span>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <label className="flex flex-col gap-1">
+                  <span className="text-muted-foreground">存放位置</span>
                   <select
                     value={skillEditor.tool}
-                    onChange={(e) => setSkillEditor({ ...skillEditor, tool: e.target.value })}
-                    className="h-8 w-full rounded-md border border-border bg-background px-2 text-foreground"
+                    onChange={(e) =>
+                      setSkillEditor((p) => (p ? { ...p, tool: e.target.value } : p))
+                    }
+                    className="h-8 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none focus:border-primary"
                   >
-                    {SKILL_TOOL_OPTIONS.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.label}
+                    {SKILL_APPS.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.label}
                       </option>
                     ))}
                   </select>
                 </label>
-                <label className="space-y-1">
-                  <span className="text-muted-foreground">目录标识（英文/数字/连字符）</span>
+                <label className="flex flex-col gap-1">
+                  <span className="text-muted-foreground">目录名 (dirName)</span>
                   <input
                     type="text"
                     value={skillEditor.dirName}
-                    onChange={(e) => setSkillEditor({ ...skillEditor, dirName: e.target.value })}
-                    placeholder="my-review-skill"
-                    className="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono text-foreground"
+                    onChange={(e) =>
+                      setSkillEditor((p) => (p ? { ...p, dirName: e.target.value } : p))
+                    }
+                    placeholder="my-skill"
+                    className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
                   />
                 </label>
               </div>
             ) : null}
             <textarea
+              rows={15}
               readOnly={skillEditor.readOnly}
-              rows={16}
               value={skillEditor.content}
-              onChange={(e) => setSkillEditor({ ...skillEditor, content: e.target.value })}
-              className="mt-3 flex-1 rounded-md border border-border bg-background p-3 font-mono text-[11px] leading-relaxed text-foreground outline-none focus:border-primary"
+              onChange={(e) =>
+                setSkillEditor((p) => (p ? { ...p, content: e.target.value } : p))
+              }
+              className="rounded-md border border-border/80 bg-background p-3 font-mono text-xs leading-relaxed text-foreground outline-none focus:border-primary"
             />
-            <div className="mt-4 flex justify-end gap-2">
+            <div className="flex justify-end gap-2">
               <button
                 type="button"
-                disabled={skillSaving}
                 onClick={() => setSkillEditor(null)}
                 className="h-8 rounded-md border border-border px-3 text-foreground hover:bg-secondary"
               >
@@ -1519,84 +1866,12 @@ export function ExtensionsPage({
                 <button
                   type="button"
                   disabled={skillSaving || !skillEditor.dirName.trim()}
-                  onClick={handleSaveSkill}
+                  onClick={() => void handleSaveSkill()}
                   className="h-8 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
                 >
-                  {skillSaving ? "保存中..." : "备份并保存"}
+                  {skillSaving ? "保存中..." : "保存 SKILL.md"}
                 </button>
               ) : null}
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {/* Skill Distribute Modal */}
-      {distributeTarget ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setDistributeTarget(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-lg border border-border bg-card p-5 text-xs shadow-panel"
-          >
-            <h3 className="text-sm font-semibold text-foreground">
-              跨工具分发 Skill：{distributeTarget.skill.name}
-            </h3>
-            <p className="mt-1 text-muted-foreground">
-              从 {distributeTarget.skill.toolLabel} 复制到所选工具的 skills 目录（不含符号链接）：
-            </p>
-            <div className="mt-3 grid grid-cols-2 gap-1.5">
-              {SKILL_TOOL_OPTIONS.filter((t) => t.id !== distributeTarget.skill.tool).map((t) => {
-                const checked = distributeTarget.selectedTools.includes(t.id);
-                return (
-                  <label
-                    key={t.id}
-                    className="flex cursor-pointer items-center gap-2 rounded border border-border/70 bg-secondary/25 px-2.5 py-1.5"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={(e) => {
-                        const next = e.target.checked
-                          ? [...distributeTarget.selectedTools, t.id]
-                          : distributeTarget.selectedTools.filter((x) => x !== t.id);
-                        setDistributeTarget({ ...distributeTarget, selectedTools: next });
-                      }}
-                    />
-                    <span className="text-foreground">{t.label}</span>
-                  </label>
-                );
-              })}
-            </div>
-            <label className="mt-3 flex items-center gap-2 text-muted-foreground">
-              <input
-                type="checkbox"
-                checked={distributeTarget.overwrite}
-                onChange={(e) =>
-                  setDistributeTarget({ ...distributeTarget, overwrite: e.target.checked })
-                }
-              />
-              <span>若目标已存在同名 Skill，先备份再覆盖</span>
-            </label>
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDistributeTarget(null)}
-                className="h-8 rounded-md border border-border px-3 text-foreground hover:bg-secondary"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={distributeTarget.selectedTools.length === 0}
-                onClick={handleDistributeSkill}
-                className="h-8 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
-              >
-                确认分发
-              </button>
             </div>
           </div>
         </div>
@@ -1616,7 +1891,7 @@ export function ExtensionsPage({
           >
             <h3 className="text-sm font-semibold text-foreground">从本地目录导入 Skill</h3>
             <p className="text-muted-foreground">
-              输入包含 <code className="font-mono">SKILL.md</code> 的本地目录绝对路径，将安全复制到目标工具技能库（拒绝符号链接）。
+              输入包含 <code className="font-mono">SKILL.md</code> 的本地目录绝对路径，将安全复制到目标技能库。
             </p>
             <label className="flex flex-col gap-1">
               <span className="text-muted-foreground">源目录绝对路径</span>
@@ -1626,7 +1901,7 @@ export function ExtensionsPage({
                 onChange={(e) =>
                   setImportSkillModal((p) => (p ? { ...p, sourcePath: e.target.value } : p))
                 }
-                placeholder="如 D:\skills\my-skill 或 /Users/me/skills/my-skill"
+                placeholder="如 D:\skills\my-skill"
                 className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
               />
             </label>
@@ -1640,15 +1915,15 @@ export function ExtensionsPage({
                   }
                   className="h-8 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none focus:border-primary"
                 >
-                  {SKILL_TOOL_OPTIONS.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.label}
+                  {SKILL_APPS.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.label}
                     </option>
                   ))}
                 </select>
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-muted-foreground">自定义目录名（留空沿用源目录名）</span>
+                <span className="text-muted-foreground">自定义目录名（可选）</span>
                 <input
                   type="text"
                   value={importSkillModal.dirName}
@@ -1659,16 +1934,15 @@ export function ExtensionsPage({
                 />
               </label>
             </div>
-            <label className="flex items-center gap-2 text-muted-foreground">
-              <input
-                type="checkbox"
+            <div className="flex items-center gap-2 pt-1">
+              <Switch
                 checked={importSkillModal.overwrite}
-                onChange={(e) =>
-                  setImportSkillModal((p) => (p ? { ...p, overwrite: e.target.checked } : p))
+                onCheckedChange={(v) =>
+                  setImportSkillModal((p) => (p ? { ...p, overwrite: v } : p))
                 }
               />
-              <span>若目标已存在则备份并覆盖</span>
-            </label>
+              <span className="text-muted-foreground">若目标已存在则备份并覆盖</span>
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -1814,11 +2088,15 @@ export function ExtensionsPage({
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md rounded-lg border border-border bg-card p-5 text-xs shadow-panel"
           >
-            <h3 className="text-sm font-semibold text-foreground">确认删除 Skill？</h3>
+            <h3 className="text-sm font-semibold text-foreground">确认移除 Skill？</h3>
             <p className="mt-2 text-muted-foreground">
-              将删除 <span className="font-semibold text-foreground">{confirmDeleteSkill.toolLabel}</span>{" "}
-              下的 <span className="font-mono text-foreground">{confirmDeleteSkill.dirName ?? confirmDeleteSkill.name}</span>{" "}
-              目录（删除前自动备份 SKILL.md）。
+              将从{" "}
+              <span className="font-semibold text-foreground">{confirmDeleteSkill.toolLabel}</span>{" "}
+              移除{" "}
+              <span className="font-mono text-foreground">
+                {confirmDeleteSkill.dirName ?? confirmDeleteSkill.name}
+              </span>
+              （移除前自动备份 SKILL.md）。
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button
@@ -1830,10 +2108,10 @@ export function ExtensionsPage({
               </button>
               <button
                 type="button"
-                onClick={handleDeleteSkill}
+                onClick={() => void handleDeleteSkill()}
                 className="h-8 rounded-md bg-destructive px-3 font-medium text-destructive-foreground hover:opacity-90"
               >
-                确认删除
+                确认移除
               </button>
             </div>
           </div>

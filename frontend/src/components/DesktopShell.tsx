@@ -31,8 +31,12 @@ import {
 
 interface DesktopShellProps {
   activeTab: AppTab;
+  activeExtensionsSection?: "mcp" | "skills";
   breadcrumbSub?: string | null;
-  onTabChange: (tab: AppTab) => void;
+  onTabChange: (
+    tab: AppTab,
+    extra?: { extensionsSection?: "mcp" | "skills"; settingsSection?: "general" | "sync" },
+  ) => void;
   canGoBack: boolean;
   canGoForward: boolean;
   onGoBack: () => void;
@@ -54,11 +58,19 @@ interface DesktopShellProps {
 
 interface NavGroup {
   label: string;
-  items: { id: AppTab; label: string; shortcut: string; icon: typeof IconOverview }[];
+  items: {
+    key: string;
+    id: AppTab;
+    extensionsSection?: "mcp" | "skills";
+    label: string;
+    shortcut: string;
+    icon: typeof IconOverview;
+  }[];
 }
 
 export function DesktopShell({
   activeTab,
+  activeExtensionsSection = "mcp",
   breadcrumbSub,
   onTabChange,
   canGoBack,
@@ -130,27 +142,49 @@ export function DesktopShell({
     {
       label: lang === "en" ? "MONITOR" : "监控观测",
       items: [
-        { id: "overview", label: t("nav_overview"), shortcut: "1", icon: IconOverview },
-        { id: "insights", label: t("nav_insights"), shortcut: "2", icon: IconInsights },
-        { id: "quota", label: t("nav_quota"), shortcut: "3", icon: IconMonitor },
+        { key: "overview", id: "overview", label: t("nav_overview"), shortcut: "1", icon: IconOverview },
+        { key: "insights", id: "insights", label: t("nav_insights"), shortcut: "2", icon: IconInsights },
+        { key: "quota", id: "quota", label: t("nav_quota"), shortcut: "3", icon: IconMonitor },
       ],
     },
     {
       label: lang === "en" ? "ASSETS" : "资产与会话",
       items: [
-        { id: "sessions", label: t("nav_sessions"), shortcut: "4", icon: IconSessions },
-        { id: "extensions", label: t("nav_extensions"), shortcut: "5", icon: IconBlocks },
+        { key: "sessions", id: "sessions", label: t("nav_sessions"), shortcut: "4", icon: IconSessions },
+        {
+          key: "mcp",
+          id: "extensions",
+          extensionsSection: "mcp",
+          label: "MCP",
+          shortcut: "5",
+          icon: IconBlocks,
+        },
+        {
+          key: "skills",
+          id: "extensions",
+          extensionsSection: "skills",
+          label: "Skills",
+          shortcut: "6",
+          icon: IconBlocks,
+        },
       ],
     },
     {
       label: lang === "en" ? "SYSTEM" : "系统",
-      items: [{ id: "settings", label: t("nav_settings"), shortcut: "6", icon: IconSettings }],
+      items: [{ key: "settings", id: "settings", label: t("nav_settings"), shortcut: ",", icon: IconSettings }],
     },
   ];
 
+  const isNavActive = (item: NavGroup["items"][number]) => {
+    if (item.id !== activeTab) return false;
+    if (item.id === "extensions") {
+      return (item.extensionsSection ?? "mcp") === activeExtensionsSection;
+    }
+    return true;
+  };
+
   const activeNavLabel =
-    navGroups.flatMap((g) => g.items).find((item) => item.id === activeTab)?.label ??
-    t("nav_overview");
+    navGroups.flatMap((g) => g.items).find(isNavActive)?.label ?? t("nav_overview");
 
   const statusBadge: Record<string, { label: string; dot: string }> = {
     ready: { label: t("status_ready"), dot: "bg-success" },
@@ -393,13 +427,19 @@ export function DesktopShell({
                 ) : (
                   <div className="mx-2 my-1 border-t border-border/50" />
                 )}
-                {group.items.map(({ id, label, shortcut, icon: Icon }) => {
-                  const active = activeTab === id;
+                {group.items.map((item) => {
+                  const { key, id, extensionsSection, label, shortcut, icon: Icon } = item;
+                  const active = isNavActive(item);
                   return (
                     <button
-                      key={id}
+                      key={key}
                       type="button"
-                      onClick={() => onTabChange(id)}
+                      onClick={() =>
+                        onTabChange(
+                          id,
+                          extensionsSection ? { extensionsSection } : undefined,
+                        )
+                      }
                       title={sidebarCollapsed ? `${label} (Ctrl+${shortcut})` : undefined}
                       className={`group relative flex w-full items-center rounded-md text-xs transition-colors ${
                         sidebarCollapsed

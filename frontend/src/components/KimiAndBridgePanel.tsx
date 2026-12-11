@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchJson } from "../lib/api";
+import { Switch } from "./Switch";
 
 interface RedactedProvider {
   id: string;
@@ -694,34 +695,49 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
           </label>
         </div>
 
-        <div className="flex flex-wrap gap-x-5 gap-y-2 text-muted-foreground">
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
+        <div className="space-y-3 rounded-md border border-border/60 bg-secondary/20 p-3.5">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="text-xs font-medium text-foreground">启用后台定时桥接</div>
+              <div className="text-[11px] text-muted-foreground">
+                按设定间隔自动将同步对端用量幂等写入 cc-switch.db
+              </div>
+            </div>
+            <Switch
               disabled={readOnly || busy}
               checked={bridgeEnabled}
-              onChange={(e) => setBridgeEnabled(e.target.checked)}
+              onCheckedChange={setBridgeEnabled}
+              aria-label="启用后台定时桥接"
             />
-            <span>启用后台定时桥接</span>
-          </label>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
+          </div>
+          <div className="flex items-center justify-between gap-4 border-t border-border/50 pt-3">
+            <div>
+              <div className="text-xs font-medium text-foreground">同时桥接本机记录</div>
+              <div className="text-[11px] text-muted-foreground">
+                默认仅桥接同步对端，避免与 CC Switch 本机代理重复统计
+              </div>
+            </div>
+            <Switch
               disabled={readOnly || busy}
               checked={includeLocal}
-              onChange={(e) => setIncludeLocal(e.target.checked)}
+              onCheckedChange={setIncludeLocal}
+              aria-label="同时桥接本机记录"
             />
-            <span>同时桥接本机记录（默认仅桥接同步对端，避免与 CC Switch 本机代理重复）</span>
-          </label>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
+          </div>
+          <div className="flex items-center justify-between gap-4 border-t border-border/50 pt-3">
+            <div>
+              <div className="text-xs font-medium text-foreground">允许与 ccs-ssh-sync 按水位线共存</div>
+              <div className="text-[11px] text-muted-foreground">
+                开启后仍会自动跳过早于各工具 remote_sync 水位线的旧记录
+              </div>
+            </div>
+            <Switch
               disabled={readOnly || busy}
               checked={allowCoexist}
-              onChange={(e) => setAllowCoexist(e.target.checked)}
+              onCheckedChange={setAllowCoexist}
+              aria-label="允许与 ccs-ssh-sync 共存"
             />
-            <span>允许与 `ccs-ssh-sync` 按水位线共存</span>
-          </label>
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-2">

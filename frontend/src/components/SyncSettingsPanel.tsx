@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef } from "react";
 import { fetchJson } from "../lib/api";
 import { RemoteNodePanel } from "./RemoteNodePanel";
+import { Switch } from "./Switch";
 
 interface Privacy {
   preset: string;
@@ -159,12 +160,26 @@ function SyncInput({ label, ...props }: ComponentPropsWithoutRef<"input"> & { la
   );
 }
 
-function SyncCheckbox({ label, ...props }: ComponentPropsWithoutRef<"input"> & { label: string }) {
+function SyncCheckbox({
+  label,
+  checked,
+  disabled,
+  onChange,
+}: ComponentPropsWithoutRef<"input"> & { label: string }) {
   return (
-    <label className="flex items-center gap-2 text-xs">
-      <input type="checkbox" className="accent-primary disabled:opacity-45" {...props} />
-      {label}
-    </label>
+    <div className="flex items-center justify-between gap-3 py-0.5 text-xs">
+      <span className="text-foreground/90">{label}</span>
+      <Switch
+        checked={Boolean(checked)}
+        disabled={disabled}
+        aria-label={label}
+        onCheckedChange={(next) => {
+          onChange?.({
+            target: { checked: next },
+          } as unknown as React.ChangeEvent<HTMLInputElement>);
+        }}
+      />
+    </div>
   );
 }
 

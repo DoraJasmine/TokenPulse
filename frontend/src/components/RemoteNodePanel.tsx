@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchJson } from "../lib/api";
+import { Switch } from "./Switch";
 
 interface RemotePeerInfo {
   device: string;
@@ -261,25 +262,34 @@ export function RemoteNodePanel({ readOnly }: { readOnly: boolean }) {
         </div>
       ) : null}
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="flex items-center gap-2 text-foreground">
-          <input
-            type="checkbox"
+      <div className="space-y-3 border-t border-border/60 pt-3">
+        <div className="flex items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <div className="text-xs font-medium text-foreground">启用独立 RemoteNode 服务</div>
+            <div className="text-[11px] text-muted-foreground">开启独立端口以响应授权对端的只读请求</div>
+          </div>
+          <Switch
             disabled={readOnly || busy}
             checked={enabled}
-            onChange={(e) => setEnabled(e.target.checked)}
+            onCheckedChange={setEnabled}
+            aria-label="启用独立 RemoteNode 服务"
           />
-          <span>启用独立 RemoteNode 服务</span>
-        </label>
-        <label className="flex items-center gap-2 text-foreground">
-          <input
-            type="checkbox"
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <div className="text-xs font-medium text-foreground">允许授权对端只读访问会话与脱敏扩展</div>
+            <div className="text-[11px] text-muted-foreground">仅开放 GET 白名单，严禁远程修改本机文件</div>
+          </div>
+          <Switch
             disabled={readOnly || busy}
             checked={allowRemoteRead}
-            onChange={(e) => setAllowRemoteRead(e.target.checked)}
+            onCheckedChange={setAllowRemoteRead}
+            aria-label="允许授权对端只读访问"
           />
-          <span>允许授权对端只读访问会话与脱敏扩展</span>
-        </label>
+        </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
 
         <label className="flex flex-col gap-1">
           <span className="text-muted-foreground">监听地址（默认 127.0.0.1）</span>
