@@ -16,6 +16,7 @@ use crate::usage_query::LocalUsage;
 
 const SERVER_STATE_FILE: &str = "server.json";
 const WINDOW_STATE_FILE: &str = "window-state.json";
+const STATUS_CACHE_FILE: &str = "status.cache";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -342,4 +343,125 @@ pub fn ccswitch_reset(db_path: Option<&Path>, confirm: bool) -> Result<Value> {
     );
     let removed = ccswitch::reset_bridge(&dir, &target)?;
     Ok(json!({ "ok": true, "removed": removed }))
+}
+
+/// Format a compact single-line today usage status for `plain` or `tmux` status bars,
+/// updating `<data_dir>/status.cache` atomically.
+///
+/// # Errors
+/// Returns an error if settings or the local ledger cannot be opened.
+#[allow(clippy::cast_precision_loss)]
+pub fn status_line(style: &str) -> Result<String> {
+    let dir = data_dir()?;
+    let local = LocalUsage::open()?;
+    let summary = local.summary(&crate::usage_query::UsageQuery {
+        range: Some("today".to_owned()),
+        device: Some("all".to_owned()),
+        ..crate::usage_query::UsageQuery::default()
+    })?;
+    let totals = summary.get("totals");
+    let tokens = totals
+        .and_then(|t| t.get("totalTokens"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let reqs = totals
+        .and_then(|t| t.get("requests"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let cost_cny = totals
+        .and_then(|t| t.get("costCny"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let app = crate::app_settings::AppSettings::load_from_dir(&dir).unwrap_or_default();
+    let fx = local
+        .current_pricing()
+        .map_or(6.67, |p| p.effective_fx_rate().max(0.01));
+    let cost_str = if app.currency.eq_ignore_ascii_case("USD") {
+        format!("${:.2}", cost_cny / fx)
+    } else {
+        format!("¥{cost_cny:.2}")
+    };
+    let tok_str = if tokens >= 1_000_000 {
+        format!("{:.1}M", (tokens as f64) / 1_000_000.0)
+    } else if tokens >= 1_000 {
+        format!("{:.1}K", (tokens as f64) / 1_000.0)
+    } else {
+        tokens.to_string()
+    };
+    let plain = format!("{cost_str} · {tok_str} tok ({reqs} req)");
+    if fs::create_dir_all(&dir).is_ok() {
+        let tmp = dir.join(format!(".{STATUS_CACHE_FILE}.{}.tmp", std::process::id()));
+        if fs::write(&tmp, format!("{plain}\n")).is_ok() {
+            let _ = fs::rename(&tmp, dir.join(STATUS_CACHE_FILE));
+        }
+    }
+    if style.eq_ignore_ascii_case("tmux") {
+        Ok(format!("#[fg=cyan]Dora#[default] {cost_str} · {tok_str}"))
+    } else {
+        Ok(plain)
+    }
+}
+
+/// Explicit opt-in read-only check against GitHub Releases (never called automatically).
+pub(crate) async fn version_check_get() -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let current = env!("CARGO_PKG_VERSION");
+    let checked_at = Utc::now().to_rfc3339();
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+    else {
+        return axum::Json(json!({
+            "ok": false,
+            "currentVersion": current,
+            "latestVersion": Value::Null,
+            "hasUpdate": false,
+            "releaseUrl": "https://github.com/DoraJasmine/DoraMonitor/releases",
+            "checkedAt": checked_at,
+            "error": "http_client_error",
+        }))
+        .into_response();
+    };
+    let resp = client
+        .get("https://api.github.com/repos/DoraJasmine/DoraMonitor/releases/latest")
+        .header("User-Agent", format!("DoraMonitor-Rewrite/{current}"))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await;
+    match resp {
+        Ok(r) if r.status().is_success() => {
+            let body = r.json::<Value>().await.unwrap_or_else(|_| json!({}));
+            let tag = body
+                .get("tag_name")
+                .and_then(Value::as_str)
+                .map(|s| s.trim_start_matches('v').to_owned());
+            let release_url = body
+                .get("html_url")
+                .and_then(Value::as_str)
+                .unwrap_or("https://github.com/DoraJasmine/DoraMonitor/releases");
+            let has_update = tag
+                .as_deref()
+                .is_some_and(|latest| !latest.is_empty() && latest != current);
+            axum::Json(json!({
+                "ok": true,
+                "currentVersion": current,
+                "latestVersion": tag,
+                "hasUpdate": has_update,
+                "releaseUrl": release_url,
+                "checkedAt": checked_at,
+                "error": Value::Null,
+            }))
+            .into_response()
+        }
+        _ => axum::Json(json!({
+            "ok": false,
+            "currentVersion": current,
+            "latestVersion": Value::Null,
+            "hasUpdate": false,
+            "releaseUrl": "https://github.com/DoraJasmine/DoraMonitor/releases",
+            "checkedAt": checked_at,
+            "error": "network_unreachable",
+        }))
+        .into_response(),
+    }
 }

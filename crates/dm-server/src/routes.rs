@@ -91,6 +91,7 @@ pub(super) fn router(
             get(|| async { serve_file("tool-cursor.svg") }),
         )
         .route("/api/health", get(health))
+        .route("/api/version-check", get(crate::ops::version_check_get))
         .route("/api/admin/shutdown", post(admin_shutdown))
         .route("/api/events", get(events))
         .route("/api/usage/meta", get(usage::meta))

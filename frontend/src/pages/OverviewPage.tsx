@@ -346,6 +346,47 @@ export function OverviewPage({
         </div>
       ) : null}
 
+      {!loading && data && totals.requests === 0 && toolsSel.length === 0 ? (
+        <section className="rounded-lg border border-primary/35 bg-primary/8 p-4 text-xs shadow-card">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-foreground">
+                欢迎使用 DoraMonitor（当前时间范围内尚无用量记录）
+              </h2>
+              <p className="text-muted-foreground">
+                本工具会自动扫描 Claude Code、Codex、Kimi Code、Antigravity、Cursor、ZCode、dsh、Oh My Pi 的本机日志。
+                若你刚安装工具或在 WSL / 其他设备上使用，请切换到「全部」时间区间，或前往「设置」开启 WSL 与多设备同步。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRange("all")}
+              className="h-8 shrink-0 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90"
+            >
+              查看全部历史
+            </button>
+          </div>
+          {(meta?.tools?.length ?? 0) > 0 ? (
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              {(meta?.tools ?? []).map((t) => (
+                <span
+                  key={t.id}
+                  className="inline-flex items-center gap-1.5 rounded border border-border/70 bg-card/80 px-2 py-0.5 text-[11px] text-muted-foreground"
+                >
+                  <ProviderMark tool={t.id} label={t.label} size={13} />
+                  <span>{t.label}</span>
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      t.status === "ready" ? "bg-success" : "bg-muted-foreground/40"
+                    }`}
+                  />
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
       {/* Match the legacy HomePage: ranking + chart, independent card heights. */}
       <div className="flex flex-col gap-4 lg:grid lg:grid-cols-[minmax(260px,32%)_minmax(0,1fr)] lg:items-start lg:gap-5">
         <section className="flex flex-col justify-between rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">

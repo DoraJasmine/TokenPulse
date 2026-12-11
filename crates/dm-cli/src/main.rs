@@ -12,7 +12,7 @@ use dm_server::usage_query::{LocalUsage, UsageQuery};
 #[command(version, about = "DoraMonitor")]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -24,7 +24,7 @@ enum Command {
     /// Run the local web interface
     Web {
         /// Loopback port to use (0 selects an available port)
-        #[arg(long, default_value_t = 3847)]
+        #[arg(short = 'p', long, default_value_t = 3847)]
         port: u16,
 
         /// Print the URL without opening the default browser
@@ -32,11 +32,15 @@ enum Command {
         no_open: bool,
 
         /// Start in the background, wait for /api/health, and exit
-        #[arg(long)]
+        #[arg(short = 'd', long)]
         background: bool,
     },
     /// Show running daemon health and local ledger status
-    Status,
+    Status {
+        /// Output style: json (default), plain, or tmux
+        #[arg(long, default_value = "json")]
+        style: String,
+    },
     /// Gracefully stop the running background `DoraMonitor` server
     Stop,
     /// Inspect local AI coding tool roots and MCP/Skills capabilities (offline, read-only)
@@ -194,7 +198,12 @@ impl From<Filters> for UsageQuery {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    match Cli::parse().command {
+    let cmd = Cli::parse().command.unwrap_or(Command::Web {
+        port: 3847,
+        no_open: false,
+        background: false,
+    });
+    match cmd {
         Command::Web {
             port,
             no_open,
@@ -206,8 +215,12 @@ async fn main() -> Result<()> {
                 web(port, no_open).await
             }
         }
-        Command::Status => {
-            println!("{}", ops::status_json().await?);
+        Command::Status { style } => {
+            if style.eq_ignore_ascii_case("plain") || style.eq_ignore_ascii_case("tmux") {
+                println!("{}", ops::status_line(&style)?);
+            } else {
+                println!("{}", ops::status_json().await?);
+            }
             Ok(())
         }
         Command::Stop => {
