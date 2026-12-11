@@ -7,6 +7,7 @@ import type {
   WslDistrosResponse,
 } from "../types";
 import {
+  fetchJson,
   fetchSettings,
   fetchWslDistros,
   isToolHiddenForDevice,
@@ -39,6 +40,17 @@ interface EditablePriceRow {
   output: string;
   cacheHit: string;
   cacheWrite: string;
+  cacheWriteLong: string;
+}
+
+interface ModelsDevPriceItem {
+  id: string;
+  name: string;
+  provider: string;
+  providerName: string;
+  inputUsd: number | null;
+  outputUsd: number | null;
+  contextLimit: number | null;
 }
 
 function toEditable(row: CustomPrice): EditablePriceRow {
@@ -49,6 +61,7 @@ function toEditable(row: CustomPrice): EditablePriceRow {
     output: row.output != null ? String(row.output) : "",
     cacheHit: row.cacheHit != null ? String(row.cacheHit) : "",
     cacheWrite: row.cacheWrite != null ? String(row.cacheWrite) : "",
+    cacheWriteLong: row.cacheWriteLong != null ? String(row.cacheWriteLong) : "",
   };
 }
 
@@ -101,6 +114,8 @@ export function SettingsPage({
   const [newWsKey, setNewWsKey] = useState("");
   const [newWsAlias, setNewWsAlias] = useState("");
   const [catalogSearch, setCatalogSearch] = useState("");
+  const [modelsDevQuery, setModelsDevQuery] = useState("");
+  const [modelsDevPrices, setModelsDevPrices] = useState<ModelsDevPriceItem[]>([]);
   const [saving, setSaving] = useState(false);
   const [wslSaving, setWslSaving] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(
@@ -163,7 +178,15 @@ export function SettingsPage({
   const addEmptyRow = () => {
     setRows((prev) => [
       ...prev,
-      { model: "", currency: "USD", input: "", output: "", cacheHit: "", cacheWrite: "" },
+      {
+        model: "",
+        currency: "USD",
+        input: "",
+        output: "",
+        cacheHit: "",
+        cacheWrite: "",
+        cacheWriteLong: "",
+      },
     ]);
   };
 
@@ -179,10 +202,45 @@ export function SettingsPage({
           output: String(entry.output),
           cacheHit: String(entry.cacheHit),
           cacheWrite: entry.cacheWrite != null ? String(entry.cacheWrite) : "",
+          cacheWriteLong: entry.cacheWriteLong != null ? String(entry.cacheWriteLong) : "",
         },
       ];
     });
   };
+
+  const importModelsDevPrice = (item: ModelsDevPriceItem) => {
+    setRows((prev) => {
+      if (prev.some((r) => r.model.trim() === item.id)) return prev;
+      return [
+        ...prev,
+        {
+          model: item.id,
+          currency: "USD",
+          input: item.inputUsd != null ? String(item.inputUsd) : "",
+          output: item.outputUsd != null ? String(item.outputUsd) : "",
+          cacheHit: "",
+          cacheWrite: "",
+          cacheWriteLong: "",
+        },
+      ];
+    });
+    setSaveFeedback({
+      kind: "ok",
+      text: `已将 ${item.id}（USD）加入自定义价格草稿，点击右上角「保存配置」后生效`,
+    });
+  };
+
+  useEffect(() => {
+    if (section !== "pricing") return undefined;
+    const timer = window.setTimeout(() => {
+      const sp = new URLSearchParams({ limit: "30" });
+      if (modelsDevQuery.trim()) sp.set("q", modelsDevQuery.trim());
+      fetchJson<{ items?: ModelsDevPriceItem[] }>(`/api/kimi-config/catalog/prices?${sp.toString()}`)
+        .then((res) => setModelsDevPrices(res.items ?? []))
+        .catch(() => {});
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [section, modelsDevQuery]);
 
   const updateRow = (index: number, patch: Partial<EditablePriceRow>) => {
     setRows((prev) => prev.map((row, idx) => (idx === index ? { ...row, ...patch } : row)));
@@ -328,6 +386,7 @@ export function SettingsPage({
         output: parseOptionalRate(row.output),
         cacheHit: parseOptionalRate(row.cacheHit),
         cacheWrite: parseOptionalRate(row.cacheWrite),
+        cacheWriteLong: parseOptionalRate(row.cacheWriteLong),
       });
     }
     setSaving(true);
@@ -364,16 +423,10 @@ export function SettingsPage({
   }
 
   return (
-    <div className="space-y-4">
-      {error ? (
-        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
-          {error}
-        </div>
-      ) : null}
-
-      {/* Section tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex items-center rounded-full border border-border/70 bg-secondary/50 p-0.5">
+    <div className="space-y-4 lg:grid lg:grid-cols-[190px_minmax(0,1fr)] lg:items-start lg:gap-6 lg:space-y-0">
+      {/* Desktop Left Secondary Sub-Rail + Narrow Horizontal Pill Tabs */}
+      <aside className="space-y-2 lg:sticky lg:top-2">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-border/70 bg-secondary/40 p-1 lg:flex-col lg:items-stretch lg:border-0 lg:bg-transparent lg:p-0">
           {SECTION_TABS.map((tab) => {
             const active = section === tab.id;
             return (
@@ -384,10 +437,10 @@ export function SettingsPage({
                   setSection(tab.id);
                   setSaveFeedback(null);
                 }}
-                className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`rounded-md px-3 py-1.5 text-left text-xs font-medium transition-colors ${
                   active
-                    ? "bg-card text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground"
+                    ? "bg-primary/12 text-foreground ring-1 ring-primary/30"
+                    : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
                 }`}
               >
                 {tab.label}
@@ -395,8 +448,22 @@ export function SettingsPage({
             );
           })}
         </div>
-        <span className="t-caption font-mono">{settings?.dataDir}</span>
-      </div>
+        {settings?.dataDir ? (
+          <div className="hidden rounded-md border border-border/50 bg-secondary/20 px-2.5 py-2 lg:block">
+            <div className="text-[10px] font-medium text-muted-foreground">数据目录</div>
+            <div className="mt-0.5 break-all font-mono text-[10px] text-foreground/80">
+              {settings.dataDir}
+            </div>
+          </div>
+        ) : null}
+      </aside>
+
+      <div className="min-w-0 max-w-[960px] space-y-4">
+      {error ? (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+          {error}
+        </div>
+      ) : null}
 
       {saveFeedback ? (
         <div
@@ -526,10 +593,11 @@ export function SettingsPage({
                       <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                         <th className="py-2 pr-2 font-medium">模型名 / 规则 ID</th>
                         <th className="w-20 py-2 px-1.5 font-medium">币种</th>
-                        <th className="w-24 py-2 px-1.5 font-medium">输入 /M</th>
-                        <th className="w-24 py-2 px-1.5 font-medium">输出 /M</th>
-                        <th className="w-24 py-2 px-1.5 font-medium">缓存读 /M</th>
-                        <th className="w-24 py-2 px-1.5 font-medium">缓存写 /M</th>
+                        <th className="w-20 py-2 px-1.5 font-medium">输入 /M</th>
+                        <th className="w-20 py-2 px-1.5 font-medium">输出 /M</th>
+                        <th className="w-20 py-2 px-1.5 font-medium">缓存读 /M</th>
+                        <th className="w-20 py-2 px-1.5 font-medium">缓存写 /M</th>
+                        <th className="w-20 py-2 px-1.5 font-medium">长缓存写 /M</th>
                         <th className="w-10 py-2 pl-1.5 text-right font-medium" />
                       </tr>
                     </thead>
@@ -561,7 +629,9 @@ export function SettingsPage({
                               className="h-7 w-full"
                             />
                           </td>
-                          {(["input", "output", "cacheHit", "cacheWrite"] as const).map((field) => (
+                          {(
+                            ["input", "output", "cacheHit", "cacheWrite", "cacheWriteLong"] as const
+                          ).map((field) => (
                             <td key={field} className="py-1.5 px-1.5">
                               <input
                                 type="number"
@@ -591,6 +661,74 @@ export function SettingsPage({
                 </div>
               )}
             </div>
+          </section>
+
+          {/* models.dev Searchable Price Import */}
+          <section className="rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="t-label">models.dev 目录价格检索与一键导入</h2>
+                <p className="t-caption">
+                  检索本地缓存的 models.dev 价格（USD / 百万 Token），一键导入上方自定义价格覆盖表
+                </p>
+              </div>
+              <div className="relative">
+                <IconSearch
+                  size={13}
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+                />
+                <input
+                  type="text"
+                  value={modelsDevQuery}
+                  onChange={(e) => setModelsDevQuery(e.target.value)}
+                  placeholder="搜索 models.dev 模型或提供商..."
+                  className="h-8 w-56 rounded-md border border-border/80 bg-background pl-8 pr-2.5 text-xs text-foreground outline-none focus:border-primary"
+                />
+              </div>
+            </div>
+            {modelsDevPrices.length === 0 ? (
+              <div className="py-4 text-center text-xs text-muted-foreground">
+                暂无匹配的价格条目（可在「Kimi 与 CC Switch」页刷新 models.dev 目录）
+              </div>
+            ) : (
+              <div className="max-h-56 overflow-auto rounded-md border border-border/60">
+                <table className="w-full border-collapse text-xs">
+                  <thead className="sticky top-0 bg-secondary/90">
+                    <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
+                      <th className="py-1.5 pl-3 pr-2 font-medium">模型 ID</th>
+                      <th className="py-1.5 px-2 font-medium">提供商</th>
+                      <th className="py-1.5 px-2 text-right font-medium">输入 ($/M)</th>
+                      <th className="py-1.5 px-2 text-right font-medium">输出 ($/M)</th>
+                      <th className="py-1.5 pl-2 pr-3 text-right font-medium">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/45">
+                    {modelsDevPrices.map((item) => (
+                      <tr key={`${item.provider}:${item.id}`} className="hover:bg-secondary/35">
+                        <td className="py-1.5 pl-3 pr-2 font-mono text-foreground">{item.id}</td>
+                        <td className="py-1.5 px-2 text-muted-foreground">{item.providerName}</td>
+                        <td className="py-1.5 px-2 text-right num text-foreground">
+                          {item.inputUsd ?? "—"}
+                        </td>
+                        <td className="py-1.5 px-2 text-right num text-foreground">
+                          {item.outputUsd ?? "—"}
+                        </td>
+                        <td className="py-1.5 pl-2 pr-3 text-right">
+                          <button
+                            type="button"
+                            disabled={Boolean(settings?.readOnly)}
+                            onClick={() => importModelsDevPrice(item)}
+                            className="rounded border border-border/80 bg-card px-2 py-0.5 text-[11px] text-muted-foreground hover:border-primary/50 hover:text-foreground disabled:opacity-40"
+                          >
+                            导入
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </section>
 
           {/* Built-in price catalog reference */}
@@ -1006,6 +1144,7 @@ export function SettingsPage({
           </div>
         </section>
       ) : null}
+      </div>
     </div>
   );
 }

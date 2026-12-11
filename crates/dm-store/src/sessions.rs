@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::{Result, ensure};
 use dm_core::{
@@ -43,6 +43,8 @@ pub struct SessionListFilter<'a> {
     pub workspace: Option<&'a str>,
     pub archived: Option<bool>,
     pub search: Option<&'a str>,
+    pub sort_by: Option<&'a str>,
+    pub order: Option<&'a str>,
     pub limit: usize,
     pub offset: usize,
 }
@@ -63,6 +65,7 @@ pub struct SessionListItem {
 pub struct SessionListPage {
     pub items: Vec<SessionListItem>,
     pub total: usize,
+    pub tool_counts: BTreeMap<String, usize>,
 }
 
 pub(super) fn sync(tx: &Transaction<'_>, tool: &str, sessions: &[IndexedSession]) -> Result<()> {
@@ -243,8 +246,10 @@ impl Reader {
             return Ok(SessionListPage {
                 items: Vec::new(),
                 total: 0,
+                tool_counts: BTreeMap::new(),
             });
         }
+        let tool_counts = query_tool_counts(&connection, filter)?;
         let (where_sql, bound) = build_session_where(filter);
 
         let count_sql = format!("SELECT COUNT(*) FROM session_index s{where_sql}");
@@ -255,6 +260,7 @@ impl Reader {
             return Ok(SessionListPage {
                 items: Vec::new(),
                 total: 0,
+                tool_counts,
             });
         }
 
@@ -264,6 +270,19 @@ impl Reader {
         page_params.push(Value::Integer(
             i64::try_from(filter.offset).unwrap_or(i64::MAX),
         ));
+
+        let order_dir = if filter.order.is_some_and(|o| o.eq_ignore_ascii_case("asc")) {
+            "ASC"
+        } else {
+            "DESC"
+        };
+        let order_expr = match filter.sort_by.unwrap_or("updatedAt") {
+            "createdAt" => "COALESCE(s.created_at,s.updated_at,0)",
+            "tokens" => {
+                "(COALESCE(SUM(u.i),0)+COALESCE(SUM(u.o),0)+COALESCE(SUM(u.cr),0)+COALESCE(SUM(u.cc),0))"
+            }
+            _ => "COALESCE(s.updated_at,s.created_at,0)",
+        };
 
         let page_sql = format!(
             "SELECT s.tool,s.scope,s.session_id,s.workspace_key,s.workspace_name,s.title,
@@ -275,7 +294,7 @@ impl Reader {
                 AND u.session_id = s.session_id
              {where_sql}
              GROUP BY s.tool,s.scope,s.session_id
-             ORDER BY COALESCE(s.updated_at,s.created_at,0) DESC,s.tool,s.session_id
+             ORDER BY {order_expr} {order_dir},s.tool,s.session_id
              LIMIT ? OFFSET ?"
         );
         let mut stmt = connection.prepare(&page_sql)?;
@@ -313,8 +332,40 @@ impl Reader {
             .collect::<rusqlite::Result<_>>()?;
 
         price_session_items(&connection, &mut items, pricing)?;
-        Ok(SessionListPage { items, total })
+        Ok(SessionListPage {
+            items,
+            total,
+            tool_counts,
+        })
     }
+}
+
+fn query_tool_counts(
+    connection: &rusqlite::Connection,
+    filter: &SessionListFilter<'_>,
+) -> Result<BTreeMap<String, usize>> {
+    let count_filter = SessionListFilter {
+        tool: None,
+        workspace: filter.workspace,
+        archived: filter.archived,
+        search: filter.search,
+        sort_by: None,
+        order: None,
+        limit: 0,
+        offset: 0,
+    };
+    let (tc_where, tc_bound) = build_session_where(&count_filter);
+    let tc_sql = format!("SELECT s.tool, COUNT(*) FROM session_index s{tc_where} GROUP BY s.tool");
+    let mut tc_stmt = connection.prepare(&tc_sql)?;
+    let tc_rows = tc_stmt.query_map(params_from_iter(&tc_bound), |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    let mut tool_counts = BTreeMap::new();
+    for pair in tc_rows {
+        let (t, c) = pair?;
+        tool_counts.insert(t, usize::try_from(c.max(0)).unwrap_or(0));
+    }
+    Ok(tool_counts)
 }
 
 fn build_session_where(filter: &SessionListFilter<'_>) -> (String, Vec<Value>) {

@@ -72,6 +72,10 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
   const [provType, setProvType] = useState("openai");
   const [provUrl, setProvUrl] = useState("");
   const [provKey, setProvKey] = useState("");
+  const [modelAlias, setModelAlias] = useState("");
+  const [modelProvider, setModelProvider] = useState("");
+  const [modelName, setModelName] = useState("");
+  const [modelCtx, setModelCtx] = useState("");
   const [defaultModel, setDefaultModel] = useState("");
   const [secondaryModel, setSecondaryModel] = useState("");
 
@@ -135,6 +139,78 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
       setNotice({
         kind: "error",
         text: `保存 Provider 失败：${err instanceof Error ? err.message : "未知错误"}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteProvider = async (id: string) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const updated = await fetchJson<KimiConfigView>("/api/kimi-config/provider/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, confirm: true }),
+      });
+      setKimi(updated);
+      setNotice({ kind: "ok", text: `已删除 Kimi Provider「${id}」（已自动备份 config.toml）` });
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `删除 Provider 失败：${err instanceof Error ? err.message : "未知错误"}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveModel = async () => {
+    if (!modelAlias.trim() || !modelProvider.trim() || !modelName.trim()) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const updated = await fetchJson<KimiConfigView>("/api/kimi-config/model", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          alias: modelAlias.trim(),
+          provider: modelProvider.trim(),
+          model: modelName.trim(),
+          maxContextSize: Number(modelCtx) > 0 ? Number(modelCtx) : undefined,
+        }),
+      });
+      setKimi(updated);
+      setModelAlias("");
+      setModelName("");
+      setModelCtx("");
+      setNotice({ kind: "ok", text: "已保存 Kimi 模型别名配置（已自动备份 config.toml）" });
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `保存模型失败：${err instanceof Error ? err.message : "未知错误"}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteModel = async (alias: string) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const updated = await fetchJson<KimiConfigView>("/api/kimi-config/model/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ alias, confirm: true }),
+      });
+      setKimi(updated);
+      setNotice({ kind: "ok", text: `已删除 Kimi 模型别名「${alias}」` });
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `删除模型失败：${err instanceof Error ? err.message : "未知错误"}`,
       });
     } finally {
       setBusy(false);
@@ -424,15 +500,105 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
                   key={p.id}
                   className="rounded-md border border-border/60 bg-secondary/25 px-3 py-2"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="font-medium text-foreground">{p.id}</span>
-                    <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                      {p.providerType}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                        {p.providerType}
+                      </span>
+                      {!readOnly ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDeleteProvider(p.id)}
+                          className="rounded border border-destructive/40 px-1.5 py-0.5 text-[10px] text-destructive hover:bg-destructive/15 disabled:opacity-45"
+                        >
+                          删除
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                   <div className="mt-1 truncate font-mono text-[10px] text-muted-foreground">
                     {p.baseUrl || "默认端点"} · {p.hasApiKey ? "已存 api_key" : "未存 api_key"}
                   </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        {/* Kimi Models CRUD */}
+        <div className="border-t border-border/60 pt-3">
+          <div className="mb-2 font-medium text-foreground">
+            模型别名 `[models.*]`（{kimi?.models.length ?? 0}）
+          </div>
+          <div className="grid gap-2 sm:grid-cols-4">
+            <input
+              type="text"
+              disabled={readOnly || busy}
+              value={modelAlias}
+              onChange={(e) => setModelAlias(e.target.value)}
+              placeholder="别名 (如 kimi-k2)"
+              className={inputClass}
+            />
+            <input
+              type="text"
+              disabled={readOnly || busy}
+              value={modelProvider}
+              onChange={(e) => setModelProvider(e.target.value)}
+              placeholder="Provider ID"
+              className={inputClass}
+            />
+            <input
+              type="text"
+              disabled={readOnly || busy}
+              value={modelName}
+              onChange={(e) => setModelName(e.target.value)}
+              placeholder="上游模型名"
+              className={inputClass}
+            />
+            <input
+              type="number"
+              min={0}
+              disabled={readOnly || busy}
+              value={modelCtx}
+              onChange={(e) => setModelCtx(e.target.value)}
+              placeholder="最大上下文 (可选)"
+              className={inputClass}
+            />
+          </div>
+          <button
+            type="button"
+            disabled={readOnly || busy || !modelAlias.trim() || !modelProvider.trim() || !modelName.trim()}
+            onClick={() => void handleSaveModel()}
+            className="mt-2 h-8 rounded-md border border-border bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
+          >
+            保存模型别名
+          </button>
+          {(kimi?.models.length ?? 0) > 0 ? (
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              {kimi?.models.map((m) => (
+                <div
+                  key={m.alias}
+                  className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-secondary/25 px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-foreground">{m.alias}</div>
+                    <div className="truncate font-mono text-[10px] text-muted-foreground">
+                      {m.provider || "—"} / {m.model || "—"}
+                      {m.maxContextSize ? ` · ${m.maxContextSize}` : ""}
+                    </div>
+                  </div>
+                  {!readOnly ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteModel(m.alias)}
+                      className="shrink-0 rounded border border-destructive/40 px-1.5 py-0.5 text-[10px] text-destructive hover:bg-destructive/15 disabled:opacity-45"
+                    >
+                      删除
+                    </button>
+                  ) : null}
                 </div>
               ))}
             </div>

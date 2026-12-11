@@ -518,6 +518,42 @@ pub(crate) fn upsert_model(
     read_view(kimi_home)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteModelPayload {
+    pub alias: String,
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CatalogPricesQuery {
+    pub q: Option<String>,
+    pub limit: Option<usize>,
+}
+
+pub(crate) fn delete_model(
+    kimi_home: &Path,
+    data_dir: &Path,
+    alias: &str,
+) -> Result<KimiConfigView, KimiConfigError> {
+    let alias = alias.trim();
+    if !valid_alias(alias) {
+        return Err(KimiConfigError::InvalidAlias);
+    }
+    let path = config_path(kimi_home);
+    let mut doc = load_doc(&path)?;
+    let backup = backup_kimi_config(data_dir, &path)?;
+    if let Some(models) = doc
+        .get_mut("models")
+        .and_then(toml_edit::Item::as_table_mut)
+    {
+        models.remove(alias);
+    }
+    atomic_write_toml(&path, &doc.to_string(), backup.as_deref())?;
+    read_view(kimi_home)
+}
+
 pub(crate) fn set_defaults(
     kimi_home: &Path,
     data_dir: &Path,
@@ -863,6 +899,74 @@ pub async fn model_upsert_post(
     .await
     .unwrap_or(Err(KimiConfigError::IoFailed));
     into_response(res)
+}
+
+pub async fn model_delete_post(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<DeleteModelPayload>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return into_response::<KimiConfigView>(Err(KimiConfigError::ReadOnly));
+    }
+    if !payload.confirm {
+        return into_response::<KimiConfigView>(Err(KimiConfigError::ConfirmationRequired));
+    }
+    let res = tokio::task::spawn_blocking(move || {
+        let home = kimi_local_home(&state)?;
+        let data_dir = state.usage.snapshot().data_dir;
+        delete_model(&home, &data_dir, &payload.alias)
+    })
+    .await
+    .unwrap_or(Err(KimiConfigError::IoFailed));
+    into_response(res)
+}
+
+pub async fn catalog_prices_get(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(params): axum::extract::Query<CatalogPricesQuery>,
+) -> impl IntoResponse {
+    let data_dir = state.usage.snapshot().data_dir;
+    let snap = tokio::task::spawn_blocking(move || load_catalog(&data_dir))
+        .await
+        .unwrap_or_else(|_| curated_fallback_catalog());
+    let q = params.q.unwrap_or_default().trim().to_ascii_lowercase();
+    let limit = params.limit.unwrap_or(80).clamp(1, 200);
+    let mut rows = Vec::new();
+    for prov in &snap.providers {
+        for m in &prov.models {
+            if m.input_cost_usd.is_none() && m.output_cost_usd.is_none() {
+                continue;
+            }
+            if !q.is_empty()
+                && !m.id.to_ascii_lowercase().contains(&q)
+                && !m.name.to_ascii_lowercase().contains(&q)
+                && !prov.id.to_ascii_lowercase().contains(&q)
+                && !prov.name.to_ascii_lowercase().contains(&q)
+            {
+                continue;
+            }
+            rows.push(json!({
+                "id": m.id,
+                "name": m.name,
+                "provider": prov.id,
+                "providerName": prov.name,
+                "inputUsd": m.input_cost_usd,
+                "outputUsd": m.output_cost_usd,
+                "contextLimit": m.context_limit,
+            }));
+            if rows.len() >= limit {
+                break;
+            }
+        }
+        if rows.len() >= limit {
+            break;
+        }
+    }
+    Json(json!({
+        "source": snap.source,
+        "fetchedAt": snap.fetched_at,
+        "items": rows,
+    }))
 }
 
 pub async fn defaults_post(

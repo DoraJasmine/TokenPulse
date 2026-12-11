@@ -119,6 +119,7 @@ export interface UsageCoverage {
 
 export interface UsageQueryResponse {
   totals: Totals;
+  previousTotals?: Totals;
   daily: DailyRow[];
   tools: ToolRow[];
   models: ModelRow[];
@@ -191,6 +192,7 @@ export interface UsageFilterParams {
   device?: string;
   session?: string;
   sessionScope?: string;
+  prev?: boolean;
 }
 
 export interface SessionListItem {
@@ -220,6 +222,7 @@ export interface SessionListItem {
 export interface SessionListResponse {
   items: SessionListItem[];
   total: number;
+  toolCounts?: Record<string, number>;
   limit: number;
   offset: number;
 }

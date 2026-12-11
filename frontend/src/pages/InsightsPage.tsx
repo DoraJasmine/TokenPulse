@@ -11,6 +11,7 @@ import type {
   WorkspaceRow,
 } from "../types";
 import {
+  fetchJson,
   fetchUsageQuery,
   fetchWorkspaceAliases,
   isToolHiddenInActiveDevices,
@@ -149,6 +150,7 @@ export function InsightsPage({
   }>({ tools: [], workspaces: [], models: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [syncingNow, setSyncingNow] = useState(false);
   const [quotaConsumption, setQuotaConsumption] = useState<QuotaConsumptionItem[]>([]);
 
   useEffect(() => {
@@ -265,7 +267,7 @@ export function InsightsPage({
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    fetchUsageQuery(mainFilter, controller.signal)
+    fetchUsageQuery({ ...mainFilter, prev: range !== "all" }, controller.signal)
       .then((res) => {
         if (!controller.signal.aborted) {
           setData(res);
@@ -642,6 +644,24 @@ export function InsightsPage({
 
         <div className="flex-1" />
 
+        {(meta?.devices?.length ?? 0) > 1 && !meta?.readOnly ? (
+          <button
+            type="button"
+            disabled={syncingNow}
+            onClick={() => {
+              setSyncingNow(true);
+              fetchJson("/api/sync", { method: "POST" })
+                .catch(() => {})
+                .finally(() => {
+                  window.setTimeout(() => setSyncingNow(false), 1200);
+                });
+            }}
+            className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
+          >
+            {syncingNow ? "同步中..." : "立即同步"}
+          </button>
+        ) : null}
+
         <button
           type="button"
           onClick={onCopyFilterLink}
@@ -834,6 +854,24 @@ export function InsightsPage({
                     fmtTokensCompact(totalTokens)
                   )}
                 </div>
+                {data?.previousTotals && data.previousTotals.totalTokens > 0 ? (
+                  <span
+                    title="对比上一等长周期 Token 总量"
+                    className={`rounded px-1.5 py-0.5 text-[11px] font-medium num ${
+                      totalTokens > data.previousTotals.totalTokens
+                        ? "bg-warning/15 text-warning"
+                        : "bg-success/15 text-success"
+                    }`}
+                  >
+                    {totalTokens >= data.previousTotals.totalTokens ? "+" : ""}
+                    {(
+                      ((totalTokens - data.previousTotals.totalTokens) /
+                        data.previousTotals.totalTokens) *
+                      100
+                    ).toFixed(1)}
+                    % 环比
+                  </span>
+                ) : null}
                 <span className="t-caption num">
                   {fmtMoney(data?.totals.costCny, currency, fxRate)}
                   {(data?.totals.cacheSavedCny ?? 0) > 0

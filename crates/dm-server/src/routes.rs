@@ -199,10 +199,18 @@ pub(super) fn router(
             post(kimi_config::model_upsert_post),
         )
         .route(
+            "/api/kimi-config/model/delete",
+            post(kimi_config::model_delete_post),
+        )
+        .route(
             "/api/kimi-config/defaults",
             post(kimi_config::defaults_post),
         )
         .route("/api/kimi-config/catalog", get(kimi_config::catalog_get))
+        .route(
+            "/api/kimi-config/catalog/prices",
+            get(kimi_config::catalog_prices_get),
+        )
         .route(
             "/api/kimi-config/catalog/refresh",
             post(kimi_config::catalog_refresh_post),

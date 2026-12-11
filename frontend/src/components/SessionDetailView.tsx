@@ -31,6 +31,7 @@ interface SessionDetailViewProps {
   currency: Currency;
   fxRate: number;
   readOnly: boolean;
+  embedded?: boolean;
   onBack: () => void;
   onInspectRequests: (patch: Partial<UsageFilterParams>) => void;
   onKimiAction?: (action: "archive" | "unarchive" | "delete", item: SessionListItem) => void;
@@ -43,6 +44,7 @@ export function SessionDetailView({
   currency,
   fxRate,
   readOnly,
+  embedded = false,
   onBack,
   onInspectRequests,
   onKimiAction,
@@ -56,6 +58,7 @@ export function SessionDetailView({
   const [error, setError] = useState<string | null>(null);
 
   const [viewMode, setViewMode] = useState<"markdown" | "plain">("markdown");
+  const [roleFilter, setRoleFilter] = useState<"all" | "user">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [activeMatchPos, setActiveMatchPos] = useState(0);
   const [copiedCmd, setCopiedCmd] = useState(false);
@@ -176,14 +179,16 @@ export function SessionDetailView({
       <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border/70 bg-card/90 px-4 py-3.5 shadow-card">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <button
-              type="button"
-              onClick={onBack}
-              className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-secondary/40 px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
-            >
-              <IconChevronLeft size={13} />
-              <span>返回会话列表</span>
-            </button>
+            {!embedded ? (
+              <button
+                type="button"
+                onClick={onBack}
+                className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-secondary/40 px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
+              >
+                <IconChevronLeft size={13} />
+                <span>返回会话列表</span>
+              </button>
+            ) : null}
             <ProviderMark tool={target.tool} label={item?.toolLabel ?? target.tool} size={16} />
             <span className="font-medium text-foreground">{item?.toolLabel ?? target.tool}</span>
             {item?.workspaceName ? (
@@ -326,29 +331,55 @@ export function SessionDetailView({
           ) : null}
         </div>
 
-        <div className="flex items-center gap-1 rounded-md border border-border/70 bg-secondary/35 p-0.5 text-xs">
-          <button
-            type="button"
-            onClick={() => setViewMode("markdown")}
-            className={`rounded px-2.5 py-1 transition-colors ${
-              viewMode === "markdown"
-                ? "bg-card font-medium text-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            安全 Markdown
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode("plain")}
-            className={`rounded px-2.5 py-1 transition-colors ${
-              viewMode === "plain"
-                ? "bg-card font-medium text-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            纯文本
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 rounded-md border border-border/70 bg-secondary/35 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setRoleFilter("all")}
+              className={`rounded px-2 py-1 transition-colors ${
+                roleFilter === "all"
+                  ? "bg-card font-medium text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              全部消息
+            </button>
+            <button
+              type="button"
+              onClick={() => setRoleFilter("user")}
+              className={`rounded px-2 py-1 transition-colors ${
+                roleFilter === "user"
+                  ? "bg-card font-medium text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              仅提问
+            </button>
+          </div>
+          <div className="flex items-center gap-1 rounded-md border border-border/70 bg-secondary/35 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode("markdown")}
+              className={`rounded px-2.5 py-1 transition-colors ${
+                viewMode === "markdown"
+                  ? "bg-card font-medium text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              安全 Markdown
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("plain")}
+              className={`rounded px-2.5 py-1 transition-colors ${
+                viewMode === "plain"
+                  ? "bg-card font-medium text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              纯文本
+            </button>
+          </div>
         </div>
       </div>
 
@@ -402,8 +433,10 @@ export function SessionDetailView({
                 </div>
               ) : null}
 
-              {messages.map((msg, idx) => {
-                const msgKey = msg.index ?? startIndex + idx;
+              {messages
+                .filter((msg) => roleFilter === "all" || msg.role === "user")
+                .map((msg, idx) => {
+                  const msgKey = msg.index ?? startIndex + idx;
                 const isUser = msg.role === "user";
                 const isHit = normalizedQuery.length > 0 && matchedIndices.includes(msgKey);
                 const isActiveHit =

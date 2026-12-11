@@ -39,15 +39,19 @@ pub struct UsageQuery {
     pub limit: Option<u32>,
     pub offset: Option<u32>,
     pub after: Option<String>,
+    pub prev: Option<String>,
 }
 
 /// Query parameters for browsing indexed sessions.
 #[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionQuery {
     pub tool: Option<String>,
     pub workspace: Option<String>,
     pub archived: Option<bool>,
     pub q: Option<String>,
+    pub sort_by: Option<String>,
+    pub order: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }
@@ -316,24 +320,43 @@ impl LocalUsage {
             && params.day.is_none()
             && params.from.is_none()
             && params.to.is_none();
-        if subday.is_none() && run_sql && peers.is_none() {
+        let want_prev = params
+            .prev
+            .as_deref()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let mut out = if subday.is_none() && run_sql && peers.is_none() {
             if let Some(cache) = &self.cache {
                 let value =
                     cache.get_or_load_summary(self.pricing.as_deref(), &sql_filter, || {
                         self.compute_summary(&filter, &sql_filter, None, false, now, None, true)
                     })?;
-                return Ok((*value).clone());
+                (*value).clone()
+            } else {
+                self.compute_summary(&filter, &sql_filter, None, false, now, None, true)?
+            }
+        } else {
+            self.compute_summary(
+                &filter,
+                &sql_filter,
+                subday,
+                include_hourly,
+                now,
+                peers.as_ref(),
+                run_sql,
+            )?
+        };
+        if want_prev {
+            if let Some(prev_query) = previous_period_query(params, now) {
+                if let Ok(prev_val) = self.summary(&prev_query) {
+                    if let (Some(obj), Some(prev_totals)) =
+                        (out.as_object_mut(), prev_val.get("totals").cloned())
+                    {
+                        obj.insert("previousTotals".to_owned(), prev_totals);
+                    }
+                }
             }
         }
-        self.compute_summary(
-            &filter,
-            &sql_filter,
-            subday,
-            include_hourly,
-            now,
-            peers.as_ref(),
-            run_sql,
-        )
+        Ok(out)
     }
 
     pub(super) fn peer_cache(&self) -> Option<&PeerCache> {
@@ -538,6 +561,8 @@ impl LocalUsage {
             workspace: params.workspace.as_deref(),
             archived: params.archived,
             search: params.q.as_deref(),
+            sort_by: params.sort_by.as_deref(),
+            order: params.order.as_deref(),
             limit,
             offset,
         };
@@ -600,6 +625,7 @@ impl LocalUsage {
         Ok(json!({
             "items": items,
             "total": page.total,
+            "toolCounts": page.tool_counts,
             "limit": limit.clamp(1, 200),
             "offset": offset,
         }))
@@ -726,6 +752,51 @@ impl LocalUsage {
             .as_deref()
             .map_or_else(|| Ok(PriceSettings::default()), load_pricing)
     }
+}
+
+fn previous_period_query(params: &UsageQuery, now: DateTime<Local>) -> Option<UsageQuery> {
+    if params.session.is_some() || params.day.is_some() {
+        return None;
+    }
+    let mut prev = UsageQuery {
+        tool: params.tool.clone(),
+        workspace: params.workspace.clone(),
+        model: params.model.clone(),
+        resolved: params.resolved.clone(),
+        device: params.device.clone(),
+        range: Some("all".to_owned()),
+        ..UsageQuery::default()
+    };
+    if let (Some(from), Some(to)) = (params.from, params.to) {
+        let span = to.checked_sub(from)?;
+        if span <= 0 {
+            return None;
+        }
+        prev.from = Some(from.saturating_sub(span));
+        prev.to = Some(from);
+        return Some(prev);
+    }
+    let today = now.date_naive();
+    let span_days: u64 = match params.range.as_deref().unwrap_or("all") {
+        "24h" => {
+            let end_ms = now.timestamp_millis();
+            let day_ms = 24 * 3600 * 1000_i64;
+            prev.from = Some(end_ms - 2 * day_ms);
+            prev.to = Some(end_ms - day_ms);
+            return Some(prev);
+        }
+        "today" => 1,
+        "7d" => 7,
+        "14d" => 14,
+        "30d" => 30,
+        "90d" => 90,
+        _ => return None,
+    };
+    let prev_end = today.checked_sub_days(Days::new(span_days))?;
+    let prev_start = prev_end.checked_sub_days(Days::new(span_days - 1))?;
+    prev.start = Some(prev_start.format("%Y-%m-%d").to_string());
+    prev.end = Some(prev_end.format("%Y-%m-%d").to_string());
+    Some(prev)
 }
 
 fn build_sql_filter(base: &Filter, selection: &DeviceSelection, ui: &UiSettings) -> Filter {

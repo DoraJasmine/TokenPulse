@@ -12,6 +12,7 @@ import type {
 import {
   archiveKimiSession,
   deleteKimiSession,
+  deleteKimiWorkspace,
   fetchJson,
   fetchSessionPreview,
   fetchSessions,
@@ -56,7 +57,9 @@ interface SessionsPageProps {
 }
 
 type ArchiveFilter = "all" | "active" | "archived";
-type ListLayout = "flat" | "grouped";
+type ListLayout = "split" | "flat" | "grouped";
+type SortField = "updatedAt" | "createdAt" | "tokens";
+type SortOrder = "desc" | "asc";
 type KimiPendingAction = {
   action: "archive" | "unarchive" | "delete";
   item: SessionListItem;
@@ -69,9 +72,28 @@ const ARCHIVE_OPTIONS: { value: ArchiveFilter; label: string }[] = [
 ];
 
 const LAYOUT_OPTIONS: { value: ListLayout; label: string }[] = [
-  { value: "flat", label: "平铺" },
-  { value: "grouped", label: "按工作区分组" },
+  { value: "split", label: "双栏阅读" },
+  { value: "flat", label: "表格平铺" },
+  { value: "grouped", label: "按工作区" },
 ];
+
+const SORT_OPTIONS: { value: SortField; label: string }[] = [
+  { value: "updatedAt", label: "最近活跃" },
+  { value: "createdAt", label: "创建时间" },
+  { value: "tokens", label: "Token 量" },
+];
+
+const SPLIT_WIDTH_STORAGE = "dm_sessions_split_w";
+
+function loadSplitWidth(): number {
+  try {
+    const n = Number(localStorage.getItem(SPLIT_WIDTH_STORAGE));
+    if (Number.isFinite(n) && n >= 280 && n <= 520) return n;
+  } catch {
+    /* ignore */
+  }
+  return 360;
+}
 
 const PAGE_SIZES = [
   { value: "25", label: "25 条/页" },
@@ -96,7 +118,13 @@ export function SessionsPage({
   const [tool, setTool] = useState("all");
   const [workspace, setWorkspace] = useState("all");
   const [archiveFilter, setArchiveFilter] = useState<ArchiveFilter>("all");
-  const [layout, setLayout] = useState<ListLayout>("flat");
+  const [layout, setLayout] = useState<ListLayout>(() =>
+    typeof window !== "undefined" && window.innerWidth >= 1120 ? "split" : "flat",
+  );
+  const [sortBy, setSortBy] = useState<SortField>("updatedAt");
+  const [order, setOrder] = useState<SortOrder>("desc");
+  const [splitWidth, setSplitWidth] = useState<number>(loadSplitWidth);
+  const [splitTarget, setSplitTarget] = useState<SessionListItem | null>(null);
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [limit, setLimit] = useState(50);
@@ -216,7 +244,7 @@ export function SessionsPage({
   useEffect(() => {
     setPageIndex(0);
     setSelectedSession(null);
-  }, [peerDevice, tool, workspace, archiveFilter, debouncedSearch, limit]);
+  }, [peerDevice, tool, workspace, archiveFilter, debouncedSearch, sortBy, order, limit]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -230,6 +258,8 @@ export function SessionsPage({
         workspace: workspace === "all" ? undefined : workspace,
         archived,
         q: debouncedSearch || undefined,
+        sortBy,
+        order,
         limit,
         offset: pageIndex * limit,
         peerDevice: peerDevice || undefined,
@@ -239,6 +269,19 @@ export function SessionsPage({
       .then((res) => {
         if (!controller.signal.aborted) {
           setData(res);
+          setSplitTarget((prev) => {
+            if (!res.items.length) return null;
+            if (prev) {
+              const stillThere = res.items.find(
+                (x) =>
+                  x.tool === prev.tool &&
+                  x.sessionId === prev.sessionId &&
+                  x.sessionScope === prev.sessionScope,
+              );
+              if (stillThere) return stillThere;
+            }
+            return res.items[0] ?? null;
+          });
           setLoading(false);
         }
       })
@@ -249,22 +292,76 @@ export function SessionsPage({
         }
       });
     return () => controller.abort();
-  }, [peerDevice, tool, workspace, archiveFilter, debouncedSearch, limit, pageIndex, revision, refreshNonce]);
+  }, [
+    peerDevice,
+    tool,
+    workspace,
+    archiveFilter,
+    debouncedSearch,
+    sortBy,
+    order,
+    limit,
+    pageIndex,
+    revision,
+    refreshNonce,
+  ]);
+
+  const handleStartSplitResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = splitWidth;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(520, Math.max(280, startW + (ev.clientX - startX)));
+      setSplitWidth(next);
+      try {
+        localStorage.setItem(SPLIT_WIDTH_STORAGE, String(next));
+      } catch {
+        /* ignore */
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const handleDeleteEmptyKimiWorkspace = async (workspaceId: string) => {
+    if (readOnly || peerDevice || kimiBusy) return;
+    setKimiBusy(true);
+    setKimiNotice(null);
+    try {
+      await deleteKimiWorkspace({ workspaceId, force: false, confirm: true });
+      setKimiNotice({ kind: "ok", text: `已清理空 Kimi 工作区「${workspaceId}」` });
+      setRefreshNonce((n) => n + 1);
+      onSessionsMutated?.();
+    } catch (err: unknown) {
+      setKimiNotice({
+        kind: "error",
+        text: `清理工作区失败：${err instanceof Error ? err.message : "工作区非空或权限不足"}`,
+      });
+    } finally {
+      setKimiBusy(false);
+    }
+  };
 
   const toolOptions = useMemo(() => {
+    const counts = data?.toolCounts ?? {};
     const list: { value: string; label: string; icon?: React.ReactNode }[] = [
       { value: "all", label: "全部工具" },
     ];
     for (const item of meta?.tools ?? []) {
       if (item.id === "cursor") continue;
+      const c = counts[item.id];
       list.push({
         value: item.id,
-        label: item.label,
+        label: c != null ? `${item.label} (${fmtInt(c)})` : item.label,
         icon: <ProviderMark tool={item.id} label={item.label} size={14} />,
       });
     }
     return list;
-  }, [meta]);
+  }, [meta, data?.toolCounts]);
 
   const workspaceOptions = useMemo(() => {
     const opts: { value: string; label: string }[] = [{ value: "all", label: "全部工作区" }];
@@ -637,6 +734,21 @@ export function SessionsPage({
             onChange={setArchiveFilter}
             options={ARCHIVE_OPTIONS}
           />
+          <SingleSelect
+            ariaLabel="排序字段"
+            value={sortBy}
+            onChange={(val) => setSortBy((val as SortField) || "updatedAt")}
+            options={SORT_OPTIONS}
+            className="w-[116px]"
+          />
+          <button
+            type="button"
+            onClick={() => setOrder((prev) => (prev === "desc" ? "asc" : "desc"))}
+            title="切换升序 / 降序"
+            className="h-8 rounded-md border border-border/80 bg-card px-2 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+          >
+            {order === "desc" ? "↓ 降序" : "↑ 升序"}
+          </button>
           <SegmentedTabs
             value={layout}
             onChange={setLayout}
@@ -682,6 +794,125 @@ export function SessionsPage({
         </div>
       ) : null}
 
+      {layout === "split" ? (
+        <div className="flex flex-col gap-3 lg:h-[calc(100vh-195px)] lg:min-h-[540px] lg:flex-row lg:gap-0 lg:overflow-hidden lg:rounded-lg lg:border lg:border-border/70 lg:bg-card/60">
+          {/* Master List Pane */}
+          <aside
+            style={{ width: `${splitWidth}px` }}
+            className="flex w-full shrink-0 flex-col border-border/70 bg-card/80 max-lg:!w-full max-lg:rounded-lg max-lg:border lg:h-full lg:border-r"
+          >
+            <div className="flex-1 divide-y divide-border/45 overflow-y-auto">
+              {loading && items.length === 0 ? (
+                Array.from({ length: 8 }).map((_, idx) => (
+                  <div key={idx} className="p-3">
+                    <div className="skeleton h-10 w-full" />
+                  </div>
+                ))
+              ) : items.length === 0 ? (
+                <div className="py-14 text-center text-xs text-muted-foreground">
+                  暂无匹配的会话索引
+                </div>
+              ) : (
+                items.map((item) => {
+                  const active =
+                    splitTarget?.tool === item.tool &&
+                    splitTarget?.sessionId === item.sessionId &&
+                    splitTarget?.sessionScope === item.sessionScope;
+                  const stamp = item.updatedAt ?? item.createdAt ?? 0;
+                  return (
+                    <button
+                      key={`${item.tool}-${item.sessionId}-${item.sessionScope ?? item.workspaceKey}`}
+                      type="button"
+                      onClick={() => setSplitTarget(item)}
+                      className={`block w-full px-3 py-2.5 text-left transition-colors ${
+                        active
+                          ? "bg-primary/12 ring-1 ring-inset ring-primary/35"
+                          : "hover:bg-secondary/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <ProviderMark tool={item.tool} label={item.toolLabel} size={14} />
+                          <span className="truncate text-xs font-medium text-foreground">
+                            {item.title || "未命名会话"}
+                          </span>
+                        </div>
+                        <span className="shrink-0 text-[10px] text-muted-foreground num">
+                          {stamp ? fmtShortTime(stamp) : "—"}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-muted-foreground num">
+                        <span className="truncate">{item.workspaceName || item.toolLabel}</span>
+                        <span className="shrink-0">
+                          {fmtTokensCompact(item.totalTokens)} · {fmtMoney(item.costCny, currency, fxRate)}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+            <div className="flex items-center justify-between border-t border-border/60 bg-secondary/20 px-3 py-2 text-[11px] text-muted-foreground num">
+              <span>
+                {total > 0 ? `${fmtInt(startIdx)}–${fmtInt(endIdx)} / ${fmtInt(total)}` : "0 条"}
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={pageIndex === 0}
+                  onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-border/70 bg-card hover:bg-secondary disabled:opacity-40"
+                >
+                  <IconChevronLeft size={12} />
+                </button>
+                <button
+                  type="button"
+                  disabled={pageIndex + 1 >= totalPages}
+                  onClick={() => setPageIndex((p) => p + 1)}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-border/70 bg-card hover:bg-secondary disabled:opacity-40"
+                >
+                  <IconChevronRight size={12} />
+                </button>
+              </div>
+            </div>
+          </aside>
+
+          {/* Resizable Drag Divider (Desktop >= 1024px) */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            onMouseDown={handleStartSplitResize}
+            title="左右拖拽调整会话列表宽度"
+            className="hidden w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-primary/40 lg:block"
+          />
+
+          {/* Detail Pane */}
+          <div className="min-w-0 flex-1 overflow-y-auto p-3.5">
+            {splitTarget ? (
+              <SessionDetailView
+                target={{
+                  tool: splitTarget.tool,
+                  sessionId: splitTarget.sessionId,
+                  sessionScope: splitTarget.sessionScope,
+                  peerDevice: peerDevice || undefined,
+                  item: splitTarget,
+                }}
+                currency={currency}
+                fxRate={fxRate}
+                readOnly={readOnly || Boolean(peerDevice)}
+                embedded
+                onBack={() => setSplitTarget(null)}
+                onInspectRequests={onInspectRequests}
+                onKimiAction={(action, item) => setPendingKimi({ action, item })}
+              />
+            ) : (
+              <div className="flex h-full min-h-[280px] items-center justify-center text-xs text-muted-foreground">
+                在左侧选择一条会话以实时浏览正文与用量指标
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
       <section className="overflow-hidden rounded-lg border border-border/70 bg-card/80 shadow-card">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-xs">
@@ -725,7 +956,23 @@ export function SessionsPage({
                             <IconFolder size={12} />
                             <span>{group.name}</span>
                           </span>
-                          <span className="num">{fmtInt(group.rows.length)} 个会话</span>
+                          <div className="flex items-center gap-2">
+                            <span className="num">{fmtInt(group.rows.length)} 个会话</span>
+                            {!readOnly &&
+                            !peerDevice &&
+                            group.rows.every((r) => r.tool === "kimi-code" && r.kimiWorkspaceId) ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const wsId = group.rows[0]?.kimiWorkspaceId;
+                                  if (wsId) void handleDeleteEmptyKimiWorkspace(wsId);
+                                }}
+                                className="rounded border border-border/70 px-1.5 py-0.5 text-[10px] text-muted-foreground hover:border-destructive/40 hover:text-destructive"
+                              >
+                                尝试清理空工作区
+                              </button>
+                            ) : null}
+                          </div>
                         </div>
                       </td>
                     </tr>
@@ -770,6 +1017,7 @@ export function SessionsPage({
           </div>
         </div>
       </section>
+      )}
 
       {/* Quick Session Preview Drawer */}
       {selectedSession ? (

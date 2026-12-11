@@ -101,6 +101,13 @@ export function OverviewPage({
   const range = queryScope.range;
   const toolsSel = queryScope.tools;
   const [metric, setMetric] = useState<MetricMode>("tokens");
+  const [dense, setDense] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("dm_table_density") === "compact";
+    } catch {
+      return false;
+    }
+  });
   const [detailTab, setDetailTab] = useState<"models" | "daily" | "limits">("models");
   const [quotaSnapshot, setQuotaSnapshot] = useState<QuotaSnapshot | null>(null);
   const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
@@ -130,7 +137,14 @@ export function OverviewPage({
     setLoading(true);
     setError(null);
     fetchUsageQuery(
-      { range, from: customFrom, to: customTo, tool: effectiveTool, device },
+      {
+        range,
+        from: customFrom,
+        to: customTo,
+        tool: effectiveTool,
+        device,
+        prev: range !== "all",
+      },
       controller.signal,
     )
       .then((res) => {
@@ -182,6 +196,15 @@ export function OverviewPage({
   }, [meta, facetTools, toolsSel, activeDevices]);
 
   const totals = data?.totals ?? EMPTY_TOTALS;
+  const prevTotals = data?.previousTotals;
+  const heroDeltaPct = useMemo(() => {
+    if (!prevTotals) return null;
+    const curr = metric === "cost" ? totals.costCny : totals.totalTokens;
+    const prev = metric === "cost" ? prevTotals.costCny : prevTotals.totalTokens;
+    if (prev <= 0) return null;
+    return ((curr - prev) / prev) * 100;
+  }, [metric, totals, prevTotals]);
+  const cellPad = dense ? "py-1.5" : "py-2.5";
   const cacheRate = computeCacheHitRate(totals);
   const sessionTotal = useMemo(() => {
     if (!localSessions) return 0;
@@ -347,10 +370,25 @@ export function OverviewPage({
               </div>
             ) : (
               <>
-                <div className="mt-2 text-3xl font-semibold tracking-tight text-foreground num">
-                  {metric === "cost"
-                    ? fmtMoney(totals.costCny, currency, fxRate)
-                    : fmtTokensCompact(totals.totalTokens)}
+                <div className="mt-2 flex flex-wrap items-baseline gap-2.5">
+                  <span className="text-3xl font-semibold tracking-tight text-foreground num">
+                    {metric === "cost"
+                      ? fmtMoney(totals.costCny, currency, fxRate)
+                      : fmtTokensCompact(totals.totalTokens)}
+                  </span>
+                  {heroDeltaPct != null ? (
+                    <span
+                      title="对比上一等长周期"
+                      className={`rounded px-1.5 py-0.5 text-[11px] font-medium num ${
+                        heroDeltaPct > 0
+                          ? "bg-warning/15 text-warning"
+                          : "bg-success/15 text-success"
+                      }`}
+                    >
+                      {heroDeltaPct >= 0 ? "+" : ""}
+                      {heroDeltaPct.toFixed(1)}% 环比
+                    </span>
+                  ) : null}
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground num">
                   <span>
@@ -523,7 +561,26 @@ export function OverviewPage({
                   : `${visibleQuotas.length} 张可见额度卡`}
             </span>
           </div>
-          <SegmentedTabs value={detailTab} onChange={setDetailTab} options={DETAIL_OPTIONS} />
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setDense((prev) => {
+                  const next = !prev;
+                  try {
+                    localStorage.setItem("dm_table_density", next ? "compact" : "comfortable");
+                  } catch {
+                    /* ignore */
+                  }
+                  return next;
+                });
+              }}
+              className="h-7 rounded-md border border-border/80 bg-card px-2 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+            >
+              {dense ? "紧凑行高" : "舒适行高"}
+            </button>
+            <SegmentedTabs value={detailTab} onChange={setDetailTab} options={DETAIL_OPTIONS} />
+          </div>
         </div>
 
         {detailTab === "models" ? (
@@ -555,13 +612,21 @@ export function OverviewPage({
                         className="cursor-pointer transition-colors hover:bg-secondary/50"
                         title="点击查看该模型详情与趋势"
                       >
-                        <td className="py-2.5 pr-2 text-muted-foreground num">{idx + 1}</td>
-                        <td className="py-2.5 pr-4">
+                        <td className={`${cellPad} pr-2 text-muted-foreground num`}>{idx + 1}</td>
+                        <td className={`${cellPad} pr-4`}>
                           <div className="flex items-center gap-2">
                             <ModelMark model={m.model} label={m.modelDisplay} size={15} />
                             <span className="font-medium text-foreground" title={m.model}>
                               {m.modelDisplay || m.model}
                             </span>
+                            {m.inputCacheRead === 0 && m.inputOther > 2_000_000 ? (
+                              <span
+                                title="该模型原始日志未上报缓存读取，按全量输入计费，实际费用可能偏高"
+                                className="rounded bg-warning/15 px-1 py-0.5 text-[10px] font-medium text-warning"
+                              >
+                                无缓存上报
+                              </span>
+                            ) : null}
                           </div>
                           <div className="mt-1 h-1 w-40 max-w-full overflow-hidden rounded-full bg-secondary/80">
                             <div

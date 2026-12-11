@@ -56,6 +56,7 @@ export function buildUsageSearchParams(filter: UsageFilterParams): URLSearchPara
   if (filter.device) params.set("device", filter.device);
   if (filter.session) params.set("session", filter.session);
   if (filter.sessionScope) params.set("sessionScope", filter.sessionScope);
+  if (filter.prev) params.set("prev", "1");
   return params;
 }
 
@@ -101,6 +102,8 @@ export function fetchSessions(
     workspace?: string;
     archived?: boolean;
     q?: string;
+    sortBy?: "updatedAt" | "createdAt" | "tokens";
+    order?: "asc" | "desc";
     limit?: number;
     offset?: number;
     peerDevice?: string;
@@ -112,6 +115,8 @@ export function fetchSessions(
   if (params.workspace && params.workspace !== "all") sp.set("workspace", params.workspace);
   if (typeof params.archived === "boolean") sp.set("archived", String(params.archived));
   if (params.q && params.q.trim()) sp.set("q", params.q.trim());
+  if (params.sortBy) sp.set("sortBy", params.sortBy);
+  if (params.order) sp.set("order", params.order);
   if (params.limit) sp.set("limit", String(params.limit));
   if (params.offset && params.offset > 0) sp.set("offset", String(params.offset));
   const base = params.peerDevice
