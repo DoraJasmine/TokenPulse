@@ -396,7 +396,7 @@ export function App() {
       extensions: t("nav_extensions"),
       settings: t("nav_settings"),
     };
-    desktopSetTitle(`DoraMonitor — ${labelMap[route.tab]}`);
+    desktopSetTitle(`TokenPulse — ${labelMap[route.tab]}`);
   }, [route.tab, t]);
 
   // Sync browser URL cleanly with non-secret route & query scope

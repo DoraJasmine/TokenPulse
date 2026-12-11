@@ -108,7 +108,7 @@ export function ShellHeader({
             <BrandMark size={24} />
             <div className="flex items-baseline gap-1.5">
               <span className="text-sm font-semibold tracking-tight text-foreground">
-                DoraMonitor
+                TokenPulse
               </span>
               {meta?.readOnly ? (
                 <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">

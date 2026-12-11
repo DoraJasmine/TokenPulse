@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[cfg(target_os = "windows")]
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(target_os = "windows")]
-const VALUE_NAME: &str = "DoraMonitor";
+const VALUE_NAME: &str = "TokenPulse";
 
 #[must_use]
 pub fn is_enabled() -> bool {
@@ -64,7 +64,7 @@ pub fn set_enabled(enable: bool) -> std::io::Result<()> {
                 std::fs::create_dir_all(parent)?;
             }
             let body = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>com.dorajasmine.doramonitor.rewrite</string><key>ProgramArguments</key><array><string>{}</string></array><key>RunAtLoad</key><true/></dict></plist>\n",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>io.tokenpulse.app</string><key>ProgramArguments</key><array><string>{}</string></array><key>RunAtLoad</key><true/></dict></plist>\n",
                 exe.display()
             );
             std::fs::write(plist, body)?;
@@ -83,7 +83,7 @@ pub fn set_enabled(enable: bool) -> std::io::Result<()> {
                 std::fs::create_dir_all(parent)?;
             }
             let body = format!(
-                "[Desktop Entry]\nType=Application\nName=DoraMonitor\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\n",
+                "[Desktop Entry]\nType=Application\nName=TokenPulse\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\n",
                 exe.display()
             );
             std::fs::write(desktop, body)?;
@@ -100,7 +100,7 @@ fn macos_plist_path() -> Option<PathBuf> {
         PathBuf::from(h)
             .join("Library")
             .join("LaunchAgents")
-            .join("com.dorajasmine.doramonitor.rewrite.plist")
+            .join("io.tokenpulse.app.plist")
     })
 }
 
@@ -109,7 +109,7 @@ fn linux_desktop_path() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .map(|cfg| cfg.join("autostart").join("doramonitor.desktop"))
+        .map(|cfg| cfg.join("autostart").join("tokenpulse.desktop"))
 }
 
 #[cfg(target_os = "windows")]

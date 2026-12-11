@@ -9,7 +9,11 @@ use dm_server::ops;
 use dm_server::usage_query::{LocalUsage, UsageQuery};
 
 #[derive(Parser)]
-#[command(version, about = "DoraMonitor")]
+#[command(
+    name = "tokenpulse",
+    version,
+    about = "TokenPulse — Local AI coding usage, quota, session & extension monitor"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -41,7 +45,7 @@ enum Command {
         #[arg(long, default_value = "json")]
         style: String,
     },
-    /// Gracefully stop the running background `DoraMonitor` server
+    /// Gracefully stop the running background `TokenPulse` server
     Stop,
     /// Inspect local AI coding tool roots and MCP/Skills capabilities (offline, read-only)
     Tools,
@@ -259,7 +263,7 @@ async fn main() -> Result<()> {
 }
 
 async fn spawn_background(port: u16) -> Result<()> {
-    let exe = std::env::current_exe().context("locating current doramonitor binary")?;
+    let exe = std::env::current_exe().context("locating current tokenpulse binary")?;
     let mut cmd = StdCommand::new(exe);
     cmd.args(["web", "--port", &port.to_string(), "--no-open"])
         .stdin(Stdio::null())
@@ -274,7 +278,7 @@ async fn spawn_background(port: u16) -> Result<()> {
     }
     let child = cmd
         .spawn()
-        .context("spawning background DoraMonitor server")?;
+        .context("spawning background TokenPulse server")?;
     let child_pid = child.id();
     let dir = ops::data_dir()?;
     for _ in 0..35 {

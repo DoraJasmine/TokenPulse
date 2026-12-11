@@ -160,7 +160,7 @@ pub async fn status_json() -> Result<Value> {
     }))
 }
 
-/// Gracefully stop a running background `DoraMonitor` server recorded in `server.json`.
+/// Gracefully stop a running background `TokenPulse` server recorded in `server.json`.
 ///
 /// # Errors
 /// Returns an error if settings cannot be loaded or the HTTP shutdown call fails.
@@ -253,9 +253,9 @@ pub fn tools_json() -> Result<Value> {
 pub async fn sync_action(run_now: bool) -> Result<Value> {
     let dir = data_dir()?;
     let st = read_runtime_state(&dir)
-        .context("DoraMonitor server is not running; start it with `doramonitor web`")?;
+        .context("TokenPulse server is not running; start it with `tokenpulse web`")?;
     if probe_health(&st.url).await.is_none() {
-        anyhow::bail!("DoraMonitor server is not reachable at {}", st.url);
+        anyhow::bail!("TokenPulse server is not reachable at {}", st.url);
     }
     let client = loopback_client(15)?;
     let resp = if run_now {
@@ -424,7 +424,7 @@ pub(crate) async fn version_check_get() -> axum::response::Response {
     };
     let resp = client
         .get("https://api.github.com/repos/DoraJasmine/DoraMonitor/releases/latest")
-        .header("User-Agent", format!("DoraMonitor-Rewrite/{current}"))
+        .header("User-Agent", format!("TokenPulse/{current}"))
         .header("Accept", "application/vnd.github+json")
         .send()
         .await;

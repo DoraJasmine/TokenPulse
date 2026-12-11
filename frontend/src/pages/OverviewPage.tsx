@@ -369,7 +369,7 @@ export function OverviewPage({
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
               <h2 className="text-sm font-semibold text-foreground">
-                欢迎使用 DoraMonitor（当前时间范围内尚无用量记录）
+                欢迎使用 TokenPulse（当前时间范围内尚无用量记录）
               </h2>
               <p className="text-muted-foreground">
                 本工具会自动扫描 Claude Code、Codex、Kimi Code、Antigravity、Cursor、ZCode、dsh、Oh My Pi 的本机日志。

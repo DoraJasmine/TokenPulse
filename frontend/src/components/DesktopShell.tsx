@@ -278,7 +278,7 @@ export function DesktopShell({
           </div>
 
           <div className="ml-1 flex min-w-0 items-center gap-1.5 text-xs">
-            <span className="font-semibold tracking-tight text-foreground">DoraMonitor</span>
+            <span className="font-semibold tracking-tight text-foreground">TokenPulse</span>
             <span className="text-muted-foreground/50">/</span>
             <span className="truncate font-medium text-muted-foreground">{activeNavLabel}</span>
             {breadcrumbSub ? (
@@ -418,7 +418,7 @@ export function DesktopShell({
             {!sidebarCollapsed ? (
               <div className="min-w-0">
                 <div className="truncate text-xs font-semibold tracking-tight text-foreground">
-                  DoraMonitor
+                  TokenPulse
                 </div>
                 <div className="truncate text-[10px] text-muted-foreground">
                   {deviceCount > 1

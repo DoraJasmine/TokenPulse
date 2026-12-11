@@ -203,7 +203,7 @@ export function InsightTables({
       r.priceId,
     ]);
     downloadCsv(
-      `doramonitor-logs-p${pageIndex + 1}.csv`,
+      `tokenpulse-logs-p${pageIndex + 1}.csv`,
       ["时间", "工具", "模型", "工作区", "新增输入", "缓存读取", "缓存写入", "输出", "总Token", "延迟(ms)", "TTFT(ms)", "费用(CNY)", "定价规则"],
       dataRows,
     );

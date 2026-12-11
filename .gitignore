@@ -9,37 +9,35 @@ coverage/
 
 # Tauri / Rust
 **/target/
-desktop/src-tauri/gen/
-# 由 scripts/register-autostart.ps1 生成的本机启动器
+/src-tauri/gen/
+
+# Generated local launchers
 /daemon-hidden.vbs
 /web-hidden.vbs
 /start-doramonitor.bat
+/DoraMonitor.lnk
+/TokenPulse.lnk
 
-# 本地私人文件（开源仓库不入库）
+# Local private files
 /local/
 /spark-output/
 /待办.md
 /待办2.md
 /待办.txt
 /开源计划.md
-/DoraMonitor.lnk
 /.tmp/
 /.tmp-*
 /.zcode/
 /.graphflow/
 /.codegraph/
 
-# 各 AI 编码助手本地产物（ui-ux-pro-max 等 skill，不入库）
+# Local AI assistant artifacts
 /.cursor/
 /.agents/
 /.kimi-code/
-
-# Tauri 生成的权限与配置 schema
-/src-tauri/gen/
-
-# 本机 AI skill 管理器锁文件
 /skills-lock.json
-dist-pkg/
 
-# 根目录放置的打包产物副本（正式产物在 dist-pkg/）
+# Packaging output
+dist-pkg/
 /DoraMonitor.exe
+/TokenPulse.exe

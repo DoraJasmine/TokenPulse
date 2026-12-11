@@ -33,7 +33,7 @@ mod imp {
         reason = "Windows named mutex and existing window activation"
     )]
     pub(crate) fn acquire(window_title: &str) -> Option<InstanceGuard> {
-        let name = wide_null("Local\\DoraMonitorRewriteDesktopSingleInstance");
+        let name = wide_null("Local\\TokenPulseSingleInstance");
         // SAFETY: `name` is a valid NUL-terminated UTF-16 string.
         let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
         if handle.is_null() {

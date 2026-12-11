@@ -562,7 +562,7 @@ export function InsightsPage({
       m.costCny.toFixed(4),
     ]);
     downloadCsv(
-      `doramonitor-insights-${selectedDay || range}.csv`,
+      `tokenpulse-insights-${selectedDay || range}.csv`,
       ["模型", "原始模型", "工具", "请求数", "总Token", "新增输入", "输出", "缓存读取", "缓存写入", "缓存命中率", "费用(CNY)"],
       rows,
     );

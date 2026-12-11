@@ -18,8 +18,8 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::window::Color;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, async_runtime};
 
-const APP_TITLE: &str = "DoraMonitor";
-const TRAY_ID: &str = "doramonitor-tray";
+const APP_TITLE: &str = "TokenPulse";
+const TRAY_ID: &str = "tokenpulse-tray";
 
 fn desktop_platform() -> &'static str {
     #[cfg(target_os = "macos")]
@@ -94,7 +94,7 @@ fn setup_tray(
         "开机自启动"
     };
     let autostart_item = MenuItemBuilder::with_id("autostart", autostart_label).build(app)?;
-    let quit_item = MenuItemBuilder::with_id("quit", "退出 DoraMonitor").build(app)?;
+    let quit_item = MenuItemBuilder::with_id("quit", "退出 TokenPulse").build(app)?;
 
     let menu = MenuBuilder::new(app)
         .item(&show_item)

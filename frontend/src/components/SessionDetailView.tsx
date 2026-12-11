@@ -492,7 +492,7 @@ export function SessionDetailView({
               <p className="font-medium text-foreground">当前会话暂不支持正文文本预览</p>
               <p className="mt-1">
                 {preview?.reason === "binary_or_unsupported_format"
-                  ? "未找到可读的明文 transcript，DoraMonitor 仅索引元数据与用量。"
+                  ? "未找到可读的明文 transcript，TokenPulse 仅索引元数据与用量。"
                   : "未找到对应的本地原始日志文件。"}
               </p>
               {preview?.sourcePath ? (

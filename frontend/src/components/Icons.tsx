@@ -19,9 +19,25 @@ function base(size = 16): SVGProps<SVGSVGElement> {
 export function BrandMark({ size = 22, className }: { size?: number; className?: string }) {
   return (
     <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
-      <rect x="2" y="2" width="24" height="24" rx="7" fill="hsl(var(--primary))" fillOpacity="0.16" stroke="hsl(var(--primary))" strokeWidth="1.6" />
-      <path d="M7.5 18.5L11.5 12.5L15 15.5L20.5 9" stroke="hsl(var(--primary))" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx="20.5" cy="9" r="2" fill="hsl(var(--primary))" />
+      <rect
+        x="1.5"
+        y="1.5"
+        width="25"
+        height="25"
+        rx="7"
+        fill="hsl(var(--primary))"
+        fillOpacity="0.16"
+        stroke="hsl(var(--primary))"
+        strokeWidth="1.5"
+      />
+      <path
+        d="M5.5 15.2H9.2L11.8 8.6L15.3 19.6L18.4 12.2L20.5 15.2H22.2"
+        stroke="hsl(var(--primary))"
+        strokeWidth="2.15"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="22.4" cy="15.2" r="1.75" fill="hsl(var(--primary))" />
     </svg>
   );
 }

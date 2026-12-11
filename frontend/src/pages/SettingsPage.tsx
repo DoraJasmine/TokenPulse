@@ -1158,7 +1158,7 @@ export function SettingsPage({
                   disabled={Boolean(settings?.readOnly)}
                   value={newWsAlias}
                   onChange={(e) => setNewWsAlias(e.target.value)}
-                  placeholder="显示别名（如 DoraMonitor）"
+                  placeholder="显示别名（如 TokenPulse）"
                   className="h-9 rounded-md border border-border bg-background px-3 text-xs text-foreground outline-none focus:border-primary"
                 />
                 <button

@@ -51,7 +51,7 @@ const DICT = {
     sessions_unit: "会话",
     all_devices: "全部设备",
     filter_devices: "筛选设备",
-    service_unavailable_banner: "本地用量服务不可用，请确认 DoraMonitor 后台进程正常运行。",
+    service_unavailable_banner: "本地用量服务不可用，请确认 TokenPulse 后台进程正常运行。",
     meta_error_prefix: "元数据加载提示：",
   },
   en: {
@@ -101,7 +101,7 @@ const DICT = {
     all_devices: "All Devices",
     filter_devices: "Filter devices",
     service_unavailable_banner:
-      "Local usage service is unavailable. Make sure the DoraMonitor daemon is running.",
+      "Local usage service is unavailable. Make sure the TokenPulse daemon is running.",
     meta_error_prefix: "Metadata warning: ",
   },
 } as const;
