@@ -189,12 +189,17 @@ export interface UsageFilterParams {
   model?: string;
   workspace?: string;
   device?: string;
+  session?: string;
+  sessionScope?: string;
 }
 
 export interface SessionListItem {
   tool: string;
   toolLabel: string;
   sessionId: string;
+  sessionScope?: string;
+  kimiWorkspaceId?: string | null;
+  isLocal?: boolean;
   workspaceKey: string;
   workspaceName: string;
   title: string | null;
@@ -318,6 +323,7 @@ export interface SavePricingPayload {
 }
 
 export interface PreviewMessage {
+  index?: number;
   role: "user" | "assistant" | string;
   time: number;
   text: string;
@@ -328,8 +334,12 @@ export interface SessionPreviewResponse {
   tool: string;
   sessionId: string;
   sourcePath: string | null;
+  totalMessages?: number;
+  startIndex?: number;
+  hasMoreBefore?: boolean;
   messageCount: number;
   truncated: boolean;
+  resumeCommand?: string | null;
   messages: PreviewMessage[];
   reason: string | null;
 }

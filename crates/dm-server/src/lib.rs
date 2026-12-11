@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 mod app_settings;
 mod extensions;
+mod kimi_sessions;
 mod quota;
 mod routes;
 mod session_preview;

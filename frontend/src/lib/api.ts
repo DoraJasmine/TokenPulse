@@ -52,6 +52,8 @@ export function buildUsageSearchParams(filter: UsageFilterParams): URLSearchPara
   if (filter.model && filter.model !== "all") params.set("model", filter.model);
   if (filter.workspace && filter.workspace !== "all") params.set("workspace", filter.workspace);
   if (filter.device) params.set("device", filter.device);
+  if (filter.session) params.set("session", filter.session);
+  if (filter.sessionScope) params.set("sessionScope", filter.sessionScope);
   return params;
 }
 
@@ -190,11 +192,80 @@ export function saveWorkspaceAliases(
 export function fetchSessionPreview(
   tool: string,
   sessionId: string,
-  limit = 80,
-  signal?: AbortSignal,
+  options: { limit?: number; before?: number; sessionScope?: string; signal?: AbortSignal } = {},
 ): Promise<SessionPreviewResponse> {
-  const sp = new URLSearchParams({ tool, sessionId, limit: String(limit) });
-  return fetchJson<SessionPreviewResponse>(`/api/sessions/preview?${sp.toString()}`, { signal });
+  const sp = new URLSearchParams({
+    tool,
+    sessionId,
+    limit: String(options.limit ?? 80),
+  });
+  if (options.before != null) sp.set("before", String(options.before));
+  if (options.sessionScope) sp.set("sessionScope", options.sessionScope);
+  return fetchJson<SessionPreviewResponse>(`/api/sessions/preview?${sp.toString()}`, {
+    signal: options.signal,
+  });
+}
+
+export function archiveKimiSession(payload: {
+  sessionId: string;
+  workspaceId?: string | null;
+  confirm: true;
+}): Promise<{ ok: boolean; archived: boolean; workspaceId: string; sessionId: string }> {
+  return fetchJson("/api/sessions/kimi/archive", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      sessionId: payload.sessionId,
+      workspaceId: payload.workspaceId || undefined,
+      confirm: payload.confirm,
+    }),
+  });
+}
+
+export function unarchiveKimiSession(payload: {
+  sessionId: string;
+  workspaceId?: string | null;
+  confirm: true;
+}): Promise<{ ok: boolean; archived: boolean; workspaceId: string; sessionId: string }> {
+  return fetchJson("/api/sessions/kimi/unarchive", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      sessionId: payload.sessionId,
+      workspaceId: payload.workspaceId || undefined,
+      confirm: payload.confirm,
+    }),
+  });
+}
+
+export function deleteKimiSession(payload: {
+  sessionId: string;
+  workspaceId?: string | null;
+  status?: "active" | "archived";
+  confirm: true;
+}): Promise<{ ok: boolean; deleted: boolean; workspaceId: string; sessionId: string }> {
+  return fetchJson("/api/sessions/kimi/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      sessionId: payload.sessionId,
+      workspaceId: payload.workspaceId || undefined,
+      status: payload.status,
+      confirm: payload.confirm,
+    }),
+  });
+}
+
+export function deleteKimiWorkspace(payload: {
+  workspaceId: string;
+  force?: boolean;
+  confirm: true;
+}): Promise<{ ok: boolean; deleted: boolean; workspaceId: string }> {
+  return fetchJson("/api/sessions/kimi/delete-workspace", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }
 
 export function fetchExtensions(signal?: AbortSignal): Promise<ExtensionsInventory> {

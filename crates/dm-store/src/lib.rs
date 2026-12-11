@@ -695,7 +695,7 @@ impl Reader {
         let snapshot = connection.transaction()?;
         let mut usage = Usage::default();
         let mut pricer = Pricer::new(settings);
-        if self.has_rollups {
+        if self.has_rollups && filter.session.is_none() && filter.session_scope.is_none() {
             self.usage_from_rollups(&snapshot, filter, &mut pricer, &mut usage)?;
         } else {
             self.usage_from_records(&snapshot, filter, None, &mut pricer, &mut usage)?;
@@ -704,6 +704,8 @@ impl Reader {
             filter.local_device.is_empty() || filter.local_device.iter().any(|d| d == "local");
         if includes_local_legacy
             && filter.workspace.is_empty()
+            && filter.session.is_none()
+            && filter.session_scope.is_none()
             && filter.from.is_none()
             && filter.to.is_none()
             && snapshot.table_exists(None, "usage_daily_legacy")?
@@ -1080,24 +1082,41 @@ impl Reader {
     /// # Errors
     ///
     /// Returns a SQLite error if the database cannot be queried.
-    pub fn session_source_files(&self, tool: Tool, session_id: &str) -> Result<Vec<PathBuf>> {
+    pub fn session_source_files(
+        &self,
+        tool: Tool,
+        session_id: &str,
+        scope: Option<&[u8]>,
+    ) -> Result<Vec<PathBuf>> {
         let connection = self.connection()?;
         if !connection.table_exists(None, "session_observations")?
             || !connection.table_exists(None, "source_files")?
         {
             return Ok(Vec::new());
         }
-        let mut stmt = connection.prepare(
-            "SELECT DISTINCT sf.path
-             FROM session_observations so
-             JOIN source_files sf ON sf.file_id = so.source_file_id
-             WHERE so.tool = ?1 AND so.session_id = ?2
-             ORDER BY sf.mtime_ns DESC
-             LIMIT 8",
-        )?;
-        let raw_paths: Vec<Vec<u8>> = stmt
-            .query_map(params![tool.id(), session_id], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
+        let raw_paths: Vec<Vec<u8>> = if let Some(scope) = scope {
+            let mut stmt = connection.prepare(
+                "SELECT DISTINCT sf.path
+                 FROM session_observations so
+                 JOIN source_files sf ON sf.file_id = so.source_file_id
+                 WHERE so.tool = ?1 AND so.session_id = ?2 AND so.scope = ?3
+                 ORDER BY sf.mtime_ns DESC
+                 LIMIT 8",
+            )?;
+            stmt.query_map(params![tool.id(), session_id, scope], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            let mut stmt = connection.prepare(
+                "SELECT DISTINCT sf.path
+                 FROM session_observations so
+                 JOIN source_files sf ON sf.file_id = so.source_file_id
+                 WHERE so.tool = ?1 AND so.session_id = ?2
+                 ORDER BY sf.mtime_ns DESC
+                 LIMIT 8",
+            )?;
+            stmt.query_map(params![tool.id(), session_id], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
         let mut out = Vec::with_capacity(raw_paths.len());
         for bytes in raw_paths {
             #[cfg(unix)]
@@ -1264,6 +1283,8 @@ pub struct Filter {
     pub resolved: Vec<String>,
     pub local_device: Vec<String>,
     pub excluded_device_tools: Vec<(String, String)>,
+    pub session: Option<String>,
+    pub session_scope: Option<Vec<u8>>,
     pub start: Option<String>,
     pub end: Option<String>,
     pub from: Option<i64>,
@@ -1283,6 +1304,15 @@ impl Filter {
             clause.push_str(" AND NOT (COALESCE(device, 'local') = ? AND tool = ?)");
             values.push(Value::from(device.clone()));
             values.push(Value::from(tool.clone()));
+        }
+        if let Some(session) = &self.session {
+            clause.push_str(" AND (session_id = ? OR session = ?)");
+            values.push(Value::from(session.clone()));
+            values.push(Value::from(session.clone()));
+        }
+        if let Some(scope) = &self.session_scope {
+            clause.push_str(" AND session_scope = ?");
+            values.push(Value::from(scope.clone()));
         }
         (clause, values)
     }

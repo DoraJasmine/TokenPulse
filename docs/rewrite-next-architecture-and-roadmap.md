@@ -295,6 +295,8 @@ API 分别提供 archive/unarchive/delete/delete-workspace，全部要求操作�
 
 **出口条件**：`local/计划.md` 九项中①–⑨均通过相应验收；R0a 的九条视觉/菜单修复与 R0b 的设备模型、WSL 去重和筛选矩阵通过；趋势在短区间仍为小时粒度；总览不再出现「限制」；典型页面无重复并发请求和明显布局断裂。
 
+**R2 实施记录（已验证）：**已完成七源分页正文读取（补齐 ZCode 只读 SQLite `message`/`part` 适配与 Antigravity `brain/<id>/.system_generated/logs/transcript.jsonl` 适配，支持 `before` 游标向前分页与 `resumeCommand` 生成）、`session` + `sessionScope` 精确会话请求下钻（绕过日汇总直接按 `(session_id, session_scope)` 过滤并排除无关对端汇总）、独立会话详情路由 `/sessions/:tool/:id`（安全纯 React Markdown / 纯文本切换、页内搜索命中与跳转、右侧消息大纲、向前加载更早消息、工作区分组与筛选），以及带 `confirm: true`、正则校验、符号链接拒绝、`canonicalize()` 根越界防护、跨设备复制校验删除和 `session_index.jsonl`/`workspaces.json` 维护的 Kimi 安全写接口（`archive` / `unarchive` / `delete` / `delete-workspace`）。真实 Kimi/ZCode/Antigravity 生产目录的端到端人工操作可按需抽检，单测已覆盖核心路径与越界/符号链接拒绝场景。
+
 **R1 实施记录（已验证）：**已将 `GET /api/quota` 收紧为纯只读（仅读内存或磁盘缓存，不触发外部联网或采样写盘），新增 `POST /api/quota/refresh` 显式刷新与 `GET /api/quota/consumption` 只读区间耗额接口；容量估算增加基于 `(algorithmVersion, sampleGeneration, usageRevision, pricing)` 的缓存；采样写盘错误不再静默丢弃而是经 `sampleError` 展示在额度页；命名 Kimi API Key 账号补齐离线磁盘缓存回退；观测历史批次记录 `algorithmVersion`、`scope` 与 `previousEndAt` 并在手动校准前结算有效上一段；洞察页摘要接入区间耗额展示（明确区分稳定窗口、0 消耗、跨重置、采样不足与无归属账号，点击直达额度页）。真实外部官方 API 在线凭据刷新仍视本机登录态而定。
 
 **R0c 实施记录（已验证）：**已补齐 `PeerCoverage` 精度契约（区分 `complete` / `partial_requests` / `aggregate_only`，24h 滚动窗口不从日汇总伪造小时柱，缺失费用的未知模型工作区行标记 `hasUnknownCost` / `cost_estimated` 而不伪装为 0 元）；`PeerCache` 增加 `AtomicU64` 代次、`saved_at`/`peer_count` 与启动 `Summary::validate()` 损坏隔离，`sync_updated()` 同步失效 `UsageCache`；新增 v1–v7 兼容与坏密文/非法输入矩阵、`PeerCache` 损坏/连接隔离测试、传输取消与 WebDAV XXE/SSH 参数转义测试及混合精度集成测试，前端按 `coverage` 精准提示。真实远程 SSH 服务器尚未实机连测。

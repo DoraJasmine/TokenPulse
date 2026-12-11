@@ -14,8 +14,66 @@ import { SessionsPage } from "./pages/SessionsPage";
 import { ExtensionsPage } from "./pages/ExtensionsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { QuotaPage } from "./pages/QuotaPage";
+import type { SessionDetailTarget } from "./components/SessionDetailView";
 
 const CURRENCY_STORAGE = "dm_currency";
+
+interface ParsedLocation {
+  tab: AppTab;
+  sessionDetail: SessionDetailTarget | null;
+}
+
+function parseBrowserLocation(): ParsedLocation {
+  const pathname = window.location.pathname || "/";
+  const detailMatch = pathname.match(/^\/sessions\/([^/]+)\/([^/]+)$/);
+  if (detailMatch) {
+    const sp = new URLSearchParams(window.location.search);
+    return {
+      tab: "sessions",
+      sessionDetail: {
+        tool: decodeURIComponent(detailMatch[1]),
+        sessionId: decodeURIComponent(detailMatch[2]),
+        sessionScope: sp.get("scope") || undefined,
+      },
+    };
+  }
+  if (pathname === "/usage") return { tab: "insights", sessionDetail: null };
+  if (pathname === "/quota") return { tab: "quota", sessionDetail: null };
+  if (pathname === "/sessions") return { tab: "sessions", sessionDetail: null };
+  if (
+    pathname === "/extensions" ||
+    pathname === "/mcp" ||
+    pathname === "/skills" ||
+    pathname === "/tools"
+  ) {
+    return { tab: "extensions", sessionDetail: null };
+  }
+  if (pathname === "/settings" || pathname === "/sync") {
+    return { tab: "settings", sessionDetail: null };
+  }
+  return { tab: "overview", sessionDetail: null };
+}
+
+function tabToPath(tab: AppTab, detail: SessionDetailTarget | null): string {
+  if (tab === "sessions" && detail) {
+    const base = `/sessions/${encodeURIComponent(detail.tool)}/${encodeURIComponent(detail.sessionId)}`;
+    return detail.sessionScope ? `${base}?scope=${encodeURIComponent(detail.sessionScope)}` : base;
+  }
+  switch (tab) {
+    case "insights":
+      return "/usage";
+    case "quota":
+      return "/quota";
+    case "sessions":
+      return "/sessions";
+    case "extensions":
+      return "/extensions";
+    case "settings":
+      return "/settings";
+    default:
+      return "/";
+  }
+}
 
 function readInitialCurrency(): Currency {
   try {
@@ -28,8 +86,10 @@ function readInitialCurrency(): Currency {
 }
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<AppTab>(() =>
-    window.location.pathname === "/quota" ? "quota" : "overview",
+  const initialLoc = parseBrowserLocation();
+  const [activeTab, setActiveTab] = useState<AppTab>(initialLoc.tab);
+  const [sessionDetail, setSessionDetail] = useState<SessionDetailTarget | null>(
+    initialLoc.sessionDetail,
   );
   const [currency, setCurrency] = useState<Currency>(readInitialCurrency);
   const { theme, cycleTheme } = useTheme();
@@ -144,9 +204,29 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const path = activeTab === "quota" ? "/quota" : "/";
-    if (window.location.pathname !== path) window.history.replaceState(null, "", path);
-  }, [activeTab]);
+    const nextUrl = tabToPath(activeTab, sessionDetail);
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (currentUrl !== nextUrl) {
+      window.history.replaceState(null, "", nextUrl);
+    }
+  }, [activeTab, sessionDetail]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseBrowserLocation();
+      setActiveTab(parsed.tab);
+      setSessionDetail(parsed.sessionDetail);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const handleTabChange = useCallback((next: AppTab) => {
+    setActiveTab(next);
+    if (next !== "sessions") {
+      setSessionDetail(null);
+    }
+  }, []);
 
   const fxRate = meta?.fxRate && meta.fxRate > 0 ? meta.fxRate : 6.67;
 
@@ -154,7 +234,7 @@ export function App() {
     <div className="flex min-h-screen flex-col bg-background text-foreground">
       <ShellHeader
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={handleTabChange}
         currency={currency}
         onToggleCurrency={toggleCurrency}
         theme={theme}
@@ -213,7 +293,12 @@ export function App() {
             currency={currency}
             fxRate={fxRate}
             revision={effectiveRevision}
+            readOnly={Boolean(meta?.readOnly)}
+            activeDetail={sessionDetail}
+            onOpenDetail={(detail) => setSessionDetail(detail)}
+            onCloseDetail={() => setSessionDetail(null)}
             onInspectRequests={handleInspectRequests}
+            onSessionsMutated={() => setPricingTick((t) => t + 1)}
           />
         ) : activeTab === "extensions" ? (
           <ExtensionsPage />

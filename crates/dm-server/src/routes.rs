@@ -22,6 +22,7 @@ use rust_embed::RustEmbed;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
+use crate::kimi_sessions;
 use crate::quota::{self, QuotaService};
 use crate::sync::{self, SyncService};
 use crate::usage::{self, UsageState};
@@ -46,7 +47,19 @@ pub(super) fn router(
 ) -> Router {
     Router::new()
         .route("/", get(|| async { serve_file("index.html") }))
+        .route("/usage", get(|| async { serve_file("index.html") }))
         .route("/quota", get(|| async { serve_file("index.html") }))
+        .route("/sessions", get(|| async { serve_file("index.html") }))
+        .route(
+            "/sessions/{tool}/{id}",
+            get(|| async { serve_file("index.html") }),
+        )
+        .route("/extensions", get(|| async { serve_file("index.html") }))
+        .route("/settings", get(|| async { serve_file("index.html") }))
+        .route("/mcp", get(|| async { serve_file("index.html") }))
+        .route("/skills", get(|| async { serve_file("index.html") }))
+        .route("/tools", get(|| async { serve_file("index.html") }))
+        .route("/sync", get(|| async { serve_file("index.html") }))
         .route("/assets/{*path}", get(asset))
         .route("/tools/{*path}", get(tool_asset))
         .route("/favicon.svg", get(|| async { serve_file("favicon.svg") }))
@@ -78,6 +91,22 @@ pub(super) fn router(
         .route("/api/usage/refresh", post(usage::refresh))
         .route("/api/sessions", get(usage::sessions))
         .route("/api/sessions/preview", get(usage::session_preview))
+        .route(
+            "/api/sessions/kimi/archive",
+            post(kimi_sessions::archive_post),
+        )
+        .route(
+            "/api/sessions/kimi/unarchive",
+            post(kimi_sessions::unarchive_post),
+        )
+        .route(
+            "/api/sessions/kimi/delete",
+            post(kimi_sessions::delete_post),
+        )
+        .route(
+            "/api/sessions/kimi/delete-workspace",
+            post(kimi_sessions::delete_workspace_post),
+        )
         .route("/api/extensions", get(usage::extensions_get))
         .route("/api/quota", get(quota::quota_get))
         .route("/api/quota/refresh", post(quota::quota_refresh_post))

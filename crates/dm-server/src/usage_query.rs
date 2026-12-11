@@ -27,6 +27,9 @@ pub struct UsageQuery {
     pub model: Option<String>,
     pub resolved: Option<String>,
     pub device: Option<String>,
+    pub session: Option<String>,
+    #[serde(rename = "sessionScope")]
+    pub session_scope: Option<String>,
     pub start: Option<String>,
     pub end: Option<String>,
     pub day: Option<String>,
@@ -55,7 +58,9 @@ pub struct SessionQuery {
 pub struct SessionPreviewQuery {
     pub tool: Option<String>,
     pub session_id: Option<String>,
+    pub session_scope: Option<String>,
     pub limit: Option<u32>,
+    pub before: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -111,6 +116,19 @@ impl UsageQuery {
             .tool
             .as_deref()
             .is_some_and(|value| value != "all" && (tool.is_empty() || tool == ["__hidden__"]));
+        let session = self
+            .session
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let session_scope = self
+            .session_scope
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|raw| hex::decode(raw).map_err(|_| InvalidQuery("invalid_session_scope")))
+            .transpose()?;
         Ok(Filter {
             tool,
             workspace: list(self.workspace.as_deref()),
@@ -118,6 +136,8 @@ impl UsageQuery {
             resolved: list(self.resolved.as_deref()),
             local_device: Vec::new(),
             excluded_device_tools: Vec::new(),
+            session,
+            session_scope,
             start: start.map(|day| day.to_string()),
             end: end.map(|day| day.to_string()),
             from,
@@ -281,10 +301,14 @@ impl LocalUsage {
         let run_sql = selection.run_sql();
         let ui = self.ui_settings();
         let sql_filter = build_sql_filter(&filter, &selection, &ui);
-        let peers = selection
-            .peer_arg()
-            .and_then(|arg| self.peer_view(Some(&arg)))
-            .filter(PeerView::has_selection);
+        let peers = if filter.session.is_some() {
+            None
+        } else {
+            selection
+                .peer_arg()
+                .and_then(|arg| self.peer_view(Some(&arg)))
+                .filter(PeerView::has_selection)
+        };
         let subday = resolve_subday_window(params, &filter, now);
         let include_hourly = matches!(params.range.as_deref(), Some("24h" | "today"))
             && params.start.is_none()
@@ -417,8 +441,18 @@ impl LocalUsage {
             .filter(|id| !id.is_empty())
             .ok_or(InvalidQuery("missing_session_id"))?;
         let limit = usize::try_from(params.limit.unwrap_or(80)).unwrap_or(80);
-        let paths = self.reader.session_source_files(tool, session_id)?;
-        let preview = session_preview::load_preview(tool, session_id, &paths, limit)?;
+        let scope = params
+            .session_scope
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|raw| hex::decode(raw).map_err(|_| InvalidQuery("invalid_session_scope")))
+            .transpose()?;
+        let paths = self
+            .reader
+            .session_source_files(tool, session_id, scope.as_deref())?;
+        let preview =
+            session_preview::load_preview(tool, session_id, &paths, limit, params.before)?;
         Ok(serde_json::to_value(preview)?)
     }
 
@@ -526,10 +560,25 @@ impl LocalUsage {
                 } else {
                     0.0
                 };
+                let scope_hex = hex::encode(&item.session.key.scope);
+                let is_local = !item.session.key.scope.starts_with(br"\\wsl.localhost\")
+                    && !item.session.key.scope.starts_with(br"\\wsl$\");
+                let kimi_workspace_id = (item.tool == Tool::KimiCode).then(|| {
+                    item.session
+                        .key
+                        .scope
+                        .split(|b| *b == 0)
+                        .nth(1)
+                        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                        .map(str::to_owned)
+                }).flatten();
                 json!({
                     "tool": item.tool.id(),
                     "toolLabel": item.tool.label(),
                     "sessionId": item.session.key.id,
+                    "sessionScope": scope_hex,
+                    "kimiWorkspaceId": kimi_workspace_id,
+                    "isLocal": is_local,
                     "workspaceKey": item.session.workspace.key,
                     "workspaceName": ui.display_workspace(&item.session.workspace.key, &item.session.workspace.name),
                     "title": item.session.title,

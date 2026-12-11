@@ -1237,3 +1237,95 @@ fn local_device_and_excluded_device_tools_filter_rollups_and_records() -> Result
     );
     Ok(())
 }
+
+#[test]
+fn session_and_session_scope_filter_drills_down_precisely() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let key_a = dm_core::SessionKey {
+        scope: b"/root-a\0wd_one".to_vec(),
+        id: "session_shared01".to_owned(),
+    };
+    let key_b = dm_core::SessionKey {
+        scope: b"/root-b\0wd_two".to_vec(),
+        id: "session_shared01".to_owned(),
+    };
+    let mut rec_a = request(5_000, 30);
+    rec_a.tool = Tool::KimiCode;
+    rec_a.session = Some(key_a.id.clone());
+    let mut rec_b = request(6_000, 70);
+    rec_b.tool = Tool::KimiCode;
+    rec_b.session = Some(key_b.id.clone());
+    let mut row_a = usage_row(b"r-a", rec_a);
+    row_a.session_key = Some(Arc::new(key_a.clone()));
+    let mut row_b = usage_row(b"r-b", rec_b);
+    row_b.session_key = Some(Arc::new(key_b.clone()));
+
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::KimiCode,
+        parser_version: 8,
+        config_hash: b"k".to_vec(),
+        order_by_mtime: false,
+        reset: true,
+        actions: vec![
+            dm_core::FileAction::Replace(dm_core::FileContribution {
+                checkpoint: file_cp(b"/root-a/a.jsonl", 0, 100, 1),
+                rows: vec![row_a],
+                events: Vec::new(),
+                observations: vec![dm_core::SessionObservationRow {
+                    key: key_a.clone(),
+                    workspace: Workspace::from_path(Some("/work/a")),
+                    title: Some("Alpha".into()),
+                    created_at: Some(5_000),
+                    updated_at: Some(5_000),
+                    archived: false,
+                    from_state: false,
+                }],
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+            dm_core::FileAction::Replace(dm_core::FileContribution {
+                checkpoint: file_cp(b"/root-b/b.jsonl", 0, 200, 1),
+                rows: vec![row_b],
+                events: Vec::new(),
+                observations: vec![dm_core::SessionObservationRow {
+                    key: key_b.clone(),
+                    workspace: Workspace::from_path(Some("/work/b")),
+                    title: Some("Beta".into()),
+                    created_at: Some(6_000),
+                    updated_at: Some(6_000),
+                    archived: false,
+                    from_state: false,
+                }],
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+        ],
+    })?;
+
+    let pricing = PriceSettings::default();
+    let only_a = Filter {
+        tool: vec!["kimi-code".to_owned()],
+        session: Some("session_shared01".to_owned()),
+        session_scope: Some(key_a.scope.clone()),
+        ..Filter::default()
+    };
+    assert_eq!(reader.usage(&only_a, &pricing)?.totals.total_tokens, 50);
+    assert_eq!(
+        reader
+            .records(&only_a, 10, RecordPage::Offset(0), &pricing)?
+            .total,
+        1
+    );
+    let files_a =
+        reader.session_source_files(Tool::KimiCode, "session_shared01", Some(&key_a.scope))?;
+    assert_eq!(files_a, vec![std::path::PathBuf::from("/root-a/a.jsonl")]);
+
+    let both = Filter {
+        tool: vec!["kimi-code".to_owned()],
+        session: Some("session_shared01".to_owned()),
+        ..Filter::default()
+    };
+    assert_eq!(reader.usage(&both, &pricing)?.totals.total_tokens, 140);
+    Ok(())
+}

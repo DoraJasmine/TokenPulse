@@ -894,6 +894,7 @@ dependencies = [
  "quick-xml",
  "reqwest 0.12.28",
  "ring",
+ "rusqlite",
  "rust-embed",
  "serde",
  "serde_json",

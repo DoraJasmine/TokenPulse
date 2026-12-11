@@ -117,6 +117,10 @@ export function InsightsPage({
   const [toolsSel, setToolsSel] = useState<string[]>([]);
   const [workspacesSel, setWorkspacesSel] = useState<string[]>([]);
   const [modelsSel, setModelsSel] = useState<string[]>([]);
+  const [sessionFilter, setSessionFilter] = useState<{
+    session: string;
+    sessionScope?: string;
+  } | null>(null);
   const [trendDim, setTrendDim] = useState<TrendDimension>(() => {
     try {
       const saved = localStorage.getItem("dm_trend_dim");
@@ -172,6 +176,11 @@ export function InsightsPage({
       initialDrilldown.workspace ? initialDrilldown.workspace.split(",").filter(Boolean) : [],
     );
     setModelsSel(initialDrilldown.model ? initialDrilldown.model.split(",").filter(Boolean) : []);
+    setSessionFilter(
+      initialDrilldown.session
+        ? { session: initialDrilldown.session, sessionScope: initialDrilldown.sessionScope }
+        : null,
+    );
     setFocusLogsSignal((n) => n + 1);
     onClearDrilldown();
   }, [initialDrilldown, onClearDrilldown]);
@@ -224,8 +233,10 @@ export function InsightsPage({
       device,
       workspace: wsParam,
       model: modelParam,
+      session: sessionFilter?.session,
+      sessionScope: sessionFilter?.sessionScope,
     }),
-    [range, customFrom, customTo, liveEnd, effectiveTool, device, wsParam, modelParam],
+    [range, customFrom, customTo, liveEnd, effectiveTool, device, wsParam, modelParam, sessionFilter],
   );
 
   const tableFilter: UsageFilterParams = useMemo(() => {
@@ -391,7 +402,8 @@ export function InsightsPage({
     workspacesSel.length > 0 ||
     modelsSel.length > 0 ||
     Boolean(selectedDay) ||
-    Boolean(selectedBucket);
+    Boolean(selectedBucket) ||
+    Boolean(sessionFilter);
 
   const clearAllFilters = () => {
     setToolsSel([]);
@@ -399,6 +411,7 @@ export function InsightsPage({
     setModelsSel([]);
     setSelectedDay(null);
     setSelectedBucket(null);
+    setSessionFilter(null);
     onClearInitialDay();
   };
 
@@ -594,6 +607,18 @@ export function InsightsPage({
           >
             <span className="num">时段 {selectedBucket.label}</span>
             <IconClose size={12} />
+          </button>
+        ) : null}
+
+        {sessionFilter ? (
+          <button
+            type="button"
+            onClick={() => setSessionFilter(null)}
+            className="inline-flex h-8 max-w-[240px] items-center gap-1.5 rounded-md border border-primary/50 bg-accent px-2.5 text-xs font-medium text-accent-foreground"
+            title={`精确会话钻取：${sessionFilter.session}（点击清除）`}
+          >
+            <span className="truncate font-mono">会话 {sessionFilter.session}</span>
+            <IconClose size={12} className="shrink-0" />
           </button>
         ) : null}
 
