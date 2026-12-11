@@ -3,48 +3,81 @@ use std::io::BufRead;
 use std::path::Path;
 
 use anyhow::Result;
-use dm_core::{Tokens, Tool};
+use dm_core::{Tokens, Tool, Workspace};
 use serde_json::Value;
 
 use super::{
-    ParsedFile, Signature, count, for_each_event, identity, integer, text, timestamp, transcript,
-    usage_record,
+    ParsedFile, ParserState, SessionObservation, Signature, count, for_each_event, identity,
+    integer, metadata_title, text, timestamp, usage_record,
 };
 
-pub(super) fn parse(path: &Path) -> Result<ParsedFile> {
-    let fallback_session = path.file_stem().and_then(|name| name.to_str());
-    parse_transcript(transcript(path)?, fallback_session)
+#[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct State {
+    is_session: bool,
+    session: Option<String>,
+    project: Option<String>,
+    #[serde(default)]
+    conflicting_headers: bool,
+    #[serde(default)]
+    title_slot_read: bool,
+    pending_title: Option<String>,
 }
 
-fn parse_transcript(reader: impl BufRead, fallback_session: Option<&str>) -> Result<ParsedFile> {
-    let mut output = ParsedFile::default();
-    let mut is_session = false;
-    let mut session = None;
-    let mut project = None;
-    for_each_event(reader, &["\"session\"", "\"usage\""], |event| {
+pub(super) fn resume(
+    reader: &mut dyn BufRead,
+    path: &Path,
+    parsed: &mut ParsedFile,
+    state: &mut ParserState,
+) -> Result<()> {
+    if matches!(state, ParserState::Stateless) {
+        *state = ParserState::Omp(State::default());
+    }
+    let ParserState::Omp(state) = state else {
+        unreachable!("incompatible OMP parser state");
+    };
+    let fallback_session = path.file_stem().and_then(|name| name.to_str());
+    let first = state.read_title_slot(reader)?;
+    let mut observe = |event: &Value| {
         let kind = text(event, "type");
         if kind == Some("session") {
-            is_session = true;
+            state.is_session = true;
             if let Some(id) = text(event, "id") {
-                session = Some(id.to_owned());
+                state.session = Some(id.to_owned());
             }
             if let Some(cwd) = text(event, "cwd") {
-                project = Some(cwd.to_owned());
+                state.project = Some(cwd.to_owned());
             }
+            state.observe_header(event, parsed);
             return;
         }
-        if !is_session {
+        if !state.is_session {
             return;
         }
         let message = &event["message"];
+        let role = text(message, "role");
         let (carrier, inner_time) = match kind {
-            Some("message") if text(message, "role") == Some("assistant") => {
+            Some("message") if matches!(role, Some("user" | "assistant")) => {
                 (message, integer(&message["timestamp"]))
             }
             Some("model_usage") => (event, 0),
             // Subagent usage is recorded again in its own transcript, not here.
             _ => return,
         };
+        let outer_time = &event["timestamp"];
+        let time = if inner_time == 0 {
+            timestamp(outer_time)
+        } else {
+            inner_time
+        };
+        if let Some(session) = &mut parsed.session
+            && time > 0
+        {
+            session.updated_at = session.updated_at.max(Some(time));
+        }
+        if kind == Some("message") && role == Some("user") {
+            return;
+        }
+
         let usage = &carrier["usage"];
         let tokens = Tokens {
             input_other: count(usage, "input"),
@@ -56,12 +89,6 @@ fn parse_transcript(reader: impl BufRead, fallback_session: Option<&str>) -> Res
             return;
         }
 
-        let outer_time = &event["timestamp"];
-        let time = if inner_time == 0 {
-            timestamp(outer_time)
-        } else {
-            inner_time
-        };
         // Fork copies retain both fields. Short entry IDs alone can collide.
         let id = key_part(&event["id"]);
         let signature = format!("{id}|{}", key_part(outer_time));
@@ -70,8 +97,8 @@ fn parse_transcript(reader: impl BufRead, fallback_session: Option<&str>) -> Res
             Tool::Omp,
             time,
             text(carrier, "model").unwrap_or("unknown"),
-            project.as_deref(),
-            session.as_deref().or(fallback_session),
+            state.project.as_deref(),
+            state.session.as_deref().or(fallback_session),
             native_id,
             tokens,
         );
@@ -79,11 +106,68 @@ fn parse_transcript(reader: impl BufRead, fallback_session: Option<&str>) -> Res
         let duration = duration(&carrier["duration"]);
         record.metadata.latency_ms = duration;
         record.metadata.duration_ms = duration;
-        output
+        parsed
             .records
             .push((Some(Signature::Native(signature)), record));
-    })?;
-    Ok(output)
+    };
+    if let Some(event) = &first {
+        observe(event);
+    }
+    for_each_event(
+        reader,
+        &["\"session\"", "\"usage\"", "\"message\"", "\"model_usage\""],
+        observe,
+    )
+}
+
+impl State {
+    fn read_title_slot(&mut self, reader: &mut dyn BufRead) -> Result<Option<Value>> {
+        if self.title_slot_read {
+            return Ok(None);
+        }
+        let mut line = Vec::new();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(None);
+        }
+        self.title_slot_read = true;
+        let event = serde_json::from_str::<Value>(&String::from_utf8_lossy(&line)).ok();
+        if let Some(event) = &event
+            && text(event, "type") == Some("title")
+        {
+            self.pending_title = metadata_title(text(event, "title"));
+        }
+        // A legacy transcript can start with its session header instead of a title slot.
+        Ok(event)
+    }
+
+    fn observe_header(&mut self, event: &Value, parsed: &mut ParsedFile) {
+        let Some(id) = text(event, "id").filter(|id| !id.trim().is_empty()) else {
+            return;
+        };
+        if self.conflicting_headers {
+            return;
+        }
+        if let Some(session) = &parsed.session {
+            if session.id != id {
+                self.conflicting_headers = true;
+                parsed.session = None;
+            }
+            return;
+        }
+        let time = timestamp(&event["timestamp"]);
+        let time = (time > 0).then_some(time);
+        parsed.session = Some(SessionObservation {
+            id: id.to_owned(),
+            workspace_scope: None,
+            workspace: Workspace::from_path(text(event, "cwd")),
+            title: self.pending_title.take(),
+            created_at: time,
+            updated_at: time,
+            archived: false,
+            first_linkable: parsed.next_record_seq(),
+            from_state: false,
+        });
+    }
 }
 
 fn key_part(value: &Value) -> Cow<'_, str> {
@@ -114,17 +198,23 @@ mod tests {
 
     #[test]
     fn off_transcript_usage_and_assistant_share_the_fork_key_format() -> Result<()> {
-        let jsonl = r#"
+        let initial = r#"
 {"type":"model_usage","id":"stray","usage":{"input":99}}
 {"type":"title","title":"test"}
 {"type":"session","id":"s","cwd":"/work"}
 {"type":"message","id":"short","timestamp":"2026-09-01T12:00:00Z","message":{"role":"assistant","usage":{"input":0}}}
 {"type":"message","id":"short","timestamp":"2026-09-01T12:00:00Z","message":{"role":"assistant","timestamp":1790000000000,"duration":123.5,"provider":"proxy","model":"vendor/qfmodel","usage":{"input":2,"output":3,"cacheRead":5,"cacheWrite":7}}}
+"#;
+        let appended = r#"
 {"type":"message","id":"child","message":{"role":"toolResult","details":{"usage":{"input":99}}}}
 {"type":"model_usage","id":"short","timestamp":"2026-09-01T12:00:01Z","duration":100,"model":"sn-gfmodel-1017-512k","usage":{"input":11}}
 {"type":"model_usage","timestamp":"2026-09-01T12:00:02Z","duration":3600001,"usage":{"input":13}}
 "#;
-        let parsed = parse_transcript(jsonl.as_bytes(), None)?;
+        let path = Path::new("test.jsonl");
+        let mut parsed = ParsedFile::default();
+        let mut state = ParserState::default();
+        resume(&mut initial.as_bytes(), path, &mut parsed, &mut state)?;
+        resume(&mut appended.as_bytes(), path, &mut parsed, &mut state)?;
         let [
             (assistant_key, assistant),
             (background_key, background),
@@ -150,6 +240,8 @@ mod tests {
         assert_eq!(assistant.model_display, "Qwen3.8-Flash");
         assert_eq!(assistant.model_resolved, "qwen3.8-flash");
         assert_eq!(background.metadata.duration_ms, Some(100));
+        assert_eq!(background.session.as_deref(), Some("s"));
+        assert_eq!(background.workspace_key, "/work");
         assert_eq!(background.model_resolved, "glm-5.3-flash");
         assert_eq!(background.model_display, "sn-gfmodel-1017-512k");
         assert_eq!(anonymous.native_id, None);
@@ -158,6 +250,51 @@ mod tests {
             Some(Signature::Native("|2026-09-01T12:00:02Z".to_owned()))
         );
         assert_eq!(anonymous.metadata.latency_ms, None);
+        Ok(())
+    }
+
+    #[test]
+    fn fixed_title_slot_survives_restart_but_conflicting_headers_invalidate_the_session()
+    -> Result<()> {
+        let path = Path::new("filename.jsonl");
+        let mut parsed = ParsedFile::default();
+        let mut state = ParserState::default();
+        let slot = "{\"type\":\"title\",\"title\":\" Title slot \",\"pad\":\"   \"}\n";
+        resume(&mut slot.as_bytes(), path, &mut parsed, &mut state)?;
+        assert!(parsed.session.is_none());
+
+        let checkpoint = serde_json::to_vec(&(parsed, state))?;
+        let (mut parsed, mut state) = serde_json::from_slice(&checkpoint)?;
+        let metadata = r#"
+{"type":"session","id":"native","timestamp":100,"cwd":"/work"}
+{"type":"message","message":{"role":"user","timestamp":200,"content":"Private prompt"}}
+{"type":"title","title":"Out-of-slot title"}
+"#;
+        resume(&mut metadata.as_bytes(), path, &mut parsed, &mut state)?;
+        let session = parsed
+            .session
+            .as_ref()
+            .expect("header identifies the session");
+        assert_eq!(session.id, "native");
+        assert_eq!(session.workspace.key, "/work");
+        assert_eq!(session.title.as_deref(), Some("Title slot"));
+        assert_eq!(session.created_at, Some(100));
+        assert_eq!(session.updated_at, Some(200));
+        assert_eq!(parsed.records, []);
+
+        let conflict = r#"{"type":"session","id":"other","cwd":"/other"}"#;
+        resume(&mut conflict.as_bytes(), path, &mut parsed, &mut state)?;
+        assert!(parsed.session.is_none());
+        let checkpoint = serde_json::to_vec(&(parsed, state))?;
+        let (mut parsed, mut state) = serde_json::from_slice(&checkpoint)?;
+        let appended = r#"
+{"type":"session","id":"native","cwd":"/work"}
+{"type":"model_usage","id":"call","timestamp":300,"usage":{"input":2}}
+"#;
+        resume(&mut appended.as_bytes(), path, &mut parsed, &mut state)?;
+        assert!(parsed.session.is_none());
+        assert_eq!(parsed.records[0].1.session.as_deref(), Some("native"));
+        assert_eq!(parsed.records[0].1.tokens.input_other, 2);
         Ok(())
     }
 }

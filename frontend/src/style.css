@@ -1,74 +1,20 @@
-﻿:root {
-  line-height: 1.5;
+﻿/* App-level polish layered on top of web/src/styles.css */
+
+html,
+body,
+#root {
+  min-height: 100%;
 }
 
-main {
-  max-width: 64rem;
-  margin: 2.5rem auto;
-  padding-inline: 1rem;
-}
-
-h1 {
-  font-size: 1.5rem;
-  margin: 0 0 1.25rem;
-}
-
-dl {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 0.75rem 1.5rem;
-  margin: 0;
-}
-
-dt {
-  font-weight: 600;
-}
-
-dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.usage-controls {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-}
-
-.usage-select {
-  display: inline-flex;
-  gap: 0.4rem;
-  align-items: center;
-  max-inline-size: 100%;
-}
-
-.usage-select > button {
-  min-inline-size: 0;
-}
-
-.usage-totals {
-  margin-block: 1rem;
-}
-
-.usage-table {
-  width: 100%;
-  margin-block: 1rem;
-  table-layout: fixed;
-  border-collapse: collapse;
+.num {
   font-variant-numeric: tabular-nums;
 }
 
-.usage-table :is(caption, th, td) {
-  padding: 0.45rem 0.6rem;
-  text-align: start;
-  overflow-wrap: anywhere;
+input[type="date"]::-webkit-calendar-picker-indicator {
+  opacity: 0.65;
+  cursor: pointer;
 }
 
-.usage-table caption {
-  font-weight: 600;
-}
-
-.usage-table :is(th, td) {
-  border-block-end: 0.0625rem solid color-mix(in srgb, currentColor 20%, transparent);
+html:not(.light) input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.85);
 }

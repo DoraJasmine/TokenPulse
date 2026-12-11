@@ -1,0 +1,285 @@
+import { useCallback, useEffect, useState } from "react";
+import type {
+  EventConnectionState,
+  ExtensionsInventory,
+  HealthResponse,
+  RecordsPageResponse,
+  SavePricingPayload,
+  SessionListResponse,
+  SessionPreviewResponse,
+  SettingsResponse,
+  ThemeMode,
+  UsageFilterParams,
+  UsageMeta,
+  UsageQueryResponse,
+} from "../types";
+
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, init);
+  if (!response.ok) {
+    let code = `HTTP ${response.status}`;
+    try {
+      const body = (await response.json()) as { error?: string };
+      if (body?.error) code = body.error;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(code);
+  }
+  return (await response.json()) as T;
+}
+
+export function buildUsageSearchParams(filter: UsageFilterParams): URLSearchParams {
+  const params = new URLSearchParams();
+  if (filter.day) {
+    params.set("day", filter.day);
+  } else if (filter.range === "custom") {
+    if (filter.from != null) {
+      params.set("from", String(Math.floor(filter.from)));
+      if (filter.to != null) params.set("to", String(Math.floor(filter.to)));
+    } else {
+      if (filter.start) params.set("start", filter.start);
+      if (filter.end) params.set("end", filter.end);
+    }
+  } else {
+    params.set("range", filter.range);
+  }
+  if (filter.tool && filter.tool !== "all") params.set("tool", filter.tool);
+  if (filter.model && filter.model !== "all") params.set("model", filter.model);
+  if (filter.workspace && filter.workspace !== "all") params.set("workspace", filter.workspace);
+  return params;
+}
+
+export function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
+  return fetchJson<HealthResponse>("/api/health", { signal });
+}
+
+export function fetchUsageMeta(signal?: AbortSignal): Promise<UsageMeta> {
+  return fetchJson<UsageMeta>("/api/usage/meta", { signal });
+}
+
+export function fetchUsageQuery(
+  filter: UsageFilterParams,
+  signal?: AbortSignal,
+): Promise<UsageQueryResponse> {
+  const params = buildUsageSearchParams(filter);
+  return fetchJson<UsageQueryResponse>(`/api/usage/query?${params.toString()}`, { signal });
+}
+
+export function fetchUsageRecords(
+  filter: UsageFilterParams,
+  options: { limit: number; after?: string; offset?: number; signal?: AbortSignal },
+): Promise<RecordsPageResponse> {
+  const params = buildUsageSearchParams(filter);
+  params.set("limit", String(options.limit));
+  if (options.after) {
+    params.set("after", options.after);
+  } else if (options.offset && options.offset > 0) {
+    params.set("offset", String(options.offset));
+  }
+  return fetchJson<RecordsPageResponse>(`/api/usage/records?${params.toString()}`, {
+    signal: options.signal,
+  });
+}
+
+export function triggerUsageRefresh(): Promise<{ ok: boolean; queued: boolean }> {
+  return fetchJson<{ ok: boolean; queued: boolean }>("/api/usage/refresh", { method: "POST" });
+}
+
+export function fetchSessions(
+  params: {
+    tool?: string;
+    workspace?: string;
+    archived?: boolean;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  },
+  signal?: AbortSignal,
+): Promise<SessionListResponse> {
+  const sp = new URLSearchParams();
+  if (params.tool && params.tool !== "all") sp.set("tool", params.tool);
+  if (params.workspace && params.workspace !== "all") sp.set("workspace", params.workspace);
+  if (typeof params.archived === "boolean") sp.set("archived", String(params.archived));
+  if (params.q && params.q.trim()) sp.set("q", params.q.trim());
+  if (params.limit) sp.set("limit", String(params.limit));
+  if (params.offset && params.offset > 0) sp.set("offset", String(params.offset));
+  return fetchJson<SessionListResponse>(`/api/sessions?${sp.toString()}`, { signal });
+}
+
+export function fetchSettings(signal?: AbortSignal): Promise<SettingsResponse> {
+  return fetchJson<SettingsResponse>("/api/settings", { signal });
+}
+
+export function savePricingSettings(
+  payload: SavePricingPayload,
+): Promise<{ ok: boolean; fxRate: number; customPrices: SavePricingPayload["customPrices"] }> {
+  return fetchJson("/api/settings/pricing", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function saveUiSettings(payload: {
+  hiddenTools: string[];
+  workspaceAliases: Record<string, string>;
+}): Promise<{ ok: boolean; hiddenTools: string[]; workspaceAliases: Record<string, string> }> {
+  return fetchJson("/api/settings/ui", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchWorkspaceAliases(
+  signal?: AbortSignal,
+): Promise<{ aliases: Record<string, string> }> {
+  return fetchJson("/api/workspace-aliases", { signal });
+}
+
+export function saveWorkspaceAliases(
+  aliases: Record<string, string>,
+): Promise<{ ok: boolean; workspaceAliases: Record<string, string> }> {
+  return fetchJson("/api/workspace-aliases", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(aliases),
+  });
+}
+
+export function fetchSessionPreview(
+  tool: string,
+  sessionId: string,
+  limit = 80,
+  signal?: AbortSignal,
+): Promise<SessionPreviewResponse> {
+  const sp = new URLSearchParams({ tool, sessionId, limit: String(limit) });
+  return fetchJson<SessionPreviewResponse>(`/api/sessions/preview?${sp.toString()}`, { signal });
+}
+
+export function fetchExtensions(signal?: AbortSignal): Promise<ExtensionsInventory> {
+  return fetchJson<ExtensionsInventory>("/api/extensions", { signal });
+}
+
+/** Resolve effective `tool` query param respecting hiddenTools when user selected "all" (or empty multi-select). */
+export function resolveVisibleToolFilter(
+  selectedTools: string | string[],
+  meta: UsageMeta | null,
+): string | undefined {
+  if (Array.isArray(selectedTools)) {
+    if (selectedTools.length > 0) return selectedTools.join(",");
+  } else if (selectedTools && selectedTools !== "all") {
+    return selectedTools;
+  }
+  const hidden = new Set(meta?.hiddenTools ?? []);
+  if (hidden.size === 0 || !meta?.tools?.length) return undefined;
+  const visible = meta.tools.map((t) => t.id).filter((id) => !hidden.has(id));
+  return visible.length > 0 ? visible.join(",") : "__hidden__";
+}
+
+export function useLiveEvents(): {
+  health: { status: "checking" } | { status: "ready"; pid: number } | { status: "unavailable" };
+  eventState: EventConnectionState;
+  revision: string;
+} {
+  const [health, setHealth] = useState<
+    { status: "checking" } | { status: "ready"; pid: number } | { status: "unavailable" }
+  >({ status: "checking" });
+  const [eventState, setEventState] = useState<EventConnectionState>("connecting");
+  const [revision, setRevision] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchHealth(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted && data.ok) {
+          setHealth({ status: "ready", pid: data.pid });
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setHealth({ status: "unavailable" });
+        }
+      });
+
+    const stream = new EventSource("/api/events");
+    const applyRevision = (event: MessageEvent<string>) => {
+      try {
+        const payload = JSON.parse(event.data) as { revision?: unknown };
+        if (typeof payload.revision === "string") {
+          setRevision(payload.revision);
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    stream.addEventListener("hello", (event) => {
+      setEventState("connected");
+      applyRevision(event as MessageEvent<string>);
+    });
+    stream.addEventListener("usage-updated", (event) => {
+      setEventState("connected");
+      applyRevision(event as MessageEvent<string>);
+    });
+    stream.addEventListener("error", () => {
+      setEventState("reconnecting");
+    });
+
+    return () => {
+      controller.abort();
+      stream.close();
+    };
+  }, []);
+
+  return { health, eventState, revision };
+}
+
+function isLightMode(mode: ThemeMode): boolean {
+  if (mode === "light") return true;
+  if (mode === "system" && typeof window !== "undefined") {
+    return window.matchMedia("(prefers-color-scheme: light)").matches;
+  }
+  return false;
+}
+
+export function useTheme(): { theme: ThemeMode; cycleTheme: () => void } {
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      const saved = localStorage.getItem("dm_theme");
+      if (saved === "dark" || saved === "light" || saved === "system") return saved;
+    } catch {
+      /* ignore */
+    }
+    return "dark";
+  });
+
+  const apply = useCallback((mode: ThemeMode) => {
+    if (typeof document !== "undefined") {
+      document.documentElement.classList.toggle("light", isLightMode(mode));
+    }
+  }, []);
+
+  useEffect(() => {
+    apply(theme);
+    if (theme !== "system" || typeof window === "undefined") return undefined;
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const listener = () => apply("system");
+    mq.addEventListener("change", listener);
+    return () => mq.removeEventListener("change", listener);
+  }, [theme, apply]);
+
+  const cycleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next: ThemeMode = prev === "dark" ? "light" : prev === "light" ? "system" : "dark";
+      try {
+        localStorage.setItem("dm_theme", next);
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
+
+  return { theme, cycleTheme };
+}

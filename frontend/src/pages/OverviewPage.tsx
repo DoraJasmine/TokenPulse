@@ -1,0 +1,631 @@
+import { useEffect, useMemo, useState } from "react";
+import type {
+  Currency,
+  MetricMode,
+  ModelRow,
+  RangePreset,
+  UsageFilterParams,
+  UsageMeta,
+  UsageQueryResponse,
+} from "../types";
+import { fetchUsageQuery, resolveVisibleToolFilter } from "../lib/api";
+import {
+  computeCacheHitRate,
+  fmtInt,
+  fmtMoney,
+  fmtPct,
+  fmtTokensCompact,
+  toolColor,
+} from "../lib/format";
+import {
+  RANGE_OPTIONS,
+  SegmentedTabs,
+} from "../components/SegmentedControl";
+import { FilterDropdown } from "../components/FilterDropdown";
+import { ProviderMark } from "../components/ProviderMark";
+import { ModelMark } from "../components/ModelMark";
+import { TokenShareBar } from "../components/TokenShareBar";
+import { TrendAreaChart } from "../components/TrendAreaChart";
+import { ModelDetailModal } from "../components/ModelDetailModal";
+
+interface OverviewPageProps {
+  meta: UsageMeta | null;
+  currency: Currency;
+  fxRate: number;
+  revision: string;
+  onInspectRequests: (patch: Partial<UsageFilterParams>) => void;
+  onOpenInsightsDay: (date: string) => void;
+}
+
+const METRIC_OPTIONS: { value: MetricMode; label: string }[] = [
+  { value: "tokens", label: "Token" },
+  { value: "cost", label: "费用" },
+];
+
+const DETAIL_OPTIONS: { value: "models" | "daily"; label: string }[] = [
+  { value: "models", label: "按模型" },
+  { value: "daily", label: "按天" },
+];
+
+const EMPTY_TOTALS = {
+  requests: 0,
+  totalTokens: 0,
+  credits: 0,
+  inputOther: 0,
+  output: 0,
+  inputCacheRead: 0,
+  inputCacheCreation: 0,
+  costCny: 0,
+  cost: 0,
+  cacheSavedCny: 0,
+  cacheHitRate: 0,
+};
+
+function readSavedRange(): Exclude<RangePreset, "custom"> {
+  try {
+    const saved = localStorage.getItem("dm_range");
+    if (saved && RANGE_OPTIONS.some((o) => o.value === saved)) {
+      return saved as Exclude<RangePreset, "custom">;
+    }
+  } catch {
+    /* ignore */
+  }
+  return "30d";
+}
+
+export function OverviewPage({
+  meta,
+  currency,
+  fxRate,
+  revision,
+  onInspectRequests,
+  onOpenInsightsDay,
+}: OverviewPageProps) {
+  const [range, setRangeState] = useState<Exclude<RangePreset, "custom">>(readSavedRange);
+  const [toolsSel, setToolsSel] = useState<string[]>([]);
+  const [metric, setMetric] = useState<MetricMode>("tokens");
+  const [detailTab, setDetailTab] = useState<"models" | "daily">("models");
+  const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
+  const [data, setData] = useState<UsageQueryResponse | null>(null);
+  const [facetTools, setFacetTools] = useState<UsageQueryResponse["tools"]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const setRange = (next: Exclude<RangePreset, "custom">) => {
+    setRangeState(next);
+    try {
+      localStorage.setItem("dm_range", next);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const effectiveTool = useMemo(() => resolveVisibleToolFilter(toolsSel, meta), [toolsSel, meta]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    fetchUsageQuery({ range, tool: effectiveTool }, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setData(res);
+          if (toolsSel.length === 0) setFacetTools(res.tools);
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : "加载用量数据失败");
+          setLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [range, effectiveTool, toolsSel.length, revision]);
+
+  useEffect(() => {
+    if (toolsSel.length === 0) return undefined;
+    const controller = new AbortController();
+    fetchUsageQuery({ range, tool: resolveVisibleToolFilter([], meta) }, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setFacetTools(res.tools);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => controller.abort();
+  }, [range, toolsSel.length, meta, revision]);
+
+  const toolOptions = useMemo(() => {
+    const hidden = new Set(meta?.hiddenTools ?? []);
+    const byId = new Map(facetTools.map((r) => [r.tool, r]));
+    return (meta?.tools ?? [])
+      .filter((item) => !hidden.has(item.id) || toolsSel.includes(item.id))
+      .map((item) => ({
+        value: item.id,
+        label: item.label,
+        icon: <ProviderMark tool={item.id} label={item.label} size={14} />,
+        tokens: byId.get(item.id)?.totalTokens,
+      }));
+  }, [meta, facetTools, toolsSel]);
+
+  const totals = data?.totals ?? EMPTY_TOTALS;
+  const cacheRate = computeCacheHitRate(totals);
+  const sessionTotal = useMemo(() => {
+    if (!meta?.sessions) return 0;
+    if (toolsSel.length > 0) {
+      return toolsSel.reduce((sum, id) => sum + (meta.sessions.byTool[id] ?? 0), 0);
+    }
+    return meta.sessions.total;
+  }, [meta, toolsSel]);
+
+  const sortedTools = useMemo(() => {
+    const rows = [...(data?.tools ?? [])];
+    rows.sort((a, b) =>
+      metric === "cost" ? b.costCny - a.costCny : b.totalTokens - a.totalTokens,
+    );
+    return rows;
+  }, [data, metric]);
+
+  const heroTotalVal = metric === "cost" ? totals.costCny : totals.totalTokens;
+
+  const isHourly = range === "today" || range === "24h";
+  const chartBundle = useMemo(() => {
+    if (isHourly && data?.hourlyByTool && data.hourlyByTool.labels.length > 0) {
+      return {
+        labels: data.hourlyByTool.labels,
+        rawDates: undefined,
+        series: data.hourlyByTool.series,
+        clickable: false,
+      };
+    }
+    const bundle = data?.dailyByTool;
+    const rawDates = bundle?.dates ?? [];
+    return {
+      labels: rawDates.map((d) => d.slice(5)),
+      rawDates,
+      series: bundle?.series ?? [],
+      clickable: true,
+    };
+  }, [isHourly, data]);
+
+  const sortedModels = useMemo(() => {
+    const rows = [...(data?.models ?? [])];
+    rows.sort((a, b) =>
+      metric === "cost" ? b.costCny - a.costCny : b.totalTokens - a.totalTokens,
+    );
+    return rows;
+  }, [data, metric]);
+
+  const maxModelVal = useMemo(() => {
+    const first = sortedModels[0];
+    if (!first) return 1;
+    return Math.max(1, metric === "cost" ? first.costCny : first.totalTokens);
+  }, [sortedModels, metric]);
+
+  const sortedDaily = useMemo(() => {
+    return [...(data?.daily ?? [])].sort((a, b) => b.date.localeCompare(a.date));
+  }, [data]);
+
+  const inputTotal = totals.inputOther + totals.inputCacheRead + totals.inputCacheCreation;
+
+  return (
+    <div className="space-y-4">
+      {/* Controls bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <FilterDropdown
+            allLabel="全部工具"
+            ariaLabel="筛选工具"
+            triggerClassName="w-[168px]"
+            value={toolsSel}
+            onChange={setToolsSel}
+            options={toolOptions}
+          />
+          <SegmentedTabs value={range} onChange={setRange} options={RANGE_OPTIONS} />
+        </div>
+        <SegmentedTabs value={metric} onChange={setMetric} options={METRIC_OPTIONS} />
+      </div>
+
+      {error ? (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+          查询失败：{error}
+        </div>
+      ) : null}
+
+      {/* Hero + Trend chart */}
+      <div className="grid gap-4 lg:grid-cols-[minmax(280px,34%)_minmax(0,1fr)]">
+        <section className="flex flex-col justify-between rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="t-label">
+                {metric === "cost" ? "预估总费用" : "Token 总消耗"}
+              </span>
+              <span className="t-caption">
+                {toolsSel.length === 0
+                  ? "全工具聚合"
+                  : toolsSel.length === 1
+                    ? toolOptions.find((o) => o.value === toolsSel[0])?.label ?? toolsSel[0]
+                    : `已选 ${toolsSel.length} 个工具`}
+              </span>
+            </div>
+
+            {loading && !data ? (
+              <div className="mt-3 space-y-2">
+                <div className="skeleton h-9 w-40" />
+                <div className="skeleton h-4 w-52" />
+              </div>
+            ) : (
+              <>
+                <div className="mt-2 text-3xl font-semibold tracking-tight text-foreground num">
+                  {metric === "cost"
+                    ? fmtMoney(totals.costCny, currency, fxRate)
+                    : fmtTokensCompact(totals.totalTokens)}
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground num">
+                  <span>
+                    {metric === "cost"
+                      ? `${fmtTokensCompact(totals.totalTokens)} Token`
+                      : fmtMoney(totals.costCny, currency, fxRate)}
+                  </span>
+                  <span>·</span>
+                  <span>{fmtInt(totals.requests)} 请求</span>
+                  {sessionTotal > 0 ? (
+                    <>
+                      <span>·</span>
+                      <span>{fmtInt(sessionTotal)} 会话</span>
+                    </>
+                  ) : null}
+                  {totals.credits > 0 ? (
+                    <>
+                      <span>·</span>
+                      <span>{totals.credits.toFixed(1)} Credits</span>
+                    </>
+                  ) : null}
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="mt-4 border-t border-border/60 pt-3">
+            <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
+              <span>工具排行</span>
+              <span>点击筛选单个工具</span>
+            </div>
+            {loading && !data ? (
+              <div className="space-y-2.5">
+                <div className="skeleton h-8 w-full" />
+                <div className="skeleton h-8 w-full" />
+                <div className="skeleton h-8 w-full" />
+              </div>
+            ) : sortedTools.length === 0 ? (
+              <div className="py-6 text-center text-xs text-muted-foreground">
+                当前时间范围暂无用量记录
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {sortedTools.map((row) => {
+                  const rowVal = metric === "cost" ? row.costCny : row.totalTokens;
+                  const ratio = heroTotalVal > 0 ? rowVal / heroTotalVal : 0;
+                  const active = toolsSel.length === 1 && toolsSel[0] === row.tool;
+                  const toolSessions = meta?.sessions?.byTool?.[row.tool] ?? 0;
+                  return (
+                    <button
+                      key={row.tool}
+                      type="button"
+                      onClick={() => setToolsSel(active ? [] : [row.tool])}
+                      className={`group block w-full rounded-md px-2 py-1.5 text-left transition-colors ${
+                        active ? "bg-primary/12 ring-1 ring-primary/40" : "hover:bg-secondary/60"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="flex min-w-0 items-center gap-2 font-medium text-foreground">
+                          <ProviderMark tool={row.tool} label={row.label} size={16} />
+                          <span className="truncate">{row.label}</span>
+                        </span>
+                        <span className="num shrink-0 font-medium text-foreground">
+                          {metric === "cost"
+                            ? fmtMoney(row.costCny, currency, fxRate)
+                            : fmtTokensCompact(row.totalTokens)}
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-secondary/80">
+                        <div
+                          className="h-full rounded-full transition-all duration-300"
+                          style={{
+                            width: `${Math.max(ratio * 100, rowVal > 0 ? 1.5 : 0)}%`,
+                            backgroundColor: toolColor(row.tool),
+                          }}
+                        />
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[11px] text-muted-foreground num">
+                        <span>
+                          {fmtPct(ratio)} · {fmtInt(row.requests)} 请求
+                          {toolSessions > 0 ? ` · ${fmtInt(toolSessions)} 会话` : ""}
+                        </span>
+                        <span>缓存 {fmtPct(computeCacheHitRate(row))}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section className="rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div>
+              <h2 className="t-label">用量趋势</h2>
+              <p className="t-caption">
+                {isHourly ? "按小时分布（按工具拆解）" : "按日分布（按工具拆解，点击日期下钻）"}
+              </p>
+            </div>
+          </div>
+          <TrendAreaChart
+            labels={chartBundle.labels}
+            rawDates={chartBundle.rawDates}
+            series={chartBundle.series}
+            metric={metric}
+            currency={currency}
+            fxRate={fxRate}
+            height={264}
+            loading={loading && !data}
+            onPointClick={
+              chartBundle.clickable
+                ? (_idx, rawDate) => {
+                    if (rawDate) onOpenInsightsDay(rawDate);
+                  }
+                : undefined
+            }
+          />
+        </section>
+      </div>
+
+      {/* 5-KPI strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        <KpiCard
+          label="总 Token"
+          value={fmtTokensCompact(totals.totalTokens)}
+          sub={`${fmtInt(totals.totalTokens)} 精确值`}
+          loading={loading && !data}
+        />
+        <KpiCard
+          label="缓存读取"
+          value={fmtTokensCompact(totals.inputCacheRead)}
+          sub={`占总输入 ${fmtPct(inputTotal > 0 ? totals.inputCacheRead / inputTotal : 0)}`}
+          accent="var(--token-cache-read)"
+          loading={loading && !data}
+        />
+        <KpiCard
+          label="新增输入"
+          value={fmtTokensCompact(totals.inputOther)}
+          sub={`缓存写入 ${fmtTokensCompact(totals.inputCacheCreation)}`}
+          accent="var(--token-input)"
+          loading={loading && !data}
+        />
+        <KpiCard
+          label="模型输出"
+          value={fmtTokensCompact(totals.output)}
+          sub={`占总消耗 ${fmtPct(totals.totalTokens > 0 ? totals.output / totals.totalTokens : 0)}`}
+          accent="var(--token-output)"
+          loading={loading && !data}
+        />
+        <KpiCard
+          label="缓存节省"
+          value={fmtMoney(totals.cacheSavedCny, currency, fxRate)}
+          sub={`缓存命中率 ${fmtPct(cacheRate)}`}
+          accent="var(--token-cache-write)"
+          loading={loading && !data}
+        />
+      </div>
+
+      {/* Token composition bar */}
+      <TokenShareBar totals={totals} />
+
+      {/* Bottom breakdown table */}
+      <section className="rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <h2 className="t-label">明细排行</h2>
+            <span className="t-caption num">
+              {detailTab === "models"
+                ? `${sortedModels.length} 个模型`
+                : `${sortedDaily.length} 个活跃日`}
+            </span>
+          </div>
+          <SegmentedTabs value={detailTab} onChange={setDetailTab} options={DETAIL_OPTIONS} />
+        </div>
+
+        {detailTab === "models" ? (
+          sortedModels.length === 0 ? (
+            <div className="py-10 text-center text-xs text-muted-foreground">暂无模型消耗记录</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
+                    <th className="w-8 py-2 pr-2 font-medium">#</th>
+                    <th className="py-2 pr-4 font-medium">模型</th>
+                    <th className="py-2 px-3 font-medium">使用工具</th>
+                    <th className="py-2 px-3 text-right font-medium">请求数</th>
+                    <th className="py-2 px-3 text-right font-medium">缓存命中</th>
+                    <th className="py-2 px-3 text-right font-medium">Token</th>
+                    <th className="py-2 pl-3 text-right font-medium">预估费用</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/45">
+                  {sortedModels.map((m, idx) => {
+                    const barRatio =
+                      (metric === "cost" ? m.costCny : m.totalTokens) / maxModelVal;
+                    const costShare = totals.costCny > 0 ? m.costCny / totals.costCny : 0;
+                    return (
+                      <tr
+                        key={m.model}
+                        onClick={() => setSelectedModel(m)}
+                        className="cursor-pointer transition-colors hover:bg-secondary/50"
+                        title="点击查看该模型详情与趋势"
+                      >
+                        <td className="py-2.5 pr-2 text-muted-foreground num">{idx + 1}</td>
+                        <td className="py-2.5 pr-4">
+                          <div className="flex items-center gap-2">
+                            <ModelMark model={m.model} label={m.modelDisplay} size={15} />
+                            <span className="font-medium text-foreground" title={m.model}>
+                              {m.modelDisplay || m.model}
+                            </span>
+                          </div>
+                          <div className="mt-1 h-1 w-40 max-w-full overflow-hidden rounded-full bg-secondary/80">
+                            <div
+                              className="h-full rounded-full bg-primary/75"
+                              style={{ width: `${Math.max(barRatio * 100, 1.5)}%` }}
+                            />
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <span className="inline-flex items-center gap-1.5">
+                            {(m.tools ?? []).map((t) => (
+                              <ProviderMark key={t} tool={t} size={15} />
+                            ))}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-muted-foreground num">
+                          {fmtInt(m.requests)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-muted-foreground num">
+                          {fmtPct(computeCacheHitRate(m))}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-medium text-foreground num">
+                          {fmtTokensCompact(m.totalTokens)}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right num">
+                          <span className="font-medium text-foreground">
+                            {fmtMoney(m.costCny, currency, fxRate)}
+                          </span>
+                          <span className="ml-1.5 text-[11px] text-muted-foreground">
+                            {fmtPct(costShare)}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : sortedDaily.length === 0 ? (
+          <div className="py-10 text-center text-xs text-muted-foreground">暂无按日统计记录</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
+                  <th className="py-2 pr-4 font-medium">日期</th>
+                  <th className="py-2 px-3 text-right font-medium">请求数</th>
+                  <th className="py-2 px-3 text-right font-medium">新增输入</th>
+                  <th className="py-2 px-3 text-right font-medium">缓存读取</th>
+                  <th className="py-2 px-3 text-right font-medium">输出</th>
+                  <th className="py-2 px-3 text-right font-medium">缓存命中</th>
+                  <th className="py-2 px-3 text-right font-medium">总 Token</th>
+                  <th className="py-2 pl-3 text-right font-medium">预估费用</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/45">
+                {sortedDaily.map((d) => (
+                  <tr
+                    key={d.date}
+                    onClick={() =>
+                      onInspectRequests({
+                        range: "custom",
+                        day: d.date,
+                        tool: toolsSel.length > 0 ? toolsSel.join(",") : undefined,
+                      })
+                    }
+                    className="cursor-pointer transition-colors hover:bg-secondary/50"
+                    title="点击查看当日请求明细"
+                  >
+                    <td className="py-2.5 pr-4 font-medium text-foreground num">{d.date}</td>
+                    <td className="py-2.5 px-3 text-right text-muted-foreground num">
+                      {fmtInt(d.requests)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right text-muted-foreground num">
+                      {fmtTokensCompact(d.inputOther)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right text-muted-foreground num">
+                      {fmtTokensCompact(d.inputCacheRead)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right text-muted-foreground num">
+                      {fmtTokensCompact(d.output)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right text-muted-foreground num">
+                      {fmtPct(computeCacheHitRate(d))}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-medium text-foreground num">
+                      {fmtTokensCompact(d.totalTokens)}
+                    </td>
+                    <td className="py-2.5 pl-3 text-right font-medium text-foreground num">
+                      {fmtMoney(d.costCny, currency, fxRate)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {selectedModel ? (
+        <ModelDetailModal
+          model={selectedModel}
+          baseFilter={{ range, tool: effectiveTool }}
+          currency={currency}
+          fxRate={fxRate}
+          onClose={() => setSelectedModel(null)}
+          onInspectRequests={() =>
+            onInspectRequests({
+              range,
+              day: undefined,
+              tool: toolsSel.length > 0 ? toolsSel.join(",") : undefined,
+              model: selectedModel.model,
+            })
+          }
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function KpiCard({
+  label,
+  value,
+  sub,
+  accent,
+  loading,
+}: {
+  label: string;
+  value: string;
+  sub: string;
+  accent?: string;
+  loading?: boolean;
+}) {
+  return (
+    <div className="rounded-lg border border-border/65 bg-card/75 px-3.5 py-3 shadow-card">
+      <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+        {accent ? (
+          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: accent }} />
+        ) : null}
+        <span>{label}</span>
+      </div>
+      {loading ? (
+        <div className="mt-2 space-y-1.5">
+          <div className="skeleton h-6 w-20" />
+          <div className="skeleton h-3 w-24" />
+        </div>
+      ) : (
+        <>
+          <div className="mt-1.5 text-lg font-semibold text-foreground num">{value}</div>
+          <div className="mt-0.5 truncate text-[11px] text-muted-foreground num">{sub}</div>
+        </>
+      )}
+    </div>
+  );
+}

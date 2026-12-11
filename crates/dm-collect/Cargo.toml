@@ -16,7 +16,6 @@ rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
-walkdir = "2"
 zstd = "0.13"
 
 [lints]

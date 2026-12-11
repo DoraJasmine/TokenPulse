@@ -1,9 +1,15 @@
-﻿use std::collections::BTreeMap;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use anyhow::Result;
-use dm_core::{CheckpointUpdate, PriceSettings, Record, RecordMetadata, Tokens, Tool};
+use dm_core::{
+    CheckpointUpdate, IndexedSession, PriceSettings, Record, RecordMetadata, SessionKey, Tokens,
+    Tool, ToolEvent, UsageRow, Workspace,
+};
 
-use super::{APPLICATION_ID, Filter, MIGRATIONS, SCHEMA_V1, Writer};
+use super::{
+    APPLICATION_ID, Filter, MIGRATIONS, Reader, RecordCursor, RecordPage, SCHEMA_V1, Writer,
+};
 use rusqlite::Connection;
 
 fn request(time: i64, input_other: i64) -> Record {
@@ -31,6 +37,138 @@ fn request(time: i64, input_other: i64) -> Record {
     }
 }
 
+fn usage_row(key: &[u8], record: Record) -> UsageRow {
+    UsageRow {
+        key: key.to_vec(),
+        record,
+        session_key: None,
+    }
+}
+
+fn indexed(scope: &[u8], id: &str) -> IndexedSession {
+    IndexedSession {
+        key: SessionKey {
+            scope: scope.to_vec(),
+            id: id.to_owned(),
+        },
+        workspace: Workspace::from_path(Some("/fixture/project")),
+        title: Some("Explicit title".into()),
+        created_at: Some(100),
+        updated_at: Some(200),
+        archived: false,
+    }
+}
+
+#[test]
+fn exact_session_scope_excludes_missing_identity_and_keeps_empty_sessions() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let mut sessions = [
+        indexed(b"root-a", "same"),
+        indexed(b"root-b", "same"),
+        indexed(b"root-a", "empty"),
+    ];
+    let mut first = request(200, 100);
+    first.session = Some("same".into());
+    let mut rows = [
+        usage_row(b"trusted", first.clone()),
+        usage_row(b"hint-only", first),
+    ];
+    rows[0].session_key = Some(Arc::new(sessions[0].key.clone()));
+    writer.sync(Tool::Codex, &rows, &[], &sessions, &checkpoint())?;
+
+    let items = reader.sessions(Tool::Codex)?;
+    assert_eq!(items.len(), 3);
+    for item in items {
+        let matched = item.session.key == sessions[0].key;
+        assert_eq!(item.requests, i64::from(matched));
+        assert_eq!(item.tokens.total(), if matched { 120 } else { 0 });
+    }
+
+    sessions[0].archived = true;
+    writer.sync(Tool::Codex, &rows, &[], &sessions, &checkpoint())?;
+    assert!(
+        reader
+            .sessions(Tool::Codex)?
+            .into_iter()
+            .any(|item| item.session.key == sessions[0].key
+                && item.session.archived
+                && item.requests == 1)
+    );
+    Ok(())
+}
+
+#[test]
+fn upgrading_v4_invalidates_only_session_source_checkpoints_without_removing_usage() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = Connection::open(temp.path().join("usage.sqlite3"))?;
+    for sql in &MIGRATIONS[..4] {
+        db.execute_batch(sql)?;
+    }
+    db.pragma_update(None, "application_id", APPLICATION_ID)?;
+    db.pragma_update(None, "user_version", 4)?;
+    db.execute_batch(
+        "INSERT INTO usage_records (tool,time,day,workspace_key,i,o,cr,cc,req,record_key)
+         VALUES ('codex',1,'2026-12-01','/fixture',10,20,0,0,1,x'01');
+         INSERT INTO scan_state (tool, identity) VALUES ('codex',x'01'),('zcode',x'01');",
+    )?;
+    drop(db);
+    let (writer, reader) = Writer::open(temp.path())?;
+    assert!(writer.checkpoint(Tool::Codex)?.is_none());
+    assert!(writer.checkpoint(Tool::Zcode)?.is_some());
+    assert_eq!(reader.sessions(Tool::Codex)?, []);
+    assert_eq!(
+        reader
+            .records(
+                &Filter::default(),
+                10,
+                RecordPage::Offset(0),
+                &PriceSettings::default(),
+            )?
+            .rows[0]
+            .total_tokens,
+        30
+    );
+    Ok(())
+}
+
+fn event(name: &str) -> ToolEvent {
+    ToolEvent {
+        name: name.into(),
+        day: "2026-12-01".into(),
+    }
+}
+
+fn stored_usage(
+    connection: &Connection,
+    tool: Tool,
+) -> rusqlite::Result<BTreeMap<Vec<u8>, (i64, i64)>> {
+    connection
+        .prepare("SELECT record_key, id, i FROM usage_records WHERE tool = ?")?
+        .query_map([tool.id()], |row| {
+            Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
+        })?
+        .collect()
+}
+
+fn stored_events(
+    connection: &Connection,
+    tool: Tool,
+) -> rusqlite::Result<BTreeMap<String, (i64, i64)>> {
+    connection
+        .prepare(
+            "SELECT name, rowid, count FROM event_counts WHERE tool = ? AND day = '2026-12-01'",
+        )?
+        .query_map([tool.id()], |row| {
+            Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
+        })?
+        .collect()
+}
+
+fn total_changes(connection: &Connection) -> rusqlite::Result<i64> {
+    connection.query_row("SELECT total_changes()", [], |row| row.get(0))
+}
+
 fn checkpoint() -> CheckpointUpdate {
     CheckpointUpdate {
         identity: b"source-v1".to_vec(),
@@ -55,24 +193,189 @@ fn upgrading_a_v1_database_preserves_rows_and_registers_the_cache_schema() -> Re
     )?;
     drop(connection);
 
+    let settings = PriceSettings::default();
+    let legacy = Reader::legacy(path)?;
+    let records = legacy.records(&Filter::default(), 10, RecordPage::Offset(0), &settings)?;
+    assert!(!records.rows[0].record.metadata.latency_approx);
+
     let (writer, reader) = Writer::open(temp.path())?;
     let version: usize = writer
         .connection
         .pragma_query_value(None, "user_version", |row| row.get(0))?;
     assert_eq!(version, MIGRATIONS.len());
     assert!(writer.checkpoint(Tool::Codex)?.is_none());
-    let records = reader.records(&Filter::default(), 10, 0, &PriceSettings::default())?;
+    let records = reader.records(&Filter::default(), 10, RecordPage::Offset(0), &settings)?;
     assert_eq!(records.total, 1);
     assert_eq!(records.rows[0].total_tokens, 20);
     Ok(())
 }
 
 #[test]
-fn failed_cache_write_rolls_back_the_usage_replacement() -> Result<()> {
+fn v4_rekeys_only_tools_with_a_committed_snapshot() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let connection = Connection::open(temp.path().join("usage.sqlite3"))?;
+    for sql in &MIGRATIONS[..3] {
+        connection.execute_batch(sql)?;
+    }
+    connection.pragma_update(None, "application_id", APPLICATION_ID)?;
+    connection.pragma_update(None, "user_version", 3)?;
+    connection.execute_batch(
+        "INSERT INTO usage_records (tool, time, day, workspace_key, i, o, cr, cc, req, latency_ms)
+         VALUES ('codex', 1, '2026-12-01', '/project', 10, 20, 0, 0, 1, 100),
+                ('claude-code', 1, '2026-12-01', '/project', 50, 20, 0, 0, 1, 300);
+         INSERT INTO event_counts (tool, day, name, count)
+         VALUES ('codex', '2026-12-01', 'invoke', 1), ('claude-code', '2026-12-01', 'invoke', 1);
+         INSERT INTO scan_state (tool, identity) VALUES ('codex', x'01'), ('claude-code', x'01');
+         INSERT INTO scan_files (tool, path, payload)
+         VALUES ('codex', x'01', x'02'), ('claude-code', x'01', x'02');",
+    )?;
+    drop(connection);
+
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    assert!(writer.checkpoint(Tool::Codex)?.is_none());
+    assert!(writer.checkpoint(Tool::ClaudeCode)?.is_none());
+    let cached_files: i64 =
+        writer
+            .connection
+            .query_row("SELECT count(*) FROM scan_files", [], |row| row.get(0))?;
+    assert_eq!(cached_files, 0);
+    let settings = PriceSettings::default();
+    let previous = reader.records(&Filter::default(), 10, RecordPage::Offset(0), &settings)?;
+    assert_eq!(previous.total, 2);
+    assert_eq!(previous.rows[0].record.metadata.latency_ms, Some(300));
+    assert!(!previous.rows[0].record.metadata.latency_approx);
+    assert_eq!(
+        stored_events(&writer.connection, Tool::Codex)?["invoke"].1,
+        1
+    );
+    let claude_events = stored_events(&writer.connection, Tool::ClaudeCode)?;
+
+    let rows = [usage_row(b"new-key", request(1, 100))];
+    assert!(writer.sync(Tool::Codex, &rows, &[], &[], &checkpoint())?);
+    let current = reader.records(&Filter::default(), 10, RecordPage::Offset(0), &settings)?;
+    assert_eq!(current.total, 2);
+    assert_eq!(current.rows[0].record.tool, Tool::Codex);
+    assert_eq!(current.rows[0].total_tokens, 120);
+    assert_eq!(current.rows[1].record.tool, Tool::ClaudeCode);
+    assert_eq!(current.rows[1].total_tokens, 70);
+    assert_eq!(
+        stored_usage(&writer.connection, Tool::Codex)?[b"new-key".as_slice()].1,
+        100
+    );
+    assert!(stored_events(&writer.connection, Tool::Codex)?.is_empty());
+    assert_eq!(
+        stored_events(&writer.connection, Tool::ClaudeCode)?,
+        claude_events
+    );
+    Ok(())
+}
+
+#[test]
+fn sync_only_writes_changed_usage_and_event_rows() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let (mut writer, reader) = Writer::open(temp.path())?;
     let original = checkpoint();
-    writer.replace(Tool::Codex, &[request(1, 100)], &[], &original)?;
+    let mut rows = [
+        usage_row(b"one", request(1, 100)),
+        usage_row(b"two", request(2, 200)),
+    ];
+    let mut events = [
+        event("same"),
+        event("duplicate"),
+        event("duplicate"),
+        event("old"),
+    ];
+    assert!(writer.sync(Tool::Codex, &rows, &events, &[], &original)?);
+    let usage_ids = stored_usage(&writer.connection, Tool::Codex)?;
+    let event_ids = stored_events(&writer.connection, Tool::Codex)?;
+    assert_eq!(event_ids["duplicate"].1, 2);
+
+    let mut delta = CheckpointUpdate {
+        identity: original.identity,
+        reset: false,
+        changed: BTreeMap::new(),
+        removed: Vec::new(),
+    };
+    rows.reverse();
+    events.reverse();
+    let before = total_changes(&writer.connection)?;
+    assert!(!writer.sync(Tool::Codex, &rows, &events, &[], &delta)?);
+    assert_eq!(total_changes(&writer.connection)?, before);
+
+    delta
+        .changed
+        .insert(b"one.jsonl".to_vec(), b"checkpoint only".to_vec());
+    assert!(!writer.sync(Tool::Codex, &rows, &events, &[], &delta)?);
+    assert_eq!(
+        writer
+            .checkpoint(Tool::Codex)?
+            .expect("committed cache")
+            .files,
+        delta.changed
+    );
+    delta.changed.clear();
+
+    let before = total_changes(&writer.connection)?;
+    rows[0].record.metadata.model_provider = Some("observed".into());
+    assert!(writer.sync(Tool::Codex, &rows, &events, &[], &delta)?);
+    // 1 updated usage row + 1 deleted rollup row + 1 inserted rollup row for that day.
+    assert_eq!(total_changes(&writer.connection)?, before + 3);
+    assert_eq!(stored_usage(&writer.connection, Tool::Codex)?, usage_ids);
+    let details = reader.records(
+        &Filter::default(),
+        10,
+        RecordPage::Offset(0),
+        &PriceSettings::default(),
+    )?;
+    assert_eq!(
+        details.rows[0].record.metadata.model_provider.as_deref(),
+        Some("observed")
+    );
+
+    let before = total_changes(&writer.connection)?;
+    let events = [event("same"), event("duplicate"), event("new")];
+    assert!(writer.sync(Tool::Codex, &rows, &events, &[], &delta)?);
+    assert_eq!(total_changes(&writer.connection)?, before + 3);
+    let saved_events = stored_events(&writer.connection, Tool::Codex)?;
+    assert_eq!(saved_events["same"], event_ids["same"]);
+    assert_eq!(saved_events["duplicate"], (event_ids["duplicate"].0, 1));
+    assert_eq!(saved_events["new"].1, 1);
+    assert!(!saved_events.contains_key("old"));
+
+    let before = total_changes(&writer.connection)?;
+    let [two, one] = rows;
+    let rows = [two, one, usage_row(b"three", request(3, 300))];
+    assert!(writer.sync(Tool::Codex, &rows, &events, &[], &delta)?);
+    // 1 inserted usage row + 1 deleted rollup row + 1 inserted rollup row for that day.
+    assert_eq!(total_changes(&writer.connection)?, before + 3);
+    let appended = stored_usage(&writer.connection, Tool::Codex)?;
+    assert_eq!(appended[b"three".as_slice()].1, 300);
+    for (key, previous) in &usage_ids {
+        assert_eq!(appended[key], *previous);
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_cache_write_rolls_back_usage_events_and_sessions() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let original = checkpoint();
+    let original_rows = [
+        usage_row(b"update", request(1, 100)),
+        usage_row(b"remove", request(2, 200)),
+    ];
+    let original_events = [event("old")];
+    let before = [indexed(b"root", "old")];
+    writer.sync(
+        Tool::Codex,
+        &original_rows,
+        &original_events,
+        &before,
+        &original,
+    )?;
+    let saved_usage = stored_usage(&writer.connection, Tool::Codex)?;
+    let saved_events = stored_events(&writer.connection, Tool::Codex)?;
     writer.connection.execute_batch(
         "CREATE TRIGGER fail_checkpoint BEFORE INSERT ON scan_files
          BEGIN SELECT RAISE(ABORT, 'injected cache write failure'); END;",
@@ -83,26 +386,49 @@ fn failed_cache_write_rolls_back_the_usage_replacement() -> Result<()> {
         removed: vec![b"one.jsonl".to_vec()],
         identity: original.identity.clone(),
     };
+    let rows = [
+        usage_row(b"update", request(1, 300)),
+        usage_row(b"insert", request(3, 400)),
+    ];
+    let events = [event("new")];
+    let after = [indexed(b"root", "new")];
     assert!(
         writer
-            .replace(Tool::Codex, &[request(2, 200)], &[], &delta)
+            .sync(Tool::Codex, &rows, &events, &after, &delta)
             .is_err()
     );
+    assert_eq!(reader.sessions(Tool::Codex)?[0].session, before[0]);
     let saved = writer.checkpoint(Tool::Codex)?.expect("original cache");
     assert_eq!(saved.files, original.changed);
+    assert_eq!(stored_usage(&writer.connection, Tool::Codex)?, saved_usage);
+    assert_eq!(
+        stored_events(&writer.connection, Tool::Codex)?,
+        saved_events
+    );
     let settings = PriceSettings::default();
     assert_eq!(
         reader
             .usage(&Filter::default(), &settings)?
             .totals
             .total_tokens,
-        120
+        340
     );
 
     writer
         .connection
         .execute_batch("DROP TRIGGER fail_checkpoint;")?;
-    writer.replace(Tool::Codex, &[request(2, 200)], &[], &delta)?;
+    assert!(writer.sync(Tool::Codex, &rows, &events, &after, &delta)?);
+    assert_eq!(reader.sessions(Tool::Codex)?[0].session, after[0]);
+    let committed = stored_usage(&writer.connection, Tool::Codex)?;
+    assert_eq!(
+        committed[b"update".as_slice()],
+        (saved_usage[b"update".as_slice()].0, 300)
+    );
+    assert_eq!(committed[b"insert".as_slice()].1, 400);
+    assert!(!committed.contains_key(b"remove".as_slice()));
+    let committed_events = stored_events(&writer.connection, Tool::Codex)?;
+    assert_eq!(committed_events["new"].1, 1);
+    assert!(!committed_events.contains_key("old"));
     assert_eq!(
         writer
             .checkpoint(Tool::Codex)?
@@ -115,7 +441,7 @@ fn failed_cache_write_rolls_back_the_usage_replacement() -> Result<()> {
             .usage(&Filter::default(), &settings)?
             .totals
             .total_tokens,
-        220
+        740
     );
     Ok(())
 }
@@ -125,11 +451,11 @@ fn aggregation_prices_standard_and_long_requests_separately() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let (mut writer, reader) = Writer::open(temp.path())?;
     let records = [
-        request(1, 150_000),
-        request(2, 150_000),
-        request(3, 300_000),
+        usage_row(b"one", request(1, 150_000)),
+        usage_row(b"two", request(2, 150_000)),
+        usage_row(b"three", request(3, 300_000)),
     ];
-    writer.replace(Tool::Codex, &records, &[], &checkpoint())?;
+    writer.sync(Tool::Codex, &records, &[], &[], &checkpoint())?;
     let settings = PriceSettings::default();
     let rates: Vec<String> = writer
         .connection
@@ -138,10 +464,74 @@ fn aggregation_prices_standard_and_long_requests_separately() -> Result<()> {
         .collect::<rusqlite::Result<_>>()?;
     assert_eq!(rates, ["std", "std", "long"]);
     let usage = reader.usage(&Filter::default(), &settings)?;
-    let detail = reader.records(&Filter::default(), 10, 0, &settings)?;
+    let detail = reader.records(&Filter::default(), 10, RecordPage::Offset(0), &settings)?;
     let detail_cost: f64 = detail.rows.iter().map(|row| row.quote.cost_cny).sum();
     assert!((usage.totals.cost_cny - detail_cost).abs() < 1e-9);
     assert_eq!(usage.totals.total_tokens, 600_060);
+    Ok(())
+}
+#[test]
+fn upgrading_v5_preserves_checkpoint_and_usage_groups() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = Connection::open(temp.path().join("usage.sqlite3"))?;
+    for sql in &MIGRATIONS[..5] {
+        db.execute_batch(sql)?;
+    }
+    db.pragma_update(None, "application_id", APPLICATION_ID)?;
+    db.pragma_update(None, "user_version", 5)?;
+    db.execute_batch(
+        "INSERT INTO scan_state (tool, identity) VALUES ('codex', x'01');
+         INSERT INTO scan_files (tool, path, payload) VALUES ('codex', x'02', x'03');
+         WITH fixture(time, day, name, rate, i, cc, cs, req, credits) AS (VALUES
+             (1, '2026-12-01', 'Zulu', 'std', 60, 10, 20, 2, 0.0),
+             (2, '2026-12-01', 'Zulu', 'std', 70, 40, NULL, 3, 0.0),
+             (3, '2026-12-01', 'Zulu', 'std', 80, 30, NULL, 0, 2.5),
+             (4, '2026-12-01', 'Zulu', NULL, 150000, 0, NULL, 1, 0.0),
+             (5, '2026-12-01', 'Zulu', NULL, 300000, 0, NULL, 2, 0.0),
+             (6, '2026-12-01', 'Alpha', 'std', 75, 0, NULL, 1, 0.0),
+             (0, '2026-12-01', 'Zulu', 'std', 1000, 0, NULL, 1, 0.0),
+             (7, '2026-11-30', 'Zulu', 'std', 1000, 0, NULL, 1, 0.0),
+             (8, '2026-12-01', 'Zulu', 'std', 1000, 0, NULL, 1, 0.0)
+         )
+         INSERT INTO usage_records
+             (tool, time, day, workspace_key, workspace_name, model, model_display, model_resolved,
+              rate_key, i, o, cr, cc, cs, req, credits, record_key)
+         SELECT 'codex', time, day, '/project', name, 'gpt-5.6', 'gpt-5.6', 'gpt-5.6',
+                rate, i, 20, 0, cc, cs, req, credits, CAST(time AS BLOB)
+         FROM fixture;",
+    )?;
+    drop(db);
+
+    let filter = Filter {
+        start: Some("2026-12-01".into()),
+        end: Some("2026-12-01".into()),
+        from: Some(1),
+        to: Some(8),
+        ..Filter::default()
+    };
+    let settings = PriceSettings::default();
+    let before = Reader::open(temp.path())?;
+    let detail = before.records(&filter, 10, RecordPage::Offset(0), &settings)?;
+    assert_eq!(detail.total, 6);
+    let detail_cost: f64 = detail.rows.iter().map(|row| row.quote.cost_cny).sum();
+    let check_summary = |reader: &Reader| -> Result<()> {
+        let usage = reader.usage(&filter, &settings)?;
+        assert_eq!(usage.totals.requests, 9);
+        assert_eq!(usage.totals.total_tokens, 450_485);
+        assert!((usage.totals.credits - 2.5).abs() < 1e-9);
+        assert!((usage.totals.cost_cny - detail_cost).abs() < 1e-9);
+        assert_eq!(usage.workspaces["/project"].0, "Alpha");
+        Ok(())
+    };
+    check_summary(&before)?;
+
+    let (writer, after) = Writer::open(temp.path())?;
+    let checkpoint = writer
+        .checkpoint(Tool::Codex)?
+        .expect("retained checkpoint");
+    assert_eq!(checkpoint.identity, [1]);
+    assert_eq!(checkpoint.files, BTreeMap::from([(vec![2], vec![3])]));
+    check_summary(&after)?;
     Ok(())
 }
 
@@ -154,14 +544,28 @@ fn metadata_round_trips_without_a_stored_price() -> Result<()> {
     row.metadata.device = Some("local".into());
     row.metadata.model_provider = Some("provider".into());
     row.metadata.latency_ms = Some(1100);
+    row.metadata.latency_approx = true;
     row.metadata.first_token_ms = Some(350);
     row.metadata.duration_ms = Some(750);
     row.metadata.ttft_approx = true;
     row.metadata.cost_estimated = true;
     row.metadata.credits = 2.5;
-    let cash_row = request(1, 100);
-    writer.replace(Tool::Codex, &[cash_row, row.clone()], &[], &checkpoint())?;
-    let page = reader.records(&Filter::default(), 10, 0, &PriceSettings::default())?;
+    writer.sync(
+        Tool::Codex,
+        &[
+            usage_row(b"cash", request(1, 100)),
+            usage_row(b"credit", row.clone()),
+        ],
+        &[],
+        &[],
+        &checkpoint(),
+    )?;
+    let page = reader.records(
+        &Filter::default(),
+        10,
+        RecordPage::Offset(0),
+        &PriceSettings::default(),
+    )?;
     assert_eq!(page.rows[0].record.metadata, row.metadata);
     assert_eq!(page.rows[0].record.native_id, row.native_id);
     assert!(page.rows[0].quote.cost_estimated);
@@ -170,5 +574,536 @@ fn metadata_round_trips_without_a_stored_price() -> Result<()> {
     assert!(page.rows[0].quote.cost_cny.abs() < f64::EPSILON);
     assert!(page.rows[1].quote.cost_cny > 0.0);
     assert!((usage.totals.cost_cny - page.rows[1].quote.cost_cny).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
+fn read_only_open_validates_the_ledger_without_migrating() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage.sqlite3");
+    assert!(Reader::open(temp.path()).is_err());
+    assert!(!path.exists());
+
+    let connection = Connection::open(path)?;
+    connection.execute_batch(SCHEMA_V1)?;
+    connection.pragma_update(None, "user_version", 1)?;
+    assert!(Reader::open(temp.path()).is_err());
+
+    connection.pragma_update(None, "application_id", APPLICATION_ID)?;
+    connection.execute(
+        "INSERT INTO usage_records (tool, time, day, workspace_key, i, o, cr, cc, req)
+         VALUES ('codex', 42, '2026-12-01', '/project', 16, 4, 0, 0, 1)",
+        [],
+    )?;
+    let reader = Reader::open(temp.path())?;
+    let usage = reader.usage(&Filter::default(), &PriceSettings::default())?;
+    assert_eq!(usage.totals.total_tokens, 20);
+    assert!(!temp.path().join("usage.lock").exists());
+    let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    assert_eq!(version, 1);
+
+    connection.pragma_update(None, "user_version", MIGRATIONS.len() + 1)?;
+    assert!(Reader::open(temp.path()).is_err());
+    connection.pragma_update(None, "user_version", 0)?;
+    assert!(Reader::open(temp.path()).is_err());
+    Ok(())
+}
+
+#[test]
+fn record_cursor_handles_equal_timestamps_newer_rows_and_a_deleted_anchor() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, _) = Writer::open(temp.path())?;
+    let reader = Reader::open(temp.path())?;
+    let mut outside = request(1, 99);
+    outside.workspace_key = "/outside".into();
+    let mut records = vec![
+        usage_row(b"lower", request(2, 20)),
+        usage_row(b"anchor", request(2, 30)),
+        usage_row(b"upper", request(2, 40)),
+        usage_row(b"older", request(1, 10)),
+        usage_row(b"outside", outside),
+    ];
+    writer.sync(Tool::Codex, &records, &[], &[], &checkpoint())?;
+
+    let filter = Filter {
+        workspace: vec!["/project".into()],
+        ..Filter::default()
+    };
+    let settings = PriceSettings::default();
+    let inputs = |page: &super::Page| {
+        page.rows
+            .iter()
+            .map(|row| row.record.tokens.input_other)
+            .collect::<Vec<_>>()
+    };
+    let first = reader.records(&filter, 2, RecordPage::Offset(0), &settings)?;
+    assert_eq!(inputs(&first), [40, 30]);
+    assert_eq!(first.total, 4);
+    let cursor = first.next_cursor.expect("two more matching records");
+    let cursor = cursor.to_string().parse::<RecordCursor>()?;
+
+    let offset = reader.records(&filter, 2, RecordPage::Offset(1), &settings)?;
+    assert_eq!(offset.offset, Some(1));
+    assert_eq!(inputs(&offset), [30, 20]);
+
+    records.remove(1);
+    records.extend([
+        usage_row(b"newer-tie", request(2, 50)),
+        usage_row(b"latest", request(3, 60)),
+    ]);
+    writer.sync(Tool::Codex, &records, &[], &[], &checkpoint())?;
+
+    let next = reader.records(&filter, 2, RecordPage::After(cursor), &settings)?;
+    assert_eq!(inputs(&next), [20, 10]);
+    assert_eq!(next.total, 5);
+    assert_eq!(next.offset, None);
+    assert_eq!(next.next_cursor, None);
+    Ok(())
+}
+
+#[test]
+fn record_cursor_rejects_malformed_pairs() {
+    for input in [
+        "",
+        "1",
+        "1:",
+        ":2",
+        "1:2:3",
+        "1.5:2",
+        "1: 2",
+        "9223372036854775808:2",
+    ] {
+        assert!(input.parse::<RecordCursor>().is_err(), "{input:?}");
+    }
+}
+
+#[test]
+fn daily_rollups_match_raw_records_across_updates_deletes_and_millisecond_bounds() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let mut raw_reader = reader.clone();
+    raw_reader.has_rollups = false;
+
+    let mut day1_a = request(1_000, 100);
+    day1_a.day = "2026-12-01".into();
+    let mut day1_b = request(2_000, 150);
+    day1_b.day = "2026-12-01".into();
+    day1_b.metadata.credits = 1.25;
+    let mut day2_a = request(10_000, 200);
+    day2_a.day = "2026-12-02".into();
+    let mut day2_b = request(20_000, 300);
+    day2_b.day = "2026-12-02".into();
+    day2_b.cache_creation_short = Some(50);
+    day2_b.cache_creation_long = Some(60);
+    day2_b.tokens.input_cache_creation = 100; // cs + cl > cc anomaly
+    let mut day3 = request(30_000, 400);
+    day3.day = "2026-12-03".into();
+
+    writer.sync(
+        Tool::Codex,
+        &[
+            usage_row(b"d1a", day1_a.clone()),
+            usage_row(b"d1b", day1_b.clone()),
+            usage_row(b"d2a", day2_a.clone()),
+            usage_row(b"d2b", day2_b.clone()),
+            usage_row(b"d3", day3.clone()),
+        ],
+        &[],
+        &[],
+        &checkpoint(),
+    )?;
+
+    let settings = PriceSettings::default();
+    let assert_parity = |filter: &Filter| -> Result<()> {
+        let rolled = reader.usage(filter, &settings)?;
+        let direct = raw_reader.usage(filter, &settings)?;
+        assert_eq!(rolled.totals.requests, direct.totals.requests);
+        assert_eq!(rolled.totals.total_tokens, direct.totals.total_tokens);
+        assert_eq!(rolled.totals.tokens, direct.totals.tokens);
+        assert!((rolled.totals.credits - direct.totals.credits).abs() < 1e-9);
+        assert!((rolled.totals.cost_cny - direct.totals.cost_cny).abs() < 1e-9);
+        assert_eq!(rolled.daily.len(), direct.daily.len());
+        assert_eq!(rolled.workspaces.len(), direct.workspaces.len());
+        Ok(())
+    };
+
+    assert_parity(&Filter::default())?;
+    assert_parity(&Filter {
+        start: Some("2026-12-01".into()),
+        end: Some("2026-12-03".into()),
+        to: Some(35_000),
+        ..Filter::default()
+    })?;
+    // Crosses day2 boundary while fully including day3 and excluding day1.
+    assert_parity(&Filter {
+        from: Some(15_000),
+        to: Some(35_000),
+        ..Filter::default()
+    })?;
+    // Crosses both day1 and day2.
+    assert_parity(&Filter {
+        from: Some(1_500),
+        to: Some(15_000),
+        ..Filter::default()
+    })?;
+
+    // Move d2a onto day3 and delete d1b; both old and new day rollups must stay exact.
+    day2_a.day = "2026-12-03".into();
+    day2_a.time = 35_000;
+    writer.sync(
+        Tool::Codex,
+        &[
+            usage_row(b"d1a", day1_a),
+            usage_row(b"d2a", day2_a),
+            usage_row(b"d2b", day2_b),
+            usage_row(b"d3", day3),
+        ],
+        &[],
+        &[],
+        &checkpoint(),
+    )?;
+    assert_parity(&Filter::default())?;
+    assert_parity(&Filter {
+        from: Some(15_000),
+        to: Some(32_000),
+        ..Filter::default()
+    })?;
+    Ok(())
+}
+
+#[test]
+fn upgrading_v6_backfills_daily_rollups_without_rescan() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = Connection::open(temp.path().join("usage.sqlite3"))?;
+    for sql in &MIGRATIONS[..6] {
+        db.execute_batch(sql)?;
+    }
+    db.pragma_update(None, "application_id", APPLICATION_ID)?;
+    db.pragma_update(None, "user_version", 6)?;
+    db.execute(
+        "INSERT INTO usage_records (tool,time,day,workspace_key,model,model_display,model_resolved,rate_key,i,o,cr,cc,req,record_key)
+         VALUES ('codex',1000,'2026-12-01','/project','gpt-5.6','gpt-5.6','gpt-5.6','std',100,20,0,0,1,x'01')",
+        [],
+    )?;
+    drop(db);
+
+    let (_writer, reader) = Writer::open(temp.path())?;
+    let usage = reader.usage(&Filter::default(), &PriceSettings::default())?;
+    assert_eq!(usage.totals.requests, 1);
+    assert_eq!(usage.totals.total_tokens, 120);
+    Ok(())
+}
+
+fn file_cp(
+    path: &[u8],
+    priority: usize,
+    mtime_ns: i64,
+    record_count: u64,
+) -> dm_core::SourceFileCheckpoint {
+    dm_core::SourceFileCheckpoint {
+        path: path.to_vec(),
+        priority,
+        mtime_ns,
+        size: 100,
+        deps_hash: Vec::new(),
+        format: 0,
+        record_count,
+        cursor_blob: None,
+    }
+}
+
+#[test]
+fn delta_conflict_deletion_returns_runner_up_for_rescan() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+
+    let mut first = request(1_000, 100);
+    first.workspace_key = "/first".into();
+    first.workspace_name = "first".into();
+    let mut second = request(1_000, 100);
+    second.workspace_key = "/second".into();
+    second.workspace_name = "second".into();
+
+    let initial = dm_core::SourceDelta {
+        tool: Tool::Codex,
+        parser_version: 8,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: true,
+        reset: true,
+        actions: vec![
+            dm_core::FileAction::Replace(dm_core::FileContribution {
+                checkpoint: file_cp(b"active.jsonl", 0, 100, 1),
+                rows: vec![usage_row(b"resp-1", first)],
+                events: Vec::new(),
+                observations: Vec::new(),
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+            dm_core::FileAction::Replace(dm_core::FileContribution {
+                checkpoint: file_cp(b"copied.jsonl", 0, 200, 1),
+                rows: vec![usage_row(b"resp-1", second.clone())],
+                events: Vec::new(),
+                observations: Vec::new(),
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+        ],
+    };
+    let outcome = writer.apply_delta(&initial)?;
+    assert!(outcome.changed);
+    assert_eq!(outcome.rescan_paths, [] as [std::path::PathBuf; 0]);
+    let usage = reader.usage(&Filter::default(), &PriceSettings::default())?;
+    assert!(usage.workspaces.contains_key("/first"));
+    assert!(!usage.workspaces.contains_key("/second"));
+
+    // Remove the winning file; dm-store must report `copied.jsonl` as runner-up.
+    let removal = dm_core::SourceDelta {
+        tool: Tool::Codex,
+        parser_version: 8,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: true,
+        reset: false,
+        actions: vec![dm_core::FileAction::Remove {
+            path: b"active.jsonl".to_vec(),
+        }],
+    };
+    let outcome = writer.apply_delta(&removal)?;
+    assert!(outcome.changed);
+    assert_eq!(
+        outcome.rescan_paths,
+        [std::path::PathBuf::from("copied.jsonl")]
+    );
+
+    // Rescanning the runner-up restores the record with `/second` workspace.
+    let followup = dm_core::SourceDelta {
+        tool: Tool::Codex,
+        parser_version: 8,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: true,
+        reset: false,
+        actions: vec![dm_core::FileAction::Replace(dm_core::FileContribution {
+            checkpoint: file_cp(b"copied.jsonl", 0, 200, 1),
+            rows: vec![usage_row(b"resp-1", second)],
+            events: Vec::new(),
+            observations: Vec::new(),
+            timing_patches: Vec::new(),
+            is_account_cache: false,
+        })],
+    };
+    assert!(writer.apply_delta(&followup)?.changed);
+    let usage = reader.usage(&Filter::default(), &PriceSettings::default())?;
+    assert_eq!(usage.totals.requests, 1);
+    assert!(usage.workspaces.contains_key("/second"));
+    assert!(!usage.workspaces.contains_key("/first"));
+    Ok(())
+}
+
+#[test]
+fn delta_timing_patch_and_extra_metadata_preserve_row_id() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let mut rec = request(2_000, 80);
+    rec.tool = Tool::ClaudeCode;
+    rec.metadata.latency_ms = Some(550);
+    rec.metadata.latency_approx = true;
+    rec.metadata
+        .extra
+        .insert("finishReason".into(), serde_json::json!("end_turn"));
+
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::ClaudeCode,
+        parser_version: 8,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: false,
+        reset: true,
+        actions: vec![dm_core::FileAction::Replace(dm_core::FileContribution {
+            checkpoint: file_cp(b"s.jsonl", 0, 100, 1),
+            rows: vec![usage_row(b"msg-1", rec)],
+            events: Vec::new(),
+            observations: Vec::new(),
+            timing_patches: Vec::new(),
+            is_account_cache: false,
+        })],
+    })?;
+    let before_ids = stored_usage(&writer.connection, Tool::ClaudeCode)?;
+
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::ClaudeCode,
+        parser_version: 8,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: false,
+        reset: false,
+        actions: vec![dm_core::FileAction::Append(dm_core::FileContribution {
+            checkpoint: file_cp(b"s.jsonl", 0, 200, 1),
+            rows: Vec::new(),
+            events: Vec::new(),
+            observations: Vec::new(),
+            timing_patches: vec![dm_core::TimingPatch {
+                record_key: b"msg-1".to_vec(),
+                latency_ms: Some(800),
+                latency_approx: true,
+                first_token_ms: Some(150),
+                ttft_approx: true,
+            }],
+            is_account_cache: false,
+        })],
+    })?;
+    assert_eq!(
+        stored_usage(&writer.connection, Tool::ClaudeCode)?,
+        before_ids
+    );
+    let page = reader.records(
+        &Filter::default(),
+        10,
+        RecordPage::Offset(0),
+        &PriceSettings::default(),
+    )?;
+    assert_eq!(page.rows[0].record.metadata.latency_ms, Some(800));
+    assert_eq!(page.rows[0].record.metadata.first_token_ms, Some(150));
+    assert_eq!(
+        page.rows[0].record.metadata.extra.get("finishReason"),
+        Some(&serde_json::json!("end_turn"))
+    );
+    Ok(())
+}
+
+#[test]
+fn delta_backfills_kimi_workspace() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let key = SessionKey {
+        scope: b"root\0wd_demo".to_vec(),
+        id: "session_12345678".into(),
+    };
+    let mut wire_row = request(3_000, 50);
+    wire_row.tool = Tool::KimiCode;
+    wire_row.workspace_key = "__unknown__".into();
+    wire_row.workspace_name = "未知工作区".into();
+    wire_row.session = Some(key.id.clone());
+    let mut usage = usage_row(b"kimi-1", wire_row);
+    usage.session_key = Some(Arc::new(key.clone()));
+
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::KimiCode,
+        parser_version: 8,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: true,
+        reset: true,
+        actions: vec![dm_core::FileAction::Replace(dm_core::FileContribution {
+            checkpoint: file_cp(b"wire.jsonl", 0, 100, 1),
+            rows: vec![usage],
+            events: Vec::new(),
+            observations: vec![dm_core::SessionObservationRow {
+                key: key.clone(),
+                workspace: Workspace::from_path(None),
+                title: None,
+                created_at: Some(3_000),
+                updated_at: Some(3_000),
+                archived: false,
+                from_state: false,
+            }],
+            timing_patches: Vec::new(),
+            is_account_cache: false,
+        })],
+    })?;
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::KimiCode,
+        parser_version: 8,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: true,
+        reset: false,
+        actions: vec![dm_core::FileAction::Replace(dm_core::FileContribution {
+            checkpoint: file_cp(b"state.json", 0, 200, 0),
+            rows: Vec::new(),
+            events: Vec::new(),
+            observations: vec![dm_core::SessionObservationRow {
+                key,
+                workspace: Workspace::from_path(Some("/work/demo")),
+                title: Some("Demo".into()),
+                created_at: Some(3_000),
+                updated_at: Some(3_500),
+                archived: false,
+                from_state: true,
+            }],
+            timing_patches: Vec::new(),
+            is_account_cache: false,
+        })],
+    })?;
+    let summary = reader.usage(&Filter::default(), &PriceSettings::default())?;
+    assert!(summary.workspaces.contains_key("/work/demo"));
+    assert!(!summary.workspaces.contains_key("__unknown__"));
+    Ok(())
+}
+
+#[test]
+fn delta_reconciles_cursor_days_and_rebounds_on_remove() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let mut cell = request(4_000, 46);
+    cell.tool = Tool::Cursor;
+    cell.model = "GROK-4.7".into();
+    cell.model_display = "GROK-4.7".into();
+    cell.model_resolved = "GROK-4.7".into();
+    cell.session = Some("cursor".into());
+    cell.requests = 0;
+    cell.tokens = Tokens {
+        input_other: 46,
+        ..Tokens::default()
+    };
+    let mut local_grok = request(4_500, 31);
+    local_grok.tool = Tool::Cursor;
+    local_grok.model = "grok-4.7".into();
+    local_grok.model_display = "grok-4.7".into();
+    local_grok.model_resolved = "grok-4.7".into();
+    local_grok.tokens = Tokens {
+        input_other: 31,
+        ..Tokens::default()
+    };
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::Cursor,
+        parser_version: 8,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: false,
+        reset: true,
+        actions: vec![
+            dm_core::FileAction::Replace(dm_core::FileContribution {
+                checkpoint: file_cp(b"cursor-usage.json", 0, 100, 1),
+                rows: vec![usage_row(b"cell-1", cell)],
+                events: Vec::new(),
+                observations: Vec::new(),
+                timing_patches: Vec::new(),
+                is_account_cache: true,
+            }),
+            dm_core::FileAction::Replace(dm_core::FileContribution {
+                checkpoint: file_cp(b"usage.json", 0, 200, 1),
+                rows: vec![usage_row(b"grok-1", local_grok)],
+                events: Vec::new(),
+                observations: Vec::new(),
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+        ],
+    })?;
+    let cursor_filter = Filter {
+        tool: vec!["cursor".into()],
+        ..Filter::default()
+    };
+    let summary = reader.usage(&cursor_filter, &PriceSettings::default())?;
+    assert_eq!(summary.totals.total_tokens, 46);
+    assert_eq!(summary.totals.requests, 1);
+
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::Cursor,
+        parser_version: 8,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: false,
+        reset: false,
+        actions: vec![dm_core::FileAction::Remove {
+            path: b"usage.json".to_vec(),
+        }],
+    })?;
+    let summary = reader.usage(&cursor_filter, &PriceSettings::default())?;
+    assert_eq!(summary.totals.total_tokens, 46);
+    assert_eq!(summary.totals.requests, 0);
     Ok(())
 }

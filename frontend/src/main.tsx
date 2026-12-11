@@ -1,6 +1,6 @@
 ﻿import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { ConnectionPage } from "./ConnectionPage";
+import { App } from "./App";
 import "@/styles.css";
 import "./style.css";
 
@@ -11,6 +11,6 @@ if (!root) {
 
 createRoot(root).render(
   <StrictMode>
-    <ConnectionPage />
+    <App />
   </StrictMode>,
 );

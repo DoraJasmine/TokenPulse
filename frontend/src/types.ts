@@ -1,0 +1,285 @@
+export type Currency = "CNY" | "USD";
+export type MetricMode = "tokens" | "cost";
+export type RangePreset = "today" | "24h" | "7d" | "14d" | "30d" | "all" | "custom";
+export type AppTab =
+  | "overview"
+  | "insights"
+  | "requests"
+  | "sessions"
+  | "extensions"
+  | "settings";
+export type ThemeMode = "dark" | "light" | "system";
+export type EventConnectionState = "connecting" | "connected" | "reconnecting";
+
+export interface HealthResponse {
+  ok: boolean;
+  mode: string;
+  pid: number;
+}
+
+export interface ToolSourceMeta {
+  id: string;
+  tool: string;
+  label: string;
+  status: "ready" | "unavailable" | "error" | "pending" | "read-only" | string;
+  sessions?: number;
+}
+
+export interface UsageMeta {
+  storeEnabled: boolean;
+  readOnly: boolean;
+  scannedAt: string | null;
+  revision: string;
+  fxRate: number;
+  hiddenTools?: string[];
+  sessions: {
+    total: number;
+    byTool: Record<string, number>;
+  };
+  tools: ToolSourceMeta[];
+  devices: { id: string; label: string }[];
+}
+
+export interface Totals {
+  requests: number;
+  totalTokens: number;
+  credits: number;
+  inputOther: number;
+  output: number;
+  inputCacheRead: number;
+  inputCacheCreation: number;
+  costCny: number;
+  cost: number;
+  cacheSavedCny?: number;
+  cacheHitRate?: number;
+}
+
+export interface DailyRow extends Totals {
+  date: string;
+}
+
+export interface ToolRow extends Totals {
+  tool: string;
+  label: string;
+}
+
+export interface ModelRow extends Totals {
+  model: string;
+  modelDisplay?: string;
+  tools?: string[];
+}
+
+export interface WorkspaceRow extends Totals {
+  workspaceKey: string;
+  workspaceName: string;
+}
+
+export interface SeriesItem {
+  key: string;
+  label: string;
+  values: number[];
+  valuesCost: number[];
+}
+
+export interface DailySeriesBundle {
+  dates: string[];
+  series: SeriesItem[];
+}
+
+export interface HourlySeriesBundle {
+  labels: string[];
+  series: SeriesItem[];
+}
+
+export interface ToolEventCount {
+  name: string;
+  count: number;
+}
+
+export interface UsageQueryResponse {
+  totals: Totals;
+  daily: DailyRow[];
+  tools: ToolRow[];
+  models: ModelRow[];
+  workspaces: WorkspaceRow[];
+  dailyByTool?: DailySeriesBundle;
+  dailyByModel?: DailySeriesBundle;
+  hourlyByTool?: HourlySeriesBundle;
+  toolEvents?: {
+    total: number;
+    byName: ToolEventCount[];
+  };
+}
+
+export interface PricedRequestRecord {
+  tool: string;
+  time: number;
+  day: string;
+  model: string;
+  modelDisplay: string;
+  modelResolved: string;
+  workspaceKey: string;
+  workspaceName: string;
+  session: string | null;
+  nativeId: string | null;
+  inputOther: number;
+  output: number;
+  inputCacheRead: number;
+  inputCacheCreation: number;
+  cacheCreationShort: number | null;
+  cacheCreationLong: number | null;
+  requests: number;
+  totalTokens: number;
+  device?: string | null;
+  modelProvider?: string | null;
+  latencyMs?: number | null;
+  firstTokenMs?: number | null;
+  durationMs?: number | null;
+  latencyApprox?: boolean;
+  ttftApprox?: boolean;
+  credits: number;
+  estimatedRequests?: number;
+  sourceCostEstimated?: boolean;
+  costCny: number;
+  priceId: string;
+  costEstimated: boolean;
+  [extraKey: string]: unknown;
+}
+
+export interface RecordsPageResponse {
+  rows: PricedRequestRecord[];
+  total: number;
+  limit: number;
+  offset?: number;
+  nextCursor?: string | null;
+}
+
+export interface UsageFilterParams {
+  range: RangePreset;
+  start?: string;
+  end?: string;
+  from?: number;
+  to?: number;
+  day?: string;
+  tool?: string;
+  model?: string;
+  workspace?: string;
+}
+
+export interface SessionListItem {
+  tool: string;
+  toolLabel: string;
+  sessionId: string;
+  workspaceKey: string;
+  workspaceName: string;
+  title: string | null;
+  createdAt: number | null;
+  updatedAt: number | null;
+  archived: boolean;
+  requests: number;
+  totalTokens: number;
+  inputOther: number;
+  output: number;
+  inputCacheRead: number;
+  inputCacheCreation: number;
+  cacheHitRate: number;
+  costCny: number;
+  primaryModel: string | null;
+}
+
+export interface SessionListResponse {
+  items: SessionListItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface CustomPrice {
+  model: string;
+  currency: "USD" | "CNY" | string;
+  input?: number | null;
+  output?: number | null;
+  cacheHit?: number | null;
+  cacheWrite?: number | null;
+  cacheWriteLong?: number | null;
+}
+
+export interface CatalogEntry {
+  id: string;
+  currency: string;
+  input: number;
+  output: number;
+  cacheHit: number;
+  cacheWrite: number | null;
+  cacheWriteLong: number | null;
+  estimated: boolean;
+}
+
+export interface SourceRootInfo {
+  id: string;
+  label: string;
+  overrideEnv: string;
+  roots: string[];
+}
+
+export interface SettingsResponse {
+  dataDir: string;
+  pricingFile: string | null;
+  readOnly: boolean;
+  includeWsl: boolean;
+  fxRate: number;
+  customPrices: CustomPrice[];
+  modelAliases: Record<string, string>;
+  hiddenTools: string[];
+  workspaceAliases: Record<string, string>;
+  catalog: CatalogEntry[];
+  sources: SourceRootInfo[];
+}
+
+export interface SavePricingPayload {
+  fxRate: number;
+  customPrices: CustomPrice[];
+  modelAliases: Record<string, string>;
+}
+
+export interface PreviewMessage {
+  role: "user" | "assistant" | string;
+  time: number;
+  text: string;
+}
+
+export interface SessionPreviewResponse {
+  available: boolean;
+  tool: string;
+  sessionId: string;
+  sourcePath: string | null;
+  messageCount: number;
+  truncated: boolean;
+  messages: PreviewMessage[];
+  reason: string | null;
+}
+
+export interface McpServerEntry {
+  tool: string;
+  toolLabel: string;
+  name: string;
+  transport: string;
+  target: string;
+  args: string[];
+  envKeys: string[];
+  disabled: boolean;
+  sourceFile: string;
+}
+
+export interface SkillEntry {
+  tool: string;
+  toolLabel: string;
+  name: string;
+  description: string | null;
+  path: string;
+}
+
+export interface ExtensionsInventory {
+  mcpServers: McpServerEntry[];
+  skills: SkillEntry[];
+}

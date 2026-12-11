@@ -1,75 +1,54 @@
-﻿use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::Result;
-use dm_core::{Record, RecordMetadata, Tokens, Tool, ToolEvent, model_display};
-use percent_encoding::percent_decode_str;
+use dm_core::{Record, RecordMetadata, Tokens, Tool, ToolEvent, Workspace, model_display};
 use regex::Regex;
 use serde_json::Value;
 
-use super::{ParsedFile, Signature, basename, count, for_each_event, local_day, text, workspace};
+use super::{
+    ParsedFile, SessionObservation, Signature, count, for_each_event, local_day, text, timestamp,
+};
 
-static WORKSPACE_ID: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:wd_([\w.-]+)_[0-9a-f]+|wm_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$")
-        .expect("workspace id pattern is valid")
+static SESSION_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^session_[0-9a-fA-F-]{8,}$").expect("session id pattern is valid")
+});
+static WORKSPACE_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:wd_[A-Za-z0-9._-]+|wm_[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$")
+        .expect("workspace path pattern is valid")
 });
 
-#[derive(Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
 struct Alias {
     model: Option<String>,
     display: Option<String>,
 }
 
-#[derive(Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub(super) struct Metadata {
     aliases: BTreeMap<String, Alias>,
-    workspaces: BTreeMap<String, (String, String)>,
+    workspaces: BTreeMap<String, Workspace>,
 }
 
 impl Metadata {
-    pub fn load<'a>(home: &Path, files: impl Iterator<Item = &'a PathBuf>) -> Result<Self> {
+    pub fn load(home: &Path) -> Result<Self> {
         let aliases = aliases(&read_optional(&home.join("config.toml"))?);
         let workspace_file = read_optional(&home.join("workspaces.json"))?;
         let workspace_data: Value = serde_json::from_str(&workspace_file).unwrap_or_default();
-        let sessions = home.join("sessions");
-        let projects: BTreeSet<_> = files
-            .filter_map(|path| path.strip_prefix(&sessions).ok()?.iter().next()?.to_str())
-            .collect();
-        let mut workspaces = BTreeMap::new();
-        for project in projects {
-            let Some(captures) = WORKSPACE_ID.captures(project) else {
-                continue;
-            };
-            let local = &workspace_data["workspaces"][project];
-            let fallback = captures.get(1).map_or_else(
-                || project.to_owned(),
-                |name| {
-                    percent_decode_str(name.as_str())
-                        .decode_utf8_lossy()
-                        .replace('_', " ")
-                },
-            );
-            let (key, name) = if let Some(root) = text(local, "root")
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-            {
-                let name = text(local, "name")
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty());
+        let workspaces = workspace_data["workspaces"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(id, entry)| {
                 (
-                    root.to_owned(),
-                    name.unwrap_or_else(|| basename(root)).to_owned(),
+                    id.clone(),
+                    Workspace::from_path(text(entry, "root")).with_name(text(entry, "name")),
                 )
-            } else if let Some(cwd) = state_dir(&sessions.join(project))? {
-                (cwd.clone(), basename(&cwd).to_owned())
-            } else {
-                (project.to_owned(), fallback)
-            };
-            workspaces.insert(project.to_owned(), (key, name));
-        }
+            })
+            .collect();
         Ok(Self {
             aliases,
             workspaces,
@@ -99,28 +78,62 @@ fn read_optional(path: &Path) -> io::Result<String> {
     }
 }
 
-fn state_dir(path: &Path) -> io::Result<Option<String>> {
-    let mut newest = None;
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let file = entry.path().join("state.json");
-        if let Ok(modified) = file.metadata().and_then(|metadata| metadata.modified()) {
-            if newest.as_ref().is_none_or(|(time, _)| modified > *time) {
-                newest = Some((modified, file));
-            }
-        }
-    }
-    let Some((_, file)) = newest else {
-        return Ok(None);
+struct SessionPath<'a> {
+    workspace: &'a str,
+    id: &'a str,
+    archived: bool,
+    direct_file: bool,
+}
+
+fn path_parts<'a>(root: &Path, path: &'a Path) -> Option<SessionPath<'a>> {
+    let mut parts = path.strip_prefix(root).ok()?.iter();
+    let first = parts.next()?.to_str()?;
+    let archived = first == ".kcd-archive";
+    let workspace = if archived {
+        parts.next()?.to_str()?
+    } else {
+        first
     };
-    let data: Value = serde_json::from_str(&read_optional(&file)?).unwrap_or_default();
-    Ok(text(&data, "cwd")
-        .map(str::trim)
-        .filter(|cwd| !cwd.is_empty())
-        .map(str::to_owned))
+    let id = parts.next()?.to_str()?;
+    parts.next()?;
+    let direct_file = parts.next().is_none();
+    Some(SessionPath {
+        workspace,
+        id,
+        archived,
+        direct_file,
+    })
+}
+
+impl SessionPath<'_> {
+    fn recognized(&self) -> bool {
+        WORKSPACE_PATH.is_match(self.workspace) && SESSION_PATH.is_match(self.id)
+    }
+}
+
+pub(super) fn is_state_path(root: &Path, path: &Path) -> bool {
+    path_parts(root, path).is_some_and(|parts| parts.direct_file && parts.recognized())
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct StateMetadata {
+    title: Option<String>,
+    work_dir: Option<String>,
+    cwd: Option<String>,
+    created_at: Value,
+    updated_at: Value,
+}
+
+impl StateMetadata {
+    fn project(&self) -> Option<&str> {
+        self.work_dir
+            .as_deref()
+            .into_iter()
+            .chain(self.cwd.as_deref())
+            .map(str::trim)
+            .find(|path| !path.is_empty())
+    }
 }
 
 fn aliases(config: &str) -> BTreeMap<String, Alias> {
@@ -169,29 +182,63 @@ fn aliases(config: &str) -> BTreeMap<String, Alias> {
     aliases
 }
 
-pub(super) fn parse(
-    reader: impl BufRead,
+pub(super) fn resume(
+    reader: &mut dyn BufRead,
     root: &Path,
     path: &Path,
     metadata: &Metadata,
-) -> Result<ParsedFile> {
-    let mut output = ParsedFile::default();
-    let mut relative = path
-        .strip_prefix(root)?
-        .iter()
-        .filter_map(|part| part.to_str());
-    let project = relative.next();
-    let session = relative.next();
-    let workspace = project
-        .and_then(|key| metadata.workspaces.get(key))
-        .cloned()
-        .unwrap_or_else(|| workspace(project));
+    parsed: &mut ParsedFile,
+) -> Result<()> {
+    let Some(parts) = path_parts(root, path) else {
+        return Ok(());
+    };
+    let snapshot = path.file_name().is_some_and(|name| name == "state.json");
+    let state = if snapshot {
+        match serde_json::from_reader::<_, StateMetadata>(&mut *reader) {
+            Ok(state) => state,
+            Err(error) if error.is_io() => return Err(error.into()),
+            Err(_) => StateMetadata::default(),
+        }
+    } else {
+        StateMetadata::default()
+    };
+    let workspace = if let Some(project) = state.project() {
+        let workspace = Workspace::from_path(Some(project));
+        let label = metadata
+            .workspaces
+            .get(parts.workspace)
+            .filter(|registered| registered.key == workspace.key)
+            .map(|registered| registered.name.as_str());
+        workspace.with_name(label)
+    } else {
+        metadata
+            .workspaces
+            .get(parts.workspace)
+            .cloned()
+            .unwrap_or_else(|| Workspace::from_path(None))
+    };
+    if parts.recognized() {
+        parsed.session = Some(SessionObservation {
+            id: parts.id.to_owned(),
+            workspace_scope: Some(parts.workspace.to_owned()),
+            workspace: workspace.clone(),
+            title: super::metadata_title(state.title.as_deref()),
+            created_at: Some(timestamp(&state.created_at)).filter(|time| *time > 0),
+            updated_at: Some(timestamp(&state.updated_at)).filter(|time| *time > 0),
+            archived: parts.archived,
+            first_linkable: 0,
+            from_state: snapshot,
+        });
+    }
+    if snapshot {
+        return Ok(());
+    }
     for_each_event(reader, &["\"usage.record\"", "\"tool.call\""], |event| {
         if text(event, "type") == Some("usage.record") {
             if text(event, "usageScope").is_none_or(|scope| scope == "turn") {
-                output
+                parsed
                     .records
-                    .push(usage(event, session, &workspace, metadata));
+                    .push(usage(event, Some(parts.id), &workspace, metadata));
             }
         } else if text(event, "type") == Some("context.append_loop_event") {
             let call = &event["event"];
@@ -200,20 +247,19 @@ pub(super) fn parse(
             {
                 let time = count(event, "time");
                 let time = if time == 0 { count(call, "time") } else { time };
-                output.events.push(ToolEvent {
+                parsed.events.push(ToolEvent {
                     day: local_day(time),
                     name: name.to_owned(),
                 });
             }
         }
-    })?;
-    Ok(output)
+    })
 }
 
 fn usage(
     event: &Value,
     session: Option<&str>,
-    workspace: &(String, String),
+    workspace: &Workspace,
     metadata: &Metadata,
 ) -> (Option<Signature>, Record) {
     let usage = &event["usage"];
@@ -236,8 +282,8 @@ fn usage(
             model: model.into(),
             model_resolved,
             model_display,
-            workspace_key: workspace.0.clone(),
-            workspace_name: workspace.1.clone(),
+            workspace_key: workspace.key.clone(),
+            workspace_name: workspace.name.clone(),
             session: session.map(str::to_owned),
             native_id: None,
             tokens,

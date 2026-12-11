@@ -14,7 +14,7 @@ use axum::http::uri::Authority;
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post, put};
 use futures_util::stream::{self, Stream, StreamExt};
 use rust_embed::RustEmbed;
 use serde_json::json;
@@ -39,11 +39,44 @@ pub(super) fn router(
     Router::new()
         .route("/", get(|| async { serve_file("index.html") }))
         .route("/assets/{*path}", get(asset))
+        .route("/tools/{*path}", get(tool_asset))
+        .route("/favicon.svg", get(|| async { serve_file("favicon.svg") }))
+        .route(
+            "/tool-claude.svg",
+            get(|| async { serve_file("tool-claude.svg") }),
+        )
+        .route(
+            "/tool-kimi.svg",
+            get(|| async { serve_file("tool-kimi.svg") }),
+        )
+        .route(
+            "/tool-deepseek.svg",
+            get(|| async { serve_file("tool-deepseek.svg") }),
+        )
+        .route(
+            "/tool-antigravity.svg",
+            get(|| async { serve_file("tool-antigravity.svg") }),
+        )
+        .route(
+            "/tool-cursor.svg",
+            get(|| async { serve_file("tool-cursor.svg") }),
+        )
         .route("/api/health", get(health))
         .route("/api/events", get(events))
         .route("/api/usage/meta", get(usage::meta))
         .route("/api/usage/query", get(usage::query))
         .route("/api/usage/records", get(usage::records))
+        .route("/api/usage/refresh", post(usage::refresh))
+        .route("/api/sessions", get(usage::sessions))
+        .route("/api/sessions/preview", get(usage::session_preview))
+        .route("/api/extensions", get(usage::extensions_get))
+        .route("/api/settings", get(usage::settings_get))
+        .route("/api/settings/pricing", put(usage::pricing_put))
+        .route("/api/settings/ui", put(usage::ui_settings_put))
+        .route(
+            "/api/workspace-aliases",
+            get(usage::workspace_aliases_get).put(usage::workspace_aliases_put),
+        )
         .with_state(Arc::new(AppState { usage, shutdown }))
         .layer(middleware::from_fn_with_state(address, loopback_only))
 }
@@ -87,6 +120,10 @@ async fn loopback_only(
 
 async fn asset(Path(path): Path<String>) -> Response {
     serve_file(&format!("assets/{path}"))
+}
+
+async fn tool_asset(Path(path): Path<String>) -> Response {
+    serve_file(&format!("tools/{path}"))
 }
 
 fn serve_file(path: &str) -> Response {

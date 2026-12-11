@@ -1,21 +1,26 @@
 //! Incremental local scans for the supported usage sources.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::Metadata;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::io::BufRead;
-use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 use dm_core::{
-    CheckpointUpdate, Record, RecordMetadata, ScanCheckpoint, Tokens, Tool, ToolEvent, local_day,
+    FileAction, FileContribution, Record, RecordMetadata, SessionKey, SessionObservationRow,
+    SourceDelta, SourceFileCheckpoint, TimingPatch, Tokens, Tool, ToolCheckpoint, ToolEvent,
+    UsageRow, Workspace, local_day,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod antigravity;
 mod claude;
+mod codec;
 mod codex;
 mod cursor;
 mod dsh;
@@ -23,14 +28,17 @@ mod identity;
 mod kimi;
 mod omp;
 mod source;
+mod transcript;
 mod zcode;
 
-use source::transcript;
+use source::{DirtyPath, DiscoveredFiles, KimiMetadataCache, ParseLog, PreparedParser};
 pub use source::{Locations, SOURCES, Source, SourceUnavailable};
+use transcript::{Format, Log};
 
-// Bump when a parser or the checkpoint payload changes the stored contributions.
-const CACHE_FORMAT: u32 = 2;
+// Bump when a parser or checkpoint format changes stored contributions.
+const PARSER_VERSION: u32 = 8;
 const RACY_WINDOW: Duration = Duration::from_secs(2);
+const DISCOVERY_SHARDS: u64 = 32;
 
 #[derive(Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 enum Signature {
@@ -43,6 +51,44 @@ enum Signature {
 struct ParsedFile {
     records: Vec<(Option<Signature>, Record)>,
     events: Vec<ToolEvent>,
+    #[serde(default)]
+    session: Option<SessionObservation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    catalog: BTreeMap<String, SessionObservation>,
+    #[serde(skip)]
+    record_base_seq: usize,
+    #[serde(skip)]
+    timing_patches: Vec<TimingPatch>,
+}
+
+impl ParsedFile {
+    fn next_record_seq(&self) -> usize {
+        self.record_base_seq + self.records.len()
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct SessionObservation {
+    id: String,
+    workspace_scope: Option<String>,
+    workspace: Workspace,
+    title: Option<String>,
+    created_at: Option<i64>,
+    updated_at: Option<i64>,
+    archived: bool,
+    // Earlier requests may predate a trusted transcript identity.
+    first_linkable: usize,
+    from_state: bool,
+}
+
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+enum ParserState {
+    #[default]
+    Stateless,
+    Codex(codex::State),
+    Claude(claude::State),
+    Dsh(dsh::State),
+    Omp(omp::State),
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +112,14 @@ impl FileStamp {
         })
     }
 
+    fn mtime_ns(&self) -> i64 {
+        self.modified
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| {
+                i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX)
+            })
+    }
+
     fn is_racy(&self) -> bool {
         self.modified
             .elapsed()
@@ -73,29 +127,109 @@ impl FileStamp {
     }
 }
 
-#[derive(PartialEq, Serialize, Deserialize)]
-struct CachedFile {
-    stamp: Stamp,
+fn deps_hash(dependencies: &[Option<FileStamp>]) -> Vec<u8> {
+    if dependencies.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(dependencies.len() * 17);
+    for dep in dependencies {
+        match dep {
+            None => out.push(0),
+            Some(stamp) => {
+                out.push(1);
+                out.extend_from_slice(&stamp.mtime_ns().to_le_bytes());
+                out.extend_from_slice(&stamp.size.to_le_bytes());
+            }
+        }
+    }
+    out
+}
+
+#[derive(Serialize, Deserialize)]
+struct CursorPayload {
+    cursor: Option<transcript::Cursor>,
+    session: Option<SessionObservation>,
+    #[serde(default)]
+    content_hash: u64,
+}
+
+/// Lightweight per-file state held in memory (no historical records or events).
+#[derive(PartialEq)]
+struct FileSlot {
+    priority: usize,
+    mtime_ns: i64,
+    size: u64,
+    deps_hash: Vec<u8>,
+    format: u8,
+    record_count: u64,
+    content_hash: u64,
+    cursor: Option<transcript::Cursor>,
+    session: Option<SessionObservation>,
+}
+
+impl FileSlot {
+    fn matches_stamp(&self, stamp: &Stamp, deps: &[u8]) -> bool {
+        self.priority == stamp.priority
+            && self.mtime_ns == stamp.file.mtime_ns()
+            && self.size == stamp.file.size
+            && self.deps_hash == deps
+    }
+
+    fn encode_checkpoint(&self, path: Vec<u8>) -> Result<SourceFileCheckpoint> {
+        let cursor_blob =
+            if self.cursor.is_none() && self.session.is_none() && self.content_hash == 0 {
+                None
+            } else {
+                Some(codec::encode(&CursorPayloadRef {
+                    cursor: self.cursor.as_ref(),
+                    session: self.session.as_ref(),
+                    content_hash: self.content_hash,
+                })?)
+            };
+        Ok(SourceFileCheckpoint {
+            path,
+            priority: self.priority,
+            mtime_ns: self.mtime_ns,
+            size: self.size,
+            deps_hash: self.deps_hash.clone(),
+            format: self.format,
+            record_count: self.record_count,
+            cursor_blob,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct CursorPayloadRef<'a> {
+    cursor: Option<&'a transcript::Cursor>,
+    session: Option<&'a SessionObservation>,
+    content_hash: u64,
+}
+
+struct TranscriptOutcome {
     parsed: ParsedFile,
+    cursor: Option<transcript::Cursor>,
+    format_code: u8,
+    is_append: bool,
+}
+struct PendingCommit {
+    config_hash: Vec<u8>,
+    reset: bool,
+    upserts: Vec<(Vec<u8>, FileSlot)>,
+    removes: Vec<Vec<u8>>,
+    next_shard: Option<u64>,
 }
 
-/// One provider's complete, deduplicated result and its corresponding cache delta.
-pub struct Batch {
-    pub tool: Tool,
-    pub records: Vec<Record>,
-    pub events: Vec<ToolEvent>,
-    pub checkpoint: CheckpointUpdate,
-}
-
-/// Cache parsed files and publish a complete snapshot when sources change.
+/// Track lightweight per-file checkpoints and emit incremental [`SourceDelta`] updates.
 pub struct Collector {
     source: &'static Source,
     locations: Locations,
-    cache: BTreeMap<Vec<u8>, CachedFile>,
-    identity: Option<Vec<u8>>,
-    reset: bool,
-    changed: BTreeSet<Vec<u8>>,
-    removed: BTreeSet<Vec<u8>>,
+    slots: HashMap<Vec<u8>, FileSlot>,
+    config_hash: Option<Vec<u8>>,
+    pending: Option<PendingCommit>,
+    discovery_shard: u64,
+    cached_scopes: Option<Vec<Option<Vec<u8>>>>,
+    kimi_cache: Option<KimiMetadataCache>,
 }
 
 impl Collector {
@@ -111,148 +245,844 @@ impl Collector {
         Self {
             source,
             locations,
-            cache: BTreeMap::new(),
-            identity: None,
-            reset: true,
-            changed: BTreeSet::new(),
-            removed: BTreeSet::new(),
+            slots: HashMap::new(),
+            config_hash: None,
+            pending: None,
+            discovery_shard: 0,
+            cached_scopes: None,
+            kimi_cache: None,
         }
     }
 
-    /// Restore file contributions committed with a previous usage snapshot.
+    /// Directories monitored by the filesystem watcher for this collector.
+    #[must_use]
+    pub fn watch_roots(&self) -> Vec<PathBuf> {
+        self.source.watch_roots(&self.locations)
+    }
+
+    /// Restore lightweight per-file checkpoints previously persisted in SQLite.
     ///
     /// # Errors
     ///
-    /// Returns a decoding error for stale or invalid cache payloads. A fresh
-    /// collector can rebuild in that case while the committed usage remains readable.
-    pub fn restore(&mut self, checkpoint: ScanCheckpoint) -> Result<()> {
-        let files = checkpoint
-            .files
-            .into_iter()
-            .map(|(key, payload)| Ok((key, serde_json::from_slice(&payload)?)))
-            .collect::<Result<_>>()?;
-        self.cache = files;
-        self.identity = Some(checkpoint.identity);
-        self.applied();
+    /// Returns a decoding error when a stored checkpoint payload is incompatible;
+    /// callers can drop it and let the next scan rebuild cleanly.
+    pub fn restore_checkpoint(&mut self, checkpoint: ToolCheckpoint) -> Result<()> {
+        if checkpoint.parser_version != PARSER_VERSION {
+            anyhow::bail!(
+                "checkpoint parser version {} does not match {}",
+                checkpoint.parser_version,
+                PARSER_VERSION
+            );
+        }
+        let mut slots = HashMap::with_capacity(checkpoint.files.len());
+        for file in checkpoint.files {
+            let (cursor, session, content_hash) = match file.cursor_blob {
+                None => (None, None, 0),
+                Some(blob) => {
+                    let payload: CursorPayload = codec::decode(&blob)?;
+                    (payload.cursor, payload.session, payload.content_hash)
+                }
+            };
+            slots.insert(
+                file.path,
+                FileSlot {
+                    priority: file.priority,
+                    mtime_ns: file.mtime_ns,
+                    size: file.size,
+                    deps_hash: file.deps_hash,
+                    format: file.format,
+                    record_count: file.record_count,
+                    content_hash,
+                    cursor,
+                    session,
+                },
+            );
+        }
+        self.slots = slots;
+        self.config_hash = Some(checkpoint.config_hash);
+        self.pending = None;
         Ok(())
     }
 
-    /// Clear pending changes after SQLite has committed both rows and cache.
-    pub fn applied(&mut self) {
-        self.reset = false;
-        self.changed.clear();
-        self.removed.clear();
+    /// Commit the pending memory checkpoint after SQLite has durably applied the delta.
+    pub fn commit(&mut self) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        if pending.reset {
+            self.slots.clear();
+        }
+        for key in pending.removes {
+            self.slots.remove(&key);
+        }
+        for (key, slot) in pending.upserts {
+            self.slots.insert(key, slot);
+        }
+        self.config_hash = Some(pending.config_hash);
+        if let Some(next_shard) = pending.next_shard {
+            self.discovery_shard = next_shard;
+        }
     }
 
-    /// Collect an updated provider snapshot, or return `None` if it is unchanged.
+    /// Perform a full discovery sweep and return an incremental delta when anything changed.
     ///
     /// # Errors
     ///
-    /// Returns an error if a source directory or rollout cannot be read completely.
-    /// The committed snapshot remains in the store and pending changes can be retried.
-    pub fn scan(&mut self) -> Result<Option<Batch>> {
+    /// Returns an error if the source is unavailable or a changed file cannot be read.
+    pub fn scan_delta(&mut self) -> Result<Option<SourceDelta>> {
         let files = self.source.discover(&self.locations)?;
-        let prepared = self.source.prepare(&self.locations, &files)?;
-        let identity = serde_json::to_vec(&(
-            CACHE_FORMAT,
-            self.locations.identity(),
-            Local::now().offset().local_minus_utc(),
-            &prepared.identity,
-        ))?;
-        if self.identity.as_ref() != Some(&identity) {
-            self.cache.clear();
-            self.changed.clear();
-            self.removed.clear();
-            self.identity = Some(identity.clone());
-            self.reset = true;
+        self.scan_discovered_delta(files)
+    }
+
+    /// Incrementally scan only the reported dirty filesystem paths when safe,
+    /// falling back to a full sweep on directory/config changes or before initial scan.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a dirty source file cannot be read completely.
+    pub fn scan_paths_delta(&mut self, dirty_paths: &[PathBuf]) -> Result<Option<SourceDelta>> {
+        if dirty_paths.is_empty() {
+            return Ok(None);
+        }
+        if self.config_hash.is_none() {
+            return self.scan_delta();
+        }
+        let mut targets = BTreeMap::<PathBuf, usize>::new();
+        for path in dirty_paths {
+            match self.source.classify_dirty_path(&self.locations, path) {
+                DirtyPath::Ignore => {}
+                DirtyPath::RescanAll => return self.scan_delta(),
+                DirtyPath::File(primary, priority) => {
+                    targets
+                        .entry(primary)
+                        .and_modify(|existing| *existing = (*existing).min(priority))
+                        .or_insert(priority);
+                }
+            }
+        }
+        if targets.is_empty() {
+            return Ok(None);
+        }
+        let prepared = self.source.prepare(&self.locations, &mut self.kimi_cache)?;
+        let scopes = self.resolve_scopes()?;
+        let config_hash = self.compute_config_hash(&prepared.identity, &scopes)?;
+        if self.config_hash.as_deref() != Some(config_hash.as_slice()) {
+            return self.scan_delta();
         }
 
-        let keys: BTreeSet<_> = files
-            .keys()
-            .map(|path| path.as_os_str().as_encoded_bytes())
-            .collect();
-        self.cache.retain(|key, _| {
-            let exists = keys.contains(key.as_slice());
-            if !exists {
-                self.changed.remove(key);
-                self.removed.insert(key.clone());
-            }
-            exists
-        });
-        for (path, stamp) in files {
+        let mut actions = Vec::new();
+        let mut upserts = Vec::new();
+        let mut removes = Vec::new();
+        for (path, priority) in targets {
             let key = path.as_os_str().as_encoded_bytes();
-            let cached = self.cache.get(key);
-            if cached.is_some_and(|file| file.stamp == stamp)
+            let stamp = match self.source.stamp(&self.locations, &path, priority) {
+                Ok(stamp) => stamp,
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    if self.slots.contains_key(key) {
+                        removes.push(key.to_vec());
+                        actions.push(FileAction::Remove { path: key.to_vec() });
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let deps = deps_hash(&stamp.dependencies);
+            let unchanged = self
+                .slots
+                .get(key)
+                .is_some_and(|slot| slot.matches_stamp(&stamp, &deps))
                 && !stamp.file.is_racy()
-                && !stamp.dependencies.iter().flatten().any(FileStamp::is_racy)
-            {
+                && !stamp.dependencies.iter().flatten().any(FileStamp::is_racy);
+            if unchanged {
                 continue;
             }
-            let parsed = (prepared.parse)(&path).with_context(|| {
-                format!("could not read usage metadata from {}", path.display())
-            })?;
-            let after = self.source.stamp(&self.locations, &path, stamp.priority)?;
-            anyhow::ensure!(stamp == after, "usage log changed during scan");
-            let file = CachedFile { stamp, parsed };
-            if cached != Some(&file) {
-                self.cache.insert(key.to_vec(), file);
-                self.changed.insert(key.to_vec());
-                self.removed.remove(key);
+            if let Some((action, slot)) = self.refresh_file(
+                &prepared.parser,
+                &path,
+                key,
+                &stamp,
+                deps,
+                &scopes,
+                false,
+                false,
+            )? {
+                actions.push(action);
+                upserts.push((key.to_vec(), slot));
             }
         }
-        if !self.reset && self.changed.is_empty() && self.removed.is_empty() {
+        if actions.is_empty() {
+            return Ok(None);
+        }
+        self.pending = Some(PendingCommit {
+            config_hash: config_hash.clone(),
+            reset: false,
+            upserts,
+            removes,
+            next_shard: None,
+        });
+        Ok(Some(SourceDelta {
+            tool: self.source.tool,
+            parser_version: PARSER_VERSION,
+            config_hash,
+            order_by_mtime: self.source.order_by_mtime(),
+            reset: false,
+            actions,
+        }))
+    }
+
+    /// Force full re-reads of specific runner-up paths returned by `SyncOutcome::rescan_paths`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a runner-up file cannot be read.
+    pub fn force_rescan_paths_delta(&mut self, paths: &[PathBuf]) -> Result<Option<SourceDelta>> {
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        let prepared = self.source.prepare(&self.locations, &mut self.kimi_cache)?;
+        let scopes = self.resolve_scopes()?;
+        let config_hash = self.compute_config_hash(&prepared.identity, &scopes)?;
+        let mut actions = Vec::new();
+        let mut upserts = Vec::new();
+        let mut removes = Vec::new();
+        for path in paths {
+            let key = path.as_os_str().as_encoded_bytes();
+            let priority = self.slots.get(key).map_or(0, |slot| slot.priority);
+            let stamp = match self.source.stamp(&self.locations, path, priority) {
+                Ok(stamp) => stamp,
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    if self.slots.contains_key(key) {
+                        removes.push(key.to_vec());
+                        actions.push(FileAction::Remove { path: key.to_vec() });
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let deps = deps_hash(&stamp.dependencies);
+            if let Some((action, slot)) = self.refresh_file(
+                &prepared.parser,
+                path,
+                key,
+                &stamp,
+                deps,
+                &scopes,
+                false,
+                true,
+            )? {
+                actions.push(action);
+                upserts.push((key.to_vec(), slot));
+            }
+        }
+        if actions.is_empty() {
+            return Ok(None);
+        }
+        self.pending = Some(PendingCommit {
+            config_hash: config_hash.clone(),
+            reset: false,
+            upserts,
+            removes,
+            next_shard: None,
+        });
+        Ok(Some(SourceDelta {
+            tool: self.source.tool,
+            parser_version: PARSER_VERSION,
+            config_hash,
+            order_by_mtime: self.source.order_by_mtime(),
+            reset: false,
+            actions,
+        }))
+    }
+
+    fn resolve_scopes(&mut self) -> Result<Vec<Option<Vec<u8>>>> {
+        if self.source.tool == Tool::Cursor {
+            return Ok(Vec::new());
+        }
+        if let Some(scopes) = &mut self.cached_scopes {
+            if scopes.iter().any(Option::is_none) {
+                for (slot, path) in scopes.iter_mut().zip(&self.locations.homes) {
+                    if slot.is_none() {
+                        *slot = canonical_scope(path)?;
+                    }
+                }
+            }
+            return Ok(scopes.clone());
+        }
+        let scopes = session_scopes(&self.locations)?;
+        self.cached_scopes = Some(scopes.clone());
+        Ok(scopes)
+    }
+
+    fn compute_config_hash(
+        &self,
+        prepared_identity: &[u8],
+        scopes: &[Option<Vec<u8>>],
+    ) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&(
+            PARSER_VERSION,
+            self.locations.identity(),
+            Local::now().offset().local_minus_utc(),
+            if scopes.is_empty() {
+                prepared_identity.to_vec()
+            } else {
+                serde_json::to_vec(&(prepared_identity, scopes))?
+            },
+        ))?)
+    }
+
+    fn scan_discovered_delta(&mut self, files: DiscoveredFiles) -> Result<Option<SourceDelta>> {
+        let prepared = self.source.prepare(&self.locations, &mut self.kimi_cache)?;
+        let scopes = self.resolve_scopes()?;
+        let config_hash = self.compute_config_hash(&prepared.identity, &scopes)?;
+        let reset = self.config_hash.as_deref() != Some(config_hash.as_slice());
+
+        let mut actions = Vec::new();
+        let mut upserts = Vec::new();
+        let mut removes = Vec::new();
+
+        if !reset {
+            let live_keys: HashSet<&[u8]> = files
+                .keys()
+                .map(|path| path.as_os_str().as_encoded_bytes())
+                .collect();
+            for existing_key in self.slots.keys() {
+                if !live_keys.contains(existing_key.as_slice()) {
+                    removes.push(existing_key.clone());
+                    actions.push(FileAction::Remove {
+                        path: existing_key.clone(),
+                    });
+                }
+            }
+        }
+
+        let mut ordered: Vec<_> = files.into_iter().collect();
+        if reset {
+            let order_by_mtime = self.source.order_by_mtime();
+            ordered.sort_unstable_by(|(left_path, left), (right_path, right)| {
+                left.stamp
+                    .priority
+                    .cmp(&right.stamp.priority)
+                    .then_with(|| {
+                        if order_by_mtime {
+                            left.stamp.file.modified.cmp(&right.stamp.file.modified)
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+                    .then_with(|| left_path.cmp(right_path))
+            });
+        }
+
+        let defer_races = ordered.len() > 1;
+        for (path, file) in ordered {
+            let key = path.as_os_str().as_encoded_bytes();
+            if let Some((action, slot)) = self.refresh_discovered_file(
+                &prepared.parser,
+                &path,
+                key,
+                file,
+                &scopes,
+                reset,
+                defer_races,
+            )? {
+                actions.push(action);
+                upserts.push((key.to_vec(), slot));
+            }
+        }
+
+        let next_shard = (self.discovery_shard + 1) % DISCOVERY_SHARDS;
+        if !reset && actions.is_empty() {
+            self.discovery_shard = next_shard;
             return Ok(None);
         }
 
-        let mut ordered: Vec<_> = self.cache.iter().collect();
-        ordered.sort_unstable_by(|(left_path, left), (right_path, right)| {
-            left.stamp
-                .priority
-                .cmp(&right.stamp.priority)
-                .then_with(|| {
-                    if self.source.order_by_mtime() {
-                        left.stamp.file.modified.cmp(&right.stamp.file.modified)
-                    } else {
-                        std::cmp::Ordering::Equal
-                    }
-                })
-                .then_with(|| left_path.cmp(right_path))
+        self.pending = Some(PendingCommit {
+            config_hash: config_hash.clone(),
+            reset,
+            upserts,
+            removes,
+            next_shard: Some(next_shard),
         });
-        let mut seen = HashSet::new();
-        let mut records = Vec::new();
-        let mut events = Vec::new();
-        for (_, file) in ordered {
-            for (signature, record) in &file.parsed.records {
-                if signature.as_ref().is_none_or(|key| seen.insert(key)) {
-                    records.push(record.clone());
+        Ok(Some(SourceDelta {
+            tool: self.source.tool,
+            parser_version: PARSER_VERSION,
+            config_hash,
+            order_by_mtime: self.source.order_by_mtime(),
+            reset,
+            actions,
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn refresh_discovered_file(
+        &self,
+        parser: &PreparedParser,
+        path: &Path,
+        key: &[u8],
+        mut file: source::DiscoveredFile,
+        scopes: &[Option<Vec<u8>>],
+        reset: bool,
+        defer_races: bool,
+    ) -> Result<Option<(FileAction, FileSlot)>> {
+        let mut deps = deps_hash(&file.stamp.dependencies);
+        if !reset {
+            let slot = self.slots.get(key);
+            let unchanged = |stamp: &Stamp, deps: &[u8]| {
+                slot.is_some_and(|cached| cached.matches_stamp(stamp, deps))
+                    && !stamp.file.is_racy()
+                    && !stamp.dependencies.iter().flatten().any(FileStamp::is_racy)
+            };
+            if unchanged(&file.stamp, &deps)
+                && (!file.from_listing || discovery_shard(key) != self.discovery_shard)
+            {
+                return Ok(None);
+            }
+            if file.from_listing {
+                file.stamp.file = FileStamp::from_metadata(&path.metadata()?)?;
+                deps = deps_hash(&file.stamp.dependencies);
+                if unchanged(&file.stamp, &deps) {
+                    return Ok(None);
                 }
             }
-            events.extend(file.parsed.events.iter().cloned());
+        } else if file.from_listing {
+            file.stamp = self
+                .source
+                .stamp(&self.locations, path, file.stamp.priority)?;
+            deps = deps_hash(&file.stamp.dependencies);
         }
-        if self.source.tool == Tool::Cursor {
-            cursor::reconcile(&mut records);
+        match self
+            .refresh_file_with_retry(parser, path, key, file.stamp, deps, scopes, reset, reset)
+        {
+            Ok(result) => Ok(result),
+            Err(error)
+                if defer_races && error.to_string().contains("usage log changed during scan") =>
+            {
+                // Skip a single actively-written file so the rest of the batch commits;
+                // the next sweep or watcher event will pick it up once writes settle.
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn refresh_file_with_retry(
+        &self,
+        parser: &PreparedParser,
+        path: &Path,
+        key: &[u8],
+        mut stamp: Stamp,
+        mut deps: Vec<u8>,
+        scopes: &[Option<Vec<u8>>],
+        reset: bool,
+        force_replace: bool,
+    ) -> Result<Option<(FileAction, FileSlot)>> {
+        for attempt in 0..3 {
+            match self.refresh_file(
+                parser,
+                path,
+                key,
+                &stamp,
+                deps,
+                scopes,
+                reset,
+                force_replace,
+            ) {
+                Ok(result) => return Ok(result),
+                Err(error)
+                    if attempt < 2
+                        && error.to_string().contains("usage log changed during scan") =>
+                {
+                    stamp = self.source.stamp(&self.locations, path, stamp.priority)?;
+                    deps = deps_hash(&stamp.dependencies);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        unreachable!("loop always returns on final attempt")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn refresh_file(
+        &self,
+        parser: &PreparedParser,
+        path: &Path,
+        key: &[u8],
+        stamp: &Stamp,
+        deps: Vec<u8>,
+        scopes: &[Option<Vec<u8>>],
+        reset: bool,
+        force_replace: bool,
+    ) -> Result<Option<(FileAction, FileSlot)>> {
+        let previous = if reset { None } else { self.slots.get(key) };
+        let parsed_result = match parser {
+            PreparedParser::Snapshot(parse) => Some(TranscriptOutcome {
+                parsed: parse(path)?,
+                cursor: None,
+                format_code: 4_u8,
+                is_append: false,
+            }),
+            PreparedParser::Transcript { parse, compressed } => self.refresh_transcript(
+                parse.as_ref(),
+                *compressed,
+                path,
+                stamp,
+                &deps,
+                previous,
+                force_replace,
+            )?,
+        };
+        let Some(TranscriptOutcome {
+            parsed,
+            cursor,
+            format_code,
+            is_append,
+        }) = parsed_result
+        else {
+            let prev = previous.expect("unchanged branch requires previous slot");
+            return self.unchanged_file_action(path, key, stamp, deps, prev);
+        };
+
+        let after = self.source.stamp(&self.locations, path, stamp.priority)?;
+        anyhow::ensure!(*stamp == after, "usage log changed during scan");
+
+        let new_record_count = if is_append {
+            previous
+                .map_or(0, |prev| prev.record_count)
+                .saturating_add(parsed.records.len() as u64)
+        } else {
+            parsed.records.len() as u64
+        };
+        let content_hash = if is_append {
+            previous.map_or(0, |prev| prev.content_hash)
+        } else {
+            parsed_content_hash(&parsed)
+        };
+        let slot = FileSlot {
+            priority: stamp.priority,
+            mtime_ns: stamp.file.mtime_ns(),
+            size: stamp.file.size,
+            deps_hash: deps,
+            format: format_code,
+            record_count: new_record_count,
+            content_hash,
+            cursor,
+            session: parsed.session.clone(),
+        };
+
+        if !force_replace {
+            if let Some(prev) = previous {
+                let content_unchanged = if is_append {
+                    parsed.records.is_empty()
+                        && parsed.events.is_empty()
+                        && parsed.timing_patches.is_empty()
+                        && parsed.session == prev.session
+                } else {
+                    slot.content_hash == prev.content_hash
+                        && slot.record_count == prev.record_count
+                        && slot.session == prev.session
+                };
+                if content_unchanged {
+                    if slot == *prev {
+                        return Ok(None);
+                    }
+                    let cp = slot.encode_checkpoint(key.to_vec())?;
+                    return Ok(Some((FileAction::TouchStamp(cp), slot)));
+                }
+            }
         }
 
-        let changed = self
-            .changed
-            .iter()
-            .map(|key| {
-                let file = self.cache.get(key).context("changed source is missing")?;
-                Ok((key.clone(), serde_json::to_vec(file)?))
-            })
-            .collect::<Result<_>>()?;
-        let checkpoint = CheckpointUpdate {
-            identity,
-            reset: self.reset,
-            changed,
-            removed: self.removed.iter().cloned().collect(),
+        let root = scopes.get(stamp.priority).and_then(Option::as_deref);
+        let contrib = self.build_contribution(
+            path,
+            key,
+            root,
+            parsed,
+            slot.encode_checkpoint(key.to_vec())?,
+        );
+        let action = if is_append {
+            FileAction::Append(contrib)
+        } else {
+            FileAction::Replace(contrib)
         };
-        Ok(Some(Batch {
-            tool: self.source.tool,
-            records,
-            events,
-            checkpoint,
+        Ok(Some((action, slot)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn refresh_transcript(
+        &self,
+        parse: &ParseLog,
+        compressed: Format,
+        path: &Path,
+        stamp: &Stamp,
+        deps: &[u8],
+        previous: Option<&FileSlot>,
+        force_replace: bool,
+    ) -> Result<Option<TranscriptOutcome>> {
+        let format = if path
+            .extension()
+            .is_some_and(|ext| ext == "zst" || ext == "zstd")
+        {
+            compressed
+        } else if path.extension().is_some_and(|ext| ext == "json") {
+            Format::JsonSnapshot
+        } else {
+            Format::Jsonl
+        };
+        let mut log = Log::open(path, format)?;
+        let parse_path = if self.source.tool == Tool::Codex {
+            path.strip_prefix(&self.locations.homes[stamp.priority])?
+        } else {
+            path
+        };
+        if !force_replace
+            && previous.is_some_and(|prev| {
+                prev.deps_hash == deps
+                    && prev
+                        .cursor
+                        .as_ref()
+                        .is_some_and(|cp| log.matches_unchanged(cp, prev.size).unwrap_or(false))
+            })
+        {
+            return Ok(None);
+        }
+        let can_resume = !force_replace
+            && previous.is_some_and(|prev| {
+                prev.deps_hash == deps
+                    && prev
+                        .cursor
+                        .as_ref()
+                        .is_some_and(|cp| log.can_resume(cp, prev.size).unwrap_or(false))
+            });
+        if can_resume {
+            let prev = previous.expect("checked previous slot");
+            let prev_cursor = prev.cursor.as_ref().expect("checked cursor");
+            let cloned_cursor = codec::decode(&codec::encode(prev_cursor)?)?;
+            let mut parsed = ParsedFile {
+                record_base_seq: usize::try_from(prev.record_count).unwrap_or(usize::MAX),
+                session: prev.session.clone(),
+                ..ParsedFile::default()
+            };
+            let new_cursor = log.parse(Some(cloned_cursor), |reader, state| {
+                parse(reader, parse_path, &mut parsed, state)
+            })?;
+            let session_invalidated = prev.session.as_ref().is_some_and(|old| {
+                parsed
+                    .session
+                    .as_ref()
+                    .is_none_or(|new| new.id != old.id || new.first_linkable != old.first_linkable)
+            });
+            if !session_invalidated {
+                return Ok(Some(TranscriptOutcome {
+                    parsed,
+                    cursor: new_cursor,
+                    format_code: format.code(),
+                    is_append: true,
+                }));
+            }
+            let log = Log::open(path, format)?;
+            let mut full = ParsedFile::default();
+            let new_cursor = log.parse(None, |reader, state| {
+                parse(reader, parse_path, &mut full, state)
+            })?;
+            return Ok(Some(TranscriptOutcome {
+                parsed: full,
+                cursor: new_cursor,
+                format_code: format.code(),
+                is_append: false,
+            }));
+        }
+        let mut parsed = ParsedFile::default();
+        let new_cursor = log.parse(None, |reader, state| {
+            parse(reader, parse_path, &mut parsed, state)
+        })?;
+        Ok(Some(TranscriptOutcome {
+            parsed,
+            cursor: new_cursor,
+            format_code: format.code(),
+            is_append: false,
         }))
+    }
+
+    fn unchanged_file_action(
+        &self,
+        path: &Path,
+        key: &[u8],
+        stamp: &Stamp,
+        deps: Vec<u8>,
+        prev: &FileSlot,
+    ) -> Result<Option<(FileAction, FileSlot)>> {
+        let after = self.source.stamp(&self.locations, path, stamp.priority)?;
+        anyhow::ensure!(*stamp == after, "usage log changed during scan");
+        if prev.matches_stamp(stamp, &deps) {
+            return Ok(None);
+        }
+        let slot = FileSlot {
+            priority: stamp.priority,
+            mtime_ns: stamp.file.mtime_ns(),
+            size: stamp.file.size,
+            deps_hash: deps,
+            format: prev.format,
+            record_count: prev.record_count,
+            content_hash: prev.content_hash,
+            cursor: prev
+                .cursor
+                .as_ref()
+                .map(|cp| codec::encode(cp).and_then(|b| codec::decode(&b)))
+                .transpose()?,
+            session: prev.session.clone(),
+        };
+        let cp = slot.encode_checkpoint(key.to_vec())?;
+        Ok(Some((FileAction::TouchStamp(cp), slot)))
+    }
+
+    fn build_contribution(
+        &self,
+        path: &Path,
+        key: &[u8],
+        root: Option<&[u8]>,
+        parsed: ParsedFile,
+        checkpoint: SourceFileCheckpoint,
+    ) -> FileContribution {
+        let mut observations = Vec::new();
+        let transcript = root.zip(parsed.session.as_ref()).map(|(root, metadata)| {
+            let obs = to_observation_row(root, metadata);
+            let session_key = Arc::new(obs.key.clone());
+            observations.push(obs);
+            (metadata.first_linkable, session_key)
+        });
+        let mut catalog = BTreeMap::<String, Arc<SessionKey>>::new();
+        if let Some(root) = root {
+            for (id, metadata) in &parsed.catalog {
+                let obs = to_observation_row(root, metadata);
+                let session_key = Arc::new(obs.key.clone());
+                observations.push(obs);
+                catalog.insert(id.clone(), session_key);
+            }
+        }
+
+        let mut seen = HashSet::new();
+        let mut rows = Vec::with_capacity(parsed.records.len());
+        let base_seq = parsed.record_base_seq;
+        for (offset, (signature, record)) in parsed.records.into_iter().enumerate() {
+            let global_seq = base_seq + offset;
+            let row_key = usage_key(key, global_seq, signature.as_ref(), &record);
+            if signature.is_none() || seen.insert(row_key.clone()) {
+                let session_key = record
+                    .session
+                    .as_deref()
+                    .and_then(|id| {
+                        catalog.get(id).or_else(|| {
+                            let (start, key) = transcript.as_ref()?;
+                            (global_seq >= *start && id == key.id).then_some(key)
+                        })
+                    })
+                    .map(Arc::clone);
+                rows.push(UsageRow {
+                    key: row_key,
+                    record,
+                    session_key,
+                });
+            }
+        }
+
+        FileContribution {
+            checkpoint,
+            rows,
+            events: parsed.events,
+            observations,
+            timing_patches: parsed.timing_patches,
+            is_account_cache: self.locations.account_cache.as_deref() == Some(path),
+        }
+    }
+}
+
+fn parsed_content_hash(parsed: &ParsedFile) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    if let Ok(bytes) = serde_json::to_vec(parsed) {
+        bytes.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn to_observation_row(root: &[u8], metadata: &SessionObservation) -> SessionObservationRow {
+    let mut scope = root.to_vec();
+    if let Some(native_workspace) = &metadata.workspace_scope {
+        scope.push(0);
+        scope.extend_from_slice(native_workspace.as_bytes());
+    }
+    SessionObservationRow {
+        key: SessionKey {
+            scope,
+            id: metadata.id.clone(),
+        },
+        workspace: metadata.workspace.clone(),
+        title: metadata.title.clone(),
+        created_at: metadata.created_at,
+        updated_at: metadata.updated_at,
+        archived: metadata.archived,
+        from_state: metadata.from_state,
+    }
+}
+
+fn discovery_shard(key: &[u8]) -> u64 {
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(key) % DISCOVERY_SHARDS
+}
+
+// Cache version changes must not change ledger identities. Keep the encoded
+// namespaces disjoint, including unsigned rows from different files.
+fn usage_key(path: &[u8], index: usize, signature: Option<&Signature>, record: &Record) -> Vec<u8> {
+    match signature {
+        Some(Signature::Codex(id) | Signature::Native(id)) => {
+            let mut key = Vec::with_capacity(1 + id.len());
+            key.push(if matches!(signature, Some(Signature::Codex(_))) {
+                0
+            } else {
+                4
+            });
+            key.extend_from_slice(id.as_bytes());
+            key
+        }
+        Some(Signature::Kimi(model, time, tokens)) => {
+            let mut key = Vec::with_capacity(41 + model.len());
+            key.push(1);
+            for value in [
+                *time,
+                tokens.input_other,
+                tokens.output,
+                tokens.input_cache_read,
+                tokens.input_cache_creation,
+            ] {
+                key.extend_from_slice(&value.to_le_bytes());
+            }
+            key.extend_from_slice(model.as_bytes());
+            key
+        }
+        None => {
+            if let (Tool::Zcode, Some(id)) = (record.tool, &record.native_id) {
+                // ZCode's database-local rowid stays stable when newer rows
+                // appear ahead of it in the source query's sort order.
+                let mut key = Vec::with_capacity(2 + path.len() + id.len());
+                key.push(2);
+                key.extend_from_slice(path);
+                key.push(0); // Filesystem paths cannot contain a NUL.
+                key.extend_from_slice(id.as_bytes());
+                return key;
+            }
+            let mut key = Vec::with_capacity(9 + path.len());
+            key.push(3);
+            key.extend_from_slice(&(index as u64).to_le_bytes());
+            key.extend_from_slice(path);
+            key
+        }
     }
 }
 
@@ -329,47 +1159,54 @@ fn usage_record(
 }
 
 fn workspace(project: Option<&str>) -> (String, String) {
-    let Some(project) = project.map(str::trim).filter(|path| !path.is_empty()) else {
-        return ("__unknown__".into(), "未知工作区".into());
-    };
-    let mut key = project.to_owned();
-    let bytes = key.as_bytes();
-    if bytes.first().is_some_and(u8::is_ascii_alphabetic)
-        && bytes.get(1) == Some(&b':')
-        && bytes
-            .get(2)
-            .is_none_or(|&byte| matches!(byte, b'/' | b'\\'))
-    {
-        key[..1].make_ascii_uppercase();
-        key = key.replace('/', "\\");
-        key.truncate(key.trim_end_matches('\\').len());
-        if key.len() == 2 {
-            key.push('\\');
-        }
-    }
-    let name = basename(&key).to_owned();
+    let Workspace { key, name } = Workspace::from_path(project);
     (key, name)
 }
 
-fn basename(path: &str) -> &str {
-    path.trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(path)
+fn metadata_title(title: Option<&str>) -> Option<String> {
+    let title = title?.trim();
+    (!title.is_empty()).then(|| {
+        title
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(512)
+            .collect()
+    })
+}
+
+fn canonical_scope(path: &Path) -> Result<Option<Vec<u8>>> {
+    match path.canonicalize() {
+        Ok(path) => Ok(Some(path.as_os_str().as_encoded_bytes().to_vec())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => {
+            Err(error).with_context(|| format!("cannot resolve session source {}", path.display()))
+        }
+    }
+}
+
+fn session_scopes(locations: &Locations) -> Result<Vec<Option<Vec<u8>>>> {
+    locations
+        .homes
+        .iter()
+        .map(|path| canonical_scope(path))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, File, FileTimes};
-    use std::io::Cursor;
+    use std::fs::{self, File, FileTimes, OpenOptions};
+    use std::io::{Cursor, Write};
     use std::path::Path;
     use std::time::{Duration, SystemTime};
 
     use anyhow::Result;
-    use dm_core::{ScanCheckpoint, Tool};
+    use dm_core::{FileAction, SourceDelta, Tool, ToolCheckpoint};
     use serde_json::json;
 
-    use super::{Collector, SOURCES};
+    use super::{
+        Collector, DISCOVERY_SHARDS, FileStamp, SOURCES, Stamp, discovery_shard,
+        source::DiscoveredFile,
+    };
 
     fn collector(tool: Tool, path: &Path) -> Collector {
         let source = SOURCES
@@ -377,6 +1214,78 @@ mod tests {
             .find(|source| source.tool == tool)
             .expect("registered tool");
         Collector::new(source, path.to_path_buf())
+    }
+
+    fn checkpoint_from(delta: &SourceDelta) -> ToolCheckpoint {
+        let files = delta
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                FileAction::Append(c) | FileAction::Replace(c) => Some(c.checkpoint.clone()),
+                FileAction::TouchStamp(cp) => Some(cp.clone()),
+                FileAction::Remove { .. } => None,
+            })
+            .collect();
+        ToolCheckpoint {
+            parser_version: delta.parser_version,
+            config_hash: delta.config_hash.clone(),
+            files,
+        }
+    }
+
+    #[test]
+    fn codex_links_only_after_an_unambiguous_header() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let sessions = temp.path().join("sessions");
+        fs::create_dir(&sessions)?;
+        let rollout = sessions.join("rollout.jsonl");
+        let use_tokens = |id, session| {
+            json!({
+                "type": "token_usage_record",
+                "payload": { "response_id": id, "session_id": session, "usage": { "input_tokens": 10 } }
+            })
+        };
+        let header =
+            |id| json!({ "type": "session_meta", "payload": { "id": id, "cwd": "/example" } });
+        fs::write(
+            &rollout,
+            format!(
+                "{}\n{}\n{}\n{}\n",
+                use_tokens("before", "same"),
+                header("same"),
+                use_tokens("matching", "same"),
+                use_tokens("other", "another")
+            ),
+        )?;
+        let mut collector = collector(Tool::Codex, temp.path());
+        let delta = collector.scan_delta()?.expect("first scan");
+        let [FileAction::Replace(contrib)] = delta.actions.as_slice() else {
+            panic!("expected single Replace contribution");
+        };
+        assert_eq!(contrib.observations[0].key.id, "same");
+        assert_eq!(
+            contrib
+                .rows
+                .iter()
+                .filter_map(|row| row.session_key.as_ref())
+                .count(),
+            1
+        );
+        assert_eq!(contrib.rows[1].record.workspace_key, "/example");
+        collector.commit();
+
+        let mut append = OpenOptions::new().append(true).open(rollout)?;
+        writeln!(append, "{}", header("conflict"))?;
+        drop(append);
+        let conflict = collector.scan_delta()?.expect("conflicting header");
+        // Conflicting header must downgrade to a clean Replace dropping session links.
+        let [FileAction::Replace(contrib)] = conflict.actions.as_slice() else {
+            panic!("expected Replace on conflicting header");
+        };
+        assert_eq!(contrib.observations, []);
+        assert_eq!(contrib.rows.len(), 3);
+        assert!(contrib.rows.iter().all(|row| row.session_key.is_none()));
+        Ok(())
     }
 
     #[test]
@@ -398,10 +1307,15 @@ mod tests {
         }
         fs::write(archive.join("rollout.jsonl.zst"), compressed)?;
         let mut collector = collector(Tool::Codex, temp.path());
-        let batch = collector.scan()?.expect("first scan produces a batch");
-        assert_eq!(batch.records.len(), 2);
-        collector.applied();
-        assert!(collector.scan()?.is_none());
+        let delta = collector
+            .scan_delta()?
+            .expect("first scan produces a delta");
+        let [FileAction::Replace(contrib)] = delta.actions.as_slice() else {
+            panic!("expected Replace");
+        };
+        assert_eq!(contrib.rows.len(), 2);
+        collector.commit();
+        assert!(collector.scan_delta()?.is_none());
         Ok(())
     }
 
@@ -419,21 +1333,32 @@ mod tests {
         };
         fs::write(&wire, format!("{}\n{}\n", line(1), line(2)))?;
         let mut collector = collector(Tool::KimiCode, temp.path());
-        assert_eq!(collector.scan()?.expect("first scan").records.len(), 2);
-        collector.applied();
+        let first = collector.scan_delta()?.expect("first scan");
+        let [FileAction::Replace(c)] = first.actions.as_slice() else {
+            panic!("expected Replace");
+        };
+        assert_eq!(c.rows.len(), 2);
+        collector.commit();
 
         fs::write(&wire, format!("{}\n", line(1)))?;
-        assert_eq!(collector.scan()?.expect("file truncated").records.len(), 1);
-        collector.applied();
+        let trunc = collector.scan_delta()?.expect("file truncated");
+        let [FileAction::Replace(c)] = trunc.actions.as_slice() else {
+            panic!("expected Replace on truncation");
+        };
+        assert_eq!(c.rows.len(), 1);
+        collector.commit();
+
         fs::remove_file(wire)?;
-        let removed = collector.scan()?.expect("file removed");
-        assert_eq!(removed.records, Vec::<dm_core::Record>::new());
-        assert_eq!(removed.checkpoint.removed.len(), 1);
+        let removed = collector.scan_delta()?.expect("file removed");
+        assert!(matches!(
+            removed.actions.as_slice(),
+            [FileAction::Remove { .. }]
+        ));
         Ok(())
     }
 
     #[test]
-    fn warm_scan_reuses_files_and_retries_uncommitted_changes() -> Result<()> {
+    fn warm_scan_emits_only_appended_rows_and_retries_uncommitted_changes() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let sessions = temp.path().join("sessions");
         fs::create_dir(&sessions)?;
@@ -458,69 +1383,205 @@ mod tests {
                 .set_times(FileTimes::new().set_modified(stable))?;
         }
         let mut cold = collector(Tool::Codex, temp.path());
-        let checkpoint = cold.scan()?.expect("initial scan").checkpoint;
-        assert_eq!(checkpoint.changed.len(), 2);
+        let initial = cold.scan_delta()?.expect("initial scan");
+        assert_eq!(initial.actions.len(), 2);
         let mut warm = collector(Tool::Codex, temp.path());
-        warm.restore(ScanCheckpoint {
-            identity: checkpoint.identity,
-            files: checkpoint.changed,
-        })?;
-        assert!(warm.scan()?.is_none());
+        warm.restore_checkpoint(checkpoint_from(&initial))?;
+        assert!(warm.scan_delta()?.is_none());
 
-        fs::write(&first, codex_line("first") + &codex_line("third"))?;
-        let batch = warm.scan()?.expect("changed log");
-        assert_eq!(batch.records.len(), 3);
-        assert_eq!(batch.checkpoint.changed.len(), 1);
-        assert!(!batch.checkpoint.reset);
-        // Leaving a batch unacknowledged simulates a failed database commit.
-        let retry = warm.scan()?.expect("retry after failed commit");
-        assert_eq!(retry.checkpoint.changed, batch.checkpoint.changed);
-        warm.applied();
-        assert!(warm.scan()?.is_none());
+        OpenOptions::new()
+            .append(true)
+            .open(&first)?
+            .write_all(codex_line("third").as_bytes())?;
+        let delta = warm.scan_delta()?.expect("changed log");
+        assert!(!delta.reset);
+        let [FileAction::Append(contrib)] = delta.actions.as_slice() else {
+            panic!("expected single Append action");
+        };
+        // Only the 1 newly appended row is emitted (O(N_new)), not the full history!
+        assert_eq!(contrib.rows.len(), 1);
+        assert_eq!(contrib.rows[0].record.native_id.as_deref(), Some("third"));
+        // Leaving the delta uncommitted simulates a failed SQLite commit.
+        let retry = warm.scan_delta()?.expect("retry after failed commit");
+        let [FileAction::Append(retry_contrib)] = retry.actions.as_slice() else {
+            panic!("expected Append on retry");
+        };
+        assert_eq!(retry_contrib.rows.len(), 1);
+        warm.commit();
+        assert!(warm.scan_delta()?.is_none());
         Ok(())
     }
 
     #[test]
-    fn a_cached_duplicate_takes_over_when_its_first_copy_is_removed() -> Result<()> {
+    fn scans_reconcile_stale_directory_metadata() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let sessions = temp.path().join("sessions");
         fs::create_dir(&sessions)?;
-        let active = sessions.join("active.jsonl");
-        let copied = sessions.join("copied.jsonl");
-        let usage = json!({
-            "type": "token_usage_record",
-            "timestamp": "2026-12-01T00:00:00Z",
-            "payload": { "response_id": "response", "usage": { "input_tokens": 100 } }
-        });
         let stable = SystemTime::now() - Duration::from_secs(30);
-        for (file, cwd, modified) in [
-            (&active, "/first", stable),
-            (&copied, "/second", stable + Duration::from_secs(1)),
-        ] {
-            let context =
-                json!({ "type": "turn_context", "payload": { "model": "gpt-5.6", "cwd": cwd } });
-            fs::write(file, format!("{context}\n{usage}\n"))?;
+        let mut inputs = Vec::new();
+        let line = |id: u64| {
+            json!({
+                "type": "token_usage_record",
+                "timestamp": "2026-12-01T00:00:00Z",
+                "payload": { "response_id": id.to_string(), "usage": { "input_tokens": 100 } }
+            })
+        };
+        for shard in 0..DISCOVERY_SHARDS {
+            let path = (0..1024)
+                .map(|i| sessions.join(format!("{i}.jsonl")))
+                .find(|path| discovery_shard(path.as_os_str().as_encoded_bytes()) == shard)
+                .expect("file name in shard");
+            fs::write(&path, format!("{}\n", line(shard)))?;
             File::options()
                 .write(true)
-                .open(file)?
-                .set_times(FileTimes::new().set_modified(modified))?;
+                .open(&path)?
+                .set_times(FileTimes::new().set_modified(stable))?;
+            let listed = path.metadata()?;
+            inputs.push((path, listed));
         }
+        let mut collector = collector(Tool::Codex, temp.path());
+        collector.scan_delta()?.expect("initial scan");
+        collector.commit();
+        for ((path, _), id) in inputs.iter().zip(DISCOVERY_SHARDS..) {
+            writeln!(OpenOptions::new().append(true).open(path)?, "{}", line(id))?;
+        }
+        let mut reconciled = std::collections::BTreeSet::new();
+        for _ in 0..DISCOVERY_SHARDS {
+            let files = inputs
+                .iter()
+                .map(|(path, listed)| {
+                    Ok((
+                        path.clone(),
+                        DiscoveredFile {
+                            stamp: Stamp {
+                                file: FileStamp::from_metadata(listed)?,
+                                dependencies: Vec::new(),
+                                priority: 0,
+                            },
+                            from_listing: true,
+                        },
+                    ))
+                })
+                .collect::<Result<_>>()?;
+            if let Some(delta) = collector.scan_discovered_delta(files)? {
+                for action in delta.actions {
+                    if let FileAction::Append(c) | FileAction::Replace(c) = action {
+                        reconciled.insert(c.checkpoint.path);
+                    }
+                }
+                collector.commit();
+            }
+        }
+        assert_eq!(
+            reconciled,
+            inputs
+                .iter()
+                .map(|(path, _)| path.as_os_str().as_encoded_bytes().to_vec())
+                .collect()
+        );
+        Ok(())
+    }
 
-        let initial = collector(Tool::Codex, temp.path())
-            .scan()?
-            .expect("initial deduplication");
-        assert_eq!(initial.records[0].workspace_key, "/first");
-        let mut warm = collector(Tool::Codex, temp.path());
-        warm.restore(ScanCheckpoint {
-            identity: initial.checkpoint.identity,
-            files: initial.checkpoint.changed,
-        })?;
-        fs::remove_file(active)?;
-        let batch = warm.scan()?.expect("first response copy removed");
-        assert_eq!(batch.records.len(), 1);
-        assert_eq!(batch.records[0].workspace_key, "/second");
-        assert_eq!(batch.checkpoint.removed.len(), 1);
-        assert_eq!(batch.checkpoint.changed.len(), 0);
+    #[test]
+    fn dsh_resume_waits_for_a_complete_frame_and_line_after_restart() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("sessions/project/session");
+        fs::create_dir_all(&dir)?;
+        let log = dir.join("session.jsonl.zstd");
+        let start = concat!(
+            "{\"type\":\"session\",\"id\":\"session\",\"cwd\":\"/work/demo\"}\n",
+            "{\"type\":\"step/start\",\"time\":\"2026-12-01T00:00:00Z\",\"data\":{\"turn\":1,\"step\":1}}\n",
+        );
+        let message = concat!(
+            "{\"type\":\"assistant/message\",\"time\":\"2026-12-01T00:00:01Z\",",
+            "\"data\":{\"turn\":1,\"step\":1,\"message\":{\"id\":\"response\"},\"usage\":{\"outputTokens\":12}}}\n",
+        );
+        let (head, tail) = message.as_bytes().split_at(80);
+        let last_frame = zstd::stream::encode_all(tail, 0)?;
+        let (partial_frame, rest) = last_frame.split_at(last_frame.len() - 2);
+        let mut file = File::create(&log)?;
+        zstd::stream::copy_encode(start.as_bytes(), &mut file, 0)?;
+        zstd::stream::copy_encode(head, &mut file, 0)?;
+        file.write_all(partial_frame)?;
+        drop(file);
+
+        let initial = collector(Tool::Dsh, temp.path())
+            .scan_delta()?
+            .expect("initial scan");
+        let [FileAction::Replace(c)] = initial.actions.as_slice() else {
+            panic!("expected Replace");
+        };
+        assert_eq!(c.rows, Vec::<dm_core::UsageRow>::new());
+
+        let mut warm = collector(Tool::Dsh, temp.path());
+        warm.restore_checkpoint(checkpoint_from(&initial))?;
+        OpenOptions::new()
+            .append(true)
+            .open(&log)?
+            .write_all(rest)?;
+        let append_delta = warm.scan_delta()?.expect("append delta");
+        let [FileAction::Append(append_contrib)] = append_delta.actions.as_slice() else {
+            panic!("expected Append");
+        };
+        let cold_delta = collector(Tool::Dsh, temp.path())
+            .scan_delta()?
+            .expect("cold delta");
+        let [FileAction::Replace(cold_contrib)] = cold_delta.actions.as_slice() else {
+            panic!("expected Replace");
+        };
+        assert_eq!(append_contrib.rows, cold_contrib.rows);
+        let [row] = append_contrib.rows.as_slice() else {
+            panic!("expected one completed request")
+        };
+        let record = &row.record;
+        assert_eq!(record.workspace_key, "/work/demo");
+        assert_eq!(record.metadata.latency_ms, Some(1000));
+        assert_eq!(record.native_id.as_deref(), Some("response"));
+        Ok(())
+    }
+
+    #[test]
+    fn claude_incremental_append_emits_timing_patches_for_committed_records() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let project = temp.path().join("projects/demo");
+        fs::create_dir_all(&project)?;
+        let log = project.join("session.jsonl");
+        let initial = concat!(
+            r#"{"type":"attachment","uuid":"file","parentUuid":"user"}"#,
+            "\n",
+            r#"{"type":"api-request","id":"send","timestamp":"2026-09-01T12:00:00.100Z"}"#,
+            "\n",
+            r#"{"type":"assistant","parentUuid":"file","requestRef":"send","requestId":"req","apiBlockIndex":0,"timestamp":"2026-09-01T12:00:00.600Z","thinkingDurationMs":300,"message":{"id":"msg","content":[{"type":"thinking"}]}}"#,
+            "\n",
+            r#"{"type":"assistant","requestId":"req","apiBlockIndex":1,"timestamp":"2026-09-01T12:00:00.650Z","message":{"id":"msg","stop_reason":"end_turn","usage":{"output_tokens":2}}}"#,
+            "\n",
+        );
+        fs::write(&log, initial)?;
+
+        let mut collector = collector(Tool::ClaudeCode, temp.path());
+        let first = collector.scan_delta()?.expect("first scan");
+        let [FileAction::Replace(c)] = first.actions.as_slice() else {
+            panic!("expected Replace");
+        };
+        assert_eq!(c.rows[0].record.metadata.latency_ms, Some(550));
+        let original_key = c.rows[0].key.clone();
+        collector.commit();
+
+        OpenOptions::new().append(true).open(&log)?.write_all(
+            concat!(
+                r#"{"type":"assistant","apiBlockIndex":2,"timestamp":"2026-09-01T12:00:00.900Z","message":{"id":"msg"}}"#,
+                "\n"
+            )
+            .as_bytes(),
+        )?;
+        let second = collector.scan_delta()?.expect("second scan");
+        let [FileAction::Append(c)] = second.actions.as_slice() else {
+            panic!("expected Append");
+        };
+        assert_eq!(c.rows, [] as [dm_core::UsageRow; 0]);
+        assert_eq!(c.timing_patches.len(), 1);
+        assert_eq!(c.timing_patches[0].record_key, original_key);
+        assert_eq!(c.timing_patches[0].latency_ms, Some(800));
         Ok(())
     }
 }

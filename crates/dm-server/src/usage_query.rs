@@ -1,0 +1,695 @@
+//! Shared, read-only local usage contract for the HTTP and CLI entry points.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Timelike};
+use dm_core::{PriceSettings, Tool};
+use dm_store::{Filter, Reader, RecordPage, SessionListFilter, Totals};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::session_preview;
+use super::ui_settings::UiSettings;
+use super::usage_cache::UsageCache;
+use super::usage_paths::Settings;
+
+/// Local query parameters. All entry points share these filters and defaults.
+#[derive(Default, Deserialize)]
+pub struct UsageQuery {
+    pub tool: Option<String>,
+    pub workspace: Option<String>,
+    pub model: Option<String>,
+    pub resolved: Option<String>,
+    pub device: Option<String>,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub day: Option<String>,
+    pub range: Option<String>,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub after: Option<String>,
+}
+
+/// Query parameters for browsing indexed sessions.
+#[derive(Default, Deserialize)]
+pub struct SessionQuery {
+    pub tool: Option<String>,
+    pub workspace: Option<String>,
+    pub archived: Option<bool>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// Query parameters for on-demand session transcript preview.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPreviewQuery {
+    pub tool: Option<String>,
+    pub session_id: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug)]
+pub(super) struct InvalidQuery(pub &'static str);
+
+impl fmt::Display for InvalidQuery {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for InvalidQuery {}
+
+impl UsageQuery {
+    fn filter_at(&self, now: DateTime<Local>) -> Result<Filter, InvalidQuery> {
+        let today = now.date_naive();
+        let range = self.range.as_deref().unwrap_or("all");
+        let days = match range {
+            "all" | "24h" => None,
+            "today" => Some(0),
+            "7d" => Some(6),
+            "14d" => Some(13),
+            "30d" => Some(29),
+            "90d" => Some(89),
+            _ => return Err(InvalidQuery("invalid_range")),
+        };
+        let mut start = date(self.start.as_deref())?;
+        let mut end = date(self.end.as_deref())?;
+        let day = date(self.day.as_deref())?;
+        let mut from = self.from;
+        let mut to = self.to;
+        if start.zip(end).is_some_and(|(start, end)| start > end)
+            || from.zip(to).is_some_and(|(from, to)| from > to)
+        {
+            return Err(InvalidQuery("invalid_bounds"));
+        }
+        if start.is_none() && end.is_none() && day.is_none() && from.is_none() && to.is_none() {
+            if range == "24h" {
+                let now = now.timestamp_millis();
+                from = Some(now - 86_400_000);
+                to = Some(now);
+            } else if let Some(days) = days {
+                start = today.checked_sub_days(Days::new(days));
+                end = Some(today);
+            }
+        }
+        if let Some(day) = day {
+            start = Some(start.map_or(day, |start| start.max(day)));
+            end = Some(end.map_or(day, |end| end.min(day)));
+        }
+        let devices = list(self.device.as_deref());
+        let tool = list(self.tool.as_deref());
+        let empty = (!devices.is_empty() && !devices.iter().any(|value| value == "local"))
+            || self
+                .tool
+                .as_deref()
+                .is_some_and(|value| value != "all" && tool.is_empty());
+        Ok(Filter {
+            tool,
+            workspace: list(self.workspace.as_deref()),
+            model: list(self.model.as_deref()),
+            resolved: list(self.resolved.as_deref()),
+            start: start.map(|day| day.to_string()),
+            end: end.map(|day| day.to_string()),
+            from,
+            to,
+            empty,
+        })
+    }
+
+    fn position(&self) -> Result<RecordPage, InvalidQuery> {
+        match (&self.after, self.offset) {
+            (Some(_), Some(_)) => Err(InvalidQuery("conflicting_pagination")),
+            (Some(after), None) => after
+                .parse()
+                .map(RecordPage::After)
+                .map_err(|_| InvalidQuery("invalid_cursor")),
+            (None, offset) => Ok(RecordPage::Offset(offset.unwrap_or(0))),
+        }
+    }
+}
+
+fn date(value: Option<&str>) -> Result<Option<NaiveDate>, InvalidQuery> {
+    value
+        .map(|value| {
+            NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                .ok()
+                .filter(|date| date.to_string() == value)
+                .ok_or(InvalidQuery("invalid_date"))
+        })
+        .transpose()
+}
+
+fn list(value: Option<&str>) -> Vec<String> {
+    value
+        .filter(|value| *value != "all")
+        .map_or_else(Vec::new, |value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .take(100)
+                .map(str::to_owned)
+                .collect()
+        })
+}
+
+/// A reader for the local ledger. It never starts a collector or takes the writer lock.
+#[derive(Clone)]
+pub struct LocalUsage {
+    reader: Reader,
+    pricing: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+    cache: Option<Arc<UsageCache>>,
+}
+
+impl LocalUsage {
+    /// Open the configured rewrite ledger without starting a web server.
+    ///
+    /// # Errors
+    /// Returns an error if configuration is invalid or the rewrite ledger is not available.
+    pub fn open() -> Result<Self> {
+        let settings = Settings::load()?;
+        let reader = Reader::open(&settings.data_dir)
+            .context("could not read the rewrite ledger; start DoraMonitor first")?;
+        Ok(Self::new(
+            reader,
+            Some(settings.pricing),
+            Some(settings.data_dir),
+        ))
+    }
+
+    pub(super) fn new(reader: Reader, pricing: Option<PathBuf>, data_dir: Option<PathBuf>) -> Self {
+        Self {
+            reader,
+            pricing,
+            data_dir,
+            cache: None,
+        }
+    }
+
+    pub(super) fn with_cache(
+        reader: Reader,
+        pricing: Option<PathBuf>,
+        data_dir: Option<PathBuf>,
+        cache: Arc<UsageCache>,
+    ) -> Self {
+        Self {
+            reader,
+            pricing,
+            data_dir,
+            cache: Some(cache),
+        }
+    }
+
+    /// Return totals and dimensions for the selected records.
+    ///
+    /// # Errors
+    /// Returns an error for invalid filters, pricing configuration or SQLite queries.
+    pub fn summary(&self, params: &UsageQuery) -> Result<Value> {
+        let now = Local::now();
+        let filter = params.filter_at(now)?;
+        let include_hourly = matches!(params.range.as_deref(), Some("24h" | "today"))
+            && params.start.is_none()
+            && params.end.is_none()
+            && params.day.is_none()
+            && params.from.is_none()
+            && params.to.is_none();
+        let rolling_24h = include_hourly && params.range.as_deref() == Some("24h");
+        if !rolling_24h {
+            if let Some(cache) = &self.cache {
+                let value = cache.get_or_load_summary(self.pricing.as_deref(), &filter, || {
+                    self.compute_summary(&filter, include_hourly, now)
+                })?;
+                return Ok((*value).clone());
+            }
+        }
+        self.compute_summary(&filter, include_hourly, now)
+    }
+
+    pub(super) fn meta_details(&self) -> Result<(f64, BTreeMap<Tool, u64>, Vec<String>)> {
+        let pricing = self.pricing()?;
+        let sessions = self.reader.session_counts().unwrap_or_default();
+        let ui = self.ui_settings();
+        Ok((pricing.effective_fx_rate(), sessions, ui.hidden_tools))
+    }
+
+    pub(super) fn save_ui_settings(&self, data_dir: &Path, next: &UiSettings) -> Result<Value> {
+        let sanitized = next.sanitized();
+        sanitized.save_to_dir(data_dir)?;
+        if let Some(cache) = &self.cache {
+            cache.invalidate();
+        }
+        Ok(json!({
+            "ok": true,
+            "hiddenTools": sanitized.hidden_tools,
+            "workspaceAliases": sanitized.workspace_aliases,
+        }))
+    }
+
+    pub(super) fn session_preview(&self, params: &SessionPreviewQuery) -> Result<Value> {
+        let tool = params
+            .tool
+            .as_deref()
+            .and_then(Tool::from_id)
+            .ok_or(InvalidQuery("invalid_tool"))?;
+        let session_id = params
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or(InvalidQuery("missing_session_id"))?;
+        let limit = usize::try_from(params.limit.unwrap_or(80)).unwrap_or(80);
+        let paths = self.reader.session_source_files(tool, session_id)?;
+        let preview = session_preview::load_preview(tool, session_id, &paths, limit)?;
+        Ok(serde_json::to_value(preview)?)
+    }
+
+    fn ui_settings(&self) -> UiSettings {
+        self.data_dir
+            .as_deref()
+            .and_then(|dir| UiSettings::load_from_dir(dir).ok())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn current_pricing(&self) -> Result<PriceSettings> {
+        self.pricing()
+    }
+
+    pub(super) fn save_pricing(&self, path: &Path, next: &PriceSettings) -> Result<Value> {
+        if !next.fx_rate.is_finite() || next.fx_rate <= 0.0 || next.fx_rate > 1000.0 {
+            return Err(InvalidQuery("invalid_fx_rate").into());
+        }
+        for row in &next.custom_prices {
+            if row.model.trim().is_empty() {
+                return Err(InvalidQuery("invalid_custom_price").into());
+            }
+            if !matches!(
+                row.currency.to_ascii_uppercase().as_str(),
+                "" | "USD" | "CNY"
+            ) {
+                return Err(InvalidQuery("invalid_currency").into());
+            }
+            for rate in [
+                row.input,
+                row.output,
+                row.cache_hit,
+                row.cache_write,
+                row.cache_write_long,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !rate.is_finite() || rate < 0.0 {
+                    return Err(InvalidQuery("invalid_rate").into());
+                }
+            }
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let body = serde_json::to_string_pretty(next)?;
+        let temp = path.with_extension("json.tmp");
+        std::fs::write(&temp, body)?;
+        std::fs::rename(&temp, path)?;
+        if let Some(cache) = &self.cache {
+            cache.invalidate();
+        }
+        Ok(json!({
+            "ok": true,
+            "fxRate": next.effective_fx_rate(),
+            "customPrices": next.custom_prices,
+            "modelAliases": next.model_aliases,
+        }))
+    }
+
+    pub(super) fn sessions(&self, params: &SessionQuery) -> Result<Value> {
+        let pricing = self.pricing()?;
+        let ui = self.ui_settings();
+        let tool = match params.tool.as_deref() {
+            None | Some("" | "all") => None,
+            Some(id) => Some(Tool::from_id(id).ok_or(InvalidQuery("invalid_tool"))?),
+        };
+        let limit = usize::try_from(params.limit.unwrap_or(50)).unwrap_or(50);
+        let offset = usize::try_from(params.offset.unwrap_or(0)).unwrap_or(0);
+        let filter = SessionListFilter {
+            tool,
+            workspace: params.workspace.as_deref(),
+            archived: params.archived,
+            search: params.q.as_deref(),
+            limit,
+            offset,
+        };
+        let page = self.reader.list_sessions(&filter, &pricing)?;
+        let items: Vec<Value> = page
+            .items
+            .into_iter()
+            .map(|item| {
+                let total_tokens = item.tokens.total();
+                let input_total = item.tokens.input_other
+                    + item.tokens.input_cache_read
+                    + item.tokens.input_cache_creation;
+                let cache_hit_rate = if input_total > 0 {
+                    #[expect(
+                        clippy::cast_precision_loss,
+                        reason = "display ratio from token totals"
+                    )]
+                    let rate = item.tokens.input_cache_read as f64 / input_total as f64;
+                    rate
+                } else {
+                    0.0
+                };
+                json!({
+                    "tool": item.tool.id(),
+                    "toolLabel": item.tool.label(),
+                    "sessionId": item.session.key.id,
+                    "workspaceKey": item.session.workspace.key,
+                    "workspaceName": ui.display_workspace(&item.session.workspace.key, &item.session.workspace.name),
+                    "title": item.session.title,
+                    "createdAt": item.session.created_at,
+                    "updatedAt": item.session.updated_at,
+                    "archived": item.session.archived,
+                    "requests": item.requests,
+                    "totalTokens": total_tokens,
+                    "inputOther": item.tokens.input_other,
+                    "output": item.tokens.output,
+                    "inputCacheRead": item.tokens.input_cache_read,
+                    "inputCacheCreation": item.tokens.input_cache_creation,
+                    "cacheHitRate": cache_hit_rate,
+                    "costCny": item.cost_cny,
+                    "primaryModel": item.primary_model,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "items": items,
+            "total": page.total,
+            "limit": limit.clamp(1, 200),
+            "offset": offset,
+        }))
+    }
+
+    fn compute_summary(
+        &self,
+        filter: &Filter,
+        include_hourly: bool,
+        now: DateTime<Local>,
+    ) -> Result<Value> {
+        let pricing = self.pricing()?;
+        let ui = self.ui_settings();
+        let result = self.reader.usage(filter, &pricing)?;
+        let dates: Vec<String> = result.daily.keys().cloned().collect();
+        let daily: Vec<_> = result
+            .daily
+            .iter()
+            .map(|(day, totals)| ranked("date", day, totals))
+            .collect();
+        let tools: Vec<_> = result
+            .tools
+            .iter()
+            .map(|(tool, totals)| {
+                let mut value = ranked("tool", tool.id(), totals);
+                value["label"] = json!(tool.label());
+                value
+            })
+            .collect();
+        let models: Vec<_> = result
+            .models
+            .iter()
+            .map(|(model, totals)| {
+                let mut value = ranked("model", model, totals);
+                if let Some((display, via)) = result.model_meta.get(model) {
+                    let display = pricing.display_alias(model).unwrap_or(display.as_str());
+                    value["modelDisplay"] = json!(display);
+                    let via_ids: Vec<&str> = via.iter().map(|tool| tool.id()).collect();
+                    value["tools"] = json!(via_ids);
+                }
+                value
+            })
+            .collect();
+        let workspaces: Vec<_> = result
+            .workspaces
+            .iter()
+            .map(|(key, (name, totals))| {
+                let mut value = ranked("workspaceKey", key, totals);
+                value["workspaceName"] = json!(ui.display_workspace(key, name));
+                value
+            })
+            .collect();
+
+        let event_rows = self.reader.event_counts(filter).unwrap_or_default();
+        let event_total: i64 = event_rows.iter().map(|(_, count)| *count).sum();
+        let event_by_name: Vec<Value> = event_rows
+            .into_iter()
+            .map(|(name, count)| json!({ "name": name, "count": count }))
+            .collect();
+
+        let daily_by_tool = build_daily_tool_series(&dates, &result);
+        let daily_by_model = build_daily_model_series(&dates, &result, &pricing);
+        let mut totals_json = json!(result.totals);
+        totals_json["cacheHitRate"] = json!(result.totals.cache_hit_rate());
+
+        let mut payload = json!({
+            "totals": totals_json,
+            "daily": daily,
+            "tools": tools,
+            "models": models,
+            "workspaces": workspaces,
+            "dailyByTool": daily_by_tool,
+            "dailyByModel": daily_by_model,
+            "toolEvents": {
+                "total": event_total,
+                "byName": event_by_name,
+            },
+        });
+        if include_hourly {
+            let points = self.reader.timed_tool_points(filter, &pricing)?;
+            payload["hourlyByTool"] = build_hourly_tool_series(&points, now, filter.from.is_some());
+        }
+        Ok(payload)
+    }
+
+    /// Return a page, the full filter's count, and a continuation cursor if more rows exist.
+    ///
+    /// # Errors
+    /// Returns an error for invalid filters, pagination, pricing configuration or SQLite queries.
+    pub fn records(&self, params: &UsageQuery) -> Result<Value> {
+        let filter = params.filter_at(Local::now())?;
+        let position = params.position()?;
+        let limit = params.limit.unwrap_or(50).clamp(1, 500);
+        let pricing = self.pricing()?;
+        let mut page = if let Some(cache) = &self.cache {
+            let (generation, cached_total) = cache.cached_count(self.pricing.as_deref(), &filter);
+            let page =
+                self.reader
+                    .records_with_total(&filter, limit, position, &pricing, cached_total)?;
+            if cached_total.is_none() {
+                cache.put_count(generation, filter, page.total);
+            }
+            page
+        } else {
+            self.reader.records(&filter, limit, position, &pricing)?
+        };
+        let ui = self.ui_settings();
+        if !ui.workspace_aliases.is_empty() {
+            for row in &mut page.rows {
+                if let Some(alias) = ui.workspace_aliases.get(&row.record.workspace_key) {
+                    alias.clone_into(&mut row.record.workspace_name);
+                }
+            }
+        }
+        Ok(serde_json::to_value(page)?)
+    }
+
+    fn pricing(&self) -> Result<PriceSettings> {
+        self.pricing
+            .as_deref()
+            .map_or_else(|| Ok(PriceSettings::default()), load_pricing)
+    }
+}
+
+fn ranked(key: &str, value: impl Serialize, totals: &Totals) -> Value {
+    let mut item = json!(totals);
+    item[key] = json!(value);
+    item["cacheHitRate"] = json!(totals.cache_hit_rate());
+    item
+}
+
+fn build_daily_tool_series(dates: &[String], usage: &dm_store::Usage) -> Value {
+    let mut active_tools: Vec<Tool> = usage.tools.keys().copied().collect();
+    active_tools.sort_by(|left, right| {
+        let l = usage.tools.get(left).map_or(0, |t| t.total_tokens);
+        let r = usage.tools.get(right).map_or(0, |t| t.total_tokens);
+        r.cmp(&l)
+    });
+    let series: Vec<Value> = active_tools
+        .into_iter()
+        .map(|tool| {
+            let mut values = Vec::with_capacity(dates.len());
+            let mut values_cost = Vec::with_capacity(dates.len());
+            for day in dates {
+                let (tokens, cost) = usage
+                    .daily_by_tool
+                    .get(&(day.clone(), tool))
+                    .copied()
+                    .unwrap_or((0, 0.0));
+                values.push(tokens);
+                values_cost.push(cost);
+            }
+            json!({
+                "key": tool.id(),
+                "label": tool.label(),
+                "values": values,
+                "valuesCost": values_cost,
+            })
+        })
+        .collect();
+    json!({ "dates": dates, "series": series })
+}
+
+fn build_daily_model_series(
+    dates: &[String],
+    usage: &dm_store::Usage,
+    pricing: &PriceSettings,
+) -> Value {
+    let mut ranked_models: Vec<(&String, &Totals)> = usage.models.iter().collect();
+    ranked_models.sort_by_key(|(_, totals)| std::cmp::Reverse(totals.total_tokens));
+    let top: Vec<String> = ranked_models
+        .into_iter()
+        .take(8)
+        .map(|(model, _)| model.clone())
+        .collect();
+    let series: Vec<Value> = top
+        .into_iter()
+        .map(|model| {
+            let mut values = Vec::with_capacity(dates.len());
+            let mut values_cost = Vec::with_capacity(dates.len());
+            for day in dates {
+                let (tokens, cost) = usage
+                    .daily_by_model
+                    .get(&(day.clone(), model.clone()))
+                    .copied()
+                    .unwrap_or((0, 0.0));
+                values.push(tokens);
+                values_cost.push(cost);
+            }
+            let display = usage
+                .model_meta
+                .get(&model)
+                .map_or(model.as_str(), |(d, _)| d.as_str());
+            let label = pricing.display_alias(&model).unwrap_or(display);
+            json!({
+                "key": model,
+                "label": label,
+                "values": values,
+                "valuesCost": values_cost,
+            })
+        })
+        .collect();
+    json!({ "dates": dates, "series": series })
+}
+
+fn build_hourly_tool_series(
+    points: &[(i64, Tool, i64, f64)],
+    now: DateTime<Local>,
+    rolling: bool,
+) -> Value {
+    let current_hour = now.hour() as usize;
+    let labels: Vec<String> = if rolling {
+        (0..24)
+            .map(|offset| format!("{:02}:00", (current_hour + 1 + offset) % 24))
+            .collect()
+    } else {
+        (0..=current_hour)
+            .map(|hour| format!("{hour:02}:00"))
+            .collect()
+    };
+    let mut buckets = BTreeMap::<Tool, (Vec<i64>, Vec<f64>)>::new();
+    for &(time, tool, tokens, cost) in points {
+        let Some(dt) = Local.timestamp_millis_opt(time).single() else {
+            continue;
+        };
+        let hour = dt.hour() as usize;
+        let idx = if rolling {
+            (hour + 24 - ((current_hour + 1) % 24)) % 24
+        } else if hour <= current_hour {
+            hour
+        } else {
+            continue;
+        };
+        let entry = buckets
+            .entry(tool)
+            .or_insert_with(|| (vec![0; labels.len()], vec![0.0; labels.len()]));
+        entry.0[idx] = entry.0[idx].saturating_add(tokens);
+        entry.1[idx] += cost;
+    }
+    let series: Vec<Value> = buckets
+        .into_iter()
+        .map(|(tool, (values, values_cost))| {
+            json!({
+                "key": tool.id(),
+                "label": tool.label(),
+                "values": values,
+                "valuesCost": values_cost,
+            })
+        })
+        .collect();
+    json!({ "labels": labels, "series": series })
+}
+
+fn load_pricing(path: &Path) -> Result<PriceSettings> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|error| {
+            anyhow::anyhow!(
+                "invalid pricing settings: {} at line {}, column {}",
+                path.display(),
+                error.line(),
+                error.column()
+            )
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(PriceSettings::default()),
+        Err(error) => {
+            Err(error).with_context(|| format!("could not read pricing: {}", path.display()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    use super::*;
+
+    #[test]
+    fn calendar_and_rolling_ranges_use_different_boundaries() -> Result<()> {
+        let now = Local
+            .with_ymd_and_hms(2035, 6, 4, 13, 30, 0)
+            .single()
+            .context("fixed midday fixture")?;
+        let week = UsageQuery {
+            range: Some("7d".into()),
+            ..UsageQuery::default()
+        }
+        .filter_at(now)?;
+        assert_eq!(week.start.as_deref(), Some("2035-05-29"));
+        assert_eq!(week.end.as_deref(), Some("2035-06-04"));
+        assert_eq!(week.from, None);
+        let rolling = UsageQuery {
+            range: Some("24h".into()),
+            ..UsageQuery::default()
+        }
+        .filter_at(now)?;
+        assert_eq!(rolling.start, None);
+        assert_eq!(rolling.from, Some(now.timestamp_millis() - 86_400_000));
+        assert_eq!(rolling.to, Some(now.timestamp_millis()));
+        Ok(())
+    }
+}

@@ -1,0 +1,863 @@
+import { useEffect, useMemo, useState } from "react";
+import type {
+  Currency,
+  ModelRow,
+  RangePreset,
+  ToolRow,
+  UsageFilterParams,
+  UsageMeta,
+  UsageQueryResponse,
+  WorkspaceRow,
+} from "../types";
+import {
+  fetchUsageQuery,
+  fetchWorkspaceAliases,
+  resolveVisibleToolFilter,
+  saveWorkspaceAliases,
+} from "../lib/api";
+import {
+  computeCacheHitRate,
+  downloadCsv,
+  fmtInt,
+  fmtMoney,
+  fmtPct,
+  fmtTokensCompact,
+  toolColor,
+} from "../lib/format";
+import { RANGE_OPTIONS, SegmentedTabs } from "../components/SegmentedControl";
+import { FilterDropdown } from "../components/FilterDropdown";
+import { ProviderMark } from "../components/ProviderMark";
+import { ModelMark } from "../components/ModelMark";
+import { RangePicker, fmtCustomRangeLabel, type CustomRangeBounds } from "../components/RangePicker";
+import { ActivityHeatmap } from "../components/ActivityHeatmap";
+import { TrendAreaChart } from "../components/TrendAreaChart";
+import { ModelDetailModal } from "../components/ModelDetailModal";
+import { InsightTables } from "../components/InsightTables";
+import {
+  IconCheck,
+  IconChevronDown,
+  IconClose,
+  IconDownload,
+  IconEdit,
+  IconFolder,
+} from "../components/Icons";
+
+interface InsightsPageProps {
+  meta: UsageMeta | null;
+  currency: Currency;
+  fxRate: number;
+  revision: string;
+  initialDay: string | null;
+  onClearInitialDay: () => void;
+  onInspectRequests: (patch: Partial<UsageFilterParams>) => void;
+  onUiSettingsChanged: () => void;
+}
+
+type TrendDimension = "model" | "tool";
+
+const TREND_DIM_OPTIONS: { value: TrendDimension; label: string }[] = [
+  { value: "model", label: "按模型" },
+  { value: "tool", label: "按工具" },
+];
+
+const WS_COLORS = [
+  "#366AE5",
+  "#5D8DF7",
+  "#2753BF",
+  "#81ACFF",
+  "#7C3AED",
+  "#DB2777",
+  "#E19B1B",
+  "#64748B",
+];
+
+const WS_COLLAPSED_COUNT = 6;
+
+export function InsightsPage({
+  meta,
+  currency,
+  fxRate,
+  revision,
+  initialDay,
+  onClearInitialDay,
+  onInspectRequests,
+  onUiSettingsChanged,
+}: InsightsPageProps) {
+  const [range, setRangeState] = useState<RangePreset>(() => {
+    try {
+      const saved = localStorage.getItem("dm_range");
+      if (saved && RANGE_OPTIONS.some((o) => o.value === saved)) return saved as RangePreset;
+    } catch {
+      /* ignore */
+    }
+    return "30d";
+  });
+  const [customFrom, setCustomFrom] = useState<number | null>(null);
+  const [customTo, setCustomTo] = useState<number | null>(null);
+  const [liveEnd, setLiveEnd] = useState(false);
+
+  const [selectedDay, setSelectedDay] = useState<string | null>(initialDay);
+  const [toolsSel, setToolsSel] = useState<string[]>([]);
+  const [workspacesSel, setWorkspacesSel] = useState<string[]>([]);
+  const [modelsSel, setModelsSel] = useState<string[]>([]);
+  const [trendDim, setTrendDim] = useState<TrendDimension>(() => {
+    try {
+      const saved = localStorage.getItem("dm_trend_dim");
+      if (saved === "tool" || saved === "model") return saved;
+    } catch {
+      /* ignore */
+    }
+    return "model";
+  });
+
+  const [wsExpanded, setWsExpanded] = useState(false);
+  const [editingWsKey, setEditingWsKey] = useState<string | null>(null);
+  const [editingWsName, setEditingWsName] = useState("");
+  const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
+
+  const [data, setData] = useState<UsageQueryResponse | null>(null);
+  const [dayData, setDayData] = useState<UsageQueryResponse | null>(null);
+  const [heatmapData, setHeatmapData] = useState<UsageQueryResponse | null>(null);
+  const [facets, setFacets] = useState<{
+    tools: ToolRow[];
+    workspaces: WorkspaceRow[];
+    models: ModelRow[];
+  }>({ tools: [], workspaces: [], models: [] });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialDay) setSelectedDay(initialDay);
+  }, [initialDay]);
+
+  const setRange = (next: Exclude<RangePreset, "custom">) => {
+    setRangeState(next);
+    setSelectedDay(null);
+    onClearInitialDay();
+    try {
+      localStorage.setItem("dm_range", next);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleApplyCustom = (bounds: CustomRangeBounds) => {
+    setRangeState("custom");
+    setCustomFrom(bounds.from);
+    setCustomTo(bounds.to);
+    setLiveEnd(bounds.liveEnd);
+    setSelectedDay(null);
+    onClearInitialDay();
+  };
+
+  const changeTrendDim = (next: TrendDimension) => {
+    setTrendDim(next);
+    try {
+      localStorage.setItem("dm_trend_dim", next);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const effectiveTool = useMemo(() => resolveVisibleToolFilter(toolsSel, meta), [toolsSel, meta]);
+  const wsParam = workspacesSel.length > 0 ? workspacesSel.join(",") : undefined;
+  const modelParam = modelsSel.length > 0 ? modelsSel.join(",") : undefined;
+
+  const mainFilter: UsageFilterParams = useMemo(
+    () => ({
+      range,
+      from: range === "custom" ? customFrom ?? undefined : undefined,
+      to: range === "custom" && !liveEnd ? customTo ?? undefined : undefined,
+      tool: effectiveTool,
+      workspace: wsParam,
+      model: modelParam,
+    }),
+    [range, customFrom, customTo, liveEnd, effectiveTool, wsParam, modelParam],
+  );
+
+  const tableFilter: UsageFilterParams = useMemo(
+    () => (selectedDay ? { ...mainFilter, day: selectedDay } : mainFilter),
+    [mainFilter, selectedDay],
+  );
+
+  // Main insights query
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    fetchUsageQuery(mainFilter, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setData(res);
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : "加载洞察数据失败");
+          setLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [mainFilter, revision]);
+
+  // Day drill-down query for bottom tables when clicking a date
+  useEffect(() => {
+    if (!selectedDay) {
+      setDayData(null);
+      return undefined;
+    }
+    const controller = new AbortController();
+    fetchUsageQuery(tableFilter, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setDayData(res);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => controller.abort();
+  }, [selectedDay, tableFilter, revision]);
+
+  // 90-day heatmap query (fixed 90d window like GitHub activity chart) + dropdown facet counts
+  useEffect(() => {
+    const controller = new AbortController();
+    const heatParams: UsageFilterParams = {
+      range: "all",
+      tool: effectiveTool,
+      workspace: wsParam,
+      model: modelParam,
+    };
+    fetchUsageQuery(heatParams, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setHeatmapData(res);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+
+    fetchUsageQuery(
+      {
+        range,
+        from: range === "custom" ? customFrom ?? undefined : undefined,
+        to: range === "custom" && !liveEnd ? customTo ?? undefined : undefined,
+        tool: resolveVisibleToolFilter([], meta),
+      },
+      controller.signal,
+    )
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setFacets({ tools: res.tools, workspaces: res.workspaces, models: res.models });
+        }
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => controller.abort();
+  }, [range, customFrom, customTo, liveEnd, effectiveTool, wsParam, modelParam, meta, revision]);
+
+  const hiddenSet = useMemo(() => new Set(meta?.hiddenTools ?? []), [meta]);
+
+  const toolOptions = useMemo(() => {
+    const byId = new Map(facets.tools.map((r) => [r.tool, r]));
+    return (meta?.tools ?? [])
+      .filter((item) => !hiddenSet.has(item.id) || toolsSel.includes(item.id))
+      .map((item) => ({
+        value: item.id,
+        label: item.label,
+        icon: <ProviderMark tool={item.id} label={item.label} size={14} />,
+        tokens: byId.get(item.id)?.totalTokens,
+      }));
+  }, [meta, facets.tools, hiddenSet, toolsSel]);
+
+  const workspaceOptions = useMemo(() => {
+    return [...facets.workspaces]
+      .sort((a, b) => b.totalTokens - a.totalTokens)
+      .map((ws) => ({
+        value: ws.workspaceKey,
+        label: ws.workspaceName || ws.workspaceKey,
+        meta: ws.workspaceKey !== "__unknown__" ? ws.workspaceKey : undefined,
+        tokens: ws.totalTokens,
+      }));
+  }, [facets.workspaces]);
+
+  const modelOptions = useMemo(() => {
+    return [...facets.models]
+      .sort((a, b) => b.totalTokens - a.totalTokens)
+      .map((m) => ({
+        value: m.model,
+        label: m.modelDisplay || m.model,
+        icon: <ModelMark model={m.model} label={m.modelDisplay} size={14} />,
+        tokens: m.totalTokens,
+      }));
+  }, [facets.models]);
+
+  const hasFilters =
+    toolsSel.length > 0 || workspacesSel.length > 0 || modelsSel.length > 0 || Boolean(selectedDay);
+
+  const clearAllFilters = () => {
+    setToolsSel([]);
+    setWorkspacesSel([]);
+    setModelsSel([]);
+    setSelectedDay(null);
+    onClearInitialDay();
+  };
+
+  const commitWorkspaceRename = async (wsKey: string) => {
+    const trimmed = editingWsName.trim();
+    setEditingWsKey(null);
+    try {
+      const current = await fetchWorkspaceAliases();
+      const next = { ...(current.aliases ?? {}) };
+      if (trimmed) next[wsKey] = trimmed;
+      else delete next[wsKey];
+      await saveWorkspaceAliases(next);
+      onUiSettingsChanged();
+    } catch {
+      /* ignore */
+    }
+  };
+
+  // Ranked provider breakdown columns (column-first, max 4 rows per column like legacy InsightSummary)
+  const rankedTools = useMemo(() => {
+    return [...(data?.tools ?? [])]
+      .filter((r) => r.totalTokens > 0 || r.costCny > 0 || r.credits > 0)
+      .sort((a, b) => b.totalTokens - a.totalTokens);
+  }, [data]);
+
+  const summaryColumns = useMemo(() => {
+    const cols: ToolRow[][] = [];
+    for (let i = 0; i < rankedTools.length; i++) {
+      const ci = Math.floor(i / 4);
+      if (!cols[ci]) cols[ci] = [];
+      cols[ci]!.push(rankedTools[i]!);
+    }
+    return cols;
+  }, [rankedTools]);
+
+  const totalTokens = data?.totals.totalTokens ?? 0;
+  const totalSessions = useMemo(() => {
+    if (!meta?.sessions) return 0;
+    if (toolsSel.length > 0) {
+      return toolsSel.reduce((sum, id) => sum + (meta.sessions.byTool[id] ?? 0), 0);
+    }
+    return meta.sessions.total;
+  }, [meta, toolsSel]);
+
+  // Trend chart capped at recent 90 days (matching legacy CHART_MAX_DAYS)
+  const trendBundle = useMemo(() => {
+    const isHourly =
+      range === "today" ||
+      range === "24h" ||
+      (range === "custom" &&
+        customFrom != null &&
+        (liveEnd ? Date.now() : customTo ?? Date.now()) - customFrom <= 48 * 3_600_000);
+    if (isHourly && trendDim === "tool" && data?.hourlyByTool && data.hourlyByTool.labels.length > 0) {
+      return {
+        labels: data.hourlyByTool.labels,
+        rawDates: undefined,
+        series: data.hourlyByTool.series,
+        clickable: false,
+      };
+    }
+    const src = trendDim === "model" ? data?.dailyByModel : data?.dailyByTool;
+    const allDates = src?.dates ?? [];
+    const sliceStart = Math.max(0, allDates.length - 90);
+    const rawDates = allDates.slice(sliceStart);
+    const series = (src?.series ?? []).map((s) => ({
+      ...s,
+      values: s.values.slice(sliceStart),
+      valuesCost: s.valuesCost.slice(sliceStart),
+    }));
+    return {
+      labels: rawDates.map((d) => d.slice(5)),
+      rawDates,
+      series,
+      clickable: true,
+    };
+  }, [data, trendDim, range, customFrom, customTo, liveEnd]);
+
+  const sortedWorkspaces = useMemo(
+    () => [...(data?.workspaces ?? [])].sort((a, b) => b.totalTokens - a.totalTokens),
+    [data],
+  );
+  const wsTotalTokens = useMemo(
+    () => sortedWorkspaces.reduce((sum, w) => sum + w.totalTokens, 0) || 1,
+    [sortedWorkspaces],
+  );
+  const visibleWorkspaces = wsExpanded
+    ? sortedWorkspaces
+    : sortedWorkspaces.slice(0, WS_COLLAPSED_COUNT);
+
+  const rangeDisplayLabel =
+    range === "custom"
+      ? fmtCustomRangeLabel(customFrom, customTo, liveEnd)
+      : RANGE_OPTIONS.find((r) => r.value === range)?.label ?? "近 30 天";
+
+  const activeTableTools = selectedDay ? dayData?.tools ?? [] : data?.tools ?? [];
+  const activeTableModels = selectedDay ? dayData?.models ?? [] : data?.models ?? [];
+
+  const exportCsv = () => {
+    const rows = activeTableModels.map((m) => [
+      m.modelDisplay || m.model,
+      m.model,
+      (m.tools ?? []).join(","),
+      m.requests,
+      m.totalTokens,
+      m.inputOther,
+      m.output,
+      m.inputCacheRead,
+      m.inputCacheCreation,
+      (computeCacheHitRate(m) * 100).toFixed(1) + "%",
+      m.costCny.toFixed(4),
+    ]);
+    downloadCsv(
+      `doramonitor-insights-${selectedDay || range}.csv`,
+      ["模型", "原始模型", "工具", "请求数", "总Token", "新增输入", "输出", "缓存读取", "缓存写入", "缓存命中率", "费用(CNY)"],
+      rows,
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Legacy UsageFilterBar: Tool / RangePicker / Workspace / Model / DayChip / Clear / Export */}
+      <div className="flex flex-wrap items-center gap-2">
+        <FilterDropdown
+          allLabel="全部工具"
+          ariaLabel="筛选工具"
+          triggerClassName="w-[168px]"
+          value={toolsSel}
+          onChange={setToolsSel}
+          options={toolOptions}
+        />
+
+        <RangePicker
+          range={range}
+          customFrom={customFrom}
+          customTo={customTo}
+          liveEnd={liveEnd}
+          onSelectPreset={setRange}
+          onApplyCustom={handleApplyCustom}
+        />
+
+        <FilterDropdown
+          allLabel="全部工作区"
+          ariaLabel="筛选工作区"
+          triggerClassName="w-[190px]"
+          searchable
+          searchPlaceholder="搜索工作区..."
+          value={workspacesSel}
+          onChange={setWorkspacesSel}
+          options={workspaceOptions}
+        />
+
+        <FilterDropdown
+          allLabel="全部模型"
+          ariaLabel="筛选模型"
+          triggerClassName="w-[190px]"
+          searchable
+          searchPlaceholder="搜索模型..."
+          value={modelsSel}
+          onChange={setModelsSel}
+          options={modelOptions}
+        />
+
+        {selectedDay ? (
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedDay(null);
+              onClearInitialDay();
+            }}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-primary/50 bg-accent px-2.5 text-xs font-medium text-accent-foreground"
+            title="点击清除单日筛选"
+          >
+            <span className="num">单日 {selectedDay.slice(5)}</span>
+            <IconClose size={12} />
+          </button>
+        ) : null}
+
+        {hasFilters ? (
+          <button
+            type="button"
+            onClick={clearAllFilters}
+            className="h-8 rounded-md px-2.5 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+          >
+            清除筛选
+          </button>
+        ) : null}
+
+        <div className="flex-1" />
+
+        <button
+          type="button"
+          onClick={exportCsv}
+          disabled={activeTableModels.length === 0}
+          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
+        >
+          <IconDownload size={13} />
+          <span>导出 CSV</span>
+        </button>
+      </div>
+
+      {error ? (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+          查询失败：{error}
+        </div>
+      ) : null}
+
+      {/* Collapsible Workspace Panel (exact legacy details accordion) */}
+      {sortedWorkspaces.length > 0 ? (
+        <details className="group">
+          <summary className="list-none [&::-webkit-details-marker]:hidden">
+            <span className="inline-flex h-10 w-full cursor-pointer items-center justify-between gap-3 rounded-md border border-border/70 bg-secondary/40 px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary/70 sm:w-auto sm:min-w-[19rem]">
+              <span className="inline-flex min-w-0 items-center gap-2">
+                <IconFolder size={14} className="shrink-0 text-muted-foreground" />
+                <span>各工作区用量（{sortedWorkspaces.length}）</span>
+                <span className="hidden text-[11px] font-normal text-muted-foreground sm:inline">
+                  展开筛选或编辑本机别名
+                </span>
+              </span>
+              <IconChevronDown
+                size={14}
+                className="shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+              />
+            </span>
+          </summary>
+
+          <div className="mt-2 rounded-lg border border-border/70 bg-card/85 p-4 shadow-card">
+            <div className="grid gap-2 sm:grid-cols-2">
+              {visibleWorkspaces.map((ws, idx) => {
+                const share = ws.totalTokens / wsTotalTokens;
+                const active = workspacesSel.includes(ws.workspaceKey);
+                const color = WS_COLORS[idx % WS_COLORS.length]!;
+                const isEditing = editingWsKey === ws.workspaceKey;
+                return (
+                  <div
+                    key={ws.workspaceKey}
+                    className={`group/ws rounded-lg border px-3 py-2.5 transition-colors ${
+                      active
+                        ? "border-primary/50 bg-primary/8 ring-1 ring-primary/30"
+                        : "border-border/60 hover:border-border"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      {isEditing ? (
+                        <div className="flex flex-1 items-center gap-1.5">
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editingWsName}
+                            onChange={(e) => setEditingWsName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") void commitWorkspaceRename(ws.workspaceKey);
+                              if (e.key === "Escape") setEditingWsKey(null);
+                            }}
+                            placeholder="输入本机别名（留空恢复默认）"
+                            className="h-6 flex-1 rounded border border-primary bg-background px-2 text-xs text-foreground outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void commitWorkspaceRename(ws.workspaceKey)}
+                            className="rounded bg-primary p-1 text-primary-foreground"
+                          >
+                            <IconCheck size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingWsKey(null)}
+                            className="rounded p-1 text-muted-foreground hover:text-foreground"
+                          >
+                            <IconClose size={12} />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setWorkspacesSel(active ? [] : [ws.workspaceKey])
+                            }
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                            title={ws.workspaceKey}
+                          >
+                            <span
+                              className="inline-block h-2 w-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: color }}
+                            />
+                            <span className="truncate text-xs font-medium text-foreground">
+                              {ws.workspaceName || ws.workspaceKey}
+                            </span>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <span className="num text-xs text-muted-foreground">
+                              {fmtTokensCompact(ws.totalTokens)}
+                            </span>
+                            {!meta?.readOnly && ws.workspaceKey !== "__unknown__" ? (
+                              <button
+                                type="button"
+                                aria-label="编辑工作区别名"
+                                title="编辑本机别名"
+                                onClick={() => {
+                                  setEditingWsKey(ws.workspaceKey);
+                                  setEditingWsName(ws.workspaceName || "");
+                                }}
+                                className="rounded p-0.5 text-muted-foreground opacity-60 transition-opacity hover:text-foreground group-hover/ws:opacity-100"
+                              >
+                                <IconEdit size={12} />
+                              </button>
+                            ) : null}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                    {ws.workspaceKey && ws.workspaceKey !== "__unknown__" ? (
+                      <div
+                        className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground"
+                        title={ws.workspaceKey}
+                      >
+                        {ws.workspaceKey}
+                      </div>
+                    ) : null}
+                    <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-secondary">
+                      <div
+                        className="h-full rounded-full"
+                        style={{ width: `${Math.max(1.5, share * 100)}%`, backgroundColor: color }}
+                      />
+                    </div>
+                    <div className="mt-1 flex justify-between gap-2 text-[10px] text-muted-foreground num">
+                      <span>{fmtMoney(ws.costCny, currency, fxRate)}</span>
+                      <span>
+                        {fmtInt(ws.requests)} 请求 · {fmtPct(share)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {sortedWorkspaces.length > WS_COLLAPSED_COUNT ? (
+              <div className="mt-3 text-center">
+                <button
+                  type="button"
+                  onClick={() => setWsExpanded((v) => !v)}
+                  className="rounded-md px-3 py-1 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                >
+                  {wsExpanded ? "收起" : `展开全部 (${sortedWorkspaces.length})`}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </details>
+      ) : null}
+
+      {/* Unified Legacy Charts Card: Summary (left) + 90d Heatmap (right) + Full-width Daily Trend */}
+      <div>
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold tracking-tight text-foreground">用量分布与趋势</h2>
+            <p className="t-caption mt-0.5">单击热力图或折线图上的日期可筛选下方明细表</p>
+          </div>
+          <span className="t-caption num">{rangeDisplayLabel}</span>
+        </div>
+
+        <section className="space-y-5 rounded-lg border border-border/70 bg-card/85 p-5 shadow-card">
+          {/* Row 1: InsightSummary (left) + ActivityHeatmap (right) */}
+          <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(340px,380px)] lg:gap-6">
+            {/* Left: InsightSummary */}
+            <div className="flex min-w-0 flex-col">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <div className="num text-3xl font-bold tracking-tight text-foreground">
+                  {loading && !data ? (
+                    <span className="skeleton inline-block h-8 w-36" />
+                  ) : (
+                    fmtTokensCompact(totalTokens)
+                  )}
+                </div>
+                <span className="t-caption num">
+                  {fmtMoney(data?.totals.costCny, currency, fxRate)}
+                  {(data?.totals.cacheSavedCny ?? 0) > 0
+                    ? ` · 缓存省 ${fmtMoney(data?.totals.cacheSavedCny, currency, fxRate)}`
+                    : ""}
+                </span>
+              </div>
+              <div className="mt-1 text-xs text-muted-foreground num">
+                {fmtInt(totalSessions)} 会话 · {fmtInt(data?.totals.requests ?? 0)} 请求 · 缓存命中{" "}
+                {fmtPct(data ? computeCacheHitRate(data.totals) : 0)}
+              </div>
+
+              <div className="mt-3 min-w-0 flex-1">
+                {summaryColumns.length > 0 ? (
+                  <div className="flex flex-col gap-1 lg:flex-row lg:flex-wrap lg:items-start lg:gap-x-6">
+                    {summaryColumns.map((col, ci) => (
+                      <div
+                        key={ci}
+                        className="min-w-0 space-y-1 lg:min-w-[240px] lg:max-w-[360px] lg:flex-1"
+                      >
+                        {col.map((row) => {
+                          const share = totalTokens > 0 ? row.totalTokens / totalTokens : 0;
+                          const toolSessions = meta?.sessions?.byTool?.[row.tool] ?? 0;
+                          const caption = `占 ${fmtPct(share)} · ${fmtMoney(row.costCny, currency, fxRate)} · 缓存 ${fmtPct(computeCacheHitRate(row))}`;
+                          return (
+                            <div
+                              key={row.tool}
+                              className="-mx-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-secondary/50"
+                            >
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex items-center gap-2">
+                                    <ProviderMark tool={row.tool} label={row.label} size={16} />
+                                    <span className="truncate text-xs font-medium text-foreground">
+                                      {row.label}
+                                    </span>
+                                    {toolSessions > 0 ? (
+                                      <span className="whitespace-nowrap text-[11px] text-muted-foreground num">
+                                        {fmtInt(toolSessions)} 会话
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div
+                                    className="truncate pl-[24px] text-[11px] text-muted-foreground num"
+                                    title={caption}
+                                  >
+                                    {caption}
+                                  </div>
+                                </div>
+                                <span className="num whitespace-nowrap text-xs font-semibold text-foreground">
+                                  {fmtTokensCompact(row.totalTokens)}
+                                </span>
+                              </div>
+                              <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-secondary/60">
+                                <div
+                                  className="h-full rounded-full"
+                                  style={{
+                                    width: `${Math.max(share * 100, 1.5)}%`,
+                                    backgroundColor: toolColor(row.tool),
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                ) : !loading ? (
+                  <div className="py-8 text-center text-xs text-muted-foreground">
+                    所选范围内暂无用量记录
+                  </div>
+                ) : null}
+              </div>
+            </div>
+
+            {/* Right: 90d Heatmap */}
+            <div className="mt-4 flex min-w-0 flex-col border-t border-border/60 pt-4 lg:mt-0 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+              <ActivityHeatmap
+                daily={heatmapData?.daily ?? []}
+                days={90}
+                currency={currency}
+                fxRate={fxRate}
+                selectedDate={selectedDay}
+                onSelectDate={(d) => {
+                  setSelectedDay(d);
+                  if (!d) onClearInitialDay();
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Row 2: Full-width Daily Trend */}
+          <div className="border-t border-border/60 pt-4">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-baseline gap-2">
+                <h3 className="text-sm font-medium tracking-tight text-foreground">每日趋势</h3>
+                <span className="t-caption">图窗上限近 90 天，默认非堆叠展示</span>
+              </div>
+              <SegmentedTabs value={trendDim} onChange={changeTrendDim} options={TREND_DIM_OPTIONS} />
+            </div>
+
+            <TrendAreaChart
+              labels={trendBundle.labels}
+              rawDates={trendBundle.rawDates}
+              series={trendBundle.series}
+              metric="tokens"
+              currency={currency}
+              fxRate={fxRate}
+              height={240}
+              loading={loading && !data}
+              onPointClick={
+                trendBundle.clickable
+                  ? (_idx, rawDate) => {
+                      if (!rawDate) return;
+                      setSelectedDay((prev) => (prev === rawDate ? null : rawDate));
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        </section>
+      </div>
+
+      {/* Legacy 3-Tab InsightTables: 请求日志 | 工具 | 模型 */}
+      <InsightTables
+        meta={meta}
+        currency={currency}
+        fxRate={fxRate}
+        revision={revision}
+        filter={tableFilter}
+        tools={activeTableTools}
+        models={activeTableModels}
+        totalTokens={selectedDay ? dayData?.totals.totalTokens ?? 0 : totalTokens}
+        loading={loading}
+        onSelectModel={setSelectedModel}
+        onInspectRequests={onInspectRequests}
+      />
+
+      {/* Tool Call Events Distribution */}
+      {data?.toolEvents && data.toolEvents.byName.length > 0 ? (
+        <section className="rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div>
+              <h2 className="t-label">高频工具调用分布</h2>
+              <p className="t-caption">日志中记录的内置工具/函数调用频次</p>
+            </div>
+            <span className="t-caption num">共 {fmtInt(data.toolEvents.total)} 次调用</span>
+          </div>
+          <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
+            {data.toolEvents.byName.slice(0, 15).map((ev) => {
+              const maxCount = Math.max(1, data.toolEvents!.byName[0]?.count ?? 1);
+              return (
+                <div key={ev.name} className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="truncate font-mono text-foreground">{ev.name}</span>
+                    <span className="num text-muted-foreground">{fmtInt(ev.count)}</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary/80">
+                    <div
+                      className="h-full rounded-full bg-primary/70"
+                      style={{ width: `${Math.max((ev.count / maxCount) * 100, 2)}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+
+      {selectedModel ? (
+        <ModelDetailModal
+          model={selectedModel}
+          baseFilter={tableFilter}
+          currency={currency}
+          fxRate={fxRate}
+          onClose={() => setSelectedModel(null)}
+          onInspectRequests={() =>
+            onInspectRequests({
+              ...tableFilter,
+              model: selectedModel.model,
+            })
+          }
+        />
+      ) : null}
+    </div>
+  );
+}

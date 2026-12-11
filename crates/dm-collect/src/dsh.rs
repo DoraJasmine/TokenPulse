@@ -3,19 +3,43 @@ use std::io::BufRead;
 use std::path::Path;
 
 use anyhow::Result;
-use dm_core::{Tokens, Tool};
+use dm_core::{Tokens, Tool, Workspace};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    ParsedFile, Signature, count, for_each_event, identity, text, timestamp, transcript,
-    usage_record,
+    ParsedFile, ParserState, SessionObservation, Signature, count, for_each_event, identity,
+    metadata_title, text, timestamp, usage_record,
 };
 
 const LATENCY_MS: std::ops::RangeInclusive<i64> = 100..=3_600_000;
+const MAX_STEP_STARTS: usize = 256;
 
 type Step = (Option<u64>, Option<u64>);
 
-pub(super) fn parse(path: &Path) -> Result<ParsedFile> {
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct State {
+    #[serde(with = "step_starts")]
+    step_starts: HashMap<Step, i64>,
+    session: Option<String>,
+    project: Option<String>,
+    #[serde(default)]
+    conflicting_headers: bool,
+}
+
+pub(super) fn resume(
+    reader: &mut dyn BufRead,
+    path: &Path,
+    output: &mut ParsedFile,
+    state: &mut ParserState,
+) -> Result<()> {
+    if matches!(state, ParserState::Stateless) {
+        *state = ParserState::Dsh(State::default());
+    }
+    let ParserState::Dsh(state) = state else {
+        unreachable!("expected DSH parser state");
+    };
+
     let session_dir = path.parent();
     let fallback_session = session_dir
         .and_then(Path::file_name)
@@ -24,42 +48,43 @@ pub(super) fn parse(path: &Path) -> Result<ParsedFile> {
         .and_then(Path::parent)
         .and_then(Path::file_name)
         .and_then(|name| name.to_str());
-    parse_transcript(transcript(path)?, fallback_project, fallback_session)
-}
-
-fn parse_transcript(
-    reader: impl BufRead,
-    fallback_project: Option<&str>,
-    fallback_session: Option<&str>,
-) -> Result<ParsedFile> {
-    let mut output = ParsedFile::default();
-    let mut step_starts = HashMap::<Step, i64>::new();
-    let mut session = None;
-    let mut project = None;
     for_each_event(
         reader,
-        &["\"usage\"", "\"session\"", "\"step/start\""],
+        &[
+            "\"usage\"",
+            "\"session\"",
+            "\"step/start\"",
+            "\"session/title\"",
+            "\"user/message\"",
+            "\"assistant/message\"",
+        ],
         |event| {
             let data = &event["data"];
             match text(event, "type") {
                 Some("session") => {
-                    if let Some(id) = text(event, "id") {
-                        session = Some(id.to_owned());
-                    }
-                    if let Some(cwd) = text(event, "cwd") {
-                        project = Some(cwd.to_owned());
+                    observe_header(event, output, state);
+                    return;
+                }
+                Some("session/title") => {
+                    observe_title(event, output);
+                    return;
+                }
+                Some("user/message") => {
+                    if let Some(session) = &mut output.session {
+                        session.updated_at = session.updated_at.max(dsh_time(&event["time"]));
                     }
                     return;
                 }
                 Some("step/start") => {
-                    let start = timestamp(&event["time"]);
-                    if start > 0 {
-                        step_starts.insert(step(data), start);
-                    }
+                    record_step_start(&mut state.step_starts, data, timestamp(&event["time"]));
                     return;
                 }
                 Some("assistant/message") => {}
                 _ => return,
+            }
+            let time = dsh_time(&event["time"]);
+            if let Some(session) = &mut output.session {
+                session.updated_at = session.updated_at.max(time);
             }
 
             let message = &data["message"];
@@ -77,8 +102,9 @@ fn parse_transcript(
                 return;
             }
 
-            let time = dsh_time(&event["time"]).unwrap_or_default();
-            let (latency, first_token) = step_starts
+            let time = time.unwrap_or_default();
+            let (latency, first_token) = state
+                .step_starts
                 .remove(&step(data))
                 .and_then(|start| timing(start, time, &data["stream"]))
                 .map_or((None, None), |(latency, first_token)| {
@@ -91,20 +117,123 @@ fn parse_transcript(
                 Tool::Dsh,
                 time,
                 text(source, "model").unwrap_or("unknown"),
-                project.as_deref().or(fallback_project),
-                session.as_deref().or(fallback_session),
+                state.project.as_deref().or(fallback_project),
+                state.session.as_deref().or(fallback_session),
                 native_id,
                 tokens,
             );
             identity::apply(&mut record, text(source, "provider"));
             record.metadata.latency_ms = latency;
+            record.metadata.latency_approx = latency.is_some();
             record.metadata.duration_ms = latency;
             record.metadata.first_token_ms = first_token;
             record.metadata.ttft_approx = first_token.is_some();
             output.records.push((signature, record));
         },
-    )?;
-    Ok(output)
+    )
+}
+
+fn observe_title(event: &Value, parsed: &mut ParsedFile) {
+    if let Some(session) = &mut parsed.session {
+        if let Some(title) =
+            metadata_title(text(&event["data"], "title").or_else(|| text(event, "title")))
+        {
+            session.title = Some(title);
+        }
+        session.updated_at = session.updated_at.max(dsh_time(&event["time"]));
+    }
+}
+
+fn record_step_start(step_starts: &mut HashMap<Step, i64>, data: &Value, start: i64) {
+    if start <= 0 {
+        return;
+    }
+    step_starts.insert(step(data), start);
+    if step_starts.len() > MAX_STEP_STARTS {
+        if let Some(oldest) = step_starts
+            .iter()
+            .min_by_key(|&(_, &ts)| ts)
+            .map(|(&key, _)| key)
+        {
+            step_starts.remove(&oldest);
+        }
+    }
+}
+
+fn observe_header(event: &Value, parsed: &mut ParsedFile, state: &mut State) {
+    if let Some(id) = text(event, "id") {
+        state.session = Some(id.to_owned());
+    }
+    if let Some(cwd) = text(event, "cwd") {
+        state.project = Some(cwd.to_owned());
+    }
+    let Some(id) = text(event, "id").filter(|id| !id.trim().is_empty()) else {
+        return;
+    };
+    if state.conflicting_headers {
+        return;
+    }
+    if let Some(session) = &parsed.session {
+        if session.id != id {
+            state.conflicting_headers = true;
+            parsed.session = None;
+        }
+        return;
+    }
+    let time = dsh_time(&event["time"]);
+    let created_at = dsh_time(&event["createdAt"]).or(time);
+    parsed.session = Some(SessionObservation {
+        id: id.to_owned(),
+        workspace_scope: None,
+        workspace: Workspace::from_path(text(event, "cwd")),
+        title: None,
+        created_at,
+        updated_at: time.max(created_at),
+        archived: false,
+        first_linkable: parsed.next_record_seq(),
+        from_state: false,
+    });
+}
+
+// JSON object keys cannot represent step tuples, so checkpoint the map as entries.
+mod step_starts {
+    use std::fmt;
+
+    use serde::de::{SeqAccess, Visitor};
+    use serde::{Deserializer, Serializer};
+
+    use super::{HashMap, Step};
+
+    pub(super) fn serialize<S: Serializer>(
+        starts: &HashMap<Step, i64>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(starts)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<HashMap<Step, i64>, D::Error> {
+        struct Starts;
+
+        impl<'de> Visitor<'de> for Starts {
+            type Value = HashMap<Step, i64>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("DSH step start entries")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
+                let mut starts = HashMap::new();
+                while let Some((step, start)) = entries.next_element()? {
+                    starts.insert(step, start);
+                }
+                Ok(starts)
+            }
+        }
+
+        deserializer.deserialize_seq(Starts)
+    }
 }
 
 fn step(data: &Value) -> Step {
@@ -156,7 +285,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compressed_frames_share_step_state_until_billable_usage() -> Result<()> {
+    fn compressed_frames_keep_step_and_session_state_after_restart() -> Result<()> {
         let first = br#"
 {"type": "session","id":"s","cwd":"/work"}
 {"type":"step/start","time":"2026-10-12T00:00:00Z","data":{"turn":1,"step":2}}
@@ -166,20 +295,19 @@ mod tests {
 {"type":"assistant/message","time":1791763201.25,"data":{"turn":1,"step":2,"message":{"id":"r","source":{"provider":"qodercn","model":"DFMODEL"}},"usage":{"inputTokens":2,"cacheReadTokens":11,"cacheWriteTokens":5,"outputTokens":3},"stream":[{"time":"2026-10-12T00:00:00.850Z"},{"time":1791763200500,"time0":1791763200.25}]}}
 {"type":"assistant/message","time":1791763202000,"data":{"turn":1,"step":2,"message":{"id":"later"},"usage":{"outputTokens":2}}}
 "#;
-        let fixture = tempfile::tempdir()?;
-        let path = fixture.path().join("session.v4.jsonl.zstd");
-        let mut file = std::fs::File::create(&path)?;
-        for frame in [first.as_slice(), second.as_slice()] {
-            zstd::stream::copy_encode(frame, &mut file, 1)?;
-        }
-        drop(file);
-        let parsed = parse(&path)?;
+        let path = Path::new("fallback-project/fallback-session/session.v4.jsonl.zstd");
+        let mut parsed = ParsedFile::default();
+        let mut state = ParserState::default();
+        resume_frame(first, path, &mut parsed, &mut state)?;
+        let mut state = serde_json::from_slice(&serde_json::to_vec(&state)?)?;
+        resume_frame(second, path, &mut parsed, &mut state)?;
         let [(signature, record), (_, next)] = parsed.records.as_slice() else {
             panic!("expected two billable messages");
         };
         assert_eq!(*signature, Some(Signature::Native("r".to_owned())));
         assert_eq!(record.native_id.as_deref(), Some("r"));
         assert_eq!(record.session.as_deref(), Some("s"));
+        assert_eq!(record.workspace_key, "/work");
         assert_eq!(record.time, 1_791_763_201_250);
         assert_eq!(record.model, "DFMODEL");
         assert_eq!(record.model_display, "DeepSeek-V4.1-Flash");
@@ -194,5 +322,60 @@ mod tests {
         assert!(record.metadata.ttft_approx);
         assert_eq!(next.metadata.latency_ms, None);
         Ok(())
+    }
+
+    #[test]
+    fn explicit_header_controls_metadata_through_conflicting_frames() -> Result<()> {
+        let path = Path::new("encoded/own/session.v4.jsonl.zstd");
+        let mut parsed = ParsedFile::default();
+        let mut state = ParserState::default();
+        let before_header = br#"
+{"type":"assistant/message","time":1790000000,"data":{"message":{"id":"fallback"},"usage":{"outputTokens":1}}}
+"#;
+        resume_frame(before_header, path, &mut parsed, &mut state)?;
+        assert!(parsed.session.is_none());
+        assert_eq!(parsed.records[0].1.session.as_deref(), Some("own"));
+
+        let metadata = br#"
+{"type":"session","id":"own","cwd":"/work","createdAt":1790000001}
+{"type":"user/message","time":1790000002,"data":{"message":{"content":"Private prompt"}}}
+{"type":"session/title","time":1790000003,"data":{"title":" Renamed "}}
+"#;
+        resume_frame(metadata, path, &mut parsed, &mut state)?;
+        let session = parsed
+            .session
+            .as_ref()
+            .expect("header identifies the session");
+        assert_eq!(session.first_linkable, 1);
+        assert_eq!(session.workspace.key, "/work");
+        assert_eq!(session.created_at, Some(1_790_000_001_000));
+        assert_eq!(session.updated_at, Some(1_790_000_003_000));
+        assert_eq!(session.title.as_deref(), Some("Renamed"));
+
+        let conflict = br#"{"type":"session","id":"other","cwd":"/other"}"#;
+        resume_frame(conflict, path, &mut parsed, &mut state)?;
+        assert!(parsed.session.is_none());
+        let checkpoint = serde_json::to_vec(&(parsed, state))?;
+        let (mut parsed, mut state) = serde_json::from_slice(&checkpoint)?;
+        let appended = br#"
+{"type":"session","id":"own","cwd":"/work"}
+{"type":"assistant/message","time":1790000004,"data":{"message":{"id":"explicit"},"usage":{"outputTokens":2}}}
+"#;
+        resume_frame(appended, path, &mut parsed, &mut state)?;
+        assert!(parsed.session.is_none());
+        assert_eq!(parsed.records[1].1.session.as_deref(), Some("own"));
+        assert_eq!(parsed.records[1].1.tokens.output, 2);
+        Ok(())
+    }
+
+    fn resume_frame(
+        frame: &[u8],
+        path: &Path,
+        parsed: &mut ParsedFile,
+        state: &mut ParserState,
+    ) -> Result<()> {
+        let compressed = zstd::stream::encode_all(frame, 1)?;
+        let decoder = zstd::stream::read::Decoder::new(compressed.as_slice())?;
+        resume(&mut std::io::BufReader::new(decoder), path, parsed, state)
     }
 }

@@ -10,24 +10,82 @@ use crate::Record;
 
 const FALLBACK_FX: f64 = 6.67;
 
-#[derive(Debug, Default, Deserialize)]
+/// A user-defined per-million-token pricing override for a model.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-struct CustomPrice {
-    model: String,
-    currency: String,
-    input: Option<f64>,
-    output: Option<f64>,
-    cache_hit: Option<f64>,
-    cache_write: Option<f64>,
-    cache_write_long: Option<f64>,
+pub struct CustomPrice {
+    pub model: String,
+    pub currency: String,
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+    pub cache_hit: Option<f64>,
+    pub cache_write: Option<f64>,
+    pub cache_write_long: Option<f64>,
 }
 
-/// User-supplied pricing overrides in the existing settings format.
-#[derive(Debug, Default, Deserialize)]
+/// Read-only view of a built-in price catalog entry.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogEntry {
+    pub id: String,
+    pub currency: String,
+    pub input: f64,
+    pub output: f64,
+    pub cache_hit: f64,
+    pub cache_write: Option<f64>,
+    pub cache_write_long: Option<f64>,
+    pub estimated: bool,
+}
+
+/// User-supplied pricing overrides and query-time model labels.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PriceSettings {
-    fx_rate: f64,
-    custom_prices: Vec<CustomPrice>,
+    pub fx_rate: f64,
+    pub custom_prices: Vec<CustomPrice>,
+    pub model_aliases: BTreeMap<String, String>,
+}
+
+impl PriceSettings {
+    /// Look up a display label by its exact recorded model name.
+    #[must_use]
+    pub fn display_alias(&self, model: &str) -> Option<&str> {
+        self.model_aliases.get(model).map(String::as_str)
+    }
+
+    /// Return the configured USD→CNY exchange rate or the built-in fallback.
+    #[must_use]
+    pub fn effective_fx_rate(&self) -> f64 {
+        if self.fx_rate.is_finite() && self.fx_rate > 0.0 {
+            self.fx_rate
+        } else {
+            FALLBACK_FX
+        }
+    }
+}
+
+/// Return all built-in catalog pricing entries in catalog order.
+#[must_use]
+pub fn catalog_entries() -> Vec<CatalogEntry> {
+    Catalog::get()
+        .source
+        .rows
+        .iter()
+        .map(|entry| CatalogEntry {
+            id: entry.row.id.clone(),
+            currency: entry
+                .row
+                .currency
+                .clone()
+                .unwrap_or_else(|| "USD".to_owned()),
+            input: entry.row.rates.input,
+            output: entry.row.rates.output,
+            cache_hit: entry.row.rates.cache_hit,
+            cache_write: entry.row.rates.cache_write,
+            cache_write_long: entry.row.rates.cache_write_long,
+            estimated: entry.row.estimated,
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -253,6 +311,7 @@ fn model_variant(key: &str) -> Option<&str> {
 #[serde(rename_all = "camelCase")]
 pub struct Quote {
     pub cost_cny: f64,
+    pub cache_saved_cny: f64,
     pub price_id: String,
     pub cost_estimated: bool,
 }
@@ -430,13 +489,34 @@ fn cost(record: &Record, rates: &Rates, price_id: String, mut estimated: bool) -
         + tokens.input_cache_read as f64 / 1e6 * rates.cache_hit
         + creation
         + tokens.output as f64 / 1e6 * rates.output;
+    let cache_saved_cny = if record.metadata.credits > 0.0 || rates.input <= rates.cache_hit {
+        0.0
+    } else {
+        tokens.input_cache_read as f64 / 1e6 * (rates.input - rates.cache_hit)
+    };
     Quote {
         cost_cny: if record.metadata.credits > 0.0 {
             0.0
         } else {
             cost_cny
         },
+        cache_saved_cny,
         price_id,
         cost_estimated: estimated || record.metadata.cost_estimated,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PriceSettings;
+
+    #[test]
+    fn model_aliases_match_only_the_exact_raw_model() {
+        let settings: PriceSettings =
+            serde_json::from_str(r#"{"modelAliases":{"Model-V2":"Friendly Label"}}"#)
+                .expect("valid price settings");
+        assert_eq!(settings.display_alias("Model-V2"), Some("Friendly Label"));
+        assert_eq!(settings.display_alias("model-v2"), None);
+        assert_eq!(settings.display_alias("Model"), None);
     }
 }

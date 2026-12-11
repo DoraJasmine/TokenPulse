@@ -834,7 +834,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "walkdir",
  "zstd",
 ]
 
@@ -856,6 +855,7 @@ dependencies = [
  "dm-server",
  "tauri",
  "tauri-build",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -877,6 +877,9 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "toml 0.9.12+spec-1.1.0",
+ "windows-sys 0.61.2",
+ "zstd",
 ]
 
 [[package]]
@@ -888,6 +891,7 @@ dependencies = [
  "fs2",
  "rusqlite",
  "serde",
+ "serde_json",
  "tempfile",
 ]
 

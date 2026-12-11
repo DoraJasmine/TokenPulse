@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+#[cfg(test)]
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, ErrorKind};
@@ -6,7 +7,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Days, Local, NaiveDate};
-use dm_core::{Record, Tokens, Tool};
+#[cfg(test)]
+use dm_core::{Record, UsageRow};
+use dm_core::{Tokens, Tool};
 use serde_json::Value;
 
 use super::{ParsedFile, Signature, text, timestamp, usage_record};
@@ -218,19 +221,15 @@ fn local_midnight(day: &str) -> Option<i64> {
 }
 
 fn assumed_split(total: i64) -> Tokens {
-    // Round 90% without overflowing or dropping tokens to floating-point precision.
-    let read = total - (total / 10 + i64::from(total % 10 > 5));
-    Tokens {
-        input_other: total - read,
-        input_cache_read: read,
-        ..Tokens::default()
-    }
+    dm_core::cursor_assumed_split(total)
 }
 
+#[cfg(test)]
 fn is_account_cell(row: &Record) -> bool {
     row.tool == Tool::Cursor && row.session.as_deref() == Some(ACCOUNT_SESSION) && row.requests == 0
 }
 
+#[cfg(test)]
 fn folded_model(model: &str) -> Cow<'_, str> {
     if model
         .bytes()
@@ -243,9 +242,14 @@ fn folded_model(model: &str) -> Cow<'_, str> {
 }
 
 // Apply the subtraction only to the completed snapshot, never to cached file rows.
-pub(super) fn reconcile(rows: &mut Vec<Record>) {
+#[cfg(test)]
+fn reconcile(rows: &mut Vec<UsageRow>) {
     let mut measured: HashMap<String, HashMap<String, i64>> = HashMap::new();
-    for row in rows.iter().filter(|row| is_account_cell(row)) {
+    for row in rows
+        .iter()
+        .map(|row| &row.record)
+        .filter(|row| is_account_cell(row))
+    {
         measured
             .entry(row.day.clone())
             .or_default()
@@ -256,6 +260,7 @@ pub(super) fn reconcile(rows: &mut Vec<Record>) {
     }
     for row in rows
         .iter()
+        .map(|row| &row.record)
         .filter(|row| row.tool == Tool::Cursor && row.requests > 0)
     {
         if let Some(total) = measured
@@ -266,6 +271,7 @@ pub(super) fn reconcile(rows: &mut Vec<Record>) {
         }
     }
     rows.retain_mut(|row| {
+        let row = &mut row.record;
         if !is_account_cell(row) {
             return true;
         }
@@ -382,13 +388,25 @@ mod tests {
             .records
             .into_iter()
             .chain(parse_cache(&cache).unwrap().records)
-            .map(|(_, row)| row)
+            .map(|(_, record)| UsageRow {
+                key: Vec::new(),
+                record,
+                session_key: None,
+            })
             .collect();
         reconcile(&mut rows);
-        let exact: Vec<_> = rows.iter().filter(|row| row.requests > 0).collect();
+        let exact: Vec<_> = rows
+            .iter()
+            .map(|row| &row.record)
+            .filter(|row| row.requests > 0)
+            .collect();
         assert_eq!(exact.len(), 2);
         assert_eq!(exact.iter().map(|row| row.tokens.total()).sum::<i64>(), 51);
-        let cloud: Vec<_> = rows.iter().filter(|row| row.requests == 0).collect();
+        let cloud: Vec<_> = rows
+            .iter()
+            .map(|row| &row.record)
+            .filter(|row| row.requests == 0)
+            .collect();
         assert_eq!(cloud.len(), 3);
         let residual = cloud.iter().find(|row| row.model == "GROK-4.7").unwrap();
         assert_eq!(

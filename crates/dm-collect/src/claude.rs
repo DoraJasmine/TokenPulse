@@ -1,17 +1,59 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::BufRead;
 use std::path::Path;
 
 use anyhow::Result;
-use dm_core::{Tokens, Tool};
+use dm_core::{TimingPatch, Tokens, Tool, Workspace};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    ParsedFile, Signature, count, for_each_event, text, timestamp, transcript, usage_record,
+    ParsedFile, ParserState, SessionObservation, Signature, count, for_each_event, metadata_title,
+    text, timestamp, usage_key, usage_record,
 };
+
+const MAX_WINDOWS: usize = 256;
+const MAX_CHAIN_NODES: usize = 2048;
+const MAX_API_REQUESTS: usize = 512;
 
 const MAX_CHAIN_HOPS: usize = 32;
 const LATENCY_MS: std::ops::RangeInclusive<i64> = 100..=3_600_000;
+const EVENT_MARKERS: &[&str] = &[
+    "\"assistant\"",
+    "\"api-request\"",
+    "\"uuid\"",
+    "\"sessionId\"",
+    "\"user\"",
+    "\"system\"",
+    "\"attachment\"",
+    "\"custom-title\"",
+    "\"custom_title\"",
+    "\"queue-operation\"",
+];
+
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct State {
+    chain: HashMap<String, ChainNode>,
+    api_requests: HashMap<String, i64>,
+    windows: HashMap<String, Window>,
+    chain_links: HashMap<String, ChainLinks>,
+    request_windows: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    window_order: VecDeque<String>,
+    #[serde(default)]
+    chain_order: VecDeque<String>,
+    #[serde(default)]
+    request_order: VecDeque<String>,
+}
+
+// Reverse links let a late parent or attachment update just the windows that depend on it.
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+struct ChainLinks {
+    attachments: HashSet<String>,
+    windows: Vec<String>,
+}
+
+#[derive(PartialEq, Serialize, Deserialize)]
 
 struct ChainNode {
     parent: Option<String>,
@@ -19,12 +61,14 @@ struct ChainNode {
     attachment: bool,
 }
 
+#[derive(PartialEq, Serialize, Deserialize)]
 struct Window {
     first_parent: Option<String>,
     request_ref: Option<String>,
     starts_at_first_block: bool,
     first_output: Option<i64>,
     end: Option<i64>,
+    records: Vec<(usize, Vec<u8>)>,
 }
 
 impl Window {
@@ -39,6 +83,7 @@ impl Window {
                 .then(|| thinking_start(event, message, time?))
                 .flatten(),
             end: time,
+            records: Vec::new(),
         }
     }
 
@@ -68,103 +113,359 @@ impl Window {
     }
 }
 
-pub(super) fn parse(path: &Path) -> Result<ParsedFile> {
+pub(super) fn resume(
+    reader: &mut dyn BufRead,
+    path: &Path,
+    parsed: &mut ParsedFile,
+    state: &mut ParserState,
+) -> Result<()> {
+    if matches!(state, ParserState::Stateless) {
+        *state = ParserState::Claude(State::default());
+    }
+    let ParserState::Claude(state) = state else {
+        unreachable!("Claude parser received another parser's state");
+    };
     let fallback_project = path
         .parent()
         .and_then(Path::file_name)
         .and_then(|name| name.to_str());
     let fallback_session = path.file_stem().and_then(|name| name.to_str());
-    parse_transcript(transcript(path)?, fallback_project, fallback_session)
+    let track_chain_changes = !state.chain_links.is_empty();
+    let mut changed_chain = HashSet::new();
+    let mut dirty_windows = HashSet::new();
+    for_each_event(reader, EVENT_MARKERS, |event| {
+        let kind = text(event, "type");
+        let time = timestamp(&event["timestamp"]);
+        let known_time = (time != 0).then_some(time);
+        observe_session(parsed, event, kind, fallback_session, known_time);
+        if let Some(id) = uuid(event, "uuid") {
+            let changed = state.update_chain(id, event, kind == Some("attachment"), known_time);
+            if changed && track_chain_changes {
+                changed_chain.insert(id.to_owned());
+            }
+        }
+        if kind == Some("api-request") {
+            if let (Some(id), Some(time)) = (text(event, "id"), known_time)
+                && state.api_requests.get(id) != Some(&time)
+            {
+                if !state.api_requests.contains_key(id) {
+                    state.request_order.push_back(id.to_owned());
+                }
+                state.api_requests.insert(id.to_owned(), time);
+                if let Some(windows) = state.request_windows.get(id) {
+                    dirty_windows.extend(windows.iter().cloned());
+                }
+            }
+            return;
+        }
+        if kind != Some("assistant") {
+            return;
+        }
+        let message = &event["message"];
+        let message_id = text(message, "id");
+        if let Some(id) = message_id {
+            if let Some(window) = state.windows.get_mut(id) {
+                if known_time > window.end {
+                    window.end = known_time;
+                    if !window.records.is_empty() {
+                        dirty_windows.insert(id.to_owned());
+                    }
+                }
+            } else {
+                state.window_order.push_back(id.to_owned());
+                state
+                    .windows
+                    .insert(id.to_owned(), Window::new(event, message, known_time));
+            }
+        }
+
+        let (tokens, short, long) = usage_tokens(&message["usage"]);
+        if tokens.total() == 0 {
+            return;
+        }
+
+        let native_id =
+            message_id.map(|id| format!("{id}|{}", text(event, "requestId").unwrap_or_default()));
+        let signature = native_id.clone().map(Signature::Native);
+        let mut record = usage_record(
+            Tool::ClaudeCode,
+            time,
+            text(message, "model").unwrap_or("unknown"),
+            text(event, "cwd").or(fallback_project),
+            text(event, "sessionId").or(fallback_session),
+            native_id,
+            tokens,
+        );
+        record.cache_creation_short = short;
+        record.cache_creation_long = long;
+        let global_seq = parsed.next_record_seq();
+        if let Some(id) = message_id.filter(|_| text(message, "stop_reason").is_some()) {
+            let key = usage_key(
+                path.as_os_str().as_encoded_bytes(),
+                global_seq,
+                signature.as_ref(),
+                &record,
+            );
+            if state.track_timing(id, global_seq, key) {
+                dirty_windows.insert(id.to_owned());
+            }
+        }
+        parsed.records.push((signature, record));
+    })?;
+    state.mark_chain_windows(&changed_chain, &mut dirty_windows);
+    apply_dirty_windows(state, parsed, dirty_windows);
+    state.prune();
+    Ok(())
 }
 
-fn parse_transcript(
-    reader: impl BufRead,
-    fallback_project: Option<&str>,
-    fallback_session: Option<&str>,
-) -> Result<ParsedFile> {
-    let mut output = ParsedFile::default();
-    let mut chain = HashMap::new();
-    let mut api_requests = HashMap::new();
-    let mut windows = HashMap::<String, Window>::new();
-    let mut pending_timing = Vec::new();
-    for_each_event(
-        reader,
-        &["\"assistant\"", "\"api-request\"", "\"uuid\""],
-        |event| {
-            let kind = text(event, "type");
-            let time = timestamp(&event["timestamp"]);
-            let known_time = (time != 0).then_some(time);
-            if let Some(uuid) = uuid(event, "uuid") {
-                let attachment = kind == Some("attachment");
-                chain.insert(
-                    uuid.to_owned(),
-                    ChainNode {
-                        parent: if attachment {
-                            parent(event).map(str::to_owned)
-                        } else {
-                            None
-                        },
-                        time: known_time,
-                        attachment,
-                    },
-                );
-            }
-            if kind == Some("api-request") {
-                if let (Some(id), Some(time)) = (text(event, "id"), known_time) {
-                    api_requests.insert(id.to_owned(), time);
+fn apply_dirty_windows(state: &State, parsed: &mut ParsedFile, dirty_windows: HashSet<String>) {
+    for id in dirty_windows {
+        let Some(window) = state.windows.get(&id) else {
+            continue;
+        };
+        let (latency, first_token) = window
+            .timing(&state.chain, &state.api_requests)
+            .map_or((None, None), |(latency, first_token)| {
+                (Some(latency), first_token)
+            });
+        for (global_seq, record_key) in &window.records {
+            if *global_seq >= parsed.record_base_seq {
+                let local_idx = *global_seq - parsed.record_base_seq;
+                if let Some((_, record)) = parsed.records.get_mut(local_idx) {
+                    let metadata = &mut record.metadata;
+                    metadata.latency_ms = latency;
+                    metadata.latency_approx = latency.is_some();
+                    metadata.first_token_ms = first_token;
+                    metadata.ttft_approx = first_token.is_some();
                 }
-                return;
+            } else {
+                parsed.timing_patches.push(TimingPatch {
+                    record_key: record_key.clone(),
+                    latency_ms: latency,
+                    latency_approx: latency.is_some(),
+                    first_token_ms: first_token,
+                    ttft_approx: first_token.is_some(),
+                });
             }
-            if kind != Some("assistant") {
-                return;
-            }
-            let message = &event["message"];
-            let message_id = text(message, "id");
-            if let Some(id) = message_id {
-                if let Some(window) = windows.get_mut(id) {
-                    window.end = window.end.max(known_time);
-                } else {
-                    windows.insert(id.to_owned(), Window::new(event, message, known_time));
-                }
-            }
-
-            let (tokens, short, long) = usage_tokens(&message["usage"]);
-            if tokens.total() == 0 {
-                return;
-            }
-
-            let native_id = message_id
-                .map(|id| format!("{id}|{}", text(event, "requestId").unwrap_or_default()));
-            let signature = native_id.clone().map(Signature::Native);
-            let mut record = usage_record(
-                Tool::ClaudeCode,
-                time,
-                text(message, "model").unwrap_or("unknown"),
-                text(event, "cwd").or(fallback_project),
-                text(event, "sessionId").or(fallback_session),
-                native_id,
-                tokens,
-            );
-            record.cache_creation_short = short;
-            record.cache_creation_long = long;
-            if let Some(id) = message_id.filter(|_| text(message, "stop_reason").is_some()) {
-                pending_timing.push((output.records.len(), id.to_owned()));
-            }
-            output.records.push((signature, record));
-        },
-    )?;
-    for (index, id) in pending_timing {
-        if let Some((latency, first_token)) = windows
-            .get(&id)
-            .and_then(|window| window.timing(&chain, &api_requests))
-        {
-            let metadata = &mut output.records[index].1.metadata;
-            metadata.latency_ms = Some(latency);
-            metadata.first_token_ms = first_token;
-            metadata.ttft_approx = first_token.is_some();
         }
     }
-    Ok(output)
+}
+
+fn observe_session(
+    parsed: &mut ParsedFile,
+    event: &Value,
+    kind: Option<&str>,
+    stem: Option<&str>,
+    time: Option<i64>,
+) {
+    if !matches!(
+        kind,
+        Some(
+            "user"
+                | "assistant"
+                | "system"
+                | "attachment"
+                | "queue-operation"
+                | "custom-title"
+                | "custom_title"
+        )
+    ) {
+        return;
+    }
+    let Some(stem) = stem.filter(|stem| !stem.trim().is_empty()) else {
+        return;
+    };
+    match text(event, "sessionId") {
+        // Forks copy rows from another session. They cannot identify or update this file.
+        Some(id) if id != stem => return,
+        None if parsed.session.is_none() => return,
+        _ => {}
+    }
+
+    let cwd = text(event, "cwd");
+    let title = metadata_title(match kind {
+        Some("custom-title" | "custom_title") => text(event, "title")
+            .or_else(|| text(event, "customTitle"))
+            .or_else(|| text(&event["data"], "title")),
+        Some("queue-operation") if text(event, "operation") == Some("set_title") => {
+            text(event, "title")
+        }
+        _ => None,
+    });
+    if let Some(session) = &mut parsed.session {
+        if session.workspace.key == "__unknown__"
+            && let Some(cwd) = cwd.filter(|cwd| !cwd.trim().is_empty())
+        {
+            session.workspace = Workspace::from_path(Some(cwd));
+        }
+        if title.is_some() {
+            session.title = title;
+        }
+        if let Some(time) = time {
+            session.created_at = Some(session.created_at.map_or(time, |created| created.min(time)));
+            session.updated_at = session.updated_at.max(Some(time));
+        }
+    } else {
+        parsed.session = Some(SessionObservation {
+            id: stem.to_owned(),
+            workspace_scope: None,
+            workspace: Workspace::from_path(cwd),
+            title,
+            created_at: time,
+            updated_at: time,
+            archived: false,
+            first_linkable: parsed.next_record_seq(),
+            from_state: false,
+        });
+    }
+}
+
+impl State {
+    fn track_timing(&mut self, id: &str, record_seq: usize, record_key: Vec<u8>) -> bool {
+        let window = self
+            .windows
+            .get_mut(id)
+            .expect("message window was just seen");
+        if !window.starts_at_first_block {
+            return false;
+        }
+        if window.records.is_empty() {
+            if let Some(parent) = &window.first_parent {
+                self.chain_links
+                    .entry(parent.clone())
+                    .or_default()
+                    .windows
+                    .push(id.to_owned());
+            }
+            if let Some(request) = &window.request_ref {
+                self.request_windows
+                    .entry(request.clone())
+                    .or_default()
+                    .push(id.to_owned());
+            }
+        }
+        window.records.push((record_seq, record_key));
+        true
+    }
+
+    fn prune(&mut self) {
+        while self.windows.len() > MAX_WINDOWS {
+            let Some(oldest) = self.window_order.pop_front() else {
+                break;
+            };
+            if let Some(window) = self.windows.remove(&oldest) {
+                if let Some(parent) = window.first_parent {
+                    if let Some(links) = self.chain_links.get_mut(&parent) {
+                        links.windows.retain(|item| item != &oldest);
+                        if links.windows.is_empty() && links.attachments.is_empty() {
+                            self.chain_links.remove(&parent);
+                        }
+                    }
+                }
+                if let Some(req) = window.request_ref {
+                    if let Some(windows) = self.request_windows.get_mut(&req) {
+                        windows.retain(|item| item != &oldest);
+                        if windows.is_empty() {
+                            self.request_windows.remove(&req);
+                        }
+                    }
+                }
+            }
+        }
+        while self.chain.len() > MAX_CHAIN_NODES {
+            let Some(oldest) = self.chain_order.pop_front() else {
+                break;
+            };
+            if let Some(node) = self.chain.remove(&oldest) {
+                if let Some(parent) = node.parent {
+                    if let Some(links) = self.chain_links.get_mut(&parent) {
+                        links.attachments.remove(&oldest);
+                        if links.windows.is_empty() && links.attachments.is_empty() {
+                            self.chain_links.remove(&parent);
+                        }
+                    }
+                }
+            }
+        }
+        while self.api_requests.len() > MAX_API_REQUESTS {
+            let Some(oldest) = self.request_order.pop_front() else {
+                break;
+            };
+            self.api_requests.remove(&oldest);
+            self.request_windows.remove(&oldest);
+        }
+    }
+
+    fn update_chain(
+        &mut self,
+        id: &str,
+        event: &Value,
+        attachment: bool,
+        time: Option<i64>,
+    ) -> bool {
+        let parent = if attachment { parent(event) } else { None };
+        let time = if attachment { None } else { time };
+        if self.chain.get(id).is_some_and(|node| {
+            node.parent.as_deref() == parent && node.time == time && node.attachment == attachment
+        }) {
+            return false;
+        }
+        if !self.chain.contains_key(id) {
+            self.chain_order.push_back(id.to_owned());
+        }
+        let old_parent = self
+            .chain
+            .insert(
+                id.to_owned(),
+                ChainNode {
+                    parent: parent.map(str::to_owned),
+                    time,
+                    attachment,
+                },
+            )
+            .and_then(|node| node.parent);
+        if old_parent.as_deref() != parent {
+            if let Some(old_parent) = old_parent
+                && let std::collections::hash_map::Entry::Occupied(mut entry) =
+                    self.chain_links.entry(old_parent)
+            {
+                let links = entry.get_mut();
+                links.attachments.remove(id);
+                if links.attachments.is_empty() && links.windows.is_empty() {
+                    entry.remove();
+                }
+            }
+            if let Some(parent) = parent {
+                self.chain_links
+                    .entry(parent.to_owned())
+                    .or_default()
+                    .attachments
+                    .insert(id.to_owned());
+            }
+        }
+        true
+    }
+
+    fn mark_chain_windows(&self, changed: &HashSet<String>, windows: &mut HashSet<String>) {
+        let mut visited = HashSet::new();
+        let mut queue = VecDeque::new();
+        // Traverse from all changes together so each node is reached at its shortest depth.
+        for id in changed {
+            if let Some(links) = self.chain_links.get(id) {
+                visited.insert(id.as_str());
+                queue.push_back((links, 1));
+            }
+        }
+        while let Some((links, hops)) = queue.pop_front() {
+            windows.extend(links.windows.iter().cloned());
+            if hops < MAX_CHAIN_HOPS {
+                queue.extend(links.attachments.iter().filter_map(|id| {
+                    let links = self.chain_links.get(id)?;
+                    visited.insert(id.as_str()).then_some((links, hops + 1))
+                }));
+            }
+        }
+    }
 }
 
 fn usage_tokens(usage: &Value) -> (Tokens, Option<i64>, Option<i64>) {
@@ -258,7 +559,13 @@ mod tests {
 {"type":"assistant","requestId":"req","apiBlockIndex":2,"timestamp":"2026-09-01T12:00:00.900Z","message":{"id":"msg"}}
 {"type":"assistant","parentUuid":"user","requestId":"other","apiBlockIndex":3,"timestamp":"2026-09-01T12:00:01Z","message":{"id":"partial","stop_reason":"end_turn","usage":{"input_tokens":1}}}
 "#;
-        let parsed = parse_transcript(jsonl.as_bytes(), Some("project"), Some("session"))?;
+        let mut parsed = ParsedFile::default();
+        resume(
+            &mut jsonl.as_bytes(),
+            Path::new("project/session.jsonl"),
+            &mut parsed,
+            &mut ParserState::default(),
+        )?;
         let [(signature, record), (_, partial)] = parsed.records.as_slice() else {
             panic!("expected two billable messages");
         };
@@ -274,6 +581,98 @@ mod tests {
         assert_eq!(record.metadata.first_token_ms, Some(200));
         assert!(record.metadata.ttft_approx);
         assert_eq!(partial.metadata.latency_ms, None);
+        Ok(())
+    }
+
+    #[test]
+    fn late_stream_and_request_times_update_a_checkpointed_record() -> Result<()> {
+        let initial = r#"{"type":"attachment","uuid":"file","parentUuid":"user"}
+{"type":"api-request","id":"send","timestamp":"2026-09-01T12:00:00.100Z"}
+{"type":"assistant","parentUuid":"file","requestRef":"send","requestId":"req","apiBlockIndex":0,"timestamp":"2026-09-01T12:00:00.600Z","thinkingDurationMs":300,"message":{"id":"msg","content":[{"type":"thinking"}]}}
+{"type":"assistant","requestId":"req","apiBlockIndex":1,"timestamp":"2026-09-01T12:00:00.650Z","message":{"id":"msg","stop_reason":"end_turn","usage":{"output_tokens":2}}}
+"#;
+        let path = Path::new("project/session.jsonl");
+        let mut parsed = ParsedFile::default();
+        let mut state = ParserState::default();
+        resume(&mut initial.as_bytes(), path, &mut parsed, &mut state)?;
+        assert_eq!(parsed.records[0].1.metadata.latency_ms, Some(550));
+
+        let checkpoint = serde_json::to_vec(&(parsed, state))?;
+        let (mut parsed, mut state) = serde_json::from_slice(&checkpoint)?;
+        let stream = r#"{"type":"assistant","apiBlockIndex":2,"timestamp":"2026-09-01T12:00:00.900Z","message":{"id":"msg"}}
+"#;
+        resume(&mut stream.as_bytes(), path, &mut parsed, &mut state)?;
+        assert_eq!(parsed.records[0].1.metadata.latency_ms, Some(800));
+
+        let parent = r#"{"type":"user","uuid":"user","timestamp":"2026-09-01T12:00:00.200Z"}
+"#;
+        resume(&mut parent.as_bytes(), path, &mut parsed, &mut state)?;
+        let metadata = &parsed.records[0].1.metadata;
+        assert_eq!(metadata.latency_ms, Some(700));
+        assert_eq!(metadata.first_token_ms, Some(100));
+        assert!(metadata.ttft_approx);
+
+        let request = r#"{"type":"api-request","id":"send","timestamp":"2026-09-01T12:00:00.850Z"}
+"#;
+        resume(&mut request.as_bytes(), path, &mut parsed, &mut state)?;
+        let [(_, record)] = parsed.records.as_slice() else {
+            panic!("expected only the originally billed record");
+        };
+        assert_eq!(record.tokens.output, 2);
+        assert_eq!(record.metadata.latency_ms, None);
+        assert_eq!(record.metadata.first_token_ms, None);
+        assert!(!record.metadata.ttft_approx);
+        Ok(())
+    }
+
+    #[test]
+    fn session_metadata_requires_corroboration_and_ignores_fork_copies() -> Result<()> {
+        let path = Path::new("encoded-directory/own.jsonl");
+        let mut parsed = ParsedFile::default();
+        let mut state = ParserState::default();
+        let uncorroborated = r#"
+{"type":"assistant","sessionId":"parent","cwd":"/foreign","timestamp":100,"message":{"usage":{"output_tokens":1}}}
+{"type":"assistant","timestamp":200,"message":{"usage":{"output_tokens":2}}}
+{"type":"custom-title","title":"Uncorroborated title"}
+{"type":"unknown","sessionId":"own","title":"Not native metadata"}
+"#;
+        resume(
+            &mut uncorroborated.as_bytes(),
+            path,
+            &mut parsed,
+            &mut state,
+        )?;
+        assert!(parsed.session.is_none());
+
+        let own = r#"{"type":"user","sessionId":"own","timestamp":300,"cwd":"/work","displayTitle":"Not a title event","message":{"content":"Private prompt"}}"#;
+        resume(&mut own.as_bytes(), path, &mut parsed, &mut state)?;
+        let session = parsed
+            .session
+            .as_ref()
+            .expect("native user metadata identifies the session");
+        assert_eq!(session.first_linkable, 2);
+        assert_eq!(session.workspace.key, "/work");
+        assert_eq!(session.title, None);
+
+        let checkpoint = serde_json::to_vec(&(parsed, state))?;
+        let (mut parsed, mut state) = serde_json::from_slice(&checkpoint)?;
+        let appended = r#"
+{"type":"assistant","timestamp":400,"message":{"usage":{"output_tokens":3}}}
+{"type":"assistant","sessionId":"parent","timestamp":900,"message":{"usage":{"output_tokens":4}}}
+{"type":"queue-operation","operation":"set_title","title":" Explicit title "}
+{"type":"custom-title","sessionId":"parent","title":"Copied title"}
+"#;
+        resume(&mut appended.as_bytes(), path, &mut parsed, &mut state)?;
+        let session = parsed
+            .session
+            .as_ref()
+            .expect("session survives continuation");
+        assert_eq!(session.id, "own");
+        assert_eq!(session.title.as_deref(), Some("Explicit title"));
+        assert_eq!(session.created_at, Some(300));
+        assert_eq!(session.updated_at, Some(400));
+        assert_eq!(parsed.records[2].1.session.as_deref(), Some("own"));
+        assert_eq!(parsed.records[3].1.session.as_deref(), Some("parent"));
         Ok(())
     }
 }

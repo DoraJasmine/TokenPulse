@@ -1,0 +1,482 @@
+import { useEffect, useMemo, useState } from "react";
+import type {
+  Currency,
+  SessionListItem,
+  SessionListResponse,
+  SessionPreviewResponse,
+  UsageFilterParams,
+  UsageMeta,
+} from "../types";
+import { fetchSessionPreview, fetchSessions } from "../lib/api";
+import {
+  fmtFullTime,
+  fmtInt,
+  fmtMoney,
+  fmtPct,
+  fmtShortTime,
+  fmtTokensCompact,
+} from "../lib/format";
+import { SegmentedTabs } from "../components/SegmentedControl";
+import { SingleSelect } from "../components/FilterDropdown";
+import { ProviderMark } from "../components/ProviderMark";
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconClose,
+  IconFolder,
+  IconSearch,
+} from "../components/Icons";
+
+interface SessionsPageProps {
+  meta: UsageMeta | null;
+  currency: Currency;
+  fxRate: number;
+  revision: string;
+  onInspectRequests: (patch: Partial<UsageFilterParams>) => void;
+}
+
+type ArchiveFilter = "all" | "active" | "archived";
+
+const ARCHIVE_OPTIONS: { value: ArchiveFilter; label: string }[] = [
+  { value: "all", label: "全部状态" },
+  { value: "active", label: "活跃" },
+  { value: "archived", label: "已归档" },
+];
+
+const PAGE_SIZES = [
+  { value: "25", label: "25 条/页" },
+  { value: "50", label: "50 条/页" },
+  { value: "100", label: "100 条/页" },
+];
+
+export function SessionsPage({
+  meta,
+  currency,
+  fxRate,
+  revision,
+  onInspectRequests,
+}: SessionsPageProps) {
+  const [tool, setTool] = useState("all");
+  const [archiveFilter, setArchiveFilter] = useState<ArchiveFilter>("all");
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [limit, setLimit] = useState(50);
+  const [pageIndex, setPageIndex] = useState(0);
+
+  const [data, setData] = useState<SessionListResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedSession, setSelectedSession] = useState<SessionListItem | null>(null);
+  const [preview, setPreview] = useState<SessionPreviewResponse | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  useEffect(() => {
+    if (!selectedSession) {
+      setPreview(null);
+      return undefined;
+    }
+    const controller = new AbortController();
+    setPreviewLoading(true);
+    fetchSessionPreview(selectedSession.tool, selectedSession.sessionId, 100, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setPreview(res);
+          setPreviewLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setPreview(null);
+          setPreviewLoading(false);
+        }
+      });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelectedSession(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      controller.abort();
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [selectedSession]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(searchInput), 220);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
+    setPageIndex(0);
+  }, [tool, archiveFilter, debouncedSearch, limit]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    const archived =
+      archiveFilter === "active" ? false : archiveFilter === "archived" ? true : undefined;
+    fetchSessions(
+      {
+        tool: tool === "all" ? undefined : tool,
+        archived,
+        q: debouncedSearch || undefined,
+        limit,
+        offset: pageIndex * limit,
+      },
+      controller.signal,
+    )
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setData(res);
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : "加载会话列表失败");
+          setLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [tool, archiveFilter, debouncedSearch, limit, pageIndex, revision]);
+
+  const toolOptions = useMemo(() => {
+    const list: { value: string; label: string; icon?: React.ReactNode }[] = [
+      { value: "all", label: "全部工具" },
+    ];
+    for (const item of meta?.tools ?? []) {
+      if (item.id === "cursor") continue;
+      list.push({
+        value: item.id,
+        label: item.label,
+        icon: <ProviderMark tool={item.id} label={item.label} size={14} />,
+      });
+    }
+    return list;
+  }, [meta]);
+
+  const items = data?.items ?? [];
+  const total = data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const startIdx = total === 0 ? 0 : pageIndex * limit + 1;
+  const endIdx = Math.min(total, pageIndex * limit + items.length);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <IconSearch
+              size={13}
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+            />
+            <input
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="搜索标题、会话 ID 或工作区..."
+              className="h-8 w-64 rounded-md border border-border/80 bg-card pl-8 pr-7 text-xs text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary"
+            />
+            {searchInput ? (
+              <button
+                type="button"
+                aria-label="清除搜索"
+                onClick={() => setSearchInput("")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              >
+                <IconClose size={12} />
+              </button>
+            ) : null}
+          </div>
+
+          <SingleSelect
+            ariaLabel="筛选工具"
+            value={tool}
+            onChange={setTool}
+            options={toolOptions}
+            className="w-[155px]"
+          />
+          <SegmentedTabs
+            value={archiveFilter}
+            onChange={setArchiveFilter}
+            options={ARCHIVE_OPTIONS}
+          />
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="t-caption num">共 {fmtInt(total)} 个索引会话</span>
+          <SingleSelect
+            ariaLabel="每页条数"
+            value={String(limit)}
+            onChange={(val) => setLimit(Number(val) || 50)}
+            options={PAGE_SIZES}
+            className="w-[104px]"
+            align="right"
+          />
+        </div>
+      </div>
+
+      {error ? (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+          查询失败：{error}
+        </div>
+      ) : null}
+
+      <section className="overflow-hidden rounded-lg border border-border/70 bg-card/80 shadow-card">
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-border/70 bg-secondary/35 text-left text-[11px] text-muted-foreground">
+                <th className="py-2.5 pl-4 pr-3 font-medium">会话</th>
+                <th className="py-2.5 px-3 font-medium">工作区</th>
+                <th className="py-2.5 px-3 font-medium">主力模型</th>
+                <th className="py-2.5 px-3 text-right font-medium">更新时间</th>
+                <th className="py-2.5 px-3 text-right font-medium">请求 / 缓存</th>
+                <th className="py-2.5 px-3 text-right font-medium">Token</th>
+                <th className="py-2.5 pl-3 pr-4 text-right font-medium">预估费用</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/45">
+              {loading && items.length === 0 ? (
+                Array.from({ length: 8 }).map((_, idx) => (
+                  <tr key={idx}>
+                    <td colSpan={7} className="px-4 py-3">
+                      <div className="skeleton h-5 w-full" />
+                    </td>
+                  </tr>
+                ))
+              ) : items.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-14 text-center text-xs text-muted-foreground">
+                    暂无匹配的本地会话索引
+                  </td>
+                </tr>
+              ) : (
+                items.map((item) => {
+                  const stamp = item.updatedAt ?? item.createdAt ?? 0;
+                  return (
+                    <tr
+                      key={`${item.tool}-${item.sessionId}-${item.workspaceKey}`}
+                      onClick={() => setSelectedSession(item)}
+                      className="cursor-pointer transition-colors hover:bg-secondary/50"
+                      title="点击只读预览该会话正文与用量"
+                    >
+                      <td className="max-w-[320px] py-2.5 pl-4 pr-3">
+                        <div className="flex items-center gap-2">
+                          <ProviderMark tool={item.tool} label={item.toolLabel} size={16} />
+                          <span className="truncate font-medium text-foreground">
+                            {item.title || "未命名会话"}
+                          </span>
+                          {item.archived ? (
+                            <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                              已归档
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-2 pl-4 text-[10px] text-muted-foreground">
+                          <span>{item.toolLabel}</span>
+                          <span>·</span>
+                          <span className="truncate font-mono">{item.sessionId}</span>
+                        </div>
+                      </td>
+                      <td className="max-w-[190px] py-2.5 px-3">
+                        <span
+                          className="inline-flex max-w-full items-center gap-1.5 text-muted-foreground"
+                          title={item.workspaceKey || item.workspaceName}
+                        >
+                          <IconFolder size={12} className="shrink-0 opacity-75" />
+                          <span className="truncate">{item.workspaceName || "未知工作区"}</span>
+                        </span>
+                      </td>
+                      <td className="max-w-[160px] py-2.5 px-3">
+                        <span className="block truncate text-muted-foreground">
+                          {item.primaryModel || "—"}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap py-2.5 px-3 text-right text-muted-foreground num">
+                        {stamp > 0 ? fmtShortTime(stamp) : "—"}
+                      </td>
+                      <td className="whitespace-nowrap py-2.5 px-3 text-right num">
+                        <div className="text-foreground">{fmtInt(item.requests)} 次</div>
+                        <div className="text-[10px] text-muted-foreground">
+                          缓存 {fmtPct(item.cacheHitRate)}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap py-2.5 px-3 text-right font-medium text-foreground num">
+                        {fmtTokensCompact(item.totalTokens)}
+                      </td>
+                      <td className="whitespace-nowrap py-2.5 pl-3 pr-4 text-right font-medium text-foreground num">
+                        {fmtMoney(item.costCny, currency, fxRate)}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-secondary/20 px-4 py-2.5 text-xs">
+          <span className="text-muted-foreground num">
+            {total > 0
+              ? `第 ${fmtInt(startIdx)}–${fmtInt(endIdx)} 条，共 ${fmtInt(total)} 条`
+              : "共 0 条会话"}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={pageIndex === 0 || loading}
+              onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground transition-colors hover:bg-secondary disabled:opacity-40"
+            >
+              <IconChevronLeft size={13} />
+              <span>上一页</span>
+            </button>
+            <span className="px-2 text-muted-foreground num">
+              {pageIndex + 1} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={pageIndex + 1 >= totalPages || loading}
+              onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground transition-colors hover:bg-secondary disabled:opacity-40"
+            >
+              <span>下一页</span>
+              <IconChevronRight size={13} />
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* On-demand read-only Session Preview Drawer */}
+      {selectedSession ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="会话预览"
+          onClick={() => setSelectedSession(null)}
+          className="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-full w-full max-w-2xl flex-col border-l border-border bg-card shadow-panel"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-border/70 px-5 py-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <ProviderMark tool={selectedSession.tool} label={selectedSession.toolLabel} size={16} />
+                  <span>{selectedSession.toolLabel}</span>
+                  <span>·</span>
+                  <span className="truncate">{selectedSession.workspaceName || "未知工作区"}</span>
+                </div>
+                <h3 className="mt-1 truncate text-base font-semibold text-foreground">
+                  {selectedSession.title || "未命名会话"}
+                </h3>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground num">
+                  <span>{fmtTokensCompact(selectedSession.totalTokens)} Token</span>
+                  <span>·</span>
+                  <span>{fmtMoney(selectedSession.costCny, currency, fxRate)}</span>
+                  <span>·</span>
+                  <span>{fmtInt(selectedSession.requests)} 请求</span>
+                  <span>·</span>
+                  <span>缓存 {fmtPct(selectedSession.cacheHitRate)}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭抽屉"
+                onClick={() => setSelectedSession(null)}
+                className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+              >
+                <IconClose size={16} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-4">
+              {previewLoading ? (
+                <div className="space-y-3">
+                  <div className="skeleton h-16 w-4/5" />
+                  <div className="skeleton ml-auto h-20 w-4/5" />
+                  <div className="skeleton h-16 w-3/4" />
+                </div>
+              ) : !preview || !preview.available ? (
+                <div className="rounded-lg border border-dashed border-border/70 p-6 text-center text-xs text-muted-foreground">
+                  <p className="font-medium text-foreground">当前会话暂不支持正文文本预览</p>
+                  <p className="mt-1">
+                    {preview?.reason === "binary_or_unsupported_format"
+                      ? "该工具以二进制 SQLite/快照形式存储，DoraMonitor 仅索引元数据与用量，不解析二进制正文。"
+                      : "未找到对应的本地原始日志文件。"}
+                  </p>
+                  {preview?.sourcePath ? (
+                    <p className="mt-2 break-all font-mono text-[10px] opacity-80">
+                      {preview.sourcePath}
+                    </p>
+                  ) : null}
+                </div>
+              ) : preview.messages.length === 0 ? (
+                <div className="py-12 text-center text-xs text-muted-foreground">
+                  日志中未提取到可显示的文本消息
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {preview.truncated ? (
+                    <div className="rounded-md bg-secondary/50 px-3 py-1.5 text-[11px] text-muted-foreground">
+                      共 {fmtInt(preview.messageCount)} 条消息，仅按需展示最近{" "}
+                      {preview.messages.length} 条（只读读取，不入库）。
+                    </div>
+                  ) : null}
+                  {preview.messages.map((msg, idx) => {
+                    const isUser = msg.role === "user";
+                    return (
+                      <div
+                        key={idx}
+                        className={`rounded-lg border px-3.5 py-2.5 text-xs ${
+                          isUser
+                            ? "border-primary/30 bg-primary/10"
+                            : "border-border/70 bg-secondary/35"
+                        }`}
+                      >
+                        <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                          <span className="font-semibold uppercase tracking-wide text-foreground">
+                            {isUser ? "User" : "Assistant"}
+                          </span>
+                          {msg.time > 0 ? (
+                            <span className="num">{fmtFullTime(msg.time)}</span>
+                          ) : null}
+                        </div>
+                        <pre className="whitespace-pre-wrap break-words font-sans leading-relaxed text-foreground">
+                          {msg.text}
+                        </pre>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-secondary/20 px-5 py-3 text-xs">
+              <span className="truncate font-mono text-[10px] text-muted-foreground">
+                ID: {selectedSession.sessionId}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = selectedSession;
+                  setSelectedSession(null);
+                  onInspectRequests({
+                    range: "all",
+                    tool: target.tool,
+                    workspace: target.workspaceKey || undefined,
+                  });
+                }}
+                className="h-8 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+              >
+                查看工作区请求明细 →
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

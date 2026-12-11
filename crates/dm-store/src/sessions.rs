@@ -1,0 +1,422 @@
+use std::collections::{BTreeSet, HashMap};
+
+use anyhow::{Result, ensure};
+use dm_core::{
+    IndexedSession, PriceSettings, Pricer, Record, RecordMetadata, SessionKey,
+    SessionObservationRow, Tokens, Tool, Workspace,
+};
+use rusqlite::{Transaction, params, params_from_iter, types::Value};
+
+use super::{Reader, delete_absent, delta};
+
+pub(super) const MIGRATION: &str = "
+ALTER TABLE usage_records ADD COLUMN session_scope BLOB;
+ALTER TABLE usage_records ADD COLUMN session_id TEXT;
+CREATE INDEX idx_usage_session_identity ON usage_records(tool,session_scope,session_id)
+    WHERE session_id IS NOT NULL;
+CREATE TABLE session_index (
+    tool TEXT NOT NULL,
+    scope BLOB NOT NULL,
+    session_id TEXT NOT NULL,
+    workspace_key TEXT NOT NULL,
+    workspace_name TEXT NOT NULL,
+    title TEXT,
+    created_at INTEGER,
+    updated_at INTEGER,
+    archived INTEGER NOT NULL,
+    PRIMARY KEY (tool,scope,session_id)
+);
+DELETE FROM scan_state WHERE tool IN ('codex', 'kimi-code');";
+
+/// A session with the usage attributable to that exact source identity.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SessionUsage {
+    pub session: IndexedSession,
+    pub tokens: Tokens,
+    pub requests: i64,
+}
+
+/// Filter parameters for browsing indexed sessions across all tools.
+#[derive(Debug, Default)]
+pub struct SessionListFilter<'a> {
+    pub tool: Option<Tool>,
+    pub workspace: Option<&'a str>,
+    pub archived: Option<bool>,
+    pub search: Option<&'a str>,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+/// A paginated session row with exact usage totals and query-time cost.
+#[derive(Debug)]
+pub struct SessionListItem {
+    pub tool: Tool,
+    pub session: IndexedSession,
+    pub tokens: Tokens,
+    pub requests: i64,
+    pub cost_cny: f64,
+    pub primary_model: Option<String>,
+}
+
+/// Paginated session index result.
+#[derive(Debug)]
+pub struct SessionListPage {
+    pub items: Vec<SessionListItem>,
+    pub total: usize,
+}
+
+pub(super) fn sync(tx: &Transaction<'_>, tool: &str, sessions: &[IndexedSession]) -> Result<()> {
+    let retained: BTreeSet<_> = sessions
+        .iter()
+        .map(|row| (row.key.scope.as_slice(), row.key.id.as_str()))
+        .collect();
+    ensure!(
+        retained.len() == sessions.len(),
+        "duplicate session identity for {tool}"
+    );
+    if !sessions.is_empty() {
+        let mut upsert = tx.prepare_cached(
+            "INSERT INTO session_index
+                (tool,scope,session_id,workspace_key,workspace_name,title,created_at,updated_at,archived)
+             VALUES (?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(tool,scope,session_id) DO UPDATE SET
+                (workspace_key,workspace_name,title,created_at,updated_at,archived) =
+                (excluded.workspace_key,excluded.workspace_name,excluded.title,excluded.created_at,excluded.updated_at,excluded.archived)
+             WHERE (workspace_key,workspace_name,title,created_at,updated_at,archived) IS NOT
+                (excluded.workspace_key,excluded.workspace_name,excluded.title,excluded.created_at,excluded.updated_at,excluded.archived)",
+        )?;
+        for row in sessions {
+            upsert.execute(params![
+                tool,
+                row.key.scope,
+                row.key.id,
+                row.workspace.key,
+                row.workspace.name,
+                row.title,
+                row.created_at,
+                row.updated_at,
+                row.archived
+            ])?;
+        }
+    }
+    delete_absent(
+        tx,
+        tool,
+        "SELECT rowid, scope, session_id FROM session_index WHERE tool = ?",
+        "DELETE FROM session_index WHERE rowid = ?",
+        |row| Ok(retained.contains(&(row.get_ref(1)?.as_blob()?, row.get_ref(2)?.as_str()?))),
+    )?;
+    Ok(())
+}
+
+pub(super) fn merge_dirty(
+    tx: &Transaction<'_>,
+    tool: &str,
+    dirty_sessions: &BTreeSet<(Vec<u8>, String)>,
+) -> rusqlite::Result<()> {
+    if dirty_sessions.is_empty() {
+        return Ok(());
+    }
+    let mut select = tx.prepare_cached(
+        "SELECT workspace_key, workspace_name, title, created_at, updated_at, archived, from_state
+         FROM session_observations
+         WHERE tool = ?1 AND scope = ?2 AND session_id = ?3
+         ORDER BY source_file_id",
+    )?;
+    let mut upsert = tx.prepare_cached(
+        "INSERT INTO session_index
+            (tool,scope,session_id,workspace_key,workspace_name,title,created_at,updated_at,archived)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+         ON CONFLICT(tool,scope,session_id) DO UPDATE SET
+            (workspace_key,workspace_name,title,created_at,updated_at,archived) =
+            (excluded.workspace_key,excluded.workspace_name,excluded.title,excluded.created_at,excluded.updated_at,excluded.archived)
+         WHERE (workspace_key,workspace_name,title,created_at,updated_at,archived) IS NOT
+            (excluded.workspace_key,excluded.workspace_name,excluded.title,excluded.created_at,excluded.updated_at,excluded.archived)",
+    )?;
+    let mut delete = tx.prepare_cached(
+        "DELETE FROM session_index WHERE tool = ?1 AND scope = ?2 AND session_id = ?3",
+    )?;
+    for (scope, session_id) in dirty_sessions {
+        let observations: Vec<SessionObservationRow> = select
+            .query_map(params![tool, scope, session_id], |row| {
+                Ok(SessionObservationRow {
+                    key: SessionKey {
+                        scope: scope.clone(),
+                        id: session_id.clone(),
+                    },
+                    workspace: Workspace {
+                        key: row.get(0)?,
+                        name: row.get(1)?,
+                    },
+                    title: row.get(2)?,
+                    created_at: row.get(3)?,
+                    updated_at: row.get(4)?,
+                    archived: row.get(5)?,
+                    from_state: row.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        if let Some(merged) = delta::merge_observations(observations) {
+            upsert.execute(params![
+                tool,
+                merged.key.scope,
+                merged.key.id,
+                merged.workspace.key,
+                merged.workspace.name,
+                merged.title,
+                merged.created_at,
+                merged.updated_at,
+                merged.archived,
+            ])?;
+        } else {
+            delete.execute(params![tool, scope, session_id])?;
+        }
+    }
+    Ok(())
+}
+
+impl Reader {
+    /// List indexed sessions with exact usage totals, including sessions without usage.
+    /// An older, read-only database without a session index yields an empty list.
+    ///
+    /// # Errors
+    ///
+    /// Returns a SQLite error if the index or usage cannot be queried.
+    pub fn sessions(&self, tool: Tool) -> Result<Vec<SessionUsage>> {
+        let connection = self.connection()?;
+        if !connection.table_exists(None, "session_index")? {
+            return Ok(Vec::new());
+        }
+        let mut select = connection.prepare(
+            "SELECT s.scope,s.session_id,s.workspace_key,s.workspace_name,s.title,s.created_at,
+                    s.updated_at,s.archived,COALESCE(SUM(u.i),0),COALESCE(SUM(u.o),0),
+                    COALESCE(SUM(u.cr),0),COALESCE(SUM(u.cc),0),COALESCE(SUM(u.req),0)
+             FROM session_index s
+             LEFT JOIN usage_records u ON u.tool = s.tool AND u.session_scope = s.scope
+                AND u.session_id = s.session_id
+             WHERE s.tool = ?
+             GROUP BY s.scope,s.session_id
+             ORDER BY COALESCE(s.updated_at,s.created_at) DESC,s.scope,s.session_id",
+        )?;
+        let rows = select
+            .query_map([tool.id()], |row| {
+                Ok(SessionUsage {
+                    session: IndexedSession {
+                        key: SessionKey {
+                            scope: row.get(0)?,
+                            id: row.get(1)?,
+                        },
+                        workspace: Workspace {
+                            key: row.get(2)?,
+                            name: row.get(3)?,
+                        },
+                        title: row.get(4)?,
+                        created_at: row.get(5)?,
+                        updated_at: row.get(6)?,
+                        archived: row.get(7)?,
+                    },
+                    tokens: Tokens {
+                        input_other: row.get(8)?,
+                        output: row.get(9)?,
+                        input_cache_read: row.get(10)?,
+                        input_cache_creation: row.get(11)?,
+                    },
+                    requests: row.get(12)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// List paginated indexed sessions across tools with exact usage totals and query-time cost.
+    ///
+    /// # Errors
+    ///
+    /// Returns a SQLite error if the session index or usage records cannot be queried.
+    pub fn list_sessions(
+        &self,
+        filter: &SessionListFilter<'_>,
+        pricing: &PriceSettings,
+    ) -> Result<SessionListPage> {
+        let connection = self.connection()?;
+        if !connection.table_exists(None, "session_index")? {
+            return Ok(SessionListPage {
+                items: Vec::new(),
+                total: 0,
+            });
+        }
+        let (where_sql, bound) = build_session_where(filter);
+
+        let count_sql = format!("SELECT COUNT(*) FROM session_index s{where_sql}");
+        let total: i64 =
+            connection.query_row(&count_sql, params_from_iter(&bound), |row| row.get(0))?;
+        let total = usize::try_from(total.max(0)).unwrap_or(0);
+        if total == 0 {
+            return Ok(SessionListPage {
+                items: Vec::new(),
+                total: 0,
+            });
+        }
+
+        let limit = filter.limit.clamp(1, 200);
+        let mut page_params = bound;
+        page_params.push(Value::Integer(i64::try_from(limit).unwrap_or(200)));
+        page_params.push(Value::Integer(
+            i64::try_from(filter.offset).unwrap_or(i64::MAX),
+        ));
+
+        let page_sql = format!(
+            "SELECT s.tool,s.scope,s.session_id,s.workspace_key,s.workspace_name,s.title,
+                    s.created_at,s.updated_at,s.archived,
+                    COALESCE(SUM(u.i),0),COALESCE(SUM(u.o),0),
+                    COALESCE(SUM(u.cr),0),COALESCE(SUM(u.cc),0),COALESCE(SUM(u.req),0)
+             FROM session_index s
+             LEFT JOIN usage_records u ON u.tool = s.tool AND u.session_scope = s.scope
+                AND u.session_id = s.session_id
+             {where_sql}
+             GROUP BY s.tool,s.scope,s.session_id
+             ORDER BY COALESCE(s.updated_at,s.created_at,0) DESC,s.tool,s.session_id
+             LIMIT ? OFFSET ?"
+        );
+        let mut stmt = connection.prepare(&page_sql)?;
+        let mut items: Vec<SessionListItem> = stmt
+            .query_map(params_from_iter(&page_params), |row| {
+                let tool_id: String = row.get(0)?;
+                let tool = Tool::from_id(&tool_id).unwrap_or(Tool::Codex);
+                Ok(SessionListItem {
+                    tool,
+                    session: IndexedSession {
+                        key: SessionKey {
+                            scope: row.get(1)?,
+                            id: row.get(2)?,
+                        },
+                        workspace: Workspace {
+                            key: row.get(3)?,
+                            name: row.get(4)?,
+                        },
+                        title: row.get(5)?,
+                        created_at: row.get(6)?,
+                        updated_at: row.get(7)?,
+                        archived: row.get(8)?,
+                    },
+                    tokens: Tokens {
+                        input_other: row.get(9)?,
+                        output: row.get(10)?,
+                        input_cache_read: row.get(11)?,
+                        input_cache_creation: row.get(12)?,
+                    },
+                    requests: row.get(13)?,
+                    cost_cny: 0.0,
+                    primary_model: None,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+
+        price_session_items(&connection, &mut items, pricing)?;
+        Ok(SessionListPage { items, total })
+    }
+}
+
+fn build_session_where(filter: &SessionListFilter<'_>) -> (String, Vec<Value>) {
+    let mut clauses: Vec<&str> = Vec::new();
+    let mut bound: Vec<Value> = Vec::new();
+    if let Some(tool) = filter.tool {
+        clauses.push("s.tool = ?");
+        bound.push(Value::Text(tool.id().to_owned()));
+    }
+    if let Some(workspace) = filter.workspace.filter(|value| !value.is_empty()) {
+        clauses.push("s.workspace_key = ?");
+        bound.push(Value::Text(workspace.to_owned()));
+    }
+    if let Some(archived) = filter.archived {
+        clauses.push("s.archived = ?");
+        bound.push(Value::Integer(i64::from(archived)));
+    }
+    if let Some(search) = filter
+        .search
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let pattern = format!("%{}%", search.to_lowercase());
+        clauses.push(
+            "(LOWER(COALESCE(s.title,'')) LIKE ? OR LOWER(s.session_id) LIKE ? OR LOWER(s.workspace_name) LIKE ? OR LOWER(s.workspace_key) LIKE ?)",
+        );
+        for _ in 0..4 {
+            bound.push(Value::Text(pattern.clone()));
+        }
+    }
+    let where_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    (where_sql, bound)
+}
+
+fn price_session_items(
+    connection: &rusqlite::Connection,
+    items: &mut [SessionListItem],
+    pricing: &PriceSettings,
+) -> Result<()> {
+    let mut pricer = Pricer::new(pricing);
+    let mut model_stmt = connection.prepare(
+        "SELECT time,day,model,model_display,model_resolved,rate_key,i,o,cr,cc,cs,cl,req
+         FROM usage_records
+         WHERE tool = ?1 AND session_scope = ?2 AND session_id = ?3",
+    )?;
+    for item in items {
+        if item.tokens.total() == 0 && item.requests == 0 {
+            continue;
+        }
+        let mut cost_cny = 0.0;
+        let mut model_tokens: HashMap<String, i64> = HashMap::new();
+        let mut rows = model_stmt.query(params![
+            item.tool.id(),
+            item.session.key.scope,
+            item.session.key.id
+        ])?;
+        while let Some(row) = rows.next()? {
+            let model: String = row
+                .get::<_, Option<String>>(2)?
+                .unwrap_or_else(|| "unknown".to_owned());
+            let model_display: String = row
+                .get::<_, Option<String>>(3)?
+                .unwrap_or_else(|| model.clone());
+            let model_resolved: String = row
+                .get::<_, Option<String>>(4)?
+                .unwrap_or_else(|| model.clone());
+            let tokens = Tokens {
+                input_other: row.get(6)?,
+                output: row.get(7)?,
+                input_cache_read: row.get(8)?,
+                input_cache_creation: row.get(9)?,
+            };
+            *model_tokens.entry(model_display.clone()).or_default() += tokens.total();
+            let record = Record {
+                tool: item.tool,
+                time: row.get(0)?,
+                day: row.get(1)?,
+                model,
+                model_display,
+                model_resolved,
+                rate_key: row.get(5)?,
+                workspace_key: String::new(),
+                workspace_name: String::new(),
+                session: None,
+                native_id: None,
+                tokens,
+                cache_creation_short: row.get(10)?,
+                cache_creation_long: row.get(11)?,
+                requests: row.get(12)?,
+                metadata: RecordMetadata::default(),
+            };
+            cost_cny += pricer.quote(&record).cost_cny;
+        }
+        item.cost_cny = cost_cny;
+        item.primary_model = model_tokens
+            .into_iter()
+            .max_by_key(|(_, total)| *total)
+            .map(|(model, _)| model);
+    }
+    Ok(())
+}

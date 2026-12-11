@@ -1,26 +1,68 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fmt;
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read};
+use std::fs;
+use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use dm_core::Tool;
-use walkdir::WalkDir;
 
 use super::{
-    FileStamp, ParsedFile, Stamp, antigravity, claude, codex, cursor, dsh, kimi, omp, zcode,
+    FileStamp, ParsedFile, ParserState, Stamp, antigravity, claude, codex, cursor, dsh, kimi, omp,
+    transcript::Format, zcode,
 };
 
-type ParseFile = Box<dyn Fn(&Path) -> Result<ParsedFile>>;
+type ParseSnapshot = dyn Fn(&Path) -> Result<ParsedFile>;
+pub(super) type ParseLog =
+    dyn Fn(&mut dyn BufRead, &Path, &mut ParsedFile, &mut ParserState) -> Result<()>;
+type LogParser = fn(&mut dyn BufRead, &Path, &mut ParsedFile, &mut ParserState) -> Result<()>;
+
+pub(super) type DiscoveredFiles = HashMap<PathBuf, DiscoveredFile>;
+
+pub(super) struct DiscoveredFile {
+    pub(super) stamp: Stamp,
+    pub(super) from_listing: bool,
+}
+
+pub(super) enum DirtyPath {
+    Ignore,
+    RescanAll,
+    File(PathBuf, usize),
+}
+
+pub(super) struct KimiMetadataCache {
+    stamps: Vec<(Option<FileStamp>, Option<FileStamp>)>,
+    metadata: Arc<Vec<kimi::Metadata>>,
+    identity: Vec<u8>,
+}
+
+impl DiscoveredFile {
+    fn current(stamp: Stamp) -> Self {
+        Self {
+            stamp,
+            from_listing: false,
+        }
+    }
+}
+
 enum Parser {
-    File(fn(&Path) -> Result<ParsedFile>),
+    Snapshot(fn(&Path) -> Result<ParsedFile>),
+    Transcript(LogParser, Format),
     Kimi,
 }
 
 pub(super) struct Prepared {
     pub identity: Vec<u8>,
-    pub parse: ParseFile,
+    pub parser: PreparedParser,
+}
+
+pub(super) enum PreparedParser {
+    Snapshot(Box<ParseSnapshot>),
+    Transcript {
+        parse: Box<ParseLog>,
+        compressed: Format,
+    },
 }
 
 /// Local input roots, in precedence order, and a cached Cursor account feed.
@@ -82,7 +124,9 @@ pub struct Source {
 }
 
 const CODEX: Layout = Layout::Transcripts(&["sessions", "archived_sessions"], rollout);
-const KIMI: Layout = Layout::Transcripts(&["sessions"], |name| name == "wire.jsonl");
+const KIMI: Layout = Layout::Transcripts(&["sessions"], |name| {
+    matches!(name, "wire.jsonl" | "state.json")
+});
 const CLAUDE: Layout = Layout::Transcripts(&["projects"], jsonl);
 const DSH: Layout = Layout::Transcripts(&["sessions"], |name| {
     jsonl(name) || name.ends_with(".jsonl.zstd")
@@ -97,7 +141,7 @@ pub static SOURCES: &[Source] = &[
         "CODEX_HOME",
         ".codex",
         CODEX,
-        Parser::File(parse_codex),
+        Parser::Transcript(codex::resume, Format::ZstdSnapshot),
     ),
     Source::new(
         Tool::KimiCode,
@@ -113,7 +157,7 @@ pub static SOURCES: &[Source] = &[
         "CLAUDE_CONFIG_DIR",
         ".claude",
         CLAUDE,
-        Parser::File(claude::parse),
+        Parser::Transcript(claude::resume, Format::Jsonl),
     ),
     Source::new(
         Tool::Dsh,
@@ -121,7 +165,7 @@ pub static SOURCES: &[Source] = &[
         "DSH_HOME",
         ".dsh",
         DSH,
-        Parser::File(dsh::parse),
+        Parser::Transcript(dsh::resume, Format::ZstdFrames),
     ),
     Source::new(
         Tool::Omp,
@@ -129,7 +173,7 @@ pub static SOURCES: &[Source] = &[
         "PI_CODING_AGENT_DIR",
         ".omp/agent",
         OMP,
-        Parser::File(omp::parse),
+        Parser::Transcript(omp::resume, Format::Jsonl),
     ),
     Source::new(
         Tool::Zcode,
@@ -137,7 +181,7 @@ pub static SOURCES: &[Source] = &[
         "ZCODE_HOME",
         ".zcode",
         Layout::UsageDb,
-        Parser::File(zcode::parse),
+        Parser::Snapshot(zcode::parse),
     ),
     Source::new(
         Tool::Cursor,
@@ -145,7 +189,7 @@ pub static SOURCES: &[Source] = &[
         "GROK_HOME",
         ".grok",
         Layout::Grok,
-        Parser::File(cursor::parse),
+        Parser::Snapshot(cursor::parse),
     ),
     Source::new(
         Tool::Antigravity,
@@ -153,7 +197,7 @@ pub static SOURCES: &[Source] = &[
         "GEMINI_CLI_HOME",
         ".gemini",
         Layout::Conversations,
-        Parser::File(antigravity::parse),
+        Parser::Snapshot(antigravity::parse),
     ),
 ];
 
@@ -176,8 +220,123 @@ impl Source {
         }
     }
 
-    pub(super) fn discover(&self, locations: &Locations) -> Result<BTreeMap<PathBuf, Stamp>> {
-        let mut files = BTreeMap::new();
+    /// Directories this source reads from, suitable for recursive OS file watches.
+    #[must_use]
+    pub fn watch_roots(&self, locations: &Locations) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        for home in &locations.homes {
+            match self.layout {
+                Layout::Transcripts(directories, _) => {
+                    for directory in directories {
+                        roots.push(home.join(directory));
+                    }
+                    if matches!(self.parse, Parser::Kimi) {
+                        roots.push(home.clone());
+                    }
+                }
+                Layout::UsageDb => roots.push(home.join("cli/db")),
+                Layout::Conversations => roots.push(home.clone()),
+                Layout::Grok => roots.push(home.join("agent-host/sessions")),
+            }
+        }
+        if let Some(cache) = &locations.account_cache {
+            if let Some(parent) = cache.parent() {
+                roots.push(parent.to_path_buf());
+            }
+        }
+        roots.sort();
+        roots.dedup();
+        roots
+    }
+
+    /// Normalize a filesystem event path to the primary tracked source file, if applicable.
+    pub(super) fn classify_dirty_path(&self, locations: &Locations, path: &Path) -> DirtyPath {
+        if let Some(cache) = &locations.account_cache {
+            if path == cache {
+                return DirtyPath::File(cache.clone(), 0);
+            }
+        }
+        for (priority, home) in locations.homes.iter().enumerate() {
+            if !path.starts_with(home) {
+                continue;
+            }
+            if matches!(self.parse, Parser::Kimi)
+                && path
+                    .file_name()
+                    .is_some_and(|name| name == "config.toml" || name == "workspaces.json")
+                && path.parent() == Some(home.as_path())
+            {
+                return DirtyPath::RescanAll;
+            }
+            if path.is_dir() {
+                return DirtyPath::RescanAll;
+            }
+            match self.layout {
+                Layout::Transcripts(directories, matches) => {
+                    for directory in directories {
+                        let root = home.join(directory);
+                        if !path.starts_with(&root) {
+                            continue;
+                        }
+                        if path
+                            .components()
+                            .any(|component| component.as_os_str() == "node_modules")
+                        {
+                            return DirtyPath::Ignore;
+                        }
+                        let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else {
+                            return DirtyPath::Ignore;
+                        };
+                        if !matches(&name) {
+                            return DirtyPath::Ignore;
+                        }
+                        if matches!(self.parse, Parser::Kimi)
+                            && name == "state.json"
+                            && !kimi::is_state_path(&root, path)
+                        {
+                            return DirtyPath::Ignore;
+                        }
+                        return DirtyPath::File(path.to_path_buf(), priority);
+                    }
+                }
+                Layout::UsageDb => {
+                    let db = home.join("cli/db/db.sqlite");
+                    if path == db || path == wal(&db) || path == shm(&db) {
+                        return DirtyPath::File(db, priority);
+                    }
+                }
+                Layout::Conversations => {
+                    if let Some(primary) = classify_conversation_path(home, path) {
+                        return DirtyPath::File(primary, priority);
+                    }
+                }
+                Layout::Grok => {
+                    let sessions = home.join("agent-host/sessions");
+                    if let Ok(rel) = path.strip_prefix(&sessions) {
+                        if rel.components().count() == 2 {
+                            let Some(name) = path.file_name().map(|name| name.to_string_lossy())
+                            else {
+                                return DirtyPath::Ignore;
+                            };
+                            if name == "usage.json" {
+                                return DirtyPath::File(path.to_path_buf(), priority);
+                            }
+                            if name == "meta.json" {
+                                return DirtyPath::File(
+                                    path.with_file_name("usage.json"),
+                                    priority,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        DirtyPath::Ignore
+    }
+
+    pub(super) fn discover(&self, locations: &Locations) -> Result<DiscoveredFiles> {
+        let mut files = HashMap::new();
         let mut found_root = false;
         for (priority, home) in locations.homes.iter().enumerate() {
             let paths = match self.layout {
@@ -196,14 +355,21 @@ impl Source {
                 }
                 Layout::UsageDb => {
                     let path = home.join("cli/db/db.sqlite");
-                    if path.try_exists()? {
+                    if path_exists_accessible(&path)? {
                         let stamp = self.stamp(locations, &path, priority)?;
-                        files.insert(path, stamp);
+                        files.insert(path, DiscoveredFile::current(stamp));
                         found_root = true;
                     }
                     continue;
                 }
                 Layout::Conversations => {
+                    let summary = home.join("conversation_summaries.db");
+                    if path_exists_accessible(&summary)? {
+                        let stamp = self.stamp(locations, &summary, priority)?;
+                        files.insert(summary, DiscoveredFile::current(stamp));
+                        found_root = true;
+                    }
+                    found_root |= walk_antigravity_brain(home, priority, &mut files)?;
                     (home.join("conversations"), 1, db_name as fn(&str) -> bool)
                 }
                 Layout::Grok => (
@@ -215,8 +381,9 @@ impl Source {
             found_root |= self.walk(locations, &paths.0, paths.1, paths.2, priority, &mut files)?;
         }
         if let Some(path) = &locations.account_cache {
-            if path.try_exists()? {
-                files.insert(path.clone(), self.stamp(locations, path, 0)?);
+            if path_exists_accessible(path)? {
+                let stamp = self.stamp(locations, path, 0)?;
+                files.insert(path.clone(), DiscoveredFile::current(stamp));
                 found_root = true;
             }
         }
@@ -233,33 +400,99 @@ impl Source {
         depth: usize,
         matches: fn(&str) -> bool,
         priority: usize,
-        files: &mut BTreeMap<PathBuf, Stamp>,
+        files: &mut DiscoveredFiles,
     ) -> Result<bool> {
-        if !root.try_exists()? {
-            return Ok(false);
-        }
+        let root_meta = match fs::metadata(root) {
+            Ok(metadata) => metadata,
+            Err(error) if is_inaccessible(&error) => return Ok(false),
+            Err(error) => {
+                return Err(error).with_context(|| format!("stat {}", root.display()));
+            }
+        };
         anyhow::ensure!(
-            root.is_dir(),
+            root_meta.is_dir(),
             "usage log directory is not a directory: {}",
             root.display()
         );
-        let walk = WalkDir::new(root)
-            .max_depth(depth)
-            .into_iter()
-            .filter_entry(|entry| {
-                !entry.file_type().is_dir() || entry.file_name() != "node_modules"
-            });
-        for entry in walk {
-            let entry = entry?;
-            if entry.file_type().is_file() && matches(&entry.file_name().to_string_lossy()) {
-                let path = entry.into_path();
-                if let std::collections::btree_map::Entry::Vacant(entry) = files.entry(path) {
-                    let stamp = self.stamp(locations, entry.key(), priority)?;
-                    entry.insert(stamp);
+        let mut stack = vec![(root.to_path_buf(), 0usize)];
+        while let Some((dir, current_depth)) = stack.pop() {
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) if is_inaccessible(&error) => {
+                    if dir == root {
+                        return Ok(false);
+                    }
+                    continue;
                 }
+                Err(error) => {
+                    return Err(error).with_context(|| format!("reading {}", dir.display()));
+                }
+            };
+            for entry in entries {
+                let entry = entry?;
+                let file_type = entry.file_type()?;
+                if file_type.is_dir() {
+                    if current_depth + 1 < depth && entry.file_name() != "node_modules" {
+                        stack.push((entry.path(), current_depth + 1));
+                    }
+                    continue;
+                }
+                if !file_type.is_file() {
+                    continue;
+                }
+                let file_name = entry.file_name();
+                let Some(name_str) = file_name.to_str() else {
+                    if !matches(&file_name.to_string_lossy()) {
+                        continue;
+                    }
+                    let path = entry.path();
+                    self.insert_discovered(locations, root, &entry, path, priority, files)?;
+                    continue;
+                };
+                if !matches(name_str) {
+                    continue;
+                }
+                let path = entry.path();
+                if matches!(self.parse, Parser::Kimi)
+                    && name_str == "state.json"
+                    && !kimi::is_state_path(root, &path)
+                {
+                    continue;
+                }
+                self.insert_discovered(locations, root, &entry, path, priority, files)?;
             }
         }
         Ok(true)
+    }
+
+    fn insert_discovered(
+        &self,
+        locations: &Locations,
+        _root: &Path,
+        entry: &fs::DirEntry,
+        path: PathBuf,
+        priority: usize,
+        files: &mut DiscoveredFiles,
+    ) -> Result<()> {
+        if files.contains_key(&path) {
+            return Ok(());
+        }
+        #[cfg(windows)]
+        let listed = listing_file_stamp(entry)?;
+        #[cfg(not(windows))]
+        let listed: Option<FileStamp> = {
+            let _ = entry;
+            None
+        };
+        let file = match listed {
+            Some(file) => DiscoveredFile {
+                stamp: self.stamp_with_file(locations, &path, priority, file)?,
+                from_listing: true,
+            },
+            None => DiscoveredFile::current(self.stamp(locations, &path, priority)?),
+        };
+        files.insert(path, file);
+        Ok(())
     }
 
     pub(super) fn stamp(
@@ -269,19 +502,20 @@ impl Source {
         priority: usize,
     ) -> Result<Stamp> {
         let file = FileStamp::from_metadata(&path.metadata()?)?;
+        self.stamp_with_file(locations, path, priority, file)
+    }
+
+    fn stamp_with_file(
+        &self,
+        locations: &Locations,
+        path: &Path,
+        priority: usize,
+        file: FileStamp,
+    ) -> Result<Stamp> {
         let dependencies = match self.layout {
             Layout::UsageDb => vec![optional_stamp(&wal(path))?],
-            Layout::Conversations => {
-                let summary = path
-                    .parent()
-                    .and_then(Path::parent)
-                    .expect("conversation home")
-                    .join("conversation_summaries.db");
-                vec![
-                    optional_stamp(&wal(path))?,
-                    optional_stamp(&summary)?,
-                    optional_stamp(&wal(&summary))?,
-                ]
+            Layout::Conversations if path.extension().is_some_and(|ext| ext == "db") => {
+                vec![optional_stamp(&wal(path))?]
             }
             Layout::Grok if locations.account_cache.as_deref() != Some(path) => {
                 vec![optional_stamp(&path.with_file_name("meta.json"))?]
@@ -305,36 +539,86 @@ impl Source {
     pub(super) fn prepare(
         &self,
         locations: &Locations,
-        files: &BTreeMap<PathBuf, Stamp>,
+        kimi_cache: &mut Option<KimiMetadataCache>,
     ) -> Result<Prepared> {
-        let Parser::File(parse) = self.parse else {
-            let home = &locations.homes[0];
-            let metadata = kimi::Metadata::load(home, files.keys())?;
-            let identity = serde_json::to_vec(&metadata)?;
-            let sessions = home.join("sessions");
-            return Ok(Prepared {
-                identity,
-                parse: Box::new(move |path| {
-                    kimi::parse(
-                        BufReader::new(File::open(path)?),
-                        &sessions,
-                        path,
-                        &metadata,
-                    )
-                }),
-            });
-        };
-        let cache = locations.account_cache.clone();
-        Ok(Prepared {
-            identity: Vec::new(),
-            parse: Box::new(move |path| {
-                if cache.as_deref() == Some(path) {
-                    cursor::parse_cache(path)
-                } else {
-                    parse(path)
+        let prepared = match self.parse {
+            Parser::Kimi => {
+                let roots = locations
+                    .homes
+                    .iter()
+                    .map(|home| home.join("sessions"))
+                    .collect::<Vec<_>>();
+                let stamps: Vec<_> = locations
+                    .homes
+                    .iter()
+                    .map(|home| {
+                        Ok((
+                            optional_stamp(&home.join("config.toml"))?,
+                            optional_stamp(&home.join("workspaces.json"))?,
+                        ))
+                    })
+                    .collect::<Result<_>>()?;
+                let cached = match kimi_cache.as_ref() {
+                    Some(cached) if cached.stamps == stamps => {
+                        (Arc::clone(&cached.metadata), cached.identity.clone())
+                    }
+                    _ => {
+                        let metadata = Arc::new(
+                            locations
+                                .homes
+                                .iter()
+                                .map(|home| kimi::Metadata::load(home))
+                                .collect::<Result<Vec<_>>>()?,
+                        );
+                        let identity = serde_json::to_vec(metadata.as_ref())?;
+                        *kimi_cache = Some(KimiMetadataCache {
+                            stamps,
+                            metadata: Arc::clone(&metadata),
+                            identity: identity.clone(),
+                        });
+                        (metadata, identity)
+                    }
+                };
+                let (metadata, identity) = cached;
+                Prepared {
+                    identity,
+                    parser: PreparedParser::Transcript {
+                        parse: Box::new(move |reader, path, parsed, _| {
+                            let (root, metadata) = roots
+                                .iter()
+                                .zip(metadata.iter())
+                                .find(|(root, _)| path.starts_with(root))
+                                .ok_or_else(|| {
+                                    anyhow::anyhow!("Kimi input outside configured sources")
+                                })?;
+                            kimi::resume(reader, root, path, metadata, parsed)
+                        }),
+                        compressed: Format::Jsonl,
+                    },
                 }
-            }),
-        })
+            }
+            Parser::Transcript(parse, compressed) => Prepared {
+                identity: Vec::new(),
+                parser: PreparedParser::Transcript {
+                    parse: Box::new(parse),
+                    compressed,
+                },
+            },
+            Parser::Snapshot(parse) => {
+                let cache = locations.account_cache.clone();
+                Prepared {
+                    identity: Vec::new(),
+                    parser: PreparedParser::Snapshot(Box::new(move |path| {
+                        if cache.as_deref() == Some(path) {
+                            cursor::parse_cache(path)
+                        } else {
+                            parse(path)
+                        }
+                    })),
+                }
+            }
+        };
+        Ok(prepared)
     }
 }
 
@@ -344,12 +628,98 @@ pub(super) fn wal(path: &Path) -> PathBuf {
     path.into()
 }
 
+fn shm(path: &Path) -> PathBuf {
+    let mut path = path.as_os_str().to_owned();
+    path.push("-shm");
+    path.into()
+}
+
+fn classify_conversation_path(home: &Path, path: &Path) -> Option<PathBuf> {
+    let summary = home.join("conversation_summaries.db");
+    if path == summary || path == wal(&summary) || path == shm(&summary) {
+        return Some(summary);
+    }
+    let conv_dir = home.join("conversations");
+    if let Ok(rel) = path.strip_prefix(&conv_dir)
+        && rel.components().count() == 1
+    {
+        let primary = strip_sqlite_sidecar(path);
+        if primary
+            .file_name()
+            .is_some_and(|name| db_name(&name.to_string_lossy()))
+        {
+            return Some(primary);
+        }
+    }
+    let brain_dir = home.join("brain");
+    if path.starts_with(&brain_dir)
+        && path
+            .file_name()
+            .is_some_and(|name| name == "transcript.jsonl")
+    {
+        return Some(path.to_path_buf());
+    }
+    None
+}
+
+fn strip_sqlite_sidecar(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    for suffix in ["-wal", "-shm"] {
+        if let Some(base) = text.strip_suffix(suffix) {
+            return PathBuf::from(base);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn is_inaccessible(error: &io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_ACCESS_DENIED (5), ERROR_BAD_NETPATH (53),
+        // ERROR_BAD_NET_NAME (67), ERROR_NETWORK_UNREACHABLE (1231)
+        matches!(error.raw_os_error(), Some(5 | 53 | 67 | 1231))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn path_exists_accessible(path: &Path) -> Result<bool> {
+    match path.try_exists() {
+        Ok(exists) => Ok(exists),
+        Err(error) if is_inaccessible(&error) => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("checking {}", path.display())),
+    }
+}
+
 fn optional_stamp(path: &Path) -> Result<Option<FileStamp>> {
     match path.metadata() {
         Ok(metadata) => Ok(Some(FileStamp::from_metadata(&metadata)?)),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err.into()),
+        Err(err) if is_inaccessible(&err) => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("stat {}", path.display())),
     }
+}
+
+#[cfg(windows)]
+fn listing_file_stamp(entry: &fs::DirEntry) -> Result<Option<FileStamp>> {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    // `DirEntry::metadata` on Windows reuses the WIN32_FIND_DATA returned by
+    // directory enumeration without a second stat syscall. Reparse points still
+    // need a live stat.
+    let metadata = entry.metadata()?;
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Ok(None);
+    }
+    Ok(Some(FileStamp::from_metadata(&metadata)?))
 }
 
 #[expect(
@@ -375,22 +745,40 @@ fn usage_name(name: &str) -> bool {
     name == "usage.json"
 }
 
-pub(super) fn transcript(path: &Path) -> Result<impl BufRead> {
-    let file = File::open(path)?;
-    let reader: Box<dyn Read> = if path
-        .extension()
-        .is_some_and(|ext| ext == "zst" || ext == "zstd")
-    {
-        Box::new(zstd::stream::read::Decoder::new(file)?)
-    } else {
-        Box::new(file)
+fn walk_antigravity_brain(
+    home: &Path,
+    priority: usize,
+    files: &mut DiscoveredFiles,
+) -> Result<bool> {
+    let brain_dir = home.join("brain");
+    let entries = match std::fs::read_dir(&brain_dir) {
+        Ok(entries) => entries,
+        Err(error) if is_inaccessible(&error) => return Ok(false),
+        Err(error) => {
+            return Err(error).with_context(|| format!("reading {}", brain_dir.display()));
+        }
     };
-    Ok(BufReader::new(reader))
-}
-
-fn parse_codex(path: &Path) -> Result<ParsedFile> {
-    codex::parse(
-        transcript(path)?,
-        &path.file_name().unwrap_or_default().to_string_lossy(),
-    )
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || entry.file_name().to_str().is_none() {
+            continue;
+        }
+        let path = entry.path().join(".system_generated/logs/transcript.jsonl");
+        match path.symlink_metadata() {
+            Ok(metadata) if metadata.is_file() => {
+                files.insert(
+                    path,
+                    DiscoveredFile::current(Stamp {
+                        file: FileStamp::from_metadata(&metadata)?,
+                        dependencies: Vec::new(),
+                        priority,
+                    }),
+                );
+            }
+            Ok(_) => {}
+            Err(error) if is_inaccessible(&error) => {}
+            Err(error) => return Err(error).with_context(|| format!("stat {}", path.display())),
+        }
+    }
+    Ok(true)
 }

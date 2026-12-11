@@ -9,14 +9,21 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
+mod extensions;
 mod routes;
+mod session_preview;
+mod ui_settings;
 mod usage;
+mod usage_cache;
 mod usage_paths;
+pub mod usage_query;
+mod watcher;
 
 /// A running HTTP server. Dropping the handle initiates shutdown.
 pub struct LocalServer {
     address: SocketAddrV4,
     shutdown: CancellationToken,
+    refresh_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -39,6 +46,7 @@ impl LocalServer {
                 .await
                 .map_err(io::Error::other)?
                 .map_err(io::Error::other)?;
+        let refresh_tx = usage.refresh_sender();
         let worker =
             worker.map(|worker| tokio::spawn(worker.run(shutdown.clone(), usage.sender())));
         let router = routes::router(address, shutdown.clone(), usage);
@@ -58,6 +66,7 @@ impl LocalServer {
         Ok(Self {
             address,
             shutdown,
+            refresh_tx,
             task,
         })
     }
@@ -66,6 +75,14 @@ impl LocalServer {
     #[must_use]
     pub fn url(&self) -> String {
         format!("http://{}", self.address)
+    }
+
+    /// Queue an immediate usage scan across all local sources.
+    #[must_use]
+    pub fn trigger_refresh(&self) -> bool {
+        self.refresh_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(()).is_ok())
     }
 
     /// Wait for the server to exit. The handle cannot be awaited again once it completes.
@@ -130,6 +147,7 @@ mod tests {
                     .collect(),
                 legacy_db: None,
                 pricing: None,
+                include_wsl: false,
             },
         )
         .await?;

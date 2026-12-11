@@ -1,0 +1,447 @@
+import { useEffect, useMemo, useState } from "react";
+import type {
+  Currency,
+  ModelRow,
+  PricedRequestRecord,
+  RecordsPageResponse,
+  ToolRow,
+  UsageFilterParams,
+  UsageMeta,
+} from "../types";
+import { fetchUsageRecords } from "../lib/api";
+import {
+  computeCacheHitRate,
+  fmtInt,
+  fmtLatency,
+  fmtMoney,
+  fmtPct,
+  fmtShortTime,
+  fmtTokensCompact,
+} from "../lib/format";
+import { ProviderMark } from "./ProviderMark";
+import { ModelMark } from "./ModelMark";
+import { SingleSelect } from "./FilterDropdown";
+import { SegmentedTabs } from "./SegmentedControl";
+import { IconChevronLeft, IconChevronRight } from "./Icons";
+
+interface InsightTablesProps {
+  meta: UsageMeta | null;
+  currency: Currency;
+  fxRate: number;
+  revision: string;
+  filter: UsageFilterParams;
+  tools: ToolRow[];
+  models: ModelRow[];
+  totalTokens: number;
+  loading?: boolean;
+  onSelectModel: (model: ModelRow) => void;
+  onInspectRequests: (patch: Partial<UsageFilterParams>) => void;
+}
+
+type TableTab = "logs" | "tools" | "models";
+type SortField = "name" | "requests" | "cost" | "tokens" | "cache";
+
+const PAGE_SIZE_OPTIONS = [
+  { value: "20", label: "每页 20" },
+  { value: "50", label: "每页 50" },
+  { value: "100", label: "每页 100" },
+];
+
+export function InsightTables({
+  meta,
+  currency,
+  fxRate,
+  revision,
+  filter,
+  tools,
+  models,
+  totalTokens,
+  loading = false,
+  onSelectModel,
+  onInspectRequests,
+}: InsightTablesProps) {
+  const [tab, setTab] = useState<TableTab>("logs");
+  const [limit, setLimit] = useState(20);
+  const [compact, setCompact] = useState(true);
+  const [cursorStack, setCursorStack] = useState<(string | undefined)[]>([undefined]);
+  const [recordsPage, setRecordsPage] = useState<RecordsPageResponse | null>(null);
+  const [logsLoading, setLogsLoading] = useState(false);
+
+  const [toolSort, setToolSort] = useState<{ field: SortField; dir: "asc" | "desc" }>({
+    field: "tokens",
+    dir: "desc",
+  });
+  const [modelSort, setModelSort] = useState<{ field: SortField; dir: "asc" | "desc" }>({
+    field: "tokens",
+    dir: "desc",
+  });
+
+  const filterKey = JSON.stringify(filter);
+  const currentAfter = cursorStack[cursorStack.length - 1];
+  const pageIndex = cursorStack.length - 1;
+
+  useEffect(() => {
+    setCursorStack([undefined]);
+  }, [filterKey, limit]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLogsLoading(true);
+    fetchUsageRecords(filter, { limit, after: currentAfter, signal: controller.signal })
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setRecordsPage(res);
+          setLogsLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setLogsLoading(false);
+      });
+    return () => controller.abort();
+  }, [filterKey, limit, currentAfter, revision]);
+
+  const toolLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of meta?.tools ?? []) map.set(item.id, item.label);
+    return map;
+  }, [meta]);
+
+  const sortedTools = useMemo(() => {
+    const list = [...tools];
+    list.sort((a, b) => {
+      const mul = toolSort.dir === "desc" ? -1 : 1;
+      if (toolSort.field === "name") return mul * (a.label || a.tool).localeCompare(b.label || b.tool);
+      if (toolSort.field === "requests") return mul * (a.requests - b.requests);
+      if (toolSort.field === "cost") return mul * (a.costCny - b.costCny);
+      if (toolSort.field === "cache") return mul * (computeCacheHitRate(a) - computeCacheHitRate(b));
+      return mul * (a.totalTokens - b.totalTokens);
+    });
+    return list;
+  }, [tools, toolSort]);
+
+  const sortedModels = useMemo(() => {
+    const list = [...models];
+    list.sort((a, b) => {
+      const mul = modelSort.dir === "desc" ? -1 : 1;
+      if (modelSort.field === "name") {
+        return mul * (a.modelDisplay || a.model).localeCompare(b.modelDisplay || b.model);
+      }
+      if (modelSort.field === "requests") return mul * (a.requests - b.requests);
+      if (modelSort.field === "cost") return mul * (a.costCny - b.costCny);
+      if (modelSort.field === "cache") {
+        return mul * (computeCacheHitRate(a) - computeCacheHitRate(b));
+      }
+      return mul * (a.totalTokens - b.totalTokens);
+    });
+    return list;
+  }, [models, modelSort]);
+
+  const toggleSort = (
+    setter: React.Dispatch<React.SetStateAction<{ field: SortField; dir: "asc" | "desc" }>>,
+    field: SortField,
+  ) => {
+    setter((prev) =>
+      prev.field === field ? { field, dir: prev.dir === "desc" ? "asc" : "desc" } : { field, dir: "desc" },
+    );
+  };
+
+  const rows: PricedRequestRecord[] = recordsPage?.rows ?? [];
+  const logTotal = recordsPage?.total ?? 0;
+  const startIdx = logTotal === 0 ? 0 : pageIndex * limit + 1;
+  const endIdx = Math.min(logTotal, pageIndex * limit + rows.length);
+  const cellPad = compact ? "py-2" : "py-3";
+
+  const tabOptions: { value: TableTab; label: string }[] = [
+    { value: "logs", label: `请求日志 (${fmtInt(logTotal)})` },
+    { value: "tools", label: `工具 (${tools.length})` },
+    { value: "models", label: `模型 (${models.length})` },
+  ];
+
+  return (
+    <section className="overflow-hidden rounded-lg border border-border/70 bg-card/85 shadow-card">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+        <SegmentedTabs value={tab} onChange={setTab} options={tabOptions} />
+
+        <div className="flex items-center gap-2">
+          {tab === "logs" ? (
+            <SingleSelect
+              ariaLabel="每页条数"
+              value={String(limit)}
+              onChange={(v) => setLimit(Number(v) || 20)}
+              options={PAGE_SIZE_OPTIONS}
+              className="w-[96px]"
+              align="right"
+            />
+          ) : null}
+          <button
+            type="button"
+            onClick={() => setCompact((v) => !v)}
+            className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            title="切换表格行距密度"
+          >
+            {compact ? "紧凑" : "舒适"}
+          </button>
+        </div>
+      </div>
+
+      {tab === "logs" ? (
+        <>
+          <div className="max-h-[480px] overflow-auto border-y border-border/60">
+            <table className="w-full border-collapse text-xs">
+              <thead className="sticky top-0 z-10 bg-card/95 backdrop-blur-xs">
+                <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
+                  <th className="py-2.5 pl-4 pr-3 font-medium">时间</th>
+                  <th className="py-2.5 px-3 font-medium">应用</th>
+                  <th className="py-2.5 px-3 font-medium">模型</th>
+                  <th className="py-2.5 px-3 text-right font-medium">费用</th>
+                  <th className="py-2.5 px-3 text-right font-medium">输入</th>
+                  <th className="py-2.5 px-3 text-right font-medium">输出</th>
+                  <th className="py-2.5 px-3 text-right font-medium">缓存命中</th>
+                  <th className="py-2.5 px-3 text-right font-medium">速度</th>
+                  <th className="py-2.5 pl-3 pr-4 text-right font-medium">TTFT</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/45">
+                {(logsLoading || loading) && rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="py-10 text-center text-xs text-muted-foreground">
+                      加载中...
+                    </td>
+                  </tr>
+                ) : rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="py-10 text-center text-xs text-muted-foreground">
+                      所选条件下暂无请求日志
+                    </td>
+                  </tr>
+                ) : (
+                  rows.map((r, i) => {
+                    const toolLabel = toolLabelMap.get(r.tool) ?? r.tool;
+                    const durSec =
+                      r.durationMs != null
+                        ? r.durationMs / 1000
+                        : r.latencyMs != null
+                          ? (r.firstTokenMs != null ? Math.max(0, r.latencyMs - r.firstTokenMs) : r.latencyMs) / 1000
+                          : null;
+                    const speed =
+                      r.output > 0 && durSec != null && durSec > 0 ? r.output / durSec : null;
+                    return (
+                      <tr
+                        key={`${r.tool}-${r.time}-${r.nativeId ?? i}`}
+                        onClick={() =>
+                          onInspectRequests({
+                            ...filter,
+                            tool: r.tool,
+                            model: r.model,
+                          })
+                        }
+                        className="cursor-pointer transition-colors hover:bg-secondary/45"
+                        title="点击跳转请求明细查看完整参数"
+                      >
+                        <td className={`whitespace-nowrap pl-4 pr-3 text-muted-foreground num ${cellPad}`}>
+                          {fmtShortTime(r.time)}
+                        </td>
+                        <td className={`whitespace-nowrap px-3 ${cellPad}`}>
+                          <span className="inline-flex items-center gap-2 text-foreground">
+                            <ProviderMark tool={r.tool} label={toolLabel} size={15} />
+                            <span>{toolLabel}</span>
+                          </span>
+                        </td>
+                        <td className={`max-w-[220px] px-3 ${cellPad}`}>
+                          <span className="inline-flex max-w-full items-center gap-1.5">
+                            <ModelMark model={r.model} label={r.modelDisplay} size={14} />
+                            <span className="truncate font-medium text-foreground" title={r.model}>
+                              {r.modelDisplay || r.model}
+                            </span>
+                          </span>
+                        </td>
+                        <td className={`whitespace-nowrap px-3 text-right font-medium text-foreground num ${cellPad}`}>
+                          {fmtMoney(r.costCny, currency, fxRate)}
+                        </td>
+                        <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
+                          {fmtTokensCompact(r.inputOther + r.inputCacheRead + r.inputCacheCreation)}
+                        </td>
+                        <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
+                          {fmtTokensCompact(r.output)}
+                        </td>
+                        <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
+                          {fmtPct(computeCacheHitRate(r))}
+                        </td>
+                        <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
+                          {speed != null && Number.isFinite(speed) ? `${speed.toFixed(0)} tok/s` : "—"}
+                        </td>
+                        <td className={`whitespace-nowrap pl-3 pr-4 text-right text-muted-foreground num ${cellPad}`}>
+                          {fmtLatency(r.firstTokenMs, r.ttftApprox)}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs">
+            <span className="text-muted-foreground num">
+              {logTotal > 0
+                ? `第 ${fmtInt(startIdx)}–${fmtInt(endIdx)} 条，共 ${fmtInt(logTotal)} 条`
+                : "共 0 条记录"}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={pageIndex === 0 || logsLoading}
+                onClick={() => setCursorStack((s) => (s.length > 1 ? s.slice(0, -1) : s))}
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground hover:bg-secondary disabled:opacity-40"
+              >
+                <IconChevronLeft size={13} />
+                <span>上一页</span>
+              </button>
+              <span className="px-2 text-muted-foreground num">第 {pageIndex + 1} 页</span>
+              <button
+                type="button"
+                disabled={!recordsPage?.nextCursor || logsLoading}
+                onClick={() => {
+                  if (recordsPage?.nextCursor) {
+                    setCursorStack((s) => [...s, recordsPage.nextCursor!]);
+                  }
+                }}
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground hover:bg-secondary disabled:opacity-40"
+              >
+                <span>下一页</span>
+                <IconChevronRight size={13} />
+              </button>
+            </div>
+          </div>
+        </>
+      ) : tab === "tools" ? (
+        <div className="overflow-x-auto border-t border-border/60">
+          <table className="w-full border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
+                <SortTh label="应用" field="name" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} className="pl-4 pr-3" />
+                <SortTh label="请求数" field="requests" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" />
+                <SortTh label="费用" field="cost" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" />
+                <th className="py-2.5 px-3 text-right font-medium">占比</th>
+                <SortTh label="缓存命中" field="cache" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" />
+                <SortTh label="Token" field="tokens" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" className="pl-3 pr-4" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/45">
+              {sortedTools.map((row) => (
+                <tr key={row.tool} className="hover:bg-secondary/45">
+                  <td className={`pl-4 pr-3 ${cellPad}`}>
+                    <span className="inline-flex items-center gap-2 font-medium text-foreground">
+                      <ProviderMark tool={row.tool} label={row.label} size={16} />
+                      <span>{row.label}</span>
+                    </span>
+                  </td>
+                  <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                    {fmtInt(row.requests)}
+                  </td>
+                  <td className={`px-3 text-right font-medium text-foreground num ${cellPad}`}>
+                    {fmtMoney(row.costCny, currency, fxRate)}
+                  </td>
+                  <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                    {fmtPct(totalTokens > 0 ? row.totalTokens / totalTokens : 0)}
+                  </td>
+                  <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                    {fmtPct(computeCacheHitRate(row))}
+                  </td>
+                  <td className={`pl-3 pr-4 text-right font-medium text-foreground num ${cellPad}`}>
+                    {fmtTokensCompact(row.totalTokens)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="overflow-x-auto border-t border-border/60">
+          <table className="w-full border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
+                <SortTh label="模型" field="name" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} className="pl-4 pr-3" />
+                <th className="py-2.5 px-3 font-medium">使用工具</th>
+                <SortTh label="请求数" field="requests" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} align="right" />
+                <SortTh label="费用" field="cost" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} align="right" />
+                <th className="py-2.5 px-3 text-right font-medium">占比</th>
+                <SortTh label="缓存命中" field="cache" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} align="right" />
+                <SortTh label="Token" field="tokens" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} align="right" className="pl-3 pr-4" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/45">
+              {sortedModels.map((m) => (
+                <tr
+                  key={m.model}
+                  onClick={() => onSelectModel(m)}
+                  className="cursor-pointer transition-colors hover:bg-secondary/45"
+                  title="点击查看模型详情与趋势"
+                >
+                  <td className={`pl-4 pr-3 ${cellPad}`}>
+                    <span className="inline-flex items-center gap-2 font-medium text-foreground">
+                      <ModelMark model={m.model} label={m.modelDisplay} size={15} />
+                      <span title={m.model}>{m.modelDisplay || m.model}</span>
+                    </span>
+                  </td>
+                  <td className={`px-3 ${cellPad}`}>
+                    <span className="inline-flex items-center gap-1.5">
+                      {(m.tools ?? []).map((t) => (
+                        <ProviderMark key={t} tool={t} size={15} />
+                      ))}
+                    </span>
+                  </td>
+                  <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                    {fmtInt(m.requests)}
+                  </td>
+                  <td className={`px-3 text-right font-medium text-foreground num ${cellPad}`}>
+                    {fmtMoney(m.costCny, currency, fxRate)}
+                  </td>
+                  <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                    {fmtPct(totalTokens > 0 ? m.totalTokens / totalTokens : 0)}
+                  </td>
+                  <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                    {fmtPct(computeCacheHitRate(m))}
+                  </td>
+                  <td className={`pl-3 pr-4 text-right font-medium text-foreground num ${cellPad}`}>
+                    {fmtTokensCompact(m.totalTokens)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function SortTh({
+  label,
+  field,
+  active,
+  onClick,
+  align = "left",
+  className = "px-3",
+}: {
+  label: string;
+  field: SortField;
+  active: { field: SortField; dir: "asc" | "desc" };
+  onClick: (f: SortField) => void;
+  align?: "left" | "right";
+  className?: string;
+}) {
+  const isCurrent = active.field === field;
+  return (
+    <th className={`py-2.5 font-medium ${align === "right" ? "text-right" : "text-left"} ${className}`}>
+      <button
+        type="button"
+        onClick={() => onClick(field)}
+        className="inline-flex items-center gap-1 hover:text-foreground"
+      >
+        <span>{label}</span>
+        {isCurrent ? <span className="text-[10px] text-primary">{active.dir === "desc" ? "↓" : "↑"}</span> : null}
+      </button>
+    </th>
+  );
+}

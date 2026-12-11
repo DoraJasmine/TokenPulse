@@ -1,27 +1,36 @@
 //! Isolated SQLite storage and read-only access to the old usage table.
 
-use std::collections::BTreeMap;
-use std::fmt::Write;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt::{self, Write};
 use std::fs::{self, File, OpenOptions};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use dm_core::{
-    CheckpointUpdate, PriceSettings, Pricer, Quote, Record, RecordMetadata, ScanCheckpoint, Tokens,
-    Tool, ToolEvent,
+    CheckpointUpdate, IndexedSession, PriceSettings, Pricer, Quote, Record, RecordMetadata,
+    ScanCheckpoint, Tokens, Tool, ToolEvent, UsageRow,
 };
 use fs2::FileExt;
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params, params_from_iter,
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+    params_from_iter,
 };
-use serde::Serialize;
+use serde::{Serialize, Serializer};
+
+mod delta;
+mod sessions;
+pub use sessions::{SessionListFilter, SessionListItem, SessionListPage, SessionUsage};
 
 #[cfg(test)]
 mod tests;
 
 const APPLICATION_ID: i32 = 0x444D_5257;
+const LEDGER_FILENAME: &str = "usage.sqlite3";
 const SCHEMA_V1: &str = "
 CREATE TABLE usage_records (
   id INTEGER PRIMARY KEY,
@@ -79,7 +88,90 @@ ALTER TABLE usage_records ADD COLUMN cost_estimated INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX idx_usage_workspace_day ON usage_records(workspace_key, day);
 CREATE INDEX idx_usage_session ON usage_records(tool, session) WHERE session IS NOT NULL;";
 
-const MIGRATIONS: &[&str] = &[SCHEMA_V1, COLLECTOR_CACHE_V2, RECORD_METADATA_V3];
+const KEYED_USAGE_V4: &str = "
+ALTER TABLE usage_records ADD COLUMN record_key BLOB;
+ALTER TABLE usage_records ADD COLUMN latency_approx INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX idx_usage_record_key ON usage_records(tool, record_key);
+DELETE FROM scan_state;";
+
+// Keep the summary's group order and the streaming index in sync. Unknown rates
+// and inconsistent cache splits still need per-request pricing. Credit-funded
+// rows must not suppress the price of cash-funded rows in the same group.
+macro_rules! usage_group {
+    () => {
+        "tool, day, model, model_display, model_resolved, workspace_key, workspace_name, rate_key,
+         CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END"
+    };
+    (credits) => {
+        concat!(usage_group!(), ", credits > 0")
+    };
+}
+
+const USAGE_GROUP_V6: &str = concat!(
+    "DROP INDEX idx_usage_day;
+     CREATE INDEX idx_usage_day ON usage_records(",
+    usage_group!(credits),
+    ");"
+);
+
+const ROLLUPS_V7: &str = "
+CREATE TABLE usage_daily_rollups (
+  id INTEGER PRIMARY KEY,
+  device TEXT NOT NULL DEFAULT 'local',
+  day TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  min_time INTEGER NOT NULL,
+  max_time INTEGER NOT NULL,
+  workspace_key TEXT NOT NULL,
+  workspace_name TEXT,
+  model TEXT,
+  model_display TEXT,
+  model_resolved TEXT,
+  rate_key TEXT,
+  has_credits INTEGER NOT NULL DEFAULT 0,
+  anomaly_row_id INTEGER NOT NULL DEFAULT 0,
+  req INTEGER NOT NULL,
+  i INTEGER NOT NULL,
+  o INTEGER NOT NULL,
+  cr INTEGER NOT NULL,
+  cc INTEGER NOT NULL,
+  cs INTEGER,
+  cl INTEGER,
+  credits REAL NOT NULL DEFAULT 0.0
+);
+CREATE INDEX idx_rollups_tool_day ON usage_daily_rollups(tool, day);
+CREATE INDEX idx_rollups_day_tool ON usage_daily_rollups(day, tool);
+CREATE INDEX idx_rollups_workspace_day ON usage_daily_rollups(workspace_key, day);
+INSERT INTO usage_daily_rollups (
+  device, day, tool, min_time, max_time, workspace_key, workspace_name,
+  model, model_display, model_resolved, rate_key, has_credits, anomaly_row_id,
+  req, i, o, cr, cc, cs, cl, credits
+)
+SELECT
+  COALESCE(device, 'local'), day, tool, MIN(time), MAX(time), workspace_key, workspace_name,
+  model, model_display, model_resolved, rate_key,
+  CASE WHEN credits > 0 THEN 1 ELSE 0 END,
+  COALESCE(CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END, 0),
+  SUM(req), SUM(i), SUM(o), SUM(cr), SUM(cc), SUM(cs), SUM(cl), COALESCE(SUM(credits), 0.0)
+FROM usage_records
+GROUP BY
+  COALESCE(device, 'local'), tool, day, model, model_display, model_resolved,
+  workspace_key, workspace_name, rate_key,
+  CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END,
+  CASE WHEN credits > 0 THEN 1 ELSE 0 END;";
+
+const MIGRATIONS: &[&str] = &[
+    SCHEMA_V1,
+    COLLECTOR_CACHE_V2,
+    RECORD_METADATA_V3,
+    KEYED_USAGE_V4,
+    sessions::MIGRATION,
+    USAGE_GROUP_V6,
+    ROLLUPS_V7,
+    delta::MIGRATION,
+];
+
+const READER_POOL_CAPACITY: usize = 8;
 
 /// The writer owns a per-directory lock for the lifespan of the scanner.
 pub struct Writer {
@@ -87,11 +179,69 @@ pub struct Writer {
     _lock: File,
 }
 
-/// A path to a database opened read-only for every query.
+/// A handle to a database backed by a small pool of read-only SQLite connections.
 #[derive(Clone)]
 pub struct Reader {
     path: PathBuf,
     has_credits: bool,
+    has_rollups: bool,
+    pool: Arc<Mutex<Vec<Connection>>>,
+}
+
+pub(crate) struct PooledConnection {
+    pool: Arc<Mutex<Vec<Connection>>>,
+    connection: Option<Connection>,
+}
+
+impl Deref for PooledConnection {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        self.connection
+            .as_ref()
+            .expect("pooled connection is present until drop")
+    }
+}
+
+impl DerefMut for PooledConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.connection
+            .as_mut()
+            .expect("pooled connection is present until drop")
+    }
+}
+
+impl Drop for PooledConnection {
+    fn drop(&mut self) {
+        let Some(connection) = self.connection.take() else {
+            return;
+        };
+        if let Ok(mut pool) = self.pool.lock() {
+            if pool.len() < READER_POOL_CAPACITY {
+                pool.push(connection);
+            }
+        }
+    }
+}
+
+fn configure_writer(connection: &Connection) -> rusqlite::Result<()> {
+    connection.busy_timeout(Duration::from_secs(5))?;
+    connection.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16000;",
+    )
+}
+
+fn configure_reader(connection: &Connection) -> rusqlite::Result<()> {
+    connection.busy_timeout(Duration::from_secs(5))?;
+    connection.execute_batch(
+        "PRAGMA query_only = ON;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16000;",
+    )
 }
 
 impl Writer {
@@ -109,15 +259,17 @@ impl Writer {
             .truncate(false)
             .open(directory.join("usage.lock"))?;
         FileExt::try_lock_exclusive(&lock).context("usage directory is already in use")?;
+        let ledger_path = directory.join(LEDGER_FILENAME);
+        let is_new = !ledger_path.exists();
         let reader = Reader {
-            path: directory.join("usage.sqlite3"),
+            path: ledger_path,
             has_credits: true,
+            has_rollups: true,
+            pool: Arc::new(Mutex::new(Vec::new())),
         };
         let mut connection = Connection::open(&reader.path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        let application: i32 =
-            connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
-        let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let (application, version) = ledger_identity(&connection)?;
         if application != APPLICATION_ID {
             let tables: i64 = connection.query_row(
                 "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table'",
@@ -128,6 +280,9 @@ impl Writer {
                 application == 0 && version == 0 && tables == 0,
                 "usage database belongs to a different application"
             );
+            if is_new || tables == 0 {
+                connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+            }
         }
         let applied =
             usize::try_from(version).context("invalid rewrite database schema version")?;
@@ -139,7 +294,7 @@ impl Writer {
             application != APPLICATION_ID || applied > 0,
             "invalid rewrite database schema"
         );
-        connection.pragma_update(None, "foreign_keys", true)?;
+        configure_writer(&connection)?;
         if applied < MIGRATIONS.len() {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -150,7 +305,6 @@ impl Writer {
             transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
             transaction.commit()?;
         }
-        connection.pragma_update(None, "journal_mode", "WAL")?;
         Ok((
             Self {
                 connection,
@@ -185,102 +339,316 @@ impl Writer {
         Ok(Some(ScanCheckpoint { identity, files }))
     }
 
-    /// Replace a provider's usage and apply its file cache changes in the same transaction.
+    /// Reconcile a full provider snapshot and commit its file cache in the same transaction.
+    ///
+    /// Returns `true` only if usage or event rows changed. Session metadata and
+    /// the file checkpoint are committed even if the usage revision is unchanged.
     ///
     /// # Errors
     ///
-    /// Returns a SQLite error if the replacement cannot be committed.
-    pub fn replace(
+    /// Returns a SQLite error if the snapshot cannot be committed.
+    pub fn sync(
         &mut self,
         tool: Tool,
-        records: &[Record],
+        rows: &[UsageRow],
         events: &[ToolEvent],
+        sessions: &[IndexedSession],
         checkpoint: &CheckpointUpdate,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let tool = tool.id();
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute("DELETE FROM usage_records WHERE tool = ?", [tool.id()])?;
-        transaction.execute("DELETE FROM event_counts WHERE tool = ?", [tool.id()])?;
+        let mut changed = sync_usage(&transaction, tool, rows)?;
+        changed |= sync_events(&transaction, tool, events)?;
+        sessions::sync(&transaction, tool, sessions)?;
         {
-            let mut insert = transaction.prepare(
-                "INSERT INTO usage_records
-                 (tool,time,day,workspace_key,workspace_name,model,model_display,model_resolved,rate_key,
-                  i,o,cr,cc,cs,cl,req,session,native_id,device,model_provider,latency_ms,
-                  first_token_ms,duration_ms,ttft_approx,credits,est_req,cost_estimated)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-            )?;
-            let price_settings = PriceSettings::default();
-            let mut pricer = Pricer::new(&price_settings);
-            for row in records {
-                let tokens = row.tokens;
-                let metadata = &row.metadata;
-                insert.execute(params![
-                    tool.id(),
-                    row.time,
-                    row.day,
-                    row.workspace_key,
-                    row.workspace_name,
-                    row.model,
-                    row.model_display,
-                    row.model_resolved,
-                    pricer.rate_key(row),
-                    tokens.input_other,
-                    tokens.output,
-                    tokens.input_cache_read,
-                    tokens.input_cache_creation,
-                    row.cache_creation_short,
-                    row.cache_creation_long,
-                    row.requests,
-                    row.session,
-                    row.native_id,
-                    metadata.device.as_deref().unwrap_or("local"),
-                    metadata.model_provider,
-                    metadata.latency_ms,
-                    metadata.first_token_ms,
-                    metadata.duration_ms,
-                    metadata.ttft_approx,
-                    metadata.credits,
-                    metadata.estimated_requests,
-                    metadata.cost_estimated,
-                ])?;
-            }
-            let mut events_insert = transaction.prepare(
-                "INSERT INTO event_counts (tool,day,name,count) VALUES (?,?,?,1)
-                 ON CONFLICT(tool,day,name) DO UPDATE SET count = count + 1",
-            )?;
-            for event in events {
-                events_insert.execute(params![tool.id(), event.day, event.name])?;
-            }
-
             transaction.execute(
                 "INSERT INTO scan_state(tool, identity) VALUES (?, ?)
-                 ON CONFLICT(tool) DO UPDATE SET identity = excluded.identity",
-                params![tool.id(), checkpoint.identity],
+                 ON CONFLICT(tool) DO UPDATE SET identity = excluded.identity
+                 WHERE identity IS NOT excluded.identity",
+                params![tool, checkpoint.identity],
             )?;
             if checkpoint.reset {
-                transaction.execute("DELETE FROM scan_files WHERE tool = ?", [tool.id()])?;
+                transaction.execute("DELETE FROM scan_files WHERE tool = ?", [tool])?;
             } else if !checkpoint.removed.is_empty() {
                 let mut delete =
                     transaction.prepare("DELETE FROM scan_files WHERE tool = ? AND path = ?")?;
                 for path in &checkpoint.removed {
-                    delete.execute(params![tool.id(), path])?;
+                    delete.execute(params![tool, path])?;
                 }
             }
-            let mut cache = transaction.prepare(
-                "INSERT INTO scan_files(tool, path, payload) VALUES (?, ?, ?)
-                 ON CONFLICT(tool, path) DO UPDATE SET payload = excluded.payload",
-            )?;
-            for (path, payload) in &checkpoint.changed {
-                cache.execute(params![tool.id(), path, payload])?;
+            if !checkpoint.changed.is_empty() {
+                let mut cache = transaction.prepare_cached(
+                    "INSERT INTO scan_files(tool, path, payload) VALUES (?, ?, ?)
+                     ON CONFLICT(tool, path) DO UPDATE SET payload = excluded.payload",
+                )?;
+                for (path, payload) in &checkpoint.changed {
+                    cache.execute(params![tool, path, payload])?;
+                }
             }
         }
         transaction.commit()?;
-        Ok(())
+        Ok(changed)
     }
 }
 
+fn sync_usage(transaction: &Transaction<'_>, tool: &str, rows: &[UsageRow]) -> Result<bool> {
+    static UPSERT: LazyLock<String> = LazyLock::new(|| {
+        let fields = concat!(
+            "time,day,workspace_key,workspace_name,model,model_display,model_resolved,rate_key,",
+            "i,o,cr,cc,cs,cl,req,session,native_id,device,model_provider,latency_ms,",
+            "first_token_ms,duration_ms,ttft_approx,credits,est_req,cost_estimated,latency_approx",
+            ",session_scope,session_id",
+        );
+        let incoming = fields
+            .split(',')
+            .map(|field| format!("excluded.{field}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let params = vec!["?"; fields.split(',').count() + 2].join(",");
+        format!(
+            "INSERT INTO usage_records (tool,record_key,{fields}) VALUES ({params})
+             ON CONFLICT(tool,record_key) DO UPDATE SET ({fields}) = ({incoming})
+             WHERE ({fields}) IS NOT ({incoming})"
+        )
+    });
+    let keys: HashSet<_> = rows.iter().map(|row| row.key.as_slice()).collect();
+    ensure!(
+        keys.len() == rows.len(),
+        "duplicate usage record key for {tool}"
+    );
+    let (mut existing, mut stale_ids, mut dirty_days) = existing_usage_days(transaction, tool)?;
+    let mut upsert = transaction.prepare_cached(&UPSERT)?;
+    let price_settings = PriceSettings::default();
+    let mut pricer = Pricer::new(&price_settings);
+    let mut changed = false;
+    for UsageRow {
+        key,
+        record,
+        session_key,
+    } in rows
+    {
+        let tokens = record.tokens;
+        let metadata = &record.metadata;
+        let device = metadata.device.as_deref().unwrap_or("local");
+        let previous = existing.remove(key.as_slice());
+        let affected = upsert.execute(params![
+            tool,
+            key,
+            record.time,
+            record.day,
+            record.workspace_key,
+            record.workspace_name,
+            record.model,
+            record.model_display,
+            record.model_resolved,
+            pricer.rate_key(record),
+            tokens.input_other,
+            tokens.output,
+            tokens.input_cache_read,
+            tokens.input_cache_creation,
+            record.cache_creation_short,
+            record.cache_creation_long,
+            record.requests,
+            record.session,
+            record.native_id,
+            device,
+            metadata.model_provider,
+            metadata.latency_ms,
+            metadata.first_token_ms,
+            metadata.duration_ms,
+            metadata.ttft_approx,
+            metadata.credits,
+            metadata.estimated_requests,
+            metadata.cost_estimated,
+            metadata.latency_approx,
+            session_key.as_ref().map(|key| key.scope.as_slice()),
+            session_key.as_ref().map(|key| key.id.as_str()),
+        ])? != 0;
+        if affected {
+            changed = true;
+            dirty_days.insert((device.to_owned(), record.day.clone()));
+            if let Some((_, old_device, old_day)) = previous {
+                dirty_days.insert((old_device, old_day));
+            }
+        }
+    }
+    for (_, (id, old_device, old_day)) in existing {
+        stale_ids.push(id);
+        dirty_days.insert((old_device, old_day));
+    }
+    if !stale_ids.is_empty() {
+        let mut delete = transaction.prepare_cached("DELETE FROM usage_records WHERE id = ?")?;
+        for id in stale_ids {
+            changed |= delete.execute([id])? != 0;
+        }
+    }
+    if !dirty_days.is_empty() {
+        refresh_rollups(transaction, tool, &dirty_days)?;
+    }
+    Ok(changed)
+}
+
+type ExistingUsageDays = (
+    HashMap<Vec<u8>, (i64, String, String)>,
+    Vec<i64>,
+    BTreeSet<(String, String)>,
+);
+
+fn existing_usage_days(
+    transaction: &Transaction<'_>,
+    tool: &str,
+) -> rusqlite::Result<ExistingUsageDays> {
+    let mut existing = HashMap::new();
+    let mut stale_ids = Vec::new();
+    let mut dirty_days = BTreeSet::new();
+    let mut select = transaction.prepare_cached(
+        "SELECT id, record_key, COALESCE(device, 'local'), day
+         FROM usage_records WHERE tool = ?",
+    )?;
+    let mut existing_rows = select.query([tool])?;
+    while let Some(row) = existing_rows.next()? {
+        let id: i64 = row.get(0)?;
+        let device: String = row.get(2)?;
+        let day: String = row.get(3)?;
+        match row.get_ref(1)? {
+            ValueRef::Null => {
+                stale_ids.push(id);
+                dirty_days.insert((device, day));
+            }
+            key => {
+                existing.insert(key.as_blob()?.to_vec(), (id, device, day));
+            }
+        }
+    }
+    Ok((existing, stale_ids, dirty_days))
+}
+
+fn refresh_rollups(
+    transaction: &Transaction<'_>,
+    tool: &str,
+    dirty_days: &BTreeSet<(String, String)>,
+) -> rusqlite::Result<()> {
+    let mut delete = transaction.prepare_cached(
+        "DELETE FROM usage_daily_rollups WHERE tool = ?1 AND device = ?2 AND day = ?3",
+    )?;
+    let mut insert = transaction.prepare_cached(
+        "INSERT INTO usage_daily_rollups (
+           device, day, tool, min_time, max_time, workspace_key, workspace_name,
+           model, model_display, model_resolved, rate_key, has_credits, anomaly_row_id,
+           req, i, o, cr, cc, cs, cl, credits
+         )
+         SELECT
+           COALESCE(device, 'local'), day, tool, MIN(time), MAX(time), workspace_key, workspace_name,
+           model, model_display, model_resolved, rate_key,
+           CASE WHEN credits > 0 THEN 1 ELSE 0 END,
+           COALESCE(CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END, 0),
+           SUM(req), SUM(i), SUM(o), SUM(cr), SUM(cc), SUM(cs), SUM(cl), COALESCE(SUM(credits), 0.0)
+         FROM usage_records
+         WHERE tool = ?1 AND COALESCE(device, 'local') = ?2 AND day = ?3
+         GROUP BY
+           COALESCE(device, 'local'), tool, day, model, model_display, model_resolved,
+           workspace_key, workspace_name, rate_key,
+           CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END,
+           CASE WHEN credits > 0 THEN 1 ELSE 0 END",
+    )?;
+    for (device, day) in dirty_days {
+        delete.execute(params![tool, device, day])?;
+        insert.execute(params![tool, device, day])?;
+    }
+    Ok(())
+}
+
+fn sync_events(
+    transaction: &Transaction<'_>,
+    tool: &str,
+    events: &[ToolEvent],
+) -> rusqlite::Result<bool> {
+    let mut counts = HashMap::<_, i64>::new();
+    for event in events {
+        *counts
+            .entry((event.day.as_str(), event.name.as_str()))
+            .or_default() += 1;
+    }
+    let mut upsert = transaction.prepare_cached(
+        "INSERT INTO event_counts (tool, day, name, count) VALUES (?, ?, ?, ?)
+         ON CONFLICT(tool, day, name) DO UPDATE SET count = excluded.count
+         WHERE count IS NOT excluded.count",
+    )?;
+    let mut changed = false;
+    for (&(day, name), &count) in &counts {
+        changed |= upsert.execute(params![tool, day, name, count])? != 0;
+    }
+    changed |= delete_absent(
+        transaction,
+        tool,
+        "SELECT rowid, day, name FROM event_counts WHERE tool = ?",
+        "DELETE FROM event_counts WHERE rowid = ?",
+        |row| Ok(counts.contains_key(&(row.get_ref(1)?.as_str()?, row.get_ref(2)?.as_str()?))),
+    )?;
+    Ok(changed)
+}
+
+fn delete_absent(
+    transaction: &Transaction<'_>,
+    tool: &str,
+    select: &str,
+    delete: &str,
+    mut retained: impl FnMut(&Row<'_>) -> rusqlite::Result<bool>,
+) -> rusqlite::Result<bool> {
+    // Finish scanning the key index before modifying it. Only stale row IDs are buffered.
+    let mut stale = Vec::<i64>::new();
+    {
+        let mut select = transaction.prepare_cached(select)?;
+        let mut rows = select.query([tool])?;
+        while let Some(row) = rows.next()? {
+            if !retained(row)? {
+                stale.push(row.get(0)?);
+            }
+        }
+    }
+    let mut changed = false;
+    if !stale.is_empty() {
+        let mut delete = transaction.prepare_cached(delete)?;
+        for id in stale {
+            changed |= delete.execute([id])? != 0;
+        }
+    }
+    Ok(changed)
+}
+
 impl Reader {
+    /// Open an existing rewrite ledger for queries without acquiring a writer lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the ledger is inaccessible or its application or schema is unsupported.
+    pub fn open(directory: &Path) -> Result<Self> {
+        let mut reader = Self {
+            path: directory.join(LEDGER_FILENAME),
+            has_credits: false,
+            has_rollups: false,
+            pool: Arc::new(Mutex::new(Vec::new())),
+        };
+        let connection = reader.connection()?;
+        let (application, version) = ledger_identity(&connection)?;
+        ensure!(
+            application == APPLICATION_ID,
+            "usage database belongs to a different application"
+        );
+        let applied =
+            usize::try_from(version).context("invalid rewrite database schema version")?;
+        ensure!(
+            (1..=MIGRATIONS.len()).contains(&applied),
+            "unsupported rewrite database schema"
+        );
+        reader.has_credits = has_credits(&connection)?;
+        reader.has_rollups = connection.table_exists(None, "usage_daily_rollups")?;
+        drop(connection);
+        Ok(reader)
+    }
+
     /// Validate a legacy database without creating a writer or running migrations.
     ///
     /// # Errors
@@ -290,21 +658,31 @@ impl Reader {
         let mut reader = Self {
             path,
             has_credits: false,
+            has_rollups: false,
+            pool: Arc::new(Mutex::new(Vec::new())),
         };
         let connection = reader.connection()?;
         connection.prepare("SELECT tool, time, day, i, o, cr, cc FROM usage_records LIMIT 0")?;
-        reader.has_credits = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_records') WHERE name = 'credits')",
-            [],
-            |row| row.get(0),
-        )?;
+        reader.has_credits = has_credits(&connection)?;
+        drop(connection);
         Ok(reader)
     }
 
-    fn connection(&self) -> Result<Connection> {
+    pub(crate) fn connection(&self) -> Result<PooledConnection> {
+        if let Ok(mut pool) = self.pool.lock() {
+            if let Some(connection) = pool.pop() {
+                return Ok(PooledConnection {
+                    pool: Arc::clone(&self.pool),
+                    connection: Some(connection),
+                });
+            }
+        }
         let connection = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        connection.busy_timeout(Duration::from_secs(5))?;
-        Ok(connection)
+        configure_reader(&connection)?;
+        Ok(PooledConnection {
+            pool: Arc::clone(&self.pool),
+            connection: Some(connection),
+        })
     }
 
     /// Summarize the selected rows under the current pricing settings.
@@ -315,31 +693,12 @@ impl Reader {
     pub fn usage(&self, filter: &Filter, settings: &PriceSettings) -> Result<Usage> {
         let mut connection = self.connection()?;
         let snapshot = connection.transaction()?;
-        let (clause, values) = filter.sql("model_resolved");
-        // Unknown rates in pre-migration rows still need per-request classification.
-        // Keep inconsistent cache splits separate so clamping remains per request.
-        let (credits, credit_group) = if self.has_credits {
-            ("COALESCE(SUM(credits), 0.0)", ", credits > 0")
-        } else {
-            ("0.0", "")
-        };
-        let mut select = snapshot.prepare(&format!(
-            "SELECT tool, MIN(time), day, model, model_display, model_resolved, workspace_key,
-                    workspace_name, NULL, NULL, SUM(i), SUM(o), SUM(cr), SUM(cc),
-                    SUM(cs), SUM(cl), SUM(req), rate_key, {credits}
-             FROM usage_records {clause}
-             GROUP BY tool, day, model, model_display, model_resolved, workspace_key,
-                      workspace_name, rate_key,
-                      CASE WHEN rate_key IS NULL OR COALESCE(cs,0) + COALESCE(cl,0) > cc THEN id END
-                      {credit_group}"
-        ))?;
-        let mut rows = select.query(params_from_iter(values))?;
         let mut usage = Usage::default();
         let mut pricer = Pricer::new(settings);
-        while let Some(row) = rows.next()? {
-            let mut record = record(row)?;
-            record.metadata.credits = row.get(18)?;
-            usage.add(&record, &pricer.quote(&record), true);
+        if self.has_rollups {
+            self.usage_from_rollups(&snapshot, filter, &mut pricer, &mut usage)?;
+        } else {
+            self.usage_from_records(&snapshot, filter, None, &mut pricer, &mut usage)?;
         }
         if filter.workspace.is_empty()
             && filter.from.is_none()
@@ -362,6 +721,186 @@ impl Reader {
         Ok(usage)
     }
 
+    fn usage_from_rollups(
+        &self,
+        snapshot: &Transaction<'_>,
+        filter: &Filter,
+        pricer: &mut Pricer<'_>,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let (day_clause, day_values) = filter.sql_without_time("model_resolved");
+        if filter.from.is_none() && filter.to.is_none() {
+            let mut select = snapshot.prepare(&format!(
+                "SELECT tool, min_time, day, model, model_display, model_resolved, workspace_key,
+                        workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, credits
+                 FROM usage_daily_rollups {day_clause}
+                 ORDER BY tool, day, model, model_display, model_resolved, workspace_key,
+                          workspace_name, rate_key, anomaly_row_id, has_credits"
+            ))?;
+            let mut rows = select.query(params_from_iter(day_values))?;
+            while let Some(row) = rows.next()? {
+                let mut record = record(row)?;
+                record.metadata.credits = row.get(18)?;
+                usage.add(&record, &pricer.quote(&record), true);
+            }
+            return Ok(());
+        }
+
+        // For millisecond bounds [from, to), any day that has a rollup bucket
+        // crossing a boundary falls back to usage_records; completely contained
+        // days are still read directly from usage_daily_rollups.
+        let mut partial_days = Vec::<String>::new();
+        {
+            let mut clause = day_clause.clone();
+            let mut values = day_values.clone();
+            let mut checks = Vec::new();
+            if let Some(from) = filter.from {
+                checks.push("(min_time < ? AND max_time >= ?)");
+                values.push(Value::from(from));
+                values.push(Value::from(from));
+            }
+            if let Some(to) = filter.to {
+                checks.push("(min_time < ? AND max_time >= ?)");
+                values.push(Value::from(to));
+                values.push(Value::from(to));
+            }
+            let _ = write!(clause, " AND ({})", checks.join(" OR "));
+            let mut select = snapshot.prepare(&format!(
+                "SELECT DISTINCT day FROM usage_daily_rollups {clause}"
+            ))?;
+            let mut rows = select.query(params_from_iter(values))?;
+            while let Some(row) = rows.next()? {
+                partial_days.push(row.get(0)?);
+            }
+        }
+
+        let mut clause = day_clause;
+        let mut values = day_values;
+        if let Some(from) = filter.from {
+            clause.push_str(" AND min_time >= ?");
+            values.push(Value::from(from));
+        }
+        if let Some(to) = filter.to {
+            clause.push_str(" AND max_time < ?");
+            values.push(Value::from(to));
+        }
+        if !partial_days.is_empty() {
+            let placeholders = vec!["?"; partial_days.len()].join(",");
+            let _ = write!(clause, " AND day NOT IN ({placeholders})");
+            values.extend(partial_days.iter().cloned().map(Value::from));
+        }
+        {
+            let mut select = snapshot.prepare(&format!(
+                "SELECT tool, min_time, day, model, model_display, model_resolved, workspace_key,
+                        workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, credits
+                 FROM usage_daily_rollups {clause}
+                 ORDER BY tool, day, model, model_display, model_resolved, workspace_key,
+                          workspace_name, rate_key, anomaly_row_id, has_credits"
+            ))?;
+            let mut rows = select.query(params_from_iter(values))?;
+            while let Some(row) = rows.next()? {
+                let mut record = record(row)?;
+                record.metadata.credits = row.get(18)?;
+                usage.add(&record, &pricer.quote(&record), true);
+            }
+        }
+        if !partial_days.is_empty() {
+            self.usage_from_records(snapshot, filter, Some(&partial_days), pricer, usage)?;
+        }
+        Ok(())
+    }
+
+    fn usage_from_records(
+        &self,
+        snapshot: &Transaction<'_>,
+        filter: &Filter,
+        only_days: Option<&[String]>,
+        pricer: &mut Pricer<'_>,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let (mut clause, mut values) = filter.sql("model_resolved");
+        if let Some(days) = only_days {
+            let placeholders = vec!["?"; days.len()].join(",");
+            let _ = write!(clause, " AND day IN ({placeholders})");
+            values.extend(days.iter().cloned().map(Value::from));
+        }
+        let (credits, group) = if self.has_credits {
+            ("COALESCE(SUM(credits), 0.0)", usage_group!(credits))
+        } else {
+            ("0.0", usage_group!())
+        };
+        let mut select = snapshot.prepare(&format!(
+            "SELECT tool, MIN(time), day, model, model_display, model_resolved, workspace_key,
+                    workspace_name, NULL, NULL, SUM(i), SUM(o), SUM(cr), SUM(cc),
+                    SUM(cs), SUM(cl), SUM(req), rate_key, {credits}
+             FROM usage_records {clause}
+             GROUP BY {group}
+             ORDER BY {group}"
+        ))?;
+        let mut rows = select.query(params_from_iter(values))?;
+        while let Some(row) = rows.next()? {
+            let mut record = record(row)?;
+            record.metadata.credits = row.get(18)?;
+            usage.add(&record, &pricer.quote(&record), true);
+        }
+        Ok(())
+    }
+
+    /// Count indexed sessions per tool (returns an empty map for legacy databases).
+    ///
+    /// # Errors
+    ///
+    /// Returns a SQLite error if `session_index` cannot be queried.
+    pub fn session_counts(&self) -> Result<BTreeMap<Tool, u64>> {
+        let connection = self.connection()?;
+        if !connection.table_exists(None, "session_index")? {
+            return Ok(BTreeMap::new());
+        }
+        let mut stmt =
+            connection.prepare("SELECT tool, COUNT(*) FROM session_index GROUP BY tool")?;
+        let mut rows = stmt.query([])?;
+        let mut counts = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let tool_id: String = row.get(0)?;
+            let count: i64 = row.get(1)?;
+            if let Some(tool) = Tool::from_id(&tool_id) {
+                counts.insert(tool, u64::try_from(count.max(0)).unwrap_or(0));
+            }
+        }
+        Ok(counts)
+    }
+
+    /// Return `(time_ms, tool, total_tokens, cost_cny)` tuples for hourly bucketing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a SQLite error if the read-only query fails.
+    pub fn timed_tool_points(
+        &self,
+        filter: &Filter,
+        settings: &PriceSettings,
+    ) -> Result<Vec<(i64, Tool, i64, f64)>> {
+        let mut connection = self.connection()?;
+        let snapshot = connection.transaction()?;
+        let (clause, values) = filter.sql("model_resolved");
+        let credits = if self.has_credits { "credits" } else { "0.0" };
+        let mut select = snapshot.prepare(&format!(
+            "SELECT tool, time, day, model, model_display, model_resolved, workspace_key,
+                    workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, {credits}
+             FROM usage_records {clause}"
+        ))?;
+        let mut rows = select.query(params_from_iter(values))?;
+        let mut pricer = Pricer::new(settings);
+        let mut points = Vec::new();
+        while let Some(row) = rows.next()? {
+            let mut rec = record(row)?;
+            rec.metadata.credits = row.get(18)?;
+            let quote = pricer.quote(&rec);
+            points.push((rec.time, rec.tool, rec.tokens.total(), quote.cost_cny));
+        }
+        Ok(points)
+    }
+
     /// Read a stable request page and its total from the same SQLite snapshot.
     ///
     /// # Errors
@@ -371,42 +910,194 @@ impl Reader {
         &self,
         filter: &Filter,
         limit: u32,
-        offset: u32,
+        position: RecordPage,
         settings: &PriceSettings,
+    ) -> Result<Page> {
+        self.records_with_total(filter, limit, position, settings, None)
+    }
+
+    /// Read a request page, optionally reusing a precomputed total count for the same generation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the page or its count could not be read.
+    pub fn records_with_total(
+        &self,
+        filter: &Filter,
+        limit: u32,
+        position: RecordPage,
+        settings: &PriceSettings,
+        known_total: Option<u64>,
     ) -> Result<Page> {
         let mut connection = self.connection()?;
         let snapshot = connection.transaction()?;
-        let (clause, mut values) = filter.sql("model_resolved");
-        let total = snapshot.query_row(
-            &format!("SELECT COUNT(*) FROM usage_records {clause}"),
-            params_from_iter(&values),
-            |row| row.get(0),
-        )?;
-        values.extend([i64::from(limit).into(), i64::from(offset).into()]);
+        let (mut clause, mut values) = filter.sql("model_resolved");
+        let total = match known_total {
+            Some(total) => total,
+            None => snapshot.query_row(
+                &format!("SELECT COUNT(*) FROM usage_records {clause}"),
+                params_from_iter(&values),
+                |row| row.get(0),
+            )?,
+        };
+        let offset = match position {
+            RecordPage::Offset(offset) => Some(offset),
+            RecordPage::After(cursor) => {
+                clause.push_str(" AND (time, id) < (?, ?)");
+                values.extend([Value::from(cursor.time), Value::from(cursor.id)]);
+                None
+            }
+        };
+        values.push(Value::from(i64::from(limit) + 1));
+        let offset_clause = if let Some(offset) = offset {
+            values.push(Value::from(i64::from(offset)));
+            " OFFSET ?"
+        } else {
+            ""
+        };
         let mut select = snapshot.prepare(&format!(
-            "SELECT {} FROM usage_records {clause} ORDER BY time DESC, id DESC LIMIT ? OFFSET ?",
+            "SELECT {}, id FROM usage_records {clause}
+             ORDER BY time DESC, id DESC LIMIT ?{offset_clause}",
             columns(&snapshot)?
         ))?;
         let mut query = select.query(params_from_iter(values))?;
         let mut rows = Vec::new();
         let mut pricer = Pricer::new(settings);
-        while let Some(row) = query.next()? {
-            let record = record(row)?;
-            let mut record = record;
+        let mut last_cursor = None;
+        for index in 0..limit {
+            let Some(row) = query.next()? else { break };
+            let mut record = record(row)?;
             record.metadata = read_metadata(row)?;
+            if let Some(alias) = settings.display_alias(&record.model) {
+                alias.clone_into(&mut record.model_display);
+            }
+            if index + 1 == limit {
+                last_cursor = Some(RecordCursor {
+                    time: record.time,
+                    id: row.get("id")?,
+                });
+            }
             rows.push(PricedRecord {
                 total_tokens: record.tokens.total(),
                 quote: pricer.quote(&record),
                 record,
             });
         }
+        let next_cursor = match last_cursor {
+            Some(cursor) if query.next()?.is_some() => Some(cursor),
+            _ => None,
+        };
         Ok(Page {
             rows,
             total,
             limit,
             offset,
+            next_cursor,
         })
     }
+
+    /// Aggregate top tool-call events (`event_counts`) matching the active filter's tools and day range.
+    ///
+    /// # Errors
+    ///
+    /// Returns a SQLite error if the database cannot be queried.
+    pub fn event_counts(&self, filter: &Filter) -> Result<Vec<(String, i64)>> {
+        if filter.empty {
+            return Ok(Vec::new());
+        }
+        let connection = self.connection()?;
+        if !connection.table_exists(None, "event_counts")? {
+            return Ok(Vec::new());
+        }
+        let mut clauses: Vec<String> = Vec::new();
+        let mut values: Vec<Value> = Vec::new();
+        if !filter.tool.is_empty() {
+            let placeholders = vec!["?"; filter.tool.len()].join(",");
+            clauses.push(format!("tool IN ({placeholders})"));
+            values.extend(filter.tool.iter().cloned().map(Value::from));
+        }
+        if let Some(start) = &filter.start {
+            clauses.push("day >= ?".to_owned());
+            values.push(Value::from(start.clone()));
+        }
+        if let Some(end) = &filter.end {
+            clauses.push("day <= ?".to_owned());
+            values.push(Value::from(end.clone()));
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
+        };
+        let sql = format!(
+            "SELECT name, SUM(count) AS total
+             FROM event_counts{where_sql}
+             GROUP BY name
+             ORDER BY total DESC, name ASC
+             LIMIT 30"
+        );
+        let mut stmt = connection.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params_from_iter(values), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Look up the local source file path(s) associated with an indexed session for on-demand preview.
+    ///
+    /// # Errors
+    ///
+    /// Returns a SQLite error if the database cannot be queried.
+    pub fn session_source_files(&self, tool: Tool, session_id: &str) -> Result<Vec<PathBuf>> {
+        let connection = self.connection()?;
+        if !connection.table_exists(None, "session_observations")?
+            || !connection.table_exists(None, "source_files")?
+        {
+            return Ok(Vec::new());
+        }
+        let mut stmt = connection.prepare(
+            "SELECT DISTINCT sf.path
+             FROM session_observations so
+             JOIN source_files sf ON sf.file_id = so.source_file_id
+             WHERE so.tool = ?1 AND so.session_id = ?2
+             ORDER BY sf.mtime_ns DESC
+             LIMIT 8",
+        )?;
+        let raw_paths: Vec<Vec<u8>> = stmt
+            .query_map(params![tool.id(), session_id], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut out = Vec::with_capacity(raw_paths.len());
+        for bytes in raw_paths {
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStringExt;
+                out.push(PathBuf::from(std::ffi::OsString::from_vec(bytes)));
+            }
+            #[cfg(not(unix))]
+            {
+                if let Ok(text) = String::from_utf8(bytes) {
+                    out.push(PathBuf::from(text));
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn ledger_identity(connection: &Connection) -> rusqlite::Result<(i32, i32)> {
+    let application = connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let version = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    Ok((application, version))
+}
+
+fn has_credits(connection: &Connection) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_records') WHERE name = 'credits')",
+        [],
+        |row| row.get(0),
+    )
 }
 
 fn columns(connection: &Connection) -> Result<String> {
@@ -435,6 +1126,7 @@ fn columns(connection: &Connection) -> Result<String> {
         ("ttft_approx", "0"),
         ("credits", "0.0"),
         ("est_req", "0"),
+        ("latency_approx", "0"),
     ] {
         projection.push_str(", ");
         projection.push_str(optional(name, fallback));
@@ -448,10 +1140,17 @@ fn columns(connection: &Connection) -> Result<String> {
     } else {
         ", 0"
     });
+    projection.push_str(", ");
+    projection.push_str(optional("extra", "NULL"));
     Ok(projection)
 }
 
 fn read_metadata(row: &Row<'_>) -> rusqlite::Result<RecordMetadata> {
+    let extra_raw: Option<String> = row.get(28)?;
+    let extra = extra_raw
+        .as_deref()
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default();
     Ok(RecordMetadata {
         device: row.get(18)?,
         model_provider: row.get(19)?,
@@ -461,7 +1160,9 @@ fn read_metadata(row: &Row<'_>) -> rusqlite::Result<RecordMetadata> {
         ttft_approx: row.get(23)?,
         credits: row.get(24)?,
         estimated_requests: row.get(25)?,
-        cost_estimated: row.get(26)?,
+        latency_approx: row.get(26)?,
+        cost_estimated: row.get(27)?,
+        extra,
     })
 }
 
@@ -502,7 +1203,7 @@ fn record(row: &Row<'_>) -> rusqlite::Result<Record> {
 }
 
 /// Local filters shared by the summary and the requests table.
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Filter {
     pub tool: Vec<String>,
     pub workspace: Vec<String>,
@@ -516,7 +1217,7 @@ pub struct Filter {
 }
 
 impl Filter {
-    fn sql(&self, resolved_column: &str) -> (String, Vec<Value>) {
+    fn sql_without_time(&self, resolved_column: &str) -> (String, Vec<Value>) {
         let placeholders = vec!["?"; Tool::ALL.len()].join(",");
         let mut clause = format!("WHERE tool IN ({placeholders})");
         let mut values: Vec<_> = Tool::ALL
@@ -550,6 +1251,18 @@ impl Filter {
         for (predicate, value) in [
             (" AND day >= ?", self.start.clone().map(Value::from)),
             (" AND day <= ?", self.end.clone().map(Value::from)),
+        ] {
+            if let Some(value) = value {
+                clause.push_str(predicate);
+                values.push(value);
+            }
+        }
+        (clause, values)
+    }
+
+    fn sql(&self, resolved_column: &str) -> (String, Vec<Value>) {
+        let (mut clause, mut values) = self.sql_without_time(resolved_column);
+        for (predicate, value) in [
             (" AND time >= ?", self.from.map(Value::from)),
             (" AND time < ?", self.to.map(Value::from)),
         ] {
@@ -584,9 +1297,29 @@ pub struct Totals {
     pub tokens: Tokens,
     pub cost_cny: f64,
     pub cost: f64,
+    pub cache_saved_cny: f64,
 }
 
 impl Totals {
+    /// Fraction of prompt input served from cache (`cache_read / total_input`).
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "token totals fit comfortably in IEEE 754 precision for ratio display"
+    )]
+    pub fn cache_hit_rate(&self) -> f64 {
+        let total_input = self
+            .tokens
+            .input_other
+            .saturating_add(self.tokens.input_cache_read)
+            .saturating_add(self.tokens.input_cache_creation);
+        if total_input <= 0 {
+            0.0
+        } else {
+            self.tokens.input_cache_read as f64 / total_input as f64
+        }
+    }
+
     fn add(&mut self, record: &Record, quote: &Quote) {
         self.requests = self.requests.saturating_add(record.requests);
         self.total_tokens = self.total_tokens.saturating_add(record.tokens.total());
@@ -606,6 +1339,7 @@ impl Totals {
             .saturating_add(record.tokens.input_cache_creation);
         self.cost_cny += quote.cost_cny;
         self.cost = self.cost_cny;
+        self.cache_saved_cny += quote.cache_saved_cny;
     }
 }
 
@@ -616,7 +1350,10 @@ pub struct Usage {
     pub daily: BTreeMap<String, Totals>,
     pub tools: BTreeMap<Tool, Totals>,
     pub models: BTreeMap<String, Totals>,
+    pub model_meta: BTreeMap<String, (String, BTreeSet<Tool>)>,
     pub workspaces: BTreeMap<String, (String, Totals)>,
+    pub daily_by_tool: BTreeMap<(String, Tool), (i64, f64)>,
+    pub daily_by_model: BTreeMap<(String, String), (i64, f64)>,
 }
 
 impl Usage {
@@ -634,6 +1371,24 @@ impl Usage {
             .entry(record.model_resolved.clone())
             .or_default()
             .add(record, quote);
+        let meta = self
+            .model_meta
+            .entry(record.model_resolved.clone())
+            .or_insert_with(|| (record.model_display.clone(), BTreeSet::new()));
+        meta.1.insert(record.tool);
+        let tokens_total = record.tokens.total();
+        let tool_cell = self
+            .daily_by_tool
+            .entry((record.day.clone(), record.tool))
+            .or_default();
+        tool_cell.0 = tool_cell.0.saturating_add(tokens_total);
+        tool_cell.1 += quote.cost_cny;
+        let model_cell = self
+            .daily_by_model
+            .entry((record.day.clone(), record.model_resolved.clone()))
+            .or_default();
+        model_cell.0 = model_cell.0.saturating_add(tokens_total);
+        model_cell.1 += quote.cost_cny;
         if include_workspace {
             self.workspaces
                 .entry(record.workspace_key.clone())
@@ -655,11 +1410,54 @@ pub struct PricedRecord {
     pub total_tokens: i64,
 }
 
+/// The ordering key of the final request in a page, encoded as `time:id`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecordCursor {
+    pub time: i64,
+    pub id: i64,
+}
+
+impl fmt::Display for RecordCursor {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}:{}", self.time, self.id)
+    }
+}
+
+impl FromStr for RecordCursor {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let (time, id) = value
+            .split_once(':')
+            .context("invalid record cursor: expected time:id")?;
+        Ok(Self {
+            time: time.parse().context("invalid record cursor time")?,
+            id: id.parse().context("invalid record cursor id")?,
+        })
+    }
+}
+
+impl Serialize for RecordCursor {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+/// Where to start reading a page in descending `(time, id)` order.
+#[derive(Clone, Copy, Debug)]
+pub enum RecordPage {
+    Offset(u32),
+    After(RecordCursor),
+}
+
 /// One stable page of locally collected requests.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Page {
     pub rows: Vec<PricedRecord>,
     pub total: u64,
     pub limit: u32,
-    pub offset: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    pub next_cursor: Option<RecordCursor>,
 }

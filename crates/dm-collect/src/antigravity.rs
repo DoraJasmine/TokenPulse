@@ -6,18 +6,16 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::Result;
-use dm_core::{Tokens, Tool};
+use chrono::DateTime;
+use dm_core::{Tokens, Tool, Workspace};
 use percent_encoding::percent_decode_str;
 use regex::Regex;
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Statement};
+use rusqlite::{Connection, ErrorCode, OpenFlags, Statement};
 
-use super::{ParsedFile, Signature, usage_record};
+use super::{ParsedFile, SessionObservation, Signature, metadata_title, usage_record};
 
-fn read_db<T>(path: &Path, read: impl Fn(&mut Connection) -> Result<T>) -> Result<T> {
-    let direct = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(anyhow::Error::from)
-        .and_then(|mut db| read(&mut db));
-    if !direct.as_ref().is_err_and(|error| {
+fn is_open_or_lock_error<T>(result: &Result<T>) -> bool {
+    result.as_ref().is_err_and(|error| {
         error
             .downcast_ref::<rusqlite::Error>()
             .is_some_and(|error| {
@@ -28,7 +26,67 @@ fn read_db<T>(path: &Path, read: impl Fn(&mut Connection) -> Result<T>) -> Resul
                     )
                 )
             })
-    }) {
+    })
+}
+
+fn wal_absent_or_empty(path: &Path) -> bool {
+    match fs::metadata(super::source::wal(path)) {
+        Ok(meta) => meta.len() == 0,
+        Err(error) if error.kind() == ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
+fn immutable_uri(path: &Path) -> Option<String> {
+    let raw = path.to_str()?;
+    let encoded_tail = |segment: &str| {
+        let mut out = String::with_capacity(segment.len() + 16);
+        for ch in segment.chars() {
+            match ch {
+                '\\' => out.push('/'),
+                '%' => out.push_str("%25"),
+                '?' => out.push_str("%3F"),
+                '#' => out.push_str("%23"),
+                _ => out.push(ch),
+            }
+        }
+        out
+    };
+    let uri = if let Some(unc) = raw.strip_prefix(r"\\") {
+        // SQLite URI requires an empty authority; Windows UNC `\\server\share\...`
+        // is encoded as `file:////server/share/...?immutable=1`.
+        format!("file:////{}?immutable=1", encoded_tail(unc))
+    } else if raw.starts_with('/') {
+        format!("file://{}?immutable=1", encoded_tail(raw))
+    } else {
+        // Windows drive path `C:\foo\bar.db` -> `file:///C:/foo/bar.db?immutable=1`
+        format!("file:///{}?immutable=1", encoded_tail(raw))
+    };
+    Some(uri)
+}
+
+fn read_db<T>(path: &Path, read: impl Fn(&mut Connection) -> Result<T>) -> Result<T> {
+    // Closed/historical DBs without an active WAL can be read directly with
+    // `immutable=1`, avoiding `-shm` creation failures and multi-hundred-MB
+    // temp copies over WSL 9P shares. The collector re-checks DB+WAL stamps
+    // after parsing, so concurrent writers are still detected.
+    if wal_absent_or_empty(path) {
+        if let Some(uri) = immutable_uri(path) {
+            let immutable = Connection::open_with_flags(
+                uri,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+            )
+            .map_err(anyhow::Error::from)
+            .and_then(|mut db| read(&mut db));
+            if !is_open_or_lock_error(&immutable) {
+                return immutable;
+            }
+        }
+    }
+    let direct = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(anyhow::Error::from)
+        .and_then(|mut db| read(&mut db));
+    if !is_open_or_lock_error(&direct) {
         return direct;
     }
     // Some live WSL databases cannot be opened directly. SQLite can rebuild
@@ -47,18 +105,47 @@ fn read_db<T>(path: &Path, read: impl Fn(&mut Connection) -> Result<T>) -> Resul
 }
 
 pub(super) fn parse(path: &Path) -> Result<ParsedFile> {
+    if path
+        .file_name()
+        .is_some_and(|name| name == "transcript.jsonl")
+    {
+        // The exact native transcript location proves existence; do not open it.
+        let session = path
+            .ancestors()
+            .nth(3)
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .map(unattributed);
+        return Ok(ParsedFile {
+            session,
+            ..ParsedFile::default()
+        });
+    }
+    if path
+        .file_name()
+        .is_some_and(|name| name == "conversation_summaries.db")
+    {
+        return read_db(path, parse_summaries);
+    }
     let session = path.file_stem().and_then(|stem| stem.to_str());
-    let project = summary_project(path, session)?;
-    read_db(path, |db| {
-        parse_conversation(db, session, project.as_deref())
-    })
+    read_db(path, |db| parse_conversation(db, session))
 }
 
-fn parse_conversation(
-    db: &mut Connection,
-    session: Option<&str>,
-    project: Option<&str>,
-) -> Result<ParsedFile> {
+fn unattributed(id: &str) -> SessionObservation {
+    SessionObservation {
+        id: id.to_owned(),
+        workspace_scope: None,
+        workspace: Workspace::from_path(None),
+        title: None,
+        created_at: None,
+        updated_at: None,
+        archived: false,
+        first_linkable: 0,
+        from_state: false,
+    }
+}
+
+fn parse_conversation(db: &mut Connection, session: Option<&str>) -> Result<ParsedFile> {
     let tx = db.transaction()?;
     let generations = Generations::read(&tx)?;
     let mut query = prepare_variant(
@@ -67,7 +154,10 @@ fn parse_conversation(
         "SELECT CAST(metadata AS BLOB), NULL, NULL FROM steps WHERE metadata IS NOT NULL",
     )?;
     let mut rows = query.query([])?;
-    let mut parsed = ParsedFile::default();
+    let mut parsed = ParsedFile {
+        session: session.map(unattributed),
+        ..ParsedFile::default()
+    };
     while let Some(row) = rows.next()? {
         let metadata = row.get_ref(0)?.as_blob()?;
         let Some(usage) = data(metadata, 9) else {
@@ -116,7 +206,7 @@ fn parse_conversation(
             Tool::Antigravity,
             time,
             name.map_or("unknown", |name| &name.display),
-            project,
+            None,
             session,
             native_id,
             tokens,
@@ -154,29 +244,73 @@ fn prepare_variant<'db>(
     }
 }
 
-fn summary_project(path: &Path, session: Option<&str>) -> Result<Option<String>> {
-    let (Some(home), Some(session)) = (path.parent().and_then(Path::parent), session) else {
-        return Ok(None);
-    };
-    let path = home.join("conversation_summaries.db");
-    match path.metadata() {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        result => {
-            result?;
+fn parse_summaries(db: &mut Connection) -> Result<ParsedFile> {
+    let tx = db.transaction()?;
+    let columns: Vec<String> = tx
+        .prepare("SELECT name FROM pragma_table_info('conversation_summaries')")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let optional = |name: &'static str| {
+        if columns
+            .iter()
+            .any(|column| column.eq_ignore_ascii_case(name))
+        {
+            name
+        } else {
+            "NULL"
         }
+    };
+    let mut query = tx.prepare(&format!(
+        "SELECT CAST(conversation_id AS TEXT), CAST({} AS TEXT),
+                CAST({} AS TEXT), CAST({} AS TEXT)
+         FROM conversation_summaries",
+        optional("workspace_uris"),
+        optional("title"),
+        optional("last_modified_time"),
+    ))?;
+    let mut rows = query.query([])?;
+    let mut parsed = ParsedFile::default();
+    while let Some(row) = rows.next()? {
+        let Some(id) = row
+            .get_ref(0)?
+            .as_str_or_null()?
+            .filter(|id| !id.trim().is_empty())
+        else {
+            continue;
+        };
+        let project = row.get_ref(1)?.as_str_or_null()?.and_then(workspace_path);
+        parsed.catalog.insert(
+            id.to_owned(),
+            SessionObservation {
+                id: id.to_owned(),
+                workspace_scope: None,
+                workspace: Workspace::from_path(project.as_deref()),
+                title: metadata_title(row.get_ref(2)?.as_str_or_null()?),
+                created_at: None,
+                updated_at: row.get_ref(3)?.as_str_or_null()?.and_then(summary_time),
+                archived: false,
+                first_linkable: 0,
+                from_state: true,
+            },
+        );
     }
-    let uris: Option<String> = read_db(&path, |db| {
-        Ok(db
-            .query_row(
-                "SELECT CAST(workspace_uris AS TEXT) FROM conversation_summaries
-         WHERE conversation_id = ?1",
-                [session],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten())
-    })?;
-    Ok(uris.as_deref().and_then(workspace_path))
+    Ok(parsed)
+}
+
+fn summary_time(timestamp: &str) -> Option<i64> {
+    let timestamp = timestamp.trim();
+    let time = if let Ok(time) = timestamp.parse::<i64>() {
+        if (1..1_000_000_000_000).contains(&time) {
+            time * 1000
+        } else {
+            time
+        }
+    } else {
+        DateTime::parse_from_rfc3339(timestamp)
+            .ok()?
+            .timestamp_millis()
+    };
+    (time > 0).then_some(time)
 }
 
 fn workspace_path(json: &str) -> Option<String> {
@@ -488,9 +622,13 @@ mod tests {
         drop(db);
 
         let parsed = parse(&path)?;
+        let session = parsed.session.as_ref().expect("identity from the DB stem");
+        assert_eq!(session.id, "session");
+        assert_eq!(session.updated_at, None);
         assert_eq!(parsed.records.len(), 1);
         let (signature, record) = &parsed.records[0];
         assert_eq!(signature, &Some(Signature::Native("m".to_owned())));
+        assert_eq!(record.session.as_deref(), Some(session.id.as_str()));
         assert_eq!(record.time, 42_000);
         assert_eq!(record.model, "Gemini 4");
         assert_eq!(record.model_resolved, "gemini-4");
@@ -524,6 +662,56 @@ mod tests {
         assert_eq!(record.metadata.latency_ms, None);
 
         db.execute("DROP TABLE steps", [])?;
+        assert!(parse(&path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn reads_standalone_summary_metadata_without_using_previews() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("conversation_summaries.db");
+        let db = Connection::open(&path)?;
+        db.execute_batch(
+            r#"CREATE TABLE conversation_summaries (
+                 conversation_id TEXT PRIMARY KEY, workspace_uris TEXT, title TEXT,
+                 last_modified_time TEXT, preview TEXT
+             );
+             INSERT INTO conversation_summaries VALUES
+                 ('native', '["file:///d%3A/Work%20Space","file:///elsewhere"]',
+                  '  Native title  ', '2026-12-06 10:00:00+00:00', 'Unrelated preview'),
+                 ('native ', NULL, NULL, '1700000000', 'Private preview'),
+                 ('undated', NULL, NULL, '0001-01-01 00:00:00+00:00', 'Private preview');"#,
+        )?;
+
+        let parsed = parse(&path)?;
+        assert_eq!(parsed.records, []);
+        let native = &parsed.catalog["native"];
+        assert_eq!(native.title.as_deref(), Some("Native title"));
+        assert_eq!(native.workspace.key, r"D:\Work Space");
+        assert_eq!(native.updated_at, Some(1_796_551_200_000));
+        assert!(native.from_state);
+        let preview_only = &parsed.catalog["native "];
+        assert_eq!(preview_only.title, None);
+        assert_eq!(preview_only.updated_at, Some(1_700_000_000_000));
+        assert_eq!(parsed.catalog["undated"].updated_at, None);
+        Ok(())
+    }
+
+    #[test]
+    fn reads_workspace_only_summaries_but_requires_the_native_table() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("conversation_summaries.db");
+        let db = Connection::open(&path)?;
+        db.execute_batch(
+            r#"CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT);
+             INSERT INTO conversation_summaries VALUES ('legacy', '["file:///work/legacy"]');"#,
+        )?;
+        let parsed = parse(&path)?;
+        let legacy = &parsed.catalog["legacy"];
+        assert_eq!(legacy.workspace.key, "/work/legacy");
+        assert_eq!(legacy.updated_at, None);
+
+        db.execute("DROP TABLE conversation_summaries", [])?;
         assert!(parse(&path).is_err());
         Ok(())
     }
