@@ -625,7 +625,7 @@ export function SettingsPage({
                             currentVersion: "0.1.0",
                             latestVersion: null,
                             hasUpdate: false,
-                            releaseUrl: "https://github.com/DoraJasmine/DoraMonitor/releases",
+                            releaseUrl: "https://github.com/DoraJasmine/TokenPulse/releases",
                             error: "network_unreachable",
                           }),
                         )

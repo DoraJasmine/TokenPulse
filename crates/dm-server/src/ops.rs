@@ -416,14 +416,14 @@ pub(crate) async fn version_check_get() -> axum::response::Response {
             "currentVersion": current,
             "latestVersion": Value::Null,
             "hasUpdate": false,
-            "releaseUrl": "https://github.com/DoraJasmine/DoraMonitor/releases",
+            "releaseUrl": "https://github.com/DoraJasmine/TokenPulse/releases",
             "checkedAt": checked_at,
             "error": "http_client_error",
         }))
         .into_response();
     };
     let resp = client
-        .get("https://api.github.com/repos/DoraJasmine/DoraMonitor/releases/latest")
+        .get("https://api.github.com/repos/DoraJasmine/TokenPulse/releases/latest")
         .header("User-Agent", format!("TokenPulse/{current}"))
         .header("Accept", "application/vnd.github+json")
         .send()
@@ -438,7 +438,7 @@ pub(crate) async fn version_check_get() -> axum::response::Response {
             let release_url = body
                 .get("html_url")
                 .and_then(Value::as_str)
-                .unwrap_or("https://github.com/DoraJasmine/DoraMonitor/releases");
+                .unwrap_or("https://github.com/DoraJasmine/TokenPulse/releases");
             let has_update = tag
                 .as_deref()
                 .is_some_and(|latest| !latest.is_empty() && latest != current);
@@ -458,7 +458,7 @@ pub(crate) async fn version_check_get() -> axum::response::Response {
             "currentVersion": current,
             "latestVersion": Value::Null,
             "hasUpdate": false,
-            "releaseUrl": "https://github.com/DoraJasmine/DoraMonitor/releases",
+            "releaseUrl": "https://github.com/DoraJasmine/TokenPulse/releases",
             "checkedAt": checked_at,
             "error": "network_unreachable",
         }))
