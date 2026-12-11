@@ -6,7 +6,15 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, ensure};
 use dm_collect::{Locations, SOURCES, Source};
 use dm_core::Tool;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WslDistroInfo {
+    pub name: String,
+    pub reachable: bool,
+    pub readable_homes: Vec<String>,
+}
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -18,6 +26,7 @@ struct ConfigFile {
     include_wsl: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct Settings {
     pub(super) data_dir: PathBuf,
     pub(super) pricing: PathBuf,
@@ -74,24 +83,45 @@ impl Settings {
         })
     }
 
-    pub(super) fn sources(&self) -> BTreeMap<Tool, Locations> {
+    pub(super) fn sources_with_wsl(
+        &self,
+        include_wsl: bool,
+        selected_distros: &[String],
+    ) -> BTreeMap<Tool, Locations> {
         let wsl = OnceCell::new();
         SOURCES
             .iter()
-            .map(|source| (source.tool, self.locations(source, &env_path, &wsl)))
+            .map(|source| {
+                (
+                    source.tool,
+                    self.locations_with_wsl(source, &env_path, &wsl, include_wsl, selected_distros),
+                )
+            })
             .collect()
     }
 
+    #[cfg(test)]
     fn locations(
         &self,
         source: &Source,
         env: &impl Fn(&str) -> Option<PathBuf>,
         wsl: &OnceCell<Vec<PathBuf>>,
     ) -> Locations {
+        self.locations_with_wsl(source, env, wsl, self.include_wsl, &[])
+    }
+
+    fn locations_with_wsl(
+        &self,
+        source: &Source,
+        env: &impl Fn(&str) -> Option<PathBuf>,
+        wsl: &OnceCell<Vec<PathBuf>>,
+        include_wsl: bool,
+        selected_distros: &[String],
+    ) -> Locations {
         let mut locations = env(source.override_env)
             .or_else(|| self.source_dirs.get(&source.tool).cloned())
             .map_or_else(
-                || native_locations(source, &self.home, env, wsl, self.include_wsl),
+                || native_locations(source, &self.home, env, wsl, include_wsl, selected_distros),
                 Locations::new,
             );
         if source.tool == Tool::Cursor {
@@ -151,9 +181,11 @@ fn native_locations(
     env: &impl Fn(&str) -> Option<PathBuf>,
     wsl: &OnceCell<Vec<PathBuf>>,
     include_wsl: bool,
+    selected_distros: &[String],
 ) -> Locations {
     let legacy = env(source.legacy_env);
     let default = || home.join(source.default_directory);
+    let get_wsl = || wsl.get_or_init(|| wsl_homes_filtered(selected_distros));
     match source.tool {
         Tool::Antigravity => {
             let mut homes: Vec<_> = [env("ANTIGRAVITY_HOME"), env("ANTIGRAVITY_CLI_HOME")]
@@ -163,7 +195,7 @@ fn native_locations(
             if homes.is_empty() {
                 add_antigravity(&mut homes, &legacy.unwrap_or_else(default), home);
                 if include_wsl || env_truthy(env, "ANTIGRAVITY_INCLUDE_WSL") {
-                    for user in wsl.get_or_init(wsl_homes) {
+                    for user in get_wsl() {
                         add_antigravity(&mut homes, &user.join(".gemini"), user);
                     }
                 }
@@ -176,19 +208,43 @@ fn native_locations(
         Tool::Cursor if legacy.is_none() => {
             let mut homes = vec![default()];
             if include_wsl || env_truthy(env, "GROK_INCLUDE_WSL") {
-                homes.extend(
-                    wsl.get_or_init(wsl_homes)
-                        .iter()
-                        .map(|user| user.join(".grok")),
-                );
+                homes.extend(get_wsl().iter().map(|user| user.join(".grok")));
             }
             Locations {
                 homes,
                 account_cache: None,
             }
         }
-        Tool::Omp => Locations::new(omp_home(home, legacy, env)),
-        _ => Locations::new(legacy.unwrap_or_else(default)),
+        Tool::Omp => {
+            let mut homes = vec![omp_home(home, legacy, env)];
+            if include_wsl {
+                for user in get_wsl() {
+                    let cand = user.join(".omp/agent");
+                    if cand.join("sessions").is_dir() {
+                        homes.push(cand);
+                    }
+                }
+            }
+            Locations {
+                homes,
+                account_cache: None,
+            }
+        }
+        _ => {
+            let mut homes = vec![legacy.unwrap_or_else(default)];
+            if include_wsl {
+                for user in get_wsl() {
+                    let cand = user.join(source.default_directory);
+                    if cand.is_dir() {
+                        homes.push(cand);
+                    }
+                }
+            }
+            Locations {
+                homes,
+                account_cache: None,
+            }
+        }
     }
 }
 
@@ -243,12 +299,17 @@ fn child_directories(parent: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn wsl_homes() -> Vec<PathBuf> {
+pub(super) fn probe_wsl_distros() -> Vec<WslDistroInfo> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+fn wsl_homes_filtered(_selected: &[String]) -> Vec<PathBuf> {
     Vec::new()
 }
 
 #[cfg(windows)]
-fn wsl_homes() -> Vec<PathBuf> {
+fn registered_wsl_distro_names() -> Vec<String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
@@ -269,7 +330,7 @@ fn wsl_homes() -> Vec<PathBuf> {
     if !output.status.success() {
         return Vec::new();
     }
-    String::from_utf8_lossy(&output.stdout)
+    let mut names: Vec<String> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| line.split_once("REG_SZ").map(|(_, name)| name.trim()))
         .filter(|name| {
@@ -277,12 +338,43 @@ fn wsl_homes() -> Vec<PathBuf> {
                 && !name.starts_with("docker-desktop")
                 && !name.starts_with("rancher-desktop")
         })
-        .flat_map(|name| {
-            let root = PathBuf::from(format!(r"\\wsl.localhost\{name}"));
-            std::iter::once(root.join("root"))
-                .chain(child_directories(&root.join("home")))
-                .filter(|path| path.read_dir().is_ok())
+        .map(str::to_owned)
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[cfg(windows)]
+fn readable_distro_homes(name: &str) -> Vec<PathBuf> {
+    let root = PathBuf::from(format!(r"\\wsl.localhost\{name}"));
+    std::iter::once(root.join("root"))
+        .chain(child_directories(&root.join("home")))
+        .filter(|path| path.read_dir().is_ok())
+        .collect()
+}
+
+#[cfg(windows)]
+pub(super) fn probe_wsl_distros() -> Vec<WslDistroInfo> {
+    registered_wsl_distro_names()
+        .into_iter()
+        .map(|name| {
+            let homes = readable_distro_homes(&name);
+            WslDistroInfo {
+                name,
+                reachable: !homes.is_empty(),
+                readable_homes: homes.into_iter().map(|p| p.display().to_string()).collect(),
+            }
         })
+        .collect()
+}
+
+#[cfg(windows)]
+fn wsl_homes_filtered(selected: &[String]) -> Vec<PathBuf> {
+    registered_wsl_distro_names()
+        .into_iter()
+        .filter(|name| selected.is_empty() || selected.iter().any(|s| s.eq_ignore_ascii_case(name)))
+        .flat_map(|name| readable_distro_homes(&name))
         .collect()
 }
 

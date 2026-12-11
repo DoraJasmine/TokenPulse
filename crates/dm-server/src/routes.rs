@@ -8,7 +8,9 @@ use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Request, State};
+use axum::http::Method;
 use axum::http::StatusCode;
+use axum::http::Uri;
 use axum::http::header::{self, HeaderValue};
 use axum::http::uri::Authority;
 use axum::middleware::{self, Next};
@@ -70,7 +72,10 @@ pub(super) fn router(
         .route("/api/sessions", get(usage::sessions))
         .route("/api/sessions/preview", get(usage::session_preview))
         .route("/api/extensions", get(usage::extensions_get))
+        .route("/api/wsl/distros", get(usage::wsl_distros_get))
         .route("/api/settings", get(usage::settings_get))
+        .route("/api/settings/app", put(usage::app_settings_put))
+        .route("/api/settings/wsl", put(usage::wsl_settings_put))
         .route("/api/settings/pricing", put(usage::pricing_put))
         .route("/api/settings/ui", put(usage::ui_settings_put))
         .route(
@@ -100,6 +105,28 @@ async fn loopback_only(
             "Use the server's loopback URL",
         )
             .into_response();
+    }
+
+    // CSRF protection: block cross-origin browser writes while allowing headless CLI requests without Origin.
+    if matches!(
+        *request.method(),
+        Method::POST | Method::PUT | Method::DELETE | Method::PATCH
+    ) {
+        if let Some(origin) = request.headers().get(header::ORIGIN) {
+            let allowed = origin
+                .to_str()
+                .ok()
+                .and_then(|raw| raw.parse::<Uri>().ok())
+                .and_then(|uri| uri.authority().cloned())
+                .is_some_and(|auth| is_local(&auth));
+            if !allowed {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": "forbidden_origin" })),
+                )
+                    .into_response();
+            }
+        }
     }
 
     let api = request.uri().path().starts_with("/api/");

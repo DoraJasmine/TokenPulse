@@ -1,0 +1,465 @@
+//! Unified application settings persisted in `<data_dir>/app-settings.json`.
+//!
+//! Secrets (API keys, `WebDAV` passwords, workspace encryption passphrases, session tokens)
+//! are stored locally and NEVER echoed back in HTTP GET responses.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+const FILENAME: &str = "app-settings.json";
+const LEGACY_UI_FILENAME: &str = "ui-settings.json";
+
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SyncPrivacySettings {
+    pub preset: String,
+    pub share_usage: bool,
+    pub share_request_details: bool,
+    pub workspace_mode: String,
+    pub share_tool_paths: bool,
+    pub share_quotas: bool,
+    pub share_config_manifest: bool,
+    pub advertise_session_node: bool,
+}
+
+impl Default for SyncPrivacySettings {
+    fn default() -> Self {
+        Self {
+            preset: "standard".to_owned(),
+            share_usage: true,
+            share_request_details: true,
+            workspace_mode: "auto".to_owned(),
+            share_tool_paths: true,
+            share_quotas: true,
+            share_config_manifest: true,
+            advertise_session_node: false,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LocalSyncBackend {
+    pub path: String,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WebDavSyncBackend {
+    pub url: String,
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SshSyncBackend {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub remote_path: String,
+    pub identity_file: String,
+}
+
+impl Default for SshSyncBackend {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 22,
+            user: String::new(),
+            remote_path: "~/ai-usage-monitor".to_owned(),
+            identity_file: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SessionNodeSettings {
+    pub enabled: bool,
+    pub allow_remote_read: bool,
+    pub bind_host: String,
+    pub advertise_url: String,
+    pub token: String,
+}
+
+impl Default for SessionNodeSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allow_remote_read: false,
+            bind_host: "127.0.0.1".to_owned(),
+            advertise_url: String::new(),
+            token: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SessionPeerEntry {
+    pub device: String,
+    pub base_url: String,
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SyncSettings {
+    pub enabled: bool,
+    pub backend: String,
+    pub device_name: String,
+    pub sync_interval_sec: u64,
+    pub workspace_secret: String,
+    pub privacy: SyncPrivacySettings,
+    pub local: LocalSyncBackend,
+    pub webdav: WebDavSyncBackend,
+    pub ssh: SshSyncBackend,
+    pub session_node: SessionNodeSettings,
+    pub session_peers: Vec<SessionPeerEntry>,
+}
+
+impl Default for SyncSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            backend: "local".to_owned(),
+            device_name: default_device_name(),
+            sync_interval_sec: 300,
+            workspace_secret: String::new(),
+            privacy: SyncPrivacySettings::default(),
+            local: LocalSyncBackend::default(),
+            webdav: WebDavSyncBackend::default(),
+            ssh: SshSyncBackend::default(),
+            session_node: SessionNodeSettings::default(),
+            session_peers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AppSettings {
+    pub currency: String,
+    pub scan_interval_sec: u64,
+    pub include_wsl: Option<bool>,
+    pub wsl_distros: Vec<String>,
+    pub hidden_tools: Vec<String>,
+    pub hidden_quota_cards: Vec<String>,
+    pub workspace_aliases: BTreeMap<String, String>,
+    pub kimi_api_key: String,
+    pub codex_quota_oauth: bool,
+    pub sync: SyncSettings,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            currency: "CNY".to_owned(),
+            scan_interval_sec: 300,
+            include_wsl: None,
+            wsl_distros: Vec::new(),
+            hidden_tools: Vec::new(),
+            hidden_quota_cards: Vec::new(),
+            workspace_aliases: BTreeMap::new(),
+            kimi_api_key: String::new(),
+            codex_quota_oauth: false,
+            sync: SyncSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AppSettingsPatch {
+    pub currency: Option<String>,
+    pub scan_interval_sec: Option<u64>,
+    pub include_wsl: Option<bool>,
+    pub wsl_distros: Option<Vec<String>>,
+    pub hidden_tools: Option<Vec<String>>,
+    pub hidden_quota_cards: Option<Vec<String>>,
+    pub workspace_aliases: Option<BTreeMap<String, String>>,
+    pub kimi_api_key: Option<String>,
+    pub clear_kimi_api_key: Option<bool>,
+    pub codex_quota_oauth: Option<bool>,
+}
+
+impl AppSettings {
+    pub fn load_from_dir(data_dir: &Path) -> Result<Self> {
+        let path = data_dir.join(FILENAME);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str::<Self>(text.trim_start_matches('\u{feff}'))
+                .map(|s| s.sanitized())
+                .with_context(|| format!("invalid app settings file {}", path.display())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // Transparent one-time migration from legacy ui-settings.json.
+                let legacy_path = data_dir.join(LEGACY_UI_FILENAME);
+                if let Ok(text) = std::fs::read_to_string(&legacy_path) {
+                    if let Ok(legacy) =
+                        serde_json::from_str::<LegacyUiFile>(text.trim_start_matches('\u{feff}'))
+                    {
+                        return Ok(Self {
+                            hidden_tools: legacy.hidden_tools,
+                            workspace_aliases: legacy.workspace_aliases,
+                            ..Self::default()
+                        }
+                        .sanitized());
+                    }
+                }
+                Ok(Self::default())
+            }
+            Err(error) => Err(error).with_context(|| format!("could not read {}", path.display())),
+        }
+    }
+
+    pub fn save_to_dir(&self, data_dir: &Path) -> Result<PathBuf> {
+        std::fs::create_dir_all(data_dir)?;
+        let path = data_dir.join(FILENAME);
+        let temp = data_dir.join("app-settings.json.tmp");
+        let sanitized = self.sanitized();
+        let body = serde_json::to_string_pretty(&sanitized)?;
+        std::fs::write(&temp, body)?;
+        std::fs::rename(&temp, &path)?;
+        Ok(path)
+    }
+
+    pub fn apply_patch(&mut self, patch: AppSettingsPatch) {
+        if let Some(currency) = patch.currency {
+            self.currency = currency;
+        }
+        if let Some(sec) = patch.scan_interval_sec {
+            self.scan_interval_sec = sec;
+        }
+        if let Some(include_wsl) = patch.include_wsl {
+            self.include_wsl = Some(include_wsl);
+        }
+        if let Some(distros) = patch.wsl_distros {
+            self.wsl_distros = distros;
+        }
+        if let Some(hidden) = patch.hidden_tools {
+            self.hidden_tools = hidden;
+        }
+        if let Some(cards) = patch.hidden_quota_cards {
+            self.hidden_quota_cards = cards;
+        }
+        if let Some(aliases) = patch.workspace_aliases {
+            self.workspace_aliases = aliases;
+        }
+        if patch.clear_kimi_api_key == Some(true) {
+            self.kimi_api_key.clear();
+        } else if let Some(key) = patch.kimi_api_key {
+            let trimmed = key.trim();
+            if !trimmed.is_empty() {
+                trimmed.clone_into(&mut self.kimi_api_key);
+            }
+        }
+        if let Some(oauth) = patch.codex_quota_oauth {
+            self.codex_quota_oauth = oauth;
+        }
+        *self = self.sanitized();
+    }
+
+    #[must_use]
+    pub fn sanitized(&self) -> Self {
+        let currency = if self.currency.eq_ignore_ascii_case("USD") {
+            "USD".to_owned()
+        } else {
+            "CNY".to_owned()
+        };
+        let scan_interval_sec = self.scan_interval_sec.clamp(15, 3600);
+        let mut wsl_distros: Vec<String> = self
+            .wsl_distros
+            .iter()
+            .map(|d| d.trim().to_owned())
+            .filter(|d| !d.is_empty())
+            .collect();
+        wsl_distros.sort();
+        wsl_distros.dedup();
+
+        let hidden_tools = sanitize_hidden_tools(&self.hidden_tools);
+
+        let mut hidden_quota_cards: Vec<String> = self
+            .hidden_quota_cards
+            .iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        hidden_quota_cards.sort();
+        hidden_quota_cards.dedup();
+
+        let workspace_aliases = self
+            .workspace_aliases
+            .iter()
+            .filter_map(|(key, alias)| {
+                let k = key.trim();
+                let v = alias.trim();
+                (!k.is_empty() && !v.is_empty()).then(|| (k.to_owned(), v.to_owned()))
+            })
+            .collect();
+
+        let mut sync = self.sync.clone();
+        sync.sync_interval_sec = sync.sync_interval_sec.clamp(60, 86_400);
+        if sync.device_name.trim().is_empty() {
+            sync.device_name = default_device_name();
+        }
+        if !matches!(sync.backend.as_str(), "local" | "webdav" | "ssh") {
+            "local".clone_into(&mut sync.backend);
+        }
+        if !matches!(
+            sync.privacy.workspace_mode.as_str(),
+            "auto" | "hashed" | "none"
+        ) {
+            "auto".clone_into(&mut sync.privacy.workspace_mode);
+        }
+
+        Self {
+            currency,
+            scan_interval_sec,
+            include_wsl: self.include_wsl,
+            wsl_distros,
+            hidden_tools,
+            hidden_quota_cards,
+            workspace_aliases,
+            kimi_api_key: self.kimi_api_key.trim().to_owned(),
+            codex_quota_oauth: self.codex_quota_oauth,
+            sync,
+        }
+    }
+
+    /// Return a redacted JSON view safe for HTTP GET responses (never contains plaintext secrets).
+    #[must_use]
+    pub fn redacted_json(&self, effective_include_wsl: bool) -> Value {
+        json!({
+            "currency": self.currency,
+            "scanIntervalSec": self.scan_interval_sec,
+            "includeWsl": effective_include_wsl,
+            "wslDistros": self.wsl_distros,
+            "hiddenTools": self.hidden_tools,
+            "hiddenQuotaCards": self.hidden_quota_cards,
+            "workspaceAliases": self.workspace_aliases,
+            "hasKimiApiKey": !self.kimi_api_key.is_empty(),
+            "codexQuotaOauth": self.codex_quota_oauth,
+            "sync": {
+                "enabled": self.sync.enabled,
+                "backend": self.sync.backend,
+                "deviceName": self.sync.device_name,
+                "syncIntervalSec": self.sync.sync_interval_sec,
+                "hasWorkspaceSecret": !self.sync.workspace_secret.is_empty(),
+                "privacy": self.sync.privacy,
+                "local": self.sync.local,
+                "webdav": {
+                    "url": self.sync.webdav.url,
+                    "username": self.sync.webdav.username,
+                    "hasPassword": !self.sync.webdav.password.is_empty(),
+                },
+                "ssh": self.sync.ssh,
+                "sessionNode": {
+                    "enabled": self.sync.session_node.enabled,
+                    "allowRemoteRead": self.sync.session_node.allow_remote_read,
+                    "bindHost": self.sync.session_node.bind_host,
+                    "advertiseUrl": self.sync.session_node.advertise_url,
+                    "hasToken": !self.sync.session_node.token.is_empty(),
+                },
+                "sessionPeers": self.sync.session_peers.iter().map(|peer| json!({
+                    "device": peer.device,
+                    "baseUrl": peer.base_url,
+                    "hasToken": !peer.token.is_empty(),
+                })).collect::<Vec<_>>(),
+            },
+        })
+    }
+}
+
+/// Sanitize `hiddenTools`, accepting both bare `<tool>` and device-scoped `<device>:<tool>`.
+#[must_use]
+pub fn sanitize_hidden_tools(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = raw
+        .iter()
+        .filter_map(|entry| {
+            let trimmed = entry.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if let Some((device, tool)) = trimmed.split_once(':') {
+                let d = device.trim();
+                let t = tool.trim();
+                if !d.is_empty() && dm_core::Tool::from_id(t).is_some() {
+                    return Some(format!("{d}:{t}"));
+                }
+                return None;
+            }
+            dm_core::Tool::from_id(trimmed).map(|_| trimmed.to_owned())
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct LegacyUiFile {
+    hidden_tools: Vec<String>,
+    workspace_aliases: BTreeMap<String, String>,
+}
+
+fn default_device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "local".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacted_json_never_leaks_secrets_and_preserves_on_blank_patch() {
+        let mut settings = AppSettings::default();
+        settings.apply_patch(AppSettingsPatch {
+            kimi_api_key: Some("sk-kimi-super-secret-value".into()),
+            hidden_tools: Some(vec![
+                "cursor".into(),
+                "local:antigravity".into(),
+                "mac-pro:codex".into(),
+                "invalid-tool".into(),
+                "mac-pro:unknown".into(),
+            ]),
+            ..AppSettingsPatch::default()
+        });
+        assert_eq!(settings.kimi_api_key, "sk-kimi-super-secret-value");
+        assert_eq!(
+            settings.hidden_tools,
+            vec!["cursor", "local:antigravity", "mac-pro:codex"]
+        );
+
+        let redacted = settings.redacted_json(false);
+        let serialized = redacted.to_string();
+        assert!(!serialized.contains("sk-kimi-super-secret-value"));
+        assert_eq!(redacted["hasKimiApiKey"], true);
+
+        // Blank patch preserves secret.
+        settings.apply_patch(AppSettingsPatch {
+            kimi_api_key: Some("   ".into()),
+            ..AppSettingsPatch::default()
+        });
+        assert_eq!(settings.kimi_api_key, "sk-kimi-super-secret-value");
+
+        // Explicit clear removes secret.
+        settings.apply_patch(AppSettingsPatch {
+            clear_kimi_api_key: Some(true),
+            ..AppSettingsPatch::default()
+        });
+        assert_eq!(settings.kimi_api_key, "");
+        assert_eq!(settings.redacted_json(false)["hasKimiApiKey"], false);
+    }
+}

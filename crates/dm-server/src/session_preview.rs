@@ -346,14 +346,124 @@ fn extract_content_text(value: &Value) -> String {
     }
 }
 
+const REDACTED: &str = "[redacted: possible secret content]";
+
 fn truncate_text(text: &str) -> String {
-    let mut chars = text.chars();
+    let redacted = redact_secrets(text);
+    let mut chars = redacted.chars();
     let collected: String = chars.by_ref().take(MAX_MESSAGE_CHARS).collect();
     if chars.next().is_some() {
         format!("{collected}\n…（内容已截断）")
     } else {
         collected
     }
+}
+
+/// Redact PEM private keys, known provider API tokens, and credential assignments.
+fn redact_secrets(input: &str) -> String {
+    // 1. Strip PEM private key blocks.
+    let mut working = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(begin) = rest.find("-----BEGIN ") {
+        let after_begin = &rest[begin..];
+        if let Some(key_pos) = after_begin.find("PRIVATE KEY-----") {
+            working.push_str(&rest[..begin]);
+            working.push_str(REDACTED);
+            let search_end = &after_begin[key_pos..];
+            if let Some(end_marker) = search_end.find("-----END ") {
+                let tail = &search_end[end_marker..];
+                if let Some(close) = tail.find("-----") {
+                    let after_open = &tail[close + 5..];
+                    if let Some(final_close) = after_open.find("-----") {
+                        rest = &after_open[final_close + 5..];
+                        continue;
+                    }
+                }
+            }
+            rest = "";
+            break;
+        }
+        working.push_str(&rest[..begin + 11]);
+        rest = &rest[begin + 11..];
+    }
+    working.push_str(rest);
+
+    // 2. Redact line-by-line secret assignments and high-entropy provider key prefixes.
+    let mut lines_out = Vec::new();
+    for line in working.lines() {
+        lines_out.push(redact_line(line));
+    }
+    let mut joined = lines_out.join("\n");
+    if working.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
+fn redact_line(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    for marker in [
+        "api_key",
+        "api-key",
+        "apikey",
+        "authorization: bearer ",
+        "authorization: token ",
+        "x-api-key:",
+        "x-dora-session-token:",
+        "access_token",
+        "secret_key",
+        "client_secret",
+    ] {
+        if let Some(pos) = lower.find(marker) {
+            let after = &line[pos + marker.len()..];
+            let trimmed = after.trim_start_matches([' ', ':', '=', '"', '\'']);
+            if trimmed.len() >= 8 && !trimmed.starts_with("[redacted") {
+                let prefix = &line[..pos + marker.len()];
+                return format!("{prefix} {REDACTED}");
+            }
+        }
+    }
+
+    let prefixes = [
+        "sk-ant-",
+        "sk-proj-",
+        "sk-",
+        "ghp_",
+        "gho_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "AIza",
+        "AKIA",
+    ];
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    let bytes = line.as_bytes();
+    while i < bytes.len() {
+        let slice = &line[i..];
+        let matched = prefixes.iter().find(|&&p| slice.starts_with(p));
+        if let Some(&prefix) = matched {
+            let boundary_ok =
+                i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_';
+            if boundary_ok {
+                let mut end = i + prefix.len();
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'-' | b'_'))
+                {
+                    end += 1;
+                }
+                if end - (i + prefix.len()) >= 12 {
+                    out.push_str(REDACTED);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let ch = slice.chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 fn parse_time(value: Option<&Value>) -> i64 {
@@ -387,4 +497,22 @@ fn parse_time(value: Option<&Value>) -> i64 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_secrets_masks_keys_headers_and_pems_without_corrupting_normal_text() {
+        let sample = "Hello world\nOPENAI_API_KEY=sk-proj-abcdef1234567890XYZ\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload\nToken: ghp_1234567890abcdefghij\n-----BEGIN OPENSSH PRIVATE KEY-----\nabcdef\n-----END OPENSSH PRIVATE KEY-----\nDone";
+        let out = redact_secrets(sample);
+        assert!(out.contains("Hello world"));
+        assert!(out.contains("Done"));
+        assert!(!out.contains("sk-proj-abcdef1234567890XYZ"));
+        assert!(!out.contains("eyJhbGciOiJIUzI1NiJ9"));
+        assert!(!out.contains("ghp_1234567890abcdefghij"));
+        assert!(!out.contains("OPENSSH PRIVATE KEY"));
+        assert!(out.contains(REDACTED));
+    }
 }

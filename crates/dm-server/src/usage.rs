@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -12,20 +12,28 @@ use chrono::Utc;
 use dm_collect::{Collector, Locations, SOURCES, SourceUnavailable};
 use dm_core::{PriceSettings, SourceDelta, Tool};
 use dm_store::{Reader, Writer};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc as async_mpsc, watch};
 use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
+use super::app_settings::{AppSettings, AppSettingsPatch};
 use super::ui_settings::UiSettings;
 use super::usage_cache::UsageCache;
-use super::usage_paths::{Settings, env_path};
+use super::usage_paths::{Settings, env_path, probe_wsl_distros};
 use super::usage_query::{InvalidQuery, LocalUsage, SessionPreviewQuery, SessionQuery, UsageQuery};
 use super::watcher;
 
-const FALLBACK_FULL_INTERVAL: Duration = Duration::from_secs(300);
 const POLLED_TOOL_INTERVAL: Duration = Duration::from_secs(30);
+
+pub(super) enum WorkerCommand {
+    Refresh,
+    ReloadSources {
+        sources: BTreeMap<Tool, Locations>,
+        fallback_interval_sec: u64,
+    },
+}
 
 pub(super) struct Options {
     pub data_dir: PathBuf,
@@ -33,23 +41,33 @@ pub(super) struct Options {
     pub legacy_db: Option<PathBuf>,
     pub pricing: Option<PathBuf>,
     pub include_wsl: bool,
+    pub wsl_distros: Vec<String>,
+    pub scan_interval_sec: u64,
+    pub path_settings: Option<Settings>,
 }
 
 impl Options {
     pub fn from_env() -> Result<Self> {
         let settings = Settings::load()?;
+        let app = AppSettings::load_from_dir(&settings.data_dir).unwrap_or_default();
+        let include_wsl = app.include_wsl.unwrap_or(settings.include_wsl);
+        let wsl_distros = app.wsl_distros.clone();
+        let scan_interval_sec = app.scan_interval_sec;
         let legacy_db = env_path("DORAMONITOR_REWRITE_LEGACY_DB");
         let sources = if legacy_db.is_some() {
             BTreeMap::new()
         } else {
-            settings.sources()
+            settings.sources_with_wsl(include_wsl, &wsl_distros)
         };
         Ok(Self {
-            pricing: Some(settings.pricing),
-            data_dir: settings.data_dir,
+            pricing: Some(settings.pricing.clone()),
+            data_dir: settings.data_dir.clone(),
             sources,
             legacy_db,
-            include_wsl: settings.include_wsl,
+            include_wsl,
+            wsl_distros,
+            scan_interval_sec,
+            path_settings: Some(settings),
         })
     }
 }
@@ -59,15 +77,18 @@ pub(super) struct SettingsSnapshot {
     pub data_dir: PathBuf,
     pub pricing_file: Option<PathBuf>,
     pub include_wsl: bool,
+    pub wsl_distros: Vec<String>,
+    pub scan_interval_sec: u64,
     pub source_roots: BTreeMap<Tool, Vec<String>>,
+    pub path_settings: Option<Settings>,
 }
 
 #[derive(Clone)]
 pub(super) struct UsageState {
     query: LocalUsage,
     status: watch::Sender<Status>,
-    refresh_tx: Option<async_mpsc::UnboundedSender<()>>,
-    settings: Arc<SettingsSnapshot>,
+    cmd_tx: Option<async_mpsc::UnboundedSender<WorkerCommand>>,
+    settings: Arc<RwLock<SettingsSnapshot>>,
     legacy: bool,
 }
 
@@ -89,25 +110,16 @@ impl UsageState {
                 .collect(),
             ..Status::default()
         });
-        let source_roots: BTreeMap<Tool, Vec<String>> = options
-            .sources
-            .iter()
-            .map(|(tool, loc)| {
-                (
-                    *tool,
-                    loc.homes
-                        .iter()
-                        .map(|path| path.display().to_string())
-                        .collect(),
-                )
-            })
-            .collect();
-        let settings = Arc::new(SettingsSnapshot {
+        let source_roots = format_source_roots(&options.sources);
+        let settings = Arc::new(RwLock::new(SettingsSnapshot {
             data_dir: options.data_dir.clone(),
             pricing_file: options.pricing.clone(),
             include_wsl: options.include_wsl,
+            wsl_distros: options.wsl_distros.clone(),
+            scan_interval_sec: options.scan_interval_sec.clamp(15, 3600),
             source_roots,
-        });
+            path_settings: options.path_settings.clone(),
+        }));
         if let Some(path) = options.legacy_db {
             let reader = Reader::legacy(path)
                 .context("could not open the legacy usage database read-only")?;
@@ -121,7 +133,7 @@ impl UsageState {
                         cache,
                     ),
                     status,
-                    refresh_tx: None,
+                    cmd_tx: None,
                     settings,
                     legacy: true,
                 },
@@ -130,34 +142,15 @@ impl UsageState {
         }
         let (writer, reader) =
             Writer::open(&options.data_dir).context("could not open the rewrite usage database")?;
-        let mut collectors = Vec::new();
-        for source in SOURCES {
-            let locations = options
-                .sources
-                .remove(&source.tool)
-                .context("source directory was not configured")?;
-            let mut collector = Collector::with_locations(source, locations);
-            match writer.load_checkpoint(source.tool) {
-                Ok(Some(checkpoint)) => {
-                    if let Err(error) = collector.restore_checkpoint(checkpoint) {
-                        eprintln!("{} usage cache will be rebuilt: {error}", source.tool.id());
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => eprintln!(
-                    "{} usage cache could not be read: {error}",
-                    source.tool.id()
-                ),
-            }
-            collectors.push((source.tool, collector));
-        }
+        let collectors = build_collectors(&writer, &mut options.sources)?;
         let cache = Arc::new(UsageCache::new());
-        let (refresh_tx, refresh_rx) = async_mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = async_mpsc::unbounded_channel();
         let worker = Worker {
             writer,
             collectors,
             cache: Arc::clone(&cache),
-            refresh_rx,
+            cmd_rx,
+            fallback_interval_sec: options.scan_interval_sec.clamp(15, 3600),
         };
         Ok((
             Self {
@@ -168,7 +161,7 @@ impl UsageState {
                     cache,
                 ),
                 status,
-                refresh_tx: Some(refresh_tx),
+                cmd_tx: Some(cmd_tx),
                 settings,
                 legacy: false,
             },
@@ -188,16 +181,66 @@ impl UsageState {
         self.status.clone()
     }
 
-    pub fn refresh_sender(&self) -> Option<async_mpsc::UnboundedSender<()>> {
-        self.refresh_tx.clone()
+    pub fn command_sender(&self) -> Option<async_mpsc::UnboundedSender<WorkerCommand>> {
+        self.cmd_tx.clone()
     }
+
+    pub fn snapshot(&self) -> SettingsSnapshot {
+        self.settings
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+fn format_source_roots(sources: &BTreeMap<Tool, Locations>) -> BTreeMap<Tool, Vec<String>> {
+    sources
+        .iter()
+        .map(|(tool, loc)| {
+            (
+                *tool,
+                loc.homes
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn build_collectors(
+    writer: &Writer,
+    sources: &mut BTreeMap<Tool, Locations>,
+) -> Result<Vec<(Tool, Collector)>> {
+    let mut collectors = Vec::new();
+    for source in SOURCES {
+        let locations = sources
+            .remove(&source.tool)
+            .context("source directory was not configured")?;
+        let mut collector = Collector::with_locations(source, locations);
+        match writer.load_checkpoint(source.tool) {
+            Ok(Some(checkpoint)) => {
+                if let Err(error) = collector.restore_checkpoint(checkpoint) {
+                    eprintln!("{} usage cache will be rebuilt: {error}", source.tool.id());
+                }
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!(
+                "{} usage cache could not be read: {error}",
+                source.tool.id()
+            ),
+        }
+        collectors.push((source.tool, collector));
+    }
+    Ok(collectors)
 }
 
 pub(super) struct Worker {
     writer: Writer,
     collectors: Vec<(Tool, Collector)>,
     cache: Arc<UsageCache>,
-    refresh_rx: async_mpsc::UnboundedReceiver<()>,
+    cmd_rx: async_mpsc::UnboundedReceiver<WorkerCommand>,
+    fallback_interval_sec: u64,
 }
 
 enum ToolWork {
@@ -210,15 +253,10 @@ impl Worker {
         let run_id = Utc::now().timestamp_millis();
         let mut revision = 0_u64;
 
-        let watch_roots: Vec<(Tool, Vec<PathBuf>)> = self
-            .collectors
-            .iter()
-            .map(|(tool, collector)| (*tool, collector.watch_roots()))
-            .collect();
-        let mut watcher_handle = watcher::spawn(watch_roots, shutdown.clone());
-        let polled_tools = std::mem::take(&mut watcher_handle.polled_tools);
+        let mut watcher_handle = spawn_watcher(&self.collectors, &shutdown);
+        let mut polled_tools = std::mem::take(&mut watcher_handle.polled_tools);
 
-        let mut fallback_timer = interval(FALLBACK_FULL_INTERVAL);
+        let mut fallback_timer = interval(Duration::from_secs(self.fallback_interval_sec));
         fallback_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut polled_timer = interval(POLLED_TOOL_INTERVAL);
         polled_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -249,12 +287,23 @@ impl Worker {
                         }
                         plan
                     }
-                    Some(()) = self.refresh_rx.recv() => {
-                        while self.refresh_rx.try_recv().is_ok() {}
-                        self.collectors
-                            .iter()
-                            .map(|(tool, _)| (*tool, ToolWork::Full))
-                            .collect()
+                    Some(cmd) = self.cmd_rx.recv() => {
+                        let latest_cmd = self.drain_commands(cmd);
+                        if let WorkerCommand::ReloadSources {
+                            sources,
+                            fallback_interval_sec,
+                        } = latest_cmd
+                        {
+                            let old_watcher = watcher_handle;
+                            let _ = tokio::task::spawn_blocking(move || old_watcher.stop()).await;
+                            self.reload_sources(sources, fallback_interval_sec);
+                            watcher_handle = spawn_watcher(&self.collectors, &shutdown);
+                            polled_tools = std::mem::take(&mut watcher_handle.polled_tools);
+                            fallback_timer = interval(Duration::from_secs(self.fallback_interval_sec));
+                            fallback_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+                            fallback_timer.tick().await;
+                        }
+                        self.full_plan()
                     }
                     _ = polled_timer.tick(), if !polled_tools.is_empty() => {
                         polled_tools
@@ -263,12 +312,7 @@ impl Worker {
                             .map(|tool| (tool, ToolWork::Full))
                             .collect()
                     }
-                    _ = fallback_timer.tick() => {
-                        self.collectors
-                            .iter()
-                            .map(|(tool, _)| (*tool, ToolWork::Full))
-                            .collect()
-                    }
+                    _ = fallback_timer.tick() => self.full_plan()
                 }
             };
 
@@ -306,6 +350,39 @@ impl Worker {
             });
         }
         let _ = tokio::task::spawn_blocking(move || watcher_handle.stop()).await;
+    }
+
+    fn full_plan(&self) -> BTreeMap<Tool, ToolWork> {
+        self.collectors
+            .iter()
+            .map(|(tool, _)| (*tool, ToolWork::Full))
+            .collect()
+    }
+
+    fn drain_commands(&mut self, initial: WorkerCommand) -> WorkerCommand {
+        let mut latest = initial;
+        while let Ok(next_cmd) = self.cmd_rx.try_recv() {
+            if matches!(next_cmd, WorkerCommand::ReloadSources { .. }) {
+                latest = next_cmd;
+            }
+        }
+        latest
+    }
+
+    fn reload_sources(
+        &mut self,
+        mut sources: BTreeMap<Tool, Locations>,
+        fallback_interval_sec: u64,
+    ) {
+        match build_collectors(&self.writer, &mut sources) {
+            Ok(new_collectors) => {
+                self.collectors = new_collectors;
+            }
+            Err(error) => {
+                eprintln!("could not reload collectors: {error}");
+            }
+        }
+        self.fallback_interval_sec = fallback_interval_sec.clamp(15, 3600);
     }
 
     fn execute_plan(
@@ -387,6 +464,17 @@ impl Worker {
     }
 }
 
+fn spawn_watcher(
+    collectors: &[(Tool, Collector)],
+    shutdown: &CancellationToken,
+) -> watcher::WatcherHandle {
+    let watch_roots: Vec<(Tool, Vec<PathBuf>)> = collectors
+        .iter()
+        .map(|(tool, collector)| (*tool, collector.watch_roots()))
+        .collect();
+    watcher::spawn(watch_roots, shutdown.clone())
+}
+
 pub(super) async fn meta(State(state): State<Arc<super::routes::AppState>>) -> Json<Value> {
     let usage = &state.usage;
     let status = usage.status();
@@ -431,9 +519,9 @@ pub(super) async fn meta(State(state): State<Arc<super::routes::AppState>>) -> J
 pub(super) async fn refresh(State(state): State<Arc<super::routes::AppState>>) -> Json<Value> {
     let queued = state
         .usage
-        .refresh_tx
+        .cmd_tx
         .as_ref()
-        .is_some_and(|tx| tx.send(()).is_ok());
+        .is_some_and(|tx| tx.send(WorkerCommand::Refresh).is_ok());
     Json(json!({ "ok": true, "queued": queued }))
 }
 
@@ -478,34 +566,141 @@ pub(super) async fn extensions_get() -> Response {
     .await
 }
 
+pub(super) async fn wsl_distros_get(State(state): State<Arc<super::routes::AppState>>) -> Response {
+    let snap = state.usage.snapshot();
+    blocking(move || {
+        let distros = probe_wsl_distros();
+        Ok(json!({
+            "supported": cfg!(windows),
+            "includeWsl": snap.include_wsl,
+            "selectedDistros": snap.wsl_distros,
+            "distros": distros,
+        }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WslSettingsPayload {
+    pub include_wsl: bool,
+    #[serde(default)]
+    pub wsl_distros: Option<Vec<String>>,
+}
+
+pub(super) async fn wsl_settings_put(
+    State(state): State<Arc<super::routes::AppState>>,
+    Json(payload): Json<WslSettingsPayload>,
+) -> Response {
+    if state.usage.legacy {
+        return failure(StatusCode::FORBIDDEN, "read_only");
+    }
+    let patch = AppSettingsPatch {
+        include_wsl: Some(payload.include_wsl),
+        wsl_distros: payload.wsl_distros,
+        ..AppSettingsPatch::default()
+    };
+    apply_app_settings_patch(state, patch).await
+}
+
+pub(super) async fn app_settings_put(
+    State(state): State<Arc<super::routes::AppState>>,
+    Json(patch): Json<AppSettingsPatch>,
+) -> Response {
+    if state.usage.legacy {
+        return failure(StatusCode::FORBIDDEN, "read_only");
+    }
+    apply_app_settings_patch(state, patch).await
+}
+
+async fn apply_app_settings_patch(
+    state: Arc<super::routes::AppState>,
+    patch: AppSettingsPatch,
+) -> Response {
+    let usage = state.usage.clone();
+    blocking(move || {
+        let snap = usage.snapshot();
+        let mut app = AppSettings::load_from_dir(&snap.data_dir).unwrap_or_default();
+        let prev_wsl = app.include_wsl.unwrap_or(snap.include_wsl);
+        let prev_distros = app.wsl_distros.clone();
+        let prev_interval = app.scan_interval_sec;
+
+        app.apply_patch(patch);
+        app.save_to_dir(&snap.data_dir)?;
+
+        let next_wsl = app.include_wsl.unwrap_or(snap.include_wsl);
+        let next_distros = app.wsl_distros.clone();
+        let next_interval = app.scan_interval_sec;
+        let needs_reload =
+            next_wsl != prev_wsl || next_distros != prev_distros || next_interval != prev_interval;
+
+        let mut updated_roots = snap.source_roots.clone();
+        if needs_reload {
+            if let Some(path_settings) = snap.path_settings.as_ref() {
+                let new_sources = path_settings.sources_with_wsl(next_wsl, &next_distros);
+                updated_roots = format_source_roots(&new_sources);
+                if let Some(tx) = usage.cmd_tx.as_ref() {
+                    let _ = tx.send(WorkerCommand::ReloadSources {
+                        sources: new_sources,
+                        fallback_interval_sec: next_interval,
+                    });
+                }
+            }
+            if let Ok(mut guard) = usage.settings.write() {
+                guard.include_wsl = next_wsl;
+                guard.wsl_distros.clone_from(&next_distros);
+                guard.scan_interval_sec = next_interval;
+                guard.source_roots.clone_from(&updated_roots);
+            }
+        }
+
+        usage.query.invalidate_cache();
+        let sources = serialize_sources(&updated_roots);
+        Ok(json!({
+            "ok": true,
+            "reloaded": needs_reload,
+            "app": app.redacted_json(next_wsl),
+            "sources": sources,
+        }))
+    })
+    .await
+}
+
+fn serialize_sources(roots: &BTreeMap<Tool, Vec<String>>) -> Vec<Value> {
+    SOURCES
+        .iter()
+        .map(|source| {
+            json!({
+                "id": source.tool.id(),
+                "label": source.tool.label(),
+                "overrideEnv": source.override_env,
+                "roots": roots.get(&source.tool).cloned().unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
 pub(super) async fn settings_get(State(state): State<Arc<super::routes::AppState>>) -> Response {
     let query = state.usage.query.clone();
-    let snap = Arc::clone(&state.usage.settings);
+    let snap = state.usage.snapshot();
     let read_only = state.usage.legacy;
     blocking(move || {
         let pricing = query.current_pricing()?;
-        let ui = UiSettings::load_from_dir(&snap.data_dir).unwrap_or_default();
-        let sources: Vec<Value> = SOURCES
-            .iter()
-            .map(|source| {
-                json!({
-                    "id": source.tool.id(),
-                    "label": source.tool.label(),
-                    "overrideEnv": source.override_env,
-                    "roots": snap.source_roots.get(&source.tool).cloned().unwrap_or_default(),
-                })
-            })
-            .collect();
+        let app = AppSettings::load_from_dir(&snap.data_dir).unwrap_or_default();
+        let sources = serialize_sources(&snap.source_roots);
         Ok(json!({
             "dataDir": snap.data_dir.display().to_string(),
             "pricingFile": snap.pricing_file.as_ref().map(|p| p.display().to_string()),
             "readOnly": read_only,
             "includeWsl": snap.include_wsl,
+            "wslDistros": snap.wsl_distros,
+            "scanIntervalSec": snap.scan_interval_sec,
             "fxRate": pricing.effective_fx_rate(),
             "customPrices": pricing.custom_prices,
             "modelAliases": pricing.model_aliases,
-            "hiddenTools": ui.hidden_tools,
-            "workspaceAliases": ui.workspace_aliases,
+            "hiddenTools": app.hidden_tools,
+            "workspaceAliases": app.workspace_aliases,
+            "app": app.redacted_json(snap.include_wsl),
             "catalog": dm_core::catalog_entries(),
             "sources": sources,
         }))
@@ -521,14 +716,14 @@ pub(super) async fn ui_settings_put(
         return failure(StatusCode::FORBIDDEN, "read_only");
     }
     let query = state.usage.query.clone();
-    let data_dir = state.usage.settings.data_dir.clone();
+    let data_dir = state.usage.snapshot().data_dir;
     blocking(move || query.save_ui_settings(&data_dir, &payload)).await
 }
 
 pub(super) async fn workspace_aliases_get(
     State(state): State<Arc<super::routes::AppState>>,
 ) -> Response {
-    let data_dir = state.usage.settings.data_dir.clone();
+    let data_dir = state.usage.snapshot().data_dir;
     blocking(move || {
         let ui = UiSettings::load_from_dir(&data_dir).unwrap_or_default();
         Ok(json!({ "aliases": ui.workspace_aliases }))
@@ -544,7 +739,7 @@ pub(super) async fn workspace_aliases_put(
         return failure(StatusCode::FORBIDDEN, "read_only");
     }
     let query = state.usage.query.clone();
-    let data_dir = state.usage.settings.data_dir.clone();
+    let data_dir = state.usage.snapshot().data_dir;
     blocking(move || {
         let mut ui = UiSettings::load_from_dir(&data_dir).unwrap_or_default();
         ui.workspace_aliases = aliases;
@@ -561,7 +756,7 @@ pub(super) async fn pricing_put(
         return failure(StatusCode::FORBIDDEN, "read_only");
     }
     let query = state.usage.query.clone();
-    let pricing_file = state.usage.settings.pricing_file.clone();
+    let pricing_file = state.usage.snapshot().pricing_file;
     blocking(move || {
         let Some(path) = pricing_file else {
             return Err(InvalidQuery("pricing_not_configured").into());

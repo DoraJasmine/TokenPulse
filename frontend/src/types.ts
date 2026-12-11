@@ -227,16 +227,57 @@ export interface SourceRootInfo {
   roots: string[];
 }
 
+export interface WslDistroInfo {
+  name: string;
+  reachable: boolean;
+  readableHomes: string[];
+}
+
+export interface WslDistrosResponse {
+  supported: boolean;
+  includeWsl: boolean;
+  selectedDistros: string[];
+  distros: WslDistroInfo[];
+}
+
+export interface AppSettingsRedacted {
+  currency: "CNY" | "USD" | string;
+  scanIntervalSec: number;
+  includeWsl: boolean;
+  wslDistros: string[];
+  hiddenTools: string[];
+  hiddenQuotaCards: string[];
+  workspaceAliases: Record<string, string>;
+  hasKimiApiKey: boolean;
+  codexQuotaOauth: boolean;
+}
+
+export interface AppSettingsPatchPayload {
+  currency?: string;
+  scanIntervalSec?: number;
+  includeWsl?: boolean;
+  wslDistros?: string[];
+  hiddenTools?: string[];
+  hiddenQuotaCards?: string[];
+  workspaceAliases?: Record<string, string>;
+  kimiApiKey?: string;
+  clearKimiApiKey?: boolean;
+  codexQuotaOauth?: boolean;
+}
+
 export interface SettingsResponse {
   dataDir: string;
   pricingFile: string | null;
   readOnly: boolean;
   includeWsl: boolean;
+  wslDistros?: string[];
+  scanIntervalSec?: number;
   fxRate: number;
   customPrices: CustomPrice[];
   modelAliases: Record<string, string>;
   hiddenTools: string[];
   workspaceAliases: Record<string, string>;
+  app?: AppSettingsRedacted;
   catalog: CatalogEntry[];
   sources: SourceRootInfo[];
 }

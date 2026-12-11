@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type {
+  AppSettingsPatchPayload,
+  AppSettingsRedacted,
   EventConnectionState,
   ExtensionsInventory,
   HealthResponse,
@@ -8,10 +10,12 @@ import type {
   SessionListResponse,
   SessionPreviewResponse,
   SettingsResponse,
+  SourceRootInfo,
   ThemeMode,
   UsageFilterParams,
   UsageMeta,
   UsageQueryResponse,
+  WslDistrosResponse,
 } from "../types";
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -111,6 +115,39 @@ export function fetchSettings(signal?: AbortSignal): Promise<SettingsResponse> {
   return fetchJson<SettingsResponse>("/api/settings", { signal });
 }
 
+export function fetchWslDistros(signal?: AbortSignal): Promise<WslDistrosResponse> {
+  return fetchJson<WslDistrosResponse>("/api/wsl/distros", { signal });
+}
+
+export function saveWslSettings(payload: {
+  includeWsl: boolean;
+  wslDistros?: string[];
+}): Promise<{
+  ok: boolean;
+  reloaded: boolean;
+  app: AppSettingsRedacted;
+  sources: SourceRootInfo[];
+}> {
+  return fetchJson("/api/settings/wsl", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function saveAppSettings(payload: AppSettingsPatchPayload): Promise<{
+  ok: boolean;
+  reloaded: boolean;
+  app: AppSettingsRedacted;
+  sources: SourceRootInfo[];
+}> {
+  return fetchJson("/api/settings/app", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
 export function savePricingSettings(
   payload: SavePricingPayload,
 ): Promise<{ ok: boolean; fxRate: number; customPrices: SavePricingPayload["customPrices"] }> {
@@ -162,6 +199,15 @@ export function fetchExtensions(signal?: AbortSignal): Promise<ExtensionsInvento
   return fetchJson<ExtensionsInventory>("/api/extensions", { signal });
 }
 
+export function isToolHiddenForDevice(
+  hiddenTools: string[] | undefined,
+  toolId: string,
+  device = "local",
+): boolean {
+  if (!hiddenTools || hiddenTools.length === 0) return false;
+  return hiddenTools.includes(toolId) || hiddenTools.includes(`${device}:${toolId}`);
+}
+
 /** Resolve effective `tool` query param respecting hiddenTools when user selected "all" (or empty multi-select). */
 export function resolveVisibleToolFilter(
   selectedTools: string | string[],
@@ -172,9 +218,11 @@ export function resolveVisibleToolFilter(
   } else if (selectedTools && selectedTools !== "all") {
     return selectedTools;
   }
-  const hidden = new Set(meta?.hiddenTools ?? []);
-  if (hidden.size === 0 || !meta?.tools?.length) return undefined;
-  const visible = meta.tools.map((t) => t.id).filter((id) => !hidden.has(id));
+  const hidden = meta?.hiddenTools ?? [];
+  if (hidden.length === 0 || !meta?.tools?.length) return undefined;
+  const visible = meta.tools
+    .map((t) => t.id)
+    .filter((id) => !isToolHiddenForDevice(hidden, id, "local"));
   return visible.length > 0 ? visible.join(",") : "__hidden__";
 }
 

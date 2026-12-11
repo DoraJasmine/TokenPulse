@@ -9,6 +9,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
+mod app_settings;
 mod extensions;
 mod routes;
 mod session_preview;
@@ -23,7 +24,7 @@ mod watcher;
 pub struct LocalServer {
     address: SocketAddrV4,
     shutdown: CancellationToken,
-    refresh_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<usage::WorkerCommand>>,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -46,7 +47,7 @@ impl LocalServer {
                 .await
                 .map_err(io::Error::other)?
                 .map_err(io::Error::other)?;
-        let refresh_tx = usage.refresh_sender();
+        let cmd_tx = usage.command_sender();
         let worker =
             worker.map(|worker| tokio::spawn(worker.run(shutdown.clone(), usage.sender())));
         let router = routes::router(address, shutdown.clone(), usage);
@@ -66,7 +67,7 @@ impl LocalServer {
         Ok(Self {
             address,
             shutdown,
-            refresh_tx,
+            cmd_tx,
             task,
         })
     }
@@ -80,9 +81,9 @@ impl LocalServer {
     /// Queue an immediate usage scan across all local sources.
     #[must_use]
     pub fn trigger_refresh(&self) -> bool {
-        self.refresh_tx
+        self.cmd_tx
             .as_ref()
-            .is_some_and(|tx| tx.send(()).is_ok())
+            .is_some_and(|tx| tx.send(usage::WorkerCommand::Refresh).is_ok())
     }
 
     /// Wait for the server to exit. The handle cannot be awaited again once it completes.
@@ -148,6 +149,9 @@ mod tests {
                 legacy_db: None,
                 pricing: None,
                 include_wsl: false,
+                wsl_distros: Vec::new(),
+                scan_interval_sec: 300,
+                path_settings: None,
             },
         )
         .await?;
@@ -172,6 +176,57 @@ mod tests {
         server.stop().await?;
         timeout(Duration::from_secs(2), reader.read_to_end(&mut Vec::new())).await??;
         assert!(TcpStream::connect(address).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn write_endpoints_reject_foreign_origin_header() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let server = LocalServer::start_with(
+            0,
+            super::usage::Options {
+                data_dir: directory.path().join("data"),
+                sources: dm_collect::SOURCES
+                    .iter()
+                    .map(|source| {
+                        (
+                            source.tool,
+                            dm_collect::Locations::new(directory.path().join(source.tool.id())),
+                        )
+                    })
+                    .collect(),
+                legacy_db: None,
+                pricing: None,
+                include_wsl: false,
+                wsl_distros: Vec::new(),
+                scan_interval_sec: 300,
+                path_settings: None,
+            },
+        )
+        .await?;
+        let address = server.address;
+
+        // Foreign Origin on POST must be rejected with 403.
+        let mut stream = TcpStream::connect(address).await?;
+        let bad_req = format!(
+            "POST /api/usage/refresh HTTP/1.1\r\nHost: {address}\r\nOrigin: https://evil.example\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(bad_req.as_bytes()).await?;
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).await?;
+        assert!(resp.starts_with("HTTP/1.1 403"), "got: {resp}");
+
+        // Matching loopback Origin must succeed with 200.
+        let mut stream = TcpStream::connect(address).await?;
+        let ok_req = format!(
+            "POST /api/usage/refresh HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(ok_req.as_bytes()).await?;
+        let mut ok_resp = String::new();
+        stream.read_to_string(&mut ok_resp).await?;
+        assert!(ok_resp.starts_with("HTTP/1.1 200"), "got: {ok_resp}");
+
+        server.stop().await?;
         Ok(())
     }
 }
