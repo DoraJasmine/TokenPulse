@@ -22,6 +22,7 @@ import { SyncSettingsPanel } from "../components/SyncSettingsPanel";
 
 interface SettingsPageProps {
   devices: DeviceOptionMeta[];
+  initialSection?: "general" | "sync";
   onPricingSaved: () => void;
 }
 
@@ -62,8 +63,18 @@ const SECTION_TABS: { id: SettingsSection; label: string }[] = [
   { id: "security", label: "隐私与安全" },
 ];
 
-export function SettingsPage({ devices, onPricingSaved }: SettingsPageProps) {
-  const [section, setSection] = useState<SettingsSection>("pricing");
+export function SettingsPage({
+  devices,
+  initialSection = "general",
+  onPricingSaved,
+}: SettingsPageProps) {
+  const [section, setSection] = useState<SettingsSection>(
+    initialSection === "sync" ? "sync" : "pricing",
+  );
+
+  useEffect(() => {
+    if (initialSection === "sync") setSection("sync");
+  }, [initialSection]);
   const [visibilityDevice, setVisibilityDevice] = useState<string>("local");
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [wslInfo, setWslInfo] = useState<WslDistrosResponse | null>(null);
@@ -943,6 +954,12 @@ export function SettingsPage({ devices, onPricingSaved }: SettingsPageProps) {
                 </p>
               </div>
             ))}
+          </div>
+          <div className="mt-3 rounded-md border border-border/60 bg-secondary/35 p-3 text-xs">
+            <div className="font-medium text-foreground">版本与自动更新渠道</div>
+            <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+              当前开发构建尚未接入在线自动更新渠道（无后台联网检查或模拟更新）。如需升级，请通过官方 GitHub Releases 手动下载并核验签名。
+            </p>
           </div>
         </section>
       ) : null}

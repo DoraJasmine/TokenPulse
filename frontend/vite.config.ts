@@ -3,28 +3,22 @@ import { defineConfig } from "vite";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
-const legacyRoot = createRequire(new URL("../package.json", import.meta.url));
-const legacySource = fileURLToPath(new URL("../web/src", import.meta.url));
+const localRequire = createRequire(import.meta.url);
+const tailwindConfig = localRequire("./tailwind.config.cjs");
+const tailwindcss = localRequire("tailwindcss");
+const autoprefixer = localRequire("autoprefixer");
 const localSource = fileURLToPath(new URL("./src", import.meta.url));
 
-const legacyPublic = fileURLToPath(new URL("../web/public-assets", import.meta.url));
-
 export default defineConfig({
-  publicDir: legacyPublic,
+  publicDir: "public",
   plugins: [react()],
   resolve: {
-    alias: { "@": legacySource },
+    alias: { "@": localSource },
     dedupe: ["react", "react-dom"],
   },
   css: {
     postcss: {
-      plugins: [
-        legacyRoot("tailwindcss")({
-          ...legacyRoot("./tailwind.config.js"),
-          content: [`${legacySource}/components/ui/**/*.{jsx,js}`, `${localSource}/**/*.{tsx,ts}`],
-        }),
-        legacyRoot("autoprefixer")(),
-      ],
+      plugins: [tailwindcss(tailwindConfig), autoprefixer()],
     },
   },
 });

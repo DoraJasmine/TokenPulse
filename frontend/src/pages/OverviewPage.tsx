@@ -32,6 +32,7 @@ import { TokenShareBar } from "../components/TokenShareBar";
 import { TrendAreaChart } from "../components/TrendAreaChart";
 import { ModelDetailModal } from "../components/ModelDetailModal";
 import type { ReactNode } from "react";
+import type { SharedQueryScope } from "../lib/routing";
 
 interface OverviewPageProps {
   meta: UsageMeta | null;
@@ -40,6 +41,10 @@ interface OverviewPageProps {
   revision: string;
   device?: string;
   devicePicker: ReactNode;
+  queryScope: SharedQueryScope;
+  onUpdateScope: (patch: Partial<SharedQueryScope>) => void;
+  onCopyFilterLink: () => void;
+  linkCopied: boolean;
   onInspectRequests: (patch: Partial<UsageFilterParams>) => void;
   onOpenInsightsDay: (date: string) => void;
 }
@@ -68,18 +73,6 @@ const EMPTY_TOTALS = {
   cacheHitRate: 0,
 };
 
-function readSavedRange(): Exclude<RangePreset, "custom"> {
-  try {
-    const saved = localStorage.getItem("dm_range");
-    if (saved && RANGE_OPTIONS.some((o) => o.value === saved)) {
-      return saved as Exclude<RangePreset, "custom">;
-    }
-  } catch {
-    /* ignore */
-  }
-  return "today";
-}
-
 export function OverviewPage({
   meta,
   currency,
@@ -87,11 +80,15 @@ export function OverviewPage({
   revision,
   device,
   devicePicker,
+  queryScope,
+  onUpdateScope,
+  onCopyFilterLink,
+  linkCopied,
   onInspectRequests,
   onOpenInsightsDay,
 }: OverviewPageProps) {
-  const [range, setRangeState] = useState<Exclude<RangePreset, "custom">>(readSavedRange);
-  const [toolsSel, setToolsSel] = useState<string[]>([]);
+  const range = queryScope.range;
+  const toolsSel = queryScope.tools;
   const [metric, setMetric] = useState<MetricMode>("tokens");
   const [detailTab, setDetailTab] = useState<"models" | "daily">("models");
   const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
@@ -101,12 +98,10 @@ export function OverviewPage({
   const [error, setError] = useState<string | null>(null);
 
   const setRange = (next: Exclude<RangePreset, "custom">) => {
-    setRangeState(next);
-    try {
-      localStorage.setItem("dm_range", next);
-    } catch {
-      /* ignore */
-    }
+    onUpdateScope({ range: next, customFrom: null, customTo: null, liveEnd: false });
+  };
+  const setToolsSel = (tools: string[]) => {
+    onUpdateScope({ tools });
   };
 
   const activeDevices = useMemo(() => resolveActiveDevices(device, meta), [device, meta]);
@@ -114,12 +109,18 @@ export function OverviewPage({
   const localSessions = activeDevices.includes("local") ? meta?.sessions : undefined;
   const sessionLabel = multiDevice ? "本机会话" : "会话";
   const effectiveTool = toolsSel.length > 0 ? toolsSel.join(",") : undefined;
+  const customFrom = range === "custom" ? queryScope.customFrom ?? undefined : undefined;
+  const customTo =
+    range === "custom" && !queryScope.liveEnd ? queryScope.customTo ?? undefined : undefined;
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    fetchUsageQuery({ range, tool: effectiveTool, device }, controller.signal)
+    fetchUsageQuery(
+      { range, from: customFrom, to: customTo, tool: effectiveTool, device },
+      controller.signal,
+    )
       .then((res) => {
         if (!controller.signal.aborted) {
           setData(res);
@@ -134,12 +135,15 @@ export function OverviewPage({
         }
       });
     return () => controller.abort();
-  }, [range, effectiveTool, device, toolsSel.length, revision]);
+  }, [range, customFrom, customTo, effectiveTool, device, toolsSel.length, revision]);
 
   useEffect(() => {
     if (toolsSel.length === 0) return undefined;
     const controller = new AbortController();
-    fetchUsageQuery({ range, tool: undefined, device }, controller.signal)
+    fetchUsageQuery(
+      { range, from: customFrom, to: customTo, tool: undefined, device },
+      controller.signal,
+    )
       .then((res) => {
         if (!controller.signal.aborted) setFacetTools(res.tools);
       })
@@ -147,7 +151,7 @@ export function OverviewPage({
         /* ignore */
       });
     return () => controller.abort();
-  }, [range, toolsSel.length, device, revision]);
+  }, [range, customFrom, customTo, toolsSel.length, device, revision]);
 
   const toolOptions = useMemo(() => {
     const byId = new Map(facetTools.map((r) => [r.tool, r]));
@@ -250,9 +254,27 @@ export function OverviewPage({
             options={toolOptions}
           />
           {devicePicker}
-          <SegmentedTabs value={range} onChange={setRange} options={RANGE_OPTIONS} />
+          <SegmentedTabs
+            value={range === "custom" ? ("today" as Exclude<RangePreset, "custom">) : range}
+            onChange={setRange}
+            options={RANGE_OPTIONS}
+          />
+          {range === "custom" ? (
+            <span className="rounded-md border border-primary/40 bg-accent px-2 py-1 text-[11px] font-medium text-accent-foreground">
+              自定义区间
+            </span>
+          ) : null}
         </div>
-        <SegmentedTabs value={metric} onChange={setMetric} options={METRIC_OPTIONS} />
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onCopyFilterLink}
+            className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            {linkCopied ? "已复制链接" : "复制筛选链接"}
+          </button>
+          <SegmentedTabs value={metric} onChange={setMetric} options={METRIC_OPTIONS} />
+        </div>
       </div>
 
       {data?.coverage?.status === "aggregate_only" ||

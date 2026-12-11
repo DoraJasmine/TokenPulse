@@ -12,8 +12,22 @@ const EXT_TABS: { value: ExtTab; label: string }[] = [
   { value: "skills", label: "Skills 技能" },
 ];
 
-export function ExtensionsPage() {
-  const [tab, setTab] = useState<ExtTab>("mcp");
+interface ExtensionsPageProps {
+  initialSection?: ExtTab;
+  onSectionChange?: (section: ExtTab) => void;
+}
+
+export function ExtensionsPage({ initialSection = "mcp", onSectionChange }: ExtensionsPageProps) {
+  const [tab, setTabState] = useState<ExtTab>(initialSection);
+
+  useEffect(() => {
+    setTabState(initialSection);
+  }, [initialSection]);
+
+  const setTab = (next: ExtTab) => {
+    setTabState(next);
+    onSectionChange?.(next);
+  };
   const [search, setSearch] = useState("");
   const [data, setData] = useState<ExtensionsInventory | null>(null);
   const [loading, setLoading] = useState(true);

@@ -1,0 +1,225 @@
+import type { AppTab, RangePreset } from "../types";
+import type { SessionDetailTarget } from "../components/SessionDetailView";
+
+export type ExtensionsSection = "mcp" | "skills";
+export type SettingsSection = "general" | "sync";
+
+export interface AppRoute {
+  tab: AppTab;
+  sessionDetail: SessionDetailTarget | null;
+  extensionsSection?: ExtensionsSection;
+  settingsSection?: SettingsSection;
+}
+
+export interface SharedQueryScope {
+  range: RangePreset;
+  customFrom: number | null;
+  customTo: number | null;
+  liveEnd: boolean;
+  tools: string[];
+  devices: string[];
+}
+
+export const SCOPE_STORAGE_KEY = "dm_query_scope";
+const VALID_PRESETS: ReadonlySet<string> = new Set([
+  "today",
+  "24h",
+  "7d",
+  "14d",
+  "30d",
+  "all",
+  "custom",
+]);
+
+export function defaultQueryScope(): SharedQueryScope {
+  let range: RangePreset = "today";
+  try {
+    const raw = localStorage.getItem(SCOPE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SharedQueryScope>;
+      if (parsed.range && VALID_PRESETS.has(parsed.range)) {
+        return {
+          range: parsed.range as RangePreset,
+          customFrom: typeof parsed.customFrom === "number" ? parsed.customFrom : null,
+          customTo: typeof parsed.customTo === "number" ? parsed.customTo : null,
+          liveEnd: Boolean(parsed.liveEnd),
+          tools: Array.isArray(parsed.tools)
+            ? parsed.tools.filter((v): v is string => typeof v === "string" && v.length > 0)
+            : [],
+          devices: Array.isArray(parsed.devices)
+            ? parsed.devices.filter((v): v is string => typeof v === "string" && v.length > 0)
+            : [],
+        };
+      }
+    }
+    const legacyRange = localStorage.getItem("dm_range");
+    if (legacyRange && VALID_PRESETS.has(legacyRange) && legacyRange !== "custom") {
+      range = legacyRange as RangePreset;
+    }
+  } catch {
+    /* ignore */
+  }
+  return {
+    range,
+    customFrom: null,
+    customTo: null,
+    liveEnd: false,
+    tools: [],
+    devices: [],
+  };
+}
+
+export function saveQueryScope(scope: SharedQueryScope): void {
+  try {
+    localStorage.setItem(SCOPE_STORAGE_KEY, JSON.stringify(scope));
+    if (scope.range !== "custom") {
+      localStorage.setItem("dm_range", scope.range);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+export function parseRouteAndScope(
+  pathname: string,
+  search: string,
+  fallbackScope: SharedQueryScope,
+): { route: AppRoute; scope: SharedQueryScope; day: string | null } {
+  const sp = new URLSearchParams(search);
+  let route: AppRoute = { tab: "overview", sessionDetail: null };
+
+  const detailMatch = pathname.match(/^\/sessions\/([^/]+)\/([^/]+)$/);
+  if (detailMatch) {
+    route = {
+      tab: "sessions",
+      sessionDetail: {
+        tool: decodeURIComponent(detailMatch[1]),
+        sessionId: decodeURIComponent(detailMatch[2]),
+        sessionScope: sp.get("scope") || undefined,
+      },
+    };
+  } else if (pathname === "/usage") {
+    route = { tab: "insights", sessionDetail: null };
+  } else if (pathname === "/quota") {
+    route = { tab: "quota", sessionDetail: null };
+  } else if (pathname === "/sessions") {
+    route = { tab: "sessions", sessionDetail: null };
+  } else if (pathname === "/mcp" || pathname === "/tools") {
+    route = { tab: "extensions", sessionDetail: null, extensionsSection: "mcp" };
+  } else if (pathname === "/skills") {
+    route = { tab: "extensions", sessionDetail: null, extensionsSection: "skills" };
+  } else if (pathname === "/extensions") {
+    const sec = sp.get("section") === "skills" ? "skills" : "mcp";
+    route = { tab: "extensions", sessionDetail: null, extensionsSection: sec };
+  } else if (pathname === "/sync") {
+    route = { tab: "settings", sessionDetail: null, settingsSection: "sync" };
+  } else if (pathname === "/settings") {
+    const sec = sp.get("section") === "sync" ? "sync" : "general";
+    route = { tab: "settings", sessionDetail: null, settingsSection: sec };
+  }
+
+  const scope: SharedQueryScope = { ...fallbackScope };
+  const rangeParam = sp.get("range");
+  const fromParam = sp.get("from");
+  const toParam = sp.get("to");
+  if (fromParam && Number.isFinite(Number(fromParam))) {
+    scope.range = "custom";
+    scope.customFrom = Number(fromParam);
+    scope.customTo = toParam && Number.isFinite(Number(toParam)) ? Number(toParam) : null;
+    scope.liveEnd = scope.customTo == null;
+  } else if (rangeParam && VALID_PRESETS.has(rangeParam) && rangeParam !== "custom") {
+    scope.range = rangeParam as RangePreset;
+    scope.customFrom = null;
+    scope.customTo = null;
+    scope.liveEnd = false;
+  }
+
+  const toolParam = sp.get("tool");
+  if (toolParam != null) {
+    scope.tools =
+      toolParam === "all"
+        ? []
+        : toolParam
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+  }
+  const deviceParam = sp.get("device");
+  if (deviceParam != null) {
+    scope.devices =
+      deviceParam === "all"
+        ? []
+        : deviceParam
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+  }
+
+  const dayParam = sp.get("day");
+  const day = dayParam && /^\d{4}-\d{2}-\d{2}$/.test(dayParam) ? dayParam : null;
+  return { route, scope, day };
+}
+
+/** Serialize route + non-secret query scope into a clean browser path + search string. */
+export function serializeRouteUrl(
+  route: AppRoute,
+  scope: SharedQueryScope,
+  extras?: { day?: string | null; includeScope?: boolean },
+): string {
+  const sp = new URLSearchParams();
+  let path = "/";
+  if (route.tab === "sessions" && route.sessionDetail) {
+    path = `/sessions/${encodeURIComponent(route.sessionDetail.tool)}/${encodeURIComponent(
+      route.sessionDetail.sessionId,
+    )}`;
+    if (route.sessionDetail.sessionScope) {
+      sp.set("scope", route.sessionDetail.sessionScope);
+    }
+  } else {
+    switch (route.tab) {
+      case "insights":
+        path = "/usage";
+        break;
+      case "quota":
+        path = "/quota";
+        break;
+      case "sessions":
+        path = "/sessions";
+        break;
+      case "extensions":
+        path = "/extensions";
+        if (route.extensionsSection && route.extensionsSection !== "mcp") {
+          sp.set("section", route.extensionsSection);
+        }
+        break;
+      case "settings":
+        path = "/settings";
+        if (route.settingsSection === "sync") {
+          sp.set("section", "sync");
+        }
+        break;
+      default:
+        path = "/";
+        break;
+    }
+  }
+
+  const shouldIncludeScope =
+    extras?.includeScope ?? (route.tab === "overview" || route.tab === "insights");
+  if (shouldIncludeScope) {
+    if (scope.range === "custom" && scope.customFrom != null) {
+      sp.set("from", String(Math.floor(scope.customFrom)));
+      if (!scope.liveEnd && scope.customTo != null) {
+        sp.set("to", String(Math.floor(scope.customTo)));
+      }
+    } else if (scope.range !== "today") {
+      sp.set("range", scope.range);
+    }
+    if (scope.tools.length > 0) sp.set("tool", scope.tools.join(","));
+    if (scope.devices.length > 0) sp.set("device", scope.devices.join(","));
+    if (extras?.day) sp.set("day", extras.day);
+  }
+
+  const qs = sp.toString();
+  return qs ? `${path}?${qs}` : path;
+}

@@ -45,6 +45,8 @@ import {
   IconFolder,
 } from "../components/Icons";
 
+import type { SharedQueryScope } from "../lib/routing";
+
 interface InsightsPageProps {
   meta: UsageMeta | null;
   currency: Currency;
@@ -52,6 +54,10 @@ interface InsightsPageProps {
   revision: string;
   device?: string;
   devicePicker: ReactNode;
+  queryScope: SharedQueryScope;
+  onUpdateScope: (patch: Partial<SharedQueryScope>) => void;
+  onCopyFilterLink: () => void;
+  linkCopied: boolean;
   initialDay: string | null;
   initialDrilldown: Partial<UsageFilterParams> | null;
   onClearInitialDay: () => void;
@@ -87,6 +93,10 @@ export function InsightsPage({
   revision,
   device,
   devicePicker,
+  queryScope,
+  onUpdateScope,
+  onCopyFilterLink,
+  linkCopied,
   initialDay,
   initialDrilldown,
   onClearInitialDay,
@@ -94,18 +104,12 @@ export function InsightsPage({
   onUiSettingsChanged,
   onOpenQuota,
 }: InsightsPageProps) {
-  const [range, setRangeState] = useState<RangePreset>(() => {
-    try {
-      const saved = localStorage.getItem("dm_range");
-      if (saved && RANGE_OPTIONS.some((o) => o.value === saved)) return saved as RangePreset;
-    } catch {
-      /* ignore */
-    }
-    return "today";
-  });
-  const [customFrom, setCustomFrom] = useState<number | null>(null);
-  const [customTo, setCustomTo] = useState<number | null>(null);
-  const [liveEnd, setLiveEnd] = useState(false);
+  const range = queryScope.range;
+  const customFrom = queryScope.customFrom;
+  const customTo = queryScope.customTo;
+  const liveEnd = queryScope.liveEnd;
+  const toolsSel = queryScope.tools;
+  const setToolsSel = (tools: string[]) => onUpdateScope({ tools });
 
   const [selectedDay, setSelectedDay] = useState<string | null>(initialDay);
   const [selectedBucket, setSelectedBucket] = useState<{
@@ -114,7 +118,6 @@ export function InsightsPage({
     label: string;
   } | null>(null);
   const [focusLogsSignal, setFocusLogsSignal] = useState(0);
-  const [toolsSel, setToolsSel] = useState<string[]>([]);
   const [workspacesSel, setWorkspacesSel] = useState<string[]>([]);
   const [modelsSel, setModelsSel] = useState<string[]>([]);
   const [sessionFilter, setSessionFilter] = useState<{
@@ -157,21 +160,29 @@ export function InsightsPage({
 
   useEffect(() => {
     if (!initialDrilldown) return;
+    const scopePatch: Partial<SharedQueryScope> = {};
     if (initialDrilldown.range && initialDrilldown.range !== "custom") {
-      setRangeState(initialDrilldown.range);
-      setCustomFrom(null);
-      setCustomTo(null);
-      setLiveEnd(false);
+      scopePatch.range = initialDrilldown.range;
+      scopePatch.customFrom = null;
+      scopePatch.customTo = null;
+      scopePatch.liveEnd = false;
     }
     if (initialDrilldown.from != null) {
-      setRangeState("custom");
-      setCustomFrom(initialDrilldown.from);
-      setCustomTo(initialDrilldown.to ?? null);
-      setLiveEnd(initialDrilldown.to == null);
+      scopePatch.range = "custom";
+      scopePatch.customFrom = initialDrilldown.from;
+      scopePatch.customTo = initialDrilldown.to ?? null;
+      scopePatch.liveEnd = initialDrilldown.to == null;
+    }
+    if (initialDrilldown.tool !== undefined) {
+      scopePatch.tools = initialDrilldown.tool
+        ? initialDrilldown.tool.split(",").filter(Boolean)
+        : [];
+    }
+    if (Object.keys(scopePatch).length > 0) {
+      onUpdateScope(scopePatch);
     }
     setSelectedDay(initialDrilldown.day ?? null);
     setSelectedBucket(null);
-    setToolsSel(initialDrilldown.tool ? initialDrilldown.tool.split(",").filter(Boolean) : []);
     setWorkspacesSel(
       initialDrilldown.workspace ? initialDrilldown.workspace.split(",").filter(Boolean) : [],
     );
@@ -183,25 +194,22 @@ export function InsightsPage({
     );
     setFocusLogsSignal((n) => n + 1);
     onClearDrilldown();
-  }, [initialDrilldown, onClearDrilldown]);
+  }, [initialDrilldown, onClearDrilldown, onUpdateScope]);
 
   const setRange = (next: Exclude<RangePreset, "custom">) => {
-    setRangeState(next);
+    onUpdateScope({ range: next, customFrom: null, customTo: null, liveEnd: false });
     setSelectedDay(null);
     setSelectedBucket(null);
     onClearInitialDay();
-    try {
-      localStorage.setItem("dm_range", next);
-    } catch {
-      /* ignore */
-    }
   };
 
   const handleApplyCustom = (bounds: CustomRangeBounds) => {
-    setRangeState("custom");
-    setCustomFrom(bounds.from);
-    setCustomTo(bounds.to);
-    setLiveEnd(bounds.liveEnd);
+    onUpdateScope({
+      range: "custom",
+      customFrom: bounds.from,
+      customTo: bounds.to,
+      liveEnd: bounds.liveEnd,
+    });
     setSelectedDay(null);
     setSelectedBucket(null);
     onClearInitialDay();
@@ -633,6 +641,14 @@ export function InsightsPage({
         ) : null}
 
         <div className="flex-1" />
+
+        <button
+          type="button"
+          onClick={onCopyFilterLink}
+          className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        >
+          {linkCopied ? "已复制链接" : "复制筛选链接"}
+        </button>
 
         <button
           type="button"

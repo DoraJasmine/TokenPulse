@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AppTab, Currency, EventConnectionState, ThemeMode, UsageMeta } from "../types";
 import { fmtRelativeIso } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 import { ProviderMark } from "./ProviderMark";
 import {
   BrandMark,
@@ -10,6 +11,7 @@ import {
   IconMoon,
   IconOverview,
   IconRefresh,
+  IconSearch,
   IconSessions,
   IconSettings,
   IconSun,
@@ -27,24 +29,8 @@ interface ShellHeaderProps {
   meta: UsageMeta | null;
   refreshing: boolean;
   onRefresh: () => void;
+  onOpenCommandPalette: () => void;
 }
-
-const NAV_ITEMS: { id: AppTab; label: string; icon: typeof IconOverview }[] = [
-  { id: "overview", label: "总览", icon: IconOverview },
-  { id: "insights", label: "洞察", icon: IconInsights },
-  { id: "quota", label: "额度", icon: IconMonitor },
-  { id: "sessions", label: "会话", icon: IconSessions },
-  { id: "extensions", label: "扩展", icon: IconBlocks },
-  { id: "settings", label: "设置", icon: IconSettings },
-];
-
-const STATUS_BADGE: Record<string, { label: string; dot: string }> = {
-  ready: { label: "就绪", dot: "bg-success" },
-  "read-only": { label: "只读", dot: "bg-primary" },
-  unavailable: { label: "未安装", dot: "bg-muted-foreground/40" },
-  pending: { label: "待扫描", dot: "bg-warning" },
-  error: { label: "异常", dot: "bg-destructive" },
-};
 
 export function ShellHeader({
   activeTab,
@@ -58,7 +44,9 @@ export function ShellHeader({
   meta,
   refreshing,
   onRefresh,
+  onOpenCommandPalette,
 }: ShellHeaderProps) {
+  const { lang, toggleLang, t } = useI18n();
   const [statusOpen, setStatusOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
 
@@ -69,9 +57,33 @@ export function ShellHeader({
         setStatusOpen(false);
       }
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setStatusOpen(false);
+    };
     document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [statusOpen]);
+
+  const navItems: { id: AppTab; label: string; icon: typeof IconOverview }[] = [
+    { id: "overview", label: t("nav_overview"), icon: IconOverview },
+    { id: "insights", label: t("nav_insights"), icon: IconInsights },
+    { id: "quota", label: t("nav_quota"), icon: IconMonitor },
+    { id: "sessions", label: t("nav_sessions"), icon: IconSessions },
+    { id: "extensions", label: t("nav_extensions"), icon: IconBlocks },
+    { id: "settings", label: t("nav_settings"), icon: IconSettings },
+  ];
+
+  const statusBadge: Record<string, { label: string; dot: string }> = {
+    ready: { label: t("status_ready"), dot: "bg-success" },
+    "read-only": { label: t("status_readonly"), dot: "bg-primary" },
+    unavailable: { label: t("status_unavailable"), dot: "bg-muted-foreground/40" },
+    pending: { label: t("status_pending"), dot: "bg-warning" },
+    error: { label: t("status_error"), dot: "bg-destructive" },
+  };
 
   const errorTools = (meta?.tools ?? []).filter((tool) => tool.status === "error");
   const liveDotClass =
@@ -82,7 +94,11 @@ export function ShellHeader({
         : "bg-warning";
 
   const themeTitle =
-    theme === "dark" ? "主题：暗色（点击切换亮色）" : theme === "light" ? "主题：亮色（点击跟随系统）" : "主题：跟随系统（点击切换暗色）";
+    theme === "dark"
+      ? t("cycle_theme")
+      : theme === "light"
+        ? t("cycle_theme")
+        : t("cycle_theme");
 
   return (
     <header className="sticky top-0 z-40 border-b border-border/70 bg-background/85 backdrop-blur-md">
@@ -91,17 +107,22 @@ export function ShellHeader({
           <div className="flex items-center gap-2.5">
             <BrandMark size={24} />
             <div className="flex items-baseline gap-1.5">
-              <span className="text-sm font-semibold tracking-tight text-foreground">DoraMonitor</span>
+              <span className="text-sm font-semibold tracking-tight text-foreground">
+                DoraMonitor
+              </span>
               {meta?.readOnly ? (
                 <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                  只读
+                  {t("readonly")}
                 </span>
               ) : null}
             </div>
           </div>
 
-          <nav aria-label="主导航" className="flex items-center gap-1 rounded-lg bg-secondary/70 p-0.5">
-            {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+          <nav
+            aria-label="Main navigation"
+            className="flex flex-wrap items-center gap-1 rounded-lg bg-secondary/70 p-0.5"
+          >
+            {navItems.map(({ id, label, icon: Icon }) => {
               const active = activeTab === id;
               return (
                 <button
@@ -123,50 +144,133 @@ export function ShellHeader({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {/* Live service status pill + popover */}
+          {/* Command Palette trigger (Ctrl+K / Cmd+K) */}
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            title={`${t("command_palette")} (Ctrl+K)`}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-card/80 px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            <IconSearch size={13} />
+            <span className="hidden md:inline">{t("command_palette")}</span>
+            <kbd className="hidden rounded border border-border/80 bg-secondary/70 px-1 py-0.5 font-mono text-[10px] md:inline">
+              ⌘K
+            </kbd>
+          </button>
+
+          {/* Live service & per-device tool status pill + popover */}
           <div ref={popoverRef} className="relative">
             <button
               type="button"
+              aria-expanded={statusOpen}
               onClick={() => setStatusOpen((prev) => !prev)}
               className="inline-flex h-8 items-center gap-2 rounded-md border border-border/80 bg-card/80 px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-              title="查看本地服务与 8 工具采集状态"
+              title={t("devices_and_sources")}
             >
               <span className={`h-2 w-2 rounded-full ${liveDotClass}`} />
               <span className="hidden sm:inline">
                 {errorTools.length > 0
-                  ? `${errorTools.length} 个来源异常`
+                  ? `${errorTools.length} ${t("sources_error_suffix")}`
                   : eventState === "connected"
-                    ? `实时 · ${fmtRelativeIso(meta?.scannedAt)}`
+                    ? `${t("live")} · ${fmtRelativeIso(meta?.scannedAt)}`
                     : eventState === "reconnecting"
-                      ? "重连中"
-                      : "连接中"}
+                      ? t("reconnecting")
+                      : t("connecting")}
               </span>
             </button>
 
             {statusOpen ? (
-              <div className="absolute right-0 top-10 z-50 w-80 rounded-lg border border-border bg-card p-3.5 text-xs shadow-panel">
-                <div className="mb-2.5 flex items-center justify-between">
-                  <span className="font-semibold text-foreground">本地服务状态</span>
-                  <span className="num text-[11px] text-muted-foreground">
-                    {health.status === "ready" ? `PID ${health.pid}` : health.status}
-                  </span>
+              <div className="absolute right-0 top-10 z-50 w-88 max-w-[92vw] rounded-lg border border-border bg-card p-3.5 text-xs shadow-panel">
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <span className="font-semibold text-foreground">{t("service_status")}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="num text-[11px] text-muted-foreground">
+                      {health.status === "ready" ? `PID ${health.pid}` : health.status}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={refreshing || Boolean(meta?.readOnly)}
+                      onClick={onRefresh}
+                      className="inline-flex items-center gap-1 rounded border border-border/80 bg-secondary/50 px-2 py-0.5 text-[11px] text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
+                    >
+                      <IconRefresh size={11} className={refreshing ? "animate-spin text-primary" : ""} />
+                      <span>{refreshing ? t("rescanning") : t("rescan_now")}</span>
+                    </button>
+                  </div>
                 </div>
+
                 <dl className="mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-md bg-secondary/50 p-2.5 text-[11px]">
-                  <dt className="text-muted-foreground">服务地址</dt>
-                  <dd className="truncate text-right font-mono text-foreground">{window.location.origin}</dd>
-                  <dt className="text-muted-foreground">实时通道</dt>
-                  <dd className="text-right text-foreground">
-                    {eventState === "connected" ? "SSE 已连接" : eventState === "reconnecting" ? "重连中" : "连接中"}
+                  <dt className="text-muted-foreground">{t("service_url")}</dt>
+                  <dd className="truncate text-right font-mono text-foreground">
+                    {window.location.origin}
                   </dd>
-                  <dt className="text-muted-foreground">最近扫描</dt>
+                  <dt className="text-muted-foreground">{t("live_channel")}</dt>
+                  <dd className="text-right text-foreground">
+                    {eventState === "connected"
+                      ? t("sse_connected")
+                      : eventState === "reconnecting"
+                        ? t("reconnecting")
+                        : t("connecting")}
+                  </dd>
+                  <dt className="text-muted-foreground">{t("last_scan")}</dt>
                   <dd className="text-right text-foreground">{fmtRelativeIso(meta?.scannedAt)}</dd>
-                  <dt className="text-muted-foreground">参考汇率</dt>
-                  <dd className="num text-right text-foreground">1 USD = {(meta?.fxRate ?? 6.67).toFixed(2)} CNY</dd>
+                  <dt className="text-muted-foreground">{t("fx_rate")}</dt>
+                  <dd className="num text-right text-foreground">
+                    1 USD = {(meta?.fxRate ?? 6.67).toFixed(2)} CNY
+                  </dd>
                 </dl>
-                <div className="mb-1.5 text-[11px] font-medium text-muted-foreground">数据源状态</div>
+
+                {/* Per-device status */}
+                {(meta?.devices?.length ?? 0) > 0 ? (
+                  <div className="mb-3">
+                    <div className="mb-1.5 text-[11px] font-medium text-muted-foreground">
+                      {t("devices_and_sources")}
+                    </div>
+                    <div className="space-y-1 rounded-md border border-border/60 bg-secondary/25 p-2">
+                      {(meta?.devices ?? []).map((dev) => {
+                        const kindLabel =
+                          dev.kind === "wsl"
+                            ? t("device_wsl")
+                            : dev.kind === "peer"
+                              ? t("device_peer")
+                              : t("device_local");
+                        const avail = dev.available !== false;
+                        return (
+                          <div
+                            key={dev.id}
+                            className="flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                  avail ? "bg-success" : "bg-muted-foreground/45"
+                                }`}
+                              />
+                              <span className="truncate font-medium text-foreground">
+                                {dev.id === "local" ? t("device_local") : dev.label}
+                              </span>
+                              <span className="rounded bg-secondary px-1 py-0.2 text-[9px] text-muted-foreground">
+                                {kindLabel}
+                              </span>
+                            </div>
+                            <span className="shrink-0 text-[10px] text-muted-foreground">
+                              {dev.coveredSources && dev.coveredSources.length > 0
+                                ? `${t("covered_by_sync")} (${dev.coveredSources.length})`
+                                : avail
+                                  ? t("device_available")
+                                  : t("device_offline")}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* 8-tool source installation status */}
                 <div className="space-y-1">
                   {(meta?.tools ?? []).map((source) => {
-                    const badge = STATUS_BADGE[source.status] ?? STATUS_BADGE.pending!;
+                    const badge = statusBadge[source.status] ?? statusBadge.pending!;
                     return (
                       <div key={source.id} className="flex items-center justify-between py-0.5">
                         <div className="flex items-center gap-2">
@@ -175,7 +279,9 @@ export function ShellHeader({
                         </div>
                         <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
                           {typeof source.sessions === "number" && source.sessions > 0 ? (
-                            <span className="num">{source.sessions} 会话</span>
+                            <span className="num">
+                              {source.sessions} {t("sessions_unit")}
+                            </span>
                           ) : null}
                           <span className="inline-flex items-center gap-1">
                             <span className={`h-1.5 w-1.5 rounded-full ${badge.dot}`} />
@@ -186,6 +292,12 @@ export function ShellHeader({
                     );
                   })}
                 </div>
+
+                {/* Explicit update channel notice */}
+                <div className="mt-3 rounded-md border border-border/60 bg-secondary/30 p-2 text-[10px] leading-relaxed text-muted-foreground">
+                  <div className="font-medium text-foreground">{t("update_channel_title")}</div>
+                  <p className="mt-0.5">{t("update_channel_unavailable")}</p>
+                </div>
               </div>
             ) : null}
           </div>
@@ -194,7 +306,7 @@ export function ShellHeader({
             type="button"
             onClick={onRefresh}
             disabled={refreshing || Boolean(meta?.readOnly)}
-            title="立即扫描本地用量日志"
+            title={t("rescan_now")}
             className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border/80 bg-card/80 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
           >
             <IconRefresh size={14} className={refreshing ? "animate-spin text-primary" : ""} />
@@ -203,10 +315,19 @@ export function ShellHeader({
           <button
             type="button"
             onClick={onToggleCurrency}
-            title="切换显示币种（CNY / USD）"
+            title={t("switch_currency")}
             className="inline-flex h-8 items-center rounded-md border border-border/80 bg-card/80 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             {currency === "CNY" ? "¥ CNY" : "$ USD"}
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleLang}
+            title={t("switch_lang")}
+            className="inline-flex h-8 items-center rounded-md border border-border/80 bg-card/80 px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            {lang === "zh-CN" ? "中" : "EN"}
           </button>
 
           <button
@@ -215,7 +336,13 @@ export function ShellHeader({
             title={themeTitle}
             className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border/80 bg-card/80 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
-            {theme === "light" ? <IconSun size={14} /> : theme === "dark" ? <IconMoon size={14} /> : <IconMonitor size={14} />}
+            {theme === "light" ? (
+              <IconSun size={14} />
+            ) : theme === "dark" ? (
+              <IconMoon size={14} />
+            ) : (
+              <IconMonitor size={14} />
+            )}
           </button>
         </div>
       </div>

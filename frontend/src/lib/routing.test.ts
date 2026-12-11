@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  defaultQueryScope,
+  parseRouteAndScope,
+  serializeRouteUrl,
+  type SharedQueryScope,
+} from "./routing.ts";
+
+const BASE_SCOPE: SharedQueryScope = {
+  range: "today",
+  customFrom: null,
+  customTo: null,
+  liveEnd: false,
+  tools: [],
+  devices: [],
+};
+
+test("defaultQueryScope defaults to today without localStorage", () => {
+  const scope = defaultQueryScope();
+  assert.equal(scope.range, "today");
+  assert.deepEqual(scope.tools, []);
+  assert.deepEqual(scope.devices, []);
+});
+
+test("legacy URLs map to modern routes cleanly", () => {
+  assert.deepEqual(parseRouteAndScope("/mcp", "", BASE_SCOPE).route, {
+    tab: "extensions",
+    sessionDetail: null,
+    extensionsSection: "mcp",
+  });
+  assert.deepEqual(parseRouteAndScope("/skills", "", BASE_SCOPE).route, {
+    tab: "extensions",
+    sessionDetail: null,
+    extensionsSection: "skills",
+  });
+  assert.deepEqual(parseRouteAndScope("/tools", "", BASE_SCOPE).route, {
+    tab: "extensions",
+    sessionDetail: null,
+    extensionsSection: "mcp",
+  });
+  assert.deepEqual(parseRouteAndScope("/sync", "", BASE_SCOPE).route, {
+    tab: "settings",
+    sessionDetail: null,
+    settingsSection: "sync",
+  });
+  assert.equal(parseRouteAndScope("/usage", "", BASE_SCOPE).route.tab, "insights");
+  assert.equal(parseRouteAndScope("/quota", "", BASE_SCOPE).route.tab, "quota");
+});
+
+test("session detail deep link preserves tool, id, and scope", () => {
+  const parsed = parseRouteAndScope(
+    "/sessions/kimi-code/session_abc12345",
+    "?scope=616263",
+    BASE_SCOPE,
+  );
+  assert.deepEqual(parsed.route, {
+    tab: "sessions",
+    sessionDetail: {
+      tool: "kimi-code",
+      sessionId: "session_abc12345",
+      sessionScope: "616263",
+    },
+  });
+  assert.equal(
+    serializeRouteUrl(parsed.route, BASE_SCOPE),
+    "/sessions/kimi-code/session_abc12345?scope=616263",
+  );
+});
+
+test("shared QueryScope round-trips non-secret filters through URL", () => {
+  const parsed = parseRouteAndScope(
+    "/usage",
+    "?range=30d&tool=codex,claude-code&device=local,peer:abc&day=2026-04-10",
+    BASE_SCOPE,
+  );
+  assert.equal(parsed.route.tab, "insights");
+  assert.equal(parsed.scope.range, "30d");
+  assert.deepEqual(parsed.scope.tools, ["codex", "claude-code"]);
+  assert.deepEqual(parsed.scope.devices, ["local", "peer:abc"]);
+  assert.equal(parsed.day, "2026-04-10");
+
+  const serialized = serializeRouteUrl(parsed.route, parsed.scope, { day: parsed.day });
+  assert.equal(
+    serialized,
+    "/usage?range=30d&tool=codex%2Cclaude-code&device=local%2Cpeer%3Aabc&day=2026-04-10",
+  );
+});
+
+test("custom range bounds round-trip without leaking secrets", () => {
+  const parsed = parseRouteAndScope("/usage", "?from=1700000000000&to=1700086400000", BASE_SCOPE);
+  assert.equal(parsed.scope.range, "custom");
+  assert.equal(parsed.scope.customFrom, 1700000000000);
+  assert.equal(parsed.scope.customTo, 1700086400000);
+  assert.equal(parsed.scope.liveEnd, false);
+  assert.equal(
+    serializeRouteUrl(parsed.route, parsed.scope),
+    "/usage?from=1700000000000&to=1700086400000",
+  );
+});

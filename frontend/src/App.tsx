@@ -6,74 +6,26 @@ import {
   useLiveEvents,
   useTheme,
 } from "./lib/api";
+import { useI18n } from "./lib/i18n";
+import {
+  defaultQueryScope,
+  parseRouteAndScope,
+  saveQueryScope,
+  serializeRouteUrl,
+  type AppRoute,
+  type SharedQueryScope,
+} from "./lib/routing";
 import { ShellHeader } from "./components/ShellHeader";
 import { FilterDropdown } from "./components/FilterDropdown";
+import { CommandPalette } from "./components/CommandPalette";
 import { OverviewPage } from "./pages/OverviewPage";
 import { InsightsPage } from "./pages/InsightsPage";
 import { SessionsPage } from "./pages/SessionsPage";
 import { ExtensionsPage } from "./pages/ExtensionsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { QuotaPage } from "./pages/QuotaPage";
-import type { SessionDetailTarget } from "./components/SessionDetailView";
 
 const CURRENCY_STORAGE = "dm_currency";
-
-interface ParsedLocation {
-  tab: AppTab;
-  sessionDetail: SessionDetailTarget | null;
-}
-
-function parseBrowserLocation(): ParsedLocation {
-  const pathname = window.location.pathname || "/";
-  const detailMatch = pathname.match(/^\/sessions\/([^/]+)\/([^/]+)$/);
-  if (detailMatch) {
-    const sp = new URLSearchParams(window.location.search);
-    return {
-      tab: "sessions",
-      sessionDetail: {
-        tool: decodeURIComponent(detailMatch[1]),
-        sessionId: decodeURIComponent(detailMatch[2]),
-        sessionScope: sp.get("scope") || undefined,
-      },
-    };
-  }
-  if (pathname === "/usage") return { tab: "insights", sessionDetail: null };
-  if (pathname === "/quota") return { tab: "quota", sessionDetail: null };
-  if (pathname === "/sessions") return { tab: "sessions", sessionDetail: null };
-  if (
-    pathname === "/extensions" ||
-    pathname === "/mcp" ||
-    pathname === "/skills" ||
-    pathname === "/tools"
-  ) {
-    return { tab: "extensions", sessionDetail: null };
-  }
-  if (pathname === "/settings" || pathname === "/sync") {
-    return { tab: "settings", sessionDetail: null };
-  }
-  return { tab: "overview", sessionDetail: null };
-}
-
-function tabToPath(tab: AppTab, detail: SessionDetailTarget | null): string {
-  if (tab === "sessions" && detail) {
-    const base = `/sessions/${encodeURIComponent(detail.tool)}/${encodeURIComponent(detail.sessionId)}`;
-    return detail.sessionScope ? `${base}?scope=${encodeURIComponent(detail.sessionScope)}` : base;
-  }
-  switch (tab) {
-    case "insights":
-      return "/usage";
-    case "quota":
-      return "/quota";
-    case "sessions":
-      return "/sessions";
-    case "extensions":
-      return "/extensions";
-    case "settings":
-      return "/settings";
-    default:
-      return "/";
-  }
-}
 
 function readInitialCurrency(): Currency {
   try {
@@ -86,11 +38,19 @@ function readInitialCurrency(): Currency {
 }
 
 export function App() {
-  const initialLoc = parseBrowserLocation();
-  const [activeTab, setActiveTab] = useState<AppTab>(initialLoc.tab);
-  const [sessionDetail, setSessionDetail] = useState<SessionDetailTarget | null>(
-    initialLoc.sessionDetail,
-  );
+  const { toggleLang, t } = useI18n();
+  const initialStateRef = useRef<ReturnType<typeof parseRouteAndScope> | null>(null);
+  if (!initialStateRef.current) {
+    initialStateRef.current = parseRouteAndScope(
+      window.location.pathname,
+      window.location.search,
+      defaultQueryScope(),
+    );
+  }
+  const initial = initialStateRef.current;
+
+  const [route, setRoute] = useState<AppRoute>(initial.route);
+  const [queryScope, setQueryScope] = useState<SharedQueryScope>(initial.scope);
   const [currency, setCurrency] = useState<Currency>(readInitialCurrency);
   const { theme, cycleTheme } = useTheme();
   const { health, eventState, revision } = useLiveEvents();
@@ -99,29 +59,40 @@ export function App() {
   const [metaError, setMetaError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [pricingTick, setPricingTick] = useState(0);
-  const [devices, setDevices] = useState<string[]>([]);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
   const refreshTimerRef = useRef<number | null>(null);
 
-  const [insightsDay, setInsightsDay] = useState<string | null>(null);
+  const [insightsDay, setInsightsDay] = useState<string | null>(initial.day);
   const [insightsDrilldown, setInsightsDrilldown] = useState<Partial<UsageFilterParams> | null>(
     null,
   );
 
+  const updateQueryScope = useCallback((patch: Partial<SharedQueryScope>) => {
+    setQueryScope((prev) => {
+      const next = { ...prev, ...patch };
+      saveQueryScope(next);
+      return next;
+    });
+  }, []);
+
   const effectiveRevision = `${revision}#p${pricingTick}`;
   const deviceOptions = (meta?.devices ?? []).map(({ id, label }) => ({
     value: id,
-    label: id === "local" ? "本机" : label,
+    label: id === "local" ? t("device_local") : label,
   }));
   const hasPeers = deviceOptions.length > 1;
-  const visibleDevices = devices.filter((id) => deviceOptions.some((option) => option.value === id));
+  const visibleDevices = queryScope.devices.filter((id) =>
+    deviceOptions.some((option) => option.value === id),
+  );
   const device = hasPeers ? visibleDevices.join(",") || "all" : undefined;
   const devicePicker = hasPeers ? (
     <FilterDropdown
-      allLabel="全部设备"
-      ariaLabel="筛选设备"
+      allLabel={t("all_devices")}
+      ariaLabel={t("filter_devices")}
       triggerClassName="w-[168px]"
       value={visibleDevices}
-      onChange={setDevices}
+      onChange={(nextDevices) => updateQueryScope({ devices: nextDevices })}
       options={deviceOptions}
     />
   ) : null;
@@ -161,6 +132,18 @@ export function App() {
     };
   }, []);
 
+  // Global Ctrl+K / Cmd+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const toggleCurrency = useCallback(() => {
     setCurrency((prev) => {
       const next: Currency = prev === "CNY" ? "USD" : "CNY";
@@ -195,45 +178,82 @@ export function App() {
 
   const handleInspectRequests = useCallback((patch: Partial<UsageFilterParams>) => {
     setInsightsDrilldown(patch);
-    setActiveTab("insights");
+    setRoute({ tab: "insights", sessionDetail: null });
   }, []);
 
   const handleOpenInsightsDay = useCallback((date: string) => {
     setInsightsDay(date);
-    setActiveTab("insights");
+    setRoute({ tab: "insights", sessionDetail: null });
   }, []);
 
+  const handleTabChange = useCallback(
+    (
+      next: AppTab,
+      extra?: {
+        extensionsSection?: "mcp" | "skills";
+        settingsSection?: "general" | "sync";
+      },
+    ) => {
+      setRoute({
+        tab: next,
+        sessionDetail: null,
+        extensionsSection: extra?.extensionsSection,
+        settingsSection: extra?.settingsSection,
+      });
+    },
+    [],
+  );
+
+  // Sync browser URL cleanly with non-secret route & query scope
   useEffect(() => {
-    const nextUrl = tabToPath(activeTab, sessionDetail);
+    const nextUrl = serializeRouteUrl(route, queryScope, {
+      day: route.tab === "insights" ? insightsDay : null,
+    });
     const currentUrl = `${window.location.pathname}${window.location.search}`;
     if (currentUrl !== nextUrl) {
       window.history.replaceState(null, "", nextUrl);
     }
-  }, [activeTab, sessionDetail]);
+  }, [route, queryScope, insightsDay]);
 
+  // Listen for browser back/forward navigation
   useEffect(() => {
     const onPopState = () => {
-      const parsed = parseBrowserLocation();
-      setActiveTab(parsed.tab);
-      setSessionDetail(parsed.sessionDetail);
+      const parsed = parseRouteAndScope(
+        window.location.pathname,
+        window.location.search,
+        queryScope,
+      );
+      setRoute(parsed.route);
+      setQueryScope(parsed.scope);
+      setInsightsDay(parsed.day);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [queryScope]);
 
-  const handleTabChange = useCallback((next: AppTab) => {
-    setActiveTab(next);
-    if (next !== "sessions") {
-      setSessionDetail(null);
-    }
-  }, []);
+  const handleCopyFilterLink = useCallback(() => {
+    const rel = serializeRouteUrl(route, queryScope, {
+      day: route.tab === "insights" ? insightsDay : null,
+      includeScope: true,
+    });
+    const fullUrl = `${window.location.origin}${rel}`;
+    navigator.clipboard
+      ?.writeText(fullUrl)
+      .then(() => {
+        setLinkCopied(true);
+        window.setTimeout(() => setLinkCopied(false), 1800);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+  }, [route, queryScope, insightsDay]);
 
   const fxRate = meta?.fxRate && meta.fxRate > 0 ? meta.fxRate : 6.67;
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
       <ShellHeader
-        activeTab={activeTab}
+        activeTab={route.tab}
         onTabChange={handleTabChange}
         currency={currency}
         onToggleCurrency={toggleCurrency}
@@ -244,22 +264,24 @@ export function App() {
         meta={meta}
         refreshing={refreshing}
         onRefresh={handleRefresh}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
       />
 
       <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 sm:px-6">
         {health.status === "unavailable" ? (
           <div className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
-            本地用量服务不可用，请确认 DoraMonitor 后台进程正常运行。
+            {t("service_unavailable_banner")}
           </div>
         ) : null}
 
         {metaError ? (
           <div className="mb-4 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-xs text-warning">
-            元数据加载提示：{metaError}
+            {t("meta_error_prefix")}
+            {metaError}
           </div>
         ) : null}
 
-        {activeTab === "overview" ? (
+        {route.tab === "overview" ? (
           <OverviewPage
             meta={meta}
             currency={currency}
@@ -267,10 +289,14 @@ export function App() {
             revision={effectiveRevision}
             device={device}
             devicePicker={devicePicker}
+            queryScope={queryScope}
+            onUpdateScope={updateQueryScope}
+            onCopyFilterLink={handleCopyFilterLink}
+            linkCopied={linkCopied}
             onInspectRequests={handleInspectRequests}
             onOpenInsightsDay={handleOpenInsightsDay}
           />
-        ) : activeTab === "insights" ? (
+        ) : route.tab === "insights" ? (
           <InsightsPage
             meta={meta}
             currency={currency}
@@ -278,37 +304,67 @@ export function App() {
             revision={effectiveRevision}
             device={device}
             devicePicker={devicePicker}
+            queryScope={queryScope}
+            onUpdateScope={updateQueryScope}
+            onCopyFilterLink={handleCopyFilterLink}
+            linkCopied={linkCopied}
             initialDay={insightsDay}
             initialDrilldown={insightsDrilldown}
             onClearInitialDay={() => setInsightsDay(null)}
             onClearDrilldown={() => setInsightsDrilldown(null)}
-            onUiSettingsChanged={() => setPricingTick((t) => t + 1)}
-            onOpenQuota={() => setActiveTab("quota")}
+            onUiSettingsChanged={() => setPricingTick((n) => n + 1)}
+            onOpenQuota={() => handleTabChange("quota")}
           />
-        ) : activeTab === "quota" ? (
+        ) : route.tab === "quota" ? (
           <QuotaPage currency={currency} fxRate={fxRate} readOnly={Boolean(meta?.readOnly)} />
-        ) : activeTab === "sessions" ? (
+        ) : route.tab === "sessions" ? (
           <SessionsPage
             meta={meta}
             currency={currency}
             fxRate={fxRate}
             revision={effectiveRevision}
             readOnly={Boolean(meta?.readOnly)}
-            activeDetail={sessionDetail}
-            onOpenDetail={(detail) => setSessionDetail(detail)}
-            onCloseDetail={() => setSessionDetail(null)}
+            activeDetail={route.sessionDetail}
+            onOpenDetail={(detail) =>
+              setRoute({ tab: "sessions", sessionDetail: detail })
+            }
+            onCloseDetail={() => setRoute({ tab: "sessions", sessionDetail: null })}
             onInspectRequests={handleInspectRequests}
-            onSessionsMutated={() => setPricingTick((t) => t + 1)}
+            onSessionsMutated={() => setPricingTick((n) => n + 1)}
           />
-        ) : activeTab === "extensions" ? (
-          <ExtensionsPage />
+        ) : route.tab === "extensions" ? (
+          <ExtensionsPage
+            initialSection={route.extensionsSection ?? "mcp"}
+            onSectionChange={(section) =>
+              setRoute((prev) => ({ ...prev, extensionsSection: section }))
+            }
+          />
         ) : (
           <SettingsPage
             devices={meta?.devices ?? []}
-            onPricingSaved={() => setPricingTick((t) => t + 1)}
+            initialSection={route.settingsSection ?? "general"}
+            onPricingSaved={() => setPricingTick((n) => n + 1)}
           />
         )}
       </main>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        meta={meta}
+        onNavigate={handleTabChange}
+        onFilterTool={(toolId) => {
+          updateQueryScope({ tools: [toolId] });
+          if (route.tab !== "overview" && route.tab !== "insights") {
+            setRoute({ tab: "insights", sessionDetail: null });
+          }
+        }}
+        onRefresh={handleRefresh}
+        onCopyFilterLink={handleCopyFilterLink}
+        onToggleCurrency={toggleCurrency}
+        onCycleTheme={cycleTheme}
+        onToggleLang={toggleLang}
+      />
     </div>
   );
 }
