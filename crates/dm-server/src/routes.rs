@@ -28,6 +28,7 @@ use crate::kimi_config;
 use crate::kimi_sessions;
 use crate::quota::{self, QuotaService};
 use crate::remote_node::{self, RemoteNodeService};
+use crate::remote_provision;
 use crate::sync::{self, SyncService};
 use crate::usage::{self, UsageState};
 
@@ -178,6 +179,14 @@ pub(super) fn router(
             post(remote_node::rotate_token_post),
         )
         .route("/api/remote-node/peers", put(remote_node::peers_put))
+        .route(
+            "/api/remote-node/provision",
+            post(remote_provision::provision_post),
+        )
+        .route(
+            "/api/remote-node/provision/status",
+            get(remote_provision::provision_status_get),
+        )
         .route(
             "/api/remote-node/peer/{device}/sessions",
             get(remote_node::peer_sessions_get),

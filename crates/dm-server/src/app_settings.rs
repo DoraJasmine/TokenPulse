@@ -103,12 +103,36 @@ impl Default for SessionNodeSettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SshTunnelConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub identity_file: String,
+    pub remote_port: u16,
+}
+
+impl Default for SshTunnelConfig {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 22,
+            user: String::new(),
+            identity_file: String::new(),
+            remote_port: 3849,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SessionPeerEntry {
     pub device: String,
     pub base_url: String,
     pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_tunnel: Option<SshTunnelConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -513,6 +537,14 @@ impl AppSettings {
                     "device": peer.device,
                     "baseUrl": peer.base_url,
                     "hasToken": !peer.token.is_empty(),
+                    "mode": if peer.ssh_tunnel.is_some() { "tunnel" } else { "direct" },
+                    "sshTunnel": peer.ssh_tunnel.as_ref().map(|t| json!({
+                        "host": t.host,
+                        "port": t.port,
+                        "user": t.user,
+                        "identityFile": t.identity_file,
+                        "remotePort": t.remote_port,
+                    })),
                 })).collect::<Vec<_>>(),
             },
             "ccswitch": self.ccswitch,

@@ -29,10 +29,11 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::app_settings::{AppSettings, SessionPeerEntry};
+use crate::app_settings::{AppSettings, SessionPeerEntry, SshTunnelConfig};
 use crate::extensions::{ExtensionRoots, scan_with_roots};
 use crate::quota::estimator::QuotaSample;
 use crate::quota::{ProviderQuota, QuotaService, SamplesQuery};
+use crate::remote_provision::{ProvisionTracker, TunnelManager};
 use crate::routes::AppState;
 use crate::usage::UsageState;
 use crate::usage_query::{SessionPreviewQuery, SessionQuery};
@@ -66,6 +67,8 @@ pub(crate) struct RemoteNodeService {
     shutdown: CancellationToken,
     runtime: Mutex<NodeRuntime>,
     lifecycle: tokio::sync::Mutex<()>,
+    tunnels: TunnelManager,
+    provision: Arc<ProvisionTracker>,
 }
 
 struct RemoteAppState {
@@ -94,6 +97,8 @@ pub struct PeerEntryPatch {
     pub base_url: String,
     #[serde(default)]
     pub token: Option<String>,
+    #[serde(default)]
+    pub ssh_tunnel: Option<SshTunnelConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -109,6 +114,7 @@ impl RemoteNodeService {
         shutdown: CancellationToken,
     ) -> Arc<Self> {
         let data_dir = usage.snapshot().data_dir;
+        let tunnels = TunnelManager::new(shutdown.clone());
         Arc::new(Self {
             usage,
             quota,
@@ -119,7 +125,83 @@ impl RemoteNodeService {
                 last_error: None,
             }),
             lifecycle: tokio::sync::Mutex::new(()),
+            tunnels,
+            provision: Arc::new(ProvisionTracker::new()),
         })
+    }
+
+    pub(crate) fn provision_tracker(&self) -> Arc<ProvisionTracker> {
+        Arc::clone(&self.provision)
+    }
+
+    pub(crate) fn sync_tunnels(&self) {
+        if self.usage.is_legacy() {
+            return;
+        }
+        let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+        self.tunnels.sync_peers(&app.sync.session_peers);
+    }
+
+    pub(crate) async fn wait_tunnel_ready(&self, device: &str, timeout: Duration) -> bool {
+        self.tunnels.wait_ready(device, timeout).await
+    }
+
+    pub(crate) fn resolve_peer_base_url(&self, peer: &SessionPeerEntry) -> Option<String> {
+        if peer.ssh_tunnel.is_some() {
+            if let Some(local_url) = self.tunnels.local_url_for(&peer.device) {
+                return Some(local_url);
+            }
+            self.sync_tunnels();
+            return self.tunnels.local_url_for(&peer.device);
+        }
+        let trimmed = peer.base_url.trim().trim_end_matches('/');
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    pub(crate) async fn probe_peer_sessions(&self, device: &str) -> Result<u64, String> {
+        let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+        let peer = app
+            .sync
+            .session_peers
+            .into_iter()
+            .find(|p| p.device == device.trim())
+            .ok_or_else(|| "peer_not_configured".to_owned())?;
+        let base = self
+            .resolve_peer_base_url(&peer)
+            .ok_or_else(|| "tunnel_not_ready".to_owned())?;
+        let target = format!("{base}/api/remote/sessions?limit=1");
+        let is_loopback =
+            target.starts_with("http://127.0.0.1") || target.starts_with("http://localhost");
+        let mut builder = reqwest::Client::builder()
+            .timeout(Duration::from_secs(6))
+            .redirect(reqwest::redirect::Policy::none());
+        if is_loopback {
+            builder = builder.no_proxy();
+        }
+        let client = builder
+            .build()
+            .map_err(|_| "http_client_error".to_owned())?;
+        let mut headers = HeaderMap::new();
+        if let Ok(val) = reqwest::header::HeaderValue::from_str(peer.token.trim()) {
+            headers.insert(TOKEN_HEADER, val);
+        }
+        let resp = client
+            .get(&target)
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|err| {
+                if err.is_timeout() {
+                    "连接超时".to_owned()
+                } else {
+                    "无法建立 HTTP 连接".to_owned()
+                }
+            })?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status().as_u16()));
+        }
+        let body: Value = resp.json().await.map_err(|_| "响应格式无效".to_owned())?;
+        Ok(body.get("total").and_then(Value::as_u64).unwrap_or(0))
     }
 
     fn lock(&self) -> MutexGuard<'_, NodeRuntime> {
@@ -215,10 +297,16 @@ impl RemoteNodeService {
             .session_peers
             .iter()
             .map(|p| {
+                let tunnel = p
+                    .ssh_tunnel
+                    .as_ref()
+                    .map(|cfg| self.tunnels.status_for(&p.device, cfg));
                 json!({
                     "device": p.device,
                     "baseUrl": p.base_url,
                     "hasToken": !p.token.trim().is_empty(),
+                    "mode": if p.ssh_tunnel.is_some() { "tunnel" } else { "direct" },
+                    "tunnel": tunnel,
                 })
             })
             .collect();
@@ -523,9 +611,21 @@ pub async fn peers_put(
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
     }
     let data_dir = state.usage.snapshot().data_dir;
+    let existing_peers = AppSettings::load_from_dir(&data_dir)
+        .map(|a| a.sync.session_peers)
+        .unwrap_or_default();
     for item in &payload.peers {
         let base_url = item.base_url.trim().trim_end_matches('/');
         if item.device.trim().is_empty() || base_url.is_empty() {
+            continue;
+        }
+        let existing_has_tunnel = existing_peers
+            .iter()
+            .find(|p| p.device == item.device.trim())
+            .is_some_and(|p| p.ssh_tunnel.is_some());
+        if (item.ssh_tunnel.is_some() || existing_has_tunnel)
+            && base_url.starts_with("ssh-tunnel://")
+        {
             continue;
         }
         let Ok(parsed) = reqwest::Url::parse(base_url) else {
@@ -551,13 +651,15 @@ pub async fn peers_put(
             if device.is_empty() || base_url.is_empty() {
                 continue;
             }
-            let existing_token = app
-                .sync
-                .session_peers
-                .iter()
-                .find(|p| p.device == device)
-                .map(|p| p.token.clone())
-                .unwrap_or_default();
+            let existing = app.sync.session_peers.iter().find(|p| p.device == device);
+            let existing_token = existing.map(|p| p.token.clone()).unwrap_or_default();
+            let ssh_tunnel = if item.ssh_tunnel.is_some() {
+                item.ssh_tunnel
+            } else if base_url.starts_with("ssh-tunnel://") {
+                existing.and_then(|p| p.ssh_tunnel.clone())
+            } else {
+                None
+            };
             let token = item
                 .token
                 .as_deref()
@@ -568,6 +670,7 @@ pub async fn peers_put(
                 device: device.to_owned(),
                 base_url: base_url.to_owned(),
                 token,
+                ssh_tunnel,
             });
         }
         app.sync.session_peers = next_peers;
@@ -580,6 +683,7 @@ pub async fn peers_put(
         )
             .into_response();
     }
+    state.remote_node.sync_tunnels();
     Json(state.remote_node.status_json()).into_response()
 }
 
@@ -598,7 +702,14 @@ async fn proxy_peer_get(state: &AppState, device: &str, path_and_query: &str) ->
         )
             .into_response();
     };
-    let target = format!("{}{}", peer.base_url.trim_end_matches('/'), path_and_query);
+    let Some(base) = state.remote_node.resolve_peer_base_url(peer) else {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": "peer_tunnel_unavailable" })),
+        )
+            .into_response();
+    };
+    let target = format!("{base}{path_and_query}");
     let is_loopback =
         target.starts_with("http://127.0.0.1") || target.starts_with("http://localhost");
     let mut builder = reqwest::Client::builder()
@@ -723,11 +834,12 @@ pub async fn peer_quota_samples_get(
 }
 
 async fn fetch_peer_json_raw(
-    peer: &SessionPeerEntry,
+    base_url: &str,
+    token: &str,
     path_and_query: &str,
     timeout: Duration,
 ) -> Option<Value> {
-    let target = format!("{}{}", peer.base_url.trim_end_matches('/'), path_and_query);
+    let target = format!("{}{}", base_url.trim_end_matches('/'), path_and_query);
     let is_loopback =
         target.starts_with("http://127.0.0.1") || target.starts_with("http://localhost");
     let mut builder = reqwest::Client::builder()
@@ -738,7 +850,7 @@ async fn fetch_peer_json_raw(
     }
     let client = builder.build().ok()?;
     let mut headers = HeaderMap::new();
-    if let Ok(val) = reqwest::header::HeaderValue::from_str(peer.token.trim()) {
+    if let Ok(val) = reqwest::header::HeaderValue::from_str(token.trim()) {
         headers.insert(TOKEN_HEADER, val);
     }
     let mut resp = client.get(&target).headers(headers).send().await.ok()?;
@@ -776,18 +888,26 @@ impl RemoteNodeService {
         } else {
             Duration::from_millis(2500)
         };
-        let tasks = peers.into_iter().map(|peer| async move {
-            let device = peer.device.clone();
-            let val = fetch_peer_json_raw(&peer, path, timeout).await?;
-            let mut providers: Vec<ProviderQuota> =
-                serde_json::from_value(val.get("providers")?.clone()).ok()?;
-            for p in &mut providers {
-                p.device.clone_from(&device);
-                p.device_label.clone_from(&device);
-                p.source = Some("remote-node".to_owned());
-            }
-            Some((device, providers))
-        });
+        let resolved: Vec<(String, String, String)> = peers
+            .into_iter()
+            .filter_map(|peer| {
+                let base = self.resolve_peer_base_url(&peer)?;
+                Some((peer.device, base, peer.token))
+            })
+            .collect();
+        let tasks = resolved
+            .into_iter()
+            .map(|(device, base, token)| async move {
+                let val = fetch_peer_json_raw(&base, &token, path, timeout).await?;
+                let mut providers: Vec<ProviderQuota> =
+                    serde_json::from_value(val.get("providers")?.clone()).ok()?;
+                for p in &mut providers {
+                    p.device.clone_from(&device);
+                    p.device_label.clone_from(&device);
+                    p.source = Some("remote-node".to_owned());
+                }
+                Some((device, providers))
+            });
         futures_util::future::join_all(tasks)
             .await
             .into_iter()
@@ -807,8 +927,9 @@ impl RemoteNodeService {
             .session_peers
             .into_iter()
             .find(|p| p.device == device.trim())?;
+        let base = self.resolve_peer_base_url(&peer)?;
         let path = format!("/api/remote/quota/samples{qs}");
-        let val = fetch_peer_json_raw(&peer, &path, Duration::from_secs(3)).await?;
+        let val = fetch_peer_json_raw(&base, &peer.token, &path, Duration::from_secs(3)).await?;
         let mut samples: Vec<QuotaSample> =
             serde_json::from_value(val.get("samples")?.clone()).ok()?;
         for s in &mut samples {

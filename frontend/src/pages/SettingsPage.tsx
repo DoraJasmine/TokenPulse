@@ -98,7 +98,7 @@ const SECTION_NAV: {
   { id: "general", label: "通用与外观", icon: IconSettings },
   { id: "prices", label: "模型定价", icon: IconMonitor },
   { id: "tools", label: "工具与数据源", icon: IconBlocks },
-  { id: "sync", label: "多设备同步与隐私", icon: IconRefresh },
+  { id: "sync", label: "多设备与远程", icon: IconRefresh },
   { id: "integrations", label: "Kimi 与 CC Switch", icon: IconCheck },
 ];
 
@@ -769,7 +769,7 @@ export function SettingsPage({
                         .catch(() =>
                           setVersionInfo({
                             ok: false,
-                            currentVersion: "2.8.0",
+                            currentVersion: "2.8.1",
                             latestVersion: null,
                             hasUpdate: false,
                             releaseUrl: "https://github.com/DoraJasmine/TokenPulse/releases",
@@ -1467,15 +1467,15 @@ export function SettingsPage({
           </div>
         ) : null}
 
-        {/* Section 4: Sync & Privacy (matches legacy #sync) */}
+        {/* Section 4: Remote Devices & Sync */}
         {section === "sync" ? (
           <div className="space-y-5">
             <div>
               <h1 className="text-lg font-semibold tracking-tight text-foreground">
-                多设备同步与隐私
+                多设备与远程
               </h1>
               <p className="mt-1 text-sm text-muted-foreground">
-                配置 Local / WebDAV / SSH 多设备摘要同步、跨端只读互访节点及隐私脱敏策略
+                管理远程直连设备（查看实时额度与只读会话），或配置 Local / WebDAV / SSH 定时汇总同步与隐私策略
               </p>
             </div>
 

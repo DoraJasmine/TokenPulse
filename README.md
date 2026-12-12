@@ -28,7 +28,7 @@
 ### Windows
 
 ```powershell
-# 打包标准 Windows 安装向导（生成 target\release\TokenPulse-2.8.0-x64-setup.exe）
+# 打包标准 Windows 安装向导（生成 target\release\TokenPulse-2.8.1-x64-setup.exe）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-setup-windows.ps1
 
 # 或直接一键编译并安装（有 D 盘时默认安装到 D:\TokenPulse\bin，可用 -InstallDir 自定义）
@@ -86,7 +86,7 @@ tokenpulse usage summary --range 7d   # 离线查询本地账本聚合 JSON
 | CLI、部署与开发 | [docs/cli.md](docs/cli.md) · [docs/deployment.md](docs/deployment.md) · [docs/api.md](docs/api.md) · [docs/development.md](docs/development.md) · [docs/release.md](docs/release.md) |
 | 隐私、术语与边界 | [docs/privacy.md](docs/privacy.md) · [docs/terminology.md](docs/terminology.md) · [docs/limitations.md](docs/limitations.md) |
 
-> 历史 Node.js 版本（DoraMonitor v1）已完整归档于 Git Tag `legacy-node-v1`。新版数据目录默认位于 `~/.doramonitor-rewrite/`，并继续兼容读取历史 `~/.doramonitor/` 设备身份与旧版只读数据库回溯。
+> 历史 Node.js 版本（DoraMonitor v1）已完整归档于 Git Tag `legacy-node-v1`。新版数据目录默认位于 `~/.tokenpulse/`（若检测到历史 `~/.doramonitor-rewrite/` 将在启动时自动无损迁移），并继续兼容读取历史 `~/.doramonitor/` 设备身份。
 
 ## License
 

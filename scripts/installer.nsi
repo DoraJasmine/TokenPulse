@@ -5,7 +5,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "2.8.0"
+  !define APP_VERSION "2.8.1"
 !endif
 !ifndef STAGE_DIR
   !define STAGE_DIR "..\target\installer-stage"
@@ -135,7 +135,7 @@ Section "Uninstall"
   Pop $0
   Pop $1
 
-  ; Remove installed files (preserves user data in %USERPROFILE%\.doramonitor-rewrite)
+  ; Remove installed files (preserves user data in %USERPROFILE%\.tokenpulse)
   Delete "$INSTDIR\bin\TokenPulse.exe"
   Delete "$INSTDIR\bin\tokenpulse-cli.exe"
   Delete "$INSTDIR\bin\tokenpulse.cmd"

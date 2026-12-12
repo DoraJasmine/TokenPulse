@@ -72,7 +72,7 @@ elif [[ "$MODE" == "desktop" ]] && ! has_gui_dev_deps && [[ "$SKIP_BUILD" -eq 0 
 fi
 
 VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$REPO_ROOT/Cargo.toml" | head -n 1)"
-VERSION="${VERSION:-2.8.0}"
+VERSION="${VERSION:-2.8.1}"
 ARCH="$(dpkg --print-architecture 2>/dev/null || uname -m)"
 case "$ARCH" in
   x86_64)  ARCH="amd64" ;;
@@ -220,7 +220,7 @@ chmod 0755 "$STAGE/DEBIAN/postinst"
 cat > "$STAGE/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
-# User data in ~/.doramonitor-rewrite is intentionally preserved on uninstall.
+# User data in ~/.tokenpulse is intentionally preserved on uninstall.
 exit 0
 EOF
 chmod 0755 "$STAGE/DEBIAN/prerm"

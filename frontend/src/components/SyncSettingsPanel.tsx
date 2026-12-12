@@ -193,6 +193,8 @@ const ACTIONS = {
 } as const;
 
 export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; onChanged: () => void }) {
+  const [activeTab, setActiveTab] = useState<"remote" | "sync">("remote");
+  const [remotePeerCount, setRemotePeerCount] = useState<number | null>(null);
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [edited, setEdited] = useState<SyncDraft | null>(null);
   const [busy, setBusy] = useState<SyncAction | null>(null);
@@ -351,7 +353,56 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
+      <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-border bg-secondary/40 p-1">
+        <button
+          type="button"
+          onClick={() => setActiveTab("remote")}
+          className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
+            activeTab === "remote"
+              ? "bg-card text-foreground shadow-sm"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <span>远程设备直连</span>
+          {remotePeerCount !== null ? (
+            <span className="rounded-full bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+              {remotePeerCount}
+            </span>
+          ) : null}
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("sync")}
+          className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
+            activeTab === "sync"
+              ? "bg-card text-foreground shadow-sm"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <span>用量摘要同步</span>
+          <span
+            className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+              saved?.enabled
+                ? "bg-success/15 text-success"
+                : "bg-secondary text-muted-foreground"
+            }`}
+          >
+            {saved?.enabled ? "已启用" : "未启用"}
+          </span>
+        </button>
+      </div>
+
+      {activeTab === "remote" ? (
+        <RemoteNodePanel
+          readOnly={readOnly}
+          deviceName={saved?.deviceName || draft?.deviceName}
+          onPeersCountChange={setRemotePeerCount}
+          onChanged={onChanged}
+        />
+      ) : null}
+
+      {activeTab === "sync" ? (
     <section className="space-y-4 rounded-lg border border-border bg-card p-5 shadow-card">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
@@ -396,12 +447,25 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
               </div>
             )}
             {draft.backend === "ssh" && (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <SyncInput label="SSH 主机" value={draft.ssh.host} onChange={(e) => change({ ssh: { ...draft.ssh, host: e.target.value } })} />
-                <SyncInput label="SSH 端口" type="number" min={1} max={65535} step={1} required value={draft.ssh.port} onChange={(e) => change({ ssh: { ...draft.ssh, port: e.target.value } })} />
-                <SyncInput label="SSH 用户名" value={draft.ssh.user} onChange={(e) => change({ ssh: { ...draft.ssh, user: e.target.value } })} />
-                <SyncInput label="远端目录" value={draft.ssh.remotePath} onChange={(e) => change({ ssh: { ...draft.ssh, remotePath: e.target.value } })} />
-                <SyncInput label="本机私钥文件路径（可选）" value={draft.ssh.identityFile} onChange={(e) => change({ ssh: { ...draft.ssh, identityFile: e.target.value } })} />
+              <div className="space-y-3">
+                <div className="rounded-md border border-border/70 bg-secondary/35 px-3 py-2.5 text-[11px] leading-relaxed text-muted-foreground">
+                  <div className="font-medium text-foreground">
+                    SSH 同步仅支持密钥免密登录（不支持密码认证）
+                  </div>
+                  <p className="mt-1">
+                    后台定时同步以非交互模式（<code className="font-mono">ssh -o BatchMode=yes</code>）调用系统 OpenSSH，无法弹出密码输入框。请先将本机公钥写入目标机器的{" "}
+                    <code className="font-mono">~/.ssh/authorized_keys</code>，并确认在终端运行{" "}
+                    <code className="font-mono">ssh -o BatchMode=yes user@host true</code>{" "}
+                    可无密码通过；如使用非默认密钥，请在下方填写私钥路径。
+                  </p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <SyncInput label="SSH 主机" placeholder="例如：192.168.1.10 或 my-server" value={draft.ssh.host} onChange={(e) => change({ ssh: { ...draft.ssh, host: e.target.value } })} />
+                  <SyncInput label="SSH 端口" type="number" min={1} max={65535} step={1} required value={draft.ssh.port} onChange={(e) => change({ ssh: { ...draft.ssh, port: e.target.value } })} />
+                  <SyncInput label="SSH 用户名" placeholder="例如：ubuntu / root" value={draft.ssh.user} onChange={(e) => change({ ssh: { ...draft.ssh, user: e.target.value } })} />
+                  <SyncInput label="远端目录" value={draft.ssh.remotePath} onChange={(e) => change({ ssh: { ...draft.ssh, remotePath: e.target.value } })} />
+                  <SyncInput label="本机私钥文件路径（可选，留空自动使用默认密钥 / ssh-agent）" placeholder="例如：C:\Users\你\.ssh\id_ed25519" value={draft.ssh.identityFile} onChange={(e) => change({ ssh: { ...draft.ssh, identityFile: e.target.value } })} />
+                </div>
               </div>
             )}
             <div className="space-y-3 border-t border-border/60 pt-3">
@@ -490,7 +554,7 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
         </div>
       )}
     </section>
-      <RemoteNodePanel readOnly={readOnly} deviceName={saved?.deviceName || draft?.deviceName} />
+      ) : null}
     </div>
   );
 }

@@ -28,7 +28,7 @@
 ### Windows
 
 ```powershell
-# Build standard Windows NSIS setup installer (target\release\TokenPulse-2.8.0-x64-setup.exe)
+# Build standard Windows NSIS setup installer (target\release\TokenPulse-2.8.1-x64-setup.exe)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-setup-windows.ps1
 
 # Or directly build & install TokenPulse.exe + tokenpulse-cli.exe (defaults to D:\TokenPulse\bin when D:\ exists)
@@ -81,7 +81,7 @@ Full documentation lives in [`docs/README.md`](docs/README.md) (in Chinese):
 - CLI, Deployment, API & Development: [cli.md](docs/cli.md), [deployment.md](docs/deployment.md), [api.md](docs/api.md), [development.md](docs/development.md), [release.md](docs/release.md)
 - Privacy, Terminology & Limitations: [privacy.md](docs/privacy.md), [terminology.md](docs/terminology.md), [limitations.md](docs/limitations.md)
 
-> The previous Node.js implementation (DoraMonitor v1) is archived under Git tag `legacy-node-v1`. TokenPulse stores its native ledger and settings in `~/.doramonitor-rewrite/` while preserving compatibility with legacy `~/.doramonitor/` device IDs and CLI shims.
+> The previous Node.js implementation (DoraMonitor v1) is archived under Git tag `legacy-node-v1`. TokenPulse stores its native ledger and settings in `~/.tokenpulse/` (automatically migrating legacy `~/.doramonitor-rewrite/` on startup) while preserving compatibility with legacy `~/.doramonitor/` device IDs and CLI shims.
 
 ## License
 

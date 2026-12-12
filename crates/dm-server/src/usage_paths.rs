@@ -53,6 +53,50 @@ pub(super) struct Settings {
     pub(super) include_wsl: bool,
 }
 
+const DEFAULT_DATA_DIR_NAME: &str = ".tokenpulse";
+const LEGACY_REWRITE_DATA_DIR_NAME: &str = ".doramonitor-rewrite";
+
+fn resolve_default_data_dir(home: &Path) -> PathBuf {
+    let preferred = home.join(DEFAULT_DATA_DIR_NAME);
+    let legacy = home.join(LEGACY_REWRITE_DATA_DIR_NAME);
+    if !preferred.exists() && legacy.exists() {
+        legacy
+    } else {
+        preferred
+    }
+}
+
+/// Best-effort one-time atomic migration from legacy `~/.doramonitor-rewrite` to `~/.tokenpulse`.
+///
+/// Skips when explicit env overrides are configured, when `~/.tokenpulse` already exists,
+/// or if the legacy directory is currently locked by another process.
+pub(crate) fn migrate_legacy_data_dir() -> Option<(PathBuf, PathBuf)> {
+    let home = dirs::home_dir()?;
+    migrate_legacy_data_dir_with(&home, &env_path)
+}
+
+fn migrate_legacy_data_dir_with(
+    home: &Path,
+    env: &impl Fn(&str) -> Option<PathBuf>,
+) -> Option<(PathBuf, PathBuf)> {
+    if env("TOKENPULSE_DATA_DIR").is_some()
+        || env("DORAMONITOR_REWRITE_DATA_DIR").is_some()
+        || env("TOKENPULSE_CONFIG").is_some()
+        || env("DORAMONITOR_REWRITE_CONFIG").is_some()
+    {
+        return None;
+    }
+    let preferred = home.join(DEFAULT_DATA_DIR_NAME);
+    let legacy = home.join(LEGACY_REWRITE_DATA_DIR_NAME);
+    if preferred.exists() || !legacy.exists() {
+        return None;
+    }
+    match std::fs::rename(&legacy, &preferred) {
+        Ok(()) => Some((legacy, preferred)),
+        Err(_) => None,
+    }
+}
+
 impl Settings {
     pub(super) fn load() -> Result<Self> {
         let home = dirs::home_dir().context("could not determine the user home directory")?;
@@ -60,12 +104,14 @@ impl Settings {
     }
 
     fn load_with(home: PathBuf, env: &impl Fn(&str) -> Option<PathBuf>) -> Result<Self> {
-        let env_data_dir = env("DORAMONITOR_REWRITE_DATA_DIR");
-        let explicit = env("DORAMONITOR_REWRITE_CONFIG");
+        let env_data_dir =
+            env("TOKENPULSE_DATA_DIR").or_else(|| env("DORAMONITOR_REWRITE_DATA_DIR"));
+        let explicit = env("TOKENPULSE_CONFIG").or_else(|| env("DORAMONITOR_REWRITE_CONFIG"));
         let required = explicit.is_some();
+        let default_dir = resolve_default_data_dir(&home);
         let config_path = explicit.unwrap_or_else(|| {
             env_data_dir.as_ref().map_or_else(
-                || home.join(".doramonitor-rewrite/config.json"),
+                || default_dir.join("config.json"),
                 |dir| dir.join("config.json"),
             )
         });
@@ -80,16 +126,18 @@ impl Settings {
         for (tool, dir) in &mut config.sources {
             *dir = config_relative(std::mem::take(dir), &home, &config_path, tool.id())?;
         }
-        let data_dir = env_data_dir
-            .or(file_data_dir)
-            .unwrap_or_else(|| home.join(".doramonitor-rewrite"));
-        let pricing = env("DORAMONITOR_REWRITE_PRICING")
+        let data_dir = env_data_dir.or(file_data_dir).unwrap_or(default_dir);
+        let pricing = env("TOKENPULSE_PRICING")
+            .or_else(|| env("DORAMONITOR_REWRITE_PRICING"))
             .or(file_pricing)
             .unwrap_or_else(|| data_dir.join("pricing.json"));
-        let cursor_cache = env("DORAMONITOR_REWRITE_CURSOR_CACHE")
+        let cursor_cache = env("TOKENPULSE_CURSOR_CACHE")
+            .or_else(|| env("DORAMONITOR_REWRITE_CURSOR_CACHE"))
             .or(file_cursor_cache)
             .unwrap_or_else(|| data_dir.join("cursor-usage.json"));
-        let include_wsl = config.include_wsl || env_truthy(env, "DORAMONITOR_REWRITE_INCLUDE_WSL");
+        let include_wsl = config.include_wsl
+            || env_truthy(env, "TOKENPULSE_INCLUDE_WSL")
+            || env_truthy(env, "DORAMONITOR_REWRITE_INCLUDE_WSL");
         Ok(Self {
             data_dir,
             pricing,
@@ -179,7 +227,11 @@ impl Settings {
 }
 
 pub(super) fn wsl_device_id_for_home(distro: &str, user_home: &Path) -> (String, Option<String>) {
-    for rel in [".doramonitor-rewrite/device-id", ".doramonitor/device-id"] {
+    for rel in [
+        ".tokenpulse/device-id",
+        ".doramonitor-rewrite/device-id",
+        ".doramonitor/device-id",
+    ] {
         if let Ok(id) = std::fs::read_to_string(user_home.join(rel)) {
             let id = id.trim();
             if !id.is_empty()
@@ -225,6 +277,9 @@ fn read_json_device_name(path: &Path) -> Option<String> {
 }
 
 fn wsl_sync_device_name(user_home: &Path) -> Option<String> {
+    if let Some(name) = read_json_device_name(&user_home.join(".tokenpulse/app-settings.json")) {
+        return Some(name);
+    }
     if let Some(name) =
         read_json_device_name(&user_home.join(".doramonitor-rewrite/app-settings.json"))
     {
@@ -769,7 +824,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let root = home.path();
         let settings = Settings::load_with(root.to_owned(), &|_| None)?;
-        assert_eq!(settings.data_dir, root.join(".doramonitor-rewrite"));
+        assert_eq!(settings.data_dir, root.join(".tokenpulse"));
 
         let path = root.join("settings.json");
         let env = |name: &str| (name == "DORAMONITOR_REWRITE_CONFIG").then(|| path.clone());
@@ -783,6 +838,32 @@ mod tests {
         assert_eq!(settings.data_dir, root.join("usage"));
         assert_eq!(settings.pricing, root.join("usage/pricing.json"));
         assert_eq!(settings.cursor_cache, root.join("usage/cursor-usage.json"));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_rewrite_dir_falls_back_and_migrates_atomically_to_tokenpulse() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path();
+        let legacy = root.join(".doramonitor-rewrite");
+        std::fs::create_dir_all(&legacy)?;
+        std::fs::write(legacy.join("device-id"), "dev-123\n")?;
+
+        // Before migration, existing legacy directory is preserved as fallback.
+        let before = Settings::load_with(root.to_owned(), &|_| None)?;
+        assert_eq!(before.data_dir, legacy);
+
+        // Migration renames `.doramonitor-rewrite` -> `.tokenpulse`.
+        let migrated = migrate_legacy_data_dir_with(root, &|_| None);
+        assert_eq!(migrated, Some((legacy.clone(), root.join(".tokenpulse"))));
+        assert!(!legacy.exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join(".tokenpulse/device-id"))?,
+            "dev-123\n"
+        );
+
+        let after = Settings::load_with(root.to_owned(), &|_| None)?;
+        assert_eq!(after.data_dir, root.join(".tokenpulse"));
         Ok(())
     }
 

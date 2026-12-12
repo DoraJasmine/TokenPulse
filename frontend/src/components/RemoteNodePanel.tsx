@@ -1,14 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchJson } from "../lib/api";
 import { Switch } from "./Switch";
-import { IconClose } from "./Icons";
+import {
+  IconCheck,
+  IconChevronDown,
+  IconClose,
+  IconEdit,
+  IconMonitor,
+  IconPlus,
+  IconRefresh,
+  IconTrash,
+} from "./Icons";
 
 const REMOTE_ERROR_LABELS: Record<string, string> = {
   remote_bind_failed: "端口绑定失败，请确认端口未被占用且监听地址合法",
   missing_remote_token: "尚未生成配对令牌，请先点击「生成配对令牌」",
   remote_rng_failed: "系统随机数生成器不可用，无法启动远端节点",
   read_only: "当前为只读模式，不允许修改远端节点配置",
-  invalid_peer_url: "对端地址无效，必须以 http:// 或 https:// 开头",
+  invalid_peer_url: "远程地址无效，请填写有效的 http:// 或 https:// 地址",
+  invalid_device_name: "设备名称不能为空",
+  provision_already_running: "当前已有正在执行的远程部署任务，请等待完成",
 };
 
 function formatRemoteError(code: string | null | undefined): string {
@@ -29,10 +40,64 @@ function decodeBase64Utf8(b64: string): string {
   return new TextDecoder().decode(bytes);
 }
 
+function normalizePeerUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `http://${trimmed}`;
+}
+
+function parsePairCode(raw: string):
+  | { ok: true; device: string; baseUrl: string; token: string }
+  | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  const prefix = trimmed.startsWith("tokenpulse-pair:")
+    ? "tokenpulse-pair:"
+    : trimmed.startsWith("dora-pair:")
+      ? "dora-pair:"
+      : null;
+  if (!prefix) {
+    return {
+      ok: false,
+      error: "配对码应以 tokenpulse-pair: 或 dora-pair: 开头",
+    };
+  }
+  try {
+    const b64 = trimmed.slice(prefix.length).trim();
+    const parsed = JSON.parse(decodeBase64Utf8(b64)) as {
+      device?: unknown;
+      baseUrl?: unknown;
+      token?: unknown;
+    };
+    const device = typeof parsed.device === "string" ? parsed.device.trim() : "";
+    const baseUrl = typeof parsed.baseUrl === "string" ? normalizePeerUrl(parsed.baseUrl) : "";
+    const token = typeof parsed.token === "string" ? parsed.token.trim() : "";
+    if (!device || !baseUrl || !token) {
+      return { ok: false, error: "配对码内容不完整（缺少设备名、地址或令牌）" };
+    }
+    return { ok: true, device, baseUrl, token };
+  } catch {
+    return { ok: false, error: "配对码解析失败，请确认已完整复制" };
+  }
+}
+
+interface TunnelStatusSnapshot {
+  host: string;
+  port: number;
+  user: string;
+  identityFile: string;
+  remotePort: number;
+  running: boolean;
+  localUrl: string | null;
+  error: string | null;
+}
+
 interface RemotePeerInfo {
   device: string;
   baseUrl: string;
   hasToken: boolean;
+  mode?: "direct" | "tunnel";
+  tunnel?: TunnelStatusSnapshot | null;
 }
 
 interface RemoteNodeStatus {
@@ -49,49 +114,151 @@ interface RemoteNodeStatus {
   peers: RemotePeerInfo[];
 }
 
+interface ProvisionStep {
+  id: string;
+  title: string;
+  status: "pending" | "running" | "done" | "skipped" | "error";
+  detail: string;
+}
+
+interface ProvisionJobState {
+  running: boolean;
+  ok: boolean | null;
+  device: string;
+  mode: string;
+  steps: ProvisionStep[];
+  error: string | null;
+  logs: string[];
+  updatedAt: string;
+}
+
+type ProbeState =
+  | { state: "testing" }
+  | { state: "ok"; text: string }
+  | { state: "error"; text: string };
+
+type ListenMode = "loopback" | "lan" | "custom";
+type ComposerMode = "ssh" | "pair" | "manual";
+
+function inferListenMode(host: string): ListenMode {
+  const h = host.trim();
+  if (!h || h === "127.0.0.1") return "loopback";
+  if (h === "0.0.0.0") return "lan";
+  return "custom";
+}
+
+function serializePeerKeep(p: RemotePeerInfo) {
+  return {
+    device: p.device,
+    baseUrl: p.baseUrl,
+    ...(p.tunnel
+      ? {
+          sshTunnel: {
+            host: p.tunnel.host,
+            port: p.tunnel.port,
+            user: p.tunnel.user,
+            identityFile: p.tunnel.identityFile,
+            remotePort: p.tunnel.remotePort,
+          },
+        }
+      : {}),
+  };
+}
+
 export function RemoteNodePanel({
   readOnly,
   deviceName,
+  onPeersCountChange,
+  onChanged,
 }: {
   readOnly: boolean;
   deviceName?: string;
+  onPeersCountChange?: (count: number) => void;
+  onChanged?: () => void;
 }) {
   const [status, setStatus] = useState<RemoteNodeStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [enabled, setEnabled] = useState(false);
-  const [allowRemoteRead, setAllowRemoteRead] = useState(false);
+
+  // Local sharing (expose THIS machine to others)
+  const [shareEnabled, setShareEnabled] = useState(false);
+  const [listenMode, setListenMode] = useState<ListenMode>("loopback");
   const [bindHost, setBindHost] = useState("127.0.0.1");
-  const [portInput, setPortInput] = useState("0");
+  const [portInput, setPortInput] = useState("3849");
   const [advertiseUrl, setAdvertiseUrl] = useState("");
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
-  const [tokenCopied, setTokenCopied] = useState(false);
+  const [tokenCopied, setTokenCopied] = useState<"token" | "pair" | null>(null);
+
+  // Shared action state
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
+  // Add / Edit remote peer composer
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [composerMode, setComposerMode] = useState<ComposerMode>("ssh");
+  const [editingDevice, setEditingDevice] = useState<string | null>(null);
+  const [pairCodeInput, setPairCodeInput] = useState("");
+  const [pairParseError, setPairParseError] = useState<string | null>(null);
+  const [pairParsed, setPairParsed] = useState(false);
   const [peerDevice, setPeerDevice] = useState("");
   const [peerUrl, setPeerUrl] = useState("");
   const [peerToken, setPeerToken] = useState("");
-  const [pairCodeInput, setPairCodeInput] = useState("");
-  const [peerTestResult, setPeerTestResult] = useState<Record<string, string>>({});
+  const [showPeerToken, setShowPeerToken] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setLoadError(null);
-    fetchJson<RemoteNodeStatus>("/api/remote-node", { signal })
-      .then((res) => {
-        if (signal?.aborted) return;
-        setStatus(res);
-        setEnabled(res.enabled);
-        setAllowRemoteRead(res.allowRemoteRead);
-        setBindHost(res.bindHost || "127.0.0.1");
-        setPortInput(String(res.port ?? 0));
-        setAdvertiseUrl(res.advertiseUrl || "");
-      })
-      .catch((err: unknown) => {
-        if (!signal?.aborted) {
-          setLoadError(err instanceof Error ? formatRemoteError(err.message) : "加载远端节点状态失败");
-        }
-      });
-  }, []);
+  // SSH one-click provision form state
+  const [sshHost, setSshHost] = useState("");
+  const [sshPort, setSshPort] = useState("22");
+  const [sshUser, setSshUser] = useState("");
+  const [sshDevice, setSshDevice] = useState("");
+  const [sshAuthType, setSshAuthType] = useState<"key" | "password">("key");
+  const [sshIdentityFile, setSshIdentityFile] = useState("");
+  const [sshPassword, setSshPassword] = useState("");
+  const [showSshPassword, setShowSshPassword] = useState(false);
+  const [sshInstallKey, setSshInstallKey] = useState(true);
+  const [sshNetworkMode, setSshNetworkMode] = useState<"direct" | "tunnel">("direct");
+  const [showSshAdvanced, setShowSshAdvanced] = useState(false);
+  const [sshRemotePort, setSshRemotePort] = useState("3849");
+  const [sshWebPort, setSshWebPort] = useState("3848");
+  const [sshDirectUrl, setSshDirectUrl] = useState("");
+  const [sshLocalPkg, setSshLocalPkg] = useState("");
+  const [sshForceReinstall, setSshForceReinstall] = useState(false);
+  const [provisionJob, setProvisionJob] = useState<ProvisionJobState | null>(null);
+  const [showProvisionLogs, setShowProvisionLogs] = useState(false);
+
+  // Per-peer probe & delete confirm
+  const [peerProbes, setPeerProbes] = useState<Record<string, ProbeState>>({});
+  const [confirmRemoveDevice, setConfirmRemoveDevice] = useState<string | null>(null);
+
+  const syncFromStatus = useCallback(
+    (res: RemoteNodeStatus) => {
+      setStatus(res);
+      setShareEnabled(Boolean(res.enabled && res.allowRemoteRead));
+      const host = res.bindHost || "127.0.0.1";
+      setBindHost(host);
+      setListenMode(inferListenMode(host));
+      setPortInput(String(res.port > 0 ? res.port : 3849));
+      setAdvertiseUrl(res.advertiseUrl || "");
+      onPeersCountChange?.(res.peers.length);
+    },
+    [onPeersCountChange],
+  );
+
+  const load = useCallback(
+    (signal?: AbortSignal) => {
+      setLoadError(null);
+      fetchJson<RemoteNodeStatus>("/api/remote-node", { signal })
+        .then((res) => {
+          if (signal?.aborted) return;
+          syncFromStatus(res);
+        })
+        .catch((err: unknown) => {
+          if (!signal?.aborted) {
+            setLoadError(err instanceof Error ? formatRemoteError(err.message) : "加载远程设备配置失败");
+          }
+        });
+    },
+    [syncFromStatus],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -99,12 +266,329 @@ export function RemoteNodePanel({
     return () => controller.abort();
   }, [load]);
 
-  const handleSaveNode = async () => {
-    const parsedPort = Number(portInput);
-    if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
-      setNotice({ kind: "error", text: "监听端口必须为 0 ~ 65535 的整数（0 表示系统随机分配）" });
+  // Poll provision status while a deployment job is active
+  useEffect(() => {
+    if (!provisionJob?.running) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      fetchJson<ProvisionJobState>("/api/remote-node/provision/status")
+        .then((next) => {
+          if (!active) return;
+          setProvisionJob(next);
+          if (!next.running) {
+            load();
+            if (next.ok) {
+              onChanged?.();
+              setNotice({
+                kind: "ok",
+                text: `远程设备「${next.device}」已自动安装、启动并完成配对`,
+              });
+            }
+          }
+        })
+        .catch(() => {
+          /* retry next tick */
+        });
+    }, 650);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [provisionJob?.running, load, onChanged]);
+
+  const resetComposer = () => {
+    if (provisionJob?.running) return;
+    setComposerOpen(false);
+    setEditingDevice(null);
+    setPairCodeInput("");
+    setPairParseError(null);
+    setPairParsed(false);
+    setPeerDevice("");
+    setPeerUrl("");
+    setPeerToken("");
+    setShowPeerToken(false);
+    setSshPassword("");
+    setShowSshPassword(false);
+    setFormError(null);
+    setProvisionJob(null);
+    setShowProvisionLogs(false);
+  };
+
+  const openAddComposer = (initialMode: ComposerMode = "ssh") => {
+    setEditingDevice(null);
+    setComposerMode(initialMode);
+    setPairCodeInput("");
+    setPairParseError(null);
+    setPairParsed(false);
+    setPeerDevice("");
+    setPeerUrl("");
+    setPeerToken("");
+    setShowPeerToken(false);
+    setFormError(null);
+    setProvisionJob(null);
+    setShowProvisionLogs(false);
+    setConfirmRemoveDevice(null);
+    setComposerOpen(true);
+  };
+
+  const openEditComposer = (peer: RemotePeerInfo) => {
+    setEditingDevice(peer.device);
+    setComposerMode("manual");
+    setPairCodeInput("");
+    setPairParseError(null);
+    setPairParsed(false);
+    setPeerDevice(peer.device);
+    setPeerUrl(peer.baseUrl);
+    setPeerToken("");
+    setShowPeerToken(false);
+    setFormError(null);
+    setProvisionJob(null);
+    setConfirmRemoveDevice(null);
+    setComposerOpen(true);
+  };
+
+  const handlePairCodeChange = (raw: string) => {
+    setPairCodeInput(raw);
+    setFormError(null);
+    if (!raw.trim()) {
+      setPairParseError(null);
+      setPairParsed(false);
       return;
     }
+    const result = parsePairCode(raw);
+    if (result.ok) {
+      setPeerDevice(result.device);
+      setPeerUrl(result.baseUrl);
+      setPeerToken(result.token);
+      setPairParseError(null);
+      setPairParsed(true);
+    } else {
+      setPairParseError(result.error);
+      setPairParsed(false);
+    }
+  };
+
+  const handleProbePeer = useCallback(async (device: string) => {
+    setPeerProbes((prev) => ({ ...prev, [device]: { state: "testing" } }));
+    try {
+      const res = await fetchJson<{ total?: number }>(
+        `/api/remote-node/peer/${encodeURIComponent(device)}/sessions?limit=1`,
+      );
+      setPeerProbes((prev) => ({
+        ...prev,
+        [device]: { state: "ok", text: `已连通 · 共 ${res.total ?? 0} 个会话` },
+      }));
+    } catch (err: unknown) {
+      setPeerProbes((prev) => ({
+        ...prev,
+        [device]: {
+          state: "error",
+          text: err instanceof Error ? err.message : "连接失败",
+        },
+      }));
+    }
+  }, []);
+
+  const handleStartProvision = async () => {
+    setFormError(null);
+    const host = sshHost.trim();
+    const device = (sshDevice.trim() || host).replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, "-");
+    const parsedSshPort = Number(sshPort);
+    const parsedRemotePort = Number(sshRemotePort);
+    const parsedWebPort = Number(sshWebPort);
+
+    if (!host) {
+      setFormError("请填写 SSH 主机地址（IP、域名或 ~/.ssh/config 别名）。");
+      return;
+    }
+    if (!Number.isInteger(parsedSshPort) || parsedSshPort < 1 || parsedSshPort > 65535) {
+      setFormError("SSH 端口必须为 1 ~ 65535 的整数。");
+      return;
+    }
+    if (!Number.isInteger(parsedRemotePort) || parsedRemotePort < 1 || parsedRemotePort > 65535) {
+      setFormError("远端只读节点端口必须为 1 ~ 65535 的整数。");
+      return;
+    }
+    if (!Number.isInteger(parsedWebPort) || parsedWebPort < 1 || parsedWebPort > 65535) {
+      setFormError("远端 Web 端口必须为 1 ~ 65535 的整数。");
+      return;
+    }
+    if (sshAuthType === "password" && !sshPassword.trim()) {
+      setFormError("已选择临时密码登录，请输入 SSH 密码（仅本次使用，不会保存）。");
+      return;
+    }
+
+    setBusy(true);
+    setNotice(null);
+    setShowProvisionLogs(false);
+    try {
+      const initial = await fetchJson<ProvisionJobState>("/api/remote-node/provision", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          device,
+          sshHost: host,
+          sshPort: parsedSshPort,
+          sshUser: sshUser.trim(),
+          identityFile: sshAuthType === "key" ? sshIdentityFile.trim() : "",
+          sshPassword: sshAuthType === "password" ? sshPassword : null,
+          installSshKey: sshAuthType === "password" ? sshInstallKey || sshNetworkMode === "tunnel" : false,
+          mode: sshNetworkMode,
+          remotePort: parsedRemotePort,
+          webPort: parsedWebPort,
+          directUrl: sshNetworkMode === "direct" ? sshDirectUrl.trim() : "",
+          localPackagePath: sshLocalPkg.trim(),
+          forceReinstall: sshForceReinstall,
+        }),
+      });
+      setProvisionJob(initial);
+      setSshPassword("");
+    } catch (err: unknown) {
+      setFormError(
+        `启动部署失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSavePeer = async (testAfterSave: boolean) => {
+    if (!status) return;
+    setFormError(null);
+    const device = (editingDevice ?? peerDevice).trim();
+    const isEditingTunnel = Boolean(
+      editingDevice && status.peers.find((p) => p.device === editingDevice)?.tunnel,
+    );
+    const normalizedUrl = isEditingTunnel && peerUrl.trim().startsWith("ssh-tunnel://")
+      ? peerUrl.trim()
+      : normalizePeerUrl(peerUrl);
+    const token = peerToken.trim();
+
+    if (!device) {
+      setFormError("请填写设备名称（如 wsl、WorkMac）。");
+      return;
+    }
+    if (!normalizedUrl) {
+      setFormError("请填写远程节点地址（如 http://127.0.0.1:3849）。");
+      return;
+    }
+    if (!normalizedUrl.startsWith("ssh-tunnel://")) {
+      try {
+        const parsed = new URL(normalizedUrl);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          setFormError("远程节点地址必须使用 http:// 或 https:// 协议。");
+          return;
+        }
+      } catch {
+        setFormError("远程节点地址格式无效，请检查 IP/域名与端口。");
+        return;
+      }
+    }
+
+    const existingPeer = status.peers.find((p) => p.device === device);
+    if (!editingDevice && existingPeer) {
+      setFormError(`已存在名为「${device}」的远程设备，请更换名称或直接编辑该设备。`);
+      return;
+    }
+    if (!existingPeer?.hasToken && !token) {
+      setFormError("首次添加远程设备必须填写访问令牌（或使用「粘贴配对码」导入）。");
+      return;
+    }
+
+    setBusy(true);
+    setNotice(null);
+    try {
+      const nextList = [
+        ...status.peers.filter((p) => p.device !== device).map(serializePeerKeep),
+        {
+          device,
+          baseUrl: normalizedUrl,
+          token: token || undefined,
+          ...(isEditingTunnel && existingPeer?.tunnel
+            ? {
+                sshTunnel: {
+                  host: existingPeer.tunnel.host,
+                  port: existingPeer.tunnel.port,
+                  user: existingPeer.tunnel.user,
+                  identityFile: existingPeer.tunnel.identityFile,
+                  remotePort: existingPeer.tunnel.remotePort,
+                },
+              }
+            : {}),
+        },
+      ];
+      const next = await fetchJson<RemoteNodeStatus>("/api/remote-node/peers", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ peers: nextList }),
+      });
+      syncFromStatus(next);
+      onChanged?.();
+      resetComposer();
+      setNotice({
+        kind: "ok",
+        text: editingDevice
+          ? `已更新远程设备「${device}」`
+          : `已添加远程设备「${device}」${testAfterSave ? "，正在测试连通性…" : ""}`,
+      });
+      if (testAfterSave) {
+        void handleProbePeer(device);
+      }
+    } catch (err: unknown) {
+      setFormError(
+        `保存失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemovePeer = async (device: string) => {
+    if (!status) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const nextList = status.peers
+        .filter((p) => p.device !== device)
+        .map(serializePeerKeep);
+      const next = await fetchJson<RemoteNodeStatus>("/api/remote-node/peers", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ peers: nextList }),
+      });
+      syncFromStatus(next);
+      onChanged?.();
+      setConfirmRemoveDevice(null);
+      setPeerProbes((prev) => {
+        const copy = { ...prev };
+        delete copy[device];
+        return copy;
+      });
+      setNotice({ kind: "ok", text: `已移除远程设备「${device}」` });
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `移除失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveNode = async (overrideShare?: boolean) => {
+    const nextShare = overrideShare ?? shareEnabled;
+    const parsedPort = Number(portInput);
+    if (nextShare && (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535)) {
+      setNotice({ kind: "error", text: "监听端口必须为 0 ~ 65535 的整数（建议 3849）" });
+      return;
+    }
+    const effectiveHost =
+      listenMode === "loopback"
+        ? "127.0.0.1"
+        : listenMode === "lan"
+          ? "0.0.0.0"
+          : bindHost.trim() || "127.0.0.1";
+
     setBusy(true);
     setNotice(null);
     try {
@@ -112,27 +596,27 @@ export function RemoteNodePanel({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          enabled,
-          allowRemoteRead,
-          bindHost: bindHost.trim() || "127.0.0.1",
-          port: parsedPort,
+          enabled: nextShare,
+          allowRemoteRead: nextShare,
+          bindHost: effectiveHost,
+          port: Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535 ? parsedPort : 3849,
           advertiseUrl: advertiseUrl.trim(),
         }),
       });
-      setStatus(next);
+      syncFromStatus(next);
       if (next.error) {
         setNotice({
           kind: "error",
-          text: `配置已保存，但节点未能启动：${formatRemoteError(next.error)}`,
+          text: `配置已保存，但服务未能启动：${formatRemoteError(next.error)}`,
         });
       } else {
         setNotice({
           kind: "ok",
           text: next.running
-            ? `RemoteNode 已启动（只读）：${next.listenUrl}`
-            : enabled && !allowRemoteRead
-              ? "配置已保存，但尚未勾选「允许授权对端只读访问」，节点保持关闭"
-              : "RemoteNode 配置已保存（当前处于关闭状态）",
+            ? `本机只读共享服务已启动：${next.listenUrl}`
+            : nextShare && !next.hasToken
+              ? "配置已保存，请点击下方「生成配对令牌」以激活只读服务"
+              : "已关闭本机只读共享服务",
         });
       }
     } catch (err: unknown) {
@@ -154,15 +638,15 @@ export function RemoteNodePanel({
         { method: "POST" },
       );
       setRevealedToken(res.token);
-      setStatus(res.status);
+      syncFromStatus(res.status);
       setNotice({
         kind: "ok",
-        text: "已生成新配对令牌并立即吊销旧令牌。此令牌仅显示一次，请妥善复制。",
+        text: "已生成新的配对令牌（旧令牌已立即失效）。请点击「复制配对码」并在另一台设备粘贴。",
       });
     } catch (err: unknown) {
       setNotice({
         kind: "error",
-        text: `轮换令牌失败：${err instanceof Error ? err.message : "未知错误"}`,
+        text: `生成令牌失败：${err instanceof Error ? err.message : "未知错误"}`,
       });
     } finally {
       setBusy(false);
@@ -171,164 +655,53 @@ export function RemoteNodePanel({
 
   const handleCopyPairCode = () => {
     if (!revealedToken) return;
-    const baseUrl = advertiseUrl.trim() || status?.listenUrl || "";
+    const baseUrl = advertiseUrl.trim() || status?.listenUrl || `http://127.0.0.1:${portInput || "3849"}`;
     const label = (deviceName ?? "").trim() || "tokenpulse-node";
     const payload = JSON.stringify({
       device: label,
       baseUrl,
       token: revealedToken,
     });
-    const encoded = `dora-pair:${encodeBase64Utf8(payload)}`;
+    const encoded = `tokenpulse-pair:${encodeBase64Utf8(payload)}`;
     navigator.clipboard
       ?.writeText(encoded)
       .then(() => {
+        setTokenCopied("pair");
+        window.setTimeout(() => setTokenCopied(null), 2000);
         setNotice({
           kind: "ok",
-          text: `已复制配对码（设备名：${label}），请在目标设备的「粘贴配对码」框中导入`,
+          text: `已复制配对码（设备名：${label}），可直接粘贴到另一台设备的「粘贴配对码」框中`,
         });
       })
       .catch(() => {
-        setNotice({ kind: "error", text: "复制失败，请手动复制上方令牌" });
+        setNotice({ kind: "error", text: "复制失败，请手动选中复制" });
       });
-  };
-
-  const handleImportPairCode = (raw: string) => {
-    setPairCodeInput(raw);
-    const trimmed = raw.trim();
-    if (!trimmed.startsWith("dora-pair:")) return;
-    try {
-      const b64 = trimmed.slice("dora-pair:".length).trim();
-      const jsonStr = decodeBase64Utf8(b64);
-      const parsed = JSON.parse(jsonStr) as {
-        device?: string;
-        baseUrl?: string;
-        token?: string;
-      };
-      if (parsed.device) setPeerDevice(parsed.device);
-      if (parsed.baseUrl) setPeerUrl(parsed.baseUrl);
-      if (parsed.token) setPeerToken(parsed.token);
-      setPairCodeInput("");
-      setNotice({ kind: "ok", text: "已解析配对码，请核对设备名与地址后点击“添加对端”" });
-    } catch {
-      setNotice({ kind: "error", text: "配对码格式无效，请检查是否完整复制" });
-    }
-  };
-
-  const handleAddPeer = async () => {
-    if (!peerDevice.trim() || !peerUrl.trim() || !status) return;
-    setBusy(true);
-    setNotice(null);
-    try {
-      const nextList = [
-        ...status.peers
-          .filter((p) => p.device !== peerDevice.trim())
-          .map((p) => ({ device: p.device, baseUrl: p.baseUrl })),
-        {
-          device: peerDevice.trim(),
-          baseUrl: peerUrl.trim(),
-          token: peerToken.trim() || undefined,
-        },
-      ];
-      const next = await fetchJson<RemoteNodeStatus>("/api/remote-node/peers", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ peers: nextList }),
-      });
-      setStatus(next);
-      setPeerDevice("");
-      setPeerUrl("");
-      setPeerToken("");
-      setNotice({ kind: "ok", text: "已保存远端只读对端节点" });
-    } catch (err: unknown) {
-      setNotice({
-        kind: "error",
-        text: `保存对端失败：${err instanceof Error ? err.message : "未知错误"}`,
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRemovePeer = async (device: string) => {
-    if (!status) return;
-    setBusy(true);
-    setNotice(null);
-    try {
-      const nextList = status.peers
-        .filter((p) => p.device !== device)
-        .map((p) => ({ device: p.device, baseUrl: p.baseUrl }));
-      const next = await fetchJson<RemoteNodeStatus>("/api/remote-node/peers", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ peers: nextList }),
-      });
-      setStatus(next);
-      setNotice({ kind: "ok", text: `已移除远端对端「${device}」` });
-    } catch (err: unknown) {
-      setNotice({
-        kind: "error",
-        text: `移除对端失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleProbePeer = async (device: string) => {
-    setPeerTestResult((prev) => ({ ...prev, [device]: "探测中..." }));
-    try {
-      const res = await fetchJson<{ total?: number }>(
-        `/api/remote-node/peer/${encodeURIComponent(device)}/sessions?limit=1`,
-      );
-      setPeerTestResult((prev) => ({
-        ...prev,
-        [device]: `✓ 连通（对端共 ${res.total ?? 0} 个会话）`,
-      }));
-    } catch (err: unknown) {
-      setPeerTestResult((prev) => ({
-        ...prev,
-        [device]: `✕ ${err instanceof Error ? err.message : "连接失败"}`,
-      }));
-    }
   };
 
   const inputClass =
-    "h-8 rounded-md border border-border/80 bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50";
+    "h-9 w-full rounded-md border border-border/80 bg-background px-3 text-xs text-foreground outline-none transition-colors focus:border-primary disabled:opacity-50";
+
+  const peers = status?.peers ?? [];
+  const normalizedPreview =
+    peerUrl.trim() && !peerUrl.trim().startsWith("ssh-tunnel://")
+      ? normalizePeerUrl(peerUrl)
+      : "";
+  const urlWasAutoPrefixed =
+    Boolean(normalizedPreview) && normalizedPreview !== peerUrl.trim().replace(/\/+$/, "");
+  const isDeploying = Boolean(provisionJob?.running);
 
   return (
-    <section className="space-y-4 rounded-lg border border-border bg-card p-5 text-xs shadow-card">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="text-base font-semibold text-foreground">跨端只读互访（RemoteNode，默认关闭）</h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            独立监听端口与生命周期，采用常量时间令牌校验与严格 GET 白名单（仅会话预览与脱敏扩展，无任何远程写接口）
-          </p>
-        </div>
-        <span
-          className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-            status?.running ? "bg-success/15 text-success" : "bg-secondary text-muted-foreground"
-          }`}
-        >
-          {status?.running ? `运行中 · ${status.listenAddr}` : "未启动"}
-        </span>
-      </div>
-
+    <div className="space-y-5 text-xs">
       {loadError ? (
-        <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
           {loadError}
-        </div>
-      ) : null}
-
-      {status?.error ? (
-        <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          节点状态异常：{formatRemoteError(status.error)}
         </div>
       ) : null}
 
       {notice ? (
         <div
           role={notice.kind === "error" ? "alert" : "status"}
-          className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${
+          className={`flex items-center justify-between gap-2 rounded-md border px-3.5 py-2.5 text-xs ${
             notice.kind === "error"
               ? "border-destructive/40 bg-destructive/10 text-destructive"
               : "border-success/40 bg-success/10 text-success"
@@ -341,221 +714,1091 @@ export function RemoteNodePanel({
             onClick={() => setNotice(null)}
             className="shrink-0 opacity-75 hover:opacity-100"
           >
-            <IconClose size={12} />
+            <IconClose size={13} />
           </button>
         </div>
       ) : null}
 
-      <div className="space-y-3 border-t border-border/60 pt-3">
-        <div className="flex items-center justify-between gap-4">
-          <div className="space-y-0.5">
-            <div className="text-xs font-medium text-foreground">启用独立 RemoteNode 服务</div>
-            <div className="text-[11px] text-muted-foreground">开启独立端口以响应授权对端的只读请求</div>
+      {/* Card 1: Remote devices this machine connects TO */}
+      <section className="rounded-lg border border-border bg-card p-5 shadow-card">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-semibold text-foreground">已连接的远程设备</h2>
+              <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+                {peers.length}
+              </span>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+              支持通过 <strong>SSH 一键自动安装并连接</strong>（无需提前登录远端手动安装），即可在本机直接查看其
+              <span className="font-medium text-foreground">实时额度</span>、
+              <span className="font-medium text-foreground">只读会话详情</span>与
+              <span className="font-medium text-foreground"> MCP / Skills</span>。
+            </p>
           </div>
-          <Switch
-            disabled={readOnly || busy}
-            checked={enabled}
-            onCheckedChange={setEnabled}
-            aria-label="启用独立 RemoteNode 服务"
-          />
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <div className="space-y-0.5">
-            <div className="text-xs font-medium text-foreground">允许授权对端只读访问会话与脱敏扩展</div>
-            <div className="text-[11px] text-muted-foreground">仅开放 GET 白名单，严禁远程修改本机文件</div>
-          </div>
-          <Switch
-            disabled={readOnly || busy}
-            checked={allowRemoteRead}
-            onCheckedChange={setAllowRemoteRead}
-            aria-label="允许授权对端只读访问"
-          />
-        </div>
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-2">
-
-        <label className="flex flex-col gap-1">
-          <span className="text-muted-foreground">监听地址（默认 127.0.0.1）</span>
-          <input
-            type="text"
-            disabled={readOnly || busy}
-            value={bindHost}
-            onChange={(e) => setBindHost(e.target.value)}
-            className={inputClass}
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-muted-foreground">监听端口（0 为系统随机端口）</span>
-          <input
-            type="number"
-            min={0}
-            max={65535}
-            disabled={readOnly || busy}
-            value={portInput}
-            onChange={(e) => setPortInput(e.target.value)}
-            className={inputClass}
-          />
-        </label>
-        <label className="flex flex-col gap-1 sm:col-span-2">
-          <span className="text-muted-foreground">可选广播地址（如 Tailscale/局域网 URL，不带令牌）</span>
-          <input
-            type="text"
-            disabled={readOnly || busy}
-            value={advertiseUrl}
-            onChange={(e) => setAdvertiseUrl(e.target.value)}
-            placeholder="http://100.x.y.z:4100"
-            className={inputClass}
-          />
-        </label>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          disabled={readOnly || busy}
-          onClick={handleSaveNode}
-          className="h-8 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
-        >
-          保存并应用 RemoteNode
-        </button>
-        <button
-          type="button"
-          disabled={readOnly || busy}
-          onClick={handleRotateToken}
-          className="h-8 rounded-md border border-border/80 bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
-        >
-          {status?.hasToken ? "轮换配对令牌（立即吊销旧令牌）" : "生成配对令牌"}
-        </button>
-      </div>
-
-      {revealedToken ? (
-        <div className="rounded-md border border-warning/40 bg-warning/10 p-3">
-          <div className="font-medium text-foreground">新配对令牌（仅展示这一次，刷新后隐藏）：</div>
-          <div className="mt-1 flex items-center gap-2">
-            <code className="flex-1 break-all rounded bg-background/80 px-2 py-1 font-mono text-[11px] text-foreground">
-              {revealedToken}
-            </code>
+          {!readOnly && !composerOpen ? (
             <button
               type="button"
-              onClick={() => {
-                navigator.clipboard
-                  ?.writeText(revealedToken)
-                  .then(() => {
-                    setTokenCopied(true);
-                    window.setTimeout(() => setTokenCopied(false), 1800);
-                  })
-                  .catch(() => {
-                    setNotice({ kind: "error", text: "复制令牌失败，请手动选中复制" });
-                  });
-              }}
-              className="h-7 shrink-0 rounded border border-border bg-card px-2 text-xs text-foreground hover:bg-secondary"
+              disabled={busy}
+              onClick={() => openAddComposer("ssh")}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground shadow-sm hover:opacity-90 disabled:opacity-45"
             >
-              {tokenCopied ? "已复制" : "复制令牌"}
+              <IconPlus size={13} />
+              <span>添加远程设备</span>
             </button>
-            <button
-              type="button"
-              onClick={handleCopyPairCode}
-              className="h-7 shrink-0 rounded bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:opacity-90"
-            >
-              复制配对码
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      <div className="space-y-2 border-t border-border/60 pt-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="t-label">已配对的远端只读对端（{status?.peers.length ?? 0}）</h3>
-          <input
-            type="text"
-            aria-label="粘贴对端配对码"
-            disabled={readOnly || busy}
-            value={pairCodeInput}
-            onChange={(e) => handleImportPairCode(e.target.value)}
-            placeholder="粘贴对端配对码 (dora-pair:...) 自动填充"
-            className={`${inputClass} w-64`}
-          />
-        </div>
-        <div className="grid gap-2 sm:grid-cols-[1fr_1.4fr_1.2fr_auto]">
-          <input
-            type="text"
-            aria-label="对端设备名"
-            disabled={readOnly || busy}
-            value={peerDevice}
-            onChange={(e) => setPeerDevice(e.target.value)}
-            placeholder="设备名（如 WorkMac）"
-            className={inputClass}
-          />
-          <input
-            type="text"
-            aria-label="对端节点地址"
-            disabled={readOnly || busy}
-            value={peerUrl}
-            onChange={(e) => setPeerUrl(e.target.value)}
-            placeholder="http://100.x.y.z:4100"
-            className={inputClass}
-          />
-          <input
-            type="password"
-            aria-label="对端配对令牌"
-            disabled={readOnly || busy}
-            value={peerToken}
-            onChange={(e) => setPeerToken(e.target.value)}
-            placeholder="配对令牌（不回显）"
-            className={inputClass}
-          />
-          <button
-            type="button"
-            disabled={readOnly || busy || !peerDevice.trim() || !peerUrl.trim()}
-            onClick={handleAddPeer}
-            className="h-8 rounded-md border border-border bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
-          >
-            添加对端
-          </button>
+          ) : null}
         </div>
 
-        {(status?.peers.length ?? 0) > 0 ? (
-          <ul className="divide-y divide-border/50">
-            {status?.peers.map((p) => (
-              <li key={p.device} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                <div className="min-w-0">
-                  <span className="font-medium text-foreground">{p.device}</span>
-                  <span className="ml-2 font-mono text-[11px] text-muted-foreground">{p.baseUrl}</span>
-                  {p.hasToken ? (
-                    <span className="ml-2 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                      已存令牌
-                    </span>
-                  ) : null}
-                  {peerTestResult[p.device] ? (
-                    <span className="ml-2 text-[11px] text-muted-foreground">
-                      {peerTestResult[p.device]}
-                    </span>
-                  ) : null}
-                </div>
-                <div className="flex items-center gap-1.5">
+        {/* Guided Add / Edit Form */}
+        {composerOpen && !readOnly ? (
+          <div className="mt-4 rounded-lg border border-primary/35 bg-secondary/20 p-4">
+            <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-foreground">
+                  {editingDevice ? `编辑远程设备 · ${editingDevice}` : "添加远程设备"}
+                </h3>
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  {editingDevice
+                    ? "可修改远程节点地址或更新令牌；令牌留空将自动保留原值"
+                    : "推荐直接通过 SSH 自动在远端免 sudo 安装并启动服务；若远端已装好 TokenPulse，也可直接粘贴配对码"}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isDeploying}
+                aria-label="关闭表单"
+                onClick={resetComposer}
+                className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40"
+              >
+                <IconClose size={14} />
+              </button>
+            </div>
+
+            {/* Mode Switcher (only when adding) */}
+            {!editingDevice ? (
+              <div className="mt-3 inline-flex flex-wrap rounded-md border border-border/80 bg-background p-0.5">
+                {(
+                  [
+                    { id: "ssh", label: "SSH 一键部署（推荐）" },
+                    { id: "pair", label: "粘贴配对码" },
+                    { id: "manual", label: "手动填写" },
+                  ] as const
+                ).map((tab) => (
                   <button
+                    key={tab.id}
                     type="button"
-                    onClick={() => handleProbePeer(p.device)}
-                    className="rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
+                    disabled={isDeploying}
+                    onClick={() => {
+                      setComposerMode(tab.id);
+                      setFormError(null);
+                    }}
+                    className={`rounded px-3 py-1 text-xs font-medium transition-colors ${
+                      composerMode === tab.id
+                        ? "bg-primary text-primary-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
                   >
-                    只读连通测试
+                    {tab.label}
                   </button>
-                  {!readOnly ? (
+                ))}
+              </div>
+            ) : null}
+
+            {/* Tab 1: SSH One-Click Provisioning */}
+            {composerMode === "ssh" && !editingDevice ? (
+              <div className="mt-3.5 space-y-4">
+                <div className="rounded-md border border-border/70 bg-background/70 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                  本机下载/缓存 Linux 服务端后经 SSH 管道直传并免 <code className="font-mono">sudo</code> 解压到远端{" "}
+                  <code className="font-mono">~/.local/bin/tokenpulse</code>，自动生成随机令牌、启动后台服务并完成配对——<strong>远端服务器无需能访问 GitHub</strong>。
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <label className="flex flex-col gap-1.5 sm:col-span-2">
+                    <span className="text-xs font-medium text-foreground">
+                      SSH 主机地址 <span className="text-destructive">*</span>
+                    </span>
+                    <input
+                      type="text"
+                      disabled={busy || isDeploying}
+                      value={sshHost}
+                      onChange={(e) => {
+                        setSshHost(e.target.value);
+                        setFormError(null);
+                      }}
+                      placeholder="例如：192.168.1.50、100.x.y.z 或 ~/.ssh/config 别名"
+                      className={`${inputClass} font-mono`}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-foreground">SSH 用户名</span>
+                    <input
+                      type="text"
+                      disabled={busy || isDeploying}
+                      value={sshUser}
+                      onChange={(e) => setSshUser(e.target.value)}
+                      placeholder="例如：ubuntu（别名可留空）"
+                      className={inputClass}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-foreground">SSH 端口</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      disabled={busy || isDeploying}
+                      value={sshPort}
+                      onChange={(e) => setSshPort(e.target.value)}
+                      className={`${inputClass} font-mono`}
+                    />
+                  </label>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-foreground">设备显示名称</span>
+                    <input
+                      type="text"
+                      disabled={busy || isDeploying}
+                      value={sshDevice}
+                      onChange={(e) => setSshDevice(e.target.value)}
+                      placeholder={sshHost.trim() ? `留空默认使用：${sshHost.trim()}` : "例如：gpu-server、公司开发机"}
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-foreground">SSH 登录认证</span>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy || isDeploying}
+                        onClick={() => setSshAuthType("key")}
+                        className={`h-9 flex-1 rounded-md border text-xs font-medium transition-colors ${
+                          sshAuthType === "key"
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-border/80 bg-background text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        SSH 密钥免密
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || isDeploying}
+                        onClick={() => setSshAuthType("password")}
+                        className={`h-9 flex-1 rounded-md border text-xs font-medium transition-colors ${
+                          sshAuthType === "password"
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-border/80 bg-background text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        临时密码登录
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {sshAuthType === "key" ? (
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-foreground">
+                      私钥文件路径 <span className="font-normal text-muted-foreground">（可选，留空自动使用 ~/.ssh/id_ed25519 / ssh-agent）</span>
+                    </span>
+                    <input
+                      type="text"
+                      disabled={busy || isDeploying}
+                      value={sshIdentityFile}
+                      onChange={(e) => setSshIdentityFile(e.target.value)}
+                      placeholder="例如：C:\Users\你\.ssh\id_ed25519"
+                      className={`${inputClass} font-mono`}
+                    />
+                  </label>
+                ) : (
+                  <div className="space-y-2.5 rounded-md border border-border/75 bg-background/70 p-3">
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-xs font-medium text-foreground">
+                        SSH 临时密码 <span className="text-destructive">*</span>
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type={showSshPassword ? "text" : "password"}
+                          disabled={busy || isDeploying}
+                          autoComplete="new-password"
+                          value={sshPassword}
+                          onChange={(e) => {
+                            setSshPassword(e.target.value);
+                            setFormError(null);
+                          }}
+                          placeholder="仅本次部署时经 SSH_ASKPASS 使用，绝不保存到磁盘"
+                          className={`${inputClass} flex-1`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowSshPassword((v) => !v)}
+                          className="h-9 shrink-0 rounded-md border border-border/80 bg-card px-3 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                        >
+                          {showSshPassword ? "隐藏" : "显示"}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[11px] text-muted-foreground">
+                        同时将本机公钥写入远端 <code className="font-mono">~/.ssh/authorized_keys</code>（便于后续免密与 SSH 隧道自动重连）
+                      </span>
+                      <Switch
+                        disabled={busy || isDeploying || sshNetworkMode === "tunnel"}
+                        checked={sshInstallKey || sshNetworkMode === "tunnel"}
+                        onCheckedChange={setSshInstallKey}
+                        aria-label="部署本机 SSH 公钥"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Network mode selection */}
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-foreground">连接网络模式</span>
+                  <div className="grid gap-2.5 sm:grid-cols-2">
                     <button
                       type="button"
-                      onClick={() => handleRemovePeer(p.device)}
-                      className="rounded border border-destructive/40 px-2 py-0.5 text-[11px] text-destructive hover:bg-destructive/15"
+                      disabled={busy || isDeploying}
+                      onClick={() => setSshNetworkMode("direct")}
+                      className={`rounded-lg border p-3 text-left transition-colors ${
+                        sshNetworkMode === "direct"
+                          ? "border-primary bg-primary/10"
+                          : "border-border/80 bg-background hover:bg-secondary/40"
+                      }`}
                     >
-                      移除
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-foreground">直连模式（默认）</span>
+                        {sshNetworkMode === "direct" ? (
+                          <span className="rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground">
+                            已选
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                        适合局域网、Tailscale 或已放行端口的服务器。远端监听 <code className="font-mono">0.0.0.0:{sshRemotePort || "3849"}</code>，本机直连。
+                      </p>
                     </button>
+                    <button
+                      type="button"
+                      disabled={busy || isDeploying}
+                      onClick={() => setSshNetworkMode("tunnel")}
+                      className={`rounded-lg border p-3 text-left transition-colors ${
+                        sshNetworkMode === "tunnel"
+                          ? "border-primary bg-primary/10"
+                          : "border-border/80 bg-background hover:bg-secondary/40"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-foreground">内置 SSH 隧道</span>
+                        {sshNetworkMode === "tunnel" ? (
+                          <span className="rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground">
+                            已选
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                        适合<strong>仅开放 22 端口</strong>的云服务器。远端仅监听 <code className="font-mono">127.0.0.1</code>，本机自动维护加密隧道并断线重连。
+                      </p>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Advanced options toggle */}
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowSshAdvanced((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                  >
+                    <IconChevronDown
+                      size={13}
+                      className={`transition-transform ${showSshAdvanced ? "rotate-180" : ""}`}
+                    />
+                    <span>高级选项（端口、自定义直连地址、离线本地包、强制重装）</span>
+                  </button>
+                  {showSshAdvanced ? (
+                    <div className="mt-2.5 grid gap-3 rounded-md border border-border/70 bg-background/60 p-3 sm:grid-cols-2">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-muted-foreground">远端只读节点端口</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={65535}
+                          disabled={busy || isDeploying}
+                          value={sshRemotePort}
+                          onChange={(e) => setSshRemotePort(e.target.value)}
+                          className={`${inputClass} font-mono`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-muted-foreground">远端 Web 服务端口</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={65535}
+                          disabled={busy || isDeploying}
+                          value={sshWebPort}
+                          onChange={(e) => setSshWebPort(e.target.value)}
+                          className={`${inputClass} font-mono`}
+                        />
+                      </label>
+                      {sshNetworkMode === "direct" ? (
+                        <label className="flex flex-col gap-1 sm:col-span-2">
+                          <span className="text-[11px] text-muted-foreground">
+                            自定义直连 URL（可选，默认使用 http://{sshHost.trim() || "<SSH主机>"}:{sshRemotePort || "3849"}）
+                          </span>
+                          <input
+                            type="text"
+                            disabled={busy || isDeploying}
+                            value={sshDirectUrl}
+                            onChange={(e) => setSshDirectUrl(e.target.value)}
+                            placeholder="例如：http://100.x.y.z:3849 或 http://127.0.0.1:3849"
+                            className={`${inputClass} font-mono`}
+                          />
+                        </label>
+                      ) : null}
+                      <label className="flex flex-col gap-1 sm:col-span-2">
+                        <span className="text-[11px] text-muted-foreground">
+                          本地 Linux 安装包路径（可选，留空自动从 GitHub Releases 下载并缓存）
+                        </span>
+                        <input
+                          type="text"
+                          disabled={busy || isDeploying}
+                          value={sshLocalPkg}
+                          onChange={(e) => setSshLocalPkg(e.target.value)}
+                          placeholder="例如：D:\downloads\tokenpulse_2.8.0_amd64-headless.deb"
+                          className={`${inputClass} font-mono`}
+                        />
+                      </label>
+                      <div className="flex items-center justify-between gap-2 sm:col-span-2">
+                        <span className="text-[11px] text-muted-foreground">
+                          强制重新上传并覆盖安装（即使远端已有同版本）
+                        </span>
+                        <Switch
+                          disabled={busy || isDeploying}
+                          checked={sshForceReinstall}
+                          onCheckedChange={setSshForceReinstall}
+                          aria-label="强制重新安装"
+                        />
+                      </div>
+                    </div>
                   ) : null}
                 </div>
-              </li>
-            ))}
-          </ul>
+
+                {/* Live 5-Step Progress Card */}
+                {provisionJob ? (
+                  <div className="space-y-3 rounded-lg border border-border bg-card p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-foreground">
+                        部署进度 · {provisionJob.device}（{provisionJob.mode === "tunnel" ? "内置 SSH 隧道" : "直连模式"}）
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                          provisionJob.running
+                            ? "bg-primary/15 text-primary"
+                            : provisionJob.ok
+                              ? "bg-success/15 text-success"
+                              : "bg-destructive/15 text-destructive"
+                        }`}
+                      >
+                        {provisionJob.running
+                          ? "执行中…"
+                          : provisionJob.ok
+                            ? "部署并连通成功"
+                            : "部署中止"}
+                      </span>
+                    </div>
+
+                    <ol className="space-y-2">
+                      {provisionJob.steps.map((step, idx) => (
+                        <li key={step.id} className="flex items-start gap-2.5 text-xs">
+                          <span
+                            className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${
+                              step.status === "done"
+                                ? "bg-success/15 text-success"
+                                : step.status === "running"
+                                  ? "animate-pulse bg-primary/20 text-primary"
+                                  : step.status === "error"
+                                    ? "bg-destructive/15 text-destructive"
+                                    : "bg-secondary text-muted-foreground"
+                            }`}
+                          >
+                            {step.status === "done"
+                              ? "✓"
+                              : step.status === "error"
+                                ? "✕"
+                                : idx + 1}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className={`font-medium ${
+                                step.status === "pending"
+                                  ? "text-muted-foreground"
+                                  : step.status === "error"
+                                    ? "text-destructive"
+                                    : "text-foreground"
+                              }`}
+                            >
+                              {step.title}
+                            </div>
+                            {step.detail ? (
+                              <div
+                                className={`mt-0.5 break-words text-[11px] ${
+                                  step.status === "error"
+                                    ? "text-destructive"
+                                    : "text-muted-foreground"
+                                }`}
+                              >
+                                {step.detail}
+                              </div>
+                            ) : null}
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+
+                    {provisionJob.logs.length > 0 ? (
+                      <div className="border-t border-border/50 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowProvisionLogs((v) => !v)}
+                          className="text-[11px] text-muted-foreground underline hover:text-foreground"
+                        >
+                          {showProvisionLogs ? "收起诊断日志" : `查看诊断日志（${provisionJob.logs.length} 条）`}
+                        </button>
+                        {showProvisionLogs ? (
+                          <pre className="mt-2 max-h-36 overflow-auto rounded bg-background p-2 font-mono text-[10px] text-muted-foreground">
+                            {provisionJob.logs.join("\n")}
+                          </pre>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* Tab 2: Pair Code Import */}
+            {composerMode === "pair" && !editingDevice ? (
+              <div className="mt-3 space-y-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-foreground">配对码</label>
+                  <textarea
+                    rows={3}
+                    disabled={busy}
+                    value={pairCodeInput}
+                    onChange={(e) => handlePairCodeChange(e.target.value)}
+                    placeholder="在此粘贴从远程设备复制的配对码（tokenpulse-pair:... 或 dora-pair:...）"
+                    className="w-full rounded-md border border-border/80 bg-background p-2.5 font-mono text-[11px] text-foreground outline-none focus:border-primary disabled:opacity-50"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    适合远程机器已安装 TokenPulse 的场景：在远端「共享本机给其他设备」中复制配对码后粘贴到此即可。
+                  </p>
+                </div>
+
+                {pairParseError ? (
+                  <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive">
+                    {pairParseError}
+                  </div>
+                ) : null}
+
+                {pairParsed ? (
+                  <div className="space-y-3 rounded-md border border-success/40 bg-success/10 p-3">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-success">
+                      <IconCheck size={13} />
+                      <span>配对码解析成功，可核对或微调名称与地址后直接添加</span>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] font-medium text-foreground">设备名称</span>
+                        <input
+                          type="text"
+                          disabled={busy}
+                          value={peerDevice}
+                          onChange={(e) => setPeerDevice(e.target.value)}
+                          className={inputClass}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] font-medium text-foreground">远程节点地址</span>
+                        <input
+                          type="text"
+                          disabled={busy}
+                          value={peerUrl}
+                          onChange={(e) => setPeerUrl(e.target.value)}
+                          className={`${inputClass} font-mono`}
+                        />
+                      </label>
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      访问令牌：<span className="font-medium text-success">✓ 已自动识别并填充</span>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* Tab 3: Manual Add / Edit */}
+            {composerMode === "manual" || editingDevice ? (
+              <div className="mt-3 space-y-3.5">
+                <div className="grid gap-3.5 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-foreground">
+                      设备名称 <span className="text-destructive">*</span>
+                    </span>
+                    <input
+                      type="text"
+                      disabled={busy || Boolean(editingDevice)}
+                      value={peerDevice}
+                      onChange={(e) => {
+                        setPeerDevice(e.target.value);
+                        setFormError(null);
+                      }}
+                      placeholder="例如：wsl、WorkMac、测试服务器"
+                      className={inputClass}
+                    />
+                    <span className="text-[11px] text-muted-foreground">
+                      {editingDevice
+                        ? "编辑时保持原名称以保留已存令牌；如需改名请先移除后重新添加"
+                        : "用于界面筛选与工作区来源徽标，建议与对端设备名保持一致"}
+                    </span>
+                  </label>
+
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-foreground">
+                      远程节点地址 <span className="text-destructive">*</span>
+                    </span>
+                    <input
+                      type="text"
+                      disabled={busy || peerUrl.startsWith("ssh-tunnel://")}
+                      value={peerUrl}
+                      onChange={(e) => {
+                        setPeerUrl(e.target.value);
+                        setFormError(null);
+                      }}
+                      placeholder="http://127.0.0.1:3849"
+                      className={`${inputClass} font-mono`}
+                    />
+                    {!peerUrl.startsWith("ssh-tunnel://") ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-muted-foreground">快捷填入：</span>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setPeerUrl("http://127.0.0.1:3849");
+                            if (!editingDevice && !peerDevice.trim()) setPeerDevice("wsl");
+                            setFormError(null);
+                          }}
+                          className="rounded border border-border/80 bg-card px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
+                        >
+                          WSL2 本机转发 (:3849)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setPeerUrl("http://192.168.1.100:3849");
+                            setFormError(null);
+                          }}
+                          className="rounded border border-border/80 bg-card px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
+                        >
+                          局域网 / Tailscale
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-muted-foreground">
+                        该设备通过内置 SSH 隧道连接；如需变更主机或端口，请用「SSH 一键部署」重新配置
+                      </span>
+                    )}
+                    {urlWasAutoPrefixed ? (
+                      <span className="text-[11px] text-primary">
+                        保存时将自动补全为：<code className="font-mono">{normalizedPreview}</code>
+                      </span>
+                    ) : null}
+                  </label>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-xs font-medium text-foreground">
+                    访问令牌（Token）
+                    {editingDevice ? (
+                      <span className="font-normal text-muted-foreground">（选填）</span>
+                    ) : (
+                      <span className="text-destructive"> *</span>
+                    )}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type={showPeerToken ? "text" : "password"}
+                      disabled={busy}
+                      autoComplete="new-password"
+                      value={peerToken}
+                      onChange={(e) => {
+                        setPeerToken(e.target.value);
+                        setFormError(null);
+                      }}
+                      placeholder={
+                        editingDevice
+                          ? "留空则保留原已保存令牌；如需更换请粘贴新令牌"
+                          : "粘贴远程设备生成的访问令牌"
+                      }
+                      className={`${inputClass} flex-1 font-mono`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPeerToken((v) => !v)}
+                      className="h-9 shrink-0 rounded-md border border-border/80 bg-card px-3 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    >
+                      {showPeerToken ? "隐藏" : "显示"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {formError ? (
+              <div role="alert" className="mt-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {formError}
+              </div>
+            ) : null}
+
+            {/* Action Bar */}
+            <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/50 pt-3">
+              {composerMode === "ssh" && !editingDevice ? (
+                <>
+                  {provisionJob?.ok ? (
+                    <button
+                      type="button"
+                      onClick={resetComposer}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+                    >
+                      <IconCheck size={13} />
+                      <span>完成</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy || isDeploying || !sshHost.trim()}
+                      onClick={() => void handleStartProvision()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+                    >
+                      <IconPlus size={13} />
+                      <span>
+                        {isDeploying
+                          ? "正在连接并部署…"
+                          : provisionJob?.ok === false
+                            ? "重试自动部署"
+                            : "开始连接并自动部署"}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isDeploying}
+                    onClick={resetComposer}
+                    className="h-8 rounded-md px-2.5 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40"
+                  >
+                    取消
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={
+                      busy ||
+                      (composerMode === "pair" && !editingDevice && !pairParsed) ||
+                      !peerDevice.trim() ||
+                      !peerUrl.trim()
+                    }
+                    onClick={() => void handleSavePeer(true)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+                  >
+                    <IconCheck size={13} />
+                    <span>{editingDevice ? "保存并测试连接" : "添加并测试连接"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      busy ||
+                      (composerMode === "pair" && !editingDevice && !pairParsed) ||
+                      !peerDevice.trim() ||
+                      !peerUrl.trim()
+                    }
+                    onClick={() => void handleSavePeer(false)}
+                    className="h-8 rounded-md border border-border/80 bg-card px-3 text-xs text-foreground hover:bg-secondary disabled:opacity-45"
+                  >
+                    仅保存
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={resetComposer}
+                    className="h-8 rounded-md px-2.5 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  >
+                    取消
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
         ) : null}
-      </div>
-    </section>
+
+        {/* Peer Cards List */}
+        {peers.length > 0 ? (
+          <div className="mt-4 space-y-2.5">
+            {peers.map((p) => {
+              const probe = peerProbes[p.device];
+              const isConfirmingRemove = confirmRemoveDevice === p.device;
+              const tunnel = p.tunnel;
+              return (
+                <div
+                  key={p.device}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/75 bg-background/60 px-4 py-3 transition-colors hover:border-border"
+                >
+                  <div className="flex min-w-0 items-start gap-3">
+                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border/70 bg-secondary/50 text-foreground">
+                      <IconMonitor size={15} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-foreground">{p.device}</span>
+                        {tunnel ? (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                              tunnel.running
+                                ? "bg-success/15 text-success"
+                                : "bg-warning/15 text-warning"
+                            }`}
+                          >
+                            {tunnel.running ? "SSH 隧道 · 运行中" : "SSH 隧道 · 连接中"}
+                          </span>
+                        ) : (
+                          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            直连
+                          </span>
+                        )}
+                        {p.hasToken ? (
+                          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            已存令牌
+                          </span>
+                        ) : (
+                          <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                            未配置令牌
+                          </span>
+                        )}
+                        {probe ? (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                              probe.state === "ok"
+                                ? "bg-success/15 text-success"
+                                : probe.state === "error"
+                                  ? "bg-destructive/10 text-destructive"
+                                  : "bg-secondary text-muted-foreground"
+                            }`}
+                          >
+                            {probe.state === "testing"
+                              ? "正在测试连通性…"
+                              : probe.state === "ok"
+                                ? `✓ ${probe.text}`
+                                : `✕ ${probe.text}`}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="mt-1 truncate font-mono text-[11px] text-muted-foreground">
+                        {tunnel
+                          ? `${tunnel.user ? `${tunnel.user}@` : ""}${tunnel.host}:${tunnel.port} → 127.0.0.1:${tunnel.remotePort}${tunnel.localUrl ? ` (本机转发 ${tunnel.localUrl})` : ""}`
+                          : p.baseUrl}
+                      </div>
+                      {tunnel?.error && !tunnel.running ? (
+                        <div className="mt-0.5 text-[11px] text-destructive">
+                          隧道提示：{tunnel.error}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busy || probe?.state === "testing"}
+                      onClick={() => void handleProbePeer(p.device)}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-secondary disabled:opacity-45"
+                    >
+                      <IconRefresh size={11} />
+                      <span>测试连接</span>
+                    </button>
+                    {!readOnly ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => openEditComposer(p)}
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-[11px] text-foreground hover:bg-secondary disabled:opacity-45"
+                        >
+                          <IconEdit size={11} />
+                          <span>编辑</span>
+                        </button>
+                        {isConfirmingRemove ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleRemovePeer(p.device)}
+                              className="h-7 rounded-md bg-destructive px-2.5 text-[11px] font-medium text-destructive-foreground hover:opacity-90"
+                            >
+                              确认移除
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setConfirmRemoveDevice(null)}
+                              className="h-7 rounded-md border border-border px-2 text-[11px] text-muted-foreground hover:bg-secondary"
+                            >
+                              取消
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setConfirmRemoveDevice(p.device)}
+                            className="inline-flex h-7 items-center gap-1 rounded-md border border-destructive/35 px-2 text-[11px] text-destructive hover:bg-destructive/10 disabled:opacity-45"
+                          >
+                            <IconTrash size={11} />
+                            <span>移除</span>
+                          </button>
+                        )}
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : !composerOpen ? (
+          <div className="mt-4 rounded-lg border border-dashed border-border/80 bg-secondary/20 px-5 py-6 text-center">
+            <div className="text-xs font-medium text-foreground">暂未添加远程设备</div>
+            <p className="mx-auto mt-1 max-w-md text-[11px] leading-relaxed text-muted-foreground">
+              直接填写 SSH 连接信息即可自动在远程 Linux 主机免 sudo 安装并启动服务；也支持通过配对码或手动地址连接已安装设备。
+            </p>
+            {!readOnly ? (
+              <div className="mt-3 flex flex-wrap justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openAddComposer("ssh")}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
+                >
+                  <IconPlus size={13} />
+                  <span>SSH 一键部署并连接</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openAddComposer("pair")}
+                  className="h-8 rounded-md border border-border bg-card px-3 text-xs text-foreground hover:bg-secondary"
+                >
+                  粘贴配对码
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openAddComposer("manual")}
+                  className="h-8 rounded-md border border-border bg-card px-3 text-xs text-foreground hover:bg-secondary"
+                >
+                  手动填写
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </section>
+
+      {/* Card 2: Expose THIS machine as a read-only node */}
+      <section className="rounded-lg border border-border bg-card p-5 shadow-card">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold text-foreground">共享本机给其他设备</h2>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                  status?.running
+                    ? "bg-success/15 text-success"
+                    : "bg-secondary text-muted-foreground"
+                }`}
+              >
+                {status?.running ? `运行中 · ${status.listenAddr}` : "已关闭"}
+              </span>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+              仅当你希望<strong>其他设备</strong>来查看<strong>这台电脑</strong>的实时额度与只读会话时才需要开启；如果只是本机去连接 WSL 或服务器，保持关闭即可。
+            </p>
+          </div>
+          <Switch
+            disabled={readOnly || busy}
+            checked={shareEnabled}
+            onCheckedChange={(next) => {
+              setShareEnabled(next);
+              if (next && (!portInput || portInput === "0")) {
+                setPortInput("3849");
+              }
+              if (!next && status?.enabled) {
+                void handleSaveNode(false);
+              }
+            }}
+            aria-label="允许其他设备只读访问本机"
+          />
+        </div>
+
+        {status?.error ? (
+          <div role="alert" className="mt-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            本机共享服务异常：{formatRemoteError(status.error)}
+          </div>
+        ) : null}
+
+        {shareEnabled || status?.running ? (
+          <div className="mt-4 space-y-4 border-t border-border/60 pt-4">
+            <div className="space-y-2">
+              <span className="block text-xs font-medium text-foreground">监听范围</span>
+              <div className="flex flex-wrap gap-2">
+                {(
+                  [
+                    { id: "loopback", label: "仅本机 / WSL 转发 (127.0.0.1)", host: "127.0.0.1" },
+                    { id: "lan", label: "局域网 / Tailscale (0.0.0.0)", host: "0.0.0.0" },
+                    { id: "custom", label: "自定义监听 IP", host: bindHost },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={readOnly || busy}
+                    onClick={() => {
+                      setListenMode(opt.id);
+                      if (opt.id !== "custom") setBindHost(opt.host);
+                    }}
+                    className={`h-8 rounded-md border px-3 text-xs font-medium transition-colors ${
+                      listenMode === opt.id
+                        ? "border-primary bg-primary/10 text-primary"
+                        : "border-border/80 bg-background text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              {listenMode === "custom" ? (
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] font-medium text-muted-foreground">监听地址</span>
+                  <input
+                    type="text"
+                    disabled={readOnly || busy}
+                    value={bindHost}
+                    onChange={(e) => setBindHost(e.target.value)}
+                    placeholder="127.0.0.1"
+                    className={`${inputClass} font-mono`}
+                  />
+                </label>
+              ) : null}
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] font-medium text-muted-foreground">监听端口（推荐 3849）</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={65535}
+                  disabled={readOnly || busy}
+                  value={portInput}
+                  onChange={(e) => setPortInput(e.target.value)}
+                  className={`${inputClass} font-mono`}
+                />
+              </label>
+              <label className={`flex flex-col gap-1 ${listenMode === "custom" ? "" : "sm:col-span-2"}`}>
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  外部访问地址（可选，写入配对码供其他设备直连）
+                </span>
+                <input
+                  type="text"
+                  disabled={readOnly || busy}
+                  value={advertiseUrl}
+                  onChange={(e) => setAdvertiseUrl(e.target.value)}
+                  placeholder="例如：http://100.x.y.z:3849（留空默认使用本机监听地址）"
+                  className={`${inputClass} font-mono`}
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={readOnly || busy}
+                onClick={() => void handleSaveNode(true)}
+                className="h-8 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+              >
+                ① 保存并启动本机服务
+              </button>
+              <button
+                type="button"
+                disabled={readOnly || busy}
+                onClick={() => void handleRotateToken()}
+                className="h-8 rounded-md border border-border/80 bg-card px-3 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-45"
+              >
+                {status?.hasToken ? "② 轮换配对令牌（吊销旧令牌）" : "② 生成配对令牌"}
+              </button>
+            </div>
+
+            {revealedToken ? (
+              <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3.5">
+                <div className="text-xs font-medium text-foreground">
+                  ③ 配对凭证已生成（仅本次显示，刷新页面后隐藏）
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="min-w-0 flex-1 break-all rounded bg-background/85 px-2.5 py-1.5 font-mono text-[11px] text-foreground">
+                    {revealedToken}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={handleCopyPairCode}
+                    className="h-8 shrink-0 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
+                  >
+                    {tokenCopied === "pair" ? "✓ 已复制配对码" : "一键复制配对码"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard
+                        ?.writeText(revealedToken)
+                        .then(() => {
+                          setTokenCopied("token");
+                          window.setTimeout(() => setTokenCopied(null), 1800);
+                        })
+                        .catch(() => {
+                          setNotice({ kind: "error", text: "复制令牌失败，请手动选中复制" });
+                        });
+                    }}
+                    className="h-8 shrink-0 rounded-md border border-border bg-card px-2.5 text-xs text-foreground hover:bg-secondary"
+                  >
+                    {tokenCopied === "token" ? "✓ 已复制" : "仅复制令牌"}
+                  </button>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  推荐点击「一键复制配对码」，直接粘贴到另一台设备的「添加远程设备 → 粘贴配对码」中即可完成配对。
+                </p>
+              </div>
+            ) : status?.hasToken ? (
+              <p className="text-[11px] text-muted-foreground">
+                本机已配置访问令牌（出于安全不回显明文）；如需将本机配对到新设备，点击「轮换配对令牌」即可生成新的配对码。
+              </p>
+            ) : null}
+
+            <div className="rounded-md bg-secondary/35 px-3 py-2 text-[11px] text-muted-foreground">
+              安全保障：独立监听端口、常量时间令牌校验、严格只读 GET 白名单（仅开放会话预览、实时额度与脱敏扩展清单，无任何远程写接口）。
+            </div>
+          </div>
+        ) : null}
+      </section>
+    </div>
   );
 }

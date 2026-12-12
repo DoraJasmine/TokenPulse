@@ -18,6 +18,7 @@ mod kimi_sessions;
 pub mod ops;
 mod quota;
 mod remote_node;
+mod remote_provision;
 mod routes;
 mod session_preview;
 mod sync;
@@ -45,6 +46,7 @@ impl LocalServer {
     ///
     /// Returns an I/O error if the socket cannot be bound or its address read.
     pub async fn start(port: u16) -> io::Result<Self> {
+        let _ = usage_paths::migrate_legacy_data_dir();
         Self::start_with(port, usage::Options::from_env().map_err(io::Error::other)?).await
     }
 
@@ -73,6 +75,7 @@ impl LocalServer {
             shutdown.clone(),
         );
         let _ = remote_node.sync_with_settings().await;
+        remote_node.sync_tunnels();
         let data_dir = usage.snapshot().data_dir;
         let router = routes::router(
             address,
