@@ -769,7 +769,7 @@ export function SettingsPage({
                         .catch(() =>
                           setVersionInfo({
                             ok: false,
-                            currentVersion: "0.1.0",
+                            currentVersion: "2.8.0",
                             latestVersion: null,
                             hasUpdate: false,
                             releaseUrl: "https://github.com/DoraJasmine/TokenPulse/releases",
