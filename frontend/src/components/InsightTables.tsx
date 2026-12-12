@@ -175,6 +175,10 @@ export function InsightTables({
   };
 
   const rows: PricedRequestRecord[] = recordsPage?.rows ?? [];
+  const hasMultiDevice =
+    (meta?.devices?.length ?? 0) > 1 ||
+    rows.some((r) => Boolean(r.device && r.device !== "local"));
+  const logColCount = hasMultiDevice ? 10 : 9;
   const logTotal = recordsPage?.total ?? 0;
   const startIdx = logTotal === 0 ? 0 : pageIndex * limit + 1;
   const endIdx = Math.min(logTotal, pageIndex * limit + rows.length);
@@ -189,6 +193,7 @@ export function InsightTables({
   const exportLogsCsv = () => {
     const dataRows = rows.map((r) => [
       fmtFullTime(r.time),
+      !r.device || r.device === "local" ? "本机" : formatDeviceLabel(r.device, deviceLabelMap),
       toolLabelMap.get(r.tool) ?? r.tool,
       r.modelDisplay || r.model,
       r.workspaceName || r.workspaceKey,
@@ -204,7 +209,7 @@ export function InsightTables({
     ]);
     downloadCsv(
       `tokenpulse-logs-p${pageIndex + 1}.csv`,
-      ["时间", "工具", "模型", "工作区", "新增输入", "缓存读取", "缓存写入", "输出", "总Token", "延迟(ms)", "TTFT(ms)", "费用(CNY)", "定价规则"],
+      ["时间", "设备", "工具", "模型", "工作区", "新增输入", "缓存读取", "缓存写入", "输出", "总Token", "延迟(ms)", "TTFT(ms)", "费用(CNY)", "定价规则"],
       dataRows,
     );
   };
@@ -265,6 +270,7 @@ export function InsightTables({
               <thead className="sticky top-0 z-10 bg-card/95 backdrop-blur-sm">
                 <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                   <th className="py-2.5 pl-4 pr-3 font-medium">时间</th>
+                  {hasMultiDevice ? <th className="py-2.5 px-3 font-medium">设备</th> : null}
                   <th className="py-2.5 px-3 font-medium">应用</th>
                   <th className="py-2.5 px-3 font-medium">模型</th>
                   <th className="py-2.5 px-3 text-right font-medium">费用</th>
@@ -278,25 +284,29 @@ export function InsightTables({
               <tbody className="divide-y divide-border/45">
                 {logsError ? (
                   <tr>
-                    <td colSpan={9} className="py-10 text-center text-xs text-destructive">
+                    <td colSpan={logColCount} className="py-10 text-center text-xs text-destructive">
                       {logsError}
                     </td>
                   </tr>
                 ) : (logsLoading || loading) && rows.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-10 text-center text-xs text-muted-foreground">
+                    <td colSpan={logColCount} className="py-10 text-center text-xs text-muted-foreground">
                       加载中...
                     </td>
                   </tr>
                 ) : rows.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-10 text-center text-xs text-muted-foreground">
+                    <td colSpan={logColCount} className="py-10 text-center text-xs text-muted-foreground">
                       所选条件下暂无请求日志
                     </td>
                   </tr>
                 ) : (
                   rows.map((r, i) => {
                     const toolLabel = toolLabelMap.get(r.tool) ?? r.tool;
+                    const isLocalDevice = !r.device || r.device === "local";
+                    const devLabel = isLocalDevice
+                      ? "本机"
+                      : formatDeviceLabel(r.device!, deviceLabelMap);
                     const durSec =
                       r.durationMs != null
                         ? r.durationMs / 1000
@@ -307,7 +317,7 @@ export function InsightTables({
                       r.output > 0 && durSec != null && durSec > 0 ? r.output / durSec : null;
                     return (
                       <tr
-                        key={`${r.tool}-${r.time}-${r.nativeId ?? i}`}
+                        key={`${r.device ?? "local"}-${r.tool}-${r.time}-${r.nativeId ?? i}`}
                         onClick={() => setSelectedRecord(r)}
                         className="cursor-pointer transition-colors hover:bg-secondary/45"
                         title="点击查看该条请求的完整拆解与元数据"
@@ -315,15 +325,23 @@ export function InsightTables({
                         <td className={`whitespace-nowrap pl-4 pr-3 text-muted-foreground num ${cellPad}`}>
                           {fmtShortTime(r.time)}
                         </td>
+                        {hasMultiDevice ? (
+                          <td className={`whitespace-nowrap px-3 ${cellPad}`}>
+                            <span
+                              className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                isLocalDevice
+                                  ? "bg-secondary/80 text-muted-foreground"
+                                  : "bg-primary/10 text-primary"
+                              }`}
+                            >
+                              {devLabel}
+                            </span>
+                          </td>
+                        ) : null}
                         <td className={`whitespace-nowrap px-3 ${cellPad}`}>
                           <span className="inline-flex items-center gap-2 text-foreground">
                             <ProviderMark tool={r.tool} label={toolLabel} size={15} />
                             <span>{toolLabel}</span>
-                            {r.device && r.device !== "local" ? (
-                              <span className="rounded bg-secondary/80 px-1 py-0.5 text-[10px] text-muted-foreground">
-                                {formatDeviceLabel(r.device, deviceLabelMap)}
-                              </span>
-                            ) : null}
                           </span>
                         </td>
                         <td className={`max-w-[220px] px-3 ${cellPad}`}>
@@ -521,6 +539,11 @@ export function InsightTables({
         <RequestDetailModal
           record={selectedRecord}
           toolLabel={toolLabelMap.get(selectedRecord.tool) ?? selectedRecord.tool}
+          deviceLabel={
+            !selectedRecord.device || selectedRecord.device === "local"
+              ? "本机"
+              : formatDeviceLabel(selectedRecord.device, deviceLabelMap)
+          }
           currency={currency}
           fxRate={fxRate}
           onClose={() => setSelectedRecord(null)}

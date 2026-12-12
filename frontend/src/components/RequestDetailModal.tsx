@@ -52,12 +52,14 @@ const STANDARD_RECORD_KEYS = new Set([
 export function RequestDetailModal({
   record,
   toolLabel,
+  deviceLabel,
   currency,
   fxRate,
   onClose,
 }: {
   record: PricedRequestRecord;
   toolLabel: string;
+  deviceLabel?: string;
   currency: Currency;
   fxRate: number;
   onClose: () => void;
@@ -74,6 +76,8 @@ export function RequestDetailModal({
     ([key, val]) => !STANDARD_RECORD_KEYS.has(key) && val !== null && val !== undefined,
   );
   const cacheRate = computeCacheHitRate(record);
+  const isLocalDevice = !record.device || record.device === "local";
+  const resolvedDevice = deviceLabel || (isLocalDevice ? "本机" : record.device!);
 
   return (
     <div
@@ -89,9 +93,18 @@ export function RequestDetailModal({
       >
         <div className="flex items-start justify-between gap-3 border-b border-border/70 pb-3">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <ProviderMark tool={record.tool} label={toolLabel} size={16} />
               <span className="text-xs font-medium text-muted-foreground">{toolLabel}</span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  isLocalDevice
+                    ? "bg-secondary/80 text-muted-foreground"
+                    : "bg-primary/10 text-primary"
+                }`}
+              >
+                {resolvedDevice}
+              </span>
               <span className="text-xs text-muted-foreground">·</span>
               <span className="text-xs text-muted-foreground num">{fmtFullTime(record.time)}</span>
             </div>
@@ -173,6 +186,19 @@ export function RequestDetailModal({
 
         {/* Timing & metadata */}
         <dl className="mt-4 grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-2 border-t border-border/60 pt-3.5 text-xs">
+          <dt className="text-muted-foreground">设备来源</dt>
+          <dd className="text-foreground">
+            <span
+              className={`inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                isLocalDevice
+                  ? "bg-secondary/80 text-muted-foreground"
+                  : "bg-primary/10 text-primary"
+              }`}
+            >
+              {resolvedDevice}
+            </span>
+          </dd>
+
           <dt className="text-muted-foreground">响应延迟</dt>
           <dd className="num text-foreground">
             {fmtLatency(record.latencyMs, record.latencyApprox)}
