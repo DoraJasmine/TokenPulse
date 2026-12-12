@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to attach assets to (e.g. v2.8.1)"
+        description: "Release tag to attach assets to (e.g. v2.8.2)"
         required: true
-        default: "v2.8.1"
+        default: "v2.8.2"
         type: string
       include_windows:
         description: "Also build Windows NSIS setup.exe"
@@ -98,6 +98,13 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm --prefix frontend ci
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
 
       - name: Build NSIS setup.exe
         shell: pwsh

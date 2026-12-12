@@ -33,6 +33,7 @@ import {
 import type { SettingsSection } from "../lib/routing";
 import { SyncSettingsPanel } from "../components/SyncSettingsPanel";
 import { KimiAndBridgePanel } from "../components/KimiAndBridgePanel";
+import { UpdatePanel } from "../components/UpdatePanel";
 
 interface SettingsPageProps {
   devices: DeviceOptionMeta[];
@@ -147,15 +148,6 @@ export function SettingsPage({
   const [catalogSearch, setCatalogSearch] = useState("");
   const [modelsDevQuery, setModelsDevQuery] = useState("");
   const [modelsDevPrices, setModelsDevPrices] = useState<ModelsDevPriceItem[]>([]);
-  const [versionInfo, setVersionInfo] = useState<{
-    ok: boolean;
-    currentVersion: string;
-    latestVersion: string | null;
-    hasUpdate: boolean;
-    releaseUrl: string;
-    error: string | null;
-  } | null>(null);
-  const [checkingVersion, setCheckingVersion] = useState(false);
   const [saving, setSaving] = useState(false);
   const [wslSaving, setWslSaving] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(
@@ -744,76 +736,7 @@ export function SettingsPage({
                 </div>
               </div>
 
-              <div className="p-5">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="space-y-1">
-                    <div className="text-sm font-medium text-foreground">版本检查</div>
-                    <p className="text-xs text-muted-foreground">
-                      永不在后台静默联网检查更新；仅在你手动点击时查询 GitHub Releases 最新版本
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={checkingVersion}
-                    onClick={() => {
-                      setCheckingVersion(true);
-                      fetchJson<{
-                        ok: boolean;
-                        currentVersion: string;
-                        latestVersion: string | null;
-                        hasUpdate: boolean;
-                        releaseUrl: string;
-                        error: string | null;
-                      }>("/api/version-check")
-                        .then(setVersionInfo)
-                        .catch(() =>
-                          setVersionInfo({
-                            ok: false,
-                            currentVersion: "2.8.1",
-                            latestVersion: null,
-                            hasUpdate: false,
-                            releaseUrl: "https://github.com/DoraJasmine/TokenPulse/releases",
-                            error: "network_unreachable",
-                          }),
-                        )
-                        .finally(() => setCheckingVersion(false));
-                    }}
-                    className="h-9 shrink-0 rounded-md border border-border bg-card px-3.5 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-45"
-                  >
-                    {checkingVersion ? "查询中..." : "检查更新"}
-                  </button>
-                </div>
-                {versionInfo ? (
-                  <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-border/60 bg-secondary/35 px-3 py-2 text-xs">
-                    <span className="font-mono text-muted-foreground">
-                      当前 v{versionInfo.currentVersion}
-                    </span>
-                    {versionInfo.ok && versionInfo.latestVersion ? (
-                      versionInfo.hasUpdate ? (
-                        <>
-                          <span className="rounded bg-primary/15 px-2 py-0.5 font-medium text-primary">
-                            发现新版本 v{versionInfo.latestVersion}
-                          </span>
-                          <a
-                            href={versionInfo.releaseUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-primary underline hover:opacity-80"
-                          >
-                            前往 GitHub Releases →
-                          </a>
-                        </>
-                      ) : (
-                        <span className="text-success">✓ 已是最新版本</span>
-                      )
-                    ) : (
-                      <span className="text-muted-foreground">
-                        无法连接 GitHub Releases（{versionInfo.error || "离线"}）
-                      </span>
-                    )}
-                  </div>
-                ) : null}
-              </div>
+              <UpdatePanel readOnly={Boolean(settings?.readOnly)} />
             </section>
           </div>
         ) : null}

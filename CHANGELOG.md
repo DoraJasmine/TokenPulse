@@ -4,6 +4,21 @@
 
 ## [未发布]
 
+## [2.8.2] - 2026-12-12
+
+### 新增
+
+- **软件内检测并一键自动更新**：
+  - 升级 `GET /api/version-check` 使用语义化版本比对并返回更新日志预览、当前平台适配安装包信息及安装策略；新增 `POST /api/update/start` 与 `GET /api/update/status` 流式下载与进度查询接口；
+  - 下载前强制校核官方仓库地址前缀，落盘前**强制进行 SHA-256 完整性校验**（对照 GitHub 资产摘要或 `SHA256SUMS.txt`），损坏或不匹配立即删除中止；
+  - **Windows 桌面端**：自动识别当前安装目录、优雅退出 `TokenPulse.exe`、后台静默覆盖升级并自动重新拉起新版窗口；同步修正 `scripts/installer.nsi` 的 `.onInit` 确保静默参数 `/D=` 始终生效；
+  - **Linux / WSL2 用户态**：免 `sudo` 从校验后的 `.deb` 解压并原子替换当前二进制，自动触发 `systemd --user` 或后台重启并自动刷新 Web 界面；系统 `/usr/bin` 安装场景下载校验后提供一键复制的 `sudo apt install` 命令；
+  - 前端新增启动时自动检查更新开关（每 6 小时静默探测一次，可在「设置 → 通用与外观 → 软件更新」中关闭），桌面右下角状态栏与 Web 顶栏均在发现新版时呈现一键更新入口与弹窗进度条。
+
+### 修复
+
+- 修复 `.github/workflows/release.yml` 在 `windows-latest` 上缺少 `makensis.exe` 导致 NSIS 构建失败的问题（自动通过 Chocolatey 安装 NSIS）。
+
 ## [2.8.1] - 2026-12-12
 
 ### 新增

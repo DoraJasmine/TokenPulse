@@ -41,7 +41,7 @@ export function getDesktopVersion(): string {
   if (typeof window !== "undefined" && window.__DM_DESKTOP__?.version) {
     return window.__DM_DESKTOP__.version;
   }
-  return "2.8.1";
+  return "2.8.2";
 }
 
 export function loadLayoutPreference(): LayoutPreference {

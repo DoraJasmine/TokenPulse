@@ -23,6 +23,7 @@ mod routes;
 mod session_preview;
 mod sync;
 mod ui_settings;
+mod updater;
 mod usage;
 mod usage_cache;
 mod usage_paths;
@@ -127,6 +128,12 @@ impl LocalServer {
     #[must_use]
     pub fn data_dir(&self) -> &std::path::Path {
         &self.data_dir
+    }
+
+    /// Return a clone of the server's graceful shutdown token (triggered by `/api/admin/shutdown` or self-update).
+    #[must_use]
+    pub fn shutdown_token(&self) -> CancellationToken {
+        self.shutdown.clone()
     }
 
     /// Build a compact single-line tray tooltip summarizing today's usage.

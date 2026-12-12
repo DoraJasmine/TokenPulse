@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "dm-cli"
-version = "2.8.1"
+version = "2.8.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "dm-collect"
-version = "2.8.1"
+version = "2.8.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "dm-core"
-version = "2.8.1"
+version = "2.8.2"
 dependencies = [
  "chrono",
  "fancy-regex",
@@ -866,7 +866,7 @@ dependencies = [
 
 [[package]]
 name = "dm-desktop"
-version = "2.8.1"
+version = "2.8.2"
 dependencies = [
  "anyhow",
  "dm-server",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "dm-server"
-version = "2.8.1"
+version = "2.8.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -910,7 +910,7 @@ dependencies = [
 
 [[package]]
 name = "dm-store"
-version = "2.8.1"
+version = "2.8.2"
 dependencies = [
  "anyhow",
  "dm-core",

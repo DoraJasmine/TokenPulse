@@ -53,6 +53,8 @@ interface DesktopShellProps {
   refreshing: boolean;
   onRefresh: () => void;
   onOpenCommandPalette: () => void;
+  updateVersion?: string | null;
+  onOpenUpdate?: () => void;
   children: ReactNode;
 }
 
@@ -89,6 +91,8 @@ export function DesktopShell({
   refreshing,
   onRefresh,
   onOpenCommandPalette,
+  updateVersion,
+  onOpenUpdate,
   children,
 }: DesktopShellProps) {
   const { lang, toggleLang, t } = useI18n();
@@ -658,9 +662,20 @@ export function DesktopShell({
             )}
             <span className="hidden sm:inline">{theme}</span>
           </button>
-          <span className="ml-1 hidden font-mono text-[10px] text-muted-foreground/65 sm:inline">
-            v{version}
-          </span>
+          {updateVersion && onOpenUpdate ? (
+            <button
+              type="button"
+              onClick={onOpenUpdate}
+              title={`发现新版本 v${updateVersion}，点击一键更新`}
+              className="ml-1 inline-flex h-[20px] items-center gap-1 rounded bg-primary/15 px-1.5 font-mono text-[10px] font-semibold text-primary hover:bg-primary/25"
+            >
+              <span>↑ 新版本 v{updateVersion}</span>
+            </button>
+          ) : (
+            <span className="ml-1 hidden font-mono text-[10px] text-muted-foreground/65 sm:inline">
+              v{version}
+            </span>
+          )}
         </div>
       </footer>
     </div>

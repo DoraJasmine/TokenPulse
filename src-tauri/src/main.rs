@@ -216,6 +216,7 @@ fn main() -> Result<()> {
         .context("could not start the desktop HTTP server")?;
     let server_url = server.url();
     let data_dir = server.data_dir().to_path_buf();
+    let server_shutdown = server.shutdown_token();
     let url: tauri::Url = server_url.parse().context("invalid local server URL")?;
     let origin = url.origin();
     let server_slot = Arc::new(Mutex::new(Some(server)));
@@ -229,6 +230,9 @@ fn main() -> Result<()> {
     let close_quitting = Arc::clone(&quitting);
     let close_bounds = Arc::clone(&pending_bounds);
     let close_data_dir = data_dir.clone();
+    let exit_quitting = Arc::clone(&quitting);
+    let exit_bounds = Arc::clone(&pending_bounds);
+    let exit_data_dir = data_dir.clone();
     let tray_url = server_url;
 
     let init_script = format!(
@@ -239,6 +243,18 @@ fn main() -> Result<()> {
 
     let app = tauri::Builder::default()
         .setup(move |app| {
+            let exit_handle = app.handle().clone();
+            async_runtime::spawn(async move {
+                server_shutdown.cancelled().await;
+                if let Ok(guard) = exit_bounds.lock() {
+                    if let Some(st) = *guard {
+                        ops::write_window_state(&exit_data_dir, st);
+                    }
+                }
+                exit_quitting.store(true, Ordering::SeqCst);
+                exit_handle.exit(0);
+            });
+
             setup_tray(
                 app.handle(),
                 tray_url,

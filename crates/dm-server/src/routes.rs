@@ -41,7 +41,8 @@ pub(crate) struct AppState {
     pub quota: Arc<QuotaService>,
     pub sync: Arc<SyncService>,
     pub remote_node: Arc<RemoteNodeService>,
-    shutdown: CancellationToken,
+    pub updater: Arc<crate::updater::UpdateManager>,
+    pub shutdown: CancellationToken,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -92,7 +93,9 @@ pub(super) fn router(
             get(|| async { serve_file("tool-cursor.svg") }),
         )
         .route("/api/health", get(health))
-        .route("/api/version-check", get(crate::ops::version_check_get))
+        .route("/api/version-check", get(crate::updater::version_check_get))
+        .route("/api/update/start", post(crate::updater::update_start_post))
+        .route("/api/update/status", get(crate::updater::update_status_get))
         .route("/api/admin/shutdown", post(admin_shutdown))
         .route("/api/events", get(events))
         .route("/api/usage/meta", get(usage::meta))
@@ -260,6 +263,7 @@ pub(super) fn router(
             quota,
             sync,
             remote_node,
+            updater: Arc::new(crate::updater::UpdateManager::new()),
             shutdown,
         }))
         .layer(middleware::from_fn_with_state(address, loopback_only))

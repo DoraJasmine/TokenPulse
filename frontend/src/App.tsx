@@ -33,6 +33,14 @@ import { DesktopShell } from "./components/DesktopShell";
 import { FilterDropdown } from "./components/FilterDropdown";
 import { CommandPalette } from "./components/CommandPalette";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
+import { UpdateModal } from "./components/UpdatePanel";
+import {
+  checkUpdatesOnStartup,
+  dismissUpdateVersion,
+  getDismissedUpdateVersion,
+  UPDATE_INFO_EVENT,
+  type VersionCheckInfo,
+} from "./lib/updater";
 import { OverviewPage } from "./pages/OverviewPage";
 import { InsightsPage } from "./pages/InsightsPage";
 import { SessionsPage } from "./pages/SessionsPage";
@@ -88,6 +96,34 @@ export function App() {
   const [metaError, setMetaError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [pricingTick, setPricingTick] = useState(0);
+  const [updateInfo, setUpdateInfo] = useState<VersionCheckInfo | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+
+  useEffect(() => {
+    const onInfo = (ev: Event) => {
+      const detail = (ev as CustomEvent<VersionCheckInfo>).detail;
+      if (detail) {
+        setUpdateInfo(detail);
+        setBannerDismissed(false);
+      }
+    };
+    window.addEventListener(UPDATE_INFO_EVENT, onInfo);
+    const timer = window.setTimeout(() => {
+      void checkUpdatesOnStartup().then((info) => {
+        if (info?.hasUpdate) {
+          setUpdateInfo(info);
+          if (info.latestVersion && getDismissedUpdateVersion() === info.latestVersion) {
+            setBannerDismissed(true);
+          }
+        }
+      });
+    }, 2500);
+    return () => {
+      window.removeEventListener(UPDATE_INFO_EVENT, onInfo);
+      window.clearTimeout(timer);
+    };
+  }, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const refreshTimerRef = useRef<number | null>(null);
@@ -582,6 +618,19 @@ export function App() {
     />
   );
 
+  const availableUpdateVersion =
+    updateInfo?.ok && updateInfo.hasUpdate && updateInfo.latestVersion
+      ? updateInfo.latestVersion
+      : null;
+
+  const updateModal = (
+    <UpdateModal
+      open={updateModalOpen}
+      info={updateInfo}
+      onClose={() => setUpdateModalOpen(false)}
+    />
+  );
+
   if (shellMode === "sidebar") {
     return (
       <>
@@ -608,10 +657,13 @@ export function App() {
           refreshing={refreshing}
           onRefresh={handleRefresh}
           onOpenCommandPalette={() => setPaletteOpen(true)}
+          updateVersion={availableUpdateVersion}
+          onOpenUpdate={() => setUpdateModalOpen(true)}
         >
           {pageBody}
         </DesktopShell>
         {commandPalette}
+        {updateModal}
       </>
     );
   }
@@ -633,9 +685,43 @@ export function App() {
         onOpenCommandPalette={() => setPaletteOpen(true)}
       />
 
-      <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 sm:px-6">{pageBody}</main>
+      <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 sm:px-6">
+        {availableUpdateVersion && !bannerDismissed ? (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/35 bg-primary/10 px-4 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded bg-primary px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary-foreground">
+                NEW
+              </span>
+              <span className="font-medium text-foreground">
+                发现 TokenPulse 新版本 v{availableUpdateVersion}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setUpdateModalOpen(true)}
+                className="h-7 rounded-md bg-primary px-2.5 text-[11px] font-medium text-primary-foreground hover:opacity-90"
+              >
+                立即更新
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  dismissUpdateVersion(availableUpdateVersion);
+                  setBannerDismissed(true);
+                }}
+                className="h-7 rounded-md px-2 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+              >
+                忽略此版本
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {pageBody}
+      </main>
 
       {commandPalette}
+      {updateModal}
     </div>
   );
 }
