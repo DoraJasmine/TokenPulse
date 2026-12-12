@@ -14,14 +14,6 @@ import {
   resolveActiveDevices,
 } from "../lib/api";
 import {
-  clampQuotaPercent,
-  fetchQuota,
-  isQuotaCardHidden,
-  quotaPercent,
-  quotaWindowLabel,
-  type QuotaSnapshot,
-} from "../lib/quota";
-import {
   computeCacheHitRate,
   fmtInt,
   fmtMoney,
@@ -63,10 +55,9 @@ const METRIC_OPTIONS: { value: MetricMode; label: string }[] = [
   { value: "tokens", label: "Token" },
 ];
 
-const DETAIL_OPTIONS: { value: "models" | "daily" | "limits"; label: string }[] = [
+const DETAIL_OPTIONS: { value: "models" | "daily"; label: string }[] = [
   { value: "models", label: "按模型" },
   { value: "daily", label: "按天" },
-  { value: "limits", label: "额度" },
 ];
 
 const EMPTY_TOTALS = {
@@ -96,7 +87,6 @@ export function OverviewPage({
   linkCopied,
   onInspectRequests,
   onOpenInsightsDay,
-  onOpenQuota,
 }: OverviewPageProps) {
   const range = queryScope.range;
   const toolsSel = queryScope.tools;
@@ -108,9 +98,7 @@ export function OverviewPage({
       return false;
     }
   });
-  const [detailTab, setDetailTab] = useState<"models" | "daily" | "limits">("models");
-  const [quotaSnapshot, setQuotaSnapshot] = useState<QuotaSnapshot | null>(null);
-  const [quotaLoading, setQuotaLoading] = useState(false);
+  const [detailTab, setDetailTab] = useState<"models" | "daily">("models");
   const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
   const [data, setData] = useState<UsageQueryResponse | null>(null);
   const [facetTools, setFacetTools] = useState<UsageQueryResponse["tools"]>([]);
@@ -285,29 +273,6 @@ export function OverviewPage({
     [range, customFrom, customTo, effectiveTool, device],
   );
 
-  useEffect(() => {
-    if (detailTab !== "limits") return undefined;
-    const controller = new AbortController();
-    setQuotaLoading(true);
-    fetchQuota(false, controller.signal)
-      .then((snap) => {
-        if (!controller.signal.aborted) {
-          setQuotaSnapshot(snap);
-          setQuotaLoading(false);
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setQuotaLoading(false);
-      });
-    return () => controller.abort();
-  }, [detailTab, revision]);
-
-  const visibleQuotas = useMemo(() => {
-    const list = quotaSnapshot?.providers ?? [];
-    const hidden = quotaSnapshot?.hiddenQuotaCards ?? [];
-    return list.filter((q) => !isQuotaCardHidden(hidden, q));
-  }, [quotaSnapshot]);
-
   const inputTotal = totals.inputOther + totals.inputCacheRead + totals.inputCacheCreation;
 
   return (
@@ -318,7 +283,7 @@ export function OverviewPage({
           <FilterDropdown
             allLabel="全部工具"
             ariaLabel="筛选工具"
-            triggerClassName="w-[168px]"
+            triggerClassName="w-[144px]"
             value={toolsSel}
             onChange={setToolsSel}
             options={toolOptions}
@@ -405,9 +370,9 @@ export function OverviewPage({
         </section>
       ) : null}
 
-      {/* Match the legacy HomePage: ranking + chart, independent card heights. */}
-      <div className="flex flex-col gap-4 lg:grid lg:grid-cols-[minmax(260px,32%)_minmax(0,1fr)] lg:items-start lg:gap-5">
-        <section className="flex flex-col justify-between rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
+      {/* Balanced two-column overview: Summary + Tool Ranking (left) & Trend Chart (right), equal height */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(280px,37%)_minmax(0,1fr)] lg:items-stretch">
+        <section className="flex h-full flex-col justify-between rounded-lg border border-border/70 bg-card/85 p-4 shadow-card">
           <div>
             <div className="flex items-center justify-between gap-2">
               <span className="t-label">
@@ -540,29 +505,32 @@ export function OverviewPage({
           </div>
         </section>
 
-        <section className="min-w-0 overflow-hidden rounded-lg border border-border/40 bg-muted/25 p-4 lg:mt-12">
+        <section className="flex h-full min-w-0 flex-col justify-between overflow-hidden rounded-lg border border-border/70 bg-card/85 p-4 shadow-card">
           <div className="mb-2 flex items-center justify-between gap-2">
             <div>
               <h2 className="t-label">趋势图</h2>
               <p className="t-caption">{trendGranularityLabel}</p>
             </div>
           </div>
-          <TrendAreaChart
-            labels={chartBundle.labels}
-            rawDates={chartBundle.rawDates}
-            series={chartBundle.series}
-            metric={metric}
-            currency={currency}
-            fxRate={fxRate}
-            loading={loading && !data}
-            onPointClick={
-              chartBundle.clickable
-                ? (_idx, rawDate) => {
-                    if (rawDate) onOpenInsightsDay(rawDate);
-                  }
-                : undefined
-            }
-          />
+          <div className="mt-auto">
+            <TrendAreaChart
+              labels={chartBundle.labels}
+              rawDates={chartBundle.rawDates}
+              series={chartBundle.series}
+              metric={metric}
+              currency={currency}
+              fxRate={fxRate}
+              height={215}
+              loading={loading && !data}
+              onPointClick={
+                chartBundle.clickable
+                  ? (_idx, rawDate) => {
+                      if (rawDate) onOpenInsightsDay(rawDate);
+                    }
+                  : undefined
+              }
+            />
+          </div>
         </section>
       </div>
 
@@ -615,31 +583,27 @@ export function OverviewPage({
             <span className="t-caption num">
               {detailTab === "models"
                 ? `${sortedModels.length} 个模型`
-                : detailTab === "daily"
-                  ? `${sortedDaily.length} 个活跃日`
-                  : `${visibleQuotas.length} 张可见额度卡`}
+                : `${sortedDaily.length} 个活跃日`}
             </span>
           </div>
           <div className="flex items-center gap-2">
-            {detailTab !== "limits" ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setDense((prev) => {
-                    const next = !prev;
-                    try {
-                      localStorage.setItem("dm_table_density", next ? "compact" : "comfortable");
-                    } catch {
-                      /* ignore */
-                    }
-                    return next;
-                  });
-                }}
-                className="h-7 rounded-md border border-border/80 bg-card px-2 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground"
-              >
-                {dense ? "紧凑行高" : "舒适行高"}
-              </button>
-            ) : null}
+            <button
+              type="button"
+              onClick={() => {
+                setDense((prev) => {
+                  const next = !prev;
+                  try {
+                    localStorage.setItem("dm_table_density", next ? "compact" : "comfortable");
+                  } catch {
+                    /* ignore */
+                  }
+                  return next;
+                });
+              }}
+              className="h-7 rounded-md border border-border/80 bg-card px-2 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+            >
+              {dense ? "紧凑行高" : "舒适行高"}
+            </button>
             <SegmentedTabs value={detailTab} onChange={setDetailTab} options={DETAIL_OPTIONS} />
           </div>
         </div>
@@ -725,92 +689,6 @@ export function OverviewPage({
                   })}
                 </tbody>
               </table>
-            </div>
-          )
-        ) : detailTab === "limits" ? (
-          quotaLoading && !quotaSnapshot ? (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {[0, 1, 2].map((i) => (
-                <div
-                  key={i}
-                  className="space-y-2.5 rounded-md border border-border/70 bg-background/60 p-3"
-                >
-                  <div className="skeleton h-4 w-28" />
-                  <div className="skeleton h-2 w-full" />
-                  <div className="skeleton h-2 w-3/4" />
-                </div>
-              ))}
-            </div>
-          ) : visibleQuotas.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-10 text-center text-xs text-muted-foreground">
-              <span>暂无在首页显示的额度卡（可在额度页勾选“在首页显示”）</span>
-              {onOpenQuota ? (
-                <button
-                  type="button"
-                  onClick={onOpenQuota}
-                  className="h-7 rounded-md border border-border/80 bg-card px-3 text-xs text-foreground hover:bg-secondary"
-                >
-                  前往额度页配置
-                </button>
-              ) : null}
-            </div>
-          ) : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {visibleQuotas.map((q) => (
-                <div
-                  key={`${q.provider}:${q.accountKey ?? "default"}`}
-                  onClick={onOpenQuota}
-                  className="cursor-pointer rounded-md border border-border/70 bg-background/60 p-3 transition-colors hover:bg-secondary/40"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <ProviderMark tool={q.tool} label={q.label} size={16} />
-                      <span className="truncate font-medium text-foreground">{q.label}</span>
-                    </div>
-                    {q.planType ? (
-                      <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                        {q.planType}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="mt-2.5 space-y-2">
-                    {q.windows.length === 0 ? (
-                      <div className="text-[11px] text-muted-foreground">
-                        {q.reason || "暂无窗口数据"}
-                      </div>
-                    ) : (
-                      q.windows.slice(0, 3).map((w, idx) => {
-                        const usedPct = clampQuotaPercent(w.usedPercent);
-                        const remainingPct = 100 - usedPct;
-                        const barColor =
-                          remainingPct <= 20
-                            ? "bg-destructive"
-                            : remainingPct <= 50
-                              ? "bg-warning"
-                              : "bg-success";
-                        return (
-                          <div key={`${w.kind}:${w.label ?? ""}:${idx}`} className="space-y-1">
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span className="text-muted-foreground">
-                                {w.label || quotaWindowLabel(w.kind)}
-                              </span>
-                              <span className="font-medium text-foreground num">
-                                剩余 {quotaPercent(remainingPct)}
-                              </span>
-                            </div>
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
-                              <div
-                                className={`h-full rounded-full transition-all ${barColor}`}
-                                style={{ width: `${remainingPct}%` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              ))}
             </div>
           )
         ) : sortedDaily.length === 0 ? (

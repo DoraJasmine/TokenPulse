@@ -28,9 +28,9 @@ use tokio_util::sync::CancellationToken;
 
 use self::estimator::{
     ALGORITHM_VERSION, CapacitySnapshot, QuotaConsumptionItem, QuotaConsumptionQuery, QuotaSample,
-    UsageEntry, compute_quota_consumption, estimate_capacity,
+    UsageEntry, compute_quota_consumption, estimate_capacity_with_tools,
 };
-use crate::app_settings::AppSettings;
+use crate::app_settings::{AppSettings, QuotaEstimationSourceConfig};
 use crate::routes::AppState;
 use crate::usage::UsageState;
 
@@ -447,12 +447,17 @@ impl QuotaService {
             .query()
             .peer_cache()
             .map_or(0, crate::sync::PeerCache::generation);
+        let snap = self.usage.snapshot();
+        let app_settings = AppSettings::load_from_dir(&snap.data_dir).unwrap_or_default();
+        let sources_key =
+            serde_json::to_string(&app_settings.quota_estimation_sources).unwrap_or_default();
         let pricing = self.usage.query().current_pricing().unwrap_or_default();
         let pricing_key = serde_json::to_string(&pricing).unwrap_or_default();
         let cache_key = format!(
-            "v{ALGORITHM_VERSION}|{device_scope}|{sample_gen}|{usage_rev}|{peer_gen}|{}|{}",
+            "v{ALGORITHM_VERSION}|{device_scope}|{sample_gen}|{usage_rev}|{peer_gen}|{}|{}|{}",
             keys.join(","),
-            pricing_key
+            pricing_key,
+            sources_key
         );
         {
             let guard = self
@@ -463,25 +468,15 @@ impl QuotaService {
                 return guard.capacities.clone();
             }
         }
-        let snap = self.usage.snapshot();
-        let mut samples = if device_scope == "all" || device_scope == "local" {
-            load_samples(&snap.data_dir)
-        } else {
-            Vec::new()
-        };
+        let local_samples = load_samples(&snap.data_dir);
         let peer_summaries = self.synced_peer_summaries(&snap.data_dir);
-        if device_scope != "local" {
-            for peer in peer_summaries.iter() {
-                if device_scope != "all" && peer.device != device_scope {
-                    continue;
-                }
-                samples.extend(peer.peer_quota_samples());
-            }
-            dedupe_samples(&mut samples);
-        }
         let now_ms = Utc::now().timestamp_millis();
 
-        let (min_ms, max_ms) = samples
+        let mut all_samples = local_samples.clone();
+        for peer in peer_summaries.iter() {
+            all_samples.extend(peer.peer_quota_samples());
+        }
+        let (min_ms, max_ms) = all_samples
             .iter()
             .filter(|sample| {
                 providers.iter().filter(eligible).any(|provider| {
@@ -492,38 +487,82 @@ impl QuotaService {
             .map(|sample| sample_time(&sample.sampled_at))
             .fold((i64::MAX, i64::MIN), |(lo, hi), t| (lo.min(t), hi.max(t)));
 
-        let mut records = if min_ms < max_ms {
-            let mut entries = if device_scope == "all" || device_scope == "local" {
-                self.load_usage_entries(min_ms, max_ms.saturating_add(1), &pricing)
-            } else {
-                Vec::new()
-            };
-            if device_scope != "local" {
-                for peer in peer_summaries.iter() {
-                    if device_scope != "all" && peer.device != device_scope {
-                        continue;
-                    }
-                    entries.extend(peer.peer_quota_usage_entries(min_ms, max_ms.saturating_add(1)));
-                }
-            }
-            entries
+        let local_tagged_records = if min_ms < max_ms {
+            self.load_usage_entries_tagged(min_ms, max_ms.saturating_add(1), &pricing)
         } else {
             Vec::new()
         };
-        records.sort_unstable_by_key(|r| r.time);
 
         let mut out = BTreeMap::new();
         for p in providers.iter().filter(eligible) {
             if out.contains_key(&p.account_key) {
                 continue;
             }
-            let cap = estimate_capacity(
+            let custom = app_settings.quota_estimation_sources.get(&p.account_key);
+            let selected_devices: Option<Vec<String>> = match custom {
+                Some(cfg) if !cfg.devices.is_empty() => Some(cfg.devices.clone()),
+                _ if device_scope == "all" => None,
+                _ => Some(vec![device_scope.to_owned()]),
+            };
+            let allowed_tools: Option<Vec<dm_core::Tool>> = custom
+                .filter(|cfg| !cfg.tools.is_empty())
+                .map(|cfg| {
+                    cfg.tools
+                        .iter()
+                        .filter_map(|id| dm_core::Tool::from_id(id))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|v| !v.is_empty());
+
+            let include_local = selected_devices
+                .as_deref()
+                .is_none_or(|devs| devs.iter().any(|d| d == "local"));
+
+            let mut samples = if include_local {
+                local_samples.clone()
+            } else {
+                Vec::new()
+            };
+            for peer in peer_summaries.iter() {
+                if selected_devices
+                    .as_deref()
+                    .is_some_and(|devs| !devs.iter().any(|d| d == &peer.device))
+                {
+                    continue;
+                }
+                samples.extend(peer.peer_quota_samples());
+            }
+            dedupe_samples(&mut samples);
+
+            let mut records: Vec<UsageEntry> = local_tagged_records
+                .iter()
+                .filter(|(dev_id, _)| {
+                    matches_selected_local_device(dev_id, selected_devices.as_deref())
+                })
+                .map(|(_, entry)| entry.clone())
+                .collect();
+
+            if min_ms < max_ms {
+                for peer in peer_summaries.iter() {
+                    if selected_devices
+                        .as_deref()
+                        .is_some_and(|devs| !devs.iter().any(|d| d == &peer.device))
+                    {
+                        continue;
+                    }
+                    records.extend(peer.peer_quota_usage_entries(min_ms, max_ms.saturating_add(1)));
+                }
+            }
+            records.sort_unstable_by_key(|r| r.time);
+
+            let cap = estimate_capacity_with_tools(
                 &p.provider,
                 &samples,
                 &records,
                 Some(&p.account_key),
                 now_ms,
                 &pricing,
+                allowed_tools.as_deref(),
             );
             out.insert(p.account_key.clone(), cap);
         }
@@ -544,13 +583,25 @@ impl QuotaService {
         Arc::from([])
     }
 
-    #[allow(clippy::cast_precision_loss)]
     fn load_usage_entries(
         &self,
         from: i64,
         to: i64,
         pricing: &dm_core::PriceSettings,
     ) -> Vec<UsageEntry> {
+        self.load_usage_entries_tagged(from, to, pricing)
+            .into_iter()
+            .map(|(_, entry)| entry)
+            .collect()
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn load_usage_entries_tagged(
+        &self,
+        from: i64,
+        to: i64,
+        pricing: &dm_core::PriceSettings,
+    ) -> Vec<(String, UsageEntry)> {
         let filter = Filter {
             from: Some(from),
             to: Some(to),
@@ -567,15 +618,19 @@ impl QuotaService {
             else {
                 return Vec::new();
             };
-            records.extend(page.rows.into_iter().map(|row| UsageEntry {
-                time: row.record.time,
-                tool: row.record.tool,
-                model_resolved: row.record.model_resolved,
-                input_other: row.record.tokens.input_other as f64,
-                input_cache_read: row.record.tokens.input_cache_read as f64,
-                input_cache_creation: row.record.tokens.input_cache_creation as f64,
-                output: row.record.tokens.output as f64,
-                cost_cny: row.quote.cost_cny,
+            records.extend(page.rows.into_iter().map(|row| {
+                let dev_id = row.record.metadata.device.unwrap_or_default();
+                let entry = UsageEntry {
+                    time: row.record.time,
+                    tool: row.record.tool,
+                    model_resolved: row.record.model_resolved,
+                    input_other: row.record.tokens.input_other as f64,
+                    input_cache_read: row.record.tokens.input_cache_read as f64,
+                    input_cache_creation: row.record.tokens.input_cache_creation as f64,
+                    output: row.record.tokens.output as f64,
+                    cost_cny: row.quote.cost_cny,
+                };
+                (dev_id, entry)
             }));
             let Some(cursor) = page.next_cursor else {
                 break;
@@ -585,6 +640,22 @@ impl QuotaService {
         }
         records
     }
+}
+
+fn matches_selected_local_device(device_id: &str, selected: Option<&[String]>) -> bool {
+    let Some(devs) = selected else {
+        return true;
+    };
+    if device_id.is_empty() {
+        return devs.iter().any(|d| d == "local");
+    }
+    let lower = device_id.to_ascii_lowercase();
+    devs.iter().any(|d| {
+        let dl = d.to_ascii_lowercase();
+        dl == lower
+            || (lower.starts_with("wsl:")
+                && (dl == "wsl" || lower.starts_with(&format!("wsl:{dl}:"))))
+    })
 }
 
 fn private_account_key(provider: &str, identifier: &[u8]) -> String {
@@ -1296,6 +1367,7 @@ fn dedupe_samples(samples: &mut Vec<QuotaSample>) {
     });
 }
 
+#[allow(clippy::too_many_lines)]
 async fn build_quota_response(
     state: Arc<AppState>,
     local_providers: Vec<ProviderQuota>,
@@ -1382,11 +1454,17 @@ async fn build_quota_response(
         for (id, (label, source)) in device_map {
             devices.push(json!({ "id": id, "label": label, "source": source }));
         }
+        let available_tools: Vec<Value> = dm_collect::SOURCES
+            .iter()
+            .map(|src| json!({ "id": src.tool.id(), "label": src.tool.label() }))
+            .collect();
         json!({
             "fetchedAt": observed_at.unwrap_or_else(|| Utc::now().to_rfc3339()),
             "lastSampledAt": sample_status.last_sampled_at,
             "sampleError": sample_status.last_error,
             "devices": devices,
+            "availableTools": available_tools,
+            "estimationSources": app.quota_estimation_sources,
             "deviceScope": device_scope,
             "providers": providers,
             "capacity": capacity,
@@ -1827,6 +1905,78 @@ fn default_window() -> String {
     "session".to_owned()
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EstimationSourcesPatch {
+    pub account_key: String,
+    #[serde(default)]
+    pub devices: Vec<String>,
+    #[serde(default)]
+    pub tools: Vec<String>,
+}
+
+/// Persist custom per-account devices & tools used for quota capacity estimation.
+pub async fn quota_estimation_sources_put(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<EstimationSourcesPatch>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
+    }
+    let key = payload.account_key.trim().to_owned();
+    if key.is_empty() || key.len() > 160 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_account_key" })),
+        )
+            .into_response();
+    }
+    let mut devices: Vec<String> = payload
+        .devices
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && s != "all")
+        .collect();
+    devices.sort();
+    devices.dedup();
+
+    let mut tools: Vec<String> = payload
+        .tools
+        .into_iter()
+        .filter_map(|s| dm_core::Tool::from_id(s.trim()).map(|t| t.id().to_owned()))
+        .collect();
+    tools.sort();
+    tools.dedup();
+
+    let data_dir = state.usage.snapshot().data_dir;
+    let updated = AppSettings::update_in_dir(&data_dir, |app| {
+        if devices.is_empty() && tools.is_empty() {
+            app.quota_estimation_sources.remove(&key);
+        } else {
+            app.quota_estimation_sources.insert(
+                key.clone(),
+                QuotaEstimationSourceConfig {
+                    devices: devices.clone(),
+                    tools: tools.clone(),
+                },
+            );
+        }
+        Ok(())
+    });
+    match updated {
+        Ok(app) => Json(json!({
+            "ok": true,
+            "estimationSources": app.quota_estimation_sources,
+        }))
+        .into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "settings_save_failed" })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn quota_calibration_post(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CalibrationAction>,
@@ -1982,13 +2132,46 @@ fn finish_calibration(
         .query()
         .current_pricing()
         .map_err(|_| "io_error")?;
-    let tokens: f64 = svc
-        .load_usage_entries(start, end.saturating_add(1), &pricing)
+    let app = AppSettings::load_from_dir(data_dir).unwrap_or_default();
+    let custom = app.quota_estimation_sources.get(&session.account_key);
+    let selected_devices = custom
+        .filter(|c| !c.devices.is_empty())
+        .map(|c| c.devices.clone());
+    let allowed_tools: Option<Vec<dm_core::Tool>> = custom
+        .filter(|c| !c.tools.is_empty())
+        .map(|c| {
+            c.tools
+                .iter()
+                .filter_map(|id| dm_core::Tool::from_id(id))
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty());
+
+    let mut entries: Vec<UsageEntry> = svc
+        .load_usage_entries_tagged(start, end.saturating_add(1), &pricing)
+        .into_iter()
+        .filter(|(dev_id, _)| matches_selected_local_device(dev_id, selected_devices.as_deref()))
+        .map(|(_, entry)| entry)
+        .collect();
+    for peer in svc.synced_peer_summaries(data_dir).iter() {
+        if selected_devices
+            .as_deref()
+            .is_some_and(|devs| !devs.iter().any(|d| d == &peer.device))
+        {
+            continue;
+        }
+        entries.extend(peer.peer_quota_usage_entries(start, end.saturating_add(1)));
+    }
+    let tokens: f64 = entries
         .iter()
         .filter(|entry| {
             entry.time > start
                 && entry.time <= end
-                && estimator::belongs_to_provider(entry, &sample.provider)
+                && estimator::belongs_to_provider_with_tools(
+                    entry,
+                    &sample.provider,
+                    allowed_tools.as_deref(),
+                )
         })
         .map(UsageEntry::total_tokens)
         .sum();

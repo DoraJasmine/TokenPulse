@@ -79,7 +79,27 @@ export function App() {
   const route = navState.history[navState.index] ?? initial.route;
   const [layoutPref, setLayoutPref] = useState<LayoutPreference>(loadLayoutPreference);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(loadSidebarCollapsed);
+  const [isCompactWindow, setIsCompactWindow] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 1180px)").matches : false,
+  );
+  const [compactSidebarOverride, setCompactSidebarOverride] = useState<boolean | null>(null);
   const shellMode = resolveShellMode(layoutPref);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const mq = window.matchMedia("(max-width: 1180px)");
+    const onChange = (event: MediaQueryListEvent) => {
+      setIsCompactWindow(event.matches);
+      setCompactSidebarOverride(null);
+    };
+    setIsCompactWindow(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  const effectiveSidebarCollapsed = isCompactWindow
+    ? (compactSidebarOverride ?? true)
+    : sidebarCollapsed;
 
   useEffect(() => {
     document.documentElement.classList.toggle("shell-sidebar", shellMode === "sidebar");
@@ -299,12 +319,16 @@ export function App() {
   }, []);
 
   const handleToggleSidebar = useCallback(() => {
+    if (isCompactWindow) {
+      setCompactSidebarOverride((prev) => !(prev ?? true));
+      return;
+    }
     setSidebarCollapsed((prev) => {
       const next = !prev;
       saveSidebarCollapsed(next);
       return next;
     });
-  }, []);
+  }, [isCompactWindow]);
 
   const handleInspectRequests = useCallback(
     (patch: Partial<UsageFilterParams>) => {
@@ -645,7 +669,7 @@ export function App() {
           canGoForward={canGoForward}
           onGoBack={handleGoBack}
           onGoForward={handleGoForward}
-          sidebarCollapsed={sidebarCollapsed}
+          sidebarCollapsed={effectiveSidebarCollapsed}
           onToggleSidebar={handleToggleSidebar}
           currency={currency}
           onToggleCurrency={toggleCurrency}

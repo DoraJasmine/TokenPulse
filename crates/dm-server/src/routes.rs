@@ -166,6 +166,10 @@ pub(super) fn router(
             "/api/quota/capacity/calibration",
             post(quota::quota_calibration_post),
         )
+        .route(
+            "/api/quota/estimation-sources",
+            put(quota::quota_estimation_sources_put),
+        )
         .route("/api/sync", get(sync::get).post(sync::start))
         .route("/api/sync/settings", put(sync::put))
         .route("/api/sync/cancel", post(sync::cancel))

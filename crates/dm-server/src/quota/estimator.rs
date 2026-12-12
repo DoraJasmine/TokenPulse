@@ -357,6 +357,19 @@ fn parse_iso_ms(raw: &str) -> i64 {
     DateTime::parse_from_rfc3339(raw).map_or(0, |dt| dt.timestamp_millis())
 }
 
+pub(super) fn belongs_to_provider_with_tools(
+    entry: &UsageEntry,
+    provider: &str,
+    allowed_tools: Option<&[Tool]>,
+) -> bool {
+    if let Some(tools) = allowed_tools {
+        if !tools.is_empty() {
+            return tools.contains(&entry.tool);
+        }
+    }
+    belongs_to_provider(entry, provider)
+}
+
 pub(super) fn belongs_to_provider(entry: &UsageEntry, provider: &str) -> bool {
     let model = entry.model_resolved.to_ascii_lowercase();
     match provider {
@@ -417,6 +430,7 @@ fn summarize_window(
     )
 }
 
+#[cfg(test)]
 #[must_use]
 pub fn build_intervals(
     samples: &[QuotaSample],
@@ -424,6 +438,18 @@ pub fn build_intervals(
     provider: &str,
     window: &str,
     account_key: Option<&str>,
+) -> Vec<QuotaInterval> {
+    build_intervals_with_tools(samples, records, provider, window, account_key, None)
+}
+
+#[must_use]
+pub fn build_intervals_with_tools(
+    samples: &[QuotaSample],
+    records: &[UsageEntry],
+    provider: &str,
+    window: &str,
+    account_key: Option<&str>,
+    allowed_tools: Option<&[Tool]>,
 ) -> Vec<QuotaInterval> {
     let mut filtered: Vec<(i64, f64, Option<&str>)> = samples
         .iter()
@@ -445,7 +471,7 @@ pub fn build_intervals(
 
     let mut eligible: Vec<&UsageEntry> = records
         .iter()
-        .filter(|r| r.time > 0 && belongs_to_provider(r, provider))
+        .filter(|r| r.time > 0 && belongs_to_provider_with_tools(r, provider, allowed_tools))
         .collect();
     eligible.sort_unstable_by_key(|r| r.time);
 
@@ -929,6 +955,7 @@ fn merge_long_intervals(intervals: Vec<QuotaInterval>, min_duration_ms: i64) -> 
     merged
 }
 
+#[cfg(test)]
 #[must_use]
 pub fn estimate_capacity(
     provider: &str,
@@ -938,10 +965,33 @@ pub fn estimate_capacity(
     now_ms: i64,
     pricing: &PriceSettings,
 ) -> CapacitySnapshot {
+    estimate_capacity_with_tools(
+        provider,
+        samples,
+        records,
+        account_key,
+        now_ms,
+        pricing,
+        None,
+    )
+}
+
+#[must_use]
+pub fn estimate_capacity_with_tools(
+    provider: &str,
+    samples: &[QuotaSample],
+    records: &[UsageEntry],
+    account_key: Option<&str>,
+    now_ms: i64,
+    pricing: &PriceSettings,
+    allowed_tools: Option<&[Tool]>,
+) -> CapacitySnapshot {
     let mut targets = Vec::new();
     let mut long_term_targets = Vec::new();
     let tool = if provider == "kimi" {
         Tool::KimiCode
+    } else if provider == "antigravity" {
+        Tool::Antigravity
     } else {
         Tool::Codex
     };
@@ -952,7 +1002,14 @@ pub fn estimate_capacity(
         .collect();
 
     for window in ["session", "weekly"] {
-        let intervals = build_intervals(samples, records, provider, window, account_key);
+        let intervals = build_intervals_with_tools(
+            samples,
+            records,
+            provider,
+            window,
+            account_key,
+            allowed_tools,
+        );
         targets.extend(estimate_window(
             tool, window, "standard", intervals, now_ms, pricing,
         ));
@@ -963,7 +1020,14 @@ pub fn estimate_capacity(
             6 * 3_600_000
         };
         let long_intervals = merge_long_intervals(
-            build_intervals(&auto_samples, records, provider, window, account_key),
+            build_intervals_with_tools(
+                &auto_samples,
+                records,
+                provider,
+                window,
+                account_key,
+                allowed_tools,
+            ),
             min_dur,
         );
         long_term_targets.extend(estimate_window(
@@ -1172,5 +1236,87 @@ mod tests {
         );
         assert_eq!(empty.status, "no_samples");
         assert_eq!(empty.delta_percent, None);
+    }
+
+    #[test]
+    fn custom_allowed_tools_combines_selected_tools_for_estimation() {
+        let reset = "2026-06-01T15:00:00Z";
+        let samples = vec![
+            QuotaSample {
+                provider: "kimi".into(),
+                window: "session".into(),
+                account_key: "kimi:default:abc".into(),
+                used_percent: 10.0,
+                resets_at: Some(reset.into()),
+                sampled_at: "2026-06-01T10:00:00Z".into(),
+                source: "api".into(),
+                device: None,
+            },
+            QuotaSample {
+                provider: "kimi".into(),
+                window: "session".into(),
+                account_key: "kimi:default:abc".into(),
+                used_percent: 30.0,
+                resets_at: Some(reset.into()),
+                sampled_at: "2026-06-01T11:00:00Z".into(),
+                source: "api".into(),
+                device: None,
+            },
+        ];
+        let records = vec![
+            UsageEntry {
+                time: parse_iso_ms("2026-06-01T10:15:00Z"),
+                tool: Tool::KimiCode,
+                model_resolved: "kimi-k2".into(),
+                input_other: 10_000.0,
+                input_cache_read: 90_000.0,
+                input_cache_creation: 0.0,
+                output: 5_000.0,
+                cost_cny: 1.0,
+            },
+            UsageEntry {
+                time: parse_iso_ms("2026-06-01T10:30:00Z"),
+                tool: Tool::Omp,
+                model_resolved: "custom-model".into(),
+                input_other: 10_000.0,
+                input_cache_read: 90_000.0,
+                input_cache_creation: 0.0,
+                output: 5_000.0,
+                cost_cny: 1.0,
+            },
+            UsageEntry {
+                time: parse_iso_ms("2026-06-01T10:45:00Z"),
+                tool: Tool::Codex,
+                model_resolved: "gpt-5".into(),
+                input_other: 50_000.0,
+                input_cache_read: 0.0,
+                input_cache_creation: 0.0,
+                output: 5_000.0,
+                cost_cny: 5.0,
+            },
+        ];
+        // Default kimi attribution excludes non-kimi model on Omp & Codex -> 105K tokens.
+        let default_iv = build_intervals_with_tools(
+            &samples,
+            &records,
+            "kimi",
+            "session",
+            Some("kimi:default:abc"),
+            None,
+        );
+        assert_eq!(default_iv.len(), 1);
+        assert!((default_iv[0].total_tokens - 105_000.0).abs() < 1.0);
+
+        // Custom tools [KimiCode, Omp] combines both KimiCode & Omp -> 210K tokens, excluding Codex.
+        let custom_iv = build_intervals_with_tools(
+            &samples,
+            &records,
+            "kimi",
+            "session",
+            Some("kimi:default:abc"),
+            Some(&[Tool::KimiCode, Tool::Omp]),
+        );
+        assert_eq!(custom_iv.len(), 1);
+        assert!((custom_iv[0].total_tokens - 210_000.0).abs() < 1.0);
     }
 }

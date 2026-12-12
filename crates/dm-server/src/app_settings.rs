@@ -216,6 +216,13 @@ impl Default for CcSwitchSettings {
     }
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct QuotaEstimationSourceConfig {
+    pub devices: Vec<String>,
+    pub tools: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
@@ -227,6 +234,7 @@ pub struct AppSettings {
     pub skip_synced_distros: bool,
     pub hidden_tools: Vec<String>,
     pub hidden_quota_cards: Vec<String>,
+    pub quota_estimation_sources: BTreeMap<String, QuotaEstimationSourceConfig>,
     pub workspace_aliases: BTreeMap<String, String>,
     pub kimi_api_key: String,
     pub kimi_quota_accounts: BTreeMap<String, KimiQuotaAccount>,
@@ -245,6 +253,7 @@ impl Default for AppSettings {
             skip_synced_distros: true,
             hidden_tools: Vec::new(),
             hidden_quota_cards: Vec::new(),
+            quota_estimation_sources: BTreeMap::new(),
             workspace_aliases: BTreeMap::new(),
             kimi_api_key: String::new(),
             kimi_quota_accounts: BTreeMap::new(),
@@ -458,6 +467,7 @@ impl AppSettings {
             skip_synced_distros: self.skip_synced_distros,
             hidden_tools,
             hidden_quota_cards,
+            quota_estimation_sources: self.quota_estimation_sources.clone(),
             workspace_aliases,
             kimi_api_key: self.kimi_api_key.trim().to_owned(),
             kimi_quota_accounts: self

@@ -938,48 +938,6 @@ export function InsightsPage({
                 {fmtInt(data?.totals.requests ?? 0)} 请求 · 缓存命中{" "}
                 {fmtPct(data ? computeCacheHitRate(data.totals) : 0)}
               </div>
-              {quotaConsumption.length > 0 ? (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  {quotaConsumption.slice(0, 4).map((item) => {
-                    const winLabel =
-                      item.window === "session"
-                        ? "5h"
-                        : item.window === "weekly"
-                          ? "7d"
-                          : item.window;
-                    const summaryText =
-                      item.deltaPercent != null
-                        ? `本区间消耗 ${item.deltaPercent.toFixed(1)}%`
-                        : "采样不足";
-                    const suffix = item.crossedReset
-                      ? ` · 跨重置×${item.resetCount}`
-                      : item.sampleCoverage === "partial"
-                        ? " · 部分覆盖"
-                        : "";
-                    const noAttr =
-                      item.attributionStatus === "no_attribution" ? " · 仅官方%" : "";
-                    return (
-                      <button
-                        key={`${item.accountKey}:${item.window}`}
-                        type="button"
-                        onClick={onOpenQuota}
-                        title={`${item.label} (${winLabel}) · 观测样本 ${item.sampleCount} 条`}
-                        className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-secondary/45 px-2 py-0.5 text-[11px] text-foreground transition-colors hover:border-primary/50 hover:bg-secondary"
-                      >
-                        <span className="font-medium">{item.label}</span>
-                        <span className="text-muted-foreground">{winLabel}</span>
-                        <span className="num font-semibold text-primary">{summaryText}</span>
-                        {suffix || noAttr ? (
-                          <span className="text-[10px] text-muted-foreground">
-                            {suffix}
-                            {noAttr}
-                          </span>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
 
               <div className="mt-3 min-w-0 flex-1">
                 {summaryColumns.length > 0 ? (
@@ -1061,6 +1019,106 @@ export function InsightsPage({
             </div>
           </div>
 
+          {/* Row 1.5: Dedicated, Intuitive Quota Consumption Strip */}
+          {quotaConsumption.length > 0 ? (() => {
+            const formatWindow = (tool: string, win: string) => {
+              const lower = win.toLowerCase();
+              if (tool === "antigravity") {
+                if (lower === "session" || lower === "5h") return "Gemini · 5小时";
+                if (lower === "weekly" || lower === "7d") return "Gemini · 每周";
+                if (lower === "bucket:3p-5h") return "Claude · 5小时";
+                if (lower === "bucket:3p-weekly") return "Claude · 每周";
+              }
+              if (lower === "session" || lower === "5h") return "5 小时窗口";
+              if (lower === "weekly" || lower === "7d") return "每周窗口";
+              return win.replace(/^bucket:/i, "");
+            };
+            const sorted = [...quotaConsumption].sort(
+              (a, b) => (b.deltaPercent ?? -1) - (a.deltaPercent ?? -1),
+            );
+            const activeItems = sorted.filter((item) => (item.deltaPercent ?? 0) > 0.05);
+            const displayItems = activeItems.length > 0 ? activeItems : sorted.slice(0, 4);
+            const hiddenIdleCount =
+              activeItems.length > 0 ? sorted.length - activeItems.length : 0;
+            return (
+              <div className="border-t border-border/60 pt-4">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-xs font-semibold text-foreground">本区间官方额度消耗</h3>
+                    {hiddenIdleCount > 0 ? (
+                      <span className="text-[11px] text-muted-foreground">
+                        已折叠 {hiddenIdleCount} 个无消耗窗口
+                      </span>
+                    ) : null}
+                  </div>
+                  {onOpenQuota ? (
+                    <button
+                      type="button"
+                      onClick={onOpenQuota}
+                      className="text-[11px] text-primary hover:underline"
+                    >
+                      查看完整额度趋势与测算 →
+                    </button>
+                  ) : null}
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  {displayItems.slice(0, 4).map((item) => {
+                    const winLabel = formatWindow(item.tool, item.window);
+                    const pct = item.deltaPercent;
+                    const barWidth = pct != null ? Math.min(100, Math.max(pct, pct > 0 ? 3 : 0)) : 0;
+                    const barColor =
+                      pct != null && pct >= 80
+                        ? "bg-warning"
+                        : pct != null && pct > 0
+                          ? "bg-primary"
+                          : "bg-muted-foreground/30";
+                    const metaTags: string[] = [];
+                    if (item.crossedReset && item.resetCount > 0) {
+                      metaTags.push(`跨重置 ×${item.resetCount}`);
+                    } else if (item.sampleCoverage === "partial") {
+                      metaTags.push("部分采样覆盖");
+                    }
+                    if (item.sampleCount > 0) {
+                      metaTags.push(`${item.sampleCount} 次采样`);
+                    }
+                    return (
+                      <button
+                        key={`${item.accountKey}:${item.window}`}
+                        type="button"
+                        onClick={onOpenQuota}
+                        className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border/70 bg-secondary/25 px-3 py-2.5 text-left transition-colors hover:border-primary/45 hover:bg-secondary/45"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <ProviderMark tool={item.tool} label={item.label} size={14} />
+                            <span className="truncate text-xs font-medium text-foreground">
+                              {item.label}
+                            </span>
+                          </span>
+                          <span className="num shrink-0 text-xs font-semibold text-foreground">
+                            {pct != null ? `${pct.toFixed(1)}%` : "采样不足"}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                          <div
+                            className={`h-full rounded-full transition-all ${barColor}`}
+                            style={{ width: `${barWidth}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                          <span className="truncate">{winLabel}</span>
+                          <span className="shrink-0 truncate num">
+                            {metaTags.join(" · ") || "实时观测"}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })() : null}
+
           {/* Row 2: Full-width Adaptive Trend Chart */}
           <div className="border-t border-border/60 pt-4">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -1078,7 +1136,7 @@ export function InsightsPage({
               metric="tokens"
               currency={currency}
               fxRate={fxRate}
-              height={240}
+              height={200}
               loading={loading && !data}
               pointClickHint={
                 trendBundle.granularity === "1d" ? "点击筛选该日明细" : "点击筛选该时段请求日志"

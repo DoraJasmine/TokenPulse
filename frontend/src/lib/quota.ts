@@ -69,9 +69,21 @@ export interface CalibrationHistoryItem {
   totalTokens?: number | null;
 }
 
+export interface QuotaToolOption {
+  id: string;
+  label: string;
+}
+
+export interface QuotaEstimationSourceConfig {
+  devices: string[];
+  tools: string[];
+}
+
 export interface QuotaSnapshot {
   providers: ProviderQuota[];
   devices?: QuotaDevice[];
+  availableTools?: QuotaToolOption[];
+  estimationSources?: Record<string, QuotaEstimationSourceConfig>;
   deviceScope?: string;
   capacity: Record<string, { targets: CapacityTarget[] }>;
   activeCalibrations: CalibrationSession[];
@@ -194,6 +206,21 @@ export function calibrateQuota(action: CalibrationAction, identity: QuotaWindowI
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action, ...identity }),
+  });
+}
+
+export function saveQuotaEstimationSources(
+  accountKey: string,
+  devices: string[],
+  tools: string[],
+): Promise<{
+  ok: boolean;
+  estimationSources: Record<string, QuotaEstimationSourceConfig>;
+}> {
+  return fetchJson("/api/quota/estimation-sources", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ accountKey, devices, tools }),
   });
 }
 

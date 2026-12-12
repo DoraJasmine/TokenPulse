@@ -123,7 +123,7 @@ export function TrendAreaChart({
   metric,
   currency,
   fxRate,
-  height = 240,
+  height,
   loading = false,
   pointClickHint = "点击筛选该时段明细",
   onPointClick,
@@ -154,10 +154,10 @@ export function TrendAreaChart({
   const width = size.width;
   const plotHeight =
     matchHeight != null
-      ? Math.max(220, Math.min(matchHeight - size.legendHeight - 32, 620))
-      : height !== 240
-        ? Math.max(160, height)
-        : Math.max(220, Math.min(width * 0.3, 340));
+      ? Math.max(180, Math.min(matchHeight - size.legendHeight - 32, 320))
+      : height != null
+        ? Math.max(150, height)
+        : Math.max(190, Math.min(Math.round(width * 0.24), 240));
 
   const changeMode = (next: ChartMode) => {
     setMode(next);

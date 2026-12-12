@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { IconClose, IconRefresh } from "../components/Icons";
+import { IconCheck, IconClose, IconRefresh, IconSettings } from "../components/Icons";
 import { ProviderMark } from "../components/ProviderMark";
 import { NativeSelect, SegmentedTabs } from "../components/SegmentedControl";
 import { fetchSettings, saveAppSettings } from "../lib/api";
@@ -20,16 +20,18 @@ import {
   quotaMessage,
   quotaPercent,
   quotaWindowLabel,
-  setQuotaCardVisible,
+  saveQuotaEstimationSources,
 } from "../lib/quota";
 import type {
   CalibrationAction,
   CapacityTarget,
   ProviderQuota,
   QuotaDevice,
+  QuotaEstimationSourceConfig,
   QuotaHours,
   QuotaSample,
   QuotaSnapshot,
+  QuotaToolOption,
   QuotaWindow,
 } from "../lib/quota";
 import type { AppSettingsPatchPayload, AppSettingsRedacted, Currency } from "../types";
@@ -234,11 +236,18 @@ function DeviceBadge({ provider }: { provider: ProviderQuota }) {
 function ProviderHeading({ provider }: { provider: ProviderQuota }) {
   const stale = provider.reason === "stale" && provider.available;
   const source = provider.source && (QUOTA_SOURCES[provider.source] ?? provider.source);
+  const subParts = [
+    provider.accountKey,
+    provider.planType,
+    source,
+    provider.fetchedAt ? dateLabel(provider.fetchedAt) : null,
+  ].filter(Boolean);
+  const subText = subParts.join(" · ");
   return (
-    <div className="min-w-0 space-y-1">
+    <div className="min-w-0 flex-1 space-y-1">
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
         <ProviderMark tool={provider.tool} size={16} />
-        <h3 className="break-all text-sm font-semibold">{provider.label}</h3>
+        <h3 className="truncate text-sm font-semibold">{provider.label}</h3>
         <DeviceBadge provider={provider} />
         <span
           className={`rounded px-1.5 py-0.5 text-[10px] ${
@@ -252,7 +261,7 @@ function ProviderHeading({ provider }: { provider: ProviderQuota }) {
           {stale ? "缓存" : provider.available ? "可用" : "不可用"}
         </span>
       </div>
-      <p className="break-all text-[11px] text-muted-foreground">
+      <p className="truncate text-[11px] text-muted-foreground" title={subText}>
         <span className="font-mono">{provider.accountKey}</span>
         {provider.planType && ` · ${provider.planType}`}
         {source && ` · ${source}`}
@@ -375,9 +384,22 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
   const app = savedApp ?? settings.data?.app;
   const locked = readOnly || settings.data?.readOnly === true || pending;
   const data = quota.data;
-  const hidden = savedApp?.hiddenQuotaCards ?? data?.hiddenQuotaCards ?? [];
 
   const devices: QuotaDevice[] = useMemo(() => data?.devices ?? [], [data?.devices]);
+  const availableTools: QuotaToolOption[] = useMemo(
+    () =>
+      data?.availableTools ?? [
+        { id: "claude-code", label: "Claude Code" },
+        { id: "codex", label: "Codex" },
+        { id: "kimi-code", label: "Kimi Code" },
+        { id: "omp", label: "Oh My Pi" },
+        { id: "antigravity", label: "Antigravity" },
+        { id: "cursor", label: "Cursor" },
+        { id: "zcode", label: "ZCode" },
+        { id: "dsh", label: "dsh" },
+      ],
+    [data?.availableTools],
+  );
   const deviceTabs = useMemo(() => {
     const opts: { value: string; label: string }[] = [{ value: "all", label: "全部设备" }];
     for (const d of devices) {
@@ -428,9 +450,15 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
       "保存额度设置失败。",
     );
 
-  function toggleVisibility(provider: ProviderQuota, visible: boolean) {
-    if (!data) return;
-    void save({ hiddenQuotaCards: setQuotaCardVisible(hidden, provider, data.providers, visible) }, false);
+  function handleSaveEstimationSources(accountKey: string, nextDevices: string[], nextTools: string[]) {
+    return mutate(
+      async () => {
+        await saveQuotaEstimationSources(accountKey, nextDevices, nextTools);
+        quota.refresh(false);
+      },
+      "已更新额度测算来源并重新计算。",
+      "保存测算来源失败。",
+    );
   }
 
   function runCalibration(action: CalibrationAction, provider: ProviderQuota, window: string) {
@@ -515,7 +543,6 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
           {data.providers.map((provider) => {
             const cardId = providerCardId(provider);
             const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
-            const isLocal = !provider.device || provider.device === "local";
             const targets = data.capacity[provider.accountKey]?.targets ?? [];
             return (
               <article
@@ -525,23 +552,8 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                   active ? "border-primary ring-1 ring-primary/30" : "border-border hover:border-border/80 hover:bg-secondary/20"
                 }`}
               >
-                <header className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+                <header className="flex items-start justify-between gap-2.5">
                   <ProviderHeading provider={provider} />
-                  {isLocal && (
-                    <label
-                      className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <input
-                        type="checkbox"
-                        className="accent-primary disabled:opacity-45"
-                        checked={!isQuotaCardHidden(hidden, provider)}
-                        disabled={locked}
-                        onChange={(event) => toggleVisibility(provider, event.target.checked)}
-                      />
-                      首页显示
-                    </label>
-                  )}
                 </header>
                 <ProviderStatus provider={provider} loading={quota.loading} onRetry={() => quota.refresh()} />
                 {provider.windows.map((window, idx) => {
@@ -576,8 +588,10 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
           data={data}
           provider={activeProvider}
           devices={devices}
+          availableTools={availableTools}
           deviceScope={deviceScope}
           onDeviceScopeChange={setDeviceScope}
+          onSaveEstimationSources={handleSaveEstimationSources}
           money={{ currency, fxRate }}
           now={now}
           locked={locked || quota.loading || !!quota.error}
@@ -603,8 +617,10 @@ function QuotaDetails({
   data,
   provider,
   devices,
+  availableTools,
   deviceScope,
   onDeviceScopeChange,
+  onSaveEstimationSources,
   money,
   now,
   locked,
@@ -613,8 +629,10 @@ function QuotaDetails({
   data: QuotaSnapshot;
   provider: ProviderQuota;
   devices: QuotaDevice[];
+  availableTools: QuotaToolOption[];
   deviceScope: string;
   onDeviceScopeChange: (scope: string) => void;
+  onSaveEstimationSources: (accountKey: string, devices: string[], tools: string[]) => Promise<boolean>;
   money: MoneyDisplay;
   now: number;
   locked: boolean;
@@ -672,13 +690,21 @@ function QuotaDetails({
           />
 
           <CapacityTable
+            accountKey={provider.accountKey}
+            providerLabel={provider.label}
             window={selected.label}
             targets={capacity?.filter((item) => item.window === selected.value)}
             money={money}
             devices={devices}
+            availableTools={availableTools}
+            savedSources={data.estimationSources?.[provider.accountKey]}
+            locked={locked}
             deviceScope={deviceScope}
             scopeOptions={scopeOptions}
             onDeviceScopeChange={onDeviceScopeChange}
+            onSaveSources={(nextDevices, nextTools) =>
+              onSaveEstimationSources(provider.accountKey, nextDevices, nextTools)
+            }
           />
 
           <section className="space-y-2.5 border-t border-border/60 pt-4" aria-label="手动测算">
@@ -1308,48 +1334,266 @@ function QuotaTrend({
 }
 
 function CapacityTable({
+  accountKey,
+  providerLabel,
   window,
   targets,
   money,
   devices,
+  availableTools,
+  savedSources,
+  locked,
   deviceScope,
   scopeOptions,
   onDeviceScopeChange,
+  onSaveSources,
 }: {
+  accountKey: string;
+  providerLabel: string;
   window: string;
   targets?: CapacityTarget[];
   money: MoneyDisplay;
   devices: QuotaDevice[];
+  availableTools: QuotaToolOption[];
+  savedSources?: QuotaEstimationSourceConfig;
+  locked: boolean;
   deviceScope: string;
   scopeOptions: { value: string; label: string }[];
   onDeviceScopeChange: (scope: string) => void;
+  onSaveSources: (devices: string[], tools: string[]) => Promise<boolean>;
 }) {
   const formatMoney = (value: number) => fmtMoney(value, money.currency, money.fxRate);
   const maxIntervals = targets?.reduce((acc, t) => Math.max(acc, t.sampleCount), 0) ?? 0;
 
+  const [configOpen, setConfigOpen] = useState(false);
+  const [draftDevices, setDraftDevices] = useState<string[]>(() => savedSources?.devices ?? []);
+  const [draftTools, setDraftTools] = useState<string[]>(() => savedSources?.tools ?? []);
+
+  useEffect(() => {
+    setDraftDevices(savedSources?.devices ?? []);
+    setDraftTools(savedSources?.tools ?? []);
+  }, [accountKey, savedSources]);
+
+  const hasCustomDevices = (savedSources?.devices?.length ?? 0) > 0;
+  const hasCustomTools = (savedSources?.tools?.length ?? 0) > 0;
+  const hasCustom = hasCustomDevices || hasCustomTools;
+
+  const deviceLabelOf = (id: string) =>
+    id === "local" ? "本机" : devices.find((d) => d.id === id)?.label ?? id;
+  const toolLabelOf = (id: string) =>
+    availableTools.find((t) => t.id === id)?.label ?? id;
+
+  const summaryText = hasCustom
+    ? [
+        hasCustomDevices
+          ? `设备：${savedSources!.devices.map(deviceLabelOf).join("、")}`
+          : "设备：全部",
+        hasCustomTools
+          ? `工具：${savedSources!.tools.map(toolLabelOf).join("、")}`
+          : "工具：自动识别",
+      ].join(" · ")
+    : "来源：默认（全部设备 · 自动识别工具）";
+
+  const toggleDraftDevice = (id: string) => {
+    setDraftDevices((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const toggleDraftTool = (id: string) => {
+    setDraftTools((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
   return (
     <section className="space-y-3 border-t border-border/60 pt-4" aria-label="等效额度测算">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-xs font-semibold text-foreground">等效额度测算 · {window}</h3>
+      <div className="flex flex-wrap items-start justify-between gap-2.5">
+        <div className="space-y-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-xs font-semibold text-foreground">等效额度测算 · {window}</h3>
+            {targets ? (
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                  hasCustom
+                    ? "bg-primary/12 text-primary"
+                    : "bg-secondary text-muted-foreground"
+                }`}
+              >
+                {summaryText}
+              </span>
+            ) : null}
+          </div>
           <p className="t-caption">
             {targets
               ? "按 85% / 90% / 95% / 98% 四档缓存命中率反推完整 100% 窗口的等效刊例价与 Token 总量（推测值，不代表官方固定上限）。"
               : "此账号暂未关联可归属用量，不提供等效容量测算。"}
           </p>
         </div>
-        {devices.length > 1 && targets && (
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">用量归属范围</span>
-            <NativeSelect
-              ariaLabel="测算用量范围"
-              value={deviceScope}
-              onChange={onDeviceScopeChange}
-              options={scopeOptions}
-            />
+
+        {targets ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {!hasCustomDevices && devices.length > 1 ? (
+              <NativeSelect
+                ariaLabel="临时切换测算设备范围"
+                value={deviceScope}
+                onChange={onDeviceScopeChange}
+                options={scopeOptions}
+              />
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setConfigOpen((v) => !v)}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+                configOpen || hasCustom
+                  ? "border-primary/40 bg-primary/10 text-primary hover:bg-primary/15"
+                  : "border-border/80 bg-card text-foreground hover:bg-secondary"
+              }`}
+            >
+              <IconSettings size={13} />
+              <span>测算来源设置</span>
+            </button>
           </div>
-        )}
+        ) : null}
       </div>
+
+      {targets && configOpen ? (
+        <div className="space-y-3.5 rounded-lg border border-primary/35 bg-secondary/20 p-4 text-xs">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="font-semibold text-foreground">
+                自定义「{providerLabel}」测算来源
+              </div>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                当同一套官方额度在多台设备或多个工具（例如本机 + WSL、Kimi Code + Oh My Pi）共同消耗时，可在此勾选实际消耗该额度的设备与工具，自动测算与手动校准均会按此配置汇总。
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="收起测算来源设置"
+              onClick={() => setConfigOpen(false)}
+              className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+            >
+              <IconClose size={13} />
+            </button>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-foreground">
+              1. 参与测算的设备（多选；全不选表示全部设备）
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => setDraftDevices([])}
+                className={`h-7 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+                  draftDevices.length === 0
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border/80 bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+                }`}
+              >
+                全部设备（默认）
+              </button>
+              {devices.map((dev) => {
+                const selected = draftDevices.includes(dev.id);
+                return (
+                  <button
+                    key={dev.id}
+                    type="button"
+                    disabled={locked}
+                    onClick={() => toggleDraftDevice(dev.id)}
+                    className={`inline-flex h-7 items-center gap-1 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+                      selected
+                        ? "border-primary bg-primary/15 text-primary"
+                        : "border-border/80 bg-card text-foreground hover:bg-secondary"
+                    }`}
+                  >
+                    {selected ? <IconCheck size={11} /> : null}
+                    <span>{dev.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-foreground">
+              2. 参与测算的工具（多选；全不选表示按服务商自动归属）
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => setDraftTools([])}
+                className={`h-7 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+                  draftTools.length === 0
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border/80 bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+                }`}
+              >
+                自动识别（默认）
+              </button>
+              {availableTools.map((tool) => {
+                const selected = draftTools.includes(tool.id);
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    disabled={locked}
+                    onClick={() => toggleDraftTool(tool.id)}
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+                      selected
+                        ? "border-primary bg-primary/15 text-primary"
+                        : "border-border/80 bg-card text-foreground hover:bg-secondary"
+                    }`}
+                  >
+                    <ProviderMark tool={tool.id} label={tool.label} size={13} />
+                    <span>{tool.label}</span>
+                    {selected ? <IconCheck size={11} /> : null}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-2.5">
+            <button
+              type="button"
+              disabled={locked}
+              onClick={() => {
+                void onSaveSources(draftDevices, draftTools).then((ok) => {
+                  if (ok) setConfigOpen(false);
+                });
+              }}
+              className={PRIMARY_BUTTON}
+            >
+              保存并重新测算
+            </button>
+            <button
+              type="button"
+              disabled={locked || (draftDevices.length === 0 && draftTools.length === 0 && !hasCustom)}
+              onClick={() => {
+                setDraftDevices([]);
+                setDraftTools([]);
+                void onSaveSources([], []).then((ok) => {
+                  if (ok) setConfigOpen(false);
+                });
+              }}
+              className={BUTTON}
+            >
+              恢复默认
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfigOpen(false)}
+              className="h-8 rounded-md px-2.5 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+            >
+              收起
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {targets && maxIntervals === 0 && (
         <div className="rounded-md border border-border/70 bg-secondary/35 px-3 py-2 text-xs text-muted-foreground">
