@@ -120,6 +120,7 @@ else
 fi
 
 STAGE="$(mktemp -d)"
+chmod 0755 "$STAGE"
 trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p "$STAGE/DEBIAN" \
