@@ -73,7 +73,27 @@ bash scripts/install-linux.sh --with-web --port 3848 --start
 - 传入 `--with-web` 时自动注册 `~/.config/systemd/user/tokenpulse-web.service`，并自动停用遗留旧版 `doramonitor-web.service` / `doramonitor-daemon.service`。
 - 在未启用 systemd 的容器或精简环境中，可直接通过 `scripts/start-linux.sh` 管理后台进程。
 
-### 3.2 服务管理命令
+### 3.2 打包 Ubuntu / Debian `.deb` 安装包（桌面 GUI + CLI / 无头版）
+
+仓库提供 `scripts/build-deb-linux.sh`，支持直接打包两种 `.deb`：
+
+```bash
+# 自动模式：检测到 GTK3/WebKitGTK 开发库则打完整桌面+CLI 版 .deb，否则打轻量无头版 .deb
+bash scripts/build-deb-linux.sh
+
+# 显式打包完整桌面版 .deb（含原生 Tauri v2 窗口、系统托盘、菜单图标与 CLI）
+# Ubuntu 22.04+ / Debian 12+ 需先装编译依赖：
+# sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
+bash scripts/build-deb-linux.sh --desktop
+
+# 显式打包轻量无头服务器版 .deb（零 GUI 依赖，含 tokenpulse CLI、内嵌 Web UI 与 systemd 单元）
+bash scripts/build-deb-linux.sh --headless
+
+# 安装并自动拉齐运行时依赖
+sudo apt install ./target/release/tokenpulse_*.deb
+```
+
+### 3.3 服务管理命令
 
 ```bash
 # 使用 systemd 用户服务（推荐）

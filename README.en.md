@@ -47,6 +47,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows.ps1 
 # Build & install to ~/.local/bin/tokenpulse (with legacy `doramonitor` symlink) + systemd user service
 bash scripts/install-linux.sh --with-web --port 3847 --start
 
+# Or build a Debian/Ubuntu .deb package (--auto / --desktop / --headless)
+bash scripts/build-deb-linux.sh
+
 # Manage foreground or background daemon
 bash scripts/start-linux.sh -d -p 3847
 bash scripts/start-linux.sh status

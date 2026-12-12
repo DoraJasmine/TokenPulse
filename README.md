@@ -50,6 +50,9 @@ scripts\start-windows.bat
 # 一键编译安装到 ~/.local/bin/tokenpulse（自动创建兼容软链 doramonitor）并注册 systemd 用户服务
 bash scripts/install-linux.sh --with-web --port 3847 --start
 
+# 或打包 Ubuntu/Debian .deb 安装包（自动检测 GUI 环境；支持 --desktop / --headless）
+bash scripts/build-deb-linux.sh
+
 # 手动后台启停与状态检查
 bash scripts/start-linux.sh -d -p 3847
 bash scripts/start-linux.sh status

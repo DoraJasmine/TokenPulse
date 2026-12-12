@@ -67,10 +67,13 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    pub(crate) struct InstanceGuard;
+    pub(crate) struct InstanceGuard {
+        _lock: dm_server::ops::ProcessLock,
+    }
 
     pub(crate) fn acquire(_window_title: &str) -> Option<InstanceGuard> {
-        Some(InstanceGuard)
+        let lock = dm_server::ops::try_acquire_single_instance_lock("tokenpulse-desktop.lock")?;
+        Some(InstanceGuard { _lock: lock })
     }
 }
 

@@ -404,6 +404,48 @@ pub fn status_line(style: &str) -> Result<String> {
     }
 }
 
+/// Advisory file lock held for the lifetime of a single desktop process instance.
+pub struct ProcessLock {
+    file: std::fs::File,
+}
+
+impl Drop for ProcessLock {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.file);
+    }
+}
+
+/// Attempt to acquire a non-blocking exclusive process lock inside the `TokenPulse` data directory.
+///
+/// Returns `Some(ProcessLock)` if the lock is acquired, and `None` when another live instance
+/// holds the lock or the lock file cannot be prepared.
+#[must_use]
+pub fn try_acquire_single_instance_lock(lock_name: &str) -> Option<ProcessLock> {
+    let Ok(dir) = data_dir() else {
+        return None;
+    };
+    try_acquire_lock_in_dir(&dir, lock_name)
+}
+
+fn try_acquire_lock_in_dir(dir: &Path, lock_name: &str) -> Option<ProcessLock> {
+    if fs::create_dir_all(dir).is_err() {
+        return None;
+    }
+    let path = dir.join(lock_name);
+    let Ok(file) = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+    else {
+        return None;
+    };
+    fs2::FileExt::try_lock_exclusive(&file)
+        .ok()
+        .map(|()| ProcessLock { file })
+}
+
 /// Explicit opt-in read-only check against GitHub Releases (never called automatically).
 pub(crate) async fn version_check_get() -> axum::response::Response {
     use axum::response::IntoResponse;
@@ -465,5 +507,31 @@ pub(crate) async fn version_check_get() -> axum::response::Response {
             "error": "network_unreachable",
         }))
         .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_instance_lock_blocks_second_holder_until_dropped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = try_acquire_lock_in_dir(dir.path(), "tokenpulse-desktop.lock");
+        assert!(first.is_some(), "first instance should acquire lock");
+
+        let second = try_acquire_lock_in_dir(dir.path(), "tokenpulse-desktop.lock");
+        assert!(
+            second.is_none(),
+            "second instance should fail while first lock is held"
+        );
+
+        drop(first);
+
+        let third = try_acquire_lock_in_dir(dir.path(), "tokenpulse-desktop.lock");
+        assert!(
+            third.is_some(),
+            "lock should be acquirable again after first guard drops"
+        );
     }
 }
