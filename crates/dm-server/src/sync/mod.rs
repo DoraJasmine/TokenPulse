@@ -712,6 +712,32 @@ impl PeerView {
         filter
     }
 
+    pub(super) fn detail_records(
+        &self,
+        filter: &Filter,
+        pricing: &PriceSettings,
+    ) -> Vec<dm_store::PricedRecord> {
+        let mut pricer = Pricer::new(pricing);
+        let mut out = Vec::new();
+        for peer in self.selected() {
+            let filter = self.filter_for(filter, peer);
+            if filter.empty {
+                continue;
+            }
+            for mut row in peer.timed_rows(&filter, &self.secret) {
+                row.record.metadata.device = Some(peer.device.clone());
+                let quote = quote(&mut pricer, &row);
+                let total_tokens = row.record.tokens.total();
+                out.push(dm_store::PricedRecord {
+                    record: row.record,
+                    quote,
+                    total_tokens,
+                });
+            }
+        }
+        out
+    }
+
     pub(super) fn aggregate(
         &self,
         filter: &Filter,

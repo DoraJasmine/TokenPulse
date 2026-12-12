@@ -1,8 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { IconCheck, IconClose, IconRefresh, IconSettings } from "../components/Icons";
+import { SingleSelect } from "../components/FilterDropdown";
 import { ProviderMark } from "../components/ProviderMark";
-import { NativeSelect, SegmentedTabs } from "../components/SegmentedControl";
+import { SegmentedTabs } from "../components/SegmentedControl";
 import { fetchSettings, saveAppSettings } from "../lib/api";
 import { fmtFullTime, fmtMoney, fmtShortTime, fmtTokensCompact } from "../lib/format";
 import {
@@ -409,16 +410,26 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
     return opts;
   }, [devices]);
 
-  // Auto-select the first available provider card so trend chart, change log, and estimation are immediately visible
+  // Keep trend & estimation panel collapsed by default so quota cards and settings below stay visible.
   const activeProvider = useMemo(() => {
+    if (!selectedId) return undefined;
     const list = data?.providers ?? [];
-    if (list.length === 0) return undefined;
-    if (selectedId) {
-      const exact = list.find((p) => providerCardId(p) === selectedId);
-      if (exact) return exact;
-    }
-    return list.find((p) => p.available && p.windows.length > 0) ?? list[0];
+    return list.find((p) => providerCardId(p) === selectedId);
   }, [data?.providers, selectedId]);
+
+  const { configuredProviders, unconfiguredProviders } = useMemo(() => {
+    const list = data?.providers ?? [];
+    const configured: ProviderQuota[] = [];
+    const unconfigured: ProviderQuota[] = [];
+    for (const p of list) {
+      if (p.available && p.windows.length > 0) {
+        configured.push(p);
+      } else {
+        unconfigured.push(p);
+      }
+    }
+    return { configuredProviders: configured, unconfiguredProviders: unconfigured };
+  }, [data?.providers]);
 
   async function mutate(operation: () => Promise<void>, success: string, fallback: string) {
     if (locked || pendingRef.current) return false;
@@ -538,16 +549,16 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
       )}
       {data?.providers.length === 0 && <p className="t-caption">当前筛选设备下没有可显示的额度账号。</p>}
 
-      {data && data.providers.length > 0 && (
+      {data && configuredProviders.length > 0 && (
         <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
-          {data.providers.map((provider) => {
+          {configuredProviders.map((provider) => {
             const cardId = providerCardId(provider);
             const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
             const targets = data.capacity[provider.accountKey]?.targets ?? [];
             return (
               <article
                 key={cardId}
-                onClick={() => setSelectedId(cardId)}
+                onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
                 className={`flex min-w-0 cursor-pointer flex-col gap-3 rounded-xl border bg-card p-4 shadow-card transition-all ${
                   active ? "border-primary ring-1 ring-primary/30" : "border-border hover:border-border/80 hover:bg-secondary/20"
                 }`}
@@ -573,10 +584,52 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                 )}
                 <div className="mt-auto flex items-center justify-between pt-1">
                   <span className={`text-[11px] font-medium ${active ? "text-primary" : "text-muted-foreground"}`}>
-                    {active ? "● 当前查看趋势与测算" : "点击查看变化曲线与测算"}
+                    {active ? "● 已展开趋势与测算（再次点击收起）" : "点击展开变化曲线与测算"}
                   </span>
                 </div>
               </article>
+            );
+          })}
+        </div>
+      )}
+
+      {data && unconfiguredProviders.length > 0 && (
+        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+          {unconfiguredProviders.map((provider) => {
+            const cardId = providerCardId(provider);
+            const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
+            const reasonHint = provider.reason ? quotaMessage(provider.reason) : "尚未配置该工具的额度凭证";
+            return (
+              <div
+                key={cardId}
+                title={reasonHint}
+                onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
+                className={`flex min-w-0 cursor-pointer items-center justify-between gap-2.5 rounded-lg border bg-card/75 px-3.5 py-2.5 transition-colors ${
+                  active ? "border-primary/60 bg-accent/20" : "border-border/75 hover:border-border hover:bg-secondary/25"
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <ProviderMark tool={provider.tool} size={15} />
+                  <span className="truncate text-xs font-medium text-foreground">{provider.label}</span>
+                  {devices.length > 1 ? <DeviceBadge provider={provider} /> : null}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                    未配置
+                  </span>
+                  <button
+                    type="button"
+                    disabled={quota.loading}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      quota.refresh();
+                    }}
+                    className="text-[11px] text-primary hover:underline disabled:opacity-45"
+                  >
+                    重试
+                  </button>
+                </div>
+              </div>
             );
           })}
         </div>
@@ -596,6 +649,7 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
           now={now}
           locked={locked || quota.loading || !!quota.error}
           onCalibration={runCalibration}
+          onClose={() => setSelectedId(null)}
         />
       )}
 
@@ -625,6 +679,7 @@ function QuotaDetails({
   now,
   locked,
   onCalibration,
+  onClose,
 }: {
   data: QuotaSnapshot;
   provider: ProviderQuota;
@@ -637,6 +692,7 @@ function QuotaDetails({
   now: number;
   locked: boolean;
   onCalibration: (action: CalibrationAction, provider: ProviderQuota, window: string) => void;
+  onClose: () => void;
 }) {
   const [selection, setSelection] = useState<string | null>(null);
   const windows = quotaDetailWindows(data, provider);
@@ -672,9 +728,27 @@ function QuotaDetails({
           </div>
           <p className="t-caption break-all font-mono">{provider.accountKey}</p>
         </div>
-        {selected && windows.length > 1 && (
-          <NativeSelect ariaLabel="额度窗口" value={selected.value} onChange={setSelection} options={windows} />
-        )}
+        <div className="flex items-center gap-2">
+          {selected && windows.length > 1 && (
+            <SingleSelect
+              ariaLabel="额度窗口"
+              value={selected.value}
+              onChange={setSelection}
+              options={windows}
+              className="min-w-[100px]"
+              align="right"
+            />
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className={BUTTON}
+            title="收起趋势与测算面板"
+          >
+            <IconClose size={12} />
+            <span>收起</span>
+          </button>
+        </div>
       </header>
 
       {!selected && <p className="t-caption">没有可查看的额度窗口。</p>}
@@ -1434,11 +1508,13 @@ function CapacityTable({
         {targets ? (
           <div className="flex flex-wrap items-center gap-2">
             {!hasCustomDevices && devices.length > 1 ? (
-              <NativeSelect
+              <SingleSelect
                 ariaLabel="临时切换测算设备范围"
                 value={deviceScope}
                 onChange={onDeviceScopeChange}
                 options={scopeOptions}
+                className="min-w-[136px]"
+                align="right"
               />
             ) : null}
             <button

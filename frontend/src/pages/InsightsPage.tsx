@@ -1177,7 +1177,7 @@ export function InsightsPage({
       />
       {multiDevice ? (
         <p className="t-caption">
-          对端用量参与汇总。「请求日志」只显示选中范围内的本机请求。
+          多设备用量已合并汇总。「请求日志」包含本机与已连接对端设备近 7 天的逐笔请求明细，并标注设备来源。
           {data?.coverage?.status === "aggregate_only" ||
           data?.coverage?.status === "partial_requests" ||
           (!data?.coverage && data?.peerHourlyLimited)

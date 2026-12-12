@@ -184,6 +184,22 @@ impl UsageQuery {
         }
     }
 
+    fn merged_offset(&self) -> Result<Option<u32>, InvalidQuery> {
+        match (&self.after, self.offset) {
+            (Some(_), Some(_)) => Err(InvalidQuery("conflicting_pagination")),
+            (Some(after), None) => {
+                if let Some(rest) = after.strip_prefix("m:") {
+                    rest.parse::<u32>()
+                        .map(Some)
+                        .map_err(|_| InvalidQuery("invalid_cursor"))
+                } else {
+                    Ok(None)
+                }
+            }
+            (None, offset) => Ok(Some(offset.unwrap_or(0))),
+        }
+    }
+
     fn position(&self) -> Result<RecordPage, InvalidQuery> {
         match (&self.after, self.offset) {
             (Some(_), Some(_)) => Err(InvalidQuery("conflicting_pagination")),
@@ -713,14 +729,88 @@ impl LocalUsage {
     ///
     /// # Errors
     /// Returns an error for invalid filters, pagination, pricing configuration or SQLite queries.
+    #[allow(clippy::too_many_lines)]
     pub fn records(&self, params: &UsageQuery) -> Result<Value> {
         let filter = params.filter_at(Local::now())?;
         let selection = params.device_selection();
         let ui = self.ui_settings();
         let sql_filter = build_sql_filter(&filter, &selection, &ui);
-        let position = params.position()?;
         let limit = params.limit.unwrap_or(50).clamp(1, 500);
         let pricing = self.pricing()?;
+
+        let peer_rows = selection
+            .peer_arg()
+            .and_then(|arg| self.peer_view(Some(&arg)))
+            .filter(PeerView::has_selection)
+            .map(|view| view.detail_records(&filter, &pricing))
+            .unwrap_or_default();
+
+        if !peer_rows.is_empty() || !selection.run_sql() {
+            let offset = if let Some(off) = params.merged_offset()? {
+                off
+            } else {
+                let _ = params.position()?;
+                0
+            };
+            let need = offset.saturating_add(limit).saturating_add(1).min(50_000);
+            let (mut merged, local_total) = if selection.run_sql() {
+                let page = if let Some(cache) = &self.cache {
+                    let (generation, cached_total) =
+                        cache.cached_count(self.pricing.as_deref(), &sql_filter);
+                    let page = self.reader.records_with_total(
+                        &sql_filter,
+                        need,
+                        RecordPage::Offset(0),
+                        &pricing,
+                        cached_total,
+                    )?;
+                    if cached_total.is_none() {
+                        cache.put_count(generation, sql_filter, page.total);
+                    }
+                    page
+                } else {
+                    self.reader
+                        .records(&sql_filter, need, RecordPage::Offset(0), &pricing)?
+                };
+                (page.rows, page.total)
+            } else {
+                (Vec::new(), 0)
+            };
+
+            let total = local_total.saturating_add(peer_rows.len() as u64);
+            merged.extend(peer_rows);
+            merged.sort_by(|a, b| {
+                b.record
+                    .time
+                    .cmp(&a.record.time)
+                    .then_with(|| a.record.metadata.device.cmp(&b.record.metadata.device))
+                    .then_with(|| b.record.native_id.cmp(&a.record.native_id))
+            });
+
+            let start = (offset as usize).min(merged.len());
+            let end = start.saturating_add(limit as usize).min(merged.len());
+            let mut rows: Vec<dm_store::PricedRecord> =
+                merged.into_iter().skip(start).take(end - start).collect();
+            if !ui.workspace_aliases.is_empty() {
+                for row in &mut rows {
+                    if let Some(alias) = ui.workspace_aliases.get(&row.record.workspace_key) {
+                        alias.clone_into(&mut row.record.workspace_name);
+                    }
+                }
+            }
+            let next_offset = offset.saturating_add(u32::try_from(rows.len()).unwrap_or(0));
+            let next_cursor = (u64::from(next_offset) < total && !rows.is_empty())
+                .then(|| format!("m:{next_offset}"));
+            return Ok(json!({
+                "rows": rows,
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "nextCursor": next_cursor,
+            }));
+        }
+
+        let position = params.position()?;
         let mut page = if let Some(cache) = &self.cache {
             let (generation, cached_total) =
                 cache.cached_count(self.pricing.as_deref(), &sql_filter);
@@ -1461,6 +1551,83 @@ mod tests {
         assert_eq!(trend["byModel"][0]["values"][1], 3_400);
         assert_eq!(trend["byModel"][1]["key"], "gpt-5");
         assert_eq!(trend["byModel"][1]["values"][0], 1_200);
+        Ok(())
+    }
+
+    #[test]
+    fn records_merges_remote_peer_details_with_device_label_and_pagination() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (usage, _worker) = crate::usage::UsageState::initialize(crate::usage::Options {
+            data_dir: dir.path().to_path_buf(),
+            sources: dm_collect::SOURCES
+                .iter()
+                .map(|s| {
+                    (
+                        s.tool,
+                        dm_collect::Locations::new(dir.path().join(s.tool.id())),
+                    )
+                })
+                .collect(),
+            legacy_db: None,
+            pricing: None,
+            include_wsl: false,
+            wsl_distros: Vec::new(),
+            skip_synced_distros: true,
+            scan_interval_sec: 300,
+            path_settings: None,
+        })?;
+        crate::app_settings::AppSettings::update_in_dir(dir.path(), |app| {
+            app.sync.session_peers = vec![crate::app_settings::SessionPeerEntry {
+                device: "xiaoxin".into(),
+                base_url: "ssh-tunnel://192.168.3.175:3849".into(),
+                token: "tok".into(),
+                ssh_tunnel: None,
+                ssh_target: None,
+            }];
+            Ok(())
+        })?;
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let peer_summary: crate::sync::Summary = serde_json::from_value(json!({
+            "version": 7,
+            "device": "xiaoxin",
+            "deviceId": "peer-xiaoxin-1",
+            "generatedAt": chrono::Utc::now().to_rfc3339(),
+            "requestsDays": [day],
+            "requests": [
+                {"t": now_ms - 10_000, "l": "codex", "m": "gpt-5", "iv": 100, "o": 40, "d": day},
+                {"t": now_ms - 5_000, "l": "claude-code", "m": "claude-sonnet-4-6", "iv": 200, "o": 80, "d": day}
+            ]
+        }))?;
+        let cache = usage.query().peer_cache().context("peer_cache")?;
+        cache.upsert_remote_peer(dir.path(), "xiaoxin", peer_summary)?;
+
+        let page1 = usage.query().records(&UsageQuery {
+            device: Some("all".into()),
+            limit: Some(1),
+            ..UsageQuery::default()
+        })?;
+        assert_eq!(page1["total"], 2);
+        assert_eq!(page1["rows"].as_array().map(Vec::len), Some(1));
+        assert_eq!(page1["rows"][0]["device"], "xiaoxin");
+        assert_eq!(page1["rows"][0]["tool"], "claude-code");
+        let cursor = page1["nextCursor"]
+            .as_str()
+            .context("nextCursor")?
+            .to_owned();
+        assert!(cursor.starts_with("m:"));
+
+        let page2 = usage.query().records(&UsageQuery {
+            device: Some("all".into()),
+            limit: Some(1),
+            after: Some(cursor),
+            ..UsageQuery::default()
+        })?;
+        assert_eq!(page2["rows"].as_array().map(Vec::len), Some(1));
+        assert_eq!(page2["rows"][0]["device"], "xiaoxin");
+        assert_eq!(page2["rows"][0]["tool"], "codex");
+        assert!(page2["nextCursor"].is_null());
         Ok(())
     }
 }
