@@ -28,7 +28,7 @@ use base64::Engine as _;
 use chrono::Utc;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::process::Command;
@@ -36,14 +36,17 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::app_settings::{AppSettings, SessionPeerEntry, SshTunnelConfig};
-use crate::http_download::{download_file_resilient, fetch_github_json_with_retry};
+use crate::http_download::{
+    download_file_resilient, fetch_text_with_retry, resolve_latest_tag_via_redirect,
+};
 use crate::remote_node::RemoteNodeService;
 use crate::routes::AppState;
+use crate::updater::parse_sha256sums;
 
 const SSH_CMD_TIMEOUT: Duration = Duration::from_secs(60);
 const SSH_UPLOAD_TIMEOUT: Duration = Duration::from_secs(180);
-const GITHUB_RELEASES_LATEST: &str =
-    "https://api.github.com/repos/DoraJasmine/TokenPulse/releases/latest";
+const REPO_SLUG: &str = "DoraJasmine/TokenPulse";
+const RELEASE_DOWNLOAD_BASE: &str = "https://github.com/DoraJasmine/TokenPulse/releases/download";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -997,6 +1000,43 @@ enum PackagePayload {
     RawBinary(Vec<u8>, String),
 }
 
+async fn download_deb_with_progress(
+    url: &str,
+    asset_name: &str,
+    user_agent: &str,
+    tmp_path: &Path,
+    tracker: &ProvisionTracker,
+) -> Result<crate::http_download::DownloadSummary> {
+    download_file_resilient(url, user_agent, tmp_path, 0, 128 * 1024 * 1024, |prog| {
+        #[allow(clippy::cast_precision_loss)]
+        let dl_mb = (prog.downloaded_bytes as f64) / (1024.0 * 1024.0);
+        #[allow(clippy::cast_precision_loss)]
+        let tot_mb = (prog.total_bytes as f64) / (1024.0 * 1024.0);
+        let msg = if prog.retrying {
+            if prog.downloaded_bytes > 0 && prog.total_bytes > 0 {
+                format!(
+                    "下载波动，第 {}/{} 次自动断点续传 {asset_name}（{dl_mb:.1} / {tot_mb:.1} MB）…",
+                    prog.attempt, prog.max_attempts
+                )
+            } else {
+                format!(
+                    "下载波动，第 {}/{} 次自动重试下载 {asset_name}…",
+                    prog.attempt, prog.max_attempts
+                )
+            }
+        } else if prog.total_bytes > 0 {
+            format!(
+                "正在下载 {asset_name}（{dl_mb:.1} / {tot_mb:.1} MB · {}%）…",
+                prog.percent
+            )
+        } else {
+            format!("正在下载 {asset_name}（{dl_mb:.1} MB）…")
+        };
+        tracker.set_step("install_binary", "running", msg);
+    })
+    .await
+}
+
 #[allow(clippy::too_many_lines)]
 async fn load_or_download_package(
     data_dir: &Path,
@@ -1043,113 +1083,63 @@ async fn load_or_download_package(
         }
     }
 
-    tracker.push_log(
-        "本机未缓存 Linux 安装包，正在从 GitHub Releases 下载（自动识别系统代理并支持断点续传）…",
-    );
+    tracker.push_log(format!(
+        "本机未缓存 Linux 安装包，准备直接从 GitHub Releases 下载 v{version}（免 API 限流，自动识别系统代理并支持断点续传与系统 curl 兜底）…"
+    ));
     let ua = format!("TokenPulse/{version}");
-    let release: Value = fetch_github_json_with_retry(
-        GITHUB_RELEASES_LATEST,
-        &ua,
-        Duration::from_secs(20),
-    )
-    .await
-    .context(
-        "无法连接 GitHub Releases API（若本机无外网，可在高级选项中指定本地 .deb 文件路径）",
-    )?;
 
-    let assets = release
-        .get("assets")
-        .and_then(Value::as_array)
-        .ok_or_else(|| anyhow!("GitHub Release 中未找到附件列表"))?;
-
-    let headless_suffix = format!("_{deb_arch}-headless.deb");
-    let desktop_suffix = format!("_{deb_arch}.deb");
-
-    let chosen = assets
-        .iter()
-        .find(|a| {
-            a.get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|n| n.ends_with(&headless_suffix))
-        })
-        .or_else(|| {
-            assets.iter().find(|a| {
-                a.get("name")
-                    .and_then(Value::as_str)
-                    .is_some_and(|n| n.ends_with(&desktop_suffix))
-            })
-        })
-        .ok_or_else(|| {
-            anyhow!(
-                "最新 GitHub Release 中未找到 {deb_arch} 架构的 Linux .deb 包；可在高级选项中指定本地安装包路径"
-            )
-        })?;
-
-    let asset_name = chosen
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("tokenpulse.deb")
-        .to_owned();
-    let download_url = chosen
-        .get("browser_download_url")
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow!("Release 附件缺少下载地址"))?;
-    let size_hint = chosen.get("size").and_then(Value::as_u64).unwrap_or(0);
-    let expected_sha256 = chosen
-        .get("digest")
-        .and_then(Value::as_str)
-        .and_then(|d| d.trim().strip_prefix("sha256:"))
-        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(str::to_ascii_lowercase);
-
+    let mut target_ver = version.to_owned();
+    let mut asset_name = format!("tokenpulse_{target_ver}_{deb_arch}-headless.deb");
+    let mut download_url = format!("{RELEASE_DOWNLOAD_BASE}/v{target_ver}/{asset_name}");
     let tmp_cache = cache_dir.join(format!(".{asset_name}.{}.part", std::process::id()));
-    tracker.push_log(format!("开始下载：{asset_name}"));
-    let summary = download_file_resilient(
-        download_url,
+
+    tracker.push_log(format!("直连下载：{download_url}"));
+    let summary = match download_deb_with_progress(
+        &download_url,
+        &asset_name,
         &ua,
         &tmp_cache,
-        size_hint,
-        128 * 1024 * 1024,
-        |prog| {
-            #[allow(clippy::cast_precision_loss)]
-            let dl_mb = (prog.downloaded_bytes as f64) / (1024.0 * 1024.0);
-            #[allow(clippy::cast_precision_loss)]
-            let tot_mb = (prog.total_bytes as f64) / (1024.0 * 1024.0);
-            let msg = if prog.retrying {
-                if prog.downloaded_bytes > 0 && prog.total_bytes > 0 {
-                    format!(
-                        "下载波动，第 {}/{} 次自动断点续传 {asset_name}（{dl_mb:.1} / {tot_mb:.1} MB）…",
-                        prog.attempt, prog.max_attempts
-                    )
-                } else {
-                    format!(
-                        "下载波动，第 {}/{} 次自动重试下载 {asset_name}…",
-                        prog.attempt, prog.max_attempts
-                    )
-                }
-            } else if prog.total_bytes > 0 {
-                format!("正在下载 {asset_name}（{dl_mb:.1} / {tot_mb:.1} MB · {}%）…", prog.percent)
-            } else {
-                format!("正在下载 {asset_name}（{dl_mb:.1} MB）…")
-            };
-            tracker.set_step("install_binary", "running", msg);
-        },
+        tracker,
     )
     .await
-    .context("下载 Linux 安装包失败（若网络不稳定可在高级选项中指定本地 .deb 路径）")?;
+    {
+        Ok(s) => s,
+        Err(exact_err) if format!("{exact_err:#}").contains("HTTP 404") => {
+            tracker.push_log(format!(
+                "v{version} 尚未发布预编译资产（HTTP 404），正在通过 releases/latest 重定向解析最新可用版本…"
+            ));
+            let latest_ver =
+                resolve_latest_tag_via_redirect(REPO_SLUG, &ua, Duration::from_secs(15))
+                    .await
+                    .context("无法解析最新 Release 版本号")?;
+            target_ver = latest_ver;
+            asset_name = format!("tokenpulse_{target_ver}_{deb_arch}-headless.deb");
+            download_url = format!("{RELEASE_DOWNLOAD_BASE}/v{target_ver}/{asset_name}");
+            tracker.push_log(format!("改用最新版本下载：{download_url}"));
+            download_deb_with_progress(&download_url, &asset_name, &ua, &tmp_cache, tracker)
+                .await
+                .with_context(|| format!("下载 {asset_name} 失败"))?
+        }
+        Err(err) => return Err(err),
+    };
 
     if let Some(proxy) = &summary.via_proxy {
         tracker.push_log(format!("已通过本机系统代理 {proxy} 完成下载"));
     }
 
-    if let Some(expected) = expected_sha256 {
-        if !summary.sha256_hex.eq_ignore_ascii_case(&expected) {
-            let _ = std::fs::remove_file(&tmp_cache);
-            bail!(
-                "下载的 Linux 安装包 SHA-256 校验失败（预期 {}…，实际 {}…），已删除损坏文件",
-                &expected[..12],
-                &summary.sha256_hex[..12]
-            );
+    // Best-effort SHA-256 verification against SHA256SUMS.txt from the same release.
+    let sums_url = format!("{RELEASE_DOWNLOAD_BASE}/v{target_ver}/SHA256SUMS.txt");
+    if let Ok(sums_txt) = fetch_text_with_retry(&sums_url, &ua, Duration::from_secs(15)).await {
+        if let Some(expected) = parse_sha256sums(&sums_txt, &asset_name) {
+            if !summary.sha256_hex.eq_ignore_ascii_case(&expected) {
+                let _ = std::fs::remove_file(&tmp_cache);
+                bail!(
+                    "下载的 Linux 安装包 SHA-256 校验失败（预期 {}…，实际 {}…），已删除损坏文件",
+                    &expected[..12],
+                    &summary.sha256_hex[..12]
+                );
+            }
+            tracker.push_log("安装包 SHA-256 完整性校验通过");
         }
     }
 
@@ -1414,27 +1404,21 @@ command -v python3 >/dev/null 2>&1 && printf 'HAS_PYTHON3=1\n' || printf 'HAS_PY
             "running",
             "正在准备 Linux 安装包并经 SSH 管道传输…",
         );
-        let payload =
-            match load_or_download_package(&data_dir, deb_arch, &req.local_package_path, &tracker)
-                .await
-            {
-                Ok(p) => p,
-                Err(err) => {
-                    tracker.finish_err("install_binary", format!("{err}"));
-                    return;
-                }
-            };
+        let local_payload =
+            load_or_download_package(&data_dir, deb_arch, &req.local_package_path, &tracker).await;
 
-        let (bytes, label, install_script) = match payload {
-            PackagePayload::Deb(bytes, label) => {
-                if !probe.has_dpkg_deb && !probe.has_bsdtar && !probe.has_ar {
-                    tracker.finish_err(
-                        "install_binary",
-                        "远端既没有 dpkg-deb、bsdtar 也没有 ar 命令，无法解压 .deb 包；可在高级选项中直接提供 Linux tokenpulse-cli 二进制文件。",
-                    );
-                    return;
-                }
-                let script = r#"set -eu
+        match local_payload {
+            Ok(payload) => {
+                let (bytes, label, install_script) = match payload {
+                    PackagePayload::Deb(bytes, label) => {
+                        if !probe.has_dpkg_deb && !probe.has_bsdtar && !probe.has_ar {
+                            tracker.finish_err(
+                                "install_binary",
+                                "远端既没有 dpkg-deb、bsdtar 也没有 ar 命令，无法解压 .deb 包；可在高级选项中直接提供 Linux tokenpulse-cli 二进制文件。",
+                            );
+                            return;
+                        }
+                        let script = r#"set -eu
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 cat > "$TMP/pkg.deb"
@@ -1458,10 +1442,10 @@ install -m 0755 "$BIN" "$HOME/.local/bin/tokenpulse"
 ln -sf tokenpulse "$HOME/.local/bin/doramonitor"
 "$HOME/.local/bin/tokenpulse" --version
 "#;
-                (bytes, label, script)
-            }
-            PackagePayload::RawBinary(bytes, label) => {
-                let script = r#"set -eu
+                        (bytes, label, script)
+                    }
+                    PackagePayload::RawBinary(bytes, label) => {
+                        let script = r#"set -eu
 mkdir -p "$HOME/.local/bin"
 TMP="$HOME/.local/bin/.tokenpulse.new.$$"
 cat > "$TMP"
@@ -1470,43 +1454,136 @@ mv -f "$TMP" "$HOME/.local/bin/tokenpulse"
 ln -sf tokenpulse "$HOME/.local/bin/doramonitor"
 "$HOME/.local/bin/tokenpulse" --version
 "#;
-                (bytes, label, script)
-            }
-        };
+                        (bytes, label, script)
+                    }
+                };
 
-        let size_mb = bytes.len() / 1024 / 1024;
-        tracker.set_step(
-            "install_binary",
-            "running",
-            format!("正在通过 SSH 推送 {label}（~{size_mb} MB）并解压到 ~/.local/bin…"),
-        );
-        match run_ssh_command(
-            &active_conn,
-            install_script,
-            Some(&bytes),
-            SSH_UPLOAD_TIMEOUT,
-        )
-        .await
-        {
-            Ok(res) if res.success => {
-                let ver_line = res.stdout.lines().last().unwrap_or("tokenpulse").trim();
+                let size_mb = bytes.len() / 1024 / 1024;
                 tracker.set_step(
                     "install_binary",
-                    "done",
-                    format!("已免 sudo 安装至 ~/.local/bin/tokenpulse（{ver_line}）"),
+                    "running",
+                    format!("正在通过 SSH 推送 {label}（~{size_mb} MB）并解压到 ~/.local/bin…"),
                 );
+                match run_ssh_command(
+                    &active_conn,
+                    install_script,
+                    Some(&bytes),
+                    SSH_UPLOAD_TIMEOUT,
+                )
+                .await
+                {
+                    Ok(res) if res.success => {
+                        let ver_line = res.stdout.lines().last().unwrap_or("tokenpulse").trim();
+                        tracker.set_step(
+                            "install_binary",
+                            "done",
+                            format!("已免 sudo 安装至 ~/.local/bin/tokenpulse（{ver_line}）"),
+                        );
+                    }
+                    Ok(res) => {
+                        tracker.push_log(res.stderr.clone());
+                        tracker.finish_err(
+                            "install_binary",
+                            format!("远端安装失败：{}", res.stderr.trim()),
+                        );
+                        return;
+                    }
+                    Err(err) => {
+                        tracker.push_log(format!("{err:#}"));
+                        tracker.finish_err("install_binary", format!("{err:#}"));
+                        return;
+                    }
+                }
             }
-            Ok(res) => {
-                tracker.push_log(res.stderr.clone());
-                tracker.finish_err(
+            Err(local_err) => {
+                let local_reason = format!("{local_err:#}");
+                tracker.push_log(format!("本机下载失败：{local_reason}"));
+                if !req.local_package_path.trim().is_empty()
+                    || (!probe.has_dpkg_deb && !probe.has_bsdtar && !probe.has_ar)
+                {
+                    tracker.finish_err("install_binary", local_reason);
+                    return;
+                }
+
+                // VS Code Remote-SSH dual-side fallback: download directly on the remote Linux host.
+                let remote_asset = format!("tokenpulse_{local_ver}_{deb_arch}-headless.deb");
+                let remote_url = format!("{RELEASE_DOWNLOAD_BASE}/v{local_ver}/{remote_asset}");
+                tracker.push_log(format!(
+                    "本机下载未成功，改由远端主机直接从 GitHub 拉取：{remote_url}"
+                ));
+                tracker.set_step(
                     "install_binary",
-                    format!("远端安装失败：{}", res.stderr.trim()),
+                    "running",
+                    format!("本机下载受限，正在由远端主机直接拉取 {remote_asset}…"),
                 );
-                return;
-            }
-            Err(err) => {
-                tracker.finish_err("install_binary", format!("{err}"));
-                return;
+                let remote_dl_script = format!(
+                    r#"set -eu
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+URL="{remote_url}"
+if command -v curl >/dev/null 2>&1; then
+  curl -fSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "$TMP/pkg.deb" "$URL"
+elif command -v wget >/dev/null 2>&1; then
+  wget -q --tries=3 --timeout=20 -O "$TMP/pkg.deb" "$URL"
+else
+  echo "remote host has neither curl nor wget" >&2
+  exit 1
+fi
+mkdir -p "$TMP/out" "$HOME/.local/bin"
+if command -v dpkg-deb >/dev/null 2>&1; then
+  dpkg-deb -x "$TMP/pkg.deb" "$TMP/out"
+elif command -v bsdtar >/dev/null 2>&1; then
+  bsdtar -xf "$TMP/pkg.deb" -C "$TMP"
+  DATA_TAR="$(ls "$TMP"/data.tar.* 2>/dev/null | head -n 1)"
+  [ -n "$DATA_TAR" ] || {{ echo "data.tar not found in deb" >&2; exit 1; }}
+  bsdtar -xf "$DATA_TAR" -C "$TMP/out"
+else
+  (cd "$TMP" && ar x pkg.deb)
+  DATA_TAR="$(ls "$TMP"/data.tar.* 2>/dev/null | head -n 1)"
+  [ -n "$DATA_TAR" ] || {{ echo "data.tar not found in deb" >&2; exit 1; }}
+  tar -xf "$DATA_TAR" -C "$TMP/out"
+fi
+BIN="$TMP/out/usr/bin/tokenpulse"
+[ -f "$BIN" ] || {{ echo "usr/bin/tokenpulse missing in package" >&2; exit 1; }}
+install -m 0755 "$BIN" "$HOME/.local/bin/tokenpulse"
+ln -sf tokenpulse "$HOME/.local/bin/doramonitor"
+"$HOME/.local/bin/tokenpulse" --version
+"#
+                );
+
+                match run_ssh_command(&active_conn, &remote_dl_script, None, SSH_UPLOAD_TIMEOUT)
+                    .await
+                {
+                    Ok(res) if res.success => {
+                        let ver_line = res.stdout.lines().last().unwrap_or("tokenpulse").trim();
+                        tracker.set_step(
+                            "install_binary",
+                            "done",
+                            format!("已由远端直接下载并免 sudo 安装（{ver_line}）"),
+                        );
+                    }
+                    Ok(res) => {
+                        let remote_err = res.stderr.trim();
+                        tracker.push_log(format!("远端直接下载亦失败：{remote_err}"));
+                        tracker.finish_err(
+                            "install_binary",
+                            format!(
+                                "本机与远端均未能下载安装包（本机：{local_reason}；远端：{remote_err}）。可在高级选项中指定本地 .deb 文件路径离线部署。"
+                            ),
+                        );
+                        return;
+                    }
+                    Err(err) => {
+                        tracker.push_log(format!("远端下载执行异常：{err:#}"));
+                        tracker.finish_err(
+                            "install_binary",
+                            format!(
+                                "本机下载失败（{local_reason}），远端直拉亦失败（{err:#}）。可在高级选项中指定本地 .deb 文件路径离线部署。"
+                            ),
+                        );
+                        return;
+                    }
+                }
             }
         }
     }

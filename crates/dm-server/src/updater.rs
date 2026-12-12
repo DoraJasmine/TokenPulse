@@ -9,9 +9,9 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use anyhow::{Context, Result};
 #[cfg(target_os = "linux")]
-use anyhow::bail;
-use anyhow::{Context, Result, anyhow};
+use anyhow::{anyhow, bail};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::http_download::{
-    download_file_resilient, fetch_github_json_with_retry, fetch_text_with_retry, sha256_file,
+    download_file_resilient, fetch_github_json_with_retry, fetch_text_with_retry,
+    resolve_latest_tag_via_redirect, sha256_file,
 };
 use crate::routes::AppState;
 
@@ -248,7 +249,7 @@ fn parse_github_digest(asset: &Value) -> Option<String> {
         .then(|| hex_part.to_ascii_lowercase())
 }
 
-fn parse_sha256sums(text: &str, filename: &str) -> Option<String> {
+pub(crate) fn parse_sha256sums(text: &str, filename: &str) -> Option<String> {
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -303,76 +304,119 @@ fn pick_asset_for_strategy(
     }
 }
 
+fn deterministic_asset_name(version: &str, strategy: InstallStrategy) -> Option<String> {
+    match strategy {
+        InstallStrategy::WindowsNsis => Some(format!("TokenPulse-{version}-x64-setup.exe")),
+        InstallStrategy::LinuxSelfReplace => {
+            let arch = current_linux_deb_arch()?;
+            Some(format!("tokenpulse_{version}_{arch}-headless.deb"))
+        }
+        InstallStrategy::DebManual => {
+            let arch = current_linux_deb_arch()?;
+            Some(format!("tokenpulse_{version}_{arch}.deb"))
+        }
+        InstallStrategy::Manual => None,
+    }
+}
+
 async fn fetch_latest_release(timeout: Duration) -> Result<ResolvedRelease> {
     let current = env!("CARGO_PKG_VERSION");
     let ua = format!("TokenPulse/{current}");
-    let body = fetch_github_json_with_retry(GITHUB_RELEASES_LATEST_API, &ua, timeout).await?;
-    let version = body
-        .get("tag_name")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().trim_start_matches(['v', 'V']).to_owned())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow!("missing_release_tag"))?;
-
-    let release_url = body
-        .get("html_url")
-        .and_then(Value::as_str)
-        .unwrap_or(RELEASES_PAGE_URL)
-        .to_owned();
-    let release_name = body
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    let release_notes = body
-        .get("body")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            let mut out: String = s.chars().take(1800).collect();
-            if s.chars().count() > 1800 {
-                out.push_str("\n…");
-            }
-            out
-        });
-    let published_at = body
-        .get("published_at")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
-
     let strategy = current_install_strategy();
-    let assets = body
-        .get("assets")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
 
-    let matched = pick_asset_for_strategy(assets, strategy);
-    let sha256sums_url = assets.iter().find_map(|a| {
-        let name = a.get("name").and_then(Value::as_str)?;
-        (name == "SHA256SUMS.txt")
-            .then(|| a.get("browser_download_url").and_then(Value::as_str))
-            .flatten()
-            .map(ToOwned::to_owned)
-    });
+    // Primary: GitHub Releases JSON API (provides rich release notes, sizes, and digests).
+    if let Ok(body) = fetch_github_json_with_retry(GITHUB_RELEASES_LATEST_API, &ua, timeout).await {
+        if let Some(version) = body
+            .get("tag_name")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().trim_start_matches(['v', 'V']).to_owned())
+            .filter(|s| !s.is_empty())
+        {
+            let release_url = body
+                .get("html_url")
+                .and_then(Value::as_str)
+                .unwrap_or(RELEASES_PAGE_URL)
+                .to_owned();
+            let release_name = body
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let release_notes = body
+                .get("body")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    let mut out: String = s.chars().take(1800).collect();
+                    if s.chars().count() > 1800 {
+                        out.push_str("\n…");
+                    }
+                    out
+                });
+            let published_at = body
+                .get("published_at")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
 
-    let (asset_name, asset_url, asset_size, expected_sha256) = match matched {
-        Some((n, u, s, d)) => (Some(n), Some(u), s, d),
-        None => (None, None, None, None),
-    };
+            let assets = body
+                .get("assets")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+
+            let matched = pick_asset_for_strategy(assets, strategy);
+            let sha256sums_url = assets.iter().find_map(|a| {
+                let name = a.get("name").and_then(Value::as_str)?;
+                (name == "SHA256SUMS.txt")
+                    .then(|| a.get("browser_download_url").and_then(Value::as_str))
+                    .flatten()
+                    .map(ToOwned::to_owned)
+            });
+
+            let (asset_name, asset_url, asset_size, expected_sha256) = match matched {
+                Some((n, u, s, d)) => (Some(n), Some(u), s, d),
+                None => (None, None, None, None),
+            };
+
+            return Ok(ResolvedRelease {
+                version,
+                release_url,
+                release_name,
+                release_notes,
+                published_at,
+                strategy,
+                asset_name,
+                asset_url,
+                asset_size,
+                expected_sha256,
+                sha256sums_url,
+            });
+        }
+    }
+
+    // Fallback: zero-rate-limit `github.com/.../releases/latest` 302 redirect (also uses system curl).
+    let version = resolve_latest_tag_via_redirect(REPO_SLUG, &ua, timeout).await?;
+    let release_url = format!("https://github.com/{REPO_SLUG}/releases/tag/v{version}");
+    let asset_name = deterministic_asset_name(&version, strategy);
+    let asset_url = asset_name
+        .as_deref()
+        .map(|name| format!("{ALLOWED_DOWNLOAD_PREFIX}v{version}/{name}"));
+    let sha256sums_url = Some(format!(
+        "{ALLOWED_DOWNLOAD_PREFIX}v{version}/SHA256SUMS.txt"
+    ));
 
     Ok(ResolvedRelease {
-        version,
+        version: version.clone(),
         release_url,
-        release_name,
-        release_notes,
-        published_at,
+        release_name: Some(format!("TokenPulse v{version}")),
+        release_notes: None,
+        published_at: None,
         strategy,
         asset_name,
         asset_url,
-        asset_size,
-        expected_sha256,
+        asset_size: None,
+        expected_sha256: None,
         sha256sums_url,
     })
 }

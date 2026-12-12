@@ -15,7 +15,7 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
 # Read version from Cargo.toml
 $CargoToml = Get-Content (Join-Path $RepoRoot "Cargo.toml") -Raw
-$Version = if ($CargoToml -match 'version\s*=\s*"([^"]+)"') { $Matches[1] } else { "2.8.6" }
+$Version = if ($CargoToml -match 'version\s*=\s*"([^"]+)"') { $Matches[1] } else { "2.8.7" }
 
 # Locate makensis.exe (prefer Tauri's cached NSIS-3.13 or PATH)
 $MakeNsisCandidates = @(
