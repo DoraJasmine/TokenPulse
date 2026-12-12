@@ -1285,6 +1285,7 @@ fn collect_rescan_paths(
     Ok(paths)
 }
 
+#[cfg_attr(unix, allow(clippy::unnecessary_wraps))]
 fn path_from_encoded_bytes(bytes: &[u8]) -> Option<PathBuf> {
     // SAFETY: Paths were stored from `OsStr::as_encoded_bytes` on the same OS.
     // Validate UTF-8 first on Windows where WTF-8 is used; fallback cleanly if invalid.

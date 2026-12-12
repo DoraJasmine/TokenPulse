@@ -572,10 +572,14 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    #[cfg(windows)]
     use dm_core::Tool;
+    #[cfg(windows)]
     use tokio_util::sync::CancellationToken;
 
-    use super::{RootWatchAction, RootWatchState, collect_until_quiet, is_wsl_unc_path, spawn};
+    #[cfg(windows)]
+    use super::spawn;
+    use super::{RootWatchAction, RootWatchState, collect_until_quiet, is_wsl_unc_path};
 
     #[test]
     fn root_watch_state_handles_late_creation_and_recreation() {

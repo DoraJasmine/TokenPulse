@@ -1,0 +1,122 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach assets to (e.g. v2.8.0)"
+        required: true
+        default: "v2.8.0"
+        type: string
+      include_windows:
+        description: "Also build Windows NSIS setup.exe"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-deb:
+    name: Build Linux Desktop & Headless .deb (amd64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux Tauri GTK3/WebKitGTK dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Build full Desktop .deb and Headless .deb
+        run: |
+          bash scripts/build-deb-linux.sh --desktop
+          bash scripts/build-deb-linux.sh --headless --skip-build
+
+      - name: Verify Desktop .deb metadata and contents
+        run: |
+          VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
+          DEB="target/release/tokenpulse_${VERSION}_amd64.deb"
+          dpkg-deb --info "$DEB"
+          dpkg-deb --contents "$DEB"
+
+      - name: Upload Linux .deb assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
+          DESKTOP_DEB="target/release/tokenpulse_${VERSION}_amd64.deb"
+          HEADLESS_DEB="target/release/tokenpulse_${VERSION}_amd64-headless.deb"
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "TokenPulse $TAG" --generate-notes
+          fi
+
+          gh release upload "$TAG" "$DESKTOP_DEB" "$HEADLESS_DEB" --clobber
+
+  build-windows-setup:
+    name: Build Windows NSIS setup.exe (x64)
+    if: github.event_name == 'push' || inputs.include_windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Build NSIS setup.exe
+        shell: pwsh
+        run: .\scripts\build-setup-windows.ps1
+
+      - name: Upload Windows setup.exe to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
+          $cargo = Get-Content Cargo.toml -Raw
+          $version = if ($cargo -match 'version\s*=\s*"([^"]+)"') { $Matches[1] } else { "2.8.0" }
+          $exe = "target\release\TokenPulse-$version-x64-setup.exe"
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "TokenPulse $tag" --generate-notes
+          }
+
+          gh release upload $tag $exe --clobber
