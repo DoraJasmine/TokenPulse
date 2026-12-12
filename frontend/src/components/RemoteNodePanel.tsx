@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchJson } from "../lib/api";
 import { Switch } from "./Switch";
 import {
@@ -224,6 +224,9 @@ export function RemoteNodePanel({
   const [sshForceReinstall, setSshForceReinstall] = useState(false);
   const [provisionJob, setProvisionJob] = useState<ProvisionJobState | null>(null);
   const [showProvisionLogs, setShowProvisionLogs] = useState(false);
+  const [keySetupBusy, setKeySetupBusy] = useState(false);
+  const [keySetupFeedback, setKeySetupFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const sshPasswordInputRef = useRef<HTMLInputElement | null>(null);
 
   // Per-peer probe & delete confirm
   const [peerProbes, setPeerProbes] = useState<Record<string, ProbeState>>({});
@@ -391,6 +394,7 @@ export function RemoteNodePanel({
 
   const handleStartProvision = async () => {
     setFormError(null);
+    setKeySetupFeedback(null);
     const host = sshHost.trim();
     const device = (sshDevice.trim() || host).replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, "-");
     const parsedSshPort = Number(sshPort);
@@ -450,6 +454,72 @@ export function RemoteNodePanel({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleInstallSshKeyOnly = async () => {
+    setFormError(null);
+    setKeySetupFeedback(null);
+    const host = sshHost.trim();
+    const parsedSshPort = Number(sshPort);
+    if (!host) {
+      setFormError("请先填写 SSH 主机地址。");
+      return;
+    }
+    if (!Number.isInteger(parsedSshPort) || parsedSshPort < 1 || parsedSshPort > 65535) {
+      setFormError("SSH 端口必须为 1 ~ 65535 的整数。");
+      return;
+    }
+    if (!sshPassword.trim()) {
+      setFormError("请输入 SSH 密码（仅本次配置免密密钥使用，绝不保存）。");
+      return;
+    }
+    setKeySetupBusy(true);
+    try {
+      const res = await fetchJson<{
+        ok: boolean;
+        keyPath: string;
+        verifiedPasswordless: boolean;
+        message: string;
+      }>("/api/ssh/install-key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          host,
+          port: parsedSshPort,
+          user: sshUser.trim(),
+          password: sshPassword,
+          identityFile: sshIdentityFile.trim(),
+        }),
+      });
+      setSshPassword("");
+      if (res.keyPath) {
+        setSshIdentityFile(res.keyPath);
+      }
+      if (res.ok && res.verifiedPasswordless) {
+        setSshAuthType("key");
+        setKeySetupFeedback({ kind: "ok", text: res.message });
+      } else {
+        setKeySetupFeedback({ kind: "error", text: res.message });
+      }
+    } catch (err: unknown) {
+      setKeySetupFeedback({
+        kind: "error",
+        text: err instanceof Error ? err.message : "自动配置免密密钥失败",
+      });
+    } finally {
+      setKeySetupBusy(false);
+    }
+  };
+
+  const switchToPasswordAutoKey = () => {
+    setSshAuthType("password");
+    setSshInstallKey(true);
+    setFormError(null);
+    setKeySetupFeedback(null);
+    window.setTimeout(() => {
+      sshPasswordInputRef.current?.focus();
+      sshPasswordInputRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 60);
   };
 
   const handleSavePeer = async (testAfterSave: boolean) => {
@@ -884,7 +954,7 @@ export function RemoteNodePanel({
                       </button>
                       <button
                         type="button"
-                        disabled={busy || isDeploying}
+                        disabled={busy || isDeploying || keySetupBusy}
                         onClick={() => setSshAuthType("password")}
                         className={`h-9 flex-1 rounded-md border text-xs font-medium transition-colors ${
                           sshAuthType === "password"
@@ -892,44 +962,73 @@ export function RemoteNodePanel({
                             : "border-border/80 bg-background text-muted-foreground hover:text-foreground"
                         }`}
                       >
-                        临时密码登录
+                        密码登录（自动配密钥）
                       </button>
                     </div>
                   </div>
                 </div>
 
+                {keySetupFeedback ? (
+                  <div
+                    role={keySetupFeedback.kind === "error" ? "alert" : "status"}
+                    className={`rounded-md border px-3 py-2 text-[11px] ${
+                      keySetupFeedback.kind === "ok"
+                        ? "border-success/40 bg-success/10 text-success"
+                        : "border-destructive/40 bg-destructive/10 text-destructive"
+                    }`}
+                  >
+                    {keySetupFeedback.text}
+                  </div>
+                ) : null}
+
                 {sshAuthType === "key" ? (
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-xs font-medium text-foreground">
-                      私钥文件路径 <span className="font-normal text-muted-foreground">（可选，留空自动使用 ~/.ssh/id_ed25519 / ssh-agent）</span>
-                    </span>
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-foreground">
+                        私钥文件路径 <span className="font-normal text-muted-foreground">（可选，留空自动使用 ~/.ssh/id_ed25519，请勿填 .pub 公钥）</span>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy || isDeploying || keySetupBusy}
+                        onClick={switchToPasswordAutoKey}
+                        className="text-[11px] font-medium text-primary hover:underline disabled:opacity-45"
+                      >
+                        还没配免密？用密码一键配置密钥
+                      </button>
+                    </div>
                     <input
                       type="text"
-                      disabled={busy || isDeploying}
+                      disabled={busy || isDeploying || keySetupBusy}
                       value={sshIdentityFile}
                       onChange={(e) => setSshIdentityFile(e.target.value)}
-                      placeholder="例如：C:\Users\你\.ssh\id_ed25519"
+                      placeholder="例如：C:\Users\你\.ssh\id_ed25519（留空自动查找默认私钥）"
                       className={`${inputClass} font-mono`}
                     />
-                  </label>
+                    {/\.pub$/i.test(sshIdentityFile.trim()) ? (
+                      <p className="text-[11px] text-warning">
+                        检测到填写了 <code className="font-mono">.pub</code> 公钥后缀；SSH 认证需要不带 <code className="font-mono">.pub</code> 的私钥文件，连接时将自动尝试使用同名私钥。
+                      </p>
+                    ) : null}
+                  </div>
                 ) : (
                   <div className="space-y-2.5 rounded-md border border-border/75 bg-background/70 p-3">
                     <div className="flex flex-col gap-1.5">
                       <span className="text-xs font-medium text-foreground">
                         SSH 临时密码 <span className="text-destructive">*</span>
                       </span>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <input
+                          ref={sshPasswordInputRef}
                           type={showSshPassword ? "text" : "password"}
-                          disabled={busy || isDeploying}
+                          disabled={busy || isDeploying || keySetupBusy}
                           autoComplete="new-password"
                           value={sshPassword}
                           onChange={(e) => {
                             setSshPassword(e.target.value);
                             setFormError(null);
                           }}
-                          placeholder="仅本次部署时经 SSH_ASKPASS 使用，绝不保存到磁盘"
-                          className={`${inputClass} flex-1`}
+                          placeholder="仅本次经 SSH_ASKPASS 使用，软件自动配置免密后即刻丢弃，绝不保存"
+                          className={`${inputClass} min-w-[200px] flex-1`}
                         />
                         <button
                           type="button"
@@ -938,14 +1037,22 @@ export function RemoteNodePanel({
                         >
                           {showSshPassword ? "隐藏" : "显示"}
                         </button>
+                        <button
+                          type="button"
+                          disabled={busy || isDeploying || keySetupBusy || !sshHost.trim() || !sshPassword.trim()}
+                          onClick={() => void handleInstallSshKeyOnly()}
+                          className="h-9 shrink-0 rounded-md border border-primary/40 bg-primary/10 px-3 text-xs font-medium text-primary hover:bg-primary/15 disabled:opacity-45"
+                        >
+                          {keySetupBusy ? "正在配置密钥…" : "仅配置免密密钥"}
+                        </button>
                       </div>
                     </div>
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-[11px] text-muted-foreground">
-                        同时将本机公钥写入远端 <code className="font-mono">~/.ssh/authorized_keys</code>（便于后续免密与 SSH 隧道自动重连）
+                        自动检查/生成本机 <code className="font-mono">~/.ssh/id_ed25519</code> 并写入远端 <code className="font-mono">~/.ssh/authorized_keys</code>（开启后只需输这一次密码，部署与后续免密自动完成）
                       </span>
                       <Switch
-                        disabled={busy || isDeploying || sshNetworkMode === "tunnel"}
+                        disabled={busy || isDeploying || keySetupBusy || sshNetworkMode === "tunnel"}
                         checked={sshInstallKey || sshNetworkMode === "tunnel"}
                         onCheckedChange={setSshInstallKey}
                         aria-label="部署本机 SSH 公钥"
@@ -1152,6 +1259,20 @@ export function RemoteNodePanel({
                                 }`}
                               >
                                 {step.detail}
+                              </div>
+                            ) : null}
+                            {step.id === "ssh_probe" &&
+                            step.status === "error" &&
+                            sshAuthType === "key" &&
+                            !provisionJob.running ? (
+                              <div className="mt-2">
+                                <button
+                                  type="button"
+                                  onClick={switchToPasswordAutoKey}
+                                  className="inline-flex h-7 items-center rounded-md border border-primary/40 bg-primary/10 px-2.5 text-[11px] font-medium text-primary hover:bg-primary/15"
+                                >
+                                  改用密码登录并自动配置免密密钥
+                                </button>
                               </div>
                             ) : null}
                           </div>

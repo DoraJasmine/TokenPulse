@@ -72,7 +72,7 @@ elif [[ "$MODE" == "desktop" ]] && ! has_gui_dev_deps && [[ "$SKIP_BUILD" -eq 0 
 fi
 
 VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$REPO_ROOT/Cargo.toml" | head -n 1)"
-VERSION="${VERSION:-2.8.4}"
+VERSION="${VERSION:-2.8.5}"
 ARCH="$(dpkg --print-architecture 2>/dev/null || uname -m)"
 case "$ARCH" in
   x86_64)  ARCH="amd64" ;;

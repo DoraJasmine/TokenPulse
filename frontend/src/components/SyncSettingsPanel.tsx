@@ -200,6 +200,11 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
   const [busy, setBusy] = useState<SyncAction | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [sshKeyPanelOpen, setSshKeyPanelOpen] = useState(false);
+  const [sshKeyPassword, setSshKeyPassword] = useState("");
+  const [showSshKeyPassword, setShowSshKeyPassword] = useState(false);
+  const [sshKeyBusy, setSshKeyBusy] = useState(false);
+  const [sshKeyMsg, setSshKeyMsg] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const onChangedRef = useRef(onChanged);
   const lastResult = useRef<string | null>(null);
 
@@ -268,7 +273,60 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
   const saved = status?.settings;
   const draft = edited ?? (saved ? toDraft(saved) : null);
   const peers = status?.peers ?? [];
-  const locked = readOnly || busy !== null;
+  const locked = readOnly || busy !== null || sshKeyBusy;
+
+  async function installSyncSshKey() {
+    if (!draft) return;
+    setSshKeyMsg(null);
+    const host = draft.ssh.host.trim();
+    const port = Number(draft.ssh.port);
+    if (!host) {
+      setSshKeyMsg({ kind: "error", text: "请先填写 SSH 主机地址。" });
+      return;
+    }
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      setSshKeyMsg({ kind: "error", text: "SSH 端口必须为 1 ~ 65535 的整数。" });
+      return;
+    }
+    if (!sshKeyPassword.trim()) {
+      setSshKeyMsg({ kind: "error", text: "请输入一次 SSH 登录密码（仅用于写入公钥，绝不保存）。" });
+      return;
+    }
+    setSshKeyBusy(true);
+    try {
+      const res = await fetchJson<{
+        ok: boolean;
+        keyPath: string;
+        verifiedPasswordless: boolean;
+        message: string;
+      }>("/api/ssh/install-key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          host,
+          port,
+          user: draft.ssh.user.trim(),
+          password: sshKeyPassword,
+          identityFile: draft.ssh.identityFile.trim(),
+        }),
+      });
+      setSshKeyPassword("");
+      if (res.keyPath && res.verifiedPasswordless) {
+        change({ ssh: { ...draft.ssh, identityFile: res.keyPath } });
+      }
+      setSshKeyMsg({
+        kind: res.ok && res.verifiedPasswordless ? "ok" : "error",
+        text: res.message,
+      });
+    } catch (error) {
+      setSshKeyMsg({
+        kind: "error",
+        text: error instanceof Error ? formatError(error.message) : "自动配置免密密钥失败",
+      });
+    } finally {
+      setSshKeyBusy(false);
+    }
+  }
 
   const change = (patch: Partial<SyncDraft>) => {
     if (!draft || locked) return;
@@ -449,23 +507,91 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
             {draft.backend === "ssh" && (
               <div className="space-y-3">
                 <div className="rounded-md border border-border/70 bg-secondary/35 px-3 py-2.5 text-[11px] leading-relaxed text-muted-foreground">
-                  <div className="font-medium text-foreground">
-                    SSH 同步仅支持密钥免密登录（不支持密码认证）
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">
+                      后台定时同步使用免密密钥（支持下方用密码一键自动配置）
+                    </span>
+                    <button
+                      type="button"
+                      disabled={locked}
+                      onClick={() => {
+                        setSshKeyPanelOpen((v) => !v);
+                        setSshKeyMsg(null);
+                      }}
+                      className="rounded border border-primary/40 bg-primary/10 px-2.5 py-1 text-[11px] font-medium text-primary hover:bg-primary/15 disabled:opacity-45"
+                    >
+                      {sshKeyPanelOpen ? "收起密码配密钥" : "用密码一键配置免密密钥"}
+                    </button>
                   </div>
                   <p className="mt-1">
-                    后台定时同步以非交互模式（<code className="font-mono">ssh -o BatchMode=yes</code>）调用系统 OpenSSH，无法弹出密码输入框。请先将本机公钥写入目标机器的{" "}
-                    <code className="font-mono">~/.ssh/authorized_keys</code>，并确认在终端运行{" "}
-                    <code className="font-mono">ssh -o BatchMode=yes user@host true</code>{" "}
-                    可无密码通过；如使用非默认密钥，请在下方填写私钥路径。
+                    定时同步以非交互模式（<code className="font-mono">BatchMode=yes</code>）运行，因此需要先为目标主机配置免密公钥。你可以直接点击右上角按钮输入一次 SSH 密码，由软件自动生成/写入本机 <code className="font-mono">id_ed25519</code> 公钥并验证免密通过（密码不会保存）。
                   </p>
                 </div>
+
                 <div className="grid gap-3 sm:grid-cols-2">
                   <SyncInput label="SSH 主机" placeholder="例如：192.168.1.10 或 my-server" value={draft.ssh.host} onChange={(e) => change({ ssh: { ...draft.ssh, host: e.target.value } })} />
                   <SyncInput label="SSH 端口" type="number" min={1} max={65535} step={1} required value={draft.ssh.port} onChange={(e) => change({ ssh: { ...draft.ssh, port: e.target.value } })} />
                   <SyncInput label="SSH 用户名" placeholder="例如：ubuntu / root" value={draft.ssh.user} onChange={(e) => change({ ssh: { ...draft.ssh, user: e.target.value } })} />
                   <SyncInput label="远端目录" value={draft.ssh.remotePath} onChange={(e) => change({ ssh: { ...draft.ssh, remotePath: e.target.value } })} />
-                  <SyncInput label="本机私钥文件路径（可选，留空自动使用默认密钥 / ssh-agent）" placeholder="例如：C:\Users\你\.ssh\id_ed25519" value={draft.ssh.identityFile} onChange={(e) => change({ ssh: { ...draft.ssh, identityFile: e.target.value } })} />
+                  <div className="flex flex-col gap-1 sm:col-span-2">
+                    <SyncInput label="本机私钥文件路径（可选，请填不带 .pub 的私钥文件；留空使用默认密钥）" placeholder="例如：C:\Users\你\.ssh\id_ed25519" value={draft.ssh.identityFile} onChange={(e) => change({ ssh: { ...draft.ssh, identityFile: e.target.value } })} />
+                    {/\.pub$/i.test(draft.ssh.identityFile.trim()) ? (
+                      <span className="text-[11px] text-warning">
+                        检测到 <code className="font-mono">.pub</code> 后缀：SSH 认证需要填写不带 <code className="font-mono">.pub</code> 的私钥文件，连接时将自动尝试使用同名私钥。
+                      </span>
+                    ) : null}
+                  </div>
                 </div>
+
+                {sshKeyPanelOpen ? (
+                  <div className="space-y-2.5 rounded-md border border-primary/30 bg-primary/5 p-3">
+                    <div className="text-xs font-medium text-foreground">
+                      通过 SSH 密码自动配置免密密钥
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      将使用上方填写的主机、端口与用户名登录一次，自动生成或复用本机公钥并写入远端 <code className="font-mono">~/.ssh/authorized_keys</code>，随后立即验证免密登录。
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type={showSshKeyPassword ? "text" : "password"}
+                        autoComplete="new-password"
+                        disabled={locked}
+                        value={sshKeyPassword}
+                        onChange={(e) => setSshKeyPassword(e.target.value)}
+                        placeholder="输入一次 SSH 密码（仅本次生效，绝不保存）"
+                        className={`${inputClass} min-w-[200px] flex-1`}
+                      />
+                      <button
+                        type="button"
+                        disabled={locked}
+                        onClick={() => setShowSshKeyPassword((v) => !v)}
+                        className={buttonClass}
+                      >
+                        {showSshKeyPassword ? "隐藏" : "显示"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={locked || !draft.ssh.host.trim() || !sshKeyPassword.trim()}
+                        onClick={() => void installSyncSshKey()}
+                        className="h-8 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+                      >
+                        {sshKeyBusy ? "正在配置并验证…" : "自动配置免密密钥"}
+                      </button>
+                    </div>
+                    {sshKeyMsg ? (
+                      <div
+                        role={sshKeyMsg.kind === "error" ? "alert" : "status"}
+                        className={`rounded border px-2.5 py-1.5 text-[11px] ${
+                          sshKeyMsg.kind === "ok"
+                            ? "border-success/40 bg-success/10 text-success"
+                            : "border-destructive/40 bg-destructive/10 text-destructive"
+                        }`}
+                      >
+                        {sshKeyMsg.text}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             )}
             <div className="space-y-3 border-t border-border/60 pt-3">

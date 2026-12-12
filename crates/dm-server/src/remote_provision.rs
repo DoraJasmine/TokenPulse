@@ -230,7 +230,8 @@ fn spawn_tunnel(config: SshTunnelConfig, cancel: CancellationToken) -> Option<Ac
                 cmd.args(["-l", task_cfg.user.trim()]);
             }
             if !task_cfg.identity_file.trim().is_empty() {
-                cmd.args(["-i", task_cfg.identity_file.trim()]);
+                let normalized_key = normalize_identity_file(&task_cfg.identity_file);
+                cmd.args(["-o", "IdentitiesOnly=yes", "-i", &normalized_key]);
             }
             cmd.args(["--", task_cfg.host.trim()])
                 .stdin(Stdio::null())
@@ -557,6 +558,24 @@ fn validate_ssh_target(host: &str, user: &str, identity_file: &str) -> Result<()
     Ok(())
 }
 
+/// If the user accidentally passed a `.pub` public key path to `-i`/`identityFile`,
+/// resolve it to the matching private key when the sibling file exists.
+fn normalize_identity_file(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(stem) = trimmed
+        .strip_suffix(".pub")
+        .or_else(|| trimmed.strip_suffix(".PUB"))
+    {
+        if !stem.is_empty() && Path::new(stem).is_file() {
+            return stem.to_owned();
+        }
+    }
+    trimmed.to_owned()
+}
+
 /// Ephemeral `SSH_ASKPASS` helper that reads the secret from an inherited env var (never written to disk).
 struct AskPassGuard {
     _dir: tempfile::TempDir,
@@ -570,8 +589,17 @@ impl AskPassGuard {
         #[cfg(windows)]
         let script_path = {
             let path = dir.path().join("askpass.cmd");
-            std::fs::write(&path, "@echo off\r\necho %TOKENPULSE_ASKPASS_SECRET%\r\n")
-                .context("写入临时 askpass 脚本失败")?;
+            // Delegate printing to PowerShell so passwords containing `&`, `|`, `<`, `>`, `^`, `!`, `%`,
+            // quotes, or spaces are never mangled by cmd.exe expansion.
+            let ps_exe = std::env::var_os("SystemRoot")
+                .map(PathBuf::from)
+                .map(|root| root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+                .filter(|p| p.is_file())
+                .map_or_else(|| "powershell.exe".to_owned(), |p| p.display().to_string());
+            let cmd_body = format!(
+                "@echo off\r\n\"{ps_exe}\" -NoProfile -NonInteractive -Command \"[Console]::Out.WriteLine($env:TOKENPULSE_ASKPASS_SECRET)\"\r\n"
+            );
+            std::fs::write(&path, cmd_body.as_bytes()).context("写入临时 askpass 脚本失败")?;
             path
         };
         #[cfg(not(windows))]
@@ -628,7 +656,14 @@ async fn run_ssh_command(
         &conn.port.to_string(),
     ]);
     if let Some(askpass) = conn.askpass {
-        cmd.args(["-o", "BatchMode=no"]);
+        cmd.args([
+            "-o",
+            "BatchMode=no",
+            "-o",
+            "PubkeyAuthentication=no",
+            "-o",
+            "PreferredAuthentications=password,keyboard-interactive",
+        ]);
         cmd.env("SSH_ASKPASS", &askpass.script_path);
         cmd.env("SSH_ASKPASS_REQUIRE", "force");
         cmd.env("DISPLAY", "tokenpulse:0");
@@ -639,8 +674,9 @@ async fn run_ssh_command(
     if !conn.user.trim().is_empty() {
         cmd.args(["-l", conn.user.trim()]);
     }
-    if !conn.identity_file.trim().is_empty() {
-        cmd.args(["-i", conn.identity_file.trim()]);
+    if conn.askpass.is_none() && !conn.identity_file.trim().is_empty() {
+        let normalized = normalize_identity_file(conn.identity_file);
+        cmd.args(["-o", "IdentitiesOnly=yes", "-i", &normalized]);
     }
     cmd.args(["--", conn.host.trim(), remote_cmd])
         .stdin(if stdin_bytes.is_some() {
@@ -730,22 +766,97 @@ fn map_linux_deb_arch(os: &str, arch: &str) -> Result<&'static str> {
     }
 }
 
-async fn ensure_local_ssh_pubkey() -> Result<(PathBuf, String)> {
+struct LocalSshKeyInfo {
+    private_key_path: PathBuf,
+    pubkey: String,
+    created_new: bool,
+}
+
+async fn derive_pubkey_from_private(private_key: &Path) -> Result<String> {
+    let mut cmd = Command::new("ssh-keygen");
+    cmd.args(["-y", "-f"])
+        .arg(private_key)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    let out = cmd
+        .output()
+        .await
+        .context("调用 ssh-keygen 从私钥推导公钥失败")?;
+    if !out.status.success() {
+        bail!(
+            "无法从私钥 {} 读取公钥（若私钥设有口令，请改用无口令密钥或留空自动生成）",
+            private_key.display()
+        );
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if text.is_empty() {
+        bail!("推导出的 SSH 公钥为空");
+    }
+    Ok(text)
+}
+
+async fn ensure_local_ssh_pubkey(preferred_identity: Option<&str>) -> Result<LocalSshKeyInfo> {
+    if let Some(raw) = preferred_identity.map(str::trim).filter(|s| !s.is_empty()) {
+        let priv_str = normalize_identity_file(raw);
+        let priv_path = PathBuf::from(&priv_str);
+        if !priv_path.is_file() {
+            bail!(
+                "指定的本机私钥文件不存在：{}（请留空以自动使用或生成 ~/.ssh/id_ed25519）",
+                priv_path.display()
+            );
+        }
+        let pub_path = PathBuf::from(format!("{priv_str}.pub"));
+        let pubkey = if let Ok(text) = std::fs::read_to_string(&pub_path) {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                derive_pubkey_from_private(&priv_path).await?
+            } else {
+                trimmed.to_owned()
+            }
+        } else {
+            derive_pubkey_from_private(&priv_path).await?
+        };
+        return Ok(LocalSshKeyInfo {
+            private_key_path: priv_path,
+            pubkey,
+            created_new: false,
+        });
+    }
+
     let home = dirs::home_dir().context("无法确定本机用户主目录")?;
     let ssh_dir = home.join(".ssh");
-    for candidate in ["id_ed25519.pub", "id_rsa.pub"] {
-        let p = ssh_dir.join(candidate);
-        if let Ok(text) = std::fs::read_to_string(&p) {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                return Ok((p, trimmed.to_owned()));
+    for base in ["id_ed25519", "id_rsa"] {
+        let priv_path = ssh_dir.join(base);
+        let pub_path = ssh_dir.join(format!("{base}.pub"));
+        if priv_path.is_file() {
+            if let Ok(text) = std::fs::read_to_string(&pub_path) {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    return Ok(LocalSshKeyInfo {
+                        private_key_path: priv_path,
+                        pubkey: trimmed.to_owned(),
+                        created_new: false,
+                    });
+                }
+            }
+            if let Ok(derived) = derive_pubkey_from_private(&priv_path).await {
+                let _ = std::fs::write(&pub_path, format!("{derived}\n"));
+                return Ok(LocalSshKeyInfo {
+                    private_key_path: priv_path,
+                    pubkey: derived,
+                    created_new: false,
+                });
             }
         }
     }
+
     std::fs::create_dir_all(&ssh_dir).context("创建本机 ~/.ssh 目录失败")?;
     let key_path = ssh_dir.join("id_ed25519");
     let mut cmd = Command::new("ssh-keygen");
-    cmd.args(["-t", "ed25519", "-N", "", "-f"])
+    cmd.args(["-t", "ed25519", "-N", "", "-C", "tokenpulse", "-f"])
         .arg(&key_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -764,7 +875,88 @@ async fn ensure_local_ssh_pubkey() -> Result<(PathBuf, String)> {
     }
     let pub_path = ssh_dir.join("id_ed25519.pub");
     let text = std::fs::read_to_string(&pub_path).context("读取新生成的公钥失败")?;
-    Ok((pub_path, text.trim().to_owned()))
+    Ok(LocalSshKeyInfo {
+        private_key_path: key_path,
+        pubkey: text.trim().to_owned(),
+        created_new: true,
+    })
+}
+
+#[allow(clippy::struct_excessive_bools)]
+struct InstallKeyOutcome {
+    key_path: String,
+    created_new_key: bool,
+    already_present: bool,
+    verified_passwordless: bool,
+    verify_error: Option<String>,
+}
+
+async fn install_local_pubkey_remote(
+    host: &str,
+    port: u16,
+    user: &str,
+    preferred_identity: Option<&str>,
+    askpass: &AskPassGuard,
+) -> Result<InstallKeyOutcome> {
+    let key_info = ensure_local_ssh_pubkey(preferred_identity).await?;
+    let key_path = key_info.private_key_path.display().to_string();
+
+    let pw_conn = SshConnParams {
+        host,
+        port,
+        user,
+        identity_file: "",
+        askpass: Some(askpass),
+    };
+    let auth_script = r#"set -e
+mkdir -p "$HOME/.ssh"
+chmod 700 "$HOME/.ssh"
+touch "$HOME/.ssh/authorized_keys"
+chmod 600 "$HOME/.ssh/authorized_keys"
+KEY="$(cat)"
+if grep -qxF "$KEY" "$HOME/.ssh/authorized_keys" 2>/dev/null; then
+  printf 'TOKENPULSE_KEY_STATUS=EXISTS\n'
+else
+  printf '%s\n' "$KEY" >> "$HOME/.ssh/authorized_keys"
+  printf 'TOKENPULSE_KEY_STATUS=ADDED\n'
+fi
+"#;
+
+    let res = run_ssh_command(
+        &pw_conn,
+        auth_script,
+        Some(format!("{}\n", key_info.pubkey).as_bytes()),
+        SSH_CMD_TIMEOUT,
+    )
+    .await?;
+    if !res.success {
+        bail!("{}", friendly_ssh_error(&res.stderr, true));
+    }
+
+    let already_present = res.stdout.contains("TOKENPULSE_KEY_STATUS=EXISTS");
+
+    // Verify passwordless login immediately using the exact private key we just authorized.
+    let key_conn = SshConnParams {
+        host,
+        port,
+        user,
+        identity_file: &key_path,
+        askpass: None,
+    };
+    let (verified_passwordless, verify_error) =
+        match run_ssh_command(&key_conn, "true", None, Duration::from_secs(12)).await {
+            Ok(test_r) if test_r.success => (true, None),
+            Ok(test_r) => (false, Some(friendly_ssh_error(&test_r.stderr, false))),
+            Err(err) => (false, Some(err.to_string())),
+        };
+
+    Ok(InstallKeyOutcome {
+        key_path,
+        created_new_key: key_info.created_new,
+        already_present,
+        verified_passwordless,
+        verify_error,
+    })
 }
 
 enum PackagePayload {
@@ -905,11 +1097,17 @@ async fn load_or_download_package(
 
 fn friendly_ssh_error(stderr: &str, used_password: bool) -> String {
     let lower = stderr.to_ascii_lowercase();
+    if lower.contains("load key") && lower.contains("invalid format") {
+        if lower.contains(".pub") {
+            return "私钥路径配置错误：检测到加载了 .pub 公钥文件（invalid format）。SSH 认证需要填写不带 .pub 后缀的私钥文件（如 id_ed25519），或点击下方改用「密码登录并自动配置密钥」。".to_owned();
+        }
+        return "本机 SSH 私钥格式无效（invalid format）。请检查私钥路径或 ~/.ssh/config 中的 IdentityFile，或改用「密码登录并自动配置密钥」。".to_owned();
+    }
     if lower.contains("permission denied") {
         if used_password {
             return "SSH 认证被拒绝（密码不正确，或目标服务器禁用了密码登录）。".to_owned();
         }
-        return "SSH 免密认证失败（Permission denied）。请填写临时密码登录，或先配置本机公钥到目标主机。".to_owned();
+        return "SSH 免密认证失败（Permission denied）。可切换「密码登录并自动配置密钥」，输入一次密码由软件自动完成免密配置。".to_owned();
     }
     if lower.contains("could not resolve hostname") {
         return "无法解析 SSH 主机名，请检查主机地址或网络。".to_owned();
@@ -939,7 +1137,7 @@ async fn execute_provision_job(
     let device = req.device.trim().to_owned();
     let host = req.ssh_host.trim().to_owned();
     let user = req.ssh_user.trim().to_owned();
-    let identity_file = req.identity_file.trim().to_owned();
+    let mut identity_file = normalize_identity_file(&req.identity_file);
     let is_tunnel = req.mode.eq_ignore_ascii_case("tunnel");
     let remote_port = if req.remote_port == 0 {
         3849
@@ -968,7 +1166,7 @@ async fn execute_provision_job(
         None => None,
     };
 
-    let mut active_conn = SshConnParams {
+    let probe_conn = SshConnParams {
         host: &host,
         port: req.ssh_port,
         user: &user,
@@ -1006,7 +1204,7 @@ command -v ar >/dev/null 2>&1 && printf 'HAS_AR=1\n' || printf 'HAS_AR=0\n'
 command -v python3 >/dev/null 2>&1 && printf 'HAS_PYTHON3=1\n' || printf 'HAS_PYTHON3=0\n'
 "#;
 
-    let probe_res = match run_ssh_command(&active_conn, probe_script, None, SSH_CMD_TIMEOUT).await {
+    let probe_res = match run_ssh_command(&probe_conn, probe_script, None, SSH_CMD_TIMEOUT).await {
         Ok(res) if res.success => res,
         Ok(res) => {
             tracker.push_log(res.stderr.clone());
@@ -1031,78 +1229,77 @@ command -v python3 >/dev/null 2>&1 && printf 'HAS_PYTHON3=1\n' || printf 'HAS_PY
     };
 
     let mut installed_pubkey_note = String::new();
-    if askpass.is_some() && (req.install_ssh_key || is_tunnel) {
-        tracker.set_step(
-            "ssh_probe",
-            "running",
-            "SSH 已连通，正在写入本机公钥以便后续免密…",
-        );
-        match ensure_local_ssh_pubkey().await {
-            Ok((_path, pubkey)) => {
-                let auth_script = r#"set -e
-mkdir -p "$HOME/.ssh"
-chmod 700 "$HOME/.ssh"
-touch "$HOME/.ssh/authorized_keys"
-chmod 600 "$HOME/.ssh/authorized_keys"
-KEY="$(cat)"
-if ! grep -qxF "$KEY" "$HOME/.ssh/authorized_keys" 2>/dev/null; then
-  printf '%s\n' "$KEY" >> "$HOME/.ssh/authorized_keys"
-fi
-"#;
-                match run_ssh_command(
-                    &active_conn,
-                    auth_script,
-                    Some(format!("{pubkey}\n").as_bytes()),
-                    SSH_CMD_TIMEOUT,
-                )
-                .await
-                {
-                    Ok(r) if r.success => {
-                        " · 已部署免密公钥".clone_into(&mut installed_pubkey_note);
-                        // Switch subsequent commands to passwordless key auth if it works immediately.
-                        let key_conn = SshConnParams {
-                            askpass: None,
-                            ..active_conn
+    let mut use_key_after_install = false;
+    if let Some(askpass_guard) = askpass.as_ref() {
+        if req.install_ssh_key || is_tunnel {
+            tracker.set_step(
+                "ssh_probe",
+                "running",
+                "SSH 密码验证通过，正在自动生成/写入本机公钥并测试免密…",
+            );
+            match install_local_pubkey_remote(
+                &host,
+                req.ssh_port,
+                &user,
+                (!identity_file.is_empty()).then_some(identity_file.as_str()),
+                askpass_guard,
+            )
+            .await
+            {
+                Ok(outcome) => {
+                    identity_file = outcome.key_path;
+                    if outcome.verified_passwordless {
+                        use_key_after_install = true;
+                        installed_pubkey_note = if outcome.created_new_key {
+                            " · 已自动生成本机密钥并开启免密".to_owned()
+                        } else if outcome.already_present {
+                            " · 已验证免密密钥可用".to_owned()
+                        } else {
+                            " · 已写入本机公钥并验证免密通过".to_owned()
                         };
-                        if let Ok(test_r) =
-                            run_ssh_command(&key_conn, "true", None, Duration::from_secs(10)).await
-                        {
-                            if test_r.success {
-                                active_conn.askpass = None;
-                            }
-                        }
-                    }
-                    Ok(r) => {
-                        tracker.push_log(format!("写入公钥失败：{}", r.stderr.trim()));
+                    } else {
+                        let detail = outcome
+                            .verify_error
+                            .unwrap_or_else(|| "免密测试未通过".to_owned());
+                        tracker.push_log(format!("公钥已写入但免密验证未通过：{detail}"));
                         if is_tunnel {
                             tracker.finish_err(
                                 "ssh_probe",
-                                "隧道模式需要免密公钥，但写入远端 ~/.ssh/authorized_keys 失败。",
+                                format!(
+                                    "已写入公钥到 ~/.ssh/authorized_keys，但免密验证失败（{detail}）。请确认远端 sshd 允许 PubkeyAuthentication 且主目录权限正常。"
+                                ),
                             );
                             return;
                         }
-                    }
-                    Err(err) => {
-                        tracker.push_log(format!("写入公钥异常：{err}"));
-                        if is_tunnel {
-                            tracker.finish_err(
-                                "ssh_probe",
-                                format!("隧道模式写入免密公钥失败：{err}"),
-                            );
-                            return;
-                        }
+                        " · 已写入公钥（本次仍沿用密码完成部署）"
+                            .clone_into(&mut installed_pubkey_note);
                     }
                 }
-            }
-            Err(err) => {
-                if is_tunnel {
-                    tracker
-                        .finish_err("ssh_probe", format!("隧道模式准备本机 SSH 公钥失败：{err}"));
-                    return;
+                Err(err) => {
+                    tracker.push_log(format!("自动配置免密密钥失败：{err}"));
+                    if is_tunnel {
+                        tracker.finish_err(
+                            "ssh_probe",
+                            format!("隧道模式需要免密密钥，自动配置失败：{err}"),
+                        );
+                        return;
+                    }
                 }
             }
         }
     }
+
+    let active_conn = SshConnParams {
+        host: &host,
+        port: req.ssh_port,
+        user: &user,
+        identity_file: &identity_file,
+        askpass: if use_key_after_install {
+            None
+        } else {
+            askpass.as_ref()
+        },
+    };
 
     tracker.set_step(
         "ssh_probe",
@@ -1632,6 +1829,129 @@ pub async fn provision_status_get(State(state): State<Arc<AppState>>) -> Respons
     Json(state.remote_node.provision_tracker().snapshot()).into_response()
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallSshKeyRequest {
+    pub host: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub user: String,
+    pub password: String,
+    #[serde(default)]
+    pub identity_file: String,
+}
+
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallSshKeyResponse {
+    pub ok: bool,
+    pub key_path: String,
+    pub created_new_key: bool,
+    pub already_present: bool,
+    pub verified_passwordless: bool,
+    pub message: String,
+}
+
+/// Authenticate once via ephemeral `SSH_ASKPASS` password, ensure a local SSH keypair exists,
+/// install the public key into remote `~/.ssh/authorized_keys`, and verify passwordless login.
+pub async fn install_ssh_key_post(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<InstallSshKeyRequest>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
+    }
+    let host = req.host.trim();
+    let user = req.user.trim();
+    let identity = normalize_identity_file(&req.identity_file);
+    if let Err(err) = validate_ssh_target(host, user, &identity) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": err.to_string() })),
+        )
+            .into_response();
+    }
+    if req.port == 0 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "SSH 端口必须为 1 ~ 65535" })),
+        )
+            .into_response();
+    }
+    if req.password.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "请输入 SSH 临时密码（仅本次配置公钥使用，不会保存）" })),
+        )
+            .into_response();
+    }
+
+    let askpass = match AskPassGuard::create(&req.password) {
+        Ok(g) => g,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    match install_local_pubkey_remote(
+        host,
+        req.port,
+        user,
+        (!identity.is_empty()).then_some(identity.as_str()),
+        &askpass,
+    )
+    .await
+    {
+        Ok(outcome) => {
+            let message = if outcome.verified_passwordless {
+                if outcome.created_new_key {
+                    format!(
+                        "已自动生成本机密钥（{}），写入远端 authorized_keys 并验证免密登录通过！",
+                        outcome.key_path
+                    )
+                } else if outcome.already_present {
+                    format!(
+                        "本机公钥已在远端列表中，已使用 {} 验证免密登录通过！",
+                        outcome.key_path
+                    )
+                } else {
+                    format!(
+                        "已将本机公钥写入远端 authorized_keys，并使用 {} 验证免密登录通过！",
+                        outcome.key_path
+                    )
+                }
+            } else {
+                format!(
+                    "已将公钥写入远端 ~/.ssh/authorized_keys，但免密验证未通过：{}。请确认远端 sshd 已启用 PubkeyAuthentication 且主目录权限不大于 755。",
+                    outcome
+                        .verify_error
+                        .unwrap_or_else(|| "Permission denied".to_owned())
+                )
+            };
+            Json(InstallSshKeyResponse {
+                ok: outcome.verified_passwordless,
+                key_path: outcome.key_path,
+                created_new_key: outcome.created_new_key,
+                already_present: outcome.already_present,
+                verified_passwordless: outcome.verified_passwordless,
+                message,
+            })
+            .into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1684,5 +2004,13 @@ mod tests {
         let encoded = serde_json::to_string(&with_tunnel).expect("encode");
         let roundtrip: SessionPeerEntry = serde_json::from_str(&encoded).expect("decode");
         assert_eq!(roundtrip.ssh_tunnel, with_tunnel.ssh_tunnel);
+    }
+
+    #[test]
+    fn friendly_error_explains_pub_key_format_mistake() {
+        let stderr = "Load key \"C:\\\\Users\\\\dora/.ssh/id_ed25519.pub\": invalid format\ndora@192.168.3.175: Permission denied (publickey,password).";
+        let msg = friendly_ssh_error(stderr, false);
+        assert!(msg.contains(".pub"));
+        assert!(msg.contains("私钥"));
     }
 }
