@@ -254,6 +254,19 @@ fn is_debian_like_linux() -> bool {
     cfg!(target_os = "linux") && Path::new("/etc/debian_version").exists()
 }
 
+fn is_appimage_linux() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty())
+}
+
+fn is_rpm_like_linux() -> bool {
+    cfg!(target_os = "linux")
+        && !is_debian_like_linux()
+        && (Path::new("/etc/fedora-release").exists()
+            || Path::new("/etc/redhat-release").exists()
+            || Path::new("/etc/SuSE-release").exists()
+            || Path::new("/usr/bin/rpm").exists())
+}
+
 fn parse_github_digest(asset: &Value) -> Option<String> {
     let raw = asset.get("digest").and_then(Value::as_str)?.trim();
     let hex_part = raw.strip_prefix("sha256:")?;
@@ -312,15 +325,26 @@ fn pick_asset_for_strategy(
         InstallStrategy::DebManual => {
             let tar_arch = current_linux_tar_arch()?;
             let deb_arch = current_linux_deb_arch()?;
+            let appimage = format!("-{tar_arch}.AppImage");
+            let rpm_desktop = format!("-1.{tar_arch}.rpm");
             let tar_desktop = format!("-linux-{tar_arch}-desktop.tar.gz");
             let full = format!("_{deb_arch}.deb");
             let headless = format!("_{deb_arch}-headless.deb");
-            if is_debian_like_linux() {
+            if is_appimage_linux() {
+                find_by(&|n| n.ends_with(&appimage))
+                    .or_else(|| find_by(&|n| n.ends_with(&tar_desktop)))
+            } else if is_debian_like_linux() {
                 find_by(&|n| n.ends_with(&full) && !n.ends_with(&headless))
+                    .or_else(|| find_by(&|n| n.ends_with(&appimage)))
                     .or_else(|| find_by(&|n| n.ends_with(&tar_desktop)))
                     .or_else(|| find_by(&|n| n.ends_with(&headless)))
+            } else if is_rpm_like_linux() {
+                find_by(&|n| n.ends_with(&rpm_desktop))
+                    .or_else(|| find_by(&|n| n.ends_with(&appimage)))
+                    .or_else(|| find_by(&|n| n.ends_with(&tar_desktop)))
             } else {
-                find_by(&|n| n.ends_with(&tar_desktop))
+                find_by(&|n| n.ends_with(&appimage))
+                    .or_else(|| find_by(&|n| n.ends_with(&tar_desktop)))
                     .or_else(|| find_by(&|n| n.ends_with(&full) && !n.ends_with(&headless)))
                     .or_else(|| find_by(&|n| n.ends_with(&headless)))
             }
@@ -337,12 +361,16 @@ fn deterministic_asset_name(version: &str, strategy: InstallStrategy) -> Option<
             Some(format!("tokenpulse-{version}-linux-{arch}.tar.gz"))
         }
         InstallStrategy::DebManual => {
-            if is_debian_like_linux() {
+            let tar_arch = current_linux_tar_arch()?;
+            if is_appimage_linux() {
+                Some(format!("TokenPulse-{version}-{tar_arch}.AppImage"))
+            } else if is_debian_like_linux() {
                 let arch = current_linux_deb_arch()?;
                 Some(format!("tokenpulse_{version}_{arch}.deb"))
+            } else if is_rpm_like_linux() {
+                Some(format!("tokenpulse-{version}-1.{tar_arch}.rpm"))
             } else {
-                let arch = current_linux_tar_arch()?;
-                Some(format!("tokenpulse-{version}-linux-{arch}-desktop.tar.gz"))
+                Some(format!("TokenPulse-{version}-{tar_arch}.AppImage"))
             }
         }
         InstallStrategy::Manual => None,
@@ -748,33 +776,74 @@ async fn run_update_job(
             }
         }
         InstallStrategy::DebManual => {
-            let is_tar = final_path
+            let file_name = final_path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".tar.gz"));
-            let cmd = if is_tar {
-                format!(
-                    "TMP=$(mktemp -d) && tar -xzf \"{}\" -C \"$TMP\" && sh \"$TMP\"/*/install.sh && rm -rf \"$TMP\"",
-                    final_path.display()
+                .unwrap_or_default();
+            let (cmd, message) = if final_path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("AppImage"))
+            {
+                let current_appimage = std::env::var("APPIMAGE")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty());
+                let cmd = if let Some(target) = current_appimage {
+                    format!(
+                        "chmod +x \"{}\" && mv -f \"{}\" \"{}\"",
+                        final_path.display(),
+                        final_path.display(),
+                        target
+                    )
+                } else {
+                    format!(
+                        "chmod +x \"{}\" && \"{}\"",
+                        final_path.display(),
+                        final_path.display()
+                    )
+                };
+                (
+                    cmd,
+                    format!(
+                        "v{} 通用 Linux AppImage 已下载并通过 SHA-256 校验，执行下方命令即可替换并运行。",
+                        rel.version
+                    ),
+                )
+            } else if final_path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rpm"))
+            {
+                (
+                    format!("sudo dnf install -y \"{}\"", final_path.display()),
+                    format!(
+                        "v{} RPM 安装包已下载并通过 SHA-256 校验，请在终端执行下方命令完成升级（openSUSE 可用 sudo zypper install）。",
+                        rel.version
+                    ),
+                )
+            } else if file_name.ends_with(".tar.gz") {
+                (
+                    format!(
+                        "TMP=$(mktemp -d) && tar -xzf \"{}\" -C \"$TMP\" && sh \"$TMP\"/*/install.sh && rm -rf \"$TMP\"",
+                        final_path.display()
+                    ),
+                    format!(
+                        "v{} 通用 Linux 桌面包已下载并通过 SHA-256 校验，请在终端执行下方命令完成升级。",
+                        rel.version
+                    ),
                 )
             } else {
-                format!("sudo apt install -y \"{}\"", final_path.display())
+                (
+                    format!("sudo apt install -y \"{}\"", final_path.display()),
+                    format!(
+                        "v{} 已下载并通过 SHA-256 校验（系统目录安装需管理员权限，请在终端执行下方命令完成升级）。",
+                        rel.version
+                    ),
+                )
             };
             updater.update(|s| {
                 s.running = false;
                 "manual_install".clone_into(&mut s.stage);
                 s.manual_command = Some(cmd);
-                s.message = if is_tar {
-                    format!(
-                        "v{} 通用 Linux 桌面包已下载并通过 SHA-256 校验，请在终端执行下方命令完成升级。",
-                        rel.version
-                    )
-                } else {
-                    format!(
-                        "v{} 已下载并通过 SHA-256 校验（系统目录安装需管理员权限，请在终端执行下方命令完成升级）。",
-                        rel.version
-                    )
-                };
+                s.message = message;
             });
         }
         InstallStrategy::Manual => {
