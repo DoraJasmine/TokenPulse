@@ -15,8 +15,13 @@
 
 ### 优化与修复
 
-- **加固 Windows `SSH_ASKPASS` 与多密钥环境兼容性**：改用系统 PowerShell 直接输出环境变量密码，完整兼容含 `& | < > ^ ! %` 等特殊字符密码；密码登录阶段显式关闭 `PubkeyAuthentication` 避免 `ssh-agent` 多密钥或错误 `~/.ssh/config` 干扰；指定私钥连接与隧道同步启用 `-o IdentitiesOnly=yes`。
-- **误填 `.pub` 公钥路径自动纠偏与友好诊断**：在私钥输入框中误填 `.pub` 公钥路径时自动解析同名私钥并给出明确提示，报错信息精准识别 `Load key ... .pub: invalid format` 场景。
+- **加固 Windows `SSH_ASKPASS` 与多密钥/口令密钥环境**：
+  - 自动检测私钥是否设置了口令（`ssh-keygen -y -P ""`）：若已有个人 `id_ed25519` 带口令，不改动原私钥，而是自动生成 TokenPulse 专用无口令密钥 `~/.ssh/tokenpulse_ed25519` 并部署免密，彻底消除后台 `BatchMode=yes` 无法输口令的问题；
+  - Windows 下改用系统 PowerShell 直接输出环境变量密码，完整兼容含 `& | < > ^ ! %` 等特殊字符密码，且自动展开私钥路径中的 `~/`；密码认证阶段显式关闭 `PubkeyAuthentication`，指定私钥连接与隧道统一启用 `-o IdentitiesOnly=yes`。
+- **兼容非 POSIX 远端默认 Shell（`fish` / `csh` / `nu`）与 Arch / CachyOS 发行版**：
+  - 所有远端 SSH 脚本统一通过全 Shell 兼容的 `sh -c 'eval "$(printf %s <BASE64> | base64 -d)"'` 封装执行，彻底修复远端默认 `fish` 登录 Shell 报 `fish: 不支持使用 '='` 的问题；
+  - 远端 `.deb` 解压与 Linux 自更新新增 **`bsdtar`** 后端（Arch / CachyOS / Manjaro 原生自带），无需 `dpkg-deb` 或 `ar` 即可免 `sudo` 完成部署。
+- **误填 `.pub` 公钥路径自动纠偏与友好诊断**：在私钥输入框中误填 `.pub` 公钥路径时自动解析同名私钥并给出明确提示，报错信息精准识别 `Load key ... .pub: invalid format` 及私钥带口令场景。
 
 ## [2.8.4] - 2026-12-12
 

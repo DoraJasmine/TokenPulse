@@ -1001,6 +1001,13 @@ DEB="$1"
 OUT="$2"
 if command -v dpkg-deb >/dev/null 2>&1; then
   dpkg-deb -x "$DEB" "$OUT"
+elif command -v bsdtar >/dev/null 2>&1; then
+  WORK="$OUT/.bsdtar"
+  mkdir -p "$WORK"
+  bsdtar -xf "$DEB" -C "$WORK"
+  DATA_TAR="$(ls "$WORK"/data.tar.* 2>/dev/null | head -n 1)"
+  [ -n "$DATA_TAR" ] || exit 1
+  bsdtar -xf "$DATA_TAR" -C "$OUT"
 else
   WORK="$OUT/.ar"
   mkdir -p "$WORK"

@@ -1253,14 +1253,19 @@ impl<'a> Ssh<'a> {
             command.args(["-l", &self.cfg.user]);
         }
         if let Some(identity) = &self.identity {
-            let resolved = identity
+            let expanded = identity
+                .to_str()
+                .and_then(|s| s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")))
+                .and_then(|rest| dirs::home_dir().map(|h| h.join(rest)));
+            let base = expanded.as_deref().unwrap_or(identity.as_path());
+            let resolved = base
                 .to_str()
                 .and_then(|s| s.strip_suffix(".pub").or_else(|| s.strip_suffix(".PUB")))
                 .map(PathBuf::from)
                 .filter(|p| p.is_file());
             command
                 .args(["-o", "IdentitiesOnly=yes", "-i"])
-                .arg(resolved.as_deref().unwrap_or(identity.as_path()));
+                .arg(resolved.as_deref().unwrap_or(base));
         }
         command
             .args(["--", self.host, &remote])

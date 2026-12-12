@@ -24,6 +24,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use base64::Engine as _;
 use chrono::Utc;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
@@ -558,22 +559,46 @@ fn validate_ssh_target(host: &str, user: &str, identity_file: &str) -> Result<()
     Ok(())
 }
 
-/// If the user accidentally passed a `.pub` public key path to `-i`/`identityFile`,
-/// resolve it to the matching private key when the sibling file exists.
+/// Expand leading `~/` or `~\` to the current user's home directory, and if the user
+/// accidentally passed a `.pub` public key path to `-i`/`identityFile`, resolve it to
+/// the matching private key when the sibling file exists.
 fn normalize_identity_file(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    if let Some(stem) = trimmed
+    let expanded = if trimmed == "~" {
+        dirs::home_dir().map_or_else(|| trimmed.to_owned(), |h| h.display().to_string())
+    } else if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        dirs::home_dir().map_or_else(
+            || trimmed.to_owned(),
+            |h| h.join(rest).display().to_string(),
+        )
+    } else {
+        trimmed.to_owned()
+    };
+    if let Some(stem) = expanded
         .strip_suffix(".pub")
-        .or_else(|| trimmed.strip_suffix(".PUB"))
+        .or_else(|| expanded.strip_suffix(".PUB"))
     {
         if !stem.is_empty() && Path::new(stem).is_file() {
             return stem.to_owned();
         }
     }
-    trimmed.to_owned()
+    expanded
+}
+
+/// Wrap a POSIX `sh` script so it runs reliably even when the remote user's default login
+/// shell is non-POSIX (e.g. `fish`, `csh`, `tcsh`, `nushell`), while preserving SSH `stdin`
+/// untouched for binary uploads or secret piping.
+fn wrap_posix_sh(script: &str) -> String {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(script.as_bytes());
+    // Single-quoted argument contains only ASCII without `'` or `\`, so fish/bash/zsh/csh/nu
+    // all pass it verbatim to `/bin/sh -c`, while `printf | base64 -d` leaves stdin untouched.
+    format!("sh -c 'eval \"$(printf %s {encoded} | base64 -d)\"'")
 }
 
 /// Ephemeral `SSH_ASKPASS` helper that reads the secret from an inherited env var (never written to disk).
@@ -678,7 +703,8 @@ async fn run_ssh_command(
         let normalized = normalize_identity_file(conn.identity_file);
         cmd.args(["-o", "IdentitiesOnly=yes", "-i", &normalized]);
     }
-    cmd.args(["--", conn.host.trim(), remote_cmd])
+    let wrapped_cmd = wrap_posix_sh(remote_cmd);
+    cmd.args(["--", conn.host.trim(), &wrapped_cmd])
         .stdin(if stdin_bytes.is_some() {
             Stdio::piped()
         } else {
@@ -728,6 +754,7 @@ struct RemoteProbeInfo {
     existing_ver: String,
     has_systemd: bool,
     has_dpkg_deb: bool,
+    has_bsdtar: bool,
     has_ar: bool,
     has_python3: bool,
 }
@@ -747,6 +774,7 @@ fn parse_probe_output(stdout: &str) -> RemoteProbeInfo {
             "EXISTING_VER" => v.clone_into(&mut info.existing_ver),
             "HAS_SYSTEMD" => info.has_systemd = v == "1",
             "HAS_DPKG_DEB" => info.has_dpkg_deb = v == "1",
+            "HAS_BSDTAR" => info.has_bsdtar = v == "1",
             "HAS_AR" => info.has_ar = v == "1",
             "HAS_PYTHON3" => info.has_python3 = v == "1",
             _ => {}
@@ -772,89 +800,81 @@ struct LocalSshKeyInfo {
     created_new: bool,
 }
 
-async fn derive_pubkey_from_private(private_key: &Path) -> Result<String> {
+/// Extract the public key ONLY if `private_key` has NO passphrase (`-P ""`).
+/// Returns `Ok(Some(pubkey))` for unencrypted keys, `Ok(None)` if encrypted/passphrase-protected.
+async fn try_derive_unencrypted_pubkey(private_key: &Path) -> Option<String> {
     let mut cmd = Command::new("ssh-keygen");
-    cmd.args(["-y", "-f"])
+    cmd.args(["-y", "-P", "", "-f"])
         .arg(private_key)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
     cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-    let out = cmd
-        .output()
-        .await
-        .context("调用 ssh-keygen 从私钥推导公钥失败")?;
+    let out = cmd.output().await.ok()?;
     if !out.status.success() {
-        bail!(
-            "无法从私钥 {} 读取公钥（若私钥设有口令，请改用无口令密钥或留空自动生成）",
-            private_key.display()
-        );
+        return None;
     }
     let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    if text.is_empty() {
-        bail!("推导出的 SSH 公钥为空");
-    }
-    Ok(text)
+    (!text.is_empty()).then_some(text)
 }
 
 async fn ensure_local_ssh_pubkey(preferred_identity: Option<&str>) -> Result<LocalSshKeyInfo> {
+    // 1. If the user explicitly pointed to an unencrypted private key, reuse it.
     if let Some(raw) = preferred_identity.map(str::trim).filter(|s| !s.is_empty()) {
         let priv_str = normalize_identity_file(raw);
         let priv_path = PathBuf::from(&priv_str);
-        if !priv_path.is_file() {
-            bail!(
-                "指定的本机私钥文件不存在：{}（请留空以自动使用或生成 ~/.ssh/id_ed25519）",
-                priv_path.display()
-            );
-        }
-        let pub_path = PathBuf::from(format!("{priv_str}.pub"));
-        let pubkey = if let Ok(text) = std::fs::read_to_string(&pub_path) {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                derive_pubkey_from_private(&priv_path).await?
-            } else {
-                trimmed.to_owned()
+        if priv_path.is_file() {
+            if let Some(pubkey) = try_derive_unencrypted_pubkey(&priv_path).await {
+                return Ok(LocalSshKeyInfo {
+                    private_key_path: priv_path,
+                    pubkey,
+                    created_new: false,
+                });
             }
-        } else {
-            derive_pubkey_from_private(&priv_path).await?
-        };
-        return Ok(LocalSshKeyInfo {
-            private_key_path: priv_path,
-            pubkey,
-            created_new: false,
-        });
+            // If the user's explicit key is passphrase-protected, fall through to create/use
+            // TokenPulse's dedicated passwordless key so BatchMode=yes always succeeds without
+            // modifying their personal encrypted key.
+        }
     }
 
     let home = dirs::home_dir().context("无法确定本机用户主目录")?;
     let ssh_dir = home.join(".ssh");
-    for base in ["id_ed25519", "id_rsa"] {
+
+    // 2. Prefer an existing unencrypted TokenPulse key, then existing unencrypted default keys.
+    for base in ["tokenpulse_ed25519", "id_ed25519", "id_rsa"] {
         let priv_path = ssh_dir.join(base);
-        let pub_path = ssh_dir.join(format!("{base}.pub"));
-        if priv_path.is_file() {
-            if let Ok(text) = std::fs::read_to_string(&pub_path) {
-                let trimmed = text.trim();
-                if !trimmed.is_empty() {
-                    return Ok(LocalSshKeyInfo {
-                        private_key_path: priv_path,
-                        pubkey: trimmed.to_owned(),
-                        created_new: false,
-                    });
-                }
-            }
-            if let Ok(derived) = derive_pubkey_from_private(&priv_path).await {
-                let _ = std::fs::write(&pub_path, format!("{derived}\n"));
-                return Ok(LocalSshKeyInfo {
-                    private_key_path: priv_path,
-                    pubkey: derived,
-                    created_new: false,
+        if !priv_path.is_file() {
+            continue;
+        }
+        if let Some(derived) = try_derive_unencrypted_pubkey(&priv_path).await {
+            let pub_path = ssh_dir.join(format!("{base}.pub"));
+            let pubkey = std::fs::read_to_string(&pub_path)
+                .ok()
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| {
+                    let _ = std::fs::write(&pub_path, format!("{derived}\n"));
+                    derived
                 });
-            }
+            return Ok(LocalSshKeyInfo {
+                private_key_path: priv_path,
+                pubkey,
+                created_new: false,
+            });
         }
     }
 
+    // 3. No unencrypted key exists (or existing personal keys are passphrase-protected):
+    //    generate a dedicated passwordless `~/.ssh/tokenpulse_ed25519` keypair cleanly.
     std::fs::create_dir_all(&ssh_dir).context("创建本机 ~/.ssh 目录失败")?;
-    let key_path = ssh_dir.join("id_ed25519");
+    let has_personal_key = ssh_dir.join("id_ed25519").is_file() || ssh_dir.join("id_rsa").is_file();
+    let key_name = if has_personal_key {
+        "tokenpulse_ed25519"
+    } else {
+        "id_ed25519"
+    };
+    let key_path = ssh_dir.join(key_name);
     let mut cmd = Command::new("ssh-keygen");
     cmd.args(["-t", "ed25519", "-N", "", "-C", "tokenpulse", "-f"])
         .arg(&key_path)
@@ -873,13 +893,25 @@ async fn ensure_local_ssh_pubkey(preferred_identity: Option<&str>) -> Result<Loc
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    let pub_path = ssh_dir.join("id_ed25519.pub");
+    let pub_path = ssh_dir.join(format!("{key_name}.pub"));
     let text = std::fs::read_to_string(&pub_path).context("读取新生成的公钥失败")?;
     Ok(LocalSshKeyInfo {
         private_key_path: key_path,
         pubkey: text.trim().to_owned(),
         created_new: true,
     })
+}
+
+async fn has_passphrase_key_hint(identity_file: &str) -> bool {
+    let candidate = if identity_file.trim().is_empty() {
+        dirs::home_dir().map(|h| h.join(".ssh").join("id_ed25519"))
+    } else {
+        Some(PathBuf::from(normalize_identity_file(identity_file)))
+    };
+    let Some(path) = candidate.filter(|p| p.is_file()) else {
+        return false;
+    };
+    try_derive_unencrypted_pubkey(&path).await.is_none()
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -1200,6 +1232,7 @@ else
   printf 'HAS_SYSTEMD=0\n'
 fi
 command -v dpkg-deb >/dev/null 2>&1 && printf 'HAS_DPKG_DEB=1\n' || printf 'HAS_DPKG_DEB=0\n'
+command -v bsdtar >/dev/null 2>&1 && printf 'HAS_BSDTAR=1\n' || printf 'HAS_BSDTAR=0\n'
 command -v ar >/dev/null 2>&1 && printf 'HAS_AR=1\n' || printf 'HAS_AR=0\n'
 command -v python3 >/dev/null 2>&1 && printf 'HAS_PYTHON3=1\n' || printf 'HAS_PYTHON3=0\n'
 "#;
@@ -1208,10 +1241,17 @@ command -v python3 >/dev/null 2>&1 && printf 'HAS_PYTHON3=1\n' || printf 'HAS_PY
         Ok(res) if res.success => res,
         Ok(res) => {
             tracker.push_log(res.stderr.clone());
-            tracker.finish_err(
-                "ssh_probe",
-                friendly_ssh_error(&res.stderr, askpass.is_some()),
-            );
+            let mut msg = friendly_ssh_error(&res.stderr, askpass.is_some());
+            if askpass.is_none()
+                && res
+                    .stderr
+                    .to_ascii_lowercase()
+                    .contains("permission denied")
+                && has_passphrase_key_hint(&identity_file).await
+            {
+                "检测到你的本机 SSH 私钥设有口令（passphrase），非交互免密模式无法弹窗输入口令。请点击下方「改用密码登录并自动配置免密密钥」，软件将自动生成专用无口令密钥（tokenpulse_ed25519）并完成配置，不会改动你的原有私钥。".clone_into(&mut msg);
+            }
+            tracker.finish_err("ssh_probe", msg);
             return;
         }
         Err(err) => {
@@ -1351,10 +1391,10 @@ command -v python3 >/dev/null 2>&1 && printf 'HAS_PYTHON3=1\n' || printf 'HAS_PY
 
         let (bytes, label, install_script) = match payload {
             PackagePayload::Deb(bytes, label) => {
-                if !probe.has_dpkg_deb && !probe.has_ar {
+                if !probe.has_dpkg_deb && !probe.has_bsdtar && !probe.has_ar {
                     tracker.finish_err(
                         "install_binary",
-                        "远端既没有 dpkg-deb 也没有 ar 命令，无法解压 .deb 包；可在高级选项中直接提供 Linux tokenpulse-cli 二进制文件。",
+                        "远端既没有 dpkg-deb、bsdtar 也没有 ar 命令，无法解压 .deb 包；可在高级选项中直接提供 Linux tokenpulse-cli 二进制文件。",
                     );
                     return;
                 }
@@ -1365,6 +1405,11 @@ cat > "$TMP/pkg.deb"
 mkdir -p "$TMP/out" "$HOME/.local/bin"
 if command -v dpkg-deb >/dev/null 2>&1; then
   dpkg-deb -x "$TMP/pkg.deb" "$TMP/out"
+elif command -v bsdtar >/dev/null 2>&1; then
+  bsdtar -xf "$TMP/pkg.deb" -C "$TMP"
+  DATA_TAR="$(ls "$TMP"/data.tar.* 2>/dev/null | head -n 1)"
+  [ -n "$DATA_TAR" ] || { echo "data.tar not found in deb" >&2; exit 1; }
+  bsdtar -xf "$DATA_TAR" -C "$TMP/out"
 else
   (cd "$TMP" && ar x pkg.deb)
   DATA_TAR="$(ls "$TMP"/data.tar.* 2>/dev/null | head -n 1)"
@@ -2012,5 +2057,19 @@ mod tests {
         let msg = friendly_ssh_error(stderr, false);
         assert!(msg.contains(".pub"));
         assert!(msg.contains("私钥"));
+    }
+
+    #[test]
+    fn wraps_posix_sh_safely_for_fish_and_non_posix_shells() {
+        let wrapped = wrap_posix_sh("VER=\"\"\necho hi");
+        assert!(wrapped.starts_with("sh -c 'eval \"$(printf %s "));
+        assert!(wrapped.ends_with(" | base64 -d)\"'"));
+        // Inside the outer single quotes there must be no single quotes or backslashes (fish-safe).
+        let inner = wrapped
+            .strip_prefix("sh -c '")
+            .and_then(|s| s.strip_suffix('\''))
+            .expect("single-quoted sh -c arg");
+        assert!(!inner.contains('\''));
+        assert!(!inner.contains('\\'));
     }
 }
