@@ -3,6 +3,7 @@
 //! Linux user-space atomic binary replacement, and Linux system `.deb` download helper).
 
 use std::cmp::Ordering;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::process::Stdio;
@@ -18,7 +19,6 @@ use chrono::Utc;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::routes::AppState;
@@ -593,13 +593,14 @@ async fn run_update_job(
         return;
     }
 
-    let mut file = match tokio::fs::File::create(&tmp_path).await {
+    let raw_file = match std::fs::File::create(&tmp_path) {
         Ok(f) => f,
         Err(err) => {
             updater.fail(format!("创建临时下载文件失败：{err}"));
             return;
         }
     };
+    let mut file = BufWriter::new(raw_file);
 
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
@@ -611,13 +612,13 @@ async fn run_update_job(
                 downloaded = downloaded.saturating_add(chunk.len() as u64);
                 if downloaded > MAX_DOWNLOAD_BYTES {
                     drop(file);
-                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    let _ = std::fs::remove_file(&tmp_path);
                     updater.fail("安装包体积超出安全上限，已中止下载。");
                     return;
                 }
-                if let Err(err) = file.write_all(&chunk).await {
+                if let Err(err) = file.write_all(&chunk) {
                     drop(file);
-                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    let _ = std::fs::remove_file(&tmp_path);
                     updater.fail(format!("写入更新文件失败：{err}"));
                     return;
                 }
@@ -648,16 +649,16 @@ async fn run_update_job(
             Ok(None) => break,
             Err(err) => {
                 drop(file);
-                let _ = tokio::fs::remove_file(&tmp_path).await;
+                let _ = std::fs::remove_file(&tmp_path);
                 updater.fail(format!("下载流中断：{err}"));
                 return;
             }
         }
     }
 
-    if let Err(err) = file.flush().await {
+    if let Err(err) = file.flush() {
         drop(file);
-        let _ = tokio::fs::remove_file(&tmp_path).await;
+        let _ = std::fs::remove_file(&tmp_path);
         updater.fail(format!("刷新下载缓存失败：{err}"));
         return;
     }
@@ -671,7 +672,7 @@ async fn run_update_job(
 
     let actual_sha256 = hex::encode(hasher.finalize());
     if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
+        let _ = std::fs::remove_file(&tmp_path);
         updater.fail(format!(
             "SHA-256 校验失败（预期 {}…，实际 {}…），已删除损坏文件。",
             &expected_sha256[..12],
