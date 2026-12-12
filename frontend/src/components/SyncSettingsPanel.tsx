@@ -192,9 +192,18 @@ const ACTIONS = {
   cancel: { path: "/cancel", method: "POST", label: "取消同步" },
 } as const;
 
-export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; onChanged: () => void }) {
+export function SyncSettingsPanel({
+  readOnly,
+  onChanged,
+  onOutdatedCountChange,
+}: {
+  readOnly: boolean;
+  onChanged: () => void;
+  onOutdatedCountChange?: (count: number) => void;
+}) {
   const [activeTab, setActiveTab] = useState<"remote" | "sync">("remote");
   const [remotePeerCount, setRemotePeerCount] = useState<number | null>(null);
+  const [outdatedRemoteCount, setOutdatedRemoteCount] = useState(0);
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [edited, setEdited] = useState<SyncDraft | null>(null);
   const [busy, setBusy] = useState<SyncAction | null>(null);
@@ -428,6 +437,11 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
               {remotePeerCount}
             </span>
           ) : null}
+          {outdatedRemoteCount > 0 ? (
+            <span className="rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
+              {outdatedRemoteCount} 待更新
+            </span>
+          ) : null}
         </button>
         <button
           type="button"
@@ -456,6 +470,10 @@ export function SyncSettingsPanel({ readOnly, onChanged }: { readOnly: boolean; 
           readOnly={readOnly}
           deviceName={saved?.deviceName || draft?.deviceName}
           onPeersCountChange={setRemotePeerCount}
+          onOutdatedCountChange={(cnt) => {
+            setOutdatedRemoteCount(cnt);
+            onOutdatedCountChange?.(cnt);
+          }}
           onChanged={onChanged}
         />
       ) : null}

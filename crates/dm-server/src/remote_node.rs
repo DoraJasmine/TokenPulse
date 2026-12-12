@@ -8,6 +8,7 @@
 //!   `/api/remote/sessions/preview`, `/api/remote/extensions`). Zero remote write routes.
 //! - Bounded concurrency (`Semaphore`) and bounded timeout/response size; tokens are never logged.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -16,16 +17,17 @@ use std::time::Duration;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use chrono::Utc;
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -42,6 +44,39 @@ pub const TOKEN_HEADER: &str = "x-dora-session-token";
 const MAX_CONCURRENT_REQUESTS: usize = 16;
 const PROXY_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_PROXY_BYTES: usize = 8 * 1024 * 1024;
+const SUMMARY_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_SUMMARY_BYTES: usize = 32 * 1024 * 1024;
+const SUMMARY_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Debug)]
+struct PeerSummarySyncState {
+    status: &'static str,
+    synced_at: Option<String>,
+    error: Option<String>,
+    remote_version: Option<String>,
+    health_checked: bool,
+}
+
+impl Default for PeerSummarySyncState {
+    fn default() -> Self {
+        Self {
+            status: "idle",
+            synced_at: None,
+            error: None,
+            remote_version: None,
+            health_checked: false,
+        }
+    }
+}
+
+impl PeerSummarySyncState {
+    fn update_available(&self, local_version: &str) -> bool {
+        if let Some(remote_ver) = self.remote_version.as_deref() {
+            return crate::updater::is_newer_version(local_version, remote_ver);
+        }
+        self.status == "upgrade_required" || self.health_checked
+    }
+}
 
 struct RunningNode {
     listen_addr: SocketAddr,
@@ -69,6 +104,8 @@ pub(crate) struct RemoteNodeService {
     lifecycle: tokio::sync::Mutex<()>,
     tunnels: TunnelManager,
     provision: Arc<ProvisionTracker>,
+    summary_states: Mutex<BTreeMap<String, PeerSummarySyncState>>,
+    summary_wake: Notify,
 }
 
 struct RemoteAppState {
@@ -99,6 +136,8 @@ pub struct PeerEntryPatch {
     pub token: Option<String>,
     #[serde(default)]
     pub ssh_tunnel: Option<SshTunnelConfig>,
+    #[serde(default)]
+    pub ssh_target: Option<SshTunnelConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,7 +166,13 @@ impl RemoteNodeService {
             lifecycle: tokio::sync::Mutex::new(()),
             tunnels,
             provision: Arc::new(ProvisionTracker::new()),
+            summary_states: Mutex::new(BTreeMap::new()),
+            summary_wake: Notify::new(),
         })
+    }
+
+    pub(crate) fn wake_summary_sync(&self) {
+        self.summary_wake.notify_one();
     }
 
     pub(crate) fn provision_tracker(&self) -> Arc<ProvisionTracker> {
@@ -292,6 +337,13 @@ impl RemoteNodeService {
         let cfg = &app.sync.session_node;
         let guard = self.lock();
         let listen_addr = guard.running.as_ref().map(|r| r.listen_addr.to_string());
+        let local_version = env!("CARGO_PKG_VERSION");
+        let summary_states = self
+            .summary_states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut outdated_peer_count = 0_usize;
         let peers: Vec<Value> = app
             .sync
             .session_peers
@@ -301,12 +353,25 @@ impl RemoteNodeService {
                     .ssh_tunnel
                     .as_ref()
                     .map(|cfg| self.tunnels.status_for(&p.device, cfg));
+                let summary_state = summary_states.get(&p.device).cloned().unwrap_or_default();
+                let update_available = summary_state.update_available(local_version);
+                if update_available {
+                    outdated_peer_count += 1;
+                }
                 json!({
                     "device": p.device,
                     "baseUrl": p.base_url,
                     "hasToken": !p.token.trim().is_empty(),
                     "mode": if p.ssh_tunnel.is_some() { "tunnel" } else { "direct" },
                     "tunnel": tunnel,
+                    "sshTarget": p.effective_ssh_target(),
+                    "remoteVersion": summary_state.remote_version,
+                    "updateAvailable": update_available,
+                    "summary": {
+                        "status": summary_state.status,
+                        "syncedAt": summary_state.synced_at,
+                        "error": summary_state.error,
+                    },
                 })
             })
             .collect();
@@ -321,6 +386,8 @@ impl RemoteNodeService {
             "advertiseUrl": cfg.advertise_url,
             "hasToken": !cfg.token.trim().is_empty(),
             "error": guard.last_error,
+            "localVersion": local_version,
+            "outdatedPeerCount": outdated_peer_count,
             "peers": peers,
         })
     }
@@ -348,6 +415,7 @@ impl RemoteNodeService {
 fn remote_router(state: Arc<RemoteAppState>) -> Router {
     Router::new()
         .route("/api/remote/health", get(remote_health))
+        .route("/api/remote/summary", get(remote_summary))
         .route("/api/remote/sessions", get(remote_sessions))
         .route("/api/remote/sessions/preview", get(remote_session_preview))
         .route("/api/remote/extensions", get(remote_extensions))
@@ -401,7 +469,29 @@ async fn remote_auth_guard(
 }
 
 async fn remote_health() -> impl IntoResponse {
-    Json(json!({ "ok": true, "mode": "remote-read-only" }))
+    Json(json!({
+        "ok": true,
+        "mode": "remote-read-only",
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+async fn remote_summary(State(state): State<Arc<RemoteAppState>>) -> Response {
+    let usage = state.usage.clone();
+    let data_dir = state.data_dir.clone();
+    match tokio::task::spawn_blocking(move || {
+        let summary = crate::sync::build_remote_summary(&usage, &data_dir)?;
+        serde_json::to_vec(&summary).map_err(anyhow::Error::from)
+    })
+    .await
+    {
+        Ok(Ok(bytes)) => ([(header::CONTENT_TYPE, "application/json")], bytes).into_response(),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "remote_summary_failed" })),
+        )
+            .into_response(),
+    }
 }
 
 async fn remote_sessions(
@@ -660,6 +750,10 @@ pub async fn peers_put(
             } else {
                 None
             };
+            let ssh_target = item
+                .ssh_target
+                .or_else(|| existing.and_then(|p| p.ssh_target.clone()))
+                .or_else(|| ssh_tunnel.clone());
             let token = item
                 .token
                 .as_deref()
@@ -671,6 +765,7 @@ pub async fn peers_put(
                 base_url: base_url.to_owned(),
                 token,
                 ssh_tunnel,
+                ssh_target,
             });
         }
         app.sync.session_peers = next_peers;
@@ -684,6 +779,34 @@ pub async fn peers_put(
             .into_response();
     }
     state.remote_node.sync_tunnels();
+    state.remote_node.prune_removed_remote_summaries();
+    state.remote_node.wake_summary_sync();
+    Json(state.remote_node.status_json()).into_response()
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncSummariesRequest {
+    #[serde(default)]
+    pub device: Option<String>,
+}
+
+pub async fn sync_summaries_post(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<SyncSummariesRequest>>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
+    }
+    let device = body
+        .and_then(|Json(req)| req.device)
+        .map(|d| d.trim().to_owned())
+        .filter(|d| !d.is_empty());
+    if let Some(device) = device {
+        let _ = state.remote_node.sync_peer_summary_by_name(&device).await;
+    } else {
+        state.remote_node.sync_all_peer_summaries().await;
+    }
     Json(state.remote_node.status_json()).into_response()
 }
 
@@ -946,6 +1069,317 @@ impl RemoteNodeService {
             .map(|p| p.device)
             .collect()
     }
+
+    fn set_summary_state(&self, device: &str, state: PeerSummarySyncState) {
+        self.summary_states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(device.to_owned(), state);
+    }
+
+    pub(crate) fn prune_removed_remote_summaries(&self) -> bool {
+        if self.usage.is_legacy() {
+            return false;
+        }
+        let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+        let active: BTreeSet<String> = app
+            .sync
+            .session_peers
+            .iter()
+            .map(|p| p.device.trim().to_owned())
+            .filter(|d| !d.is_empty())
+            .collect();
+        self.summary_states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|name, _| active.contains(name));
+        let changed = self
+            .usage
+            .query()
+            .peer_cache()
+            .and_then(|cache| cache.retain_remote_peers(&self.data_dir, &active).ok())
+            .unwrap_or(false);
+        if changed {
+            self.usage.sync_updated();
+        }
+        changed
+    }
+
+    async fn fetch_peer_summary_bytes(
+        base: &str,
+        token: &str,
+    ) -> Result<Vec<u8>, (&'static str, String)> {
+        let target = format!("{base}/api/remote/summary");
+        let is_loopback =
+            target.starts_with("http://127.0.0.1") || target.starts_with("http://localhost");
+        let mut builder = reqwest::Client::builder()
+            .timeout(SUMMARY_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none());
+        if is_loopback {
+            builder = builder.no_proxy();
+        }
+        let client = builder
+            .build()
+            .map_err(|_| ("error", "http_client_error".to_owned()))?;
+        let mut headers = HeaderMap::new();
+        if let Ok(val) = reqwest::header::HeaderValue::from_str(token.trim()) {
+            headers.insert(TOKEN_HEADER, val);
+        }
+        let resp = client
+            .get(&target)
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|err| {
+                let msg = if err.is_timeout() {
+                    "拉取远端用量摘要超时".to_owned()
+                } else {
+                    "无法连接远端只读节点".to_owned()
+                };
+                ("unreachable", msg)
+            })?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err((
+                "upgrade_required",
+                "远端版本较旧，尚未提供用量摘要接口；升级远端后即可同步总览与洞察".to_owned(),
+            ));
+        }
+        if !resp.status().is_success() {
+            let code = resp.status().as_u16();
+            let msg = if code == 401 || code == 403 {
+                "访问令牌无效或被拒绝".to_owned()
+            } else {
+                format!("HTTP {code}")
+            };
+            return Err(("error", msg));
+        }
+        if resp
+            .content_length()
+            .is_some_and(|len| len > MAX_SUMMARY_BYTES as u64)
+        {
+            return Err(("error", "远端摘要体积超过上限".to_owned()));
+        }
+        let mut bytes = Vec::new();
+        let mut resp = resp;
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            if bytes.len().saturating_add(chunk.len()) > MAX_SUMMARY_BYTES {
+                return Err(("error", "远端摘要体积超过上限".to_owned()));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+
+    async fn fetch_peer_health_version(base: &str, token: &str) -> (bool, Option<String>) {
+        let Some(val) =
+            fetch_peer_json_raw(base, token, "/api/remote/health", Duration::from_secs(5)).await
+        else {
+            return (false, None);
+        };
+        let ver = val
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToOwned::to_owned);
+        (true, ver)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn pull_peer_summary(&self, peer: &SessionPeerEntry) -> bool {
+        let device = peer.device.trim();
+        if device.is_empty()
+            || device.eq_ignore_ascii_case("local")
+            || device.eq_ignore_ascii_case("all")
+        {
+            return false;
+        }
+        let prev = self
+            .summary_states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(device)
+            .cloned()
+            .unwrap_or_default();
+        let Some(base) = self.resolve_peer_base_url(peer) else {
+            self.set_summary_state(
+                device,
+                PeerSummarySyncState {
+                    status: "unreachable",
+                    error: Some("SSH 隧道尚未就绪".to_owned()),
+                    ..prev
+                },
+            );
+            return false;
+        };
+        let ((health_ok, health_ver), summary_res) = tokio::join!(
+            Self::fetch_peer_health_version(&base, &peer.token),
+            Self::fetch_peer_summary_bytes(&base, &peer.token),
+        );
+        let base_state = PeerSummarySyncState {
+            remote_version: if health_ok {
+                health_ver
+            } else {
+                prev.remote_version
+            },
+            health_checked: health_ok || prev.health_checked,
+            ..prev
+        };
+        let bytes = match summary_res {
+            Ok(bytes) => bytes,
+            Err((status, msg)) => {
+                self.set_summary_state(
+                    device,
+                    PeerSummarySyncState {
+                        status,
+                        error: Some(msg),
+                        ..base_state
+                    },
+                );
+                return false;
+            }
+        };
+
+        let usage = self.usage.clone();
+        let data_dir = self.data_dir.clone();
+        let device_owned = device.to_owned();
+        let commit = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
+            let summary = crate::sync::decode_summary(&bytes)?;
+            let cache = usage
+                .query()
+                .peer_cache()
+                .ok_or_else(|| anyhow::anyhow!("peer_cache_unavailable"))?;
+            cache.upsert_remote_peer(&data_dir, &device_owned, summary)
+        })
+        .await;
+
+        match commit {
+            Ok(Ok(changed)) => {
+                self.set_summary_state(
+                    device,
+                    PeerSummarySyncState {
+                        status: "ok",
+                        synced_at: Some(Utc::now().to_rfc3339()),
+                        error: None,
+                        ..base_state
+                    },
+                );
+                changed
+            }
+            Ok(Err(err)) => {
+                self.set_summary_state(
+                    device,
+                    PeerSummarySyncState {
+                        status: "error",
+                        error: Some(format!("摘要校验或写入失败：{err}")),
+                        ..base_state
+                    },
+                );
+                false
+            }
+            Err(_) => {
+                self.set_summary_state(
+                    device,
+                    PeerSummarySyncState {
+                        status: "error",
+                        error: Some("摘要处理任务中断".to_owned()),
+                        ..base_state
+                    },
+                );
+                false
+            }
+        }
+    }
+
+    pub(crate) async fn sync_peer_summary_by_name(&self, device: &str) -> Result<bool, String> {
+        if self.usage.is_legacy() {
+            return Err("read_only".to_owned());
+        }
+        let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+        let peer = app
+            .sync
+            .session_peers
+            .into_iter()
+            .find(|p| p.device == device.trim())
+            .ok_or_else(|| "peer_not_configured".to_owned())?;
+        let changed = self.pull_peer_summary(&peer).await;
+        if changed {
+            self.usage.sync_updated();
+        }
+        Ok(changed)
+    }
+
+    pub(crate) async fn sync_all_peer_summaries(&self) -> bool {
+        if self.usage.is_legacy() {
+            return false;
+        }
+        self.prune_removed_remote_summaries();
+        let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+        let peers = app.sync.session_peers;
+        if peers.is_empty() {
+            return false;
+        }
+        let results =
+            futures_util::future::join_all(peers.iter().map(|peer| self.pull_peer_summary(peer)))
+                .await;
+        let any_changed = results.into_iter().any(|c| c);
+        if any_changed {
+            self.usage.sync_updated();
+        }
+        any_changed
+    }
+
+    pub(crate) async fn run_summary_sync(self: Arc<Self>) {
+        // Give SSH tunnels a brief moment to establish on startup.
+        tokio::select! {
+            () = self.shutdown.cancelled() => return,
+            () = tokio::time::sleep(Duration::from_millis(2500)) => {},
+            () = self.summary_wake.notified() => {},
+        }
+        self.sync_all_peer_summaries().await;
+
+        // If any tunnel peer was still connecting on cold boot, retry once shortly after.
+        let has_unreachable_tunnel = {
+            let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+            let states = self
+                .summary_states
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            app.sync.session_peers.iter().any(|p| {
+                p.ssh_tunnel.is_some()
+                    && states
+                        .get(&p.device)
+                        .is_none_or(|s| s.status == "unreachable")
+            })
+        };
+        if has_unreachable_tunnel {
+            tokio::select! {
+                () = self.shutdown.cancelled() => return,
+                () = tokio::time::sleep(Duration::from_secs(5)) => {},
+                () = self.summary_wake.notified() => {},
+            }
+            self.sync_all_peer_summaries().await;
+        }
+
+        let mut clock = tokio::time::interval(SUMMARY_POLL_INTERVAL);
+        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        clock.tick().await;
+        loop {
+            tokio::select! {
+                () = self.shutdown.cancelled() => break,
+                _ = clock.tick() => {
+                    self.sync_all_peer_summaries().await;
+                }
+                () = self.summary_wake.notified() => {
+                    tokio::select! {
+                        () = self.shutdown.cancelled() => break,
+                        () = tokio::time::sleep(Duration::from_millis(150)) => {},
+                    }
+                    self.sync_all_peer_summaries().await;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1024,7 +1458,15 @@ mod tests {
             .await?;
         assert_eq!(r_post.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
 
-        // Valid token -> 200 on health, sessions, extensions, quota, quota/samples
+        // Valid token -> 200 on health, summary, sessions, extensions, quota, quota/samples
+        let r_summary = client
+            .get(format!("{base}/api/remote/summary"))
+            .header(TOKEN_HEADER, &token)
+            .send()
+            .await?;
+        assert_eq!(r_summary.status(), reqwest::StatusCode::OK);
+        let summary_bytes = r_summary.bytes().await?;
+        assert!(crate::sync::decode_summary(&summary_bytes).is_ok());
         let r_ok = client
             .get(format!("{base}/api/remote/sessions"))
             .header(TOKEN_HEADER, &token)
@@ -1070,6 +1512,106 @@ mod tests {
         assert_eq!(node.status_json()["running"], false);
 
         shutdown.cancel();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pulling_remote_peer_summary_surfaces_device_in_overview_without_directory_sync()
+    -> anyhow::Result<()> {
+        let remote_dir = tempfile::tempdir()?;
+        let remote_usage = test_usage(remote_dir.path())?;
+        let remote_quota = QuotaService::new(remote_usage.clone());
+        let remote_shutdown = CancellationToken::new();
+        let remote_node =
+            RemoteNodeService::new(remote_usage, remote_quota, remote_shutdown.clone());
+
+        AppSettings::update_in_dir(remote_dir.path(), |app| {
+            app.sync.session_node.enabled = true;
+            app.sync.session_node.allow_remote_read = true;
+            app.sync.session_node.bind_host = "127.0.0.1".into();
+            app.sync.session_node.port = 0;
+            Ok(())
+        })?;
+        let token = remote_node.rotate_token().await.unwrap();
+        let remote_url = remote_node.status_json()["listenUrl"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let local_dir = tempfile::tempdir()?;
+        let local_usage = test_usage(local_dir.path())?;
+        let local_quota = QuotaService::new(local_usage.clone());
+        let local_shutdown = CancellationToken::new();
+        let local_node =
+            RemoteNodeService::new(local_usage.clone(), local_quota, local_shutdown.clone());
+
+        // Directory sync stays OFF; configure only a session_peers entry like an SSH-connected device.
+        AppSettings::update_in_dir(local_dir.path(), |app| {
+            app.sync.enabled = false;
+            app.sync.session_peers = vec![SessionPeerEntry {
+                device: "xiaoxin".into(),
+                base_url: remote_url,
+                token,
+                ssh_tunnel: None,
+                ssh_target: None,
+            }];
+            Ok(())
+        })?;
+
+        assert!(local_node.sync_all_peer_summaries().await);
+        let status = local_node.status_json();
+        assert_eq!(status["peers"][0]["summary"]["status"], "ok");
+        assert_eq!(
+            status["peers"][0]["remoteVersion"],
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(status["peers"][0]["updateAvailable"], false);
+        assert_eq!(status["outdatedPeerCount"], 0);
+
+        // Verify outdated detection helper for older semver and legacy (no-version) remote nodes.
+        let older = PeerSummarySyncState {
+            status: "ok",
+            synced_at: None,
+            error: None,
+            remote_version: Some("2.8.0".to_owned()),
+            health_checked: true,
+        };
+        assert!(older.update_available("2.8.9"));
+        assert!(!older.update_available("2.8.0"));
+        let legacy_no_ver = PeerSummarySyncState {
+            status: "upgrade_required",
+            synced_at: None,
+            error: None,
+            remote_version: None,
+            health_checked: true,
+        };
+        assert!(legacy_no_ver.update_available("2.8.9"));
+
+        // Local Overview/Insights device list must now include "xiaoxin".
+        let devices = local_usage.query().devices();
+        assert!(
+            devices
+                .iter()
+                .any(|d| d.get("label").and_then(Value::as_str) == Some("xiaoxin")),
+            "expected xiaoxin in devices list: {devices:?}"
+        );
+
+        // Removing the remote peer and pruning must remove it from devices list too.
+        AppSettings::update_in_dir(local_dir.path(), |app| {
+            app.sync.session_peers.clear();
+            Ok(())
+        })?;
+        assert!(local_node.prune_removed_remote_summaries());
+        let devices_after = local_usage.query().devices();
+        assert!(
+            !devices_after
+                .iter()
+                .any(|d| d.get("label").and_then(Value::as_str) == Some("xiaoxin")),
+            "expected xiaoxin removed from devices list: {devices_after:?}"
+        );
+
+        local_shutdown.cancel();
+        remote_shutdown.cancel();
         Ok(())
     }
 }

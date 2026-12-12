@@ -612,6 +612,7 @@ pub(super) async fn refresh(State(state): State<Arc<super::routes::AppState>>) -
         .cmd_tx
         .as_ref()
         .is_some_and(|tx| tx.send(WorkerCommand::Refresh).is_ok());
+    state.remote_node.wake_summary_sync();
     Json(json!({ "ok": true, "queued": queued }))
 }
 

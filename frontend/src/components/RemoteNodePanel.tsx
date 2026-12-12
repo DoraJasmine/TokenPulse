@@ -5,6 +5,7 @@ import {
   IconCheck,
   IconChevronDown,
   IconClose,
+  IconDownload,
   IconEdit,
   IconMonitor,
   IconPlus,
@@ -81,14 +82,23 @@ function parsePairCode(raw: string):
   }
 }
 
-interface TunnelStatusSnapshot {
+interface SshTargetConfig {
   host: string;
   port: number;
   user: string;
   identityFile: string;
   remotePort: number;
+}
+
+interface TunnelStatusSnapshot extends SshTargetConfig {
   running: boolean;
   localUrl: string | null;
+  error: string | null;
+}
+
+interface PeerSummarySyncStatus {
+  status: "idle" | "ok" | "upgrade_required" | "unreachable" | "error";
+  syncedAt: string | null;
   error: string | null;
 }
 
@@ -98,6 +108,10 @@ interface RemotePeerInfo {
   hasToken: boolean;
   mode?: "direct" | "tunnel";
   tunnel?: TunnelStatusSnapshot | null;
+  sshTarget?: SshTargetConfig | null;
+  remoteVersion?: string | null;
+  updateAvailable?: boolean;
+  summary?: PeerSummarySyncStatus | null;
 }
 
 interface RemoteNodeStatus {
@@ -111,6 +125,8 @@ interface RemoteNodeStatus {
   advertiseUrl: string;
   hasToken: boolean;
   error: string | null;
+  localVersion?: string;
+  outdatedPeerCount?: number;
   peers: RemotePeerInfo[];
 }
 
@@ -148,6 +164,7 @@ function inferListenMode(host: string): ListenMode {
 }
 
 function serializePeerKeep(p: RemotePeerInfo) {
+  const sshTarget = p.sshTarget ?? p.tunnel ?? null;
   return {
     device: p.device,
     baseUrl: p.baseUrl,
@@ -162,18 +179,40 @@ function serializePeerKeep(p: RemotePeerInfo) {
           },
         }
       : {}),
+    ...(sshTarget
+      ? {
+          sshTarget: {
+            host: sshTarget.host,
+            port: sshTarget.port,
+            user: sshTarget.user,
+            identityFile: sshTarget.identityFile,
+            remotePort: sshTarget.remotePort,
+          },
+        }
+      : {}),
   };
+}
+
+function extractHostFromUrl(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    return parsed.hostname || "";
+  } catch {
+    return "";
+  }
 }
 
 export function RemoteNodePanel({
   readOnly,
   deviceName,
   onPeersCountChange,
+  onOutdatedCountChange,
   onChanged,
 }: {
   readOnly: boolean;
   deviceName?: string;
   onPeersCountChange?: (count: number) => void;
+  onOutdatedCountChange?: (count: number) => void;
   onChanged?: () => void;
 }) {
   const [status, setStatus] = useState<RemoteNodeStatus | null>(null);
@@ -228,9 +267,14 @@ export function RemoteNodePanel({
   const [keySetupFeedback, setKeySetupFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const sshPasswordInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Per-peer probe & delete confirm
+  // Per-peer probe, batch upgrade queue & delete confirm
   const [peerProbes, setPeerProbes] = useState<Record<string, ProbeState>>({});
   const [confirmRemoveDevice, setConfirmRemoveDevice] = useState<string | null>(null);
+  const [upgradeQueue, setUpgradeQueue] = useState<RemotePeerInfo[]>([]);
+  const upgradeQueueRef = useRef<RemotePeerInfo[]>([]);
+  useEffect(() => {
+    upgradeQueueRef.current = upgradeQueue;
+  }, [upgradeQueue]);
 
   const syncFromStatus = useCallback(
     (res: RemoteNodeStatus) => {
@@ -242,8 +286,13 @@ export function RemoteNodePanel({
       setPortInput(String(res.port > 0 ? res.port : 3849));
       setAdvertiseUrl(res.advertiseUrl || "");
       onPeersCountChange?.(res.peers.length);
+      const outdated =
+        typeof res.outdatedPeerCount === "number"
+          ? res.outdatedPeerCount
+          : res.peers.filter((p) => Boolean(p.updateAvailable)).length;
+      onOutdatedCountChange?.(outdated);
     },
-    [onPeersCountChange],
+    [onPeersCountChange, onOutdatedCountChange],
   );
 
   const load = useCallback(
@@ -269,6 +318,79 @@ export function RemoteNodePanel({
     return () => controller.abort();
   }, [load]);
 
+  const launchPeerUpgrade = useCallback(async (peer: RemotePeerInfo) => {
+    const target = peer.sshTarget ?? peer.tunnel;
+    const isTunnel = peer.mode === "tunnel" || Boolean(peer.tunnel);
+    setEditingDevice(null);
+    setComposerMode("ssh");
+    setSshDevice(peer.device);
+    setSshAuthType("key");
+    setSshPassword("");
+    setSshNetworkMode(isTunnel ? "tunnel" : "direct");
+    setSshForceReinstall(true);
+    setFormError(null);
+    setKeySetupFeedback(null);
+    setShowProvisionLogs(false);
+    setConfirmRemoveDevice(null);
+    setComposerOpen(true);
+
+    if (!target || !target.host.trim()) {
+      // Manually paired peer without saved SSH metadata: prefill composer and let user provide SSH user/host.
+      setSshHost(extractHostFromUrl(peer.baseUrl));
+      setSshPort("22");
+      setSshUser("");
+      setSshIdentityFile("");
+      setSshRemotePort("3849");
+      setSshDirectUrl(isTunnel ? "" : peer.baseUrl);
+      setShowSshAdvanced(!isTunnel);
+      setProvisionJob(null);
+      setNotice({
+        kind: "ok",
+        text: `设备「${peer.device}」由手动/配对码添加，请补充 SSH 主机与用户名后点击「开始连接并自动部署」即可升级其远端服务`,
+      });
+      return;
+    }
+
+    setSshHost(target.host);
+    setSshPort(String(target.port || 22));
+    setSshUser(target.user || "");
+    setSshIdentityFile(target.identityFile || "");
+    setSshRemotePort(String(target.remotePort || 3849));
+    setSshDirectUrl(isTunnel ? "" : peer.baseUrl);
+
+    setBusy(true);
+    setNotice(null);
+    try {
+      const initial = await fetchJson<ProvisionJobState>("/api/remote-node/provision", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          device: peer.device,
+          sshHost: target.host,
+          sshPort: target.port || 22,
+          sshUser: target.user || "",
+          identityFile: target.identityFile || "",
+          sshPassword: null,
+          installSshKey: false,
+          mode: isTunnel ? "tunnel" : "direct",
+          remotePort: target.remotePort || 3849,
+          webPort: 3848,
+          directUrl: isTunnel ? "" : peer.baseUrl,
+          localPackagePath: "",
+          forceReinstall: true,
+        }),
+      });
+      setProvisionJob(initial);
+    } catch (err: unknown) {
+      setUpgradeQueue([]);
+      setFormError(
+        `启动远端升级失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
   // Poll provision status while a deployment job is active
   useEffect(() => {
     if (!provisionJob?.running) return;
@@ -282,10 +404,25 @@ export function RemoteNodePanel({
             load();
             if (next.ok) {
               onChanged?.();
+              const remaining = upgradeQueueRef.current;
+              if (remaining.length > 0) {
+                const [nextPeer, ...rest] = remaining;
+                setUpgradeQueue(rest);
+                if (nextPeer) {
+                  setNotice({
+                    kind: "ok",
+                    text: `「${next.device}」已更新完成，正在继续更新下一台设备「${nextPeer.device}」…`,
+                  });
+                  void launchPeerUpgrade(nextPeer);
+                  return;
+                }
+              }
               setNotice({
                 kind: "ok",
-                text: `远程设备「${next.device}」已自动安装、启动并完成配对`,
+                text: `远程设备「${next.device}」已自动安装/更新、启动并完成配对`,
               });
+            } else {
+              setUpgradeQueue([]);
             }
           }
         })
@@ -297,7 +434,7 @@ export function RemoteNodePanel({
       active = false;
       window.clearInterval(timer);
     };
-  }, [provisionJob?.running, load, onChanged]);
+  }, [provisionJob?.running, load, onChanged, launchPeerUpgrade]);
 
   const resetComposer = () => {
     if (provisionJob?.running) return;
@@ -371,26 +508,65 @@ export function RemoteNodePanel({
     }
   };
 
-  const handleProbePeer = useCallback(async (device: string) => {
-    setPeerProbes((prev) => ({ ...prev, [device]: { state: "testing" } }));
-    try {
-      const res = await fetchJson<{ total?: number }>(
-        `/api/remote-node/peer/${encodeURIComponent(device)}/sessions?limit=1`,
-      );
-      setPeerProbes((prev) => ({
-        ...prev,
-        [device]: { state: "ok", text: `已连通 · 共 ${res.total ?? 0} 个会话` },
-      }));
-    } catch (err: unknown) {
-      setPeerProbes((prev) => ({
-        ...prev,
-        [device]: {
-          state: "error",
-          text: err instanceof Error ? err.message : "连接失败",
-        },
-      }));
+  const handleProbePeer = useCallback(
+    async (device: string) => {
+      setPeerProbes((prev) => ({ ...prev, [device]: { state: "testing" } }));
+      try {
+        const res = await fetchJson<{ total?: number }>(
+          `/api/remote-node/peer/${encodeURIComponent(device)}/sessions?limit=1`,
+        );
+        let summarySuffix = "";
+        try {
+          const synced = await fetchJson<RemoteNodeStatus>("/api/remote-node/sync", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ device }),
+          });
+          syncFromStatus(synced);
+          const peerInfo = synced.peers.find((item) => item.device === device);
+          if (peerInfo?.summary?.status === "ok") {
+            summarySuffix = " · 总览用量已同步";
+            onChanged?.();
+          } else if (peerInfo?.summary?.status === "upgrade_required") {
+            summarySuffix = " · 远端需升级以同步总览";
+          }
+        } catch {
+          // Best-effort summary sync; session connectivity already succeeded.
+        }
+        setPeerProbes((prev) => ({
+          ...prev,
+          [device]: {
+            state: "ok",
+            text: `已连通 · 共 ${res.total ?? 0} 个会话${summarySuffix}`,
+          },
+        }));
+      } catch (err: unknown) {
+        setPeerProbes((prev) => ({
+          ...prev,
+          [device]: {
+            state: "error",
+            text: err instanceof Error ? err.message : "连接失败",
+          },
+        }));
+      }
+    },
+    [onChanged, syncFromStatus],
+  );
+
+  const handleUpgradePeer = async (peer: RemotePeerInfo) => {
+    if (isDeploying || busy) return;
+    setUpgradeQueue([]);
+    await launchPeerUpgrade(peer);
+  };
+
+  const handleUpgradeAllOutdated = async (peersToUpgrade: RemotePeerInfo[]) => {
+    if (isDeploying || busy || peersToUpgrade.length === 0) return;
+    const [first, ...rest] = peersToUpgrade;
+    setUpgradeQueue(rest);
+    if (first) {
+      await launchPeerUpgrade(first);
     }
-  }, []);
+  };
 
   const handleStartProvision = async () => {
     setFormError(null);
@@ -752,6 +928,9 @@ export function RemoteNodePanel({
     "h-9 w-full rounded-md border border-border/80 bg-background px-3 text-xs text-foreground outline-none transition-colors focus:border-primary disabled:opacity-50";
 
   const peers = status?.peers ?? [];
+  const localVersion = status?.localVersion ?? "";
+  const outdatedPeers = peers.filter((p) => Boolean(p.updateAvailable));
+  const sshUpgradableOutdated = outdatedPeers.filter((p) => Boolean(p.sshTarget ?? p.tunnel));
   const normalizedPreview =
     peerUrl.trim() && !peerUrl.trim().startsWith("ssh-tunnel://")
       ? normalizePeerUrl(peerUrl)
@@ -800,8 +979,9 @@ export function RemoteNodePanel({
               </span>
             </div>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              支持通过 <strong>SSH 一键自动安装并连接</strong>（无需提前登录远端手动安装），即可在本机直接查看其
-              <span className="font-medium text-foreground">实时额度</span>、
+              支持通过 <strong>SSH 一键自动安装并连接</strong>（无需提前登录远端手动安装），连接后将自动把远端设备汇入
+              <span className="font-medium text-foreground">总览与洞察</span>，并实时查看其
+              <span className="font-medium text-foreground">额度</span>、
               <span className="font-medium text-foreground">只读会话详情</span>与
               <span className="font-medium text-foreground"> MCP / Skills</span>。
             </p>
@@ -818,6 +998,36 @@ export function RemoteNodePanel({
             </button>
           ) : null}
         </div>
+
+        {/* Version mismatch banner when local app is newer than connected remote peers */}
+        {!readOnly && outdatedPeers.length > 0 && !isDeploying ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-xs">
+            <div className="space-y-0.5">
+              <div className="font-medium text-warning">
+                检测到 {outdatedPeers.length} 台远程设备服务版本低于本机
+                {localVersion ? `（v${localVersion}）` : ""}
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                本机软件更新后，同步更新远端服务可确保总览汇总、额度与新功能完整生效。
+              </p>
+            </div>
+            {sshUpgradableOutdated.length > 0 ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleUpgradeAllOutdated(sshUpgradableOutdated)}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground shadow-sm hover:opacity-90 disabled:opacity-45"
+              >
+                <IconDownload size={13} />
+                <span>
+                  {sshUpgradableOutdated.length === 1
+                    ? `更新 ${sshUpgradableOutdated[0]!.device}${localVersion ? ` 至 v${localVersion}` : ""}`
+                    : `一键更新全部远端 (${sshUpgradableOutdated.length})`}
+                </span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         {/* Guided Add / Edit Form */}
         {composerOpen && !readOnly ? (
@@ -1611,6 +1821,33 @@ export function RemoteNodePanel({
                             未配置令牌
                           </span>
                         )}
+                        {p.updateAvailable ? (
+                          <span className="rounded bg-warning/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-warning">
+                            {p.remoteVersion
+                              ? `v${p.remoteVersion}${localVersion ? ` → v${localVersion}` : " 可更新"}`
+                              : `旧版${localVersion ? ` → v${localVersion}` : " 需更新"}`}
+                          </span>
+                        ) : p.remoteVersion ? (
+                          <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
+                            v{p.remoteVersion}
+                          </span>
+                        ) : null}
+                        {p.summary?.status === "ok" ? (
+                          <span
+                            title={
+                              p.summary.syncedAt
+                                ? `最近同步时间：${new Date(p.summary.syncedAt).toLocaleString()}`
+                                : undefined
+                            }
+                            className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary"
+                          >
+                            总览用量已汇总
+                          </span>
+                        ) : p.summary?.status === "upgrade_required" ? (
+                          <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                            需更新远端以同步总览
+                          </span>
+                        ) : null}
                         {probe ? (
                           <span
                             className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
@@ -1639,10 +1876,45 @@ export function RemoteNodePanel({
                           隧道提示：{tunnel.error}
                         </div>
                       ) : null}
+                      {p.summary?.status === "upgrade_required" && p.summary.error ? (
+                        <div className="mt-0.5 text-[11px] text-warning">
+                          {p.summary.error}
+                        </div>
+                      ) : p.summary?.status === "error" && p.summary.error ? (
+                        <div className="mt-0.5 text-[11px] text-destructive">
+                          用量同步提示：{p.summary.error}
+                        </div>
+                      ) : null}
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {!readOnly ? (
+                      <button
+                        type="button"
+                        disabled={busy || isDeploying}
+                        onClick={() => void handleUpgradePeer(p)}
+                        title={
+                          p.sshTarget ?? p.tunnel
+                            ? "通过 SSH 推送本机版本安装包并无缝重启远端服务"
+                            : "通过 SSH 部署并升级此远端设备的 TokenPulse 服务"
+                        }
+                        className={
+                          p.updateAvailable
+                            ? "inline-flex h-7 items-center gap-1 rounded-md bg-primary px-2.5 text-[11px] font-medium text-primary-foreground shadow-sm hover:opacity-90 disabled:opacity-45"
+                            : "inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-secondary disabled:opacity-45"
+                        }
+                      >
+                        <IconDownload size={11} />
+                        <span>
+                          {p.updateAvailable
+                            ? localVersion
+                              ? `更新至 v${localVersion}`
+                              : "更新远端"
+                            : "更新远端"}
+                        </span>
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       disabled={busy || probe?.state === "testing"}

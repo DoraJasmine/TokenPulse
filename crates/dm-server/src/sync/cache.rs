@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
@@ -15,6 +16,7 @@ use super::summary::Summary;
 
 const CACHE_DIR: &str = "remote-cache";
 const CACHE_FILE: &str = "peers-v7.json";
+const REMOTE_CACHE_FILE: &str = "remote-peers-v7.json";
 
 #[derive(Deserialize, Serialize)]
 struct SavedPeers {
@@ -26,8 +28,25 @@ struct SavedPeers {
     peers: Arc<[Summary]>,
 }
 
+#[derive(Deserialize, Serialize)]
+struct SavedRemotePeers {
+    #[serde(default)]
+    saved_at: Option<String>,
+    #[serde(default)]
+    peer_count: Option<usize>,
+    peers: BTreeMap<String, Summary>,
+}
+
+struct MergedSnapshot {
+    key: String,
+    generation: u64,
+    peers: Arc<[Summary]>,
+}
+
 pub(crate) struct Cache {
     state: RwLock<Option<SavedPeers>>,
+    remote: RwLock<BTreeMap<String, Summary>>,
+    merged: RwLock<Option<MergedSnapshot>>,
     generation: AtomicU64,
 }
 
@@ -35,6 +54,8 @@ impl Default for Cache {
     fn default() -> Self {
         Self {
             state: RwLock::new(None),
+            remote: RwLock::new(BTreeMap::new()),
+            merged: RwLock::new(None),
             generation: AtomicU64::new(1),
         }
     }
@@ -84,6 +105,26 @@ pub(crate) fn peer_id(summary: &Summary) -> String {
     format!("peer:{}", hex::encode(&digest.finalize()[..16]))
 }
 
+fn snapshot_key(settings: &SyncSettings) -> String {
+    let mut digest = Sha256::new();
+    digest.update([u8::from(settings.enabled)]);
+    digest.update(connection_key(settings).as_bytes());
+    digest.update([0]);
+    let mut devices: Vec<&str> = settings
+        .session_peers
+        .iter()
+        .map(|p| p.device.trim())
+        .filter(|d| !d.is_empty())
+        .collect();
+    devices.sort_unstable();
+    devices.dedup();
+    for device in devices {
+        digest.update(device.as_bytes());
+        digest.update([0]);
+    }
+    hex::encode(digest.finalize())
+}
+
 impl Cache {
     pub(crate) fn open(data_dir: &Path) -> Self {
         let state = File::open(data_dir.join(CACHE_DIR).join(CACHE_FILE))
@@ -107,8 +148,31 @@ impl Cache {
                 }
                 Some(saved)
             });
+        let remote = File::open(data_dir.join(CACHE_DIR).join(REMOTE_CACHE_FILE))
+            .ok()
+            .and_then(|file| {
+                if file.metadata().ok()?.len() > 128 * 1024 * 1024 {
+                    return None;
+                }
+                let saved: SavedRemotePeers = serde_json::from_reader(BufReader::new(file)).ok()?;
+                if saved
+                    .peer_count
+                    .is_some_and(|count| count != saved.peers.len())
+                {
+                    return None;
+                }
+                for peer in saved.peers.values() {
+                    if peer.validate().is_err() {
+                        return None;
+                    }
+                }
+                Some(saved.peers)
+            })
+            .unwrap_or_default();
         Self {
             state: RwLock::new(state),
+            remote: RwLock::new(remote),
+            merged: RwLock::new(None),
             generation: AtomicU64::new(1),
         }
     }
@@ -117,7 +181,7 @@ impl Cache {
         self.generation.load(Ordering::Acquire)
     }
 
-    pub(crate) fn snapshot(&self, settings: &SyncSettings) -> Arc<[Summary]> {
+    pub(crate) fn directory_snapshot(&self, settings: &SyncSettings) -> Arc<[Summary]> {
         if !settings.enabled {
             return Arc::default();
         }
@@ -129,6 +193,74 @@ impl Cache {
             Some(state) if state.connection == connection_key(settings) => Arc::clone(&state.peers),
             _ => Arc::default(),
         }
+    }
+
+    pub(crate) fn snapshot(&self, settings: &SyncSettings) -> Arc<[Summary]> {
+        let key = snapshot_key(settings);
+        let generation = self.generation();
+        {
+            let cached = self
+                .merged
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = cached.as_ref() {
+                if entry.generation == generation && entry.key == key {
+                    return Arc::clone(&entry.peers);
+                }
+            }
+        }
+
+        let dir_peers = self.directory_snapshot(settings);
+        let active_remote: BTreeSet<&str> = settings
+            .session_peers
+            .iter()
+            .map(|p| p.device.trim())
+            .filter(|d| !d.is_empty())
+            .collect();
+        let remote_guard = self
+            .remote
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active_remote_summaries: Vec<&Summary> = remote_guard
+            .iter()
+            .filter(|(name, _)| active_remote.contains(name.as_str()))
+            .map(|(_, summary)| summary)
+            .collect();
+
+        let merged: Arc<[Summary]> = if active_remote_summaries.is_empty() {
+            dir_peers
+        } else if dir_peers.is_empty() {
+            active_remote_summaries.into_iter().cloned().collect()
+        } else {
+            let mut combined: Vec<Summary> = dir_peers.iter().cloned().collect();
+            for remote in active_remote_summaries {
+                let duplicate_idx = combined.iter().position(|existing| {
+                    existing.device == remote.device
+                        || (existing.device_id.is_some() && existing.device_id == remote.device_id)
+                });
+                match duplicate_idx {
+                    Some(idx) => {
+                        if combined[idx].generated_at() <= remote.generated_at() {
+                            combined[idx] = remote.clone();
+                        }
+                    }
+                    None => combined.push(remote.clone()),
+                }
+            }
+            combined.into()
+        };
+        drop(remote_guard);
+
+        let mut cached = self
+            .merged
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *cached = Some(MergedSnapshot {
+            key,
+            generation,
+            peers: Arc::clone(&merged),
+        });
+        merged
     }
 
     pub(super) fn publish(
@@ -153,8 +285,84 @@ impl Cache {
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(next);
+        *self
+            .merged
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.generation.fetch_add(1, Ordering::AcqRel);
         Ok(())
+    }
+
+    pub(crate) fn upsert_remote_peer(
+        &self,
+        data_dir: &Path,
+        device: &str,
+        mut summary: Summary,
+    ) -> Result<bool> {
+        let device = device.trim();
+        if device.is_empty() {
+            anyhow::bail!("blank remote device name");
+        }
+        device.clone_into(&mut summary.device);
+        summary.validate()?;
+        let new_hash = summary.content_hash();
+
+        let mut guard = self
+            .remote
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = guard.get(device) {
+            if existing.content_hash() == new_hash {
+                return Ok(false);
+            }
+        }
+        let mut next_map = guard.clone();
+        next_map.insert(device.to_owned(), summary);
+        let saved = SavedRemotePeers {
+            saved_at: Some(Utc::now().to_rfc3339()),
+            peer_count: Some(next_map.len()),
+            peers: next_map.clone(),
+        };
+        atomic_json(&data_dir.join(CACHE_DIR).join(REMOTE_CACHE_FILE), &saved)?;
+        *guard = next_map;
+        drop(guard);
+        *self
+            .merged
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        Ok(true)
+    }
+
+    pub(crate) fn retain_remote_peers(
+        &self,
+        data_dir: &Path,
+        active_devices: &BTreeSet<String>,
+    ) -> Result<bool> {
+        let mut guard = self
+            .remote
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = guard.len();
+        let mut next_map = guard.clone();
+        next_map.retain(|name, _| active_devices.contains(name));
+        if next_map.len() == before {
+            return Ok(false);
+        }
+        let saved = SavedRemotePeers {
+            saved_at: Some(Utc::now().to_rfc3339()),
+            peer_count: Some(next_map.len()),
+            peers: next_map.clone(),
+        };
+        atomic_json(&data_dir.join(CACHE_DIR).join(REMOTE_CACHE_FILE), &saved)?;
+        *guard = next_map;
+        drop(guard);
+        *self
+            .merged
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        Ok(true)
     }
 }
 
@@ -238,6 +446,76 @@ mod tests {
         });
         fs::write(&cache_path, serde_json::to_vec(&invalid_peer)?)?;
         assert!(Cache::open(dir.path()).snapshot(&sync).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn remote_peers_merge_without_directory_sync_and_survive_publish() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut sync = test_sync(dir.path(), false);
+        sync.session_peers
+            .push(crate::app_settings::SessionPeerEntry {
+                device: "xiaoxin".to_owned(),
+                base_url: "ssh-tunnel://192.168.3.175:22".to_owned(),
+                token: "tok".to_owned(),
+                ssh_tunnel: None,
+                ssh_target: None,
+            });
+        save_sync(dir.path(), &sync)?;
+
+        let cache = Cache::open(dir.path());
+        let remote_peer: Summary = serde_json::from_value(serde_json::json!({
+            "version": 7,
+            "device": "remote-hostname",
+            "deviceId": "remote-id-1",
+            "generatedAt": "2026-12-12T10:00:00Z",
+            "days": {"2026-12-12": {"codex": {"gpt-5": {"i": 100, "req": 2}}}}
+        }))?;
+        // Upsert normalizes device label to configured peer name ("xiaoxin") and works with sync.enabled = false.
+        assert!(cache.upsert_remote_peer(dir.path(), "xiaoxin", remote_peer.clone())?);
+        let snap = cache.snapshot(&sync);
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].device, "xiaoxin");
+
+        // Identical content with newer timestamp does not bump generation.
+        let g_before = cache.generation();
+        let mut same_content: Summary = serde_json::from_value(serde_json::json!({
+            "version": 7,
+            "device": "remote-hostname",
+            "deviceId": "remote-id-1",
+            "generatedAt": "2026-12-12T10:05:00Z",
+            "days": {"2026-12-12": {"codex": {"gpt-5": {"i": 100, "req": 2}}}}
+        }))?;
+        same_content.device = "xiaoxin".to_owned();
+        assert!(!cache.upsert_remote_peer(dir.path(), "xiaoxin", same_content)?);
+        assert_eq!(cache.generation(), g_before);
+
+        // Enabling directory sync & publishing another peer preserves remote peer too.
+        sync.enabled = true;
+        save_sync(dir.path(), &sync)?;
+        let dir_peer: Summary = serde_json::from_value(serde_json::json!({
+            "version": 7,
+            "device": "wsl",
+            "deviceId": "wsl-id-1",
+            "generatedAt": "2026-12-12T09:00:00Z",
+            "days": {"2026-12-12": {"claude": {"claude-sonnet-4-6": {"i": 50, "req": 1}}}}
+        }))?;
+        cache.publish(dir.path(), &sync, vec![dir_peer])?;
+        assert_eq!(cache.directory_snapshot(&sync).len(), 1);
+        let merged = cache.snapshot(&sync);
+        assert_eq!(merged.len(), 2);
+        assert!(merged.iter().any(|p| p.device == "wsl"));
+        assert!(merged.iter().any(|p| p.device == "xiaoxin"));
+
+        // Reopening from disk preserves both caches.
+        let reopened = Cache::open(dir.path());
+        assert_eq!(reopened.snapshot(&sync).len(), 2);
+
+        // Removing remote peer prunes cache cleanly.
+        assert!(reopened.retain_remote_peers(dir.path(), &BTreeSet::new())?);
+        sync.session_peers.clear();
+        assert_eq!(reopened.snapshot(&sync).len(), 1);
+        assert_eq!(reopened.snapshot(&sync)[0].device, "wsl");
         Ok(())
     }
 }

@@ -1491,7 +1491,8 @@ mkdir -p "$TMP/out" "$HOME/.local/bin"
 tar -xzf - -C "$TMP/out"
 BIN="$(find "$TMP/out" -maxdepth 3 -type f -name tokenpulse | head -n 1)"
 [ -n "$BIN" ] && [ -f "$BIN" ] || { echo "tokenpulse binary missing in tarball" >&2; exit 1; }
-install -m 0755 "$BIN" "$HOME/.local/bin/tokenpulse"
+install -m 0755 "$BIN" "$HOME/.local/bin/.tokenpulse.new.$$"
+mv -f "$HOME/.local/bin/.tokenpulse.new.$$" "$HOME/.local/bin/tokenpulse"
 ln -sf tokenpulse "$HOME/.local/bin/doramonitor"
 "$HOME/.local/bin/tokenpulse" --version
 "#;
@@ -1525,7 +1526,8 @@ else
 fi
 BIN="$TMP/out/usr/bin/tokenpulse"
 [ -f "$BIN" ] || { echo "usr/bin/tokenpulse missing in package" >&2; exit 1; }
-install -m 0755 "$BIN" "$HOME/.local/bin/tokenpulse"
+install -m 0755 "$BIN" "$HOME/.local/bin/.tokenpulse.new.$$"
+mv -f "$HOME/.local/bin/.tokenpulse.new.$$" "$HOME/.local/bin/tokenpulse"
 ln -sf tokenpulse "$HOME/.local/bin/doramonitor"
 "$HOME/.local/bin/tokenpulse" --version
 "#;
@@ -1647,7 +1649,8 @@ else
   exit 1
 fi
 [ -n "${{BIN:-}}" ] && [ -f "$BIN" ] || {{ echo "tokenpulse binary missing in downloaded package" >&2; exit 1; }}
-install -m 0755 "$BIN" "$HOME/.local/bin/tokenpulse"
+install -m 0755 "$BIN" "$HOME/.local/bin/.tokenpulse.new.$$"
+mv -f "$HOME/.local/bin/.tokenpulse.new.$$" "$HOME/.local/bin/tokenpulse"
 ln -sf tokenpulse "$HOME/.local/bin/doramonitor"
 "$HOME/.local/bin/tokenpulse" --version
 "#
@@ -1926,6 +1929,13 @@ printf 'STARTED=%s\n' "$MODE"
         "running",
         "正在保存本机对端配置并测试连通性…",
     );
+    let ssh_target_cfg = SshTunnelConfig {
+        host: host.clone(),
+        port: req.ssh_port,
+        user: user.clone(),
+        identity_file: identity_file.clone(),
+        remote_port,
+    };
     let peer_entry = SessionPeerEntry {
         device: device.clone(),
         base_url: if is_tunnel {
@@ -1934,17 +1944,8 @@ printf 'STARTED=%s\n' "$MODE"
             direct_base_url.clone()
         },
         token: token.clone(),
-        ssh_tunnel: if is_tunnel {
-            Some(SshTunnelConfig {
-                host: host.clone(),
-                port: req.ssh_port,
-                user: user.clone(),
-                identity_file: identity_file.clone(),
-                remote_port,
-            })
-        } else {
-            None
-        },
+        ssh_tunnel: is_tunnel.then(|| ssh_target_cfg.clone()),
+        ssh_target: Some(ssh_target_cfg),
     };
 
     let save_res = AppSettings::update_in_dir(&data_dir, |app| {
@@ -1980,11 +1981,12 @@ printf 'STARTED=%s\n' "$MODE"
         }
         match remote_node.probe_peer_sessions(&device).await {
             Ok(total) => {
+                let _ = remote_node.sync_peer_summary_by_name(&device).await;
                 tracker.set_step(
                     "pair_and_verify",
                     "done",
                     format!(
-                        "配对并连通成功（{} · 远端共 {total} 个会话）",
+                        "配对并连通成功（{} · 远端共 {total} 个会话，已汇入总览与洞察）",
                         if is_tunnel {
                             "内置 SSH 隧道"
                         } else {
@@ -2259,6 +2261,7 @@ mod tests {
                 identity_file: String::new(),
                 remote_port: 3849,
             }),
+            ssh_target: None,
         };
         let encoded = serde_json::to_string(&with_tunnel).expect("encode");
         let roundtrip: SessionPeerEntry = serde_json::from_str(&encoded).expect("decode");

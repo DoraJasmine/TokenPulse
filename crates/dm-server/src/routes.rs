@@ -187,6 +187,10 @@ pub(super) fn router(
         )
         .route("/api/remote-node/peers", put(remote_node::peers_put))
         .route(
+            "/api/remote-node/sync",
+            post(remote_node::sync_summaries_post),
+        )
+        .route(
             "/api/remote-node/provision",
             post(remote_provision::provision_post),
         )

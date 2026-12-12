@@ -33,6 +33,7 @@ import {
   IconChevronRight,
   IconClose,
   IconFolder,
+  IconMonitor,
   IconRefresh,
   IconSearch,
   IconTrash,
@@ -616,23 +617,29 @@ export function SessionsPage({
           <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-1 flex-wrap items-center gap-2">
               {remotePeers.length > 0 ? (
-                <select
-                  aria-label="设备来源"
+                <SingleSelect
+                  ariaLabel="设备来源"
                   value={peerDevice}
-                  onChange={(e) => {
-                    setPeerDevice(e.target.value);
+                  onChange={(next) => {
+                    setPeerDevice(next);
                     setTool("all");
                     setExpandedGroups(new Set());
                   }}
-                  className="h-8 rounded-md border border-border/80 bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary"
-                >
-                  <option value="">本机</option>
-                  {remotePeers.map((dev) => (
-                    <option key={dev} value={dev}>
-                      {dev}（只读）
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    {
+                      value: "",
+                      label: "本机",
+                      icon: <IconMonitor size={12} className="text-muted-foreground" />,
+                    },
+                    ...remotePeers.map((dev) => ({
+                      value: dev,
+                      label: dev,
+                      badge: "只读",
+                      icon: <IconMonitor size={12} className="text-primary" />,
+                    })),
+                  ]}
+                  className="min-w-[132px]"
+                />
               ) : null}
 
               <SingleSelect
