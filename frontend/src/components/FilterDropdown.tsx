@@ -230,13 +230,15 @@ export function SingleSelect({
   options,
   className = "min-w-[100px]",
   align = "left",
+  disabled = false,
 }: {
   ariaLabel: string;
   value: string;
   onChange: (next: string) => void;
-  options: { value: string; label: string; icon?: ReactNode }[];
+  options: { value: string; label: string; icon?: ReactNode; badge?: string }[];
   className?: string;
   align?: "left" | "right";
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -263,26 +265,34 @@ export function SingleSelect({
     <div ref={ref} className="relative">
       <button
         type="button"
+        disabled={disabled}
         aria-label={ariaLabel}
         aria-haspopup="listbox"
-        aria-expanded={open}
-        onClick={() => setOpen((p) => !p)}
-        className={`inline-flex h-8 items-center justify-between gap-2 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground transition-colors hover:bg-secondary/60 ${className}`}
+        aria-expanded={open && !disabled}
+        onClick={() => {
+          if (!disabled) setOpen((p) => !p);
+        }}
+        className={`inline-flex h-8 items-center justify-between gap-2 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground transition-colors hover:bg-secondary/60 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-card ${className}`}
       >
         <span className="flex min-w-0 items-center gap-1.5 truncate">
           {active?.icon ? <span className="shrink-0">{active.icon}</span> : null}
           <span className="truncate">{active?.label ?? value}</span>
+          {active?.badge ? (
+            <span className="shrink-0 rounded bg-secondary px-1 py-0.5 text-[10px] font-medium text-muted-foreground">
+              {active.badge}
+            </span>
+          ) : null}
         </span>
         <IconChevronDown
           size={13}
-          className={`shrink-0 opacity-60 transition-transform duration-150 ${open ? "rotate-180" : ""}`}
+          className={`shrink-0 opacity-60 transition-transform duration-150 ${open && !disabled ? "rotate-180" : ""}`}
         />
       </button>
 
-      {open ? (
+      {open && !disabled ? (
         <div
           role="listbox"
-          className={`absolute top-9 z-50 min-w-full max-w-[240px] overflow-hidden rounded-lg border border-border bg-card py-1 shadow-panel ${
+          className={`absolute top-9 z-50 max-h-64 min-w-full max-w-[280px] overflow-y-auto rounded-lg border border-border bg-card py-1 shadow-panel ${
             align === "right" ? "right-0" : "left-0"
           }`}
         >
@@ -305,6 +315,11 @@ export function SingleSelect({
                 <span className="flex min-w-0 items-center gap-1.5 truncate">
                   {opt.icon ? <span className="shrink-0">{opt.icon}</span> : null}
                   <span className="truncate">{opt.label}</span>
+                  {opt.badge ? (
+                    <span className="shrink-0 rounded bg-secondary/90 px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
+                      {opt.badge}
+                    </span>
+                  ) : null}
                 </span>
                 {selected ? <span className="text-[11px] text-primary">✓</span> : null}
               </button>

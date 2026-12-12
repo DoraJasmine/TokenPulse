@@ -154,6 +154,20 @@ export function SettingsPage({
     null,
   );
 
+  const [outdatedRemoteCount, setOutdatedRemoteCount] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchJson<{ outdatedPeerCount?: number }>("/api/remote-node", { signal: controller.signal })
+      .then((res) => {
+        if (!controller.signal.aborted && typeof res.outdatedPeerCount === "number") {
+          setOutdatedRemoteCount(res.outdatedPeerCount);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
@@ -588,6 +602,17 @@ export function SettingsPage({
             >
               <Icon size={14} className="shrink-0" />
               <span className="truncate">{item.label}</span>
+              {item.id === "sync" && outdatedRemoteCount > 0 ? (
+                <span
+                  className={`ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                    active
+                      ? "bg-primary-foreground/20 text-primary-foreground"
+                      : "bg-warning/15 text-warning"
+                  }`}
+                >
+                  {outdatedRemoteCount} 待更新
+                </span>
+              ) : null}
             </button>
           );
         })}
@@ -737,6 +762,25 @@ export function SettingsPage({
               </div>
 
               <UpdatePanel readOnly={Boolean(settings?.readOnly)} />
+              {!settings?.readOnly && outdatedRemoteCount > 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-warning/5 px-5 py-3.5 text-xs">
+                  <div>
+                    <div className="font-medium text-warning">
+                      有 {outdatedRemoteCount} 台远程连接设备的服务端版本低于本机
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      更新本机客户端后，建议同步升级远程设备的 TokenPulse 服务以保持数据与接口一致
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSection("sync")}
+                    className="h-8 shrink-0 rounded-md border border-warning/40 bg-card px-3 text-xs font-medium text-foreground hover:bg-secondary"
+                  >
+                    前往更新远端服务
+                  </button>
+                </div>
+              ) : null}
             </section>
           </div>
         ) : null}
@@ -1405,6 +1449,7 @@ export function SettingsPage({
             <SyncSettingsPanel
               readOnly={Boolean(settings?.readOnly)}
               onChanged={onPricingSaved}
+              onOutdatedCountChange={setOutdatedRemoteCount}
             />
 
             <section className="rounded-lg border border-border bg-card p-5 shadow-card">

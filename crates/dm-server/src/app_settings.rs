@@ -133,6 +133,16 @@ pub struct SessionPeerEntry {
     pub token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_tunnel: Option<SshTunnelConfig>,
+    /// Saved SSH connection metadata for one-click remote service upgrades (both tunnel and direct modes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_target: Option<SshTunnelConfig>,
+}
+
+impl SessionPeerEntry {
+    #[must_use]
+    pub fn effective_ssh_target(&self) -> Option<&SshTunnelConfig> {
+        self.ssh_target.as_ref().or(self.ssh_tunnel.as_ref())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -38,7 +38,7 @@ struct Coverage {
     replaces_day: bool,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Summary {
     version: u8,
@@ -100,13 +100,13 @@ impl WireTime {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct DayRange {
     start: String,
     end: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 enum WorkspaceBuckets {
     BySlot(BTreeMap<String, Cell>),
@@ -163,7 +163,7 @@ impl Amounts {
     }
 }
 
-#[derive(Default, Debug, Serialize, Deserialize)]
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
 struct Cell {
     i: i64,
     #[serde(flatten)]
@@ -219,7 +219,7 @@ impl Cell {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     i: Option<String>,
@@ -280,7 +280,7 @@ impl Request {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct ToolMeta {
     id: String,
     available: bool,
@@ -827,6 +827,51 @@ impl Summary {
 
     pub(super) fn generated_at(&self) -> Option<String> {
         self.generated_at.as_ref()?.time().map(iso)
+    }
+
+    pub(super) fn content_hash(&self) -> [u8; 32] {
+        #[derive(Serialize)]
+        struct Fingerprint<'a> {
+            version: u8,
+            device: &'a str,
+            device_id: &'a Option<String>,
+            days: &'a DayBuckets<BTreeMap<String, Cell>>,
+            requests: &'a [Request],
+            requests_days: &'a [String],
+            ws_daily: &'a DayBuckets<WorkspaceBuckets>,
+            ws_names: &'a BTreeMap<String, String>,
+            ws_keys: &'a BTreeMap<String, String>,
+            ws_enc_names: &'a BTreeMap<String, String>,
+            ws_salt: &'a Option<String>,
+            tools: &'a [ToolMeta],
+            codex_quota: &'a Option<QuotaSnapshot>,
+            quotas: &'a [QuotaEntry],
+            quota_usage: &'a [QuotaBin],
+            quota_samples: &'a [QuotaSample],
+        }
+        let fp = Fingerprint {
+            version: self.version,
+            device: &self.device,
+            device_id: &self.device_id,
+            days: &self.days,
+            requests: &self.requests,
+            requests_days: &self.requests_days,
+            ws_daily: &self.ws_daily,
+            ws_names: &self.ws_names,
+            ws_keys: &self.ws_keys,
+            ws_enc_names: &self.ws_enc_names,
+            ws_salt: &self.ws_salt,
+            tools: &self.tools,
+            codex_quota: &self.codex_quota,
+            quotas: &self.quotas,
+            quota_usage: &self.quota_usage,
+            quota_samples: &self.quota_samples,
+        };
+        let mut digest = Sha256::new();
+        if let Ok(bytes) = serde_json::to_vec(&fp) {
+            digest.update(bytes);
+        }
+        digest.finalize().into()
     }
 
     /// Export daily per-tool, per-model aggregates for CC Switch bridging (`dora_bridge`).
@@ -1482,7 +1527,7 @@ fn session_id(id: &str) -> bool {
         })
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct QuotaBin {
     start: String,
@@ -1544,7 +1589,7 @@ struct QuotaSnapshot {
     windows: Vec<QuotaWindow>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct QuotaEntry {
     tool: String,
@@ -1553,7 +1598,7 @@ struct QuotaEntry {
     snapshot: QuotaSnapshot,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct QuotaSample {
     #[serde(skip_serializing_if = "Option::is_none")]

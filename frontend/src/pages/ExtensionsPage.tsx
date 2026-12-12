@@ -20,6 +20,7 @@ import {
   toggleMcpServer,
   upsertMcpServer,
 } from "../lib/api";
+import { SingleSelect } from "../components/FilterDropdown";
 import { ProviderMark } from "../components/ProviderMark";
 import { Switch } from "../components/Switch";
 import {
@@ -28,6 +29,7 @@ import {
   IconClose,
   IconEdit,
   IconFolder,
+  IconMonitor,
   IconPlus,
   IconRefresh,
   IconSearch,
@@ -1212,19 +1214,25 @@ export function ExtensionsPage({
           <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-wrap items-center gap-2.5">
               {remotePeers.length > 0 ? (
-                <select
-                  aria-label="切换设备"
+                <SingleSelect
+                  ariaLabel="切换设备"
                   value={activePeer}
-                  onChange={(e) => setActivePeer(e.target.value)}
-                  className="h-8 rounded-md border border-border/80 bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary"
-                >
-                  <option value="">本机</option>
-                  {remotePeers.map((dev) => (
-                    <option key={dev} value={dev}>
-                      {dev}（远端只读）
-                    </option>
-                  ))}
-                </select>
+                  onChange={setActivePeer}
+                  options={[
+                    {
+                      value: "",
+                      label: "本机",
+                      icon: <IconMonitor size={12} className="text-muted-foreground" />,
+                    },
+                    ...remotePeers.map((dev) => ({
+                      value: dev,
+                      label: dev,
+                      badge: "只读",
+                      icon: <IconMonitor size={12} className="text-primary" />,
+                    })),
+                  ]}
+                  className="min-w-[132px]"
+                />
               ) : null}
 
               <div className="relative w-full sm:w-64">
@@ -1637,13 +1645,13 @@ export function ExtensionsPage({
             </div>
 
             <div className="grid gap-2.5 sm:grid-cols-2">
-              <label className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1">
                 <span className="text-muted-foreground">目标工具</span>
-                <select
+                <SingleSelect
+                  ariaLabel="目标工具"
                   disabled={!mcpEditor.isNew}
                   value={mcpEditor.tool}
-                  onChange={(e) => {
-                    const nextTool = e.target.value;
+                  onChange={(nextTool) => {
                     const cap = toolCaps.find((c) => c.id === nextTool);
                     setMcpEditor((p) => {
                       if (!p) return p;
@@ -1656,15 +1664,14 @@ export function ExtensionsPage({
                       return { ...p, tool: nextTool, transport: nextTransport };
                     });
                   }}
-                  className="h-8 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none focus:border-primary disabled:opacity-60"
-                >
-                  {writableMcpTools.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.label} ({c.mcpFormat})
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  options={writableMcpTools.map((c) => ({
+                    value: c.id,
+                    label: `${c.label} (${c.mcpFormat})`,
+                    icon: <ProviderMark tool={c.id} size={13} />,
+                  }))}
+                  className="w-full"
+                />
+              </div>
               <label className="flex flex-col gap-1">
                 <span className="text-muted-foreground">服务器名称</span>
                 <input
@@ -1679,51 +1686,50 @@ export function ExtensionsPage({
                 />
               </label>
 
-              <label className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1">
                 <span className="text-muted-foreground">作用域</span>
-                <select
+                <SingleSelect
+                  ariaLabel="作用域"
                   disabled={!mcpEditor.isNew}
                   value={mcpEditor.scope}
-                  onChange={(e) =>
+                  onChange={(nextScope) =>
                     setMcpEditor((p) =>
-                      p
-                        ? { ...p, scope: e.target.value === "project" ? "project" : "global" }
-                        : p,
+                      p ? { ...p, scope: nextScope === "project" ? "project" : "global" } : p,
                     )
                   }
-                  className="h-8 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none focus:border-primary disabled:opacity-60"
-                >
-                  <option value="global">全局配置</option>
-                  <option value="project">项目级配置</option>
-                </select>
-              </label>
+                  options={[
+                    { value: "global", label: "全局配置" },
+                    { value: "project", label: "项目级配置" },
+                  ]}
+                  className="w-full"
+                />
+              </div>
 
-              <label className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1">
                 <span className="text-muted-foreground">传输协议</span>
-                <select
+                <SingleSelect
+                  ariaLabel="传输协议"
                   value={mcpEditor.transport}
-                  onChange={(e) =>
+                  onChange={(nextTransport) =>
                     setMcpEditor((p) =>
                       p
                         ? {
                             ...p,
                             transport:
-                              e.target.value === "http" || e.target.value === "sse"
-                                ? e.target.value
+                              nextTransport === "http" || nextTransport === "sse"
+                                ? nextTransport
                                 : "stdio",
                           }
                         : p,
                     )
                   }
-                  className="h-8 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none focus:border-primary"
-                >
-                  {(editorToolCap?.mcpTransports ?? ["stdio", "http", "sse"]).map((tr) => (
-                    <option key={tr} value={tr}>
-                      {tr}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  options={(editorToolCap?.mcpTransports ?? ["stdio", "http", "sse"]).map((tr) => ({
+                    value: tr,
+                    label: tr,
+                  }))}
+                  className="w-full"
+                />
+              </div>
             </div>
 
             {mcpEditor.scope === "project" ? (
@@ -1896,22 +1902,22 @@ export function ExtensionsPage({
             </div>
             {skillEditor.isNew ? (
               <div className="grid gap-2.5 sm:grid-cols-2">
-                <label className="flex flex-col gap-1">
+                <div className="flex flex-col gap-1">
                   <span className="text-muted-foreground">存放位置</span>
-                  <select
+                  <SingleSelect
+                    ariaLabel="存放位置"
                     value={skillEditor.tool}
-                    onChange={(e) =>
-                      setSkillEditor((p) => (p ? { ...p, tool: e.target.value } : p))
+                    onChange={(nextTool) =>
+                      setSkillEditor((p) => (p ? { ...p, tool: nextTool } : p))
                     }
-                    className="h-8 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none focus:border-primary"
-                  >
-                    {SKILL_APPS.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    options={SKILL_APPS.map((a) => ({
+                      value: a.id,
+                      label: a.label,
+                      icon: <ProviderMark tool={a.id} size={13} />,
+                    }))}
+                    className="w-full"
+                  />
+                </div>
                 <label className="flex flex-col gap-1">
                   <span className="text-muted-foreground">目录名 (dirName)</span>
                   <input
@@ -1987,22 +1993,22 @@ export function ExtensionsPage({
               />
             </label>
             <div className="grid gap-2 sm:grid-cols-2">
-              <label className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1">
                 <span className="text-muted-foreground">目标工具库</span>
-                <select
+                <SingleSelect
+                  ariaLabel="目标工具库"
                   value={importSkillModal.targetTool}
-                  onChange={(e) =>
-                    setImportSkillModal((p) => (p ? { ...p, targetTool: e.target.value } : p))
+                  onChange={(nextTool) =>
+                    setImportSkillModal((p) => (p ? { ...p, targetTool: nextTool } : p))
                   }
-                  className="h-8 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none focus:border-primary"
-                >
-                  {SKILL_APPS.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  options={SKILL_APPS.map((a) => ({
+                    value: a.id,
+                    label: a.label,
+                    icon: <ProviderMark tool={a.id} size={13} />,
+                  }))}
+                  className="w-full"
+                />
+              </div>
               <label className="flex flex-col gap-1">
                 <span className="text-muted-foreground">自定义目录名（可选）</span>
                 <input

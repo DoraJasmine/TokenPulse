@@ -78,6 +78,8 @@ impl LocalServer {
         );
         let _ = remote_node.sync_with_settings().await;
         remote_node.sync_tunnels();
+        let remote_summary_worker =
+            (!usage.is_legacy()).then(|| tokio::spawn(Arc::clone(&remote_node).run_summary_sync()));
         let data_dir = usage.snapshot().data_dir;
         let router = routes::router(
             address,
@@ -111,6 +113,9 @@ impl LocalServer {
             }
             if let Some(ccswitch_worker) = ccswitch_worker {
                 ccswitch_worker.await.map_err(io::Error::other)?;
+            }
+            if let Some(remote_summary_worker) = remote_summary_worker {
+                remote_summary_worker.await.map_err(io::Error::other)?;
             }
             result
         });

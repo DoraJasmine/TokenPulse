@@ -267,9 +267,15 @@ impl SyncService {
             .query()
             .peer_cache()
             .map_or_else(Vec::new, |cache| {
-                cache.snapshot(&app.sync).iter().map(|peer| json!({
-                "id": peer_id(peer), "label": peer.device, "generatedAt": peer.generated_at(),
-            })).collect()
+                cache
+                    .directory_snapshot(&app.sync)
+                    .iter()
+                    .map(|peer| {
+                        json!({
+                            "id": peer_id(peer), "label": peer.device, "generatedAt": peer.generated_at(),
+                        })
+                    })
+                    .collect()
             });
         let manifest_cache = manifest::load_cached(&self.data_dir);
         let state = self.state();
@@ -304,6 +310,40 @@ fn safe_device_name(name: &str) -> String {
 
 fn device_id(path: &Path) -> Result<String> {
     persistent_random(path, DEVICE_FILE, true)
+}
+
+/// Build a full read-only usage summary for `RemoteNode` (`GET /api/remote/summary`).
+pub(crate) fn build_remote_summary(usage: &UsageState, data_dir: &Path) -> Result<Summary> {
+    let mut settings = AppSettings::load_from_dir(data_dir)
+        .unwrap_or_default()
+        .sync;
+    if settings.device_name.trim().is_empty() {
+        let fallback = std::env::var("HOSTNAME")
+            .or_else(|_| std::env::var("COMPUTERNAME"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "remote".to_owned());
+        settings.device_name = fallback;
+    }
+    settings.privacy.share_usage = true;
+    settings.privacy.share_request_details = true;
+    settings.privacy.share_quotas = true;
+    if settings.privacy.workspace_mode.trim().is_empty()
+        || settings.privacy.workspace_mode == "none"
+    {
+        "auto".clone_into(&mut settings.privacy.workspace_mode);
+    }
+    if settings.privacy.workspace_mode == "auto" {
+        settings.workspace_secret.clear();
+    }
+    let id = device_id(data_dir)?;
+    let salt = persistent_random(data_dir, SALT_FILE, false)?;
+    summary::build(usage, &settings, &id, &salt)
+}
+
+pub(crate) fn decode_summary(bytes: &[u8]) -> Result<Summary> {
+    summary::decode(bytes)
 }
 
 fn persistent_random(path: &Path, file: &str, uuid: bool) -> Result<String> {
