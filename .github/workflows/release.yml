@@ -51,19 +51,24 @@ jobs:
       - name: Install frontend dependencies
         run: npm --prefix frontend ci
 
-      - name: Build full Desktop .deb and Headless .deb
+      - name: Build full Desktop .deb, Headless .deb, and universal Linux .tar.gz
         run: |
           bash scripts/build-deb-linux.sh --desktop
           bash scripts/build-deb-linux.sh --headless --skip-build
+          bash scripts/build-tarball-linux.sh --skip-build
 
-      - name: Verify Desktop .deb metadata and contents
+      - name: Verify Desktop .deb and universal .tar.gz contents
         run: |
           VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
           DEB="target/release/tokenpulse_${VERSION}_amd64.deb"
+          HEADLESS_TAR="target/release/tokenpulse-${VERSION}-linux-x86_64.tar.gz"
+          DESKTOP_TAR="target/release/tokenpulse-${VERSION}-linux-x86_64-desktop.tar.gz"
           dpkg-deb --info "$DEB"
           dpkg-deb --contents "$DEB"
+          tar -tzf "$HEADLESS_TAR"
+          tar -tzf "$DESKTOP_TAR"
 
-      - name: Upload Linux .deb assets to GitHub Release
+      - name: Upload Linux .deb and .tar.gz assets to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ inputs.tag }}
@@ -72,12 +77,14 @@ jobs:
           VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
           DESKTOP_DEB="target/release/tokenpulse_${VERSION}_amd64.deb"
           HEADLESS_DEB="target/release/tokenpulse_${VERSION}_amd64-headless.deb"
+          HEADLESS_TAR="target/release/tokenpulse-${VERSION}-linux-x86_64.tar.gz"
+          DESKTOP_TAR="target/release/tokenpulse-${VERSION}-linux-x86_64-desktop.tar.gz"
 
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "TokenPulse $TAG" --generate-notes
           fi
 
-          gh release upload "$TAG" "$DESKTOP_DEB" "$HEADLESS_DEB" --clobber
+          gh release upload "$TAG" "$DESKTOP_DEB" "$HEADLESS_DEB" "$HEADLESS_TAR" "$DESKTOP_TAR" --clobber
 
   build-windows-setup:
     name: Build Windows NSIS setup.exe (x64)

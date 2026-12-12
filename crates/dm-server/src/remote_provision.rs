@@ -599,7 +599,8 @@ fn normalize_identity_file(raw: &str) -> String {
 /// shell is non-POSIX (e.g. `fish`, `csh`, `tcsh`, `nushell`), while preserving SSH `stdin`
 /// untouched for binary uploads or secret piping.
 fn wrap_posix_sh(script: &str) -> String {
-    let encoded = base64::engine::general_purpose::STANDARD.encode(script.as_bytes());
+    let normalized = script.replace("\r\n", "\n");
+    let encoded = base64::engine::general_purpose::STANDARD.encode(normalized.as_bytes());
     // Single-quoted argument contains only ASCII without `'` or `\`, so fish/bash/zsh/csh/nu
     // all pass it verbatim to `/bin/sh -c`, while `printf | base64 -d` leaves stdin untouched.
     format!("sh -c 'eval \"$(printf %s {encoded} | base64 -d)\"'")
@@ -996,8 +997,21 @@ fi
 }
 
 enum PackagePayload {
+    TarGz(Vec<u8>, String),
     Deb(Vec<u8>, String),
     RawBinary(Vec<u8>, String),
+}
+
+fn deb_arch_to_tar_arch(deb_arch: &str) -> &str {
+    match deb_arch {
+        "amd64" => "x86_64",
+        "arm64" => "aarch64",
+        other => other,
+    }
+}
+
+fn is_gzip_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b
 }
 
 async fn download_deb_with_progress(
@@ -1052,6 +1066,17 @@ async fn load_or_download_package(
         if bytes.len() < 1024 {
             bail!("指定的本地文件过小，不像有效的安装包或二进制文件");
         }
+        let lower_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_targz = lower_name.ends_with(".tar.gz")
+            || path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("tgz"))
+            || is_gzip_bytes(&bytes);
         let is_deb = path
             .extension()
             .and_then(|e| e.to_str())
@@ -1062,7 +1087,9 @@ async fn load_or_download_package(
             .and_then(|n| n.to_str())
             .unwrap_or("local-package")
             .to_owned();
-        return if is_deb {
+        return if is_targz {
+            Ok(PackagePayload::TarGz(bytes, label))
+        } else if is_deb {
             Ok(PackagePayload::Deb(bytes, label))
         } else {
             Ok(PackagePayload::RawBinary(bytes, label))
@@ -1070,8 +1097,21 @@ async fn load_or_download_package(
     }
 
     let version = env!("CARGO_PKG_VERSION");
+    let tar_arch = deb_arch_to_tar_arch(deb_arch);
     let cache_dir = data_dir.join("remote-dist");
     let _ = std::fs::create_dir_all(&cache_dir);
+
+    let cached_tar = cache_dir.join(format!("tokenpulse-{version}-linux-{tar_arch}.tar.gz"));
+    if let Ok(bytes) = std::fs::read(&cached_tar) {
+        if is_gzip_bytes(&bytes) && bytes.len() > 100_000 {
+            tracker.push_log(format!("命中本机通用安装包缓存：{}", cached_tar.display()));
+            return Ok(PackagePayload::TarGz(
+                bytes,
+                format!("tokenpulse-{version}-linux-{tar_arch}.tar.gz（本机缓存）"),
+            ));
+        }
+    }
+
     let cached_deb = cache_dir.join(format!("tokenpulse_{version}_{deb_arch}-headless.deb"));
     if let Ok(bytes) = std::fs::read(&cached_deb) {
         if bytes.starts_with(b"!<arch>\n") && bytes.len() > 100_000 {
@@ -1084,41 +1124,66 @@ async fn load_or_download_package(
     }
 
     tracker.push_log(format!(
-        "本机未缓存 Linux 安装包，准备直接从 GitHub Releases 下载 v{version}（免 API 限流，自动识别系统代理并支持断点续传与系统 curl 兜底）…"
+        "本机未缓存 Linux 安装包，优先下载全发行版通用包 v{version}（.tar.gz 兼容 Arch/Fedora/Debian/Alpine，免 API 限流并支持系统代理与断点续传）…"
     ));
     let ua = format!("TokenPulse/{version}");
 
-    let mut target_ver = version.to_owned();
-    let mut asset_name = format!("tokenpulse_{target_ver}_{deb_arch}-headless.deb");
-    let mut download_url = format!("{RELEASE_DOWNLOAD_BASE}/v{target_ver}/{asset_name}");
-    let tmp_cache = cache_dir.join(format!(".{asset_name}.{}.part", std::process::id()));
+    let try_version_pair = |ver: &str| {
+        let tar_name = format!("tokenpulse-{ver}-linux-{tar_arch}.tar.gz");
+        let tar_url = format!("{RELEASE_DOWNLOAD_BASE}/v{ver}/{tar_name}");
+        let deb_name = format!("tokenpulse_{ver}_{deb_arch}-headless.deb");
+        let deb_url = format!("{RELEASE_DOWNLOAD_BASE}/v{ver}/{deb_name}");
+        (tar_name, tar_url, deb_name, deb_url)
+    };
 
-    tracker.push_log(format!("直连下载：{download_url}"));
-    let summary = match download_deb_with_progress(
-        &download_url,
-        &asset_name,
-        &ua,
-        &tmp_cache,
-        tracker,
+    let mut target_ver = version.to_owned();
+    let (mut tar_name, mut tar_url, mut deb_name, mut deb_url) = try_version_pair(&target_ver);
+    let tmp_cache = cache_dir.join(format!(".tokenpulse-dl.{}.part", std::process::id()));
+
+    tracker.push_log(format!("直连下载通用包：{tar_url}"));
+    let (asset_name, is_tar, summary) = match download_deb_with_progress(
+        &tar_url, &tar_name, &ua, &tmp_cache, tracker,
     )
     .await
     {
-        Ok(s) => s,
-        Err(exact_err) if format!("{exact_err:#}").contains("HTTP 404") => {
-            tracker.push_log(format!(
-                "v{version} 尚未发布预编译资产（HTTP 404），正在通过 releases/latest 重定向解析最新可用版本…"
-            ));
-            let latest_ver =
-                resolve_latest_tag_via_redirect(REPO_SLUG, &ua, Duration::from_secs(15))
-                    .await
-                    .context("无法解析最新 Release 版本号")?;
-            target_ver = latest_ver;
-            asset_name = format!("tokenpulse_{target_ver}_{deb_arch}-headless.deb");
-            download_url = format!("{RELEASE_DOWNLOAD_BASE}/v{target_ver}/{asset_name}");
-            tracker.push_log(format!("改用最新版本下载：{download_url}"));
-            download_deb_with_progress(&download_url, &asset_name, &ua, &tmp_cache, tracker)
-                .await
-                .with_context(|| format!("下载 {asset_name} 失败"))?
+        Ok(s) => (tar_name, true, s),
+        Err(tar_err) if format!("{tar_err:#}").contains("HTTP 404") => {
+            tracker.push_log(format!("未找到通用 .tar.gz，回退尝试 .deb：{deb_url}"));
+            match download_deb_with_progress(&deb_url, &deb_name, &ua, &tmp_cache, tracker).await {
+                Ok(s) => (deb_name, false, s),
+                Err(deb_err) if format!("{deb_err:#}").contains("HTTP 404") => {
+                    tracker.push_log(format!(
+                            "v{version} 尚未发布预编译资产（HTTP 404），正在通过 releases/latest 重定向解析最新可用版本…"
+                        ));
+                    let latest_ver =
+                        resolve_latest_tag_via_redirect(REPO_SLUG, &ua, Duration::from_secs(15))
+                            .await
+                            .context("无法解析最新 Release 版本号")?;
+                    target_ver = latest_ver;
+                    let pair = try_version_pair(&target_ver);
+                    tar_name = pair.0;
+                    tar_url = pair.1;
+                    deb_name = pair.2;
+                    deb_url = pair.3;
+                    tracker.push_log(format!("改用最新版本下载：{tar_url}"));
+                    match download_deb_with_progress(&tar_url, &tar_name, &ua, &tmp_cache, tracker)
+                        .await
+                    {
+                        Ok(s) => (tar_name, true, s),
+                        Err(e) if format!("{e:#}").contains("HTTP 404") => {
+                            tracker.push_log(format!("回退下载最新版本 .deb：{deb_url}"));
+                            let s = download_deb_with_progress(
+                                &deb_url, &deb_name, &ua, &tmp_cache, tracker,
+                            )
+                            .await
+                            .with_context(|| format!("下载 {deb_name} 失败"))?;
+                            (deb_name, false, s)
+                        }
+                        Err(e) => return Err(e).with_context(|| format!("下载 {tar_name} 失败")),
+                    }
+                }
+                Err(e) => return Err(e),
+            }
         }
         Err(err) => return Err(err),
     };
@@ -1144,13 +1209,21 @@ async fn load_or_download_package(
     }
 
     let bytes = std::fs::read(&tmp_cache).context("读取下载的 Linux 安装包失败")?;
-    if !bytes.starts_with(b"!<arch>\n") || bytes.len() < 100_000 {
-        let _ = std::fs::remove_file(&tmp_cache);
-        bail!("下载的文件不是有效的 Debian .deb 归档");
+    if is_tar {
+        if !is_gzip_bytes(&bytes) || bytes.len() < 100_000 {
+            let _ = std::fs::remove_file(&tmp_cache);
+            bail!("下载的文件不是有效的 .tar.gz 压缩包");
+        }
+        let _ = std::fs::rename(&tmp_cache, &cached_tar);
+        Ok(PackagePayload::TarGz(bytes, asset_name))
+    } else {
+        if !bytes.starts_with(b"!<arch>\n") || bytes.len() < 100_000 {
+            let _ = std::fs::remove_file(&tmp_cache);
+            bail!("下载的文件不是有效的 Debian .deb 归档");
+        }
+        let _ = std::fs::rename(&tmp_cache, &cached_deb);
+        Ok(PackagePayload::Deb(bytes, asset_name))
     }
-
-    let _ = std::fs::rename(&tmp_cache, &cached_deb);
-    Ok(PackagePayload::Deb(bytes, asset_name))
 }
 
 fn friendly_ssh_error(stderr: &str, used_password: bool) -> String {
@@ -1410,6 +1483,20 @@ command -v python3 >/dev/null 2>&1 && printf 'HAS_PYTHON3=1\n' || printf 'HAS_PY
         match local_payload {
             Ok(payload) => {
                 let (bytes, label, install_script) = match payload {
+                    PackagePayload::TarGz(bytes, label) => {
+                        let script = r#"set -eu
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/out" "$HOME/.local/bin"
+tar -xzf - -C "$TMP/out"
+BIN="$(find "$TMP/out" -maxdepth 3 -type f -name tokenpulse | head -n 1)"
+[ -n "$BIN" ] && [ -f "$BIN" ] || { echo "tokenpulse binary missing in tarball" >&2; exit 1; }
+install -m 0755 "$BIN" "$HOME/.local/bin/tokenpulse"
+ln -sf tokenpulse "$HOME/.local/bin/doramonitor"
+"$HOME/.local/bin/tokenpulse" --version
+"#;
+                        (bytes, label, script)
+                    }
                     PackagePayload::Deb(bytes, label) => {
                         if !probe.has_dpkg_deb && !probe.has_bsdtar && !probe.has_ar {
                             tracker.finish_err(
@@ -1498,53 +1585,68 @@ ln -sf tokenpulse "$HOME/.local/bin/doramonitor"
             Err(local_err) => {
                 let local_reason = format!("{local_err:#}");
                 tracker.push_log(format!("本机下载失败：{local_reason}"));
-                if !req.local_package_path.trim().is_empty()
-                    || (!probe.has_dpkg_deb && !probe.has_bsdtar && !probe.has_ar)
-                {
+                if !req.local_package_path.trim().is_empty() {
                     tracker.finish_err("install_binary", local_reason);
                     return;
                 }
 
-                // VS Code Remote-SSH dual-side fallback: download directly on the remote Linux host.
-                let remote_asset = format!("tokenpulse_{local_ver}_{deb_arch}-headless.deb");
-                let remote_url = format!("{RELEASE_DOWNLOAD_BASE}/v{local_ver}/{remote_asset}");
+                // VS Code Remote-SSH dual-side fallback: download directly on the remote Linux host
+                // (prefers distro-agnostic `.tar.gz`, falling back to `.deb` for older releases).
+                let tar_arch = deb_arch_to_tar_arch(deb_arch);
+                let remote_tar_asset = format!("tokenpulse-{local_ver}-linux-{tar_arch}.tar.gz");
+                let remote_tar_url =
+                    format!("{RELEASE_DOWNLOAD_BASE}/v{local_ver}/{remote_tar_asset}");
+                let remote_deb_asset = format!("tokenpulse_{local_ver}_{deb_arch}-headless.deb");
+                let remote_deb_url =
+                    format!("{RELEASE_DOWNLOAD_BASE}/v{local_ver}/{remote_deb_asset}");
                 tracker.push_log(format!(
-                    "本机下载未成功，改由远端主机直接从 GitHub 拉取：{remote_url}"
+                    "本机下载未成功，改由远端主机直接从 GitHub 拉取通用包：{remote_tar_url}"
                 ));
                 tracker.set_step(
                     "install_binary",
                     "running",
-                    format!("本机下载受限，正在由远端主机直接拉取 {remote_asset}…"),
+                    format!("本机下载受限，正在由远端主机直接拉取 {remote_tar_asset}…"),
                 );
                 let remote_dl_script = format!(
                     r#"set -eu
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-URL="{remote_url}"
-if command -v curl >/dev/null 2>&1; then
-  curl -fSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "$TMP/pkg.deb" "$URL"
-elif command -v wget >/dev/null 2>&1; then
-  wget -q --tries=3 --timeout=20 -O "$TMP/pkg.deb" "$URL"
+TAR_URL="{remote_tar_url}"
+DEB_URL="{remote_deb_url}"
+mkdir -p "$TMP/out" "$HOME/.local/bin"
+dl() {{
+  if command -v curl >/dev/null 2>&1; then
+    curl -fSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q --tries=3 --timeout=20 -O "$2" "$1"
+  else
+    echo "remote host has neither curl nor wget" >&2
+    return 1
+  fi
+}}
+if dl "$TAR_URL" "$TMP/pkg.tar.gz"; then
+  tar -xzf "$TMP/pkg.tar.gz" -C "$TMP/out"
+  BIN="$(find "$TMP/out" -maxdepth 3 -type f -name tokenpulse | head -n 1)"
+elif dl "$DEB_URL" "$TMP/pkg.deb"; then
+  if command -v dpkg-deb >/dev/null 2>&1; then
+    dpkg-deb -x "$TMP/pkg.deb" "$TMP/out"
+  elif command -v bsdtar >/dev/null 2>&1; then
+    bsdtar -xf "$TMP/pkg.deb" -C "$TMP"
+    DATA_TAR="$(ls "$TMP"/data.tar.* 2>/dev/null | head -n 1)"
+    [ -n "$DATA_TAR" ] || {{ echo "data.tar not found in deb" >&2; exit 1; }}
+    bsdtar -xf "$DATA_TAR" -C "$TMP/out"
+  else
+    (cd "$TMP" && ar x pkg.deb)
+    DATA_TAR="$(ls "$TMP"/data.tar.* 2>/dev/null | head -n 1)"
+    [ -n "$DATA_TAR" ] || {{ echo "data.tar not found in deb" >&2; exit 1; }}
+    tar -xf "$DATA_TAR" -C "$TMP/out"
+  fi
+  BIN="$TMP/out/usr/bin/tokenpulse"
 else
-  echo "remote host has neither curl nor wget" >&2
+  echo "remote download failed for both tarball and deb" >&2
   exit 1
 fi
-mkdir -p "$TMP/out" "$HOME/.local/bin"
-if command -v dpkg-deb >/dev/null 2>&1; then
-  dpkg-deb -x "$TMP/pkg.deb" "$TMP/out"
-elif command -v bsdtar >/dev/null 2>&1; then
-  bsdtar -xf "$TMP/pkg.deb" -C "$TMP"
-  DATA_TAR="$(ls "$TMP"/data.tar.* 2>/dev/null | head -n 1)"
-  [ -n "$DATA_TAR" ] || {{ echo "data.tar not found in deb" >&2; exit 1; }}
-  bsdtar -xf "$DATA_TAR" -C "$TMP/out"
-else
-  (cd "$TMP" && ar x pkg.deb)
-  DATA_TAR="$(ls "$TMP"/data.tar.* 2>/dev/null | head -n 1)"
-  [ -n "$DATA_TAR" ] || {{ echo "data.tar not found in deb" >&2; exit 1; }}
-  tar -xf "$DATA_TAR" -C "$TMP/out"
-fi
-BIN="$TMP/out/usr/bin/tokenpulse"
-[ -f "$BIN" ] || {{ echo "usr/bin/tokenpulse missing in package" >&2; exit 1; }}
+[ -n "${{BIN:-}}" ] && [ -f "$BIN" ] || {{ echo "tokenpulse binary missing in downloaded package" >&2; exit 1; }}
 install -m 0755 "$BIN" "$HOME/.local/bin/tokenpulse"
 ln -sf tokenpulse "$HOME/.local/bin/doramonitor"
 "$HOME/.local/bin/tokenpulse" --version
@@ -1630,21 +1732,20 @@ ln -sf tokenpulse "$HOME/.local/bin/doramonitor"
     };
 
     let config_script = if probe.has_python3 {
+        // Single `python3 -c` invocation: avoids both `<<'PY'` stdin collision and
+        // dash `$(...)` nested-quote quirks, while keeping secrets strictly on SSH stdin.
         r#"set -eu
 BIN="$HOME/.local/bin/tokenpulse"
 [ -x "$BIN" ] || BIN="$(command -v tokenpulse)"
-DATA_DIR="$(python3 -c 'import json,subprocess,os,sys
+python3 -c 'import json, os, subprocess, sys
+bin_path = sys.argv[1]
 try:
-    out=subprocess.check_output([sys.argv[1],"tools"],stderr=subprocess.DEVNULL)
-    d=json.loads(out.decode("utf-8","ignore")).get("dataDir")
-    print(d if d else os.path.expanduser("~/.tokenpulse"))
+    out = subprocess.check_output([bin_path, "tools"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    data_dir = json.loads(out.decode("utf-8", "ignore")).get("dataDir") or os.path.expanduser("~/.tokenpulse")
 except Exception:
-    print(os.path.expanduser("~/.tokenpulse"))
-' "$BIN")"
-mkdir -p "$DATA_DIR"
-python3 - "$DATA_DIR/app-settings.json" <<'PY'
-import json, os, sys
-path = sys.argv[1]
+    data_dir = os.path.expanduser("~/.tokenpulse")
+os.makedirs(data_dir, exist_ok=True)
+path = os.path.join(data_dir, "app-settings.json")
 patch = json.loads(sys.stdin.read())
 data = {}
 if os.path.isfile(path):
@@ -1676,8 +1777,8 @@ with open(tmp, "w", encoding="utf-8") as f:
     json.dump(data, f, ensure_ascii=False, indent=2)
 os.chmod(tmp, 0o600)
 os.replace(tmp, path)
-print("DATA_DIR=" + os.path.dirname(path))
-PY
+print("DATA_DIR=" + data_dir)
+' "$BIN"
 "#
     } else {
         r#"set -eu
@@ -1773,7 +1874,7 @@ else
   MODE="daemon"
 fi
 for i in 1 2 3 4 5 6 7 8 9 10; do
-  if "$BIN" status 2>/dev/null | grep -q '"running": true'; then
+  if "$BIN" status 2>/dev/null | grep -Eq '"running"[[:space:]]*:[[:space:]]*true'; then
     printf 'STARTED=%s\n' "$MODE"
     exit 0
   fi

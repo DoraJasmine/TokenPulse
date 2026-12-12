@@ -4,6 +4,20 @@
 
 ## [未发布]
 
+## [2.8.8] - 2026-12-12
+
+### 新增
+
+- **全 Linux 发行版通用 `.tar.gz` 分发与远程部署（支持 Arch / CachyOS / Fedora / RHEL / openSUSE / Debian / Ubuntu）**：
+  - 新增 `scripts/build-tarball-linux.sh` 并接入 GitHub Actions，每次发布同步产出 `tokenpulse-<ver>-linux-x86_64.tar.gz`（通用无头版）与 `tokenpulse-<ver>-linux-x86_64-desktop.tar.gz`（通用桌面版），内置免 `sudo` 的 `install.sh` 一键安装脚本；
+  - 远程 SSH 一键部署（本机推送与远端直拉双通道）及 Linux 软件内自更新均改为**优先使用通用 `.tar.gz`**（远端仅需最基础的 `tar -xzf` 即可完成免 `sudo` 安装），并自动向下兼容 `.deb`。
+
+### 修复与优化
+
+- **修复远程 SSH 部署第 3 步 `JSONDecodeError`**：将 `python3 - <<'PY'` 导致的 heredoc 抢占 `stdin` 问题重构为单次 `python3 -c '...' "$BIN"` 调用（彻底消除 `dash` 嵌套 `$()` 与 stdin 冲突），并在 `wrap_posix_sh` 内统一规范 `\r\n` 为 `\n`。
+- **修复 Windows 自动更新完成后未自动重新启动**：移除 NSIS 安装脚本 `taskkill.exe` 的 `/T` 参数以防连带杀掉外层更新脚本 `apply-update.ps1`，并在 `.onInstSuccess` 中为静默更新（`/S`）增加直接拉起新版 `TokenPulse.exe` 的双保险逻辑与启动确认。
+- **安装向导「创建桌面快捷方式」默认关闭**：将 `SecDesktop` 调整为可选组件 `Section /o`，手动安装默认不勾选，软件内静默自动更新也不再自动往桌面创建快捷方式。
+
 ## [2.8.7] - 2026-12-12
 
 ### 优化与修复

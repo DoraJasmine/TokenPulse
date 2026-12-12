@@ -28,7 +28,7 @@
 ### Windows
 
 ```powershell
-# 打包标准 Windows 安装向导（生成 target\release\TokenPulse-2.8.7-x64-setup.exe）
+# 打包标准 Windows 安装向导（生成 target\release\TokenPulse-2.8.8-x64-setup.exe）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-setup-windows.ps1
 
 # 或直接一键编译并安装（有 D 盘时默认安装到 D:\TokenPulse\bin，可用 -InstallDir 自定义）

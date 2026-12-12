@@ -5,7 +5,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "2.8.7"
+  !define APP_VERSION "2.8.8"
 !endif
 !ifndef STAGE_DIR
   !define STAGE_DIR "..\target\installer-stage"
@@ -71,11 +71,12 @@ FunctionEnd
 
 !macro StopRunningTokenPulse
   DetailPrint "正在检查并停止运行中的 TokenPulse 进程..."
-  ; Fast path: stop desktop app (including tray/WebView2 tree) and CLI background server
-  nsExec::ExecToStack 'taskkill.exe /F /T /IM TokenPulse.exe'
+  ; Stop desktop app and CLI background server WITHOUT `/T` so an outer in-app updater script
+  ; spawned by the exiting desktop process is never killed as part of the process tree.
+  nsExec::ExecToStack 'taskkill.exe /F /IM TokenPulse.exe'
   Pop $0
   Pop $1
-  nsExec::ExecToStack 'taskkill.exe /F /T /IM tokenpulse-cli.exe'
+  nsExec::ExecToStack 'taskkill.exe /F /IM tokenpulse-cli.exe'
   Pop $0
   Pop $1
   ; Wait until processes exit and target binaries are unlocked before overwriting/deleting
@@ -83,6 +84,15 @@ FunctionEnd
   Pop $0
   Pop $1
 !macroend
+
+Function .onInstSuccess
+  ; In silent (/S) auto-update mode, MUI_PAGE_FINISH is skipped — relaunch desktop app directly.
+  ; Single-instance mutex safely deduplicates if the outer updater script also attempts relaunch.
+  IfSilent 0 done
+  IfFileExists "$INSTDIR\bin\TokenPulse.exe" 0 done
+  Exec '"$INSTDIR\bin\TokenPulse.exe"'
+done:
+FunctionEnd
 
 Section "TokenPulse 核心程序（桌面端 + CLI）" SecCore
   SectionIn RO
@@ -118,7 +128,7 @@ Section "TokenPulse 核心程序（桌面端 + CLI）" SecCore
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" "$0"
 SectionEnd
 
-Section "创建桌面快捷方式" SecDesktop
+Section /o "创建桌面快捷方式" SecDesktop
   CreateShortcut "$DESKTOP\TokenPulse.lnk" "$INSTDIR\bin\TokenPulse.exe" "" "$INSTDIR\bin\TokenPulse.exe" 0
 SectionEnd
 

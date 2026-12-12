@@ -242,6 +242,18 @@ fn current_linux_deb_arch() -> Option<&'static str> {
     }
 }
 
+fn current_linux_tar_arch() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some("x86_64"),
+        "aarch64" => Some("aarch64"),
+        _ => None,
+    }
+}
+
+fn is_debian_like_linux() -> bool {
+    cfg!(target_os = "linux") && Path::new("/etc/debian_version").exists()
+}
+
 fn parse_github_digest(asset: &Value) -> Option<String> {
     let raw = asset.get("digest").and_then(Value::as_str)?.trim();
     let hex_part = raw.strip_prefix("sha256:")?;
@@ -288,17 +300,30 @@ fn pick_asset_for_strategy(
             find_by(&|n| n.ends_with("-x64-setup.exe") || n.ends_with("-setup.exe"))
         }
         InstallStrategy::LinuxSelfReplace => {
-            let arch = current_linux_deb_arch()?;
-            let headless = format!("_{arch}-headless.deb");
-            let full = format!("_{arch}.deb");
-            find_by(&|n| n.ends_with(&headless)).or_else(|| find_by(&|n| n.ends_with(&full)))
+            let tar_arch = current_linux_tar_arch()?;
+            let deb_arch = current_linux_deb_arch()?;
+            let tar_headless = format!("-linux-{tar_arch}.tar.gz");
+            let deb_headless = format!("_{deb_arch}-headless.deb");
+            let deb_full = format!("_{deb_arch}.deb");
+            find_by(&|n| n.ends_with(&tar_headless))
+                .or_else(|| find_by(&|n| n.ends_with(&deb_headless)))
+                .or_else(|| find_by(&|n| n.ends_with(&deb_full)))
         }
         InstallStrategy::DebManual => {
-            let arch = current_linux_deb_arch()?;
-            let full = format!("_{arch}.deb");
-            let headless = format!("_{arch}-headless.deb");
-            find_by(&|n| n.ends_with(&full) && !n.ends_with(&headless))
-                .or_else(|| find_by(&|n| n.ends_with(&headless)))
+            let tar_arch = current_linux_tar_arch()?;
+            let deb_arch = current_linux_deb_arch()?;
+            let tar_desktop = format!("-linux-{tar_arch}-desktop.tar.gz");
+            let full = format!("_{deb_arch}.deb");
+            let headless = format!("_{deb_arch}-headless.deb");
+            if is_debian_like_linux() {
+                find_by(&|n| n.ends_with(&full) && !n.ends_with(&headless))
+                    .or_else(|| find_by(&|n| n.ends_with(&tar_desktop)))
+                    .or_else(|| find_by(&|n| n.ends_with(&headless)))
+            } else {
+                find_by(&|n| n.ends_with(&tar_desktop))
+                    .or_else(|| find_by(&|n| n.ends_with(&full) && !n.ends_with(&headless)))
+                    .or_else(|| find_by(&|n| n.ends_with(&headless)))
+            }
         }
         InstallStrategy::Manual => None,
     }
@@ -308,12 +333,17 @@ fn deterministic_asset_name(version: &str, strategy: InstallStrategy) -> Option<
     match strategy {
         InstallStrategy::WindowsNsis => Some(format!("TokenPulse-{version}-x64-setup.exe")),
         InstallStrategy::LinuxSelfReplace => {
-            let arch = current_linux_deb_arch()?;
-            Some(format!("tokenpulse_{version}_{arch}-headless.deb"))
+            let arch = current_linux_tar_arch()?;
+            Some(format!("tokenpulse-{version}-linux-{arch}.tar.gz"))
         }
         InstallStrategy::DebManual => {
-            let arch = current_linux_deb_arch()?;
-            Some(format!("tokenpulse_{version}_{arch}.deb"))
+            if is_debian_like_linux() {
+                let arch = current_linux_deb_arch()?;
+                Some(format!("tokenpulse_{version}_{arch}.deb"))
+            } else {
+                let arch = current_linux_tar_arch()?;
+                Some(format!("tokenpulse-{version}-linux-{arch}-desktop.tar.gz"))
+            }
         }
         InstallStrategy::Manual => None,
     }
@@ -718,15 +748,33 @@ async fn run_update_job(
             }
         }
         InstallStrategy::DebManual => {
-            let cmd = format!("sudo apt install -y \"{}\"", final_path.display());
+            let is_tar = final_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".tar.gz"));
+            let cmd = if is_tar {
+                format!(
+                    "TMP=$(mktemp -d) && tar -xzf \"{}\" -C \"$TMP\" && sh \"$TMP\"/*/install.sh && rm -rf \"$TMP\"",
+                    final_path.display()
+                )
+            } else {
+                format!("sudo apt install -y \"{}\"", final_path.display())
+            };
             updater.update(|s| {
                 s.running = false;
                 "manual_install".clone_into(&mut s.stage);
                 s.manual_command = Some(cmd);
-                s.message = format!(
-                    "v{} 已下载并通过 SHA-256 校验（系统目录安装需管理员权限，请在终端执行下方命令完成升级）。",
-                    rel.version
-                );
+                s.message = if is_tar {
+                    format!(
+                        "v{} 通用 Linux 桌面包已下载并通过 SHA-256 校验，请在终端执行下方命令完成升级。",
+                        rel.version
+                    )
+                } else {
+                    format!(
+                        "v{} 已下载并通过 SHA-256 校验（系统目录安装需管理员权限，请在终端执行下方命令完成升级）。",
+                        rel.version
+                    )
+                };
             });
         }
         InstallStrategy::Manual => {
@@ -789,12 +837,17 @@ function Write-UpdateLog([string]$msg) {{
 Write-UpdateLog 'Updater script started (oldPid={pid}, root={root_str})'
 
 $oldPid = {pid}
-for ($i = 0; $i -lt 80; $i++) {{
+for ($i = 0; $i -lt 25; $i++) {{
   if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {{ break }}
   Start-Sleep -Milliseconds 300
 }}
+if (Get-Process -Id $oldPid -ErrorAction SilentlyContinue) {{
+  Write-UpdateLog \"Old process $oldPid still alive after 7.5s; forcing stop\"
+  Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 600
+}}
 Write-UpdateLog 'Old process exited; waiting for binary lock release'
-Start-Sleep -Milliseconds 500
+Start-Sleep -Milliseconds 400
 
 $targetExe = '{relaunch_str}'
 for ($i = 0; $i -lt 50; $i++) {{
@@ -823,13 +876,26 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {{
   Start-Sleep -Milliseconds 1500
 }}
 
-Start-Sleep -Milliseconds 500
+Start-Sleep -Milliseconds 1200
 if (Test-Path -LiteralPath '{relaunch_str}') {{
-  Write-UpdateLog 'Relaunching {relaunch_str}'
-  try {{
+  $alreadyUp = Get-Process -Name 'TokenPulse' -ErrorAction SilentlyContinue
+  if ($alreadyUp -and '{relaunch_str}' -like '*TokenPulse.exe') {{
+    Write-UpdateLog \"TokenPulse already relaunched by installer (PID $($alreadyUp[0].Id))\"
+  }} else {{
+    Write-UpdateLog 'Relaunching {relaunch_str}'
+    try {{
 {relaunch_block}
-  }} catch {{
-    Write-UpdateLog \"Relaunch threw: $($_.Exception.Message)\"
+    }} catch {{
+      Write-UpdateLog \"Relaunch threw: $($_.Exception.Message)\"
+    }}
+    Start-Sleep -Milliseconds 1000
+    $nowUp = Get-Process -Name 'TokenPulse' -ErrorAction SilentlyContinue
+    if ($nowUp) {{
+      Write-UpdateLog \"Relaunch confirmed (PID $($nowUp[0].Id))\"
+    }} else {{
+      Write-UpdateLog 'Relaunch not detected via Start-Process; retrying via explorer.exe'
+      try {{ Start-Process -FilePath 'explorer.exe' -ArgumentList '\"{relaunch_str}\"' }} catch {{}}
+    }}
   }}
 }} else {{
   Write-UpdateLog 'Relaunch skipped: binary missing at {relaunch_str}'
@@ -964,7 +1030,7 @@ fn spawn_windows_silent_updater(setup_exe: &Path, updates_dir: &Path) -> Result<
 }
 
 #[cfg(target_os = "linux")]
-async fn apply_linux_user_update(deb_path: &Path, updates_dir: &Path) -> Result<PathBuf> {
+async fn apply_linux_user_update(pkg_path: &Path, updates_dir: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
 
     let current_exe = std::env::current_exe().context("无法确定当前可执行文件路径")?;
@@ -974,35 +1040,47 @@ async fn apply_linux_user_update(deb_path: &Path, updates_dir: &Path) -> Result<
 
     let stage = tempfile::tempdir_in(updates_dir).context("创建解压临时目录失败")?;
     let extract_script = r#"set -eu
-DEB="$1"
+PKG="$1"
 OUT="$2"
-if command -v dpkg-deb >/dev/null 2>&1; then
-  dpkg-deb -x "$DEB" "$OUT"
-elif command -v bsdtar >/dev/null 2>&1; then
-  WORK="$OUT/.bsdtar"
-  mkdir -p "$WORK"
-  bsdtar -xf "$DEB" -C "$WORK"
-  DATA_TAR="$(ls "$WORK"/data.tar.* 2>/dev/null | head -n 1)"
-  [ -n "$DATA_TAR" ] || exit 1
-  bsdtar -xf "$DATA_TAR" -C "$OUT"
-else
-  WORK="$OUT/.ar"
-  mkdir -p "$WORK"
-  (cd "$WORK" && ar x "$DEB")
-  DATA_TAR="$(ls "$WORK"/data.tar.* 2>/dev/null | head -n 1)"
-  [ -n "$DATA_TAR" ] || exit 1
-  tar -xf "$DATA_TAR" -C "$OUT"
-fi
+case "$PKG" in
+  *.tar.gz|*.tgz)
+    tar -xzf "$PKG" -C "$OUT"
+    BIN="$(find "$OUT" -maxdepth 3 -type f -name tokenpulse | head -n 1)"
+    [ -n "$BIN" ] && [ -f "$BIN" ] || exit 1
+    cp "$BIN" "$OUT/.extracted-tokenpulse"
+    ;;
+  *)
+    if command -v dpkg-deb >/dev/null 2>&1; then
+      dpkg-deb -x "$PKG" "$OUT"
+    elif command -v bsdtar >/dev/null 2>&1; then
+      WORK="$OUT/.bsdtar"
+      mkdir -p "$WORK"
+      bsdtar -xf "$PKG" -C "$WORK"
+      DATA_TAR="$(ls "$WORK"/data.tar.* 2>/dev/null | head -n 1)"
+      [ -n "$DATA_TAR" ] || exit 1
+      bsdtar -xf "$DATA_TAR" -C "$OUT"
+    else
+      WORK="$OUT/.ar"
+      mkdir -p "$WORK"
+      (cd "$WORK" && ar x "$PKG")
+      DATA_TAR="$(ls "$WORK"/data.tar.* 2>/dev/null | head -n 1)"
+      [ -n "$DATA_TAR" ] || exit 1
+      tar -xf "$DATA_TAR" -C "$OUT"
+    fi
+    [ -f "$OUT/usr/bin/tokenpulse" ] || exit 1
+    cp "$OUT/usr/bin/tokenpulse" "$OUT/.extracted-tokenpulse"
+    ;;
+esac
 "#;
 
     let out = tokio::process::Command::new("sh")
         .args(["-c", extract_script, "tokenpulse-update"])
-        .arg(deb_path)
+        .arg(pkg_path)
         .arg(stage.path())
         .stdin(Stdio::null())
         .output()
         .await
-        .context("解压 .deb 失败")?;
+        .context("解压更新包失败")?;
     if !out.status.success() {
         bail!(
             "解压更新包失败：{}",
@@ -1010,9 +1088,9 @@ fi
         );
     }
 
-    let extracted_bin = stage.path().join("usr/bin/tokenpulse");
+    let extracted_bin = stage.path().join(".extracted-tokenpulse");
     if !extracted_bin.is_file() {
-        bail!("更新包中缺少 usr/bin/tokenpulse");
+        bail!("更新包中缺少 tokenpulse 可执行文件");
     }
 
     let tmp_bin = exe_dir.join(format!(".tokenpulse.update.{}", std::process::id()));
