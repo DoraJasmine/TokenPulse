@@ -720,17 +720,20 @@ async fn run_update_job(
         InstallStrategy::LinuxSelfReplace => {
             #[cfg(target_os = "linux")]
             {
-                if let Err(err) = apply_linux_user_update(&final_path, &updates_dir).await {
-                    updater.fail(format!("Linux 自动更新失败：{err}"));
-                    return;
-                }
+                let replaced_exe = match apply_linux_user_update(&final_path, &updates_dir).await {
+                    Ok(exe) => exe,
+                    Err(err) => {
+                        updater.fail(format!("Linux 自动更新失败：{err}"));
+                        return;
+                    }
+                };
                 updater.update(|s| {
                     s.running = false;
                     "restarting".clone_into(&mut s.stage);
                     s.message = format!("已替换至 v{}，正在重启服务…", rel.version);
                 });
                 tokio::time::sleep(Duration::from_millis(900)).await;
-                shutdown.cancel();
+                trigger_linux_restart(&replaced_exe, &shutdown);
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -763,9 +766,113 @@ fn bytes_to_mb(bytes: u64) -> f64 {
     (bytes as f64) / (1024.0 * 1024.0)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn ps_single_quote(text: &str) -> String {
     text.replace('\'', "''")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn build_windows_update_script(
+    pid: u32,
+    setup_exe: &Path,
+    install_root: &Path,
+    relaunch_exe: &Path,
+    script_path: &Path,
+    log_path: &Path,
+    is_cli: bool,
+) -> String {
+    let setup_str = ps_single_quote(&setup_exe.display().to_string());
+    let root_str = ps_single_quote(&install_root.display().to_string());
+    let relaunch_str = ps_single_quote(&relaunch_exe.display().to_string());
+    let script_str = ps_single_quote(&script_path.display().to_string());
+    let log_str = ps_single_quote(&log_path.display().to_string());
+
+    let relaunch_block = if is_cli {
+        format!(
+            "  Start-Process -WindowStyle Hidden -WorkingDirectory '{root_str}' -FilePath '{relaunch_str}' -ArgumentList 'web','--no-open'"
+        )
+    } else {
+        format!(
+            "  Start-Process -WindowStyle Normal -WorkingDirectory '{root_str}' -FilePath '{relaunch_str}'"
+        )
+    };
+
+    // Note: NSIS requires `/D=<dir>` as the final unquoted parameter when using `/S`.
+    // Prefix with UTF-8 BOM so Windows PowerShell 5.1 always decodes non-ASCII paths cleanly.
+    format!(
+        "\u{FEFF}$ErrorActionPreference = 'Continue'
+$logPath = '{log_str}'
+function Write-UpdateLog([string]$msg) {{
+  try {{
+    $ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+    Add-Content -Path $logPath -Value \"[$ts] $msg\" -Encoding UTF8
+  }} catch {{}}
+}}
+
+Write-UpdateLog 'Updater script started (oldPid={pid}, root={root_str})'
+
+$oldPid = {pid}
+for ($i = 0; $i -lt 80; $i++) {{
+  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {{ break }}
+  Start-Sleep -Milliseconds 300
+}}
+Write-UpdateLog 'Old process exited; waiting for binary lock release'
+Start-Sleep -Milliseconds 500
+
+$targetExe = '{relaunch_str}'
+for ($i = 0; $i -lt 50; $i++) {{
+  if (-not (Test-Path -LiteralPath $targetExe)) {{ break }}
+  try {{
+    $fs = [System.IO.File]::Open($targetExe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    $fs.Close()
+    break
+  }} catch {{
+    Start-Sleep -Milliseconds 200
+  }}
+}}
+
+$nsisArgs = '/S /D=' + '{root_str}'
+Write-UpdateLog \"Launching installer: {setup_str} $nsisArgs\"
+$exitCode = -1
+for ($attempt = 1; $attempt -le 2; $attempt++) {{
+  try {{
+    $proc = Start-Process -Wait -PassThru -FilePath '{setup_str}' -ArgumentList $nsisArgs
+    $exitCode = if ($null -ne $proc) {{ $proc.ExitCode }} else {{ -1 }}
+    Write-UpdateLog \"Installer attempt $attempt exited with code $exitCode\"
+    if ($exitCode -eq 0) {{ break }}
+  }} catch {{
+    Write-UpdateLog \"Installer attempt $attempt threw: $($_.Exception.Message)\"
+  }}
+  Start-Sleep -Milliseconds 1500
+}}
+
+Start-Sleep -Milliseconds 500
+if (Test-Path -LiteralPath '{relaunch_str}') {{
+  Write-UpdateLog 'Relaunching {relaunch_str}'
+  try {{
+{relaunch_block}
+  }} catch {{
+    Write-UpdateLog \"Relaunch threw: $($_.Exception.Message)\"
+  }}
+}} else {{
+  Write-UpdateLog 'Relaunch skipped: binary missing at {relaunch_str}'
+}}
+
+try {{
+  Remove-Item -LiteralPath '{script_str}' -Force -ErrorAction SilentlyContinue
+}} catch {{}}
+Write-UpdateLog 'Updater script finished'
+"
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_powershell_exe() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .map(|root| root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("powershell.exe"))
 }
 
 #[cfg(target_os = "windows")]
@@ -812,52 +919,54 @@ fn resolve_windows_install_root() -> (PathBuf, PathBuf) {
 fn spawn_windows_silent_updater(setup_exe: &Path, updates_dir: &Path) -> Result<()> {
     use std::os::windows::process::CommandExt;
 
+    // IMPORTANT: Do NOT combine CREATE_NO_WINDOW with DETACHED_PROCESS —
+    // Windows PowerShell silently exits with code 0 without executing `-File`
+    // when both flags are set simultaneously. CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    // detaches cleanly from the parent process and runs hidden reliably.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
     let (install_root, relaunch_exe) = resolve_windows_install_root();
     let pid = std::process::id();
     let script_path = updates_dir.join(format!("apply-update-{pid}.ps1"));
+    let log_path = updates_dir.join("last-update.log");
 
-    let setup_str = ps_single_quote(&setup_exe.display().to_string());
-    let root_str = ps_single_quote(&install_root.display().to_string());
-    let relaunch_str = ps_single_quote(&relaunch_exe.display().to_string());
-    let script_str = ps_single_quote(&script_path.display().to_string());
+    // Clean up stale updater scripts from earlier runs.
+    if let Ok(entries) = std::fs::read_dir(updates_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p != script_path
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("ps1"))
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("apply-update-"))
+            {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
 
     let is_cli = relaunch_exe
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.to_ascii_lowercase().contains("cli"));
 
-    let relaunch_block = if is_cli {
-        format!(
-            "if (Test-Path '{relaunch_str}') {{\n  Start-Process -WindowStyle Hidden -FilePath '{relaunch_str}' -ArgumentList 'web','--no-open'\n}}"
-        )
-    } else {
-        format!(
-            "if (Test-Path '{relaunch_str}') {{\n  Start-Process -FilePath '{relaunch_str}'\n}}"
-        )
-    };
-
-    // Note: NSIS requires `/D=<dir>` as the final unquoted parameter when using `/S`.
-    let script = format!(
-        r"$ErrorActionPreference = 'SilentlyContinue'
-$oldPid = {pid}
-for ($i = 0; $i -lt 50; $i++) {{
-  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {{ break }}
-  Start-Sleep -Milliseconds 300
-}}
-Start-Sleep -Milliseconds 400
-Start-Process -Wait -FilePath '{setup_str}' -ArgumentList ('/S /D=' + '{root_str}')
-Start-Sleep -Milliseconds 500
-{relaunch_block}
-Remove-Item -Force '{script_str}'
-"
+    let script = build_windows_update_script(
+        pid,
+        setup_exe,
+        &install_root,
+        &relaunch_exe,
+        &script_path,
+        &log_path,
+        is_cli,
     );
 
     std::fs::write(&script_path, script.as_bytes()).context("写入更新脚本失败")?;
 
-    std::process::Command::new("powershell.exe")
+    let powershell_exe = resolve_powershell_exe();
+    std::process::Command::new(&powershell_exe)
         .args([
             "-NoProfile",
             "-ExecutionPolicy",
@@ -870,7 +979,7 @@ Remove-Item -Force '{script_str}'
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .context("拉起后台 PowerShell 更新器失败")?;
 
@@ -878,7 +987,7 @@ Remove-Item -Force '{script_str}'
 }
 
 #[cfg(target_os = "linux")]
-async fn apply_linux_user_update(deb_path: &Path, updates_dir: &Path) -> Result<()> {
+async fn apply_linux_user_update(deb_path: &Path, updates_dir: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
 
     let current_exe = std::env::current_exe().context("无法确定当前可执行文件路径")?;
@@ -930,33 +1039,39 @@ fi
     std::fs::rename(&tmp_bin, &current_exe)
         .with_context(|| format!("原子替换 {} 失败", current_exe.display()))?;
 
-    // Schedule graceful restart via systemd --user if managed by systemd, else respawn with same args.
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    Ok(current_exe)
+}
+
+#[cfg(target_os = "linux")]
+fn trigger_linux_restart(replaced_exe: &Path, shutdown: &CancellationToken) {
+    // Under systemd --user, request an immediate non-blocking restart so systemd's
+    // cgroup manager cleanly stops this process and launches the updated binary.
     if std::env::var_os("INVOCATION_ID").is_some() {
-        let _ = std::process::Command::new("sh")
-            .args([
-                "-c",
-                "sleep 1; systemctl --user restart tokenpulse-web.service >/dev/null 2>&1 || true",
-            ])
+        let queued = std::process::Command::new("systemctl")
+            .args(["--user", "restart", "--no-block", "tokenpulse-web.service"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn();
-    } else {
-        let exe_str = current_exe.display().to_string();
-        let mut cmd = std::process::Command::new("sh");
-        cmd.arg("-c")
-            .arg("sleep 1.2; exec \"$@\" >/dev/null 2>&1 </dev/null &")
-            .arg("tokenpulse-respawn")
-            .arg(exe_str)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let _ = cmd.spawn();
+            .status()
+            .is_ok_and(|s| s.success());
+        if queued {
+            return;
+        }
     }
 
-    Ok(())
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let exe_str = replaced_exe.display().to_string();
+    let mut cmd = std::process::Command::new("sh");
+    cmd.arg("-c")
+        .arg("nohup sh -c 'sleep 1.2; exec \"$@\"' tokenpulse-respawn \"$@\" >/dev/null 2>&1 </dev/null &")
+        .arg("tokenpulse-launcher")
+        .arg(exe_str)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _ = cmd.spawn();
+    shutdown.cancel();
 }
 
 #[cfg(test)]
@@ -1014,5 +1129,28 @@ mod tests {
         ];
         let win = pick_asset_for_strategy(&assets, InstallStrategy::WindowsNsis).expect("win");
         assert_eq!(win.0, "TokenPulse-2.8.2-x64-setup.exe");
+    }
+
+    #[test]
+    fn builds_windows_update_script_with_bom_logging_and_nsis_args() {
+        let script = build_windows_update_script(
+            4242,
+            Path::new(r"C:\Users\dora's\.tokenpulse\updates\TokenPulse-2.8.4-x64-setup.exe"),
+            Path::new(r"D:\TokenPulse"),
+            Path::new(r"D:\TokenPulse\bin\TokenPulse.exe"),
+            Path::new(r"C:\Users\dora's\.tokenpulse\updates\apply-update-4242.ps1"),
+            Path::new(r"C:\Users\dora's\.tokenpulse\updates\last-update.log"),
+            false,
+        );
+        assert!(script.starts_with('\u{FEFF}'));
+        assert!(script.contains("$oldPid = 4242"));
+        assert!(
+            script.contains(
+                "C:\\Users\\dora''s\\.tokenpulse\\updates\\TokenPulse-2.8.4-x64-setup.exe"
+            )
+        );
+        assert!(script.contains("$nsisArgs = '/S /D=' + 'D:\\TokenPulse'"));
+        assert!(script.contains("Start-Process -WindowStyle Normal"));
+        assert!(script.contains("last-update.log"));
     }
 }

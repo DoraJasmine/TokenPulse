@@ -4,6 +4,16 @@
 
 ## [未发布]
 
+## [2.8.4] - 2026-12-12
+
+### 修复
+
+- **修复 Windows 软件内自动更新下载后退出应用、未触发静默安装与重启的问题**：
+  - 修正后台拉起 `powershell.exe` 时误同时传入互斥标志 `CREATE_NO_WINDOW | DETACHED_PROCESS` 导致 PowerShell 静默退出不执行 `-File` 脚本的缺陷，改为 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` 并使用系统绝对路径 `powershell.exe`；
+  - 更新脚本写入 UTF-8 BOM（兼容中文用户名与路径）、增加文件锁释放等待与安装失败重试一次，并将完整执行轨迹与退出码记录到 `~/.tokenpulse/updates/last-update.log`；
+  - 同步在 `scripts/installer.nsi` 的 `.onInit` 增加 `IfSilent done` 保护，确保静默更新严格遵循 `/D=<安装目录>`，并同步修正 `tokenpulse web -d` 的 Windows 后台进程创建标志。
+- **修复 Linux `systemd --user` 自动更新重启竞争**：在 900ms 提示窗口后直接调用 `systemctl --user restart --no-block tokenpulse-web.service`，避免默认 `KillMode=control-group` 在服务退出瞬间提前终止延迟重启脚本。
+
 ## [2.8.3] - 2026-12-12
 
 ### 新增

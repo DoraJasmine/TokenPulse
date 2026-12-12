@@ -5,7 +5,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "2.8.3"
+  !define APP_VERSION "2.8.4"
 !endif
 !ifndef STAGE_DIR
   !define STAGE_DIR "..\target\installer-stage"
@@ -59,6 +59,7 @@ InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
 
 Function .onInit
   ; Respect explicit /D=<path> override from silent/in-app updater
+  IfSilent done
   StrCmp $INSTDIR "$LOCALAPPDATA\TokenPulse" 0 done
   ; If no previous install path was read from registry, prefer D:\TokenPulse when D:\ exists
   ReadRegStr $0 HKCU "${UNINST_KEY}" "InstallLocation"
