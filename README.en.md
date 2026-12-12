@@ -28,8 +28,10 @@
 ### Windows
 
 ```powershell
-# Build & install TokenPulse.exe + tokenpulse-cli.exe
-# Defaults to D:\TokenPulse\bin when D:\ exists (override with -InstallDir)
+# Build standard Windows NSIS setup installer (target\release\TokenPulse-0.1.0-x64-setup.exe)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-setup-windows.ps1
+
+# Or directly build & install TokenPulse.exe + tokenpulse-cli.exe (defaults to D:\TokenPulse\bin when D:\ exists)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Autostart -Start
 
 # Launch Desktop app

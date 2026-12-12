@@ -21,42 +21,20 @@ export function BrandMark({ size = 22, className }: { size?: number; className?:
     <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} aria-hidden="true">
       <defs>
         <linearGradient id="bm-bg" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#1AB2FF" />
-          <stop offset="55%" stopColor="#0284C7" />
-          <stop offset="100%" stopColor="#0B3B8C" />
+          <stop offset="0%" stopColor="#232A38" />
+          <stop offset="100%" stopColor="#0B0E14" />
         </linearGradient>
-        <radialGradient id="bm-gold" cx="38%" cy="28%" r="72%">
-          <stop offset="0%" stopColor="#FFF7B8" />
-          <stop offset="35%" stopColor="#FDE047" />
-          <stop offset="72%" stopColor="#F59E0B" />
-          <stop offset="100%" stopColor="#B45309" />
-        </radialGradient>
-        <clipPath id="bm-clip">
-          <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" />
-        </clipPath>
-        <clipPath id="bm-bell">
-          <circle cx="16" cy="17.5" r="9" />
-        </clipPath>
+        <linearGradient id="bm-arc" x1="9" y1="21" x2="23" y2="21" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#22D3EE" />
+          <stop offset="100%" stopColor="#3B82F6" />
+        </linearGradient>
       </defs>
-      <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="url(#bm-bg)" />
-      <g clipPath="url(#bm-clip)">
-        <path d="M1 7.5 Q16 13.5 31 7.5 L31 11 Q16 17 1 11 Z" fill="#DC2626" />
-      </g>
-      <rect x="14" y="6.5" width="4" height="3" rx="1.5" fill="#FDE047" stroke="#92400E" strokeWidth="0.7" />
-      <circle cx="16" cy="17.5" r="9" fill="url(#bm-gold)" stroke="#92400E" strokeWidth="0.85" />
-      <g clipPath="url(#bm-bell)">
-        <rect x="6" y="14.7" width="20" height="4.1" fill="#0F172A" />
-        <path
-          d="M8.2 16.9 H11.3 L12.9 15.1 L14.7 18.2 L16.5 15.4 L18.1 17.5 L19.4 16.9 H22.8"
-          stroke="#38BDF8"
-          strokeWidth="1.15"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <circle cx="23" cy="16.9" r="0.85" fill="#F0F9FF" />
-      </g>
-      <circle cx="16" cy="21.5" r="1.4" fill="#451A03" />
-      <rect x="15.5" y="22.2" width="1" height="4.3" rx="0.5" fill="#451A03" />
+      <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="url(#bm-bg)" stroke="#64748B" strokeOpacity="0.45" strokeWidth="1" />
+      <circle cx="16" cy="16" r="10.4" stroke="#CBD5E1" strokeOpacity="0.85" strokeWidth="1.8" />
+      <circle cx="16" cy="16" r="8.1" fill="#090D16" stroke="#1D4ED8" strokeOpacity="0.55" strokeWidth="1.1" />
+      <circle cx="16" cy="16" r="4.1" fill="#05070B" stroke="#334155" strokeWidth="0.7" />
+      <path d="M11.3 20.7 A6.6 6.6 0 1 1 20.7 20.7" stroke="url(#bm-arc)" strokeWidth="1.55" strokeLinecap="round" />
+      <circle cx="20.7" cy="20.7" r="1.25" fill="#F0F9FF" />
     </svg>
   );
 }

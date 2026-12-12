@@ -10,9 +10,22 @@ TokenPulse 是原生编译的 Rust + Tauri v2 应用，运行期**不依赖 Node
 
 ## 2. Windows 部署与启动
 
-### 2.1 一键编译安装（推荐）
+### 2.1 Windows 图形安装向导（`setup.exe`）与一键安装脚本
 
-仓库提供 `scripts/install-windows.ps1`，默认检测是否存在 `D:\`，存在时自动安装到 **`D:\TokenPulse\bin`**（否则回退 `%LOCALAPPDATA%\TokenPulse\bin`，也可通过 `-InstallDir` 显式指定）：
+- **打包标准 `setup.exe`（NSIS 中文向导，免管理员权限）**：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-setup-windows.ps1
+```
+
+产物位于 `target\release\TokenPulse-<version>-x64-setup.exe`，安装向导特性：
+- 存在 `D:\` 时默认推荐安装到 **`D:\TokenPulse`**，也可在向导中自由选择目录；
+- 一并安装 `TokenPulse.exe` 与 `tokenpulse-cli.exe`（含 `tokenpulse.cmd` / `doramonitor.cmd`）；
+- 可勾选创建桌面快捷方式、加入用户 `PATH`、开机自动启动，并注册 Windows 标准卸载器（卸载不删除 `~/.doramonitor-rewrite` 用户账本数据）。
+
+- **源码一键编译直装（`scripts/install-windows.ps1`）**：
+
+仓库同时提供 `scripts/install-windows.ps1`，默认检测是否存在 `D:\`，存在时自动安装到 **`D:\TokenPulse\bin`**（否则回退 `%LOCALAPPDATA%\TokenPulse\bin`，也可通过 `-InstallDir` 显式指定）：
 
 ```powershell
 # 编译前端 + Release 版 TokenPulse.exe / tokenpulse-cli.exe，加入用户 PATH，注册登录自启并启动

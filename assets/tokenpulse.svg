@@ -1,63 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
-    <!-- Doraemon Sky-to-Cobalt Blue Studio Squircle -->
-    <linearGradient id="dora-bg" x1="44" y1="28" x2="468" y2="484" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1AB2FF"/>
-      <stop offset="48%" stop-color="#0284C7"/>
-      <stop offset="100%" stop-color="#0B3B8C"/>
+    <linearGradient id="ap-bg" x1="36" y1="24" x2="476" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#222834"/>
+      <stop offset="55%" stop-color="#141821"/>
+      <stop offset="100%" stop-color="#0B0E14"/>
     </linearGradient>
-    <radialGradient id="dora-bg-glow" cx="50%" cy="38%" r="54%">
-      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.34"/>
-      <stop offset="65%" stop-color="#0284C7" stop-opacity="0.06"/>
-      <stop offset="100%" stop-color="#0B3B8C" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="dora-frame" x1="60" y1="28" x2="452" y2="484" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#BAE6FD" stop-opacity="0.62"/>
-      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.18"/>
+    <linearGradient id="ap-rim" x1="48" y1="28" x2="464" y2="484" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#94A3B8" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#475569" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#CBD5E1" stop-opacity="0.16"/>
     </linearGradient>
-
-    <!-- Iconic Red Collar Ribbon -->
-    <linearGradient id="dora-collar" x1="88" y1="126" x2="424" y2="188" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#EF4444"/>
-      <stop offset="50%" stop-color="#DC2626"/>
-      <stop offset="100%" stop-color="#991B1B"/>
+    <linearGradient id="ap-metal" x1="120" y1="100" x2="392" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E2E8F0"/>
+      <stop offset="45%" stop-color="#94A3B8"/>
+      <stop offset="100%" stop-color="#475569"/>
     </linearGradient>
-
-    <!-- Golden Bell Body -->
-    <radialGradient id="bell-gold" cx="37%" cy="28%" r="72%">
-      <stop offset="0%" stop-color="#FFF7B8"/>
-      <stop offset="28%" stop-color="#FDE047"/>
-      <stop offset="68%" stop-color="#F59E0B"/>
-      <stop offset="100%" stop-color="#B45309"/>
-    </radialGradient>
-    <linearGradient id="bell-rim" x1="140" y1="140" x2="372" y2="420" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FEF9C3"/>
-      <stop offset="50%" stop-color="#F59E0B"/>
-      <stop offset="100%" stop-color="#92400E"/>
+    <linearGradient id="ap-arc" x1="138" y1="292" x2="366" y2="338" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="48%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
     </linearGradient>
-    <linearGradient id="bell-band" x1="106" y1="240" x2="406" y2="286" gradientUnits="userSpaceOnUse">
+    <radialGradient id="ap-core" cx="50%" cy="46%" r="54%">
       <stop offset="0%" stop-color="#0F172A"/>
-      <stop offset="50%" stop-color="#1E293B"/>
-      <stop offset="100%" stop-color="#0F172A"/>
-    </linearGradient>
-    <linearGradient id="pulse-line" x1="138" y1="262" x2="374" y2="262" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="50%" stop-color="#E0F2FE"/>
-      <stop offset="100%" stop-color="#60A5FA"/>
-    </linearGradient>
-
-    <clipPath id="squircle-clip">
-      <rect x="24" y="24" width="464" height="464" rx="116"/>
-    </clipPath>
-    <clipPath id="bell-clip">
-      <circle cx="256" cy="276" r="144"/>
-    </clipPath>
-
-    <filter id="bell-shadow" x="-16%" y="-12%" width="132%" height="136%">
-      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#082F49" flood-opacity="0.42"/>
-    </filter>
-    <filter id="pulse-glow" x="-20%" y="-40%" width="140%" height="180%">
-      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <stop offset="72%" stop-color="#090D16"/>
+      <stop offset="100%" stop-color="#1E3A8A" stop-opacity="0.55"/>
+    </radialGradient>
+    <filter id="ap-glow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
       <feMerge>
         <feMergeNode in="blur"/>
         <feMergeNode in="SourceGraphic"/>
@@ -65,50 +34,22 @@
     </filter>
   </defs>
 
-  <!-- Base Squircle -->
-  <rect x="24" y="24" width="464" height="464" rx="116" fill="url(#dora-bg)"/>
-  <rect x="24" y="24" width="464" height="464" rx="116" fill="url(#dora-bg-glow)"/>
+  <!-- Graphite Titanium Squircle -->
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#ap-bg)"/>
+  <rect x="30" y="30" width="452" height="452" rx="106" stroke="url(#ap-rim)" stroke-width="5"/>
 
-  <!-- Doraemon Red Collar Band curving across upper third -->
-  <g clip-path="url(#squircle-clip)">
-    <path d="M16 122 Q256 218 496 122 L496 174 Q256 270 16 174 Z" fill="url(#dora-collar)"/>
-    <path d="M16 124 Q256 220 496 124" stroke="#FCA5A5" stroke-opacity="0.55" stroke-width="4" fill="none"/>
-    <path d="M16 174 Q256 270 496 174" stroke="#7F1D1D" stroke-opacity="0.55" stroke-width="5" fill="none"/>
-  </g>
+  <!-- Satin Titanium Outer Precision Dial Ring -->
+  <circle cx="256" cy="256" r="168" stroke="url(#ap-metal)" stroke-width="26"/>
+  <circle cx="256" cy="256" r="168" stroke="#0F172A" stroke-opacity="0.55" stroke-width="18" stroke-dasharray="4 8"/>
 
-  <!-- Squircle Inner Frame -->
-  <rect x="30" y="30" width="452" height="452" rx="110" stroke="url(#dora-frame)" stroke-width="6"/>
+  <!-- Sapphire Inner Chamfer & Deep Optical Chamber -->
+  <circle cx="256" cy="256" r="134" fill="url(#ap-core)" stroke="#1D4ED8" stroke-opacity="0.55" stroke-width="14"/>
+  <circle cx="256" cy="256" r="76" fill="#070A10" stroke="#334155" stroke-opacity="0.65" stroke-width="5"/>
+  <circle cx="256" cy="256" r="46" fill="#05070B" stroke="#1E293B" stroke-width="3"/>
 
-  <!-- Bell Top Golden Clasp Ring -->
-  <g filter="url(#bell-shadow)">
-    <rect x="228" y="106" width="56" height="44" rx="22" fill="#FDE047" stroke="#92400E" stroke-width="7"/>
-    <rect x="243" y="119" width="26" height="18" rx="9" fill="#B91C1C"/>
-
-    <!-- Golden Bell Sphere -->
-    <circle cx="256" cy="276" r="144" fill="url(#bell-gold)" stroke="url(#bell-rim)" stroke-width="10"/>
-
-    <!-- Equatorial Telemetry Pulse Band (replaces classic twin belt with live monitor strip) -->
-    <g clip-path="url(#bell-clip)">
-      <!-- Subtle top specular gloss -->
-      <ellipse cx="204" cy="184" rx="54" ry="26" transform="rotate(-28 204 184)" fill="#FFFFFF" fill-opacity="0.46"/>
-
-      <!-- Dark Oscilloscope Waist Band with Gold Twin Ridges -->
-      <rect x="104" y="232" width="304" height="58" fill="url(#bell-band)"/>
-      <line x1="104" y1="232" x2="408" y2="232" stroke="#FEF08A" stroke-width="6"/>
-      <line x1="104" y1="290" x2="408" y2="290" stroke="#92400E" stroke-width="6"/>
-
-      <!-- Live TokenPulse Waveform inside the bell band -->
-      <path d="M126 264 H182 L206 238 L234 282 L262 242 L286 274 L306 258 L322 264 H366"
-            stroke="url(#pulse-line)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"
-            filter="url(#pulse-glow)"/>
-      <circle cx="366" cy="264" r="12" fill="#38BDF8" fill-opacity="0.38"/>
-      <circle cx="366" cy="264" r="6.5" fill="#F0F9FF"/>
-    </g>
-
-    <!-- Classic Bell Keyhole Sound Hole & Slit -->
-    <circle cx="256" cy="340" r="21" fill="#451A03" stroke="#FEF08A" stroke-opacity="0.42" stroke-width="3.5"/>
-    <rect x="248.5" y="352" width="15" height="68" rx="7.5" fill="#451A03"/>
-    <!-- Subtle inner metallic glint on soundhole -->
-    <circle cx="249" cy="333" r="4.5" fill="#FDE68A" fill-opacity="0.45"/>
-  </g>
+  <!-- 260-degree Sweeping Luminous Telemetry Arc + Leading Indicator Dot -->
+  <path d="M181 331 A106 106 0 1 1 331 331"
+        stroke="url(#ap-arc)" stroke-width="16" stroke-linecap="round" filter="url(#ap-glow)"/>
+  <circle cx="331" cy="331" r="18" fill="#60A5FA" fill-opacity="0.32"/>
+  <circle cx="331" cy="331" r="9.5" fill="#F0F9FF"/>
 </svg>

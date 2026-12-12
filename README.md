@@ -28,8 +28,10 @@
 ### Windows
 
 ```powershell
-# 一键编译并安装 TokenPulse.exe 与 tokenpulse-cli.exe
-# 存在 D 盘时默认安装到 D:\TokenPulse\bin（可通过 -InstallDir 覆盖）
+# 打包标准 Windows 安装向导（生成 target\release\TokenPulse-0.1.0-x64-setup.exe）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-setup-windows.ps1
+
+# 或直接一键编译并安装（有 D 盘时默认安装到 D:\TokenPulse\bin，可用 -InstallDir 自定义）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Autostart -Start
 
 # 启动桌面客户端（TokenPulse.exe）
