@@ -3,7 +3,7 @@ members = ["crates/dm-core", "crates/dm-collect", "crates/dm-store", "crates/dm-
 resolver = "3"
 
 [workspace.package]
-version = "2.8.5"
+version = "2.8.6"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"

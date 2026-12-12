@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 mod app_settings;
 pub mod ccswitch;
 mod extensions;
+mod http_download;
 mod kimi_config;
 mod kimi_sessions;
 pub mod ops;

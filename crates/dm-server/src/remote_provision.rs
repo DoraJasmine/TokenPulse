@@ -36,6 +36,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::app_settings::{AppSettings, SessionPeerEntry, SshTunnelConfig};
+use crate::http_download::{download_file_resilient, fetch_github_json_with_retry};
 use crate::remote_node::RemoteNodeService;
 use crate::routes::AppState;
 
@@ -1042,26 +1043,19 @@ async fn load_or_download_package(
         }
     }
 
-    tracker.push_log("本机未缓存 Linux 安装包，正在从 GitHub Releases 下载…");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(90))
-        .build()
-        .context("初始化下载 HTTP 客户端失败")?;
-
-    let release: Value = client
-        .get(GITHUB_RELEASES_LATEST)
-        .header("User-Agent", format!("TokenPulse/{version}"))
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .context(
-            "无法连接 GitHub Releases API（若本机无外网，可在高级选项中指定本地 .deb 文件路径）",
-        )?
-        .error_for_status()
-        .context("GitHub Releases API 返回异常状态")?
-        .json()
-        .await
-        .context("解析 GitHub Releases 元数据失败")?;
+    tracker.push_log(
+        "本机未缓存 Linux 安装包，正在从 GitHub Releases 下载（自动识别系统代理并支持断点续传）…",
+    );
+    let ua = format!("TokenPulse/{version}");
+    let release: Value = fetch_github_json_with_retry(
+        GITHUB_RELEASES_LATEST,
+        &ua,
+        Duration::from_secs(20),
+    )
+    .await
+    .context(
+        "无法连接 GitHub Releases API（若本机无外网，可在高级选项中指定本地 .deb 文件路径）",
+    )?;
 
     let assets = release
         .get("assets")
@@ -1100,30 +1094,72 @@ async fn load_or_download_package(
         .get("browser_download_url")
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("Release 附件缺少下载地址"))?;
+    let size_hint = chosen.get("size").and_then(Value::as_u64).unwrap_or(0);
+    let expected_sha256 = chosen
+        .get("digest")
+        .and_then(Value::as_str)
+        .and_then(|d| d.trim().strip_prefix("sha256:"))
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase);
 
-    tracker.push_log(format!("下载中：{asset_name}"));
-    let bytes = client
-        .get(download_url)
-        .header("User-Agent", format!("TokenPulse/{version}"))
-        .send()
-        .await
-        .context("下载 Linux 安装包失败")?
-        .error_for_status()
-        .context("下载 Linux 安装包返回异常状态")?
-        .bytes()
-        .await
-        .context("读取安装包数据失败")?
-        .to_vec();
+    let tmp_cache = cache_dir.join(format!(".{asset_name}.{}.part", std::process::id()));
+    tracker.push_log(format!("开始下载：{asset_name}"));
+    let summary = download_file_resilient(
+        download_url,
+        &ua,
+        &tmp_cache,
+        size_hint,
+        128 * 1024 * 1024,
+        |prog| {
+            #[allow(clippy::cast_precision_loss)]
+            let dl_mb = (prog.downloaded_bytes as f64) / (1024.0 * 1024.0);
+            #[allow(clippy::cast_precision_loss)]
+            let tot_mb = (prog.total_bytes as f64) / (1024.0 * 1024.0);
+            let msg = if prog.retrying {
+                if prog.downloaded_bytes > 0 && prog.total_bytes > 0 {
+                    format!(
+                        "下载波动，第 {}/{} 次自动断点续传 {asset_name}（{dl_mb:.1} / {tot_mb:.1} MB）…",
+                        prog.attempt, prog.max_attempts
+                    )
+                } else {
+                    format!(
+                        "下载波动，第 {}/{} 次自动重试下载 {asset_name}…",
+                        prog.attempt, prog.max_attempts
+                    )
+                }
+            } else if prog.total_bytes > 0 {
+                format!("正在下载 {asset_name}（{dl_mb:.1} / {tot_mb:.1} MB · {}%）…", prog.percent)
+            } else {
+                format!("正在下载 {asset_name}（{dl_mb:.1} MB）…")
+            };
+            tracker.set_step("install_binary", "running", msg);
+        },
+    )
+    .await
+    .context("下载 Linux 安装包失败（若网络不稳定可在高级选项中指定本地 .deb 路径）")?;
 
+    if let Some(proxy) = &summary.via_proxy {
+        tracker.push_log(format!("已通过本机系统代理 {proxy} 完成下载"));
+    }
+
+    if let Some(expected) = expected_sha256 {
+        if !summary.sha256_hex.eq_ignore_ascii_case(&expected) {
+            let _ = std::fs::remove_file(&tmp_cache);
+            bail!(
+                "下载的 Linux 安装包 SHA-256 校验失败（预期 {}…，实际 {}…），已删除损坏文件",
+                &expected[..12],
+                &summary.sha256_hex[..12]
+            );
+        }
+    }
+
+    let bytes = std::fs::read(&tmp_cache).context("读取下载的 Linux 安装包失败")?;
     if !bytes.starts_with(b"!<arch>\n") || bytes.len() < 100_000 {
+        let _ = std::fs::remove_file(&tmp_cache);
         bail!("下载的文件不是有效的 Debian .deb 归档");
     }
 
-    let tmp_cache = cache_dir.join(format!(".{asset_name}.tmp"));
-    if std::fs::write(&tmp_cache, &bytes).is_ok() {
-        let _ = std::fs::rename(&tmp_cache, &cached_deb);
-    }
-
+    let _ = std::fs::rename(&tmp_cache, &cached_deb);
     Ok(PackagePayload::Deb(bytes, asset_name))
 }
 

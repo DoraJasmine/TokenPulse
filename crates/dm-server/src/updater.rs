@@ -3,14 +3,15 @@
 //! Linux user-space atomic binary replacement, and Linux system `.deb` download helper).
 
 use std::cmp::Ordering;
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+#[cfg(target_os = "linux")]
+use anyhow::bail;
+use anyhow::{Context, Result, anyhow};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -18,9 +19,11 @@ use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+use crate::http_download::{
+    download_file_resilient, fetch_github_json_with_retry, fetch_text_with_retry, sha256_file,
+};
 use crate::routes::AppState;
 
 const REPO_SLUG: &str = "DoraJasmine/TokenPulse";
@@ -302,27 +305,8 @@ fn pick_asset_for_strategy(
 
 async fn fetch_latest_release(timeout: Duration) -> Result<ResolvedRelease> {
     let current = env!("CARGO_PKG_VERSION");
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .context("http_client_error")?;
-
-    let resp = client
-        .get(GITHUB_RELEASES_LATEST_API)
-        .header("User-Agent", format!("TokenPulse/{current}"))
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|_| anyhow!("network_unreachable"))?;
-
-    if !resp.status().is_success() {
-        bail!("github_http_{}", resp.status().as_u16());
-    }
-
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|_| anyhow!("invalid_release_json"))?;
+    let ua = format!("TokenPulse/{current}");
+    let body = fetch_github_json_with_retry(GITHUB_RELEASES_LATEST_API, &ua, timeout).await?;
     let version = body
         .get("tag_name")
         .and_then(Value::as_str)
@@ -397,7 +381,7 @@ async fn fetch_latest_release(timeout: Duration) -> Result<ResolvedRelease> {
 pub(crate) async fn version_check_get() -> Response {
     let current = env!("CARGO_PKG_VERSION").to_owned();
     let checked_at = Utc::now().to_rfc3339();
-    match fetch_latest_release(Duration::from_secs(8)).await {
+    match fetch_latest_release(Duration::from_secs(12)).await {
         Ok(rel) => {
             let has_update = is_newer_version(&rel.version, &current);
             let can_auto_update =
@@ -501,39 +485,17 @@ async fn run_update_job(
         return;
     }
 
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(300))
-        .build()
-    {
-        Ok(c) => c,
-        Err(err) => {
-            updater.fail(format!("初始化下载客户端失败：{err}"));
-            return;
-        }
-    };
+    let ua = format!("TokenPulse/{current}");
 
     // Resolve mandatory expected SHA-256 hash (GitHub API digest or SHA256SUMS.txt).
     let expected_sha256 = if let Some(hash) = rel.expected_sha256.clone() {
         Some(hash)
     } else if let Some(sums_url) = rel.sha256sums_url.as_deref() {
         if sums_url.starts_with(ALLOWED_DOWNLOAD_PREFIX) {
-            if let Ok(resp) = client
-                .get(sums_url)
-                .header("User-Agent", format!("TokenPulse/{current}"))
-                .send()
+            fetch_text_with_retry(sums_url, &ua, Duration::from_secs(20))
                 .await
-            {
-                if resp.status().is_success() {
-                    resp.text()
-                        .await
-                        .ok()
-                        .and_then(|txt| parse_sha256sums(&txt, &asset_name))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
+                .ok()
+                .and_then(|txt| parse_sha256sums(&txt, &asset_name))
         } else {
             None
         }
@@ -559,132 +521,103 @@ async fn run_update_job(
     let final_path = updates_dir.join(safe_filename);
     let tmp_path = updates_dir.join(format!(".{safe_filename}.{}.part", std::process::id()));
 
-    let total_hint = rel.asset_size.unwrap_or(0);
-    updater.update(|s| {
-        "downloading".clone_into(&mut s.stage);
-        s.target_version = Some(rel.version.clone());
-        s.asset_name = Some(asset_name.clone());
-        s.total_bytes = total_hint;
-        s.downloaded_bytes = 0;
-        s.percent = 0;
-        s.message = format!("正在下载 {asset_name}…");
-    });
+    // Reuse an already-downloaded file in updates_dir if its SHA-256 already matches.
+    let cached_hit = final_path.is_file()
+        && sha256_file(&final_path).is_ok_and(|h| h.eq_ignore_ascii_case(&expected_sha256));
 
-    let mut resp = match client
-        .get(&asset_url)
-        .header("User-Agent", format!("TokenPulse/{current}"))
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => r,
-        Ok(r) => {
-            updater.fail(format!("下载安装包失败（HTTP {}）", r.status().as_u16()));
-            return;
-        }
-        Err(err) => {
-            updater.fail(format!("下载安装包网络中断：{err}"));
-            return;
-        }
-    };
+    if cached_hit {
+        updater.update(|s| {
+            "verifying".clone_into(&mut s.stage);
+            s.target_version = Some(rel.version.clone());
+            s.asset_name = Some(asset_name.clone());
+            s.percent = 100;
+            s.message = format!("命中本地已校验安装包 {asset_name}，跳过重复下载…");
+        });
+    } else {
+        let total_hint = rel.asset_size.unwrap_or(0);
+        updater.update(|s| {
+            "downloading".clone_into(&mut s.stage);
+            s.target_version = Some(rel.version.clone());
+            s.asset_name = Some(asset_name.clone());
+            s.total_bytes = total_hint;
+            s.downloaded_bytes = 0;
+            s.percent = 0;
+            s.message = format!("正在下载 {asset_name}…");
+        });
 
-    let total_bytes = resp.content_length().unwrap_or(total_hint);
-    if total_bytes > MAX_DOWNLOAD_BYTES {
-        updater.fail("安装包体积超出安全上限，已中止下载。");
-        return;
-    }
-
-    let raw_file = match std::fs::File::create(&tmp_path) {
-        Ok(f) => f,
-        Err(err) => {
-            updater.fail(format!("创建临时下载文件失败：{err}"));
-            return;
-        }
-    };
-    let mut file = BufWriter::new(raw_file);
-
-    let mut hasher = Sha256::new();
-    let mut downloaded: u64 = 0;
-    let mut last_percent: u8 = 0;
-
-    loop {
-        match resp.chunk().await {
-            Ok(Some(chunk)) => {
-                downloaded = downloaded.saturating_add(chunk.len() as u64);
-                if downloaded > MAX_DOWNLOAD_BYTES {
-                    drop(file);
-                    let _ = std::fs::remove_file(&tmp_path);
-                    updater.fail("安装包体积超出安全上限，已中止下载。");
-                    return;
-                }
-                if let Err(err) = file.write_all(&chunk) {
-                    drop(file);
-                    let _ = std::fs::remove_file(&tmp_path);
-                    updater.fail(format!("写入更新文件失败：{err}"));
-                    return;
-                }
-                hasher.update(&chunk);
-                #[allow(clippy::cast_possible_truncation)]
-                let pct = downloaded
-                    .saturating_mul(100)
-                    .checked_div(total_bytes)
-                    .map_or(0, |v| v.min(100) as u8);
-                if pct != last_percent || downloaded == total_bytes {
-                    last_percent = pct;
-                    updater.update(|s| {
-                        s.downloaded_bytes = downloaded;
-                        s.total_bytes = total_bytes;
-                        s.percent = pct;
-                        s.message = if total_bytes > 0 {
+        let summary = match download_file_resilient(
+            &asset_url,
+            &ua,
+            &tmp_path,
+            total_hint,
+            MAX_DOWNLOAD_BYTES,
+            |prog| {
+                updater.update(|s| {
+                    s.downloaded_bytes = prog.downloaded_bytes;
+                    s.total_bytes = prog.total_bytes;
+                    s.percent = prog.percent;
+                    s.message = if prog.retrying {
+                        if prog.downloaded_bytes > 0 && prog.total_bytes > 0 {
                             format!(
-                                "正在下载 {asset_name}（{:.1} / {:.1} MB · {pct}%）",
-                                bytes_to_mb(downloaded),
-                                bytes_to_mb(total_bytes)
+                                "网络波动，正在第 {}/{} 次自动断点续传（{:.1} / {:.1} MB）…",
+                                prog.attempt,
+                                prog.max_attempts,
+                                bytes_to_mb(prog.downloaded_bytes),
+                                bytes_to_mb(prog.total_bytes)
                             )
                         } else {
-                            format!("正在下载 {asset_name}（{:.1} MB）", bytes_to_mb(downloaded))
-                        };
-                    });
-                }
-            }
-            Ok(None) => break,
+                            format!(
+                                "网络波动，正在第 {}/{} 次自动重试下载 {asset_name}…",
+                                prog.attempt, prog.max_attempts
+                            )
+                        }
+                    } else if prog.total_bytes > 0 {
+                        format!(
+                            "正在下载 {asset_name}（{:.1} / {:.1} MB · {}%）",
+                            bytes_to_mb(prog.downloaded_bytes),
+                            bytes_to_mb(prog.total_bytes),
+                            prog.percent
+                        )
+                    } else {
+                        format!(
+                            "正在下载 {asset_name}（{:.1} MB）",
+                            bytes_to_mb(prog.downloaded_bytes)
+                        )
+                    };
+                });
+            },
+        )
+        .await
+        {
+            Ok(s) => s,
             Err(err) => {
-                drop(file);
-                let _ = std::fs::remove_file(&tmp_path);
-                updater.fail(format!("下载流中断：{err}"));
+                updater.fail(format!("{err}"));
                 return;
             }
+        };
+
+        updater.update(|s| {
+            "verifying".clone_into(&mut s.stage);
+            s.downloaded_bytes = summary.downloaded_bytes;
+            s.percent = 100;
+            "正在核验安装包 SHA-256 完整性…".clone_into(&mut s.message);
+        });
+
+        if !summary.sha256_hex.eq_ignore_ascii_case(&expected_sha256) {
+            let _ = std::fs::remove_file(&tmp_path);
+            updater.fail(format!(
+                "SHA-256 校验失败（预期 {}…，实际 {}…），已删除损坏文件。",
+                &expected_sha256[..12],
+                &summary.sha256_hex[..12]
+            ));
+            return;
         }
-    }
 
-    if let Err(err) = file.flush() {
-        drop(file);
-        let _ = std::fs::remove_file(&tmp_path);
-        updater.fail(format!("刷新下载缓存失败：{err}"));
-        return;
-    }
-    drop(file);
-
-    updater.update(|s| {
-        "verifying".clone_into(&mut s.stage);
-        s.percent = 100;
-        "正在核验安装包 SHA-256 完整性…".clone_into(&mut s.message);
-    });
-
-    let actual_sha256 = hex::encode(hasher.finalize());
-    if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
-        let _ = std::fs::remove_file(&tmp_path);
-        updater.fail(format!(
-            "SHA-256 校验失败（预期 {}…，实际 {}…），已删除损坏文件。",
-            &expected_sha256[..12],
-            &actual_sha256[..12]
-        ));
-        return;
-    }
-
-    if let Err(err) = std::fs::rename(&tmp_path, &final_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        updater.fail(format!("保存校验后的安装包失败：{err}"));
-        return;
+        if let Err(err) = std::fs::rename(&tmp_path, &final_path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            updater.fail(format!("保存校验后的安装包失败：{err}"));
+            return;
+        }
     }
 
     updater.update(|s| {

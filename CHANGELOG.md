@@ -4,6 +4,16 @@
 
 ## [未发布]
 
+## [2.8.6] - 2026-12-12
+
+### 优化与修复
+
+- **重构共享高可靠下载引擎（软件内自动更新 + 远程 SSH 部署下载）**：
+  - 自动读取并遵守 **Windows 系统代理**（`HKCU\...\Internet Settings` 的 `ProxyEnable`/`ProxyServer`，兼容 `127.0.0.1:7890` 与 `http=...;https=...` 格式），并附带 250ms 本机回环端口存活探测（代理关闭时自动回退直连），彻底解决桌面端绕过 Clash/v2rayN 系统代理直连 GitHub CDN 导致的频繁超时与断流；
+  - 统一采用 HTTP/1.1 + TCP Keepalive + 25s 分块读超时，新增**最多 4 次自动重试与 HTTP `Range` 断点续传**，断流后从已下载字节无缝续传并实时提示续传进度；
+  - 更新器命中本地已校验的同版本包时跳过重复下载；远程部署下载 Linux `.deb` 改为流式落盘、实时汇报下载 MB/百分比，并强制核验 GitHub SHA-256 摘要。
+- **修复 Windows `setup.exe` 安装与卸载时旧版本文件占用报错**：在 `scripts/installer.nsi` 的安装与卸载前均新增 `StopRunningTokenPulse` 宏，无窗口自动停止托盘常驻的 `TokenPulse.exe`（含 WebView2 子进程树）与 `tokenpulse-cli.exe`，并轮询确认二进制文件锁完全释放后再写入/删除。
+
 ## [2.8.5] - 2026-12-12
 
 ### 新增

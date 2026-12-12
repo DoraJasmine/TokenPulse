@@ -5,7 +5,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "2.8.5"
+  !define APP_VERSION "2.8.6"
 !endif
 !ifndef STAGE_DIR
   !define STAGE_DIR "..\target\installer-stage"
@@ -69,8 +69,24 @@ Function .onInit
 done:
 FunctionEnd
 
+!macro StopRunningTokenPulse
+  DetailPrint "正在检查并停止运行中的 TokenPulse 进程..."
+  ; Fast path: stop desktop app (including tray/WebView2 tree) and CLI background server
+  nsExec::ExecToStack 'taskkill.exe /F /T /IM TokenPulse.exe'
+  Pop $0
+  Pop $1
+  nsExec::ExecToStack 'taskkill.exe /F /T /IM tokenpulse-cli.exe'
+  Pop $0
+  Pop $1
+  ; Wait until processes exit and target binaries are unlocked before overwriting/deleting
+  nsExec::ExecToStack 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$targets = @(\"$INSTDIR\bin\TokenPulse.exe\", \"$INSTDIR\bin\tokenpulse-cli.exe\"); for ($$i = 0; $$i -lt 40; $$i++) { $$procs = Get-Process -Name \"TokenPulse\",\"tokenpulse-cli\" -ErrorAction SilentlyContinue; if ($$procs) { $$procs | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 200; continue }; $$locked = $$false; foreach ($$t in $$targets) { if (Test-Path -LiteralPath $$t) { try { $$fs = [System.IO.File]::Open($$t, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None); $$fs.Close() } catch { $$locked = $$true; break } } }; if (-not $$locked) { break }; Start-Sleep -Milliseconds 200 }"'
+  Pop $0
+  Pop $1
+!macroend
+
 Section "TokenPulse 核心程序（桌面端 + CLI）" SecCore
   SectionIn RO
+  !insertmacro StopRunningTokenPulse
   SetOutPath "$INSTDIR\bin"
 
   File "${STAGE_DIR}\bin\TokenPulse.exe"
@@ -124,6 +140,8 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
+  !insertmacro StopRunningTokenPulse
+
   ; Remove shortcuts
   Delete "$DESKTOP\TokenPulse.lnk"
   Delete "$SMPROGRAMS\TokenPulse\TokenPulse.lnk"
