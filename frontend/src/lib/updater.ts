@@ -85,7 +85,14 @@ export function dismissUpdateVersion(version: string): void {
   }
 }
 
+let cachedVersionInfo: VersionCheckInfo | null = null;
+
+export function getCachedVersionCheck(): VersionCheckInfo | null {
+  return cachedVersionInfo;
+}
+
 function broadcastUpdateInfo(info: VersionCheckInfo): void {
+  cachedVersionInfo = info;
   window.dispatchEvent(new CustomEvent<VersionCheckInfo>(UPDATE_INFO_EVENT, { detail: info }));
 }
 

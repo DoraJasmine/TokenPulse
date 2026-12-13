@@ -2092,6 +2092,334 @@ pub async fn provision_status_get(State(state): State<Arc<AppState>>) -> Respons
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpgradeWslRequest {
+    pub device: String,
+    #[serde(default)]
+    pub distro: Option<String>,
+}
+
+/// Upgrade an already-paired local WSL peer directly via `wsl.exe` (zero SSH, zero sudo,
+/// preserves existing remote token & configuration, tracks live progress in `ProvisionTracker`).
+pub async fn upgrade_wsl_post(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpgradeWslRequest>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
+    }
+    if !cfg!(target_os = "windows") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "当前仅 Windows 平台支持本地 WSL 直接升级" })),
+        )
+            .into_response();
+    }
+    let device = req.device.trim().to_owned();
+    if device.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_device_name" })),
+        )
+            .into_response();
+    }
+    let data_dir = state.usage.snapshot().data_dir;
+    let app = AppSettings::load_from_dir(&data_dir).unwrap_or_default();
+    let Some(peer) = app
+        .sync
+        .session_peers
+        .iter()
+        .find(|p| p.device == device)
+        .cloned()
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "peer_not_configured" })),
+        )
+            .into_response();
+    };
+
+    let distro = req
+        .distro
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            crate::usage_paths::probe_wsl_distros(&[])
+                .into_iter()
+                .find(|d| d.reachable)
+                .map(|d| d.name)
+        });
+    let Some(distro) = distro else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "未检测到可用的本地 WSL 发行版" })),
+        )
+            .into_response();
+    };
+    if distro.contains("..") || distro.contains('/') || distro.contains('\\') {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_wsl_distro" })),
+        )
+            .into_response();
+    }
+
+    let tracker = state.remote_node.provision_tracker();
+    let initial = match tracker.begin(&device, "wsl") {
+        Ok(st) => st,
+        Err(code) => {
+            return (StatusCode::CONFLICT, Json(json!({ "error": code }))).into_response();
+        }
+    };
+
+    let remote_node = Arc::clone(&state.remote_node);
+    tokio::spawn(execute_wsl_upgrade_job(
+        device,
+        distro,
+        peer,
+        data_dir,
+        remote_node,
+        tracker,
+    ));
+
+    (StatusCode::ACCEPTED, Json(initial)).into_response()
+}
+
+#[cfg(target_os = "windows")]
+async fn run_wsl_sh(
+    distro: &str,
+    script: &str,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<(i32, String, String)> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = Command::new("wsl.exe");
+    cmd.args(["-d", distro, "--", "sh", "-eu", "-c", script])
+        .stdin(if stdin_bytes.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = cmd.spawn().context("无法启动 wsl.exe")?;
+    if let Some(bytes) = stdin_bytes {
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(bytes)
+                .await
+                .context("向 WSL 管道写入安装包失败")?;
+            let _ = stdin.shutdown().await;
+        }
+    }
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .map_err(|_| anyhow!("WSL 命令执行超时"))?
+        .context("等待 WSL 命令退出失败")?;
+    let code = output.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    Ok((code, stdout, stderr))
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn run_wsl_sh(
+    _distro: &str,
+    _script: &str,
+    _stdin_bytes: Option<&[u8]>,
+    _timeout: Duration,
+) -> Result<(i32, String, String)> {
+    bail!("当前平台不支持 wsl.exe")
+}
+
+#[allow(clippy::too_many_lines)]
+async fn execute_wsl_upgrade_job(
+    device: String,
+    distro: String,
+    peer: SessionPeerEntry,
+    data_dir: PathBuf,
+    remote_node: Arc<RemoteNodeService>,
+    tracker: Arc<ProvisionTracker>,
+) {
+    // Step 1: Probe WSL architecture & systemd
+    tracker.set_step(
+        "ssh_probe",
+        "running",
+        format!("正在探测本地 WSL（{distro}）…"),
+    );
+    let probe_script = "echo ARCH=$(uname -m); if systemctl --user show-environment >/dev/null 2>&1; then echo SYSTEMD=yes; else echo SYSTEMD=no; fi; if [ -x \"$HOME/.local/bin/tokenpulse\" ]; then echo BIN=$HOME/.local/bin/tokenpulse; elif command -v tokenpulse >/dev/null 2>&1; then echo BIN=$(command -v tokenpulse); fi";
+    let (code, stdout, stderr) =
+        match run_wsl_sh(&distro, probe_script, None, SSH_CMD_TIMEOUT).await {
+            Ok(res) => res,
+            Err(err) => {
+                tracker.finish_err("ssh_probe", format!("探测 WSL 失败：{err}"));
+                return;
+            }
+        };
+    if code != 0 {
+        tracker.finish_err(
+            "ssh_probe",
+            format!("无法进入 WSL 发行版 {distro}：{}", stderr.trim()),
+        );
+        return;
+    }
+    let mut arch = "x86_64".to_owned();
+    let mut has_systemd = false;
+    for line in stdout.lines() {
+        if let Some(v) = line.strip_prefix("ARCH=") {
+            v.trim().clone_into(&mut arch);
+        } else if let Some(v) = line.strip_prefix("SYSTEMD=") {
+            has_systemd = v.trim() == "yes";
+        }
+    }
+    let deb_arch = match arch.as_str() {
+        "x86_64" | "amd64" => "amd64",
+        "aarch64" | "arm64" => "arm64",
+        other => {
+            tracker.finish_err("ssh_probe", format!("暂不支持的 WSL 架构：{other}"));
+            return;
+        }
+    };
+    tracker.set_step(
+        "ssh_probe",
+        "done",
+        format!(
+            "WSL {distro} ({arch}) · {}",
+            if has_systemd {
+                "systemd --user"
+            } else {
+                "后台守护"
+            }
+        ),
+    );
+
+    // Step 2: Obtain package locally & stream into WSL for atomic binary replacement
+    tracker.set_step(
+        "install_binary",
+        "running",
+        format!(
+            "正在准备 v{} Linux 服务端并写入 WSL…",
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
+    let payload = match load_or_download_package(&data_dir, deb_arch, "", &tracker).await {
+        Ok(p) => p,
+        Err(err) => {
+            tracker.finish_err("install_binary", format!("{err}"));
+            return;
+        }
+    };
+    let (pkg_bytes, install_script, pkg_label) = match payload {
+        PackagePayload::TarGz(bytes, label) => (
+            bytes,
+            "mkdir -p \"$HOME/.local/bin\"; TMP=$(mktemp -d); trap 'rm -rf \"$TMP\"' EXIT; cat > \"$TMP/pkg.tar.gz\"; tar -xzf \"$TMP/pkg.tar.gz\" -C \"$TMP\"; SRC=$(find \"$TMP\" -maxdepth 3 -type f -name tokenpulse | head -n 1); [ -n \"$SRC\" ] && [ -f \"$SRC\" ]; cp \"$SRC\" \"$HOME/.local/bin/.tokenpulse.new.$$\"; chmod +x \"$HOME/.local/bin/.tokenpulse.new.$$\"; mv -f \"$HOME/.local/bin/.tokenpulse.new.$$\" \"$HOME/.local/bin/tokenpulse\"; \"$HOME/.local/bin/tokenpulse\" --version",
+            label,
+        ),
+        PackagePayload::Deb(bytes, label) => (
+            bytes,
+            "mkdir -p \"$HOME/.local/bin\"; TMP=$(mktemp -d); trap 'rm -rf \"$TMP\"' EXIT; cat > \"$TMP/pkg.deb\"; dpkg-deb -x \"$TMP/pkg.deb\" \"$TMP/out\"; cp \"$TMP/out/usr/bin/tokenpulse\" \"$HOME/.local/bin/.tokenpulse.new.$$\"; chmod +x \"$HOME/.local/bin/.tokenpulse.new.$$\"; mv -f \"$HOME/.local/bin/.tokenpulse.new.$$\" \"$HOME/.local/bin/tokenpulse\"; \"$HOME/.local/bin/tokenpulse\" --version",
+            label,
+        ),
+        PackagePayload::RawBinary(bytes, label) => (
+            bytes,
+            "mkdir -p \"$HOME/.local/bin\"; cat > \"$HOME/.local/bin/.tokenpulse.new.$$\"; chmod +x \"$HOME/.local/bin/.tokenpulse.new.$$\"; mv -f \"$HOME/.local/bin/.tokenpulse.new.$$\" \"$HOME/.local/bin/tokenpulse\"; \"$HOME/.local/bin/tokenpulse\" --version",
+            label,
+        ),
+    };
+    tracker.push_log(format!("正在经 WSL 管道推送并热替换二进制（{pkg_label}）…"));
+    let (code, stdout, stderr) = match run_wsl_sh(
+        &distro,
+        install_script,
+        Some(&pkg_bytes),
+        SSH_UPLOAD_TIMEOUT,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            tracker.finish_err("install_binary", format!("写入 WSL 二进制失败：{err}"));
+            return;
+        }
+    };
+    if code != 0 {
+        tracker.finish_err(
+            "install_binary",
+            format!("WSL 解压替换失败：{}", stderr.trim()),
+        );
+        return;
+    }
+    let installed_ver = stdout.lines().last().unwrap_or("").trim().to_owned();
+    tracker.set_step(
+        "install_binary",
+        "done",
+        format!("已免 sudo 热替换 ~/.local/bin/tokenpulse（{installed_ver}）"),
+    );
+
+    // Step 3: Preserve existing remote config & pairing token
+    tracker.set_step("configure_remote", "skipped", "保留现有 WSL 节点配置与令牌");
+
+    // Step 4: Restart WSL service
+    tracker.set_step("start_service", "running", "正在重启 WSL 后台服务…");
+    let restart_script = if has_systemd {
+        "if systemctl --user list-unit-files tokenpulse-web.service 2>/dev/null | grep -q tokenpulse-web; then systemctl --user restart tokenpulse-web.service; else pkill -f 'tokenpulse web' >/dev/null 2>&1 || true; sleep 0.4; nohup \"$HOME/.local/bin/tokenpulse\" web -d --no-open >/dev/null 2>&1 </dev/null & fi"
+    } else {
+        "pkill -f 'tokenpulse web' >/dev/null 2>&1 || true; sleep 0.4; nohup \"$HOME/.local/bin/tokenpulse\" web -d --no-open >/dev/null 2>&1 </dev/null &"
+    };
+    let (code, _out, stderr) =
+        match run_wsl_sh(&distro, restart_script, None, SSH_CMD_TIMEOUT).await {
+            Ok(res) => res,
+            Err(err) => {
+                tracker.finish_err("start_service", format!("重启 WSL 服务失败：{err}"));
+                return;
+            }
+        };
+    if code != 0 {
+        tracker.finish_err(
+            "start_service",
+            format!("重启 WSL 服务失败：{}", stderr.trim()),
+        );
+        return;
+    }
+    tracker.set_step("start_service", "done", "WSL 后台服务已重启");
+
+    // Step 5: Wait & verify new version + refresh summary
+    tracker.set_step(
+        "pair_and_verify",
+        "running",
+        "正在校验 WSL 新版本并恢复同步…",
+    );
+    let mut verified_ok = false;
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(750)).await;
+        if remote_node.probe_peer_sessions(&device).await.is_ok() {
+            verified_ok = true;
+            break;
+        }
+    }
+    let _ = remote_node.sync_peer_summary_by_name(&device).await;
+    if verified_ok {
+        tracker.set_step(
+            "pair_and_verify",
+            "done",
+            "WSL 新版本连通性与摘要同步已就绪",
+        );
+        tracker.finish_ok();
+    } else {
+        tracker.finish_err(
+            "pair_and_verify",
+            format!(
+                "WSL 服务已重启，但暂未连上 {}，请稍后点击「测试连接」复核",
+                peer.base_url
+            ),
+        );
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InstallSshKeyRequest {
     pub host: String,
     #[serde(default = "default_ssh_port")]

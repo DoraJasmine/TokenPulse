@@ -300,9 +300,13 @@ pub(crate) fn scan_all(roots: &ExtensionRoots) -> Vec<McpServerEntry> {
             }
         }
     }
-    // Authorized local project MCP configs
+    // Authorized local project MCP configs (never treat user home or filesystem root as a project)
+    let home_canon = roots.home.canonicalize().ok();
     for proj in &roots.authorized_projects {
-        let proj_str = proj.display().to_string();
+        if proj.parent().is_none() || home_canon.as_deref() == Some(proj.as_path()) {
+            continue;
+        }
+        let proj_str = super::clean_display_path(proj);
         for tool_id in ["claude-code", "cursor", "codex"] {
             if let (Some(spec), Some((path, fmt))) =
                 (find_tool(tool_id), project_config_path(proj, tool_id))
@@ -364,7 +368,7 @@ fn collect_json(
     let Some(servers) = servers else {
         return;
     };
-    let source_file = path.display().to_string();
+    let source_file = super::clean_display_path(path);
     for (name, cfg) in servers {
         let Some(obj) = cfg.as_object() else {
             continue;
@@ -455,7 +459,7 @@ fn collect_codex_toml(
     else {
         return;
     };
-    let source_file = path.display().to_string();
+    let source_file = super::clean_display_path(path);
     for (name, cfg) in servers {
         let Some(table) = cfg.as_table() else {
             continue;

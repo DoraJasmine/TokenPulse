@@ -53,15 +53,114 @@ pub(crate) fn valid_skill_dir_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-@+".contains(&b))
 }
 
-pub(crate) fn scan_all(roots: &ExtensionRoots) -> Vec<SkillEntry> {
-    let mut skills = Vec::new();
-    let mut seen: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
-    for (tool, label) in SKILL_TOOLS {
-        if let Some(dir) = tool_skills_dir(&roots.home, tool) {
-            collect_skills(tool, label, &dir, &mut skills, &mut seen);
+const RESOURCE_SUBDIRS: [&str; 12] = [
+    "scripts",
+    "references",
+    "assets",
+    "templates",
+    "resources",
+    "examples",
+    "node_modules",
+    "__pycache__",
+    "dist",
+    "build",
+    "test",
+    "tests",
+];
+
+fn codex_system_skill_names(home: &Path) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let sys_dir = home.join(".codex").join("skills").join(".system");
+    let Ok(entries) = fs::read_dir(sys_dir) else {
+        return names;
+    };
+    for entry in entries.flatten() {
+        if entry.path().is_dir() {
+            if let Some(n) = entry.file_name().to_str() {
+                names.insert(n.to_owned());
+            }
         }
     }
-    // CC Switch & ecosystem fallback skill directories (read-only discovery / shared aliases)
+    names
+}
+
+/// Mirror legacy `readGeminiPluginStates` + `isDisabledOrBuiltinPlugin`:
+/// filter out disabled plugins and agent built-in plugins (entries in `~/.gemini/config/config.json`
+/// without marketplace provenance or external repository/homepage metadata).
+fn read_gemini_plugin_states(plugins_dir: &Path) -> Option<serde_json::Map<String, Value>> {
+    let cfg_path = plugins_dir.parent()?.join("config.json");
+    let text = fs::read_to_string(cfg_path).ok()?;
+    let doc: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    doc.get("plugins").and_then(Value::as_object).cloned()
+}
+
+fn is_disabled_or_builtin_gemini_plugin(
+    plugins_dir: &Path,
+    plugin_name: &str,
+    states: Option<&serde_json::Map<String, Value>>,
+) -> bool {
+    let Some(states) = states else {
+        return false;
+    };
+    let Some(st) = states.get(plugin_name).and_then(Value::as_object) else {
+        return false;
+    };
+    if st.get("enabled").and_then(Value::as_bool) == Some(false) {
+        return true;
+    }
+    if st.get("installedFrom").is_some_and(|v| !v.is_null())
+        || st.get("installProvenance").is_some_and(|v| !v.is_null())
+    {
+        return false;
+    }
+    for rel in [
+        Path::new(".claude-plugin").join("plugin.json"),
+        PathBuf::from("plugin.json"),
+    ] {
+        let mf = plugins_dir.join(plugin_name).join(rel);
+        if let Ok(text) = fs::read_to_string(&mf) {
+            if let Ok(meta) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
+                let has_external = meta
+                    .get("repository")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                    || meta
+                        .get("homepage")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                if has_external {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn scan_all(roots: &ExtensionRoots) -> Vec<SkillEntry> {
+    let mut skills = Vec::new();
+    let mut seen: std::collections::BTreeSet<(String, String, String)> =
+        std::collections::BTreeSet::new();
+    let codex_sys_names = codex_system_skill_names(&roots.home);
+    let shared_agents_dir = roots.home.join(".agents").join("skills");
+
+    for (tool, label) in SKILL_TOOLS {
+        if let Some(dir) = tool_skills_dir(&roots.home, tool) {
+            collect_skills(
+                tool,
+                label,
+                &dir,
+                "global",
+                None,
+                &codex_sys_names,
+                &shared_agents_dir,
+                &mut skills,
+                &mut seen,
+            );
+        }
+    }
+    // CC Switch & ecosystem fallback skill directories
     let fallback_dirs: [(&str, &str, PathBuf); 4] = [
         (
             "shared",
@@ -81,39 +180,152 @@ pub(crate) fn scan_all(roots: &ExtensionRoots) -> Vec<SkillEntry> {
         ("cursor", "Cursor", roots.home.join(".grok").join("skills")),
     ];
     for (tool, label, dir) in fallback_dirs {
-        collect_skills(tool, label, &dir, &mut skills, &mut seen);
+        collect_skills(
+            tool,
+            label,
+            &dir,
+            "global",
+            None,
+            &codex_sys_names,
+            &shared_agents_dir,
+            &mut skills,
+            &mut seen,
+        );
     }
 
+    // Project-level skill roots across authorized workspaces (mirroring legacy projectSkillRootsForDir;
+    // never treat user home or filesystem root as a project).
+    let home_canon = roots.home.canonicalize().ok();
+    for proj in &roots.authorized_projects {
+        if proj.parent().is_none() || home_canon.as_deref() == Some(proj.as_path()) {
+            continue;
+        }
+        let proj_str = super::clean_display_path(proj);
+        let proj_roots: [(&str, &str, PathBuf); 12] = [
+            (
+                "shared",
+                "Shared (.agents)",
+                proj.join(".agents").join("skills"),
+            ),
+            (
+                "claude-code",
+                "Claude Code",
+                proj.join(".claude").join("skills"),
+            ),
+            ("codex", "Codex", proj.join(".codex").join("skills")),
+            ("gemini", "Gemini CLI", proj.join(".gemini").join("skills")),
+            (
+                "kimi-code",
+                "Kimi Code",
+                proj.join(".kimi-code").join("skills"),
+            ),
+            ("dsh", "dsh", proj.join(".dsh").join("skills")),
+            (
+                "omp",
+                "Oh My Pi",
+                proj.join(".omp").join("agent").join("skills"),
+            ),
+            ("zcode", "ZCode", proj.join(".zcode").join("skills")),
+            (
+                "antigravity",
+                "Antigravity",
+                proj.join(".gemini").join("antigravity").join("skills"),
+            ),
+            ("cursor", "Cursor", proj.join(".cursor").join("skills")),
+            ("cursor", "Grok Build", proj.join(".grok").join("skills")),
+            (
+                "shared",
+                "GitHub Skills",
+                proj.join(".github").join("skills"),
+            ),
+        ];
+        for (tool, label, dir) in proj_roots {
+            if dir.is_dir() {
+                collect_skills(
+                    tool,
+                    label,
+                    &dir,
+                    "project",
+                    Some(&proj_str),
+                    &codex_sys_names,
+                    &shared_agents_dir,
+                    &mut skills,
+                    &mut seen,
+                );
+            }
+        }
+        for (tool, label, cmd_dir) in [
+            (
+                "claude-code",
+                "Claude Command",
+                proj.join(".claude").join("commands"),
+            ),
+            (
+                "cursor",
+                "Cursor Command",
+                proj.join(".cursor").join("commands"),
+            ),
+            (
+                "cursor",
+                "Grok Command",
+                proj.join(".grok").join("commands"),
+            ),
+        ] {
+            if cmd_dir.is_dir() {
+                collect_commands(
+                    tool,
+                    label,
+                    &cmd_dir,
+                    "project",
+                    Some(&proj_str),
+                    &mut skills,
+                );
+            }
+        }
+    }
+
+    // Global user slash commands
     collect_commands(
         "claude-code",
         "Claude Command",
         &roots.home.join(".claude").join("commands"),
+        "plugin",
+        None,
         &mut skills,
     );
     collect_commands(
         "cursor",
         "Cursor Command",
         &roots.home.join(".cursor").join("commands"),
+        "plugin",
+        None,
         &mut skills,
     );
     collect_commands(
         "cursor",
         "Grok Command",
         &roots.home.join(".grok").join("commands"),
+        "plugin",
+        None,
         &mut skills,
     );
+
+    // User-installed plugin skills (filtering out disabled & agent built-in plugins!)
     collect_plugin_skills(
         "claude-code",
         "Claude Plugin",
         &roots.home.join(".claude").join("plugins"),
+        false,
         &mut skills,
     );
     collect_plugin_skills(
         "antigravity",
         "Gemini Plugin",
         &roots.home.join(".gemini").join("config").join("plugins"),
+        true,
         &mut skills,
     );
+
     skills.sort_by(|a, b| {
         a.name
             .to_lowercase()
@@ -127,6 +339,8 @@ fn collect_commands(
     tool: &'static str,
     tool_label: &'static str,
     dir: &Path,
+    scope: &'static str,
+    project_path: Option<&str>,
     out: &mut Vec<SkillEntry>,
 ) {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -150,9 +364,12 @@ fn collect_commands(
             dir_name: format!("cmd:{stem}"),
             name,
             description,
+            scope,
+            project_path: project_path.map(ToOwned::to_owned),
+            group_name: Some(tool_label.to_owned()),
             kind: "command",
             read_only: true,
-            path: path.display().to_string(),
+            path: super::clean_display_path(&path),
         });
     }
 }
@@ -161,12 +378,33 @@ fn collect_plugin_skills(
     tool: &'static str,
     tool_label: &'static str,
     plugins_dir: &Path,
+    filter_gemini_builtins: bool,
     out: &mut Vec<SkillEntry>,
 ) {
     let Ok(plugins) = fs::read_dir(plugins_dir) else {
         return;
     };
+    let gemini_states = if filter_gemini_builtins {
+        read_gemini_plugin_states(plugins_dir)
+    } else {
+        None
+    };
     for plug in plugins.flatten() {
+        let Some(plugin_name) = plug.file_name().to_str().map(ToOwned::to_owned) else {
+            continue;
+        };
+        if plugin_name.starts_with('.') {
+            continue;
+        }
+        if filter_gemini_builtins
+            && is_disabled_or_builtin_gemini_plugin(
+                plugins_dir,
+                &plugin_name,
+                gemini_states.as_ref(),
+            )
+        {
+            continue;
+        }
         let skills_dir = plug.path().join("skills");
         let Ok(entries) = fs::read_dir(&skills_dir) else {
             continue;
@@ -179,6 +417,9 @@ fn collect_plugin_skills(
             let Some(folder_name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
                 continue;
             };
+            if folder_name.starts_with('.') {
+                continue;
+            }
             let skill_md = path.join("SKILL.md");
             if !skill_md.is_file() {
                 continue;
@@ -190,53 +431,174 @@ fn collect_plugin_skills(
                 dir_name: folder_name,
                 name,
                 description,
+                scope: "plugin",
+                project_path: None,
+                group_name: Some(plugin_name.clone()),
                 kind: "plugin",
                 read_only: true,
-                path: path.display().to_string(),
+                path: super::clean_display_path(&path),
             });
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_skills(
     tool: &'static str,
     tool_label: &'static str,
     dir: &Path,
+    scope: &'static str,
+    project_path: Option<&str>,
+    codex_sys_names: &std::collections::BTreeSet<String>,
+    shared_agents_dir: &Path,
     out: &mut Vec<SkillEntry>,
-    seen: &mut std::collections::BTreeSet<(String, String)>,
+    seen: &mut std::collections::BTreeSet<(String, String, String)>,
 ) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    let scope_key = project_path.unwrap_or(scope);
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(folder_name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
             continue;
         };
+        // Skip hidden / agent system folders (e.g. `.system`)
+        if folder_name.starts_with('.') {
+            continue;
+        }
+        // Skip Codex built-in system skills unless explicitly shared in ~/.agents/skills
+        if scope == "global"
+            && tool == "codex"
+            && codex_sys_names.contains(&folder_name)
+            && !shared_agents_dir.join(&folder_name).exists()
+        {
+            continue;
+        }
         // Follow symlinks safely during read-only discovery (CC Switch / npx skills / .agents symlinks).
         if !path.is_dir() {
             continue;
         }
-        let is_system = folder_name.starts_with('.');
         let skill_md = path.join("SKILL.md");
-        if !skill_md.is_file() {
-            continue;
-        }
-        if !seen.insert((tool.to_owned(), folder_name.clone())) {
-            continue;
-        }
         let is_symlink = entry.file_type().is_ok_and(|ft| ft.is_symlink());
-        let (name, description) = parse_skill_frontmatter(&skill_md, &folder_name);
-        out.push(SkillEntry {
-            tool,
-            tool_label,
-            dir_name: folder_name,
-            name,
-            description,
-            kind: "skill",
-            read_only: is_system || is_symlink,
-            path: path.display().to_string(),
-        });
+        if skill_md.is_file() {
+            if !seen.insert((scope_key.to_owned(), tool.to_owned(), folder_name.clone())) {
+                continue;
+            }
+            let (name, description) = parse_skill_frontmatter(&skill_md, &folder_name);
+            out.push(SkillEntry {
+                tool,
+                tool_label,
+                dir_name: folder_name.clone(),
+                name,
+                description,
+                scope,
+                project_path: project_path.map(ToOwned::to_owned),
+                group_name: None,
+                kind: "skill",
+                read_only: is_symlink || scope == "project",
+                path: super::clean_display_path(&path),
+            });
+            // Also discover nested sub-skills inside a parent skill pack (e.g. kubai-icons/styles/duotone)
+            collect_nested_skills(
+                tool,
+                tool_label,
+                &path,
+                &folder_name,
+                scope,
+                project_path,
+                2,
+                out,
+                seen,
+            );
+        } else {
+            // Container folder holding a bundle of sub-skills (e.g. `my-pack/skill-a/SKILL.md`)
+            collect_nested_skills(
+                tool,
+                tool_label,
+                &path,
+                &folder_name,
+                scope,
+                project_path,
+                2,
+                out,
+                seen,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_nested_skills(
+    tool: &'static str,
+    tool_label: &'static str,
+    parent_dir: &Path,
+    group_root: &str,
+    scope: &'static str,
+    project_path: Option<&str>,
+    depth_left: u8,
+    out: &mut Vec<SkillEntry>,
+    seen: &mut std::collections::BTreeSet<(String, String, String)>,
+) {
+    if depth_left == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(parent_dir) else {
+        return;
+    };
+    let scope_key = project_path.unwrap_or(scope);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(sub_name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
+            continue;
+        };
+        if sub_name.starts_with('.')
+            || RESOURCE_SUBDIRS
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(&sub_name))
+        {
+            continue;
+        }
+        if !path.is_dir() {
+            continue;
+        }
+        let skill_md = path.join("SKILL.md");
+        if skill_md.is_file() {
+            let nested_id = format!("{group_root}/{sub_name}");
+            if !seen.insert((scope_key.to_owned(), tool.to_owned(), nested_id.clone())) {
+                continue;
+            }
+            let (name, description) = parse_skill_frontmatter(&skill_md, &sub_name);
+            out.push(SkillEntry {
+                tool,
+                tool_label,
+                dir_name: nested_id,
+                name,
+                description,
+                scope: if scope == "project" {
+                    "project"
+                } else {
+                    "plugin"
+                },
+                project_path: project_path.map(ToOwned::to_owned),
+                group_name: Some(group_root.to_owned()),
+                kind: "nested",
+                read_only: true,
+                path: super::clean_display_path(&path),
+            });
+        } else {
+            collect_nested_skills(
+                tool,
+                tool_label,
+                &path,
+                group_root,
+                scope,
+                project_path,
+                depth_left - 1,
+                out,
+                seen,
+            );
+        }
     }
 }
 
@@ -258,19 +620,84 @@ fn extract_frontmatter_fields(text: &str, fallback_name: &str) -> (String, Optio
     let Some((header, _)) = rest.split_once("\n---") else {
         return (fallback_name.to_owned(), None);
     };
+    let lines: Vec<&str> = header.lines().map(|l| l.trim_end_matches('\r')).collect();
     let mut name = fallback_name.to_owned();
-    let mut description = None;
-    for line in header.lines() {
-        let trimmed = line.trim();
-        if let Some(val) = trimmed.strip_prefix("name:") {
-            let cleaned = val.trim().trim_matches(['"', '\'']);
-            if !cleaned.is_empty() {
-                cleaned.clone_into(&mut name);
+    let mut description: Option<String> = None;
+    let mut i = 0_usize;
+    while i < lines.len() {
+        let raw = lines[i];
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || raw.starts_with(' ')
+            || raw.starts_with('\t')
+        {
+            i += 1;
+            continue;
+        }
+        let Some((key_raw, val_raw)) = trimmed.split_once(':') else {
+            i += 1;
+            continue;
+        };
+        let key = key_raw.trim();
+        let val = val_raw.trim();
+        let is_block_scalar = matches!(val, ">" | ">-" | ">+" | "|" | "|-" | "|+");
+        let resolved_val = if is_block_scalar {
+            let literal = val.starts_with('|');
+            let mut block_lines: Vec<String> = Vec::new();
+            let mut base_indent: Option<usize> = None;
+            i += 1;
+            while i < lines.len() {
+                let sub = lines[i];
+                if sub.trim().is_empty() {
+                    block_lines.push(String::new());
+                    i += 1;
+                    continue;
+                }
+                let indent = sub.len() - sub.trim_start_matches([' ', '\t']).len();
+                if indent == 0 {
+                    break;
+                }
+                let min_indent = *base_indent.get_or_insert(indent);
+                if indent < min_indent {
+                    break;
+                }
+                block_lines.push(sub[min_indent.min(sub.len())..].to_owned());
+                i += 1;
             }
-        } else if let Some(val) = trimmed.strip_prefix("description:") {
-            let cleaned = val.trim().trim_matches(['"', '\'']);
-            if !cleaned.is_empty() {
-                description = Some(cleaned.to_owned());
+            while block_lines.last().is_some_and(|l| l.trim().is_empty()) {
+                block_lines.pop();
+            }
+            if literal {
+                block_lines.join("\n").trim().to_owned()
+            } else {
+                let mut paragraphs = Vec::new();
+                let mut cur = Vec::new();
+                for bl in block_lines {
+                    if bl.trim().is_empty() {
+                        if !cur.is_empty() {
+                            paragraphs.push(cur.join(" "));
+                            cur.clear();
+                        }
+                    } else {
+                        cur.push(bl.trim().to_owned());
+                    }
+                }
+                if !cur.is_empty() {
+                    paragraphs.push(cur.join(" "));
+                }
+                paragraphs.join("\n\n").trim().to_owned()
+            }
+        } else {
+            i += 1;
+            val.trim_matches(['"', '\'']).trim().to_owned()
+        };
+
+        if !resolved_val.is_empty() {
+            if key == "name" {
+                name = resolved_val;
+            } else if key == "description" {
+                description = Some(resolved_val);
             }
         }
     }

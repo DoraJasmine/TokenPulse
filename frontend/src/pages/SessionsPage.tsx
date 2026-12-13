@@ -133,6 +133,7 @@ export function SessionsPage({
   };
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
+  const [groupVisibleCounts, setGroupVisibleCounts] = useState<Record<string, number>>({});
 
   const [data, setData] = useState<SessionListResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -259,7 +260,82 @@ export function SessionsPage({
       }
     };
 
-    if (targets.length === 1) {
+    const fetchTargetUpTo = async (
+      target: string,
+      maxNeeded: number,
+    ): Promise<SessionListResponse> => {
+      const first = await fetchTarget(target, Math.min(2000, maxNeeded), 0);
+      const items = [...(first.items ?? [])];
+      const targetCap = Math.min(first.total ?? items.length, maxNeeded);
+      // Gracefully page through older remote peers that still cap `limit` at 200.
+      if (items.length > 0 && items.length < targetCap) {
+        const pageStep = items.length;
+        for (let off = items.length; off < targetCap && !controller.signal.aborted; off += pageStep) {
+          const next = await fetchTarget(target, Math.min(pageStep, targetCap - off), off);
+          const batch = next.items ?? [];
+          if (batch.length === 0) break;
+          items.push(...batch);
+          if (batch.length < pageStep) break;
+        }
+      }
+      return { ...first, items };
+    };
+
+    const mergeResults = (results: PromiseSettledResult<SessionListResponse>[]) => {
+      const mergedItems: SessionListItem[] = [];
+      const mergedToolCounts: Record<string, number> = {};
+      let mergedTotal = 0;
+      const failed: string[] = [];
+
+      results.forEach((r, idx) => {
+        const target = targets[idx]!;
+        if (r.status === "fulfilled") {
+          mergedItems.push(...(r.value.items ?? []));
+          mergedTotal += r.value.total ?? 0;
+          for (const [k, v] of Object.entries(r.value.toolCounts ?? {})) {
+            mergedToolCounts[k] = (mergedToolCounts[k] ?? 0) + v;
+          }
+        } else {
+          failed.push(target.startsWith("peer:") ? target.slice(5) : "本机");
+        }
+      });
+
+      mergedItems.sort((a, b) => {
+        let cmp = 0;
+        if (sortBy === "tokens") {
+          cmp = a.totalTokens - b.totalTokens;
+        } else if (sortBy === "createdAt") {
+          cmp = (a.createdAt ?? a.updatedAt ?? 0) - (b.createdAt ?? b.updatedAt ?? 0);
+        } else {
+          cmp = (a.updatedAt ?? a.createdAt ?? 0) - (b.updatedAt ?? b.createdAt ?? 0);
+        }
+        return order === "asc" ? cmp : -cmp;
+      });
+      return { mergedItems, mergedToolCounts, mergedTotal, failed };
+    };
+
+    if (viewMode === "project") {
+      // Load full workspace coverage per device (up to 2000 sessions/device) so every
+      // local & remote workspace appears with accurate session counts & token totals.
+      Promise.allSettled(targets.map((t) => fetchTargetUpTo(t, 2000))).then((results) => {
+        if (controller.signal.aborted) return;
+        const { mergedItems, mergedToolCounts, mergedTotal, failed } = mergeResults(results);
+        setPeerWarnings(failed);
+        if (failed.length === targets.length) {
+          setError("所有设备的会话列表均无法加载");
+          setData(null);
+        } else {
+          setData({
+            items: mergedItems,
+            total: mergedTotal,
+            toolCounts: mergedToolCounts,
+            limit: mergedItems.length,
+            offset: 0,
+          });
+        }
+        setLoading(false);
+      });
+    } else if (targets.length === 1) {
       fetchTarget(targets[0]!, limit, pageIndex * limit)
         .then((res) => {
           if (!controller.signal.aborted) {
@@ -274,39 +350,10 @@ export function SessionsPage({
           }
         });
     } else {
-      const mergeFetchLimit = Math.min(200, Math.max(limit, (pageIndex + 1) * limit));
-      Promise.allSettled(targets.map((t) => fetchTarget(t, mergeFetchLimit, 0))).then((results) => {
+      const mergeFetchLimit = Math.min(2000, Math.max(limit, (pageIndex + 1) * limit));
+      Promise.allSettled(targets.map((t) => fetchTargetUpTo(t, mergeFetchLimit))).then((results) => {
         if (controller.signal.aborted) return;
-        const mergedItems: SessionListItem[] = [];
-        const mergedToolCounts: Record<string, number> = {};
-        let mergedTotal = 0;
-        const failed: string[] = [];
-
-        results.forEach((r, idx) => {
-          const target = targets[idx]!;
-          if (r.status === "fulfilled") {
-            mergedItems.push(...(r.value.items ?? []));
-            mergedTotal += r.value.total ?? 0;
-            for (const [k, v] of Object.entries(r.value.toolCounts ?? {})) {
-              mergedToolCounts[k] = (mergedToolCounts[k] ?? 0) + v;
-            }
-          } else {
-            failed.push(target.startsWith("peer:") ? target.slice(5) : "本机");
-          }
-        });
-
-        mergedItems.sort((a, b) => {
-          let cmp = 0;
-          if (sortBy === "tokens") {
-            cmp = a.totalTokens - b.totalTokens;
-          } else if (sortBy === "createdAt") {
-            cmp = (a.createdAt ?? a.updatedAt ?? 0) - (b.createdAt ?? b.updatedAt ?? 0);
-          } else {
-            cmp = (a.updatedAt ?? a.createdAt ?? 0) - (b.updatedAt ?? b.createdAt ?? 0);
-          }
-          return order === "asc" ? cmp : -cmp;
-        });
-
+        const { mergedItems, mergedToolCounts, mergedTotal, failed } = mergeResults(results);
         const start = pageIndex * limit;
         setPeerWarnings(failed);
         if (failed.length === targets.length) {
@@ -332,6 +379,7 @@ export function SessionsPage({
     toolsKey,
     statusFilter,
     debouncedSearch,
+    viewMode,
     sortBy,
     order,
     limit,
@@ -1041,7 +1089,29 @@ export function SessionsPage({
 
                       {isOpen ? (
                         <ul className="divide-y divide-border/50 border-t border-border/50 bg-secondary/15">
-                          {group.sessions.map((row) => renderSessionListItem(row, true))}
+                          {group.sessions
+                            .slice(0, groupVisibleCounts[group.key] ?? 50)
+                            .map((row) => renderSessionListItem(row, true))}
+                          {group.sessions.length > (groupVisibleCounts[group.key] ?? 50) ? (
+                            <li className="px-4 py-2.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setGroupVisibleCounts((prev) => ({
+                                    ...prev,
+                                    [group.key]: (prev[group.key] ?? 50) + 100,
+                                  }))
+                                }
+                                className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-3 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                              >
+                                展开更多（还有{" "}
+                                {fmtInt(
+                                  group.sessions.length - (groupVisibleCounts[group.key] ?? 50),
+                                )}{" "}
+                                个会话）
+                              </button>
+                            </li>
+                          ) : null}
                         </ul>
                       ) : null}
                     </li>
@@ -1056,45 +1126,57 @@ export function SessionsPage({
           </div>
 
           {/* Pagination Footer */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-            <div className="flex items-center gap-2 text-muted-foreground num">
+          {viewMode === "project" ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-muted-foreground num">
               <span>
-                {total > 0
-                  ? `第 ${fmtInt(startIdx)}–${fmtInt(endIdx)} 条，共 ${fmtInt(total)} 条`
-                  : "共 0 条"}
+                共 {fmtInt(projectGroups.length)} 个工作区 · 已聚合 {fmtInt(items.length)}
+                {total > items.length ? ` / ${fmtInt(total)}` : ""} 个会话
               </span>
-              <SingleSelect
-                ariaLabel="每页条数"
-                value={String(limit)}
-                onChange={(val) => setLimit(Number(val) || 100)}
-                options={PAGE_SIZES}
-                className="w-[100px]"
-              />
+              {total > items.length ? (
+                <span>单设备最多聚合最近 2,000 条会话，可通过搜索或切换设备精准查看</span>
+              ) : null}
             </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={pageIndex === 0 || loading}
-                onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-foreground hover:bg-secondary disabled:opacity-40"
-              >
-                <IconChevronLeft size={13} />
-                <span>上一页</span>
-              </button>
-              <span className="px-2 text-muted-foreground num">
-                {pageIndex + 1} / {totalPages}
-              </span>
-              <button
-                type="button"
-                disabled={pageIndex + 1 >= totalPages || loading}
-                onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-foreground hover:bg-secondary disabled:opacity-40"
-              >
-                <span>下一页</span>
-                <IconChevronRight size={13} />
-              </button>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+              <div className="flex items-center gap-2 text-muted-foreground num">
+                <span>
+                  {total > 0
+                    ? `第 ${fmtInt(startIdx)}–${fmtInt(endIdx)} 条，共 ${fmtInt(total)} 条`
+                    : "共 0 条"}
+                </span>
+                <SingleSelect
+                  ariaLabel="每页条数"
+                  value={String(limit)}
+                  onChange={(val) => setLimit(Number(val) || 100)}
+                  options={PAGE_SIZES}
+                  className="w-[100px]"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={pageIndex === 0 || loading}
+                  onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-foreground hover:bg-secondary disabled:opacity-40"
+                >
+                  <IconChevronLeft size={13} />
+                  <span>上一页</span>
+                </button>
+                <span className="px-2 text-muted-foreground num">
+                  {pageIndex + 1} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={pageIndex + 1 >= totalPages || loading}
+                  onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-foreground hover:bg-secondary disabled:opacity-40"
+                >
+                  <span>下一页</span>
+                  <IconChevronRight size={13} />
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </section>
 

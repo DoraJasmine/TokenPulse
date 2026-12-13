@@ -4,6 +4,7 @@ import {
   fetchVersionCheck,
   formatBytes,
   getAutoCheckUpdates,
+  getCachedVersionCheck,
   setAutoCheckUpdates,
   startInAppUpdate,
   UPDATE_INFO_EVENT,
@@ -15,7 +16,9 @@ import { Switch } from "./Switch";
 import { IconCheck, IconClose, IconDownload, IconRefresh } from "./Icons";
 
 function useUpdateController(initialInfo?: VersionCheckInfo | null) {
-  const [info, setInfo] = useState<VersionCheckInfo | null>(initialInfo ?? null);
+  const [info, setInfo] = useState<VersionCheckInfo | null>(
+    () => initialInfo ?? getCachedVersionCheck(),
+  );
   const [checking, setChecking] = useState(false);
   const [job, setJob] = useState<UpdateJobState | null>(null);
   const [starting, setStarting] = useState(false);

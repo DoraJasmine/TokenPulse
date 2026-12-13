@@ -34,13 +34,14 @@ import {
 import type { SettingsSection } from "../lib/routing";
 import { SyncSettingsPanel } from "../components/SyncSettingsPanel";
 import { KimiAndBridgePanel } from "../components/KimiAndBridgePanel";
-import { UpdatePanel } from "../components/UpdatePanel";
 import { AboutPanel } from "../components/AboutPanel";
 
 interface SettingsPageProps {
   devices: DeviceOptionMeta[];
   initialSection?: SettingsSection;
   onSectionChange?: (next: SettingsSection) => void;
+  hideSideNav?: boolean;
+  onOutdatedRemoteCountChange?: (count: number) => void;
   layoutPreference?: LayoutPreference;
   onLayoutPreferenceChange?: (next: LayoutPreference) => void;
   onPricingSaved: () => void;
@@ -110,6 +111,8 @@ export function SettingsPage({
   devices,
   initialSection = "general",
   onSectionChange,
+  hideSideNav = false,
+  onOutdatedRemoteCountChange,
   layoutPreference = "auto",
   onLayoutPreferenceChange,
   onPricingSaved,
@@ -170,6 +173,10 @@ export function SettingsPage({
       .catch(() => {});
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    onOutdatedRemoteCountChange?.(outdatedRemoteCount);
+  }, [outdatedRemoteCount, onOutdatedRemoteCountChange]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -579,50 +586,52 @@ export function SettingsPage({
   }
 
   return (
-    <div className="flex flex-col gap-5 pb-8 lg:flex-row lg:items-start">
-      {/* Left Navigation (exact legacy SettingsPage w-52 pill rail with icons) */}
-      <nav
-        aria-label="设置分区"
-        className="flex shrink-0 gap-1 overflow-x-auto rounded-lg border border-border bg-secondary/40 p-1.5 lg:sticky lg:top-3 lg:w-52 lg:flex-col"
-      >
-        {SECTION_NAV.map((item) => {
-          const Icon = item.icon;
-          const active = section === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                setSection(item.id);
-                setSaveFeedback(null);
-              }}
-              aria-current={active ? "page" : undefined}
-              className={`inline-flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-medium transition-colors ${
-                active
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:bg-secondary hover:text-foreground"
-              }`}
-            >
-              <Icon size={14} className="shrink-0" />
-              <span className="truncate">{item.label}</span>
-              {item.id === "sync" && outdatedRemoteCount > 0 ? (
-                <span
-                  className={`ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                    active
-                      ? "bg-primary-foreground/20 text-primary-foreground"
-                      : "bg-warning/15 text-warning"
-                  }`}
-                >
-                  {outdatedRemoteCount} 待更新
-                </span>
-              ) : null}
-            </button>
-          );
-        })}
-      </nav>
+    <div className="flex flex-col gap-4 pb-8">
+      {/* Compact horizontal fallback pills only when primary desktop sidebar is collapsed or in Web topbar mode */}
+      {!hideSideNav ? (
+        <nav
+          aria-label="设置分区"
+          className="flex flex-wrap gap-1 rounded-lg border border-border bg-secondary/40 p-1.5"
+        >
+          {SECTION_NAV.map((item) => {
+            const Icon = item.icon;
+            const active = section === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setSection(item.id);
+                  setSaveFeedback(null);
+                }}
+                aria-current={active ? "page" : undefined}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                  active
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                }`}
+              >
+                <Icon size={13} className="shrink-0" />
+                <span>{item.label}</span>
+                {item.id === "sync" && outdatedRemoteCount > 0 ? (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                      active
+                        ? "bg-primary-foreground/20 text-primary-foreground"
+                        : "bg-warning/15 text-warning"
+                    }`}
+                  >
+                    {outdatedRemoteCount} 待更新
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </nav>
+      ) : null}
 
-      {/* Right Main Content Column */}
-      <div className="min-w-0 flex-1 max-w-4xl space-y-5">
+      {/* Main Content Column */}
+      <div className="min-w-0 w-full max-w-4xl space-y-5">
         {settings?.readOnly ? (
           <div className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-xs text-warning">
             当前连接处于只读模式（旧版兼容账本或只读实例），所有写入与配置修改均已禁用。
@@ -662,7 +671,7 @@ export function SettingsPage({
             <div>
               <h1 className="text-lg font-semibold tracking-tight text-foreground">通用与外观</h1>
               <p className="mt-1 text-sm text-muted-foreground">
-                配置客户端布局形态、后台巡检频率与版本检查，所有设置即时生效
+                配置客户端布局形态、后台巡检频率与本地数据目录，所有设置即时生效
               </p>
             </div>
 
@@ -763,27 +772,6 @@ export function SettingsPage({
                   </span>
                 </div>
               </div>
-
-              <UpdatePanel readOnly={Boolean(settings?.readOnly)} />
-              {!settings?.readOnly && outdatedRemoteCount > 0 ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 bg-warning/5 px-5 py-3.5 text-xs">
-                  <div>
-                    <div className="font-medium text-warning">
-                      有 {outdatedRemoteCount} 台远程连接设备的服务端版本低于本机
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-muted-foreground">
-                      更新本机客户端后，建议同步升级远程设备的 TokenPulse 服务以保持数据与接口一致
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSection("sync")}
-                    className="h-8 shrink-0 rounded-md border border-warning/40 bg-card px-3 text-xs font-medium text-foreground hover:bg-secondary"
-                  >
-                    前往更新远端服务
-                  </button>
-                </div>
-              ) : null}
             </section>
           </div>
         ) : null}
@@ -1243,9 +1231,11 @@ export function SettingsPage({
             <section className="rounded-lg border border-border bg-card p-5 shadow-card space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h2 className="text-base font-semibold text-foreground">WSL 跨子系统扫描</h2>
+                  <h2 className="text-base font-semibold text-foreground">
+                    WSL 跨子系统直扫（轻量备选）
+                  </h2>
                   <p className="mt-0.5 text-xs text-muted-foreground">
-                    在 Windows 上自动读取 WSL 发行版中的 AI 工具日志，开启后热生效无需重启
+                    无需在 WSL 内安装服务，直接从 Windows 读取 \\wsl.localhost 日志（仅统计基础用量）。若已在「多设备与远程」接入该 WSL 节点，系统会自动以远端节点为准并跳过本地直扫，不会重复统计或出现重复设备。
                   </p>
                 </div>
                 <button
@@ -1258,6 +1248,30 @@ export function SettingsPage({
                   <span>探测发行版</span>
                 </button>
               </div>
+
+              {wslInfo?.distros.some((d) => Boolean(d.coveredByPeer || d.coveredByPeerLabel)) ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/25 bg-primary/[0.06] px-3.5 py-2.5 text-xs">
+                  <span className="text-foreground">
+                    检测到{" "}
+                    <strong>
+                      {wslInfo.distros
+                        .filter((d) => Boolean(d.coveredByPeer || d.coveredByPeerLabel))
+                        .map((d) =>
+                          d.coveredByPeerLabel ? `${d.name}（→ ${d.coveredByPeerLabel}）` : d.name,
+                        )
+                        .join("、")}
+                    </strong>{" "}
+                    已通过「多设备与远程」连接，已自动接管用量、额度、会话与扩展，无需重复开启直扫。
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSection("sync")}
+                    className="shrink-0 rounded-md border border-primary/30 bg-background px-2.5 py-1 text-[11px] font-medium text-primary hover:bg-primary/10"
+                  >
+                    管理远端节点
+                  </button>
+                </div>
+              ) : null}
 
               {wslError ? (
                 <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -1351,9 +1365,9 @@ export function SettingsPage({
                                   }`}
                                 />
                                 <span>{d.name}</span>
-                                {d.coveredByPeer ? (
-                                  <span className="rounded bg-secondary px-1 py-0.5 text-[10px] text-muted-foreground">
-                                    已同步：{d.coveredByPeer}
+                                {d.coveredByPeer || d.coveredByPeerLabel ? (
+                                  <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                                    已由远端「{d.coveredByPeerLabel || "WSL 节点"}」接管 · 自动跳过
                                   </span>
                                 ) : null}
                               </button>

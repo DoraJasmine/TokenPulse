@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AppTab, Currency, UsageFilterParams, UsageMeta } from "./types";
 import {
+  fetchJson,
   fetchSettings,
   fetchUsageMeta,
   saveAppSettings,
@@ -118,6 +119,7 @@ export function App() {
   const [pricingTick, setPricingTick] = useState(0);
   const [updateInfo, setUpdateInfo] = useState<VersionCheckInfo | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [outdatedRemoteCount, setOutdatedRemoteCount] = useState(0);
   const [bannerDismissed, setBannerDismissed] = useState(false);
 
   useEffect(() => {
@@ -235,6 +237,24 @@ export function App() {
       .catch(() => {});
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (meta?.readOnly) {
+      setOutdatedRemoteCount(0);
+      return;
+    }
+    const controller = new AbortController();
+    fetchJson<{ peers?: Array<{ versionStatus?: string }> }>("/api/remote-node", {
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        const outdated = (res.peers ?? []).filter((p) => p.versionStatus === "outdated").length;
+        setOutdatedRemoteCount(outdated);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [effectiveRevision, meta?.readOnly]);
 
   const toggleCurrency = useCallback(() => {
     setCurrency((prev) => {
@@ -613,6 +633,8 @@ export function App() {
             onSectionChange={(section) =>
               replaceCurrentRoute((prev) => ({ ...prev, settingsSection: section }))
             }
+            hideSideNav={shellMode === "sidebar" && !effectiveSidebarCollapsed}
+            onOutdatedRemoteCountChange={setOutdatedRemoteCount}
             layoutPreference={layoutPref}
             onLayoutPreferenceChange={handleLayoutPrefChange}
             onPricingSaved={() => setPricingTick((n) => n + 1)}
@@ -661,8 +683,19 @@ export function App() {
         <DesktopShell
           activeTab={route.tab}
           activeExtensionsSection={route.extensionsSection ?? "mcp"}
+          activeSettingsSection={route.settingsSection ?? "general"}
+          outdatedRemoteCount={outdatedRemoteCount}
           breadcrumbSub={
-            route.sessionDetail?.item?.title || route.sessionDetail?.sessionId || null
+            route.tab === "settings"
+              ? ({
+                  general: "通用与外观",
+                  prices: "模型定价",
+                  tools: "工具与数据源",
+                  sync: "多设备与远程",
+                  integrations: "Kimi 与 CC Switch",
+                  about: "关于",
+                }[route.settingsSection ?? "general"] ?? null)
+              : route.sessionDetail?.item?.title || route.sessionDetail?.sessionId || null
           }
           onTabChange={handleTabChange}
           canGoBack={canGoBack}

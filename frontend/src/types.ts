@@ -267,6 +267,7 @@ export interface WslDistroInfo {
   reachable: boolean;
   readableHomes: string[];
   coveredByPeer?: string | null;
+  coveredByPeerLabel?: string | null;
   coveredTools?: string[];
 }
 
@@ -402,7 +403,10 @@ export interface SkillEntry {
   dirName?: string;
   name: string;
   description: string | null;
-  kind?: "skill" | "command" | "plugin" | string;
+  scope?: "global" | "project" | "plugin" | string;
+  projectPath?: string | null;
+  groupName?: string | null;
+  kind?: "skill" | "command" | "plugin" | "nested" | string;
   readOnly?: boolean;
   path: string;
   device?: string;

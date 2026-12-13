@@ -207,6 +207,10 @@ pub(super) fn router(
             get(remote_provision::provision_status_get),
         )
         .route(
+            "/api/remote-node/upgrade-wsl",
+            post(remote_provision::upgrade_wsl_post),
+        )
+        .route(
             "/api/ssh/install-key",
             post(remote_provision::install_ssh_key_post),
         )

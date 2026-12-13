@@ -343,6 +343,15 @@ impl RemoteNodeService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let wsl_distros: Vec<String> = if cfg!(target_os = "windows") {
+            crate::usage_paths::probe_wsl_distros(&[])
+                .into_iter()
+                .filter(|d| d.reachable)
+                .map(|d| d.name)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut outdated_peer_count = 0_usize;
         let peers: Vec<Value> = app
             .sync
@@ -358,13 +367,22 @@ impl RemoteNodeService {
                 if update_available {
                     outdated_peer_count += 1;
                 }
+                let ssh_target = p.effective_ssh_target();
+                let wsl_distro =
+                    if ssh_target.is_none() && tunnel.is_none() && !wsl_distros.is_empty() {
+                        detect_wsl_distro_for_peer(&p.device, &p.base_url, &wsl_distros)
+                    } else {
+                        None
+                    };
                 json!({
                     "device": p.device,
                     "baseUrl": p.base_url,
                     "hasToken": !p.token.trim().is_empty(),
                     "mode": if p.ssh_tunnel.is_some() { "tunnel" } else { "direct" },
                     "tunnel": tunnel,
-                    "sshTarget": p.effective_ssh_target(),
+                    "sshTarget": ssh_target,
+                    "wslUpgradeable": wsl_distro.is_some(),
+                    "wslDistro": wsl_distro,
                     "remoteVersion": summary_state.remote_version,
                     "updateAvailable": update_available,
                     "summary": {
@@ -410,6 +428,33 @@ impl RemoteNodeService {
         let _ = self.sync_with_settings().await;
         Ok(token)
     }
+}
+
+pub(crate) fn detect_wsl_distro_for_peer(
+    device: &str,
+    base_url: &str,
+    reachable_distros: &[String],
+) -> Option<String> {
+    if reachable_distros.is_empty() {
+        return None;
+    }
+    let dev_lower = device.trim().to_ascii_lowercase();
+    // Exact or substring match against a reachable WSL distro name
+    if let Some(exact) = reachable_distros
+        .iter()
+        .find(|d| d.eq_ignore_ascii_case(&dev_lower) || dev_lower.contains(&d.to_ascii_lowercase()))
+    {
+        return Some(exact.clone());
+    }
+    // Loopback direct URL (WSL2 localhost forwarding) or device name containing "wsl"
+    let is_loopback = reqwest::Url::parse(base_url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|h| h == "127.0.0.1" || h == "localhost" || h == "::1");
+    if is_loopback || dev_lower.contains("wsl") {
+        return reachable_distros.first().cloned();
+    }
+    None
 }
 
 fn remote_router(state: Arc<RemoteAppState>) -> Router {
@@ -531,29 +576,42 @@ async fn remote_session_preview(
 
 async fn remote_extensions(State(state): State<Arc<RemoteAppState>>) -> Response {
     let data_dir = state.data_dir.clone();
+    let usage = state.usage.clone();
     match tokio::task::spawn_blocking(move || {
         let Some(home) = dirs::home_dir() else {
             return Err("home_unavailable");
         };
+        let authorized_projects = crate::extensions::collect_authorized_projects(&usage, &home);
         let roots = ExtensionRoots {
             home: home.clone(),
             data_dir,
-            authorized_projects: std::collections::BTreeSet::new(),
+            authorized_projects,
         };
         let mut inv = scan_with_roots(&roots);
-        // Strip local host filesystem prefixes & project configs from remote read responses,
-        // while keeping sanitized `~/...` display hints and preserving `skill.kind`.
-        inv.mcp_servers.retain(|s| s.scope == "global");
+        // Keep both global and project-level configs for read-only remote visibility,
+        // normalizing `$HOME` prefixes to `~/` and stripping Windows verbatim prefixes.
         for srv in &mut inv.mcp_servers {
             srv.source_file =
-                crate::extensions::sanitize_home_display_path(&home, &srv.source_file);
+                crate::extensions::sanitize_remote_display_path(&home, &srv.source_file);
+            if let Some(proj) = srv.project_path.as_deref() {
+                srv.project_path =
+                    Some(crate::extensions::sanitize_remote_display_path(&home, proj));
+            }
             srv.writable = false;
         }
         for sk in &mut inv.skills {
-            sk.path = crate::extensions::sanitize_home_display_path(&home, &sk.path);
+            sk.path = crate::extensions::sanitize_remote_display_path(&home, &sk.path);
+            if let Some(proj) = sk.project_path.as_deref() {
+                sk.project_path =
+                    Some(crate::extensions::sanitize_remote_display_path(&home, proj));
+            }
             sk.read_only = true;
         }
-        inv.authorized_projects.clear();
+        inv.authorized_projects = inv
+            .authorized_projects
+            .into_iter()
+            .map(|p| crate::extensions::sanitize_remote_display_path(&home, &p))
+            .collect();
         Ok(inv)
     })
     .await

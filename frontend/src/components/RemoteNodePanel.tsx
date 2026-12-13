@@ -109,10 +109,25 @@ interface RemotePeerInfo {
   mode?: "direct" | "tunnel";
   tunnel?: TunnelStatusSnapshot | null;
   sshTarget?: SshTargetConfig | null;
+  wslUpgradeable?: boolean;
+  wslDistro?: string | null;
   remoteVersion?: string | null;
   updateAvailable?: boolean;
   summary?: PeerSummarySyncStatus | null;
 }
+
+// Module-level batch queue & dismissed-job memory so switching tabs/pages never drops remote upgrade state.
+const persistedUpgradeBatch: {
+  queue: RemotePeerInfo[];
+  total: number;
+  done: number;
+  dismissedUpdatedAt: string | null;
+} = {
+  queue: [],
+  total: 0,
+  done: 0,
+  dismissedUpdatedAt: null,
+};
 
 interface RemoteNodeStatus {
   running: boolean;
@@ -270,17 +285,24 @@ export function RemoteNodePanel({
   // Inline upgrade state for already-connected peers (never reopens the "Add device" composer)
   const [inlineUpgradeJob, setInlineUpgradeJob] = useState<ProvisionJobState | null>(null);
   const [showUpgradeLogs, setShowUpgradeLogs] = useState(false);
-  const [upgradeBatchTotal, setUpgradeBatchTotal] = useState(0);
-  const [upgradeBatchDone, setUpgradeBatchDone] = useState(0);
+  const [upgradeBatchTotal, setUpgradeBatchTotal] = useState(() => persistedUpgradeBatch.total);
+  const [upgradeBatchDone, setUpgradeBatchDone] = useState(() => persistedUpgradeBatch.done);
 
   // Per-peer probe, batch upgrade queue & delete confirm
   const [peerProbes, setPeerProbes] = useState<Record<string, ProbeState>>({});
   const [confirmRemoveDevice, setConfirmRemoveDevice] = useState<string | null>(null);
-  const [upgradeQueue, setUpgradeQueue] = useState<RemotePeerInfo[]>([]);
-  const upgradeQueueRef = useRef<RemotePeerInfo[]>([]);
+  const [upgradeQueue, setUpgradeQueue] = useState<RemotePeerInfo[]>(
+    () => persistedUpgradeBatch.queue,
+  );
+  const upgradeQueueRef = useRef<RemotePeerInfo[]>(persistedUpgradeBatch.queue);
   useEffect(() => {
     upgradeQueueRef.current = upgradeQueue;
+    persistedUpgradeBatch.queue = upgradeQueue;
   }, [upgradeQueue]);
+  useEffect(() => {
+    persistedUpgradeBatch.total = upgradeBatchTotal;
+    persistedUpgradeBatch.done = upgradeBatchDone;
+  }, [upgradeBatchTotal, upgradeBatchDone]);
 
   const syncFromStatus = useCallback(
     (res: RemoteNodeStatus) => {
@@ -302,12 +324,35 @@ export function RemoteNodePanel({
   );
 
   const load = useCallback(
-    (signal?: AbortSignal) => {
+    (signal?: AbortSignal, restoreActiveJob = false) => {
       setLoadError(null);
-      fetchJson<RemoteNodeStatus>("/api/remote-node", { signal })
-        .then((res) => {
+      Promise.all([
+        fetchJson<RemoteNodeStatus>("/api/remote-node", { signal }),
+        restoreActiveJob
+          ? fetchJson<ProvisionJobState>("/api/remote-node/provision/status", { signal }).catch(
+              () => null,
+            )
+          : Promise.resolve(null),
+      ])
+        .then(([res, activeJob]) => {
           if (signal?.aborted) return;
           syncFromStatus(res);
+          if (activeJob && activeJob.device) {
+            const matchesExistingPeer = res.peers.some((p) => p.device === activeJob.device);
+            const isRecent =
+              activeJob.running ||
+              (activeJob.updatedAt !== persistedUpgradeBatch.dismissedUpdatedAt &&
+                Date.now() - Date.parse(activeJob.updatedAt || "") < 5 * 60 * 1000);
+            if (isRecent) {
+              if (matchesExistingPeer) {
+                setInlineUpgradeJob(activeJob);
+              } else if (activeJob.running) {
+                setProvisionJob(activeJob);
+                setComposerMode("ssh");
+                setComposerOpen(true);
+              }
+            }
+          }
         })
         .catch((err: unknown) => {
           if (!signal?.aborted) {
@@ -320,7 +365,7 @@ export function RemoteNodePanel({
 
   useEffect(() => {
     const controller = new AbortController();
-    load(controller.signal);
+    load(controller.signal, true);
     return () => controller.abort();
   }, [load]);
 
@@ -328,6 +373,37 @@ export function RemoteNodePanel({
     const target = peer.sshTarget ?? peer.tunnel;
     const isTunnel = peer.mode === "tunnel" || Boolean(peer.tunnel);
     setConfirmRemoveDevice(null);
+    persistedUpgradeBatch.dismissedUpdatedAt = null;
+
+    // Local WSL peer on Windows: upgrade directly via wsl.exe without requiring SSH credentials
+    if ((!target || !target.host.trim()) && peer.wslUpgradeable) {
+      setComposerOpen(false);
+      setShowUpgradeLogs(false);
+      setBusy(true);
+      setNotice(null);
+      try {
+        const initial = await fetchJson<ProvisionJobState>("/api/remote-node/upgrade-wsl", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            device: peer.device,
+            distro: peer.wslDistro || undefined,
+          }),
+        });
+        setInlineUpgradeJob(initial);
+      } catch (err: unknown) {
+        setUpgradeQueue([]);
+        setUpgradeBatchTotal(0);
+        setUpgradeBatchDone(0);
+        setNotice({
+          kind: "error",
+          text: `启动「${peer.device}」WSL 更新失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
+        });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
 
     if (!target || !target.host.trim()) {
       // Manually paired peer without saved SSH metadata: prefill composer and let user provide SSH user/host.
@@ -970,7 +1046,9 @@ export function RemoteNodePanel({
   const peers = status?.peers ?? [];
   const localVersion = status?.localVersion ?? "";
   const outdatedPeers = peers.filter((p) => Boolean(p.updateAvailable));
-  const sshUpgradableOutdated = outdatedPeers.filter((p) => Boolean(p.sshTarget ?? p.tunnel));
+  const sshUpgradableOutdated = outdatedPeers.filter((p) =>
+    Boolean(p.sshTarget ?? p.tunnel ?? p.wslUpgradeable),
+  );
   const normalizedPreview =
     peerUrl.trim() && !peerUrl.trim().startsWith("ssh-tunnel://")
       ? normalizePeerUrl(peerUrl)
@@ -994,11 +1072,15 @@ export function RemoteNodePanel({
       : job.ok === false
         ? steps.find((s) => s.status === "error")?.detail || job.error || "远程更新中止"
         : activeIdx <= 0
-          ? "正在连接远程主机并检查运行环境…"
+          ? job.mode === "wsl"
+            ? "正在探测本地 WSL 运行环境…"
+            : "正在连接远程主机并检查运行环境…"
           : activeIdx === 1
             ? `正在推送并热替换 v${localVersion || "新版"} 服务端程序…`
             : activeIdx <= 3
-              ? "正在重启远程后台服务…"
+              ? job.mode === "wsl"
+                ? "正在重启 WSL 后台服务…"
+                : "正在重启远程后台服务…"
               : "正在校验新版本连通性与摘要同步…";
     return { percent, phaseLabel };
   };
@@ -1986,9 +2068,11 @@ export function RemoteNodePanel({
                         disabled={busy || isDeploying || isUpgrading}
                         onClick={() => void handleUpgradePeer(p)}
                         title={
-                          p.sshTarget ?? p.tunnel
-                            ? "后台无缝推送本机版本并重启远端服务"
-                            : "通过 SSH 部署并升级此远端设备的 TokenPulse 服务"
+                          p.wslUpgradeable
+                            ? "经本地 WSL 管道免 SSH 直接热替换并重启服务端"
+                            : p.sshTarget ?? p.tunnel
+                              ? "后台无缝推送本机版本并重启远端服务"
+                              : "通过 SSH 部署并升级此远端设备的 TokenPulse 服务"
                         }
                         className={
                           isThisUpgrading && inlineUpgradeJob?.running
@@ -2134,7 +2218,11 @@ export function RemoteNodePanel({
                             <button
                               type="button"
                               aria-label="关闭更新提示"
-                              onClick={() => setInlineUpgradeJob(null)}
+                              onClick={() => {
+                                persistedUpgradeBatch.dismissedUpdatedAt =
+                                  inlineUpgradeJob.updatedAt || null;
+                                setInlineUpgradeJob(null);
+                              }}
                               className="text-muted-foreground hover:text-foreground"
                             >
                               <IconClose size={12} />

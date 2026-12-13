@@ -134,6 +134,9 @@ pub struct SkillEntry {
     pub dir_name: String,
     pub name: String,
     pub description: Option<String>,
+    pub scope: &'static str,
+    pub project_path: Option<String>,
+    pub group_name: Option<String>,
     pub kind: &'static str,
     pub read_only: bool,
     pub path: String,
@@ -168,27 +171,7 @@ impl ExtensionRoots {
     pub fn from_state(state: &AppState) -> Result<Self, ExtError> {
         let home = dirs::home_dir().ok_or(ExtError::NotFound)?;
         let data_dir = state.usage.snapshot().data_dir;
-        let mut authorized_projects = BTreeSet::new();
-        if let Ok(summary) = state
-            .usage
-            .query()
-            .summary(&crate::usage_query::UsageQuery::default())
-        {
-            if let Some(arr) = summary.get("workspaces").and_then(Value::as_array) {
-                for row in arr {
-                    if let Some(key) = row.get("workspaceKey").and_then(Value::as_str) {
-                        if !key.is_empty() && key != "__unknown__" {
-                            let p = PathBuf::from(key);
-                            if p.is_dir() {
-                                if let Ok(canon) = p.canonicalize() {
-                                    authorized_projects.insert(canon);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let authorized_projects = collect_authorized_projects(&state.usage, &home);
         Ok(Self {
             home,
             data_dir,
@@ -334,6 +317,54 @@ where
     Ok(())
 }
 
+pub(crate) fn collect_authorized_projects(
+    usage: &crate::usage::UsageState,
+    home: &Path,
+) -> BTreeSet<PathBuf> {
+    let mut authorized_projects = BTreeSet::new();
+    let home_canon = home.canonicalize().ok();
+    if let Ok(summary) = usage
+        .query()
+        .summary(&crate::usage_query::UsageQuery::default())
+    {
+        if let Some(arr) = summary.get("workspaces").and_then(Value::as_array) {
+            for row in arr {
+                if let Some(key) = row.get("workspaceKey").and_then(Value::as_str) {
+                    if !key.is_empty() && key != "__unknown__" {
+                        let p = PathBuf::from(key);
+                        if p.is_dir() {
+                            if let Ok(canon) = p.canonicalize() {
+                                if canon.parent().is_none() {
+                                    continue;
+                                }
+                                if home_canon.as_deref() == Some(canon.as_path()) {
+                                    continue;
+                                }
+                                authorized_projects.insert(canon);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    authorized_projects
+}
+
+pub(crate) fn clean_display_path(path: &Path) -> String {
+    strip_windows_verbatim(&path.display().to_string())
+}
+
+pub(crate) fn strip_windows_verbatim(raw: &str) -> String {
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_owned()
+    } else {
+        raw.to_owned()
+    }
+}
+
 pub(crate) fn scan_with_roots(roots: &ExtensionRoots) -> ExtensionsInventory {
     let mcp_servers = mcp::scan_all(roots);
     let skill_entries = skills::scan_all(roots);
@@ -341,7 +372,7 @@ pub(crate) fn scan_with_roots(roots: &ExtensionRoots) -> ExtensionsInventory {
     let authorized_projects = roots
         .authorized_projects
         .iter()
-        .map(|p| p.display().to_string())
+        .map(|p| clean_display_path(p))
         .collect();
     ExtensionsInventory {
         mcp_servers,
@@ -352,8 +383,10 @@ pub(crate) fn scan_with_roots(roots: &ExtensionRoots) -> ExtensionsInventory {
 }
 
 pub(crate) fn sanitize_home_display_path(home: &Path, raw_path: &str) -> String {
-    let path = Path::new(raw_path);
-    if let Ok(rel) = path.strip_prefix(home) {
+    let cleaned_raw = strip_windows_verbatim(raw_path);
+    let cleaned_home = clean_display_path(home);
+    let path = Path::new(&cleaned_raw);
+    if let Ok(rel) = path.strip_prefix(Path::new(&cleaned_home)) {
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         if rel_str.is_empty() {
             return "~".to_owned();
@@ -361,6 +394,14 @@ pub(crate) fn sanitize_home_display_path(home: &Path, raw_path: &str) -> String 
         return format!("~/{rel_str}");
     }
     String::new()
+}
+
+pub(crate) fn sanitize_remote_display_path(home: &Path, raw_path: &str) -> String {
+    let home_hint = sanitize_home_display_path(home, raw_path);
+    if !home_hint.is_empty() {
+        return home_hint;
+    }
+    strip_windows_verbatim(raw_path)
 }
 
 pub async fn extensions_get(State(state): State<Arc<AppState>>) -> Response {
@@ -433,16 +474,33 @@ pub async fn extensions_devices_get(State(state): State<Arc<AppState>>) -> Respo
                 .iter()
                 .map(|s| s.to_ascii_lowercase())
                 .collect();
-            for info in crate::usage_paths::probe_wsl_distros(&[]) {
+            let probed = crate::usage_paths::probe_wsl_distros(&[]);
+            let reachable_names: Vec<String> = probed
+                .iter()
+                .filter(|d| d.reachable)
+                .map(|d| d.name.clone())
+                .collect();
+            // Skip any WSL distro already covered by an existing live remote-node peer (e.g. peer "wsl" -> 127.0.0.1:3849)
+            let mut covered_distros: BTreeSet<String> = BTreeSet::new();
+            for peer in &app.sync.session_peers {
+                if let Some(d) = crate::remote_node::detect_wsl_distro_for_peer(
+                    &peer.device,
+                    &peer.base_url,
+                    &reachable_names,
+                ) {
+                    covered_distros.insert(d.to_ascii_lowercase());
+                }
+            }
+            for info in probed {
                 if !info.reachable || info.readable_homes.is_empty() {
                     continue;
                 }
-                if !selected_set.is_empty()
-                    && !selected_set.contains(&info.name.to_ascii_lowercase())
-                {
+                let lower_name = info.name.to_ascii_lowercase();
+                if !selected_set.is_empty() && !selected_set.contains(&lower_name) {
                     continue;
                 }
-                if seen_names.contains(&info.name.to_ascii_lowercase())
+                if seen_names.contains(&lower_name)
+                    || covered_distros.contains(&lower_name)
                     || info
                         .covered_by_peer
                         .as_deref()

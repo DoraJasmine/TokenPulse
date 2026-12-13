@@ -19,6 +19,7 @@ pub(crate) struct WslDistroInfo {
     pub reachable: bool,
     pub readable_homes: Vec<String>,
     pub covered_by_peer: Option<String>,
+    pub covered_by_peer_label: Option<String>,
     pub covered_tools: Vec<String>,
 }
 
@@ -30,6 +31,7 @@ pub(super) struct WslDeviceScope {
     pub label: String,
     pub available: bool,
     pub covered_peer_id: Option<String>,
+    pub covered_peer_label: Option<String>,
     pub covered_tools: BTreeSet<Tool>,
 }
 
@@ -303,7 +305,7 @@ fn match_covered_peer(
     install_id: Option<&str>,
     sync_device_name: Option<&str>,
     peers: &[Summary],
-) -> Option<(String, BTreeSet<Tool>)> {
+) -> Option<(String, String, BTreeSet<Tool>)> {
     for peer in peers {
         let id_match = install_id
             .zip(peer.device_id.as_deref())
@@ -311,7 +313,7 @@ fn match_covered_peer(
         let name_match =
             sync_device_name.is_some_and(|name| peer.device.eq_ignore_ascii_case(name));
         if id_match || name_match {
-            return Some((peer_id(peer), peer.covered_tools()));
+            return Some((peer_id(peer), peer.device.clone(), peer.covered_tools()));
         }
     }
     None
@@ -330,9 +332,11 @@ pub(super) fn wsl_device_scopes_from_homes(
         .map(|(distro, user_home)| {
             let (id, install_id) = wsl_device_id_for_home(&distro, &user_home);
             let sync_name = wsl_sync_device_name(&user_home);
-            let (covered_peer_id, covered_tools) =
+            let (covered_peer_id, covered_peer_label, covered_tools) =
                 match_covered_peer(install_id.as_deref(), sync_name.as_deref(), peers)
-                    .map_or((None, BTreeSet::new()), |(pid, tools)| (Some(pid), tools));
+                    .map_or((None, None, BTreeSet::new()), |(pid, label, tools)| {
+                        (Some(pid), Some(label), tools)
+                    });
             let multi = distro_counts.get(&distro).copied().unwrap_or(1) > 1;
             let user_seg = user_home
                 .file_name()
@@ -351,6 +355,7 @@ pub(super) fn wsl_device_scopes_from_homes(
                 label,
                 available: true,
                 covered_peer_id,
+                covered_peer_label,
                 covered_tools,
             }
         })
@@ -640,6 +645,7 @@ pub(crate) fn probe_wsl_distros(peers: &[Summary]) -> Vec<WslDistroInfo> {
                 peers,
             );
             let covered_by_peer = scopes.iter().find_map(|s| s.covered_peer_id.clone());
+            let covered_by_peer_label = scopes.iter().find_map(|s| s.covered_peer_label.clone());
             let mut covered_tools: Vec<String> = scopes
                 .iter()
                 .flat_map(|s| s.covered_tools.iter().map(|t| t.id().to_owned()))
@@ -651,6 +657,7 @@ pub(crate) fn probe_wsl_distros(peers: &[Summary]) -> Vec<WslDistroInfo> {
                 reachable: !homes.is_empty(),
                 readable_homes: homes.into_iter().map(|p| p.display().to_string()).collect(),
                 covered_by_peer,
+                covered_by_peer_label,
                 covered_tools,
             }
         })

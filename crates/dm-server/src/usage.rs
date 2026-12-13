@@ -653,7 +653,29 @@ pub(super) async fn wsl_distros_get(State(state): State<Arc<super::routes::AppSt
     let usage = state.usage.clone();
     blocking(move || {
         let peers = usage.peer_snapshot(&snap.data_dir);
-        let distros = probe_wsl_distros(&peers);
+        let mut distros = probe_wsl_distros(&peers);
+        if let Ok(app) = AppSettings::load_from_dir(&snap.data_dir) {
+            let names: Vec<String> = distros.iter().map(|d| d.name.clone()).collect();
+            for peer in &app.sync.session_peers {
+                if let Some(matched) = crate::remote_node::detect_wsl_distro_for_peer(
+                    &peer.device,
+                    &peer.base_url,
+                    &names,
+                ) {
+                    if let Some(info) = distros
+                        .iter_mut()
+                        .find(|d| d.name.eq_ignore_ascii_case(&matched))
+                    {
+                        if info.covered_by_peer_label.is_none() {
+                            info.covered_by_peer_label = Some(peer.device.clone());
+                        }
+                        if info.covered_by_peer.is_none() {
+                            info.covered_by_peer = Some(format!("peer:{}", peer.device));
+                        }
+                    }
+                }
+            }
+        }
         Ok(json!({
             "supported": cfg!(windows),
             "includeWsl": snap.include_wsl,

@@ -265,7 +265,7 @@ impl Reader {
             });
         }
 
-        let limit = filter.limit.clamp(1, 200);
+        let limit = filter.limit.clamp(1, 2000);
         let mut page_params = bound;
         page_params.push(Value::Integer(i64::try_from(limit).unwrap_or(200)));
         page_params.push(Value::Integer(

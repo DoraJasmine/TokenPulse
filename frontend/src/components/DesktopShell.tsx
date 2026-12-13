@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AppTab, Currency, EventConnectionState, ThemeMode, UsageMeta } from "../types";
+import type { SettingsSection } from "../lib/routing";
 import { fmtRelativeIso } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import {
@@ -16,8 +17,11 @@ import { ProviderMark } from "./ProviderMark";
 import {
   BrandMark,
   IconBlocks,
+  IconCheck,
+  IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
+  IconInfo,
   IconInsights,
   IconMonitor,
   IconMoon,
@@ -29,13 +33,29 @@ import {
   IconSun,
 } from "./Icons";
 
+const SETTINGS_SUB_ITEMS: {
+  id: SettingsSection;
+  labelZh: string;
+  labelEn: string;
+  icon: typeof IconSettings;
+}[] = [
+  { id: "general", labelZh: "通用与外观", labelEn: "General", icon: IconSettings },
+  { id: "prices", labelZh: "模型定价", labelEn: "Pricing", icon: IconMonitor },
+  { id: "tools", labelZh: "工具与数据源", labelEn: "Tools & Sources", icon: IconBlocks },
+  { id: "sync", labelZh: "多设备与远程", labelEn: "Devices & Remote", icon: IconRefresh },
+  { id: "integrations", labelZh: "Kimi 与 CC Switch", labelEn: "Kimi & CC Switch", icon: IconCheck },
+  { id: "about", labelZh: "关于", labelEn: "About", icon: IconInfo },
+];
+
 interface DesktopShellProps {
   activeTab: AppTab;
   activeExtensionsSection?: "mcp" | "skills";
+  activeSettingsSection?: SettingsSection;
+  outdatedRemoteCount?: number;
   breadcrumbSub?: string | null;
   onTabChange: (
     tab: AppTab,
-    extra?: { extensionsSection?: "mcp" | "skills"; settingsSection?: "general" | "sync" },
+    extra?: { extensionsSection?: "mcp" | "skills"; settingsSection?: SettingsSection },
   ) => void;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -73,6 +93,8 @@ interface NavGroup {
 export function DesktopShell({
   activeTab,
   activeExtensionsSection = "mcp",
+  activeSettingsSection = "general",
+  outdatedRemoteCount = 0,
   breadcrumbSub,
   onTabChange,
   canGoBack,
@@ -104,7 +126,13 @@ export function DesktopShell({
 
   const [maximized, setMaximized] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
+  const [settingsExpanded, setSettingsExpanded] = useState(activeTab === "settings");
   const popoverRef = useRef<HTMLDivElement>(null);
+
+  // Auto-expand settings sub-items when navigating into Settings, auto-collapse when leaving
+  useEffect(() => {
+    setSettingsExpanded(activeTab === "settings");
+  }, [activeTab]);
 
   useEffect(() => {
     if (!showWinControls) return undefined;
@@ -450,43 +478,115 @@ export function DesktopShell({
                 {group.items.map((item) => {
                   const { key, id, extensionsSection, label, shortcut, icon: Icon } = item;
                   const active = isNavActive(item);
+                  const isSettingsItem = id === "settings";
+                  const showSettingsChildren = isSettingsItem && settingsExpanded && !sidebarCollapsed;
                   return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() =>
-                        onTabChange(
-                          id,
-                          extensionsSection ? { extensionsSection } : undefined,
-                        )
-                      }
-                      title={sidebarCollapsed ? `${label} (Ctrl+${shortcut})` : undefined}
-                      className={`group relative flex w-full items-center rounded-md text-xs transition-colors ${
-                        sidebarCollapsed
-                          ? "justify-center px-0 py-2"
-                          : "justify-between px-2.5 py-1.5"
-                      } ${
-                        active
-                          ? "bg-primary/[0.12] font-semibold text-foreground"
-                          : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
-                      }`}
-                    >
-                      {active ? (
-                        <span className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r bg-primary" />
-                      ) : null}
-                      <span className="flex min-w-0 items-center gap-2.5">
-                        <Icon
-                          size={15}
-                          className={active ? "text-primary" : "text-muted-foreground group-hover:text-foreground"}
-                        />
-                        {!sidebarCollapsed ? <span className="truncate">{label}</span> : null}
-                      </span>
-                      {!sidebarCollapsed ? (
-                        <span className="font-mono text-[10px] text-muted-foreground/60 opacity-0 transition-opacity group-hover:opacity-100">
-                          ^{shortcut}
+                    <div key={key} className="space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isSettingsItem) {
+                            if (activeTab === "settings") {
+                              setSettingsExpanded((prev) => !prev);
+                            } else {
+                              setSettingsExpanded(true);
+                              onTabChange("settings", { settingsSection: activeSettingsSection });
+                            }
+                            return;
+                          }
+                          onTabChange(
+                            id,
+                            extensionsSection ? { extensionsSection } : undefined,
+                          );
+                        }}
+                        title={sidebarCollapsed ? `${label} (Ctrl+${shortcut})` : undefined}
+                        className={`group relative flex w-full items-center rounded-md text-xs transition-colors ${
+                          sidebarCollapsed
+                            ? "justify-center px-0 py-2"
+                            : "justify-between px-2.5 py-1.5"
+                        } ${
+                          active
+                            ? "bg-primary/[0.12] font-semibold text-foreground"
+                            : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
+                        }`}
+                      >
+                        {active ? (
+                          <span className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r bg-primary" />
+                        ) : null}
+                        <span className="flex min-w-0 items-center gap-2.5">
+                          <Icon
+                            size={15}
+                            className={
+                              active ? "text-primary" : "text-muted-foreground group-hover:text-foreground"
+                            }
+                          />
+                          {!sidebarCollapsed ? <span className="truncate">{label}</span> : null}
                         </span>
+                        {!sidebarCollapsed ? (
+                          isSettingsItem ? (
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              {outdatedRemoteCount > 0 && !showSettingsChildren ? (
+                                <span className="rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                                  {outdatedRemoteCount}
+                                </span>
+                              ) : null}
+                              {showSettingsChildren ? (
+                                <IconChevronDown size={12} className="text-muted-foreground/80" />
+                              ) : (
+                                <IconChevronRight size={12} className="text-muted-foreground/80" />
+                              )}
+                            </span>
+                          ) : (
+                            <span className="font-mono text-[10px] text-muted-foreground/60 opacity-0 transition-opacity group-hover:opacity-100">
+                              ^{shortcut}
+                            </span>
+                          )
+                        ) : null}
+                      </button>
+
+                      {showSettingsChildren ? (
+                        <div className="ml-3.5 space-y-0.5 border-l border-border/70 pl-2 pt-0.5">
+                          {SETTINGS_SUB_ITEMS.map((sub) => {
+                            const SubIcon = sub.icon;
+                            const subActive =
+                              activeTab === "settings" && activeSettingsSection === sub.id;
+                            return (
+                              <button
+                                key={sub.id}
+                                type="button"
+                                onClick={() =>
+                                  onTabChange("settings", { settingsSection: sub.id })
+                                }
+                                aria-current={subActive ? "page" : undefined}
+                                className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11.5px] transition-colors ${
+                                  subActive
+                                    ? "bg-primary text-primary-foreground font-medium shadow-xs"
+                                    : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <SubIcon size={13} className="shrink-0" />
+                                  <span className="truncate">
+                                    {lang === "en" ? sub.labelEn : sub.labelZh}
+                                  </span>
+                                </span>
+                                {sub.id === "sync" && outdatedRemoteCount > 0 ? (
+                                  <span
+                                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium ${
+                                      subActive
+                                        ? "bg-primary-foreground/20 text-primary-foreground"
+                                        : "bg-warning/15 text-warning"
+                                    }`}
+                                  >
+                                    {outdatedRemoteCount} 待更新
+                                  </span>
+                                ) : null}
+                              </button>
+                            );
+                          })}
+                        </div>
                       ) : null}
-                    </button>
+                    </div>
                   );
                 })}
               </div>

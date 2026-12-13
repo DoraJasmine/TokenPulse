@@ -322,7 +322,8 @@ fn skills_crud_preserves_frontmatter_protects_system_and_distributes() -> anyhow
         all.iter()
             .any(|s| s.tool == "codex" && s.dir_name == "my-skill")
     );
-    assert!(all.iter().any(|s| s.dir_name == ".system" && s.read_only));
+    // Built-in .system skills are excluded from user-facing skill listings
+    assert!(!all.iter().any(|s| s.dir_name == ".system"));
 
     // Delete copied skill cleanly
     delete_skill(
@@ -490,5 +491,146 @@ fn discovers_ccswitch_fallback_mcp_and_skills_with_kind_and_sanitized_paths() ->
         super::sanitize_home_display_path(&roots.home, &found_skill.path),
         "~/.cc-switch/skills/clean-code"
     );
+    Ok(())
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn filters_builtin_gemini_plugins_parses_multiline_yaml_and_scans_project_and_grouped_skills()
+-> anyhow::Result<()> {
+    let (tmp, mut roots) = make_roots()?;
+
+    // 1. Gemini plugin states: one built-in, one disabled, one external user plugin
+    let gemini_cfg_dir = roots.home.join(".gemini").join("config");
+    fs::create_dir_all(&gemini_cfg_dir)?;
+    fs::write(
+        gemini_cfg_dir.join("config.json"),
+        r#"{
+  "plugins": {
+    "builtin-sci": { "enabled": true },
+    "disabled-ext": { "enabled": false, "installedFrom": "https://example.com/disabled" },
+    "user-pack": { "enabled": true, "installedFrom": "https://github.com/acme/user-pack" }
+  }
+}"#,
+    )?;
+
+    let write_plugin_skill = |plugin: &str, skill: &str, md: &str| -> anyhow::Result<()> {
+        let dir = gemini_cfg_dir
+            .join("plugins")
+            .join(plugin)
+            .join("skills")
+            .join(skill);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("SKILL.md"), md)?;
+        Ok(())
+    };
+
+    write_plugin_skill(
+        "builtin-sci",
+        "pubmed",
+        "---\nname: pubmed\ndescription: >-\n  Should be hidden\n---\n",
+    )?;
+    write_plugin_skill(
+        "disabled-ext",
+        "hidden-tool",
+        "---\nname: hidden-tool\ndescription: Disabled\n---\n",
+    )?;
+    write_plugin_skill(
+        "user-pack",
+        "alpha",
+        "---\nname: alpha\ndescription: >-\n  Multiline description\n  joined cleanly.\n---\n\nBody\n",
+    )?;
+
+    // 2. Nested skill pack under shared .agents/skills/rust-pack/{a,b}
+    let pack = roots.home.join(".agents").join("skills").join("rust-pack");
+    fs::create_dir_all(pack.join("ownership"))?;
+    fs::write(
+        pack.join("ownership").join("SKILL.md"),
+        "---\nname: ownership\ndescription: |\n  Line one\n  Line two\n---\n",
+    )?;
+
+    // 3. Project-level skill under authorized project
+    let proj = tmp.path().join("demo-proj");
+    let proj_skill = proj.join(".agents").join("skills").join("proj-helper");
+    fs::create_dir_all(&proj_skill)?;
+    fs::write(
+        proj_skill.join("SKILL.md"),
+        "---\nname: proj-helper\ndescription: Project scoped skill\n---\n",
+    )?;
+    let proj_canon = proj.canonicalize()?;
+    roots.authorized_projects.insert(proj_canon.clone());
+
+    let skills = scan_skills(&roots);
+
+    // Built-in and disabled Gemini plugins must be filtered out
+    assert!(!skills.iter().any(|s| s.name == "pubmed"));
+    assert!(!skills.iter().any(|s| s.name == "hidden-tool"));
+
+    // User plugin skill is present, grouped by plugin name, with multiline description resolved
+    let alpha = skills
+        .iter()
+        .find(|s| s.name == "alpha")
+        .expect("external gemini plugin skill discovered");
+    assert_eq!(alpha.kind, "plugin");
+    assert_eq!(alpha.group_name.as_deref(), Some("user-pack"));
+    assert_eq!(
+        alpha.description.as_deref(),
+        Some("Multiline description joined cleanly.")
+    );
+
+    // Nested pack skill is grouped under rust-pack
+    let nested = skills
+        .iter()
+        .find(|s| s.name == "ownership")
+        .expect("nested skill pack entry discovered");
+    assert_eq!(nested.group_name.as_deref(), Some("rust-pack"));
+    assert_eq!(nested.description.as_deref(), Some("Line one\nLine two"));
+
+    // Project-level skill is discovered with project scope and clean path (no Windows verbatim prefix)
+    let proj_entry = skills
+        .iter()
+        .find(|s| s.name == "proj-helper")
+        .expect("project skill discovered");
+    assert_eq!(proj_entry.scope, "project");
+    let proj_display = proj_entry.project_path.as_deref().unwrap_or("");
+    assert_ne!(proj_display, "");
+    assert!(!proj_display.starts_with(r"\\?\"));
+
+    // Verbatim path normalization
+    assert_eq!(
+        super::strip_windows_verbatim(r"\\?\D:\DoraMonitor"),
+        r"D:\DoraMonitor"
+    );
+    assert_eq!(
+        super::strip_windows_verbatim(r"\\?\UNC\server\share\proj"),
+        r"\\server\share\proj"
+    );
+
+    // Home directory itself must never be scanned as a project
+    let home_canon = roots.home.canonicalize()?;
+    roots.authorized_projects.insert(home_canon);
+    let skills_with_home = scan_skills(&roots);
+    assert!(
+        !skills_with_home
+            .iter()
+            .any(|s| s.scope == "project" && s.dir_name == "rust-pack/ownership")
+    );
+
+    // WSL peer deduplication helper
+    let distros = vec!["Ubuntu-22.04".to_owned()];
+    assert_eq!(
+        crate::remote_node::detect_wsl_distro_for_peer("wsl", "http://127.0.0.1:3849", &distros)
+            .as_deref(),
+        Some("Ubuntu-22.04")
+    );
+    assert_eq!(
+        crate::remote_node::detect_wsl_distro_for_peer(
+            "linux-server",
+            "http://192.168.1.50:3847",
+            &distros
+        ),
+        None
+    );
+
     Ok(())
 }

@@ -71,7 +71,7 @@ interface SavedPeerManifests {
 
 type ExtTab = "mcp" | "skills";
 type McpScopeFilter = "all" | "global" | "project";
-type SkillScopeFilter = "all" | "global" | "plugin";
+type SkillScopeFilter = "all" | "global" | "project" | "plugin";
 
 const SKILL_APPS: { id: string; label: string }[] = [
   { id: "shared", label: "Shared" },
@@ -145,7 +145,8 @@ interface SkillMatrixRow {
 }
 
 function isPluginOrCommandSkill(sk: SkillEntry): boolean {
-  if (sk.kind === "plugin" || sk.kind === "command") return true;
+  if (sk.kind === "plugin" || sk.kind === "command" || sk.kind === "nested") return true;
+  if (sk.scope === "plugin") return true;
   if (sk.kind === "skill") return false;
   return (
     sk.toolLabel === "Claude Command" ||
@@ -173,10 +174,16 @@ function parseKvLines(raw: string): Record<string, string> {
   return out;
 }
 
+function stripVerbatimPrefix(p: string): string {
+  if (p.startsWith("\\\\?\\UNC\\")) return `\\\\${p.slice(8)}`;
+  if (p.startsWith("\\\\?\\")) return p.slice(4);
+  return p;
+}
+
 function projectBaseName(p: string): string {
-  const cleaned = p.replace(/[\\/]+$/, "");
+  const cleaned = stripVerbatimPrefix(p).replace(/[\\/]+$/, "");
   const parts = cleaned.split(/[\\/]/);
-  return parts[parts.length - 1] || p;
+  return parts[parts.length - 1] || cleaned;
 }
 
 function AppMatrixHeaderCell({
@@ -221,6 +228,8 @@ export function ExtensionsPage({
   const [mcpScope, setMcpScope] = useState<McpScopeFilter>("all");
   const [skillScope, setSkillScope] = useState<SkillScopeFilter>("all");
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set());
+  const [expandedSkillProjects, setExpandedSkillProjects] = useState<Set<string>>(() => new Set());
+  const [expandedSkillGroups, setExpandedSkillGroups] = useState<Set<string>>(() => new Set());
   const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
   const [availableDevices, setAvailableDevices] = useState<ExtensionDeviceOption[]>([
     { id: "local", label: "本机", source: "local", device: "local", readOnly: false },
@@ -548,7 +557,17 @@ export function ExtensionsPage({
   // Build deduplicated MCP rows separated into Global vs Project-scoped (partitioned by device)
   const { globalMcpRows, projectMcpGroups, totalProjectMcp } = useMemo(() => {
     const globalMap = new Map<string, McpMatrixRow>();
-    const projectMap = new Map<string, Map<string, McpMatrixRow>>();
+    const projectMap = new Map<
+      string,
+      {
+        key: string;
+        projectPath: string;
+        device: string;
+        deviceLabel: string;
+        isLocal: boolean;
+        rows: Map<string, McpMatrixRow>;
+      }
+    >();
 
     for (const srv of data?.mcpServers ?? []) {
       const devId = srv.device || "local";
@@ -565,14 +584,22 @@ export function ExtensionsPage({
         if (!hit) continue;
       }
       if (isProject) {
-        const pPath = srv.projectPath!;
-        let bucket = projectMap.get(pPath);
+        const pPath = stripVerbatimPrefix(srv.projectPath!);
+        const bucketKey = `${devId}::${pPath}`;
+        let bucket = projectMap.get(bucketKey);
         if (!bucket) {
-          bucket = new Map();
-          projectMap.set(pPath, bucket);
+          bucket = {
+            key: bucketKey,
+            projectPath: pPath,
+            device: devId,
+            deviceLabel: devLabel,
+            isLocal,
+            rows: new Map(),
+          };
+          projectMap.set(bucketKey, bucket);
         }
         const rowId = `${devId}:${srv.name}`;
-        let row = bucket.get(rowId);
+        let row = bucket.rows.get(rowId);
         if (!row) {
           row = {
             key: `project:${devId}:${pPath}:${srv.name}`,
@@ -585,7 +612,7 @@ export function ExtensionsPage({
             sample: srv,
             byTool: {},
           };
-          bucket.set(rowId, row);
+          bucket.rows.set(rowId, row);
         }
         row.byTool[srv.tool] = srv;
       } else {
@@ -615,39 +642,143 @@ export function ExtensionsPage({
       a.deviceLabel.localeCompare(b.deviceLabel);
 
     const globalRows = [...globalMap.values()].sort(sortRows);
-    const groups = [...projectMap.entries()]
-      .map(([projectPath, map]) => ({
-        projectPath,
-        projectName: projectBaseName(projectPath),
-        items: [...map.values()].sort(sortRows),
+    const groups = [...projectMap.values()]
+      .map((entry) => ({
+        key: entry.key,
+        projectPath: entry.projectPath,
+        projectName: projectBaseName(entry.projectPath),
+        device: entry.device,
+        deviceLabel: entry.deviceLabel,
+        isLocal: entry.isLocal,
+        items: [...entry.rows.values()].sort(sortRows),
       }))
-      .sort((a, b) => a.projectName.localeCompare(b.projectName));
+      .sort(
+        (a, b) =>
+          Number(b.isLocal) - Number(a.isLocal) ||
+          a.projectName.localeCompare(b.projectName) ||
+          a.deviceLabel.localeCompare(b.deviceLabel),
+      );
     const totalProj = groups.reduce((sum, g) => sum + g.items.length, 0);
     return { globalMcpRows: globalRows, projectMcpGroups: groups, totalProjectMcp: totalProj };
   }, [data, q]);
 
-  // Build deduplicated Skills rows separated into Global Skills Matrix vs Plugin/Command discovery
-  const { globalSkillRows, pluginSkills } = useMemo(() => {
+  // Build deduplicated Skills rows separated into Global Matrix, Project-scoped groups, and Bundled Plugin/Nested/Command groups
+  const {
+    globalSkillRows,
+    projectSkillGroups,
+    totalProjectSkills,
+    pluginSkillGroups,
+    totalPluginSkills,
+  } = useMemo(() => {
     const globalMap = new Map<string, SkillMatrixRow>();
-    const plugins: SkillEntry[] = [];
+    const projectMap = new Map<
+      string,
+      {
+        key: string;
+        projectPath: string;
+        device: string;
+        deviceLabel: string;
+        isLocal: boolean;
+        rows: Map<string, SkillMatrixRow>;
+      }
+    >();
+    const bundleMap = new Map<
+      string,
+      {
+        key: string;
+        groupName: string;
+        kind: "plugin" | "nested" | "command";
+        device: string;
+        deviceLabel: string;
+        isLocal: boolean;
+        tool: string;
+        toolLabel: string;
+        items: SkillEntry[];
+      }
+    >();
 
     for (const sk of data?.skills ?? []) {
       const devId = sk.device || "local";
       const devLabel = sk.deviceLabel || "本机";
       const isLocal = devId === "local";
+      const isProject = sk.scope === "project" && Boolean(sk.projectPath);
       if (q) {
         const hit =
           sk.name.toLowerCase().includes(q) ||
           (sk.dirName ?? "").toLowerCase().includes(q) ||
           (sk.description ?? "").toLowerCase().includes(q) ||
+          (sk.groupName ?? "").toLowerCase().includes(q) ||
+          (sk.projectPath ?? "").toLowerCase().includes(q) ||
           sk.toolLabel.toLowerCase().includes(q) ||
           devLabel.toLowerCase().includes(q);
         if (!hit) continue;
       }
-      if (isPluginOrCommandSkill(sk)) {
-        plugins.push(sk);
+
+      if (isProject) {
+        const pPath = stripVerbatimPrefix(sk.projectPath!);
+        const bucketKey = `${devId}::${pPath}`;
+        let bucket = projectMap.get(bucketKey);
+        if (!bucket) {
+          bucket = {
+            key: bucketKey,
+            projectPath: pPath,
+            device: devId,
+            deviceLabel: devLabel,
+            isLocal,
+            rows: new Map(),
+          };
+          projectMap.set(bucketKey, bucket);
+        }
+        const dirKey = sk.dirName ?? sk.name;
+        const rowKey = `proj:${devId}:${pPath}:${dirKey}`;
+        let row = bucket.rows.get(rowKey);
+        if (!row) {
+          row = {
+            key: rowKey,
+            dirName: dirKey,
+            name: sk.name,
+            description: sk.description ?? null,
+            device: devId,
+            deviceLabel: devLabel,
+            isLocal: false,
+            sample: sk,
+            byTool: {},
+          };
+          bucket.rows.set(rowKey, row);
+        }
+        if (!row.description && sk.description) row.description = sk.description;
+        row.byTool[sk.tool] = sk;
         continue;
       }
+
+      if (isPluginOrCommandSkill(sk)) {
+        const kind: "plugin" | "nested" | "command" =
+          sk.kind === "command"
+            ? "command"
+            : sk.kind === "nested"
+              ? "nested"
+              : "plugin";
+        const groupName = sk.groupName || sk.toolLabel || "扩展技能";
+        const gKey = `${devId}:${kind}:${groupName}`;
+        let grp = bundleMap.get(gKey);
+        if (!grp) {
+          grp = {
+            key: gKey,
+            groupName,
+            kind,
+            device: devId,
+            deviceLabel: devLabel,
+            isLocal,
+            tool: sk.tool,
+            toolLabel: sk.toolLabel,
+            items: [],
+          };
+          bundleMap.set(gKey, grp);
+        }
+        grp.items.push(sk);
+        continue;
+      }
+
       const dirKey = sk.dirName ?? sk.name;
       const rowKey = `${devId}:${dirKey}`;
       let row = globalMap.get(rowKey);
@@ -669,14 +800,46 @@ export function ExtensionsPage({
       row.byTool[sk.tool] = sk;
     }
 
-    return {
-      globalSkillRows: [...globalMap.values()].sort(
+    const sortSkillRows = (a: SkillMatrixRow, b: SkillMatrixRow) =>
+      a.name.localeCompare(b.name) ||
+      Number(b.isLocal) - Number(a.isLocal) ||
+      a.deviceLabel.localeCompare(b.deviceLabel);
+
+    const projGroups = [...projectMap.values()]
+      .map((entry) => ({
+        key: entry.key,
+        projectPath: entry.projectPath,
+        projectName: projectBaseName(entry.projectPath),
+        device: entry.device,
+        deviceLabel: entry.deviceLabel,
+        isLocal: entry.isLocal,
+        items: [...entry.rows.values()].sort(sortSkillRows),
+      }))
+      .sort(
         (a, b) =>
-          a.name.localeCompare(b.name) ||
           Number(b.isLocal) - Number(a.isLocal) ||
+          a.projectName.localeCompare(b.projectName) ||
           a.deviceLabel.localeCompare(b.deviceLabel),
-      ),
-      pluginSkills: plugins,
+      );
+
+    const bGroups = [...bundleMap.values()]
+      .map((g) => ({
+        ...g,
+        items: [...g.items].sort((a, b) => a.name.localeCompare(b.name)),
+      }))
+      .sort(
+        (a, b) =>
+          b.items.length - a.items.length ||
+          a.groupName.localeCompare(b.groupName) ||
+          a.deviceLabel.localeCompare(b.deviceLabel),
+      );
+
+    return {
+      globalSkillRows: [...globalMap.values()].sort(sortSkillRows),
+      projectSkillGroups: projGroups,
+      totalProjectSkills: projGroups.reduce((s, g) => s + g.items.length, 0),
+      pluginSkillGroups: bGroups,
+      totalPluginSkills: bGroups.reduce((s, g) => s + g.items.length, 0),
     };
   }, [data, q]);
 
@@ -1674,9 +1837,10 @@ export function ExtensionsPage({
                 <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-secondary/50 p-0.5 text-xs">
                   {(
                     [
-                      ["all", "全部", globalSkillRows.length + pluginSkills.length],
-                      ["global", "全局技能", globalSkillRows.length],
-                      ["plugin", "插件 / 命令", pluginSkills.length],
+                      ["all", "全部", globalSkillRows.length + totalProjectSkills + totalPluginSkills],
+                      ["global", "全局", globalSkillRows.length],
+                      ["project", "项目级", totalProjectSkills],
+                      ["plugin", "插件 / 技能包", totalPluginSkills],
                     ] as const
                   ).map(([val, lbl, cnt]) => (
                     <button
@@ -1803,10 +1967,10 @@ export function ExtensionsPage({
                   ) : (
                     <div className="flex flex-col gap-2.5">
                       {projectMcpGroups.map((group) => {
-                        const isOpen = q.length > 0 || expandedProjects.has(group.projectPath);
+                        const isOpen = q.length > 0 || expandedProjects.has(group.key);
                         return (
                           <div
-                            key={group.projectPath}
+                            key={group.key}
                             className="overflow-hidden rounded-md border border-border bg-card"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2 bg-secondary/30 px-3.5 py-2">
@@ -1815,8 +1979,8 @@ export function ExtensionsPage({
                                 onClick={() =>
                                   setExpandedProjects((prev) => {
                                     const next = new Set(prev);
-                                    if (next.has(group.projectPath)) next.delete(group.projectPath);
-                                    else next.add(group.projectPath);
+                                    if (next.has(group.key)) next.delete(group.key);
+                                    else next.add(group.key);
                                     return next;
                                   })
                                 }
@@ -1831,6 +1995,17 @@ export function ExtensionsPage({
                                 <span className="truncate text-sm font-medium text-foreground">
                                   {group.projectName}
                                 </span>
+                                {availableDevices.length > 1 ? (
+                                  <span
+                                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                      group.isLocal
+                                        ? "bg-secondary/80 text-muted-foreground"
+                                        : "bg-primary/15 text-primary"
+                                    }`}
+                                  >
+                                    {group.deviceLabel}
+                                  </span>
+                                ) : null}
                                 <span
                                   className="hidden truncate font-mono text-xs text-muted-foreground sm:inline"
                                   title={group.projectPath}
@@ -1841,7 +2016,7 @@ export function ExtensionsPage({
                                   {group.items.length}
                                 </span>
                               </button>
-                              {!effectiveReadOnly ? (
+                              {!effectiveReadOnly && group.isLocal ? (
                                 <button
                                   type="button"
                                   onClick={() => openNewMcp("project", group.projectPath)}
@@ -1881,106 +2056,235 @@ export function ExtensionsPage({
                 </div>
               ) : null}
 
-              {/* Plugin & Slash Commands Read-only Discovery Section */}
-              {skillScope === "plugin" || (skillScope === "all" && pluginSkills.length > 0) ? (
-                <div className="flex flex-col gap-2 rounded-lg border border-border bg-secondary/20 p-3">
+              {/* Project-scoped Skills Section (mirrors Project-scoped MCP) */}
+              {skillScope === "project" ||
+              (skillScope === "all" && projectSkillGroups.length > 0) ? (
+                <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-secondary/20 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                    <div className="flex items-center gap-2">
+                      <IconFolder size={15} className="text-muted-foreground" />
+                      <span className="text-sm font-medium text-foreground">项目级 Skills 配置</span>
+                      <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                        Project
+                      </span>
+                      <span className="num text-xs text-muted-foreground">
+                        {projectSkillGroups.length} 个项目 · {totalProjectSkills} 项
+                      </span>
+                    </div>
+                  </div>
+
+                  {projectSkillGroups.length === 0 ? (
+                    <div className="rounded-md border border-dashed border-border bg-card/60 px-4 py-6 text-center text-xs text-muted-foreground">
+                      暂无项目级 Skills（已扫描授权工作区下的 .agents/skills、.claude/skills、.codex/skills 等目录）
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2.5">
+                      {projectSkillGroups.map((group) => {
+                        const isOpen = q.length > 0 || expandedSkillProjects.has(group.key);
+                        return (
+                          <div
+                            key={group.key}
+                            className="overflow-hidden rounded-md border border-border bg-card"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedSkillProjects((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(group.key)) next.delete(group.key);
+                                  else next.add(group.key);
+                                  return next;
+                                })
+                              }
+                              className="flex w-full items-center gap-2 bg-secondary/30 px-3.5 py-2.5 text-left transition-colors hover:bg-secondary/45"
+                            >
+                              {isOpen ? (
+                                <IconChevronDown size={14} className="shrink-0 text-muted-foreground" />
+                              ) : (
+                                <IconChevronRight size={14} className="shrink-0 text-muted-foreground" />
+                              )}
+                              <IconFolder size={14} className="shrink-0 text-primary/80" />
+                              <span className="truncate text-sm font-medium text-foreground">
+                                {group.projectName}
+                              </span>
+                              {availableDevices.length > 1 ? (
+                                <span
+                                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                    group.isLocal
+                                      ? "bg-secondary/80 text-muted-foreground"
+                                      : "bg-primary/15 text-primary"
+                                  }`}
+                                >
+                                  {group.deviceLabel}
+                                </span>
+                              ) : null}
+                              <span
+                                className="hidden truncate font-mono text-xs text-muted-foreground sm:inline"
+                                title={group.projectPath}
+                              >
+                                {group.projectPath}
+                              </span>
+                              <span className="num ml-auto shrink-0 rounded bg-secondary px-1.5 py-0.5 t-caption">
+                                {group.items.length}
+                              </span>
+                            </button>
+                            {isOpen ? renderSkillsMatrix(group.items) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
+              {/* Structured Collapsible Plugin Bundles, Nested Skill Packs & Slash Commands */}
+              {skillScope === "plugin" || (skillScope === "all" && totalPluginSkills > 0) ? (
+                <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-secondary/20 p-3">
                   <div className="flex items-center justify-between px-1">
                     <div>
                       <span className="text-sm font-medium text-foreground">
-                        插件与斜杠命令发现（只读）
+                        插件、技能包与斜杠命令（只读 · 按来源分组）
                       </span>
                       <p className="t-caption mt-0.5">
-                        自动发现自 <code className="font-mono">.claude/commands</code>、
-                        <code className="font-mono">plugins/*/skills</code> 及系统内置目录（点击可只读查看）
+                        已自动过滤 Agent 内置与禁用插件；同属一个插件或技能目录的子技能已按包折叠归组
                       </p>
                     </div>
-                    <span className="num t-caption">{pluginSkills.length}</span>
+                    <span className="num t-caption">
+                      {pluginSkillGroups.length} 组 · {totalPluginSkills} 项
+                    </span>
                   </div>
-                  {pluginSkills.length === 0 ? (
+                  {pluginSkillGroups.length === 0 ? (
                     <div className="rounded-md border border-dashed border-border bg-card py-10 text-center text-xs text-muted-foreground">
-                      未发现匹配的插件或斜杠命令 Skill
+                      未发现匹配的外部插件、技能包或斜杠命令
                     </div>
                   ) : (
-                    <div className="max-h-96 divide-y divide-border/60 overflow-auto rounded-md border border-border bg-card">
-                      {pluginSkills.map((sk) => {
-                        const skDevLabel = sk.deviceLabel || "本机";
-                        const skIsLocal = !sk.device || sk.device === "local";
+                    <div className="flex flex-col gap-2">
+                      {pluginSkillGroups.map((grp) => {
+                        const isOpen = q.length > 0 || expandedSkillGroups.has(grp.key);
+                        const kindBadge =
+                          grp.kind === "command"
+                            ? "斜杠命令"
+                            : grp.kind === "nested"
+                              ? "技能包"
+                              : "插件包";
                         return (
-                          <HoverCard
-                            key={`${sk.device ?? "local"}:${sk.tool}:${sk.dirName ?? sk.name}:${sk.path}`}
-                            widthClassName="w-[360px] max-w-[92vw]"
-                            content={
-                              <div className="space-y-2">
-                                <div className="flex items-start justify-between gap-2">
-                                  <span className="break-words text-xs font-semibold text-foreground">
-                                    {sk.name}
-                                  </span>
-                                  <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                                    {sk.toolLabel}
-                                  </span>
-                                </div>
-                                {sk.description ? (
-                                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                                    {sk.description}
-                                  </p>
-                                ) : null}
-                                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
-                                  <dt className="text-muted-foreground">设备</dt>
-                                  <dd className="text-foreground">{skDevLabel}</dd>
-                                  <dt className="text-muted-foreground">类型</dt>
-                                  <dd className="text-foreground">
-                                    {sk.kind === "command" ? "斜杠命令" : "插件技能"}（只读）
-                                  </dd>
-                                  {sk.path ? (
-                                    <>
-                                      <dt className="text-muted-foreground">路径</dt>
-                                      <dd className="break-all font-mono text-[10px] text-foreground">
-                                        {sk.path}
-                                      </dd>
-                                    </>
-                                  ) : null}
-                                </dl>
-                              </div>
-                            }
-                            trigger={
-                              <button
-                                type="button"
-                                onClick={() => void openSkillEditor(sk)}
-                                className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs transition-colors hover:bg-secondary/35"
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <ProviderMark tool={sk.tool} label={sk.toolLabel} size={14} />
-                                    <span className="truncate text-sm font-medium text-foreground">
-                                      {sk.name}
-                                    </span>
-                                    {availableDevices.length > 1 ? (
-                                      <span
-                                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                          skIsLocal
-                                            ? "bg-secondary/80 text-muted-foreground"
-                                            : "bg-primary/15 text-primary"
-                                        }`}
-                                      >
-                                        {skDevLabel}
-                                      </span>
-                                    ) : null}
-                                    <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                                      {sk.toolLabel}
-                                    </span>
-                                  </div>
-                                  {sk.description ? (
-                                    <p className="mt-0.5 truncate text-muted-foreground">
-                                      {sk.description}
-                                    </p>
-                                  ) : null}
-                                </div>
-                                <span className="hidden max-w-[240px] shrink-0 truncate font-mono text-[10px] text-muted-foreground sm:inline">
-                                  {sk.path}
+                          <div
+                            key={grp.key}
+                            className="overflow-hidden rounded-md border border-border bg-card"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedSkillGroups((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(grp.key)) next.delete(grp.key);
+                                  else next.add(grp.key);
+                                  return next;
+                                })
+                              }
+                              className="flex w-full items-center gap-2 bg-secondary/30 px-3.5 py-2.5 text-left transition-colors hover:bg-secondary/45"
+                            >
+                              {isOpen ? (
+                                <IconChevronDown size={14} className="shrink-0 text-muted-foreground" />
+                              ) : (
+                                <IconChevronRight size={14} className="shrink-0 text-muted-foreground" />
+                              )}
+                              <ProviderMark tool={grp.tool} label={grp.toolLabel} size={14} />
+                              <span className="truncate text-sm font-medium text-foreground">
+                                {grp.groupName}
+                              </span>
+                              <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                {kindBadge}
+                              </span>
+                              {availableDevices.length > 1 ? (
+                                <span
+                                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                    grp.isLocal
+                                      ? "bg-secondary/80 text-muted-foreground"
+                                      : "bg-primary/15 text-primary"
+                                  }`}
+                                >
+                                  {grp.deviceLabel}
                                 </span>
-                              </button>
-                            }
-                          />
+                              ) : null}
+                              <span className="num ml-auto shrink-0 rounded bg-secondary px-1.5 py-0.5 t-caption">
+                                {grp.items.length} 项
+                              </span>
+                            </button>
+
+                            {isOpen ? (
+                              <div className="divide-y divide-border/60 border-t border-border/60">
+                                {grp.items.map((sk) => {
+                                  const skDevLabel = sk.deviceLabel || "本机";
+                                  return (
+                                    <HoverCard
+                                      key={`${sk.device ?? "local"}:${sk.tool}:${sk.dirName ?? sk.name}:${sk.path}`}
+                                      widthClassName="w-[380px] max-w-[92vw]"
+                                      content={
+                                        <div className="space-y-2">
+                                          <div className="flex items-start justify-between gap-2">
+                                            <span className="break-words text-xs font-semibold text-foreground">
+                                              {sk.name}
+                                            </span>
+                                            <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                              {grp.groupName}
+                                            </span>
+                                          </div>
+                                          {sk.description ? (
+                                            <p className="text-[11px] leading-relaxed text-muted-foreground">
+                                              {sk.description}
+                                            </p>
+                                          ) : null}
+                                          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
+                                            <dt className="text-muted-foreground">设备</dt>
+                                            <dd className="text-foreground">{skDevLabel}</dd>
+                                            <dt className="text-muted-foreground">来源分组</dt>
+                                            <dd className="text-foreground">
+                                              {grp.groupName}（{kindBadge} · 只读）
+                                            </dd>
+                                            {sk.path ? (
+                                              <>
+                                                <dt className="text-muted-foreground">路径</dt>
+                                                <dd className="break-all font-mono text-[10px] text-foreground">
+                                                  {sk.path}
+                                                </dd>
+                                              </>
+                                            ) : null}
+                                          </dl>
+                                        </div>
+                                      }
+                                      trigger={
+                                        <button
+                                          type="button"
+                                          onClick={() => void openSkillEditor(sk)}
+                                          className="flex w-full items-center justify-between gap-3 py-2.5 pl-9 pr-3.5 text-left text-xs transition-colors hover:bg-secondary/35"
+                                        >
+                                          <div className="min-w-0 flex-1">
+                                            <div className="flex flex-wrap items-center gap-2">
+                                              <span className="truncate text-sm font-medium text-foreground">
+                                                {sk.name}
+                                              </span>
+                                              <span className="rounded bg-secondary/80 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                                                {sk.dirName}
+                                              </span>
+                                            </div>
+                                            {sk.description ? (
+                                              <p className="mt-0.5 truncate text-muted-foreground">
+                                                {sk.description}
+                                              </p>
+                                            ) : null}
+                                          </div>
+                                          <span className="hidden max-w-[220px] shrink-0 truncate font-mono text-[10px] text-muted-foreground sm:inline">
+                                            {sk.path}
+                                          </span>
+                                        </button>
+                                      }
+                                    />
+                                  );
+                                })}
+                              </div>
+                            ) : null}
+                          </div>
                         );
                       })}
                     </div>
