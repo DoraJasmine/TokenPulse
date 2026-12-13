@@ -1,6 +1,6 @@
 # 架构总览与数据流
 
-本文描述 **TokenPulse**（Rust 2024 + Tauri v2 + React 19）的整体架构：数据从各 AI 编程工具的本地日志/数据库出发，经增量采集、SQLite 行存账本、实时文件系统监听与对端同步合并，最终呈现在 Tauri 桌面客户端、本地 Web 仪表盘和 CLI 中。
+本文描述 **TokenPulse**（Rust 2024 + Tauri v2 + React 19）的整体架构：数据从各 AI 编程工具的本地日志/数据库出发，经增量采集、SQLite WAL 行存账本、实时文件系统监听与多设备远程摘要合并，最终呈现在跨平台 Tauri 桌面客户端、本地 Web 仪表盘和原生 CLI 中。
 
 ## 1. 一图看懂
 
@@ -19,23 +19,27 @@
                                 │ dm-collect (增量文件戳 + 故障隔离)
                                 ▼
  ┌─────────────────── 存储与后台引擎 (dm-store + dm-server) ──────────────┐
- │  usage.sqlite3 (SQLite WAL, bundled rusqlite)                         │
- │  ├─ 增量入库 + 跨文件去重 + 工作区归一化 + 原始记录/会话索引            │
+ │  ~/.tokenpulse/usage.sqlite3 (SQLite WAL, bundled rusqlite)           │
+ │  ├─ 增量入库 + 跨文件去重 + 工作区归一化 + 逐笔记录/会话索引            │
  │  ├─ watcher.rs (原生 FS 监听 + 轮询回退 + CancellationToken 优雅重载)   │
  │  ├─ pricing (CNY 单一内部账本，查询时按最新价目现算费用)                │
- │  ├─ quota (Kimi / Codex / Antigravity 额度采样 + 等效容量测算)          │
- │  ├─ sync (SSH / WebDAV / Local 摘要同步 + 脱敏 MCP/Skills 清单)         │
- │  ├─ remote_node (独立回环/局域网只读节点 + HMAC Token 跨端会话/扩展)    │
+ │  ├─ quota (Kimi / Codex / Antigravity 额度采样 + 自定义来源容量测算)     │
+ │  ├─ remote_node + remote_provision                                     │
+ │  │   ├─ 只读节点 (/api/remote/{health,summary,sessions,extensions,quota})│
+ │  │   ├─ 后台每 60s 自动拉取远端摘要汇入 remote-cache/ (总览/洞察/日志)  │
+ │  │   ├─ SSH 一键免 sudo 部署/升级 + TunnelManager 内置加密隧道         │
+ │  ├─ sync (可选 Local / WebDAV / SSH 共享目录摘要与脱敏清单同步)         │
+ │  ├─ updater + http_download (SHA-256 校验自更新 + 系统代理/断点续传)    │
  │  └─ ccswitch (时间水位线幂等桥接 cc-switch.db)                         │
  └──────────────────────────────┬────────────────────────────────────────┘
                                 │
         ┌───────────────────────┼───────────────────────────┐
         ▼                       ▼                           ▼
  ┌───────────────────┐   ┌─────────────────┐        ┌───────────────────┐
- │ TokenPulse.exe    │   │ tokenpulse-cli  │        │ 浏览器 Web 访问    │
- │ (src-tauri v2)    │   │ (dm-cli)        │        │ 127.0.0.1:3847    │
- │ 内嵌 Axum + 托盘  │   │ web/status/sync │        │ SSE /api/events   │
- │ 单实例互斥锁      │   │ tools/usage/ccs │        │ 内嵌 frontend/dist│
+ │ TokenPulse 桌面端  │   │ tokenpulse CLI  │        │ 浏览器 Web 访问    │
+ │ (Win / Linux)     │   │ (dm-cli)        │        │ 127.0.0.1:3847    │
+ │ 内嵌 Axum + 托盘   │   │ web/status/sync │        │ SSE /api/events   │
+ │ 窗口记忆 + 单实例  │   │ tools/usage/ccs │        │ 内嵌 frontend/dist│
  └───────────────────┘   └─────────────────┘        └───────────────────┘
 ```
 
@@ -47,65 +51,59 @@
 | --- | --- |
 | `crates/dm-core` | 核心领域模型（`Tool`、`UsageRecord`、定价引擎、CNY 账本、模型身份解析、Token 四分项与安全脱敏工具） |
 | `crates/dm-collect` | 8 款 AI 工具的只读采集器、多帧 zstd 解压、Protobuf/SQLite 读取、会话扫描与安全文本预览重建 |
-| `crates/dm-store` | 基于 `rusqlite`（bundled SQLite WAL）的行存账本 `usage.sqlite3`、Schema 迁移、多维聚合查询、增量游标与对端记录合并 |
-| `crates/dm-server` | Axum HTTP/SSE 服务、内嵌静态资源（`rust-embed`）、原生文件监听（`watcher.rs`）、额度采样、多设备同步、RemoteNode、9 工具 MCP/Skills 托管、Kimi `config.toml` 管理与 CC Switch 桥接 |
-| `crates/dm-cli` | 原生 CLI 入口（二进制 `tokenpulse-cli` / Linux 上安装为 `tokenpulse`，兼容 `doramonitor` 别名）：Web 启停、状态行、离线账本查询、同步与 CC Switch 子命令 |
-| `src-tauri` | Tauri v2 桌面壳（二进制 `TokenPulse.exe`）：内置 `dm-server`、系统托盘（显示今日费用/Token 与快捷跳转）、关闭窗口最小化到托盘、Windows 单实例 Mutex 唤醒 |
-| `frontend/` | React 19 + TypeScript + Vite 6 + Tailwind CSS 3 + `@tanstack/react-query` SPA，构建产物 `frontend/dist` 编译期直接嵌入 `dm-server` |
+| `crates/dm-store` | 基于 `rusqlite`（bundled SQLite WAL）的行存账本 `usage.sqlite3`、Schema 迁移、多维聚合查询、游标分页与对端合并 |
+| `crates/dm-server` | Axum HTTP/SSE 服务、内嵌静态资源（`rust-embed`）、原生文件监听（`watcher.rs`）、额度采样与测算、多设备目录同步、`remote_node.rs`（只读节点与后台摘要拉取）、`remote_provision.rs`（SSH 一键免 sudo 部署/升级与 `TunnelManager`）、`updater.rs` + `http_download.rs`（软件内自更新）、9 工具 MCP/Skills 托管、Kimi `config.toml` 管理与 CC Switch 桥接 |
+| `crates/dm-cli` | 原生 CLI 入口（Windows 为 `tokenpulse-cli.exe` / `tokenpulse.cmd`，Linux 为 `tokenpulse`，兼容 `doramonitor` 别名）：Web 启停、状态行、离线账本查询、同步与 CC Switch 子命令 |
+| `src-tauri` | Tauri v2 桌面壳（Windows `TokenPulse.exe` / Linux `TokenPulse`）：内置 `dm-server`、系统托盘（实时显示今日消费与快捷跳转）、关闭最小化到托盘、窗口几何记忆（`window_state.rs`）、开机自启（`autostart.rs`）与 Windows 单实例互斥锁唤醒 |
+| `frontend/` | React 19 + TypeScript + Vite 6 + Tailwind CSS 3 SPA，构建产物 `frontend/dist` 编译期直接嵌入 `dm-server` |
 
 ## 3. 核心数据流与设计不变量
 
 ### 3.1 增量采集与实时文件监听
 
-- **文件监听 + 轮询混合**：`watcher.rs` 对本地目录启用原生文件系统事件监听（防抖批处理），对不支持原生监听或 WSL UNC 路径自动降级为定时轮询；修改数据源或 WSL 设置触发 `ReloadSources` 时，通过独立子 `CancellationToken` 安全停止旧监听线程再重建，避免死锁或泄漏。
-- **增量文件戳与故障隔离**：单个工具目录缺失或某行日志损坏只记入诊断信息，不影响其余工具采集。
-- **全量行存 SQLite 账本**：`~/.doramonitor-rewrite/usage.sqlite3` 持久化逐请求记录与索引；不持久化静态费用，所有费用在查询阶段按当前官方价目 + `pricing.json` 自定义覆盖实时计算——修改价格或汇率即时回溯全部历史，无需清空数据库。
+- **文件监听 + 轮询混合**：`watcher.rs` 对本地目录启用原生文件系统事件监听（防抖批处理），对轮询型数据源（如 SQLite/WSL UNC 路径）自动启用定时轮询（30 秒）与可配置的兜底全量巡检（默认 300 秒）；修改数据源或 WSL 设置触发 `ReloadSources` 时，通过独立子 `CancellationToken` 安全停止旧监听线程再重建。
+- **增量文件戳与故障隔离**：单个工具目录缺失或某行日志损坏仅记入诊断信息，不影响其余工具采集。
+- **全量行存 SQLite 账本**：`~/.tokenpulse/usage.sqlite3`（启动时若存在历史 `~/.doramonitor-rewrite/` 会自动原子迁移）持久化逐请求记录与索引；不持久化静态费用，所有费用在查询阶段按当前官方价目 + `pricing.json` 自定义覆盖实时计算——修改价格或汇率即时回溯全部历史，无需清空数据库。
 
 ### 3.2 内部 CNY 单一账本
 
 - 所有厂商价格在计算层统一换算为内部 CNY 账本（`costCny`）；美元计价模型在计价时按用户配置的 `fxRate` 换算一次。
-- 前端与托盘可在 CNY / USD 之间即时切换，变更自动持久化到 `PUT /api/settings/app`，保证 Web 界面、桌面托盘与 `tokenpulse status` 币种始终一致。
+- 前端与托盘可在 CNY / USD 之间即时切换，变更持久化到 `PUT /api/settings/app`，保证桌面端、Web 界面与 `tokenpulse status` 币种一致。
 
-### 3.3 多设备同步与 RemoteNode 跨端直连
+### 3.3 双源隔离的多设备缓存与 RemoteNode
 
-TokenPulse 提供两条互补的多设备能力：
+TokenPulse 的 `PeerCache`（`sync/cache.rs`）维护两份独立持久化且自动合并去重的对端缓存，互不覆盖：
 
-1. **摘要同步（`sync/`）**：经由本地共享目录、SSH/SCP 或 WebDAV 交换 `<device>.json` 聚合摘要与 `<device>.mcp-skills.json` 脱敏清单，支持标准 / 严格隐私 / 自定义 7 项隐私开关和可选工作区 AES 加密；普通看板请求只读本地 `remote-cache/`，永不阻塞网络。
-2. **RemoteNode 实时直连（`remote_node.rs`）**：在本机或 WSL2 上显式开启独立只读 HTTP 节点（如 `127.0.0.1:3849`）与 256-bit HMAC 令牌，支持对端经代理实时浏览会话列表、完整脱敏对话预览与 MCP/Skills 清单；出站代理禁止重定向（`Policy::none()`）并强制响应体积上限，且对端返回永远剥离宿主机 `sourcePath`。
+1. **RemoteNode 实时直连与 SSH 隧道（推荐，`remote-cache/remote-peers-v7.json`）**：
+   - 在「设置 → 多设备与远程」通过 **SSH 一键部署**（免 `sudo`，支持直连模式与内置 `ssh -N -L` 加密隧道，远端服务器无需访问 GitHub）或配对码接入远程设备。
+   - 本地后台任务每 60 秒（以及配对、编辑、手动刷新时）自动拉取对端 `GET /api/remote/summary` 与 `GET /api/remote/health`，基于内容哈希去重写入缓存并经 SSE 推送刷新——**无需配置任何共享目录或网盘**，远程设备即自动汇入总览、洞察、工作区、额度测算与近 7 天逐笔请求日志。
+   - 同时通过点对点代理实时查看对端的会话全文预览、官方额度与 MCP/Skills，并自动比对远端版本号支持一键升级远端服务。
+2. **目录摘要同步（可选，`remote-cache/peers-v7.json`）**：
+   - 适合离线或单向共享存储场景，通过本地共享目录、SSH/SCP 或 WebDAV 交换 `<device>.json` 聚合摘要与 `<device>.mcp-skills.json` 脱敏清单，支持标准 / 严格隐私 / 自定义 7 项隐私开关和工作区 `scrypt + AES-256-GCM` 加密。
 
 ### 3.4 前端路由与实时推送
 
-- 前端通过 `/api/events` 建立 SSE 长连接，后端在采集入库、同步进度/完成、扩展修改、设置保存后推送轻量事件，前端按需失效对应 React Query 缓存，不再无脑全页轮询。
-- URL 路由与跨页筛选由 `frontend/src/lib/routing.ts` 统一编解码，支持深链直达 `/usage`、`/quota`、`/sessions`、`/sessions/:tool/:id`、`/extensions`、`/settings?section=general|prices|tools|sync|integrations` 及兼容旧路径 `/mcp`、`/skills`、`/tools`、`/sync`。
+- 前端通过 `/api/events` 建立 SSE 长连接，后端在采集入库、远程摘要更新、同步进度、扩展修改与设置保存后推送轻量事件，前端按需刷新视图。
+- URL 路由与跨页筛选由 `frontend/src/lib/routing.ts` 统一编解码，支持深链直达 `/`、`/usage`、`/quota`、`/sessions`、`/sessions/:tool/:id`、`/extensions`、`/settings?section=general|prices|tools|sync|integrations|about` 及兼容旧路径 `/mcp`、`/skills`、`/tools`、`/sync`。
 
-## 4. 关键设计决策
-
-| 决策 | 原因 |
-| --- | --- |
-| Rust 单二进制 + `rust-embed` 内嵌前端 | 彻底消除 Node.js 运行时依赖、冷启动更快、内存更低，Windows/WSL/Linux 部署一致 |
-| SQLite WAL 行存 + 查询时实时计价 | 任意时间窗/工作区/设备组合秒级切片；调价或新增自定义价格立即回溯全历史 |
-| 内部 CNY 单一账本 | 多币种厂商混算只换算一次，展示层可无损切换 CNY/USD |
-| 仅回环监听 + `Origin` 强校验 + GET 零明文密钥 | 本地无账号体系下的安全硬边界；所有外发敏感令牌禁用 HTTP 重定向 |
-| 保留 `~/.doramonitor` 与 `doramonitor` 兼容层 | 从历史 Node.js 版（`legacy-node-v1`）平滑升级，保留历史设备身份与脚本习惯 |
-
-## 5. 目录结构速查
+## 4. 目录结构速查
 
 ```text
 TokenPulse/
 ├─ Cargo.toml                # Rust Workspace 配置（Edition 2024）
-├─ assets/                   # 品牌矢量图标（tokenpulse.svg / .png / .ico）
+├─ assets/                   # 品牌图标（tokenpulse.svg / .png / .ico）与 README 界面截图
 ├─ crates/
 │  ├─ dm-core/               # 领域模型、价目表、CNY 账本、模型身份解析
-│  ├─ dm-collect/            # 8 款 AI 工具增量采集器与会话解析/预览
-│  ├─ dm-store/              # SQLite WAL 账本、聚合查询、迁移与对端合并
-│  ├─ dm-server/             # Axum HTTP/SSE、Watcher、Quota、Sync、RemoteNode、MCP/Skills、Kimi/CCSwitch
-│  └─ dm-cli/                # tokenpulse-cli 命令行入口
-├─ src-tauri/                # Tauri v2 桌面客户端（TokenPulse.exe、托盘、图标）
-├─ frontend/                 # React 19 + TypeScript + Vite + Tailwind 前端
+│  ├─ dm-collect/            # 8 款 AI 工具增量采集器与会话解析/脱敏预览
+│  ├─ dm-store/              # SQLite WAL 账本、聚合查询、迁移与游标分页
+│  ├─ dm-server/             # Axum HTTP/SSE、Watcher、Quota、Sync、RemoteNode、RemoteProvision、Updater、MCP/Skills、Kimi/CCSwitch
+│  └─ dm-cli/                # tokenpulse CLI 入口
+├─ src-tauri/                # Tauri v2 桌面端（Windows / Linux、托盘、窗口记忆、自启）
+├─ frontend/                 # React 19 + TypeScript + Vite 6 + Tailwind CSS SPA
 │  ├─ src/App.tsx            # 应用壳、桌面侧栏/顶栏、SSE 订阅、路由同步
 │  ├─ src/pages/             # OverviewPage / InsightsPage / QuotaPage / SessionsPage / ExtensionsPage / SettingsPage
-│  ├─ src/components/        # TrendAreaChart / Heatmap / SessionDetailView / SyncSettingsPanel / RemoteNodePanel / KimiAndBridgePanel 等
-│  └─ src/lib/               # api.ts / routing.ts / format.ts / quota.ts / desktop.ts
-├─ scripts/                  # Windows & Linux/WSL 编译安装、启动与自启脚本
+│  ├─ src/components/        # DesktopShell / CommandPalette / TrendAreaChart / ActivityHeatmap / InsightTables / RequestDetailModal / SessionDetailView / RemoteNodePanel / SyncSettingsPanel / UpdatePanel / AboutPanel 等
+│  └─ src/lib/               # api.ts / routing.ts / format.ts / quota.ts / updater.ts / desktop.ts
+├─ scripts/                  # Windows (NSIS/安装/启动) 与 Linux (.deb/.rpm/.AppImage/.tar.gz/安装/启动) 脚本
 └─ docs/                     # 本文档中心
 ```

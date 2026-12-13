@@ -23,6 +23,7 @@ import {
   IconBlocks,
   IconCheck,
   IconClose,
+  IconInfo,
   IconMonitor,
   IconPlus,
   IconRefresh,
@@ -34,6 +35,7 @@ import type { SettingsSection } from "../lib/routing";
 import { SyncSettingsPanel } from "../components/SyncSettingsPanel";
 import { KimiAndBridgePanel } from "../components/KimiAndBridgePanel";
 import { UpdatePanel } from "../components/UpdatePanel";
+import { AboutPanel } from "../components/AboutPanel";
 
 interface SettingsPageProps {
   devices: DeviceOptionMeta[];
@@ -101,6 +103,7 @@ const SECTION_NAV: {
   { id: "tools", label: "工具与数据源", icon: IconBlocks },
   { id: "sync", label: "多设备与远程", icon: IconRefresh },
   { id: "integrations", label: "Kimi 与 CC Switch", icon: IconCheck },
+  { id: "about", label: "关于", icon: IconInfo },
 ];
 
 export function SettingsPage({
@@ -1507,6 +1510,15 @@ export function SettingsPage({
             </div>
             <KimiAndBridgePanel readOnly={Boolean(settings?.readOnly)} />
           </div>
+        ) : null}
+
+        {/* Section 6: About */}
+        {section === "about" ? (
+          <AboutPanel
+            dataDir={settings?.dataDir}
+            deviceCount={deviceList.length}
+            readOnly={Boolean(settings?.readOnly)}
+          />
         ) : null}
       </div>
     </div>

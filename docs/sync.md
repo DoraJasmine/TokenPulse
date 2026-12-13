@@ -1,72 +1,83 @@
-# 多设备同步与跨端互访（Sync & RemoteNode）
+# 多设备同步与远程节点（RemoteNode & Sync）
 
-TokenPulse 提供两条互补的多设备协同通道：
+TokenPulse 提供两条互补、缓存完全隔离的多设备协同通道：
 
-1. **多设备摘要同步（Sync）**：通过本地共享目录、SSH/SCP 或 WebDAV 交换聚合用量摘要（`<device>.json`）与脱敏扩展清单（`<device>.mcp-skills.json`），用于多设备合并统计与额度跨端覆盖。**不包含任何提示词、会话正文或明文密钥。**
-2. **跨端实时互访（RemoteNode）**：通过点对点 HTTP 只读代理 + 256-bit HMAC 令牌，直接浏览已配对设备（如 Windows 直连 WSL2）的实时会话列表、脱敏对话预览与实时 MCP/Skills 状态。
+1. **远程设备直连 / 内置 SSH 隧道（RemoteNode，推荐）**：
+   - 在「设置 → 多设备与远程」中直接通过 **SSH 一键部署**（免 `sudo`，远端主机无需访问 GitHub）将 TokenPulse 服务端安装并启动到远程 Linux 主机或 WSL2，支持**局域网直连**与**内置 SSH 加密隧道（无需开放防火墙端口）**两种模式；
+   - 连接后，本机自动定时拉取远端只读用量摘要（`/api/remote/summary`），**无需开启任何共享目录或网盘同步**即可将远端设备汇入**总览、洞察、热力图、工作区、额度测算与逐笔请求日志**，同时实时浏览其**官方额度、只读会话全文与 MCP / Skills**；
+   - 本机客户端升级后，自动检测远端服务版本号并提供单台 / 批量 **「一键更新远端服务」**。
+2. **用量摘要目录同步（Sync，可选）**：
+   - 适合离线或单向共享存储环境，通过本地共享目录、SSH/SCP 或 WebDAV 交换聚合用量摘要（`<device>.json`）与脱敏扩展清单（`<device>.mcp-skills.json`），**不包含任何提示词、会话正文或明文密钥**。
 
 ---
 
-## 1. 摘要同步总览
+## 1. SSH 一键远程部署与内置加密隧道（推荐）
+
+### 1.1 一键自动部署流程
+
+进入「设置 → 多设备与远程 → 远程设备直连 → 添加远程设备 → **SSH 一键部署**」：
+
+1. **填写目标主机**：输入 SSH 主机地址（IP、域名或 `~/.ssh/config` 别名）、用户名与端口（默认 `22`）。
+2. **认证方式**：
+   - **SSH 密钥免密（默认）**：自动使用 `~/.ssh/id_ed25519`、`~/.ssh/tokenpulse_ed25519` 或 `ssh-agent`；
+   - **临时密码登录**：密码仅在本次经 `SSH_ASKPASS` 传递，**绝不落盘**；开启「自动配置免密密钥」后，软件会安全检测本地公钥（若原私钥带口令则自动生成专用无口令密钥 `~/.ssh/tokenpulse_ed25519`，不覆盖个人原有密钥）并写入远端 `~/.ssh/authorized_keys`，以后永久免密。
+3. **连接网络模式**：
+   - **直连模式**：适合局域网、WSL2 或 Tailscale，远端监听 `0.0.0.0:3849`，本机直连；
+   - **内置 SSH 隧道**：适合仅开放 `22` 端口的云服务器或防火墙受限主机，远端仅监听 `127.0.0.1:3849`，本机由 `TunnelManager` 自动维护 `ssh -N -L` 加密转发并断线重连。
+4. **全自动 5 步部署（免 `sudo`、兼容 `bash`/`zsh`/`fish`）**：
+   - 探测远端操作系统、CPU 架构与 `systemd --user`；
+   - 本机优先下载/缓存全 Linux 通用的 **`.tar.gz`**（兼容 Arch / CachyOS / Fedora / RHEL / openSUSE / Debian / Ubuntu，自动回退 `.deb`），经 SSH stdin 管道推送并原子替换安装到远端 `~/.local/bin/tokenpulse`（若本机无外网或下载受限，自动切换由远端直接拉取，也支持高级选项指定离线本地包）；
+   - 通过 stdin 安全写入远端只读节点配置与 256-bit 随机令牌（令牌不出现在命令行参数与进程列表中）；
+   - 自动配置并重启 `systemd --user`（`tokenpulse-web.service`）或后台守护进程；
+   - 保存本机对端配置（含 `sshTarget` 供后续一键升级）、拉起 SSH 隧道、验证连通并立即拉取首份用量摘要。
+
+### 1.2 自动汇入总览、洞察与请求日志
+
+- 本机 `RemoteNodeService` 在启动后及每 **60 秒**（以及新增/修改设备、手动刷新、点击「测试连接」时）并发拉取所有已连接对端的 `GET /api/remote/summary` 与 `GET /api/remote/health`。
+- 摘要经校验并按内容哈希去重后，持久化至 `~/.tokenpulse/remote-cache/remote-peers-v7.json`（与目录同步缓存 `peers-v7.json` 相互隔离、查询时按时间自动合并去重），移除设备时自动清理。
+- 对端只读端点严格限定为 `GET` 白名单，采用 `X-Dora-Session-Token` 恒定时间 HMAC 校验，本地代理禁用了 HTTP 重定向（`Policy::none()`）并强制体积上限，且始终剥离对端宿主机 `sourcePath`：
+  - `/api/remote/health`（返回 `{ ok, mode, version }`）
+  - `/api/remote/summary`（用量摘要、近 7 天逐笔请求明细、工作区与额度样本）
+  - `/api/remote/sessions`、`/api/remote/sessions/preview`
+  - `/api/remote/extensions`
+  - `/api/remote/quota`、`/api/remote/quota/samples`
+
+### 1.3 远端版本检测与一键同步升级
+
+- 每次拉取远端健康接口时，本机会将远端版本号与本机当前版本进行语义比对（旧版 `<= v2.8.8` 自动识别为待更新）。
+- 当本机升级到新版本后，「设置 → 通用与外观」、左侧导航「多设备与远程」以及设备列表顶部会自动提示待更新设备数量；点击单台设备的 **「更新至 vX.Y.Z」** 或顶部的 **「一键更新全部远端」**，即可免密推送新版服务端、采用 `.tokenpulse.new.$$` + `mv -f` 原子替换二进制（避免 Linux `Text file busy`）并无缝重启远端服务。
+
+---
+
+## 2. 目录摘要同步（Local / SSH / WebDAV，可选）
 
 ```text
 设备 A (win-desktop) ──上传 A.json──▶  共享目录 .../ai-usage-monitor/
 设备 B (wsl)         ──上传 B.json──▶        ├─ A.json / A.mcp-skills.json
                                              └─ B.json / B.mcp-skills.json
-任一设备仪表盘 ──列举 + 下载 peers──▶ ~/.doramonitor-rewrite/remote-cache/
+任一设备仪表盘 ──列举 + 下载 peers──▶ ~/.tokenpulse/remote-cache/peers-v7.json
 ```
 
-- **配置入口**：「设置 → 同步与跨端互访」（`/settings?section=sync`），持久化于 `~/.doramonitor-rewrite/app-settings.json`。
+- **配置入口**：「设置 → 多设备与远程 → 用量摘要同步」（`/settings?section=sync`），持久化于 `~/.tokenpulse/app-settings.json`。
 - **三种后端**：
-  - `local`：本地/挂载共享目录（同机 Windows 与 WSL2 最推荐，零网络依赖）。
-  - `ssh`：SSH/SCP 远端目录（强制 `BatchMode=yes` 非交互免密，自动解析远端 `$HOME`）。
-  - `webdav`：支持 WebDAV 的网盘或自建服务（Basic Auth，密码永不通过 GET 明文回传，留空保存保留原密码）。
-- **实时进度与取消**：手动同步期间后端经 `/api/events` 推送 `sync-progress` 阶段进度，结束回到 `idle`；随时可点击中止按钮调用 `POST /api/sync/cancel`。
-- **非阻塞看板**：普通看板页面查询永不访问共享存储，仅读取 `~/.doramonitor-rewrite/remote-cache/` 本地缓存，共享目录临时离线不会清空已有视图。
+  - `local`：本地/挂载共享目录（如 Windows `D:\TokenPulseSync` 与 WSL2 `/mnt/d/TokenPulseSync`）。
+  - `ssh`：SSH/SCP 远端目录（`BatchMode=yes` 非交互免密，自动解析远端 `$HOME`，内置密码一键配置免密密钥助手）。
+  - `webdav`：WebDAV 网盘或自建服务（Basic Auth，密码永不通过 GET 明文回传）。
+- **实时进度与非阻塞查询**：手动同步通过 SSE 推送 `sync-progress` 并支持 `POST /api/sync/cancel` 取消；普通看板查询仅读取 `~/.tokenpulse/remote-cache/` 本地缓存，共享存储离线不影响界面响应。
 
-### 1.1 同步隐私分级（`sync.privacy`）
+### 2.1 同步隐私分级（`sync.privacy`）
 
-可在设置页选择 **标准同步（`standard`）/ 严格隐私（`strict`）/ 自定义（`custom`）**：
+支持 **标准同步（`standard`）/ 严格隐私（`strict`）/ 自定义（`custom`）**：
 
 - `shareUsage`：上传按日汇总的各工具/模型 Token 与统计元数据。
 - `shareRequestDetails`：上传最近 7 天逐笔请求明细（不含正文）。
-- `workspaceMode`：`auto`（设置口令时 AES 加密工作区路径）/ `hashed`（不可逆哈希）/ `none`（不上传工作区信息）。
+- `workspaceMode`：`auto`（设置工作区口令 `workspaceSecret` 时，使用 `scrypt(N=16384, r=8, p=1)` 派生密钥 + `AES-256-GCM` 输出 `v1.<base64url>` 加密路径；未设口令时仅共享目录basename）/ `hashed`（不可逆 HMAC 哈希）/ `none`（不上传工作区信息）。
 - `shareToolPaths`：是否上传本机各工具数据目录路径。
 - `shareQuotas`：是否上传官方额度快照与测算样本。
-- `shareConfigManifest`：是否同步脱敏后的 MCP / Skills 清单（`env`/`headers` 值全部打码为 `***`）。
-- `advertiseSessionNode`：是否在清单中广播本机 RemoteNode 端口信息（永不含 Token）。
+- `shareConfigManifest`：是否同步脱敏后的 MCP / Skills 清单（`env`/`headers` 值全部替换为 `***`）。
+- `advertiseSessionNode`：是否在清单中广播本机 RemoteNode 地址（永不含 Token）。
 
-> 选择 **`strict`（严格隐私）** 时，后端会自动强制关闭 `shareRequestDetails`、`shareToolPaths`、`shareConfigManifest` 与 `advertiseSessionNode`；选择 **`custom`（自定义）** 时完全按各项独立开关生效。
-
-### 1.2 摘要版本与对端合并
-
-当前同步摘要兼容历史 v1–v7 格式：
-- 包含 `device`、`deviceId`（防同名安装覆盖，冲突时返回 `duplicate_device_name` 拒绝覆盖）、日粒度 `days`、工作区汇总 `wsDaily`/`wsNames`、近 7 日 `requests[]`（含工作区哈希槽 `w`）、`quotaUsage` 一分钟测算桶、`usageWaterMark` 水位与 `quotaSamples`；
-- 对端数据合入本地查询时保留完整 `(device, tool)` 归属，供工作区设备徽标与 `hiddenTools` 按设备显隐使用。
-
----
-
-## 2. 同机 Windows + WSL2 同步与直连配置
-
-### 2.1 用量汇总同步（Local 后端）
-
-确保 Windows 与 WSL 使用**不同 `deviceName`**，指向同一个共享目录（切勿复制 `device-id`）：
-
-- **Windows 端**：`deviceName = "win-desktop"`，`local.path = "D:\\TokenPulseSync"`
-- **WSL2 端**：`deviceName = "wsl"`，`local.path = "/mnt/d/TokenPulseSync"`
-
-### 2.2 跨端会话实时浏览（RemoteNode）
-
-由于 WSL2 与 Windows 共享本机回环网络，只需 3 步即可在 Windows `TokenPulse.exe` 中直接阅读 WSL 的全部会话：
-
-1. **WSL 端开启节点**：进入 WSL Web 页面（如 `http://127.0.0.1:3848/settings?section=sync`），启用 RemoteNode，设置监听地址 `127.0.0.1`、端口 `3849`、开启「允许对端只读访问」，点击生成/轮换 256-bit 令牌并复制一键配对码。
-2. **Windows 端导入配对**：进入 Windows 客户端 `/settings?section=sync`，在「已配对设备」中粘贴配对码（或手动填写设备名 `wsl`、地址 `http://127.0.0.1:3849` 与令牌）并保存。
-3. **跨端浏览**：前往「会话」或「扩展」页，在顶部设备下拉选择 `wsl` 即可实时加载对端列表与完整脱敏预览。
-
-安全特性：
-- 节点仅开放只读端点（`/api/remote/health`、`/api/remote/sessions`、`/api/remote/sessions/preview`、`/api/remote/extensions`、`/api/remote/quota`、`/api/remote/quota/samples`）；
-- 请求头 `X-Dora-Session-Token` 采用恒定时间 HMAC 校验；
-- 本地代理客户端禁用了 HTTP 重定向（`Policy::none()`）并设置响应大小硬上限，且始终清除对端 `sourcePath`。
+> 选择 **`strict`** 时，后端强制关闭 `shareRequestDetails`、`shareToolPaths`、`shareConfigManifest` 与 `advertiseSessionNode`。
 
 ---
 
@@ -74,15 +85,14 @@ TokenPulse 提供两条互补的多设备协同通道：
 
 启用 `shareConfigManifest` 后，同步会并列写入 `<device>.mcp-skills.json`（失败不阻断用量同步）：
 - MCP 的 `env` 与 `headers` 敏感值统一替换为 `***`，不包含会话正文或 RemoteNode Token；
-- 在「扩展中心」可切换查看对端清单，并勾选确认安全应用到本机（写前自动备份至 `~/.doramonitor-rewrite/backups/`，密钥需在本机单独补全）。
+- 在「扩展中心」可切换查看对端清单，并勾选确认安全应用到本机（写前自动备份至 `~/.tokenpulse/backups/`，密钥需在本机单独补全）。
 
 ---
 
 ## 4. CC Switch 桥接（多设备用量写入 `cc-switch.db`）
 
-在「设置 → Kimi 与桥接」（`/settings?section=integrations`）或通过 CLI `tokenpulse ccswitch` 可将同步拉取的多设备用量幂等写入 Windows 版 [CC Switch](https://github.com/farion1231/cc-switch) 的 `proxy_request_logs` 表：
+在「设置 → Kimi 与 CC Switch」（`/settings?section=integrations`）或通过 CLI `tokenpulse ccswitch` 可将多设备用量幂等写入 CC Switch 的 `proxy_request_logs` 表：
 
 - **独立命名空间与幂等性**：所有桥接行使用 `data_source = 'dora_bridge'` 与确定性 `request_id`，与 `ccs-ssh-sync` 的 `remote_sync` 互不干扰。
-- **时间水位线共存**：按工具维度维护单调递增的时间水位线（持久化于侧车账本），自动跳过已由 `ccs-ssh-sync` 写入的区间；若检测到对方进程活跃则自动避让。
-- **安全重置**：设置页中的「重置桥接数据」与「重置水位线」均配备二次确认弹窗；CLI 需显式携带 `--confirm` 参数。
-- **周期设置**：支持 `30..=86400` 秒自定义周期，且每轮多设备同步成功后也会立即增量写入。
+- **时间水位线共存**：按工具维度维护单调递增的时间水位线（持久化于 `~/.tokenpulse/cc-switch-bridge-state.db`），自动跳过已由 `ccs-ssh-sync` 写入的区间；若检测到对方进程活跃则自动避让。
+- **安全重置与周期**：默认同步周期 `300` 秒（支持 `30..=86400` 秒）；设置页重置操作配备二次确认弹窗，CLI 需显式传入 `--confirm`。

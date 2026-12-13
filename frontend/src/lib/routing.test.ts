@@ -99,8 +99,8 @@ test("custom range bounds round-trip without leaking secrets", () => {
   );
 });
 
-test("all five settings sections round-trip through URL", () => {
-  for (const section of ["general", "prices", "tools", "sync", "integrations"] as const) {
+test("all six settings sections round-trip through URL", () => {
+  for (const section of ["general", "prices", "tools", "sync", "integrations", "about"] as const) {
     const query = section === "general" ? "" : `?section=${section}`;
     const parsed = parseRouteAndScope("/settings", query, BASE_SCOPE);
     assert.deepEqual(parsed.route, {

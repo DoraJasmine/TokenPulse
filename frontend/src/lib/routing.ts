@@ -2,7 +2,7 @@ import type { AppTab, RangePreset } from "../types";
 import type { SessionDetailTarget } from "../components/SessionDetailView";
 
 export type ExtensionsSection = "mcp" | "skills";
-export type SettingsSection = "general" | "prices" | "tools" | "sync" | "integrations";
+export type SettingsSection = "general" | "prices" | "tools" | "sync" | "integrations" | "about";
 
 const VALID_SETTINGS_SECTIONS: ReadonlySet<string> = new Set([
   "general",
@@ -10,6 +10,7 @@ const VALID_SETTINGS_SECTIONS: ReadonlySet<string> = new Set([
   "tools",
   "sync",
   "integrations",
+  "about",
 ]);
 
 export interface AppRoute {

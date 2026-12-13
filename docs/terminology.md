@@ -8,7 +8,7 @@
 | 术语 | 英文 | 说明 |
 |---|---|---|
 | 工具 | tool | 用户视角的 AI 编码工具（如 Kimi Code、Codex） |
-| 额度账户族 | quotaProvider | 额度归属的账户族（如 kimi、openai） |
+| 额度账户族 | quotaProvider | 额度归属的账户族（如 kimi、openai、antigravity） |
 | 模型厂商 | modelProvider | 模型上游厂商 |
 | 计价身份 | modelResolved / pricing key | 用于匹配价目表的模型归一标识 |
 | 聚合桶（日桶） | day bucket | 按日聚合的用量数据单元；正文中首次出现写全称"按日聚合桶"并括注简称，后文可用"日桶" |
@@ -29,7 +29,7 @@
 | 额度样本 | quota sample | 按窗口（5h/7d）采样的额度百分比记录，保留 90 天 |
 | 峰谷分时价 | peak / off-peak pricing | DeepSeek 等按时段区分的计价规则 |
 | 回退价 | fallback price | 无法识别模型时按 K2.6 标价估算的 `FALLBACK_PRICE` |
-| 对端缓存 | remote-cache | 本机保存的其他设备摘要缓存（`~/.doramonitor-rewrite/remote-cache/`） |
+| 对端缓存 | remote-cache | 本机保存的其他设备摘要缓存（`~/.tokenpulse/remote-cache/`，含 `remote-peers-v7.json` 与 `peers-v7.json`） |
 | 凭据 | credentials | 登录态与密钥文件；文档中一律不展示其值 |
 
 ## 2. 用语规范（写作约定）

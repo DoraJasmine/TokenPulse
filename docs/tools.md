@@ -35,10 +35,7 @@ TokenPulse 支持 8 个 AI 编码工具（采集器实现位于 `crates/dm-colle
   credits 非零但 token 全零的行由对应工具或 peer 同步保留）——error/cancelled 且无 token 的行不算请求。
 - 记录按 `time` 降序输出；`meta.errors` 截断为 20 条。
 - 递归遍历时跳过 `blobs/`、`tasks/`、`node_modules/` 目录。
-- **按文件增量缓存**（kimi-code / codex / dsh）：解析结果按 (路径 + mtimeMs +
-  size) 缓存，重扫只重读变化的文件；跨文件去重与配额挑选在低成本的后处理中执行。
-  `meta.filesReread` 表示本次实际重读的文件数。`collect.invalidate()`（设置
-  变更、会话移动）会清空这些缓存以保证费用重算。
+- **按文件增量检查点**（`dm-collect` + `dm-store` `source_files`）：解析进度按 `(路径 + mtimeMs + size)` 持久化到 SQLite，增量重扫只重读变化的文件；配置/价目变更时仅失效 `UsageCache` 内存查询缓存，无需清空数据库。
 - home 展开：支持 `~`、`~/`、`~\` 与 Windows `%VAR%` 环境变量。
 - SQLite 只读：内置 Rust `rusqlite`（bundled SQLite，只读打开；锁库时先复制临时副本再只读查询）。
 - 缓存命中计费比例、费用计算统一由 `crates/dm-core` 定价引擎在查询阶段完成（见[计价体系](./pricing.md)）。
@@ -81,13 +78,13 @@ TokenPulse 支持 8 个 AI 编码工具（采集器实现位于 `crates/dm-colle
 
 **模型身份**（两层）：
 
-1. `model-map.js`：解析 `config.toml` 的 `default_model` 与 `[models."alias"]`
+1. `crates/dm-collect/src/kimi.rs`：解析 `config.toml` 的 `default_model` 与 `[models."alias"]`
    （`provider / model / display_name`），以及环境变量
    `KIMI_MODEL_NAME / KIMI_MODEL_PROVIDER / KIMI_MODEL_ID`（注入为
    `__kimi_env_model__` 别名）。**解析前剥离疑似密钥行**（`api_key`、`token`、
    `secret`、`password`、`authorization` 及任何 `*KEY|TOKEN|SECRET|PASSWORD`）。
-2. 裸 id（如 `kimi-for-coding`）再经 `model-identity.js` 取显示名
-   （→ "K2.8 Preview"）与计价键（→ `kimi-k2.7-code`）。
+2. 裸 id（如 `kimi-for-coding`）再经 `crates/dm-core` 模型身份解析模块取显示名
+   与计价键（→ `kimi-k2.7-code`）。
 
 **会话归属**：从文件路径提取 `{workspace, session, agent}`。
 
@@ -153,11 +150,11 @@ response_id、使同 id 的真实记录被误去重（这是 data-accuracy 测�
 客户端（omp、IDE 插件等）消耗同一账号额度时快照会变旧。`/api/quota?tool=codex`
 会（60s 节流）用 `~/.codex/auth.json` 的 OAuth token 请求
 `GET https://chatgpt.com/backend-api/wham/usage`（401 时用 refresh_token 换新并
-回写 auth.json），成功快照持久化到 `~/.doramonitor-rewrite/quota/`；合并
+回写 auth.json），成功快照持久化到 `~/.tokenpulse/quota-estimator/`；合并
 rollout 快照与轮询快照按 `fetchedAt` 取新，失败静默回退。
 
 **额度测算样本**：与卡片只取最新快照不同，解析器还把每个 `rate_limits` 的双窗口快照
-按原始时间写入 `quotaSamples` 并持久化到 `~/.doramonitor-rewrite/quota/`，供等效 Token 容量测算。
+按原始时间写入 `quotaSamples` 并持久化到 `~/.tokenpulse/quota-estimator/`，供等效 Token 容量测算。
 
 **会话/项目**：`payload.session_id || payload.thread_id || 文件名`；project =
 turn 的 `cwd`。
@@ -200,8 +197,8 @@ turn 的 `cwd`。
 **去重**：`message.id`。
 
 **模型身份**：`message.source.model` 为原始路由码（如 `dfmodel`），
-`message.source.provider`（如 `qodercn`）经 `resolveModelIdentity(raw, {provider})`
-解析；`modelResolved = identity.pricingKey || raw`。dsh 是唯一写 `modelProvider`
+`message.source.provider`（如 `qodercn`）经 `crates/dm-core` 模型身份映射解析；
+`modelResolved = identity.pricing_key` 或原始值。dsh 是唯一写 `modelProvider`
 字段的 provider。
 
 **无配额**（provider-snapshots 无配额数据）。
@@ -276,7 +273,7 @@ Cursor 已统一更名为 **Grok Build**，采集器保留工具 ID `cursor` 以
 - **纯 CLI 行不做假定**：仅来自 `usage.json` 的记录与统计组保留真实请求数与真实缓存命中率，不再强行标「假定 90%」。
 - 历史上限仍受 `cursor.com` 31 天窗口限制；两台均跑云端接口的桌面设备开启同步时仍会重复计数。
 
-**缓存策略**：结合本地 `~/.doramonitor-rewrite/` 下的 Cursor 缓存（可用 `DORAMONITOR_REWRITE_CURSOR_CACHE` 覆盖）与本地 `usage.json` 增量扫描，后台节流刷新云端缓存。
+**缓存策略**：结合本地 `~/.tokenpulse/` 下的 Cursor 缓存（可用 `TOKENPULSE_CURSOR_CACHE` 覆盖，兼容 `DORAMONITOR_REWRITE_CURSOR_CACHE`）与本地 `usage.json` 增量扫描，后台节流刷新云端缓存。
 
 ---
 
@@ -386,6 +383,4 @@ AntigravityUsage 公开）：
 | antigravity | 所有非覆盖跳过的根的 `conversations/*.db`、活动 `*-wal` 与 `conversation_summaries.db`（含 `-wal`） |
 | cursor | 本地 `usage.json` + 云端缓存按 TTL 节流刷新 |
 
-文件戳 = 路径 + mtimeMs + size；数量、路径、存在性任一变化即触发该工具
-重扫，其余工具完全跳过。声明 `alwaysScan` 的工具每个非 TTL 命中的 tick 都会进入
-`scan()`；后台 Worker 定时扫描传 `skipTtl: true`（跳过 15 秒内存 TTL，直接做轻量 `stat` 探针），防止短间隔或 sync 刚触发后漏扫。
+文件戳 = 路径 + mtimeMs + size；数量、路径、存在性任一变化即触发该工具增量重扫，其余工具跳过。日常由 `notify` 原生文件系统事件（`watcher.rs`）防抖触发增量入库；对不支持原生监听的路径（如 SQLite/WSL UNC）每 30 秒轮询，同时按 `scanIntervalSec`（默认 300 秒，可在设置中调整）执行周期性兜底校验。

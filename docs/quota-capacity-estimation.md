@@ -1,7 +1,6 @@
 # 额度估算逻辑说明
 
-> 更新：2026-11-29。本文描述当前实现的端到端逻辑、代码位置与已知不足。
-> 历史方案设计稿（含调研与取舍过程）见 git 历史。
+> 更新：2026-12-13。本文描述当前 TokenPulse（Rust + Tauri v2）额度观测与容量测算的端到端逻辑与边界。
 
 ## 0. 术语表（先读这个）
 
@@ -9,8 +8,8 @@
 
 | 概念 | 取值 | 用在哪 | 代码/存储里的字段名 |
 | --- | --- | --- | --- |
-| **工具** (tool) | `kimi-code`、`codex`、`claude-code`、`omp`、`zcode`、`dsh`、`cursor`、`antigravity` | 页面页签、用量采集、`/api/tools`、`/api/summary` 的 `tool` 参数 | `tool` |
-| **额度账户族** (quota provider) | `kimi`、`openai` | 额度窗口归属、测算、样本/历史存储 | `quotaProvider`（v2）；`provider`（v1/兼容） |
+| **工具** (tool) | `kimi-code`、`codex`、`claude-code`、`omp`、`zcode`、`dsh`、`cursor`、`antigravity` | 页面页签、用量采集、`/api/usage/meta`、`/api/usage/query` 的 `tool` 参数 | `tool` |
+| **额度账户族** (quota provider) | `kimi`、`openai`、`antigravity` | 额度窗口归属、测算、样本/历史存储 | `quotaProvider`（v2）；`provider`（v1/兼容） |
 | **模型厂商** (model vendor) | `kimi`、`openai`、`qodercn`、`alibaba` 等 | 定价表、模型识别 | `modelProvider` |
 
 公开 API 和前端统一使用 `tool`，额度采样、测算、校准与持久化均实现在 `crates/dm-server/src/quota/`。
@@ -20,17 +19,15 @@
 
 ## 1. 数据来源
 
-- **额度采样**：`dm-server` 后台任务每 60 秒拉取 Kimi 官方额度接口、Codex rate-limit 快照与 Antigravity 本机 hub 额度，按窗口（`session` 5 小时 / `weekly` 7 天）写入 `~/.doramonitor-rewrite/quota/`，去重键为
+- **额度采样**：`dm-server` 后台任务每 60 秒拉取 Kimi 官方额度接口、Codex rate-limit 快照与 Antigravity 本机 hub 额度，按窗口（`session` 5 小时 / `weekly` 7 天等）写入 `~/.tokenpulse/quota-estimator/`（`samples.jsonl`、`history.jsonl`），去重键为
   `[provider, accountKey, window, sampledAt, source]`，保留 **90 天**。`usedPercent` 以 JSON 数值
   保存，代码不会强制取整；Kimi 官方目前提供整数百分比，因此精度主要受上游粒度限制。
-- **用量记录**：本地 SQLite 账本（`usage.sqlite3`）+ 跨设备 peer 同步（Local / WebDAV / SSH）。
-  每条用量带 `tool`、模型、四种 token 类型、成本；peer 合成记录带 `device` 与 `peer: true`。
-- **归属过滤**：用量按模型/工具映射到账户族；
-  `usageScope`（全部客户端 / 仅 Kimi Code / 仅 Codex）决定"仅本工具"时其他客户端用量
-  是否被记为 unknown。
-- **设备范围** `deviceScope`（`all` / `local` / `peer:<deviceName>`）：只过滤参与
+- **用量记录**：本地 SQLite 账本（`usage.sqlite3`）+ RemoteNode 自动拉取的远端摘要（`/api/remote/summary`）+ 可选目录同步对端（Local / WebDAV / SSH）。
+  每条用量带 `tool`、模型、四种 token 类型、成本；peer 合成记录带 `device` 归属。
+- **自定义测算来源（`PUT /api/quota/estimation-sources`）**：每个 `accountKey` 均可自定义参与等效容量测算的 **设备列表（`devices[]`）** 与 **工具列表（`tools[]`）**（持久化于 `~/.tokenpulse/app-settings.json` 的 `quotaEstimationSources`），例如同时勾选本机与远程服务器的 `kimi-code` + `omp`；未配置自定义来源时回退默认自动识别与顶部临时 `deviceScope`（`all` / `local` / `peer:<deviceName>`）。
+- **设备范围** `deviceScope`：只过滤参与
   `usageBetween` 的用量记录；**额度样本（`quotaSamples`）始终账号级合并**。默认 `all`
-  （全部已同步设备）。仅选本机时估算偏「本机贡献」，不是整账户真实成本。
+  （全部已汇总设备）。仅选本机时估算偏「本机贡献」，不是整账户真实成本。
   `peerCoverage` 在 `local` 时不要求 peer 水位；单 peer 时只检查该侧。容量缓存键含
   `deviceScope`，避免与「全部设备」串缓存。
 
@@ -107,10 +104,9 @@ provisional 只降分，不隐藏结果；剔除区间的详情会显示数量�
 
 ## 6. 展示口径
 
-- **官方额度条**：账号级 live 窗口%；额度页与首页「限制」不再按本机/WSL/合并分栏。
-- 页面按工具分卡片（Kimi 额度 / Codex 额度），卡内按窗口（5 小时 / 每周）分列；
-  详情卡可选用量范围：**设备**（全部已同步 / 本机 / 指定 peer）+ **工具**（全部工具 / 仅本工具）。
-- 首页按工具、窗口独立选择**创建时间最新**且 `fullWindowTokens` 有效的普通测算历史：Kimi 要求 `confidenceScore ≥95`，Codex 的 5h 与 7d 均要求 `confidenceScore ≥80`；当前重算低于对应阈值时不会覆盖或清空最近一次合格历史，低分结果不显示估值，详情页仍保留完整历史；
+- **默认折叠测算面板**：进入「额度」页默认仅展示官方额度卡片（未配置凭证的工具收拢为紧凑单行 `未配置` 条目）与下方「额度配置」；点击任意卡片可按需展开「变化趋势与额度测算」，再次点击或点「收起」折叠。
+- **多设备官方额度卡片**：统一展示本机、WSL2、RemoteNode 实时对端及目录同步对端的 Kimi / Codex / Antigravity 账号窗口，支持按设备筛选；展开详情后支持自定义测算来源（任意组合设备与工具）及手动起止校准。
+- **卡片等效估值门槛**：卡片摘要优先展示高置信度普通测算结果（Kimi 要求 `confidenceScore ≥ 95`，Codex 5h/7d 要求 `confidenceScore ≥ 80`）；展开详情页保留完整四档结果与历史批次。
 - 每行：`以X%缓存命中计算：估算Token总量 · 估算金额 · 置信度 · 估算模型`；
 - 只展示普通测算，不展示长程交叉校验；
 - 置信度文案：高/中/低/数据不足；`sessionDerived`（×5 回退）已删除；

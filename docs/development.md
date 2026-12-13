@@ -11,11 +11,12 @@
 
 ### 1.2 日常开发循环
 
-1. 安装前端依赖并启动 Vite 热更新服务：
+1. 安装前端依赖并构建前端产物：
 
 ```bash
 npm --prefix frontend ci
-npm --prefix frontend run dev
+npm --prefix frontend run build
+# 如需前端热重载调试，可直接运行 npx --prefix frontend vite
 ```
 
 2. 启动 Rust 后端（或完整 Tauri 桌面壳）：
@@ -24,7 +25,7 @@ npm --prefix frontend run dev
 # 方式 A：仅运行原生 Web 后端（默认 127.0.0.1:3847）
 cargo run -p dm-cli -- web --no-open
 
-# 方式 B：运行桌面客户端（需先构建一次 frontend/dist）
+# 方式 B：运行桌面客户端（Windows / Linux 均适用，需先构建 frontend/dist）
 npm --prefix frontend run build
 cargo run -p dm-desktop --bin TokenPulse
 ```
@@ -40,15 +41,18 @@ cargo run -p dm-desktop --bin TokenPulse
 npm --prefix frontend run build
 
 # 2. 前端路由与纯逻辑单元测试
-node --test frontend/src/lib/routing.test.ts
+node --experimental-strip-types --test frontend/src/lib/routing.test.ts
 
 # 3. Rust 代码格式检查
 cargo fmt --all --check
 
-# 4. Rust 全 Workspace 零警告 Clippy（含 pedantic）
+# 4. 独立 CLI 编译校验
+cargo check --locked -p dm-cli
+
+# 5. Rust 全 Workspace 零警告 Clippy（含 pedantic）
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# 5. Rust 全 Workspace 单元测试与集成测试
+# 6. Rust 全 Workspace 单元测试与集成测试
 cargo test --workspace --locked
 ```
 
@@ -61,11 +65,11 @@ cargo test --workspace --locked
 ```text
 crates/dm-core/      领域类型、价目表、CNY 账本、模型身份与安全脱敏（零 IO / 零网络）
 crates/dm-collect/   8 款 AI 工具只读采集器、zstd/SQLite/Protobuf 解析、会话列表与预览
-crates/dm-store/     SQLite WAL 行存账本（usage.sqlite3）、Schema 迁移、多维聚合与对端合并
-crates/dm-server/    Axum HTTP/SSE、Watcher、Quota、Sync、RemoteNode、Extensions、Kimi/CCSwitch
-crates/dm-cli/       tokenpulse-cli 命令行解析与子命令实现
-src-tauri/           Tauri v2 桌面壳（TokenPulse.exe）、系统托盘、单实例互斥
-frontend/src/        React 19 + TypeScript + Tailwind CSS 3 + TanStack Query SPA
+crates/dm-store/     SQLite WAL 行存账本（usage.sqlite3）、Schema 迁移、多维聚合与游标分页
+crates/dm-server/    Axum HTTP/SSE、Watcher、Quota、Sync、RemoteNode、RemoteProvision、Updater、HttpDownload、Extensions、Kimi/CCSwitch
+crates/dm-cli/       tokenpulse CLI 命令行解析与子命令实现
+src-tauri/           Tauri v2 桌面壳（Windows / Linux、系统托盘、窗口记忆、开机自启、单实例互斥）
+frontend/src/        React 19 + TypeScript + Tailwind CSS 3 SPA
 ```
 
 ### 3.2 术语与设计纪律
@@ -80,7 +84,7 @@ frontend/src/        React 19 + TypeScript + Tailwind CSS 3 + TanStack Query SPA
 
 ## 4. 新增一个 AI 工具采集器
 
-1. 在 `crates/dm-core` 中注册新的 `Tool` 枚举变体、ID、显示名称与品牌色（同时同步 `docs/design-colors.md` 与前端 `frontend/src/lib/` 中的工具映射）。
+1. 在 `crates/dm-core` 中注册新的 `Tool` 枚举变体、ID 与显示名称，并在 `frontend/src/styles.css`、`frontend/src/lib/format.ts` 与 `docs/design-colors.md` 中同步工具色。
 2. 在 `crates/dm-collect` 中实现对应只读扫描器：
    - 丢弃全零 Token 占位记录；
    - 明确跨文件/fork/归档的去重规则；

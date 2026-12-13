@@ -6,16 +6,15 @@
 
 | 层级 | 文件 | 用途 |
 |------|------|------|
-| CSS 语义色 | `frontend/src/styles.css`（`:root` / `:root.light`） | 背景、卡片、主色、边框、热力图层级 |
-| 工具 / 图表 / Token 类型 | `frontend/src/lib/` 与 `frontend/src/components/Icons.tsx` | 工具品牌色、折线系列色、按类型分段条与矢量图标 |
-| 后端工具元数据 | `crates/dm-core` 工具元数据定义 | 与前端工具品牌色 **必须同值** |
+| CSS 语义色与工具变量 | `frontend/src/styles.css`（`:root` / `:root.light`） | 背景、卡片、主色、边框、热力图层级、`--tool-*`、`--chart-1..8`、`--token-*` |
+| 前端色板映射 | `frontend/src/lib/format.ts` 与 `frontend/src/components/Icons.tsx` | `TOOL_COLORS`、`CHART_FALLBACK_COLORS`、`TOKEN_TYPE_COLORS`、`toolColor()`、`seriesColor()` 与矢量图标 |
 
 前端引用：
 
-- `ProviderMark`、总览排行 → `TOOL_COLORS`
-- `ProviderAreaChart` → `chartColor()`（工具色优先，否则 `MODEL_FALLBACK`）
-- 总览「按类型统计的 token」→ `TOKEN_TYPE_COLORS`
-- 洞察模型趋势 → `MODEL_FALLBACK` 序色
+- `ProviderMark`、总览排行 → `TOOL_COLORS` / `toolColor()`
+- `TrendAreaChart` → `seriesColor()`（工具色优先，否则按 `CHART_FALLBACK_COLORS` 轮转）
+- 总览「Token 类型构成」→ `TOKEN_TYPE_COLORS`
+- 洞察模型趋势 → `CHART_FALLBACK_COLORS` 序色
 
 ## 2. 主题语义色（CSS 变量）
 
@@ -36,7 +35,7 @@
 
 ## 3. 工具品牌色（hex）
 
-与 `TOOL_META` / `palette.TOOL_COLORS` 一致：
+与 `frontend/src/styles.css` 及 `frontend/src/lib/format.ts` 中的 `TOOL_COLORS` 一致：
 
 | 工具 id | 色值 | 备注 |
 |---------|------|------|
@@ -54,9 +53,9 @@
 
 ## 4. 模型趋势回退色
 
-无工具 id 时（洞察「Top 模型」）用 `MODEL_FALLBACK`：
+无工具 id 时（洞察「Top 模型」）使用 `CHART_FALLBACK_COLORS`（暗色主题 `--chart-1..8` 值，按交错序轮转）：
 
-`#366AE5`, `#2753BF`, `#5D8DF7`, `#0284C7`, `#7C3AED`, `#DB2777`, `#EA580C`, `#64748B`
+`#366AE5`, `#3F6BD8`, `#5D8DF7`, `#0284C7`, `#874AEE`, `#DB2777`, `#EA580C`, `#64748B`
 
 ## 5. Token 类型分段条
 
@@ -71,6 +70,6 @@
 
 ## 6. 变更检查清单
 
-1. 同步修改前端色板与 `crates/dm-core` 中对应工具色
+1. 同步修改 `frontend/src/styles.css` 与 `frontend/src/lib/format.ts` 中的色值
 2. 同步本表 §3–§5
 3. 执行 `npm --prefix frontend run build` 后核对总览折线、洞察趋势、热力、明细工具列图标色

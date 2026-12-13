@@ -27,14 +27,14 @@ wire 记录 (model="kimi-code/kimi-for-coding", usage={...})
    │    dsh 等:     模型身份映射表（路由码 → pricingKey）
    │    → 得到计价键，如 "kimi-k2.7-code"
    │
-   ├─② 官方价匹配 matchPrice()
+   ├─② 官方价匹配（crates/dm-core/src/pricing.rs）
    │    八张价目表顺序遍历，正则匹配裸 id / 全名，首个命中即用
    │    → { input, cacheHit, cacheWrite, cacheWriteLong, output, estimated, ... }
    │
-   ├─③ 自定义价匹配 matchCustomPrice()
-   │    settings.customPrices 命中则整体覆盖（缺省分项沿用官方价）
+   ├─③ 自定义价匹配（Pricer 自定义覆盖）
+   │    pricing.json customPrices 命中则整体覆盖（缺省分项沿用官方价）
    │
-   └─④ 成本计算 costForUsage()
+   └─④ 成本计算（Pricer::quote）
         cost = inputOther×input + cacheRead×cacheHit
              + shortWrite×cacheWrite + longWrite×cacheWriteLong
              + untypedWrite×(cacheWrite + cacheWriteLong) / 2
@@ -267,34 +267,32 @@ Claude 原始 `usage.cache_creation.ephemeral_5m_input_tokens` 与 `ephemeral_1h
 
 ### 3.10 回退价（`FALLBACK_PRICE`）
 
-```js
-{ id: "kimi-k2.6", cacheHit: 1.1, input: 6.5, output: 27.0, currency: "CNY", estimated: true }
+```json
+{ "id": "kimi-k2.6", "cacheHit": 1.1, "input": 6.5, "output": 27.0, "currency": "CNY", "estimated": true }
 ```
 
-无法识别的模型按 K2.6 标价估算，界面显示「估算」徽标。**回退价只影响显示的估算
-费用**——QoderCN CLI 等 credits-only 工具完全不进入费用路径。
+无法识别的模型按 K2.6 标价估算，界面显示「估算」徽标。
 
 ## 4. 自定义价格与模型别名（`pricing.json`）
 
-在界面「设置 → 价格与汇率」（`/settings?section=prices`）编辑，存储于 `~/.doramonitor-rewrite/pricing.json`：
+在界面「设置 → 模型定价」（`/settings?section=prices`）编辑，存储于 `~/.tokenpulse/pricing.json`：
 
 ```json
-{ "model": "my-proxy-model", "currency": "USD", "input": 2, "cacheHit": 0.2, "output": 10, "label": "可选备注" }
+{ "model": "my-proxy-model", "currency": "USD", "input": 2, "output": 10, "cacheHit": 0.2, "cacheWrite": 2.5, "cacheWriteLong": 4.0 }
 ```
 
 - **匹配规则**：model 字段大小写不敏感，**先精确后子串，最长 pattern 优先**
   （如 `glm-5.3-flash` 会赢过 `glm-5.3`）。
 - **留空的分项沿用官方价**：例如只想改 DeepSeek 的输入价，cacheHit/output 留空
   即可继续享受其峰谷分时价，而不是错误地继承 Kimi 回退价（有专门测试守护）。
-- 三个价格全为空的条目保存时被丢弃。
-- 保存后服务端会 `invalidate()` + 强制重扫，费用立即重算。
+- 全部价格字段为空的条目保存时被丢弃。
+- 保存后服务端立即失效 `UsageCache`，所有页面与历史区间在查询时按新价目实时重算，无需重扫或清空数据库。
 
 ## 5. 汇率（fxRate）
 
-- 语义：**USD → CNY**，默认 6.67（2026-10 市场中间价），合法范围 (0, 100000)。
+- 语义：**USD → CNY**，默认 6.67（合法范围 `(0, 100000)`）。
 - 只影响美元厂商的入账与美元显示；界面上改汇率后立即重算。
-- CLI 状态栏的货币符号优先级：命令行 flag > settings.currencySymbol >
-  `~/.kimi-code/kimi-status.toml` 的 `currency_symbol` > `"$"`。
+- 桌面托盘、Web 界面与 CLI `tokenpulse status` 统一读取 `app-settings.json` 中的 `currency`（`CNY` / `USD`，默认 `CNY`）。
 
 ## 6. 维护指南：如何新增/更新一个价格
 

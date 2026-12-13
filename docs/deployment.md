@@ -1,131 +1,98 @@
 # 部署与运行
 
-TokenPulse 是原生编译的 Rust + Tauri v2 应用，运行期**不依赖 Node.js、数据库服务或管理员权限**。仅从源码自行编译时需要 Rust 与 Node.js（用于打包 `frontend/dist`）。
+TokenPulse 是原生编译的 Rust + Tauri v2 应用，运行期**不依赖 Node.js、外部数据库或管理员权限**。大多数用户直接从 [GitHub Releases](https://github.com/DoraJasmine/TokenPulse/releases) 下载对应平台安装包即可使用；仅从源码自行编译时需要 Rust 与 Node.js。
 
-## 1. 环境要求（仅源码编译）
+## 1. 直接安装（推荐：GitHub Releases 预编译包）
 
-- **Rust**：`1.85+`（Edition 2024），带 `cargo`
-- **Node.js**：`22.13+`（仅用于执行 `npm --prefix frontend run build`）
-- **Windows 桌面端**：系统自带 WebView2（Windows 10/11 默认已安装）
+每次发布均提供全平台安装包与 `SHA256SUMS.txt` 校验清单：
 
-## 2. Windows 部署与启动
+| 平台 / 发行版 | 推荐安装包 | 安装 / 运行方式 |
+| --- | --- | --- |
+| **Windows 10/11 (x64)** | `TokenPulse-<ver>-x64-setup.exe` | 双击运行中文安装向导（免管理员权限，默认推荐 `D:\TokenPulse`）；后续可在软件内一键自动更新 |
+| **全 Linux 桌面通用**（Arch / CachyOS / Fedora / Ubuntu / NixOS） | `TokenPulse-<ver>-x86_64.AppImage` | `chmod +x TokenPulse-*.AppImage && ./TokenPulse-*.AppImage`（免安装，内置 GUI 与 CLI） |
+| **Fedora / RHEL / Rocky / AlmaLinux / openSUSE** | `tokenpulse-<ver>-1.x86_64.rpm` | `sudo dnf install ./tokenpulse-*.rpm`（openSUSE 用 `sudo zypper install`） |
+| **Ubuntu / Debian 桌面端** | `tokenpulse_<ver>_amd64.deb` | `sudo apt install ./tokenpulse_*_amd64.deb` |
+| **Ubuntu / Debian / WSL2 无头服务端** | `tokenpulse_<ver>_amd64-headless.deb` | `sudo apt install ./tokenpulse_*_amd64-headless.deb` |
+| **全 Linux 通用无头 / 桌面压缩包** | `tokenpulse-<ver>-linux-x86_64.tar.gz`<br>`tokenpulse-<ver>-linux-x86_64-desktop.tar.gz` | 解压后执行内置免 `sudo` `sh install.sh` 安装到 `~/.local/bin` |
 
-### 2.1 Windows 图形安装向导（`setup.exe`）与一键安装脚本
+> Linux 桌面端（`.AppImage` / `.rpm` / `.deb` / `-desktop.tar.gz`）依赖系统 `gtk3` 与 `webkit2gtk-4.1`；纯无头 CLI / Web 服务端零 GUI 依赖。
 
-- **打包标准 `setup.exe`（NSIS 中文向导，免管理员权限）**：
+## 2. 软件内自动更新与远程服务一键升级
+
+- **Windows 桌面端**：在「设置 → 通用与外观」或「设置 → 关于」点击 **「检查更新 → 立即下载并更新」**，自动识别系统代理、支持断点续传与强制 SHA-256 校验，自动关闭旧实例、静默安装并重新拉起新版 `TokenPulse.exe`。
+- **Linux 用户目录无头部署（`~/.local/bin/tokenpulse`）**：软件内下载通用 `.tar.gz` 并经 SHA-256 校验后原子替换二进制，自动通过 `systemctl --user restart --no-block` 或守护进程拉起新版。
+- **Linux 桌面 / 系统包（`.AppImage` / `.rpm` / `.deb`）**：软件内自动匹配当前发行版对应安装包、下载并完成 SHA-256 校验，并生成一键可复制的替换/升级命令。
+- **远程 Linux 设备一键升级**：本机升级后，「设置 → 多设备与远程」会自动检测已连接远程设备的版本落后状态，支持单台或批量一键免密更新远端服务端。
+
+## 3. 从桌面端一键部署远程 Linux 服务器（免手动登录）
+
+无需手动 SSH 到服务器安装：打开本机 TokenPulse → **设置 → 多设备与远程 → 添加远程设备 → SSH 一键部署**：
+
+- 填写远程主机、用户名与认证（密钥免密，或临时密码并勾选自动配置免密密钥）；
+- 选择 **直连模式**（局域网 / WSL2 / Tailscale）或 **内置 SSH 隧道**（云服务器仅开 `22` 端口）；
+- 点击部署后，本机自动下载通用 Linux `.tar.gz` 经 SSH 管道推送至远端 `~/.local/bin/tokenpulse`（免 `sudo`；若本机下载受限则自动切换由远端直接下载，也可指定本地离线包）、配置随机令牌、启动 `systemd --user` 或后台服务并自动完成配对与首轮总览同步。
+
+## 4. 从源码构建与安装
+
+### 前置依赖（仅源码编译）
+
+- **Rust**：`1.85+`（Edition 2024）
+- **Node.js**：`22.13+`（仅用于构建 `frontend/dist`）
+
+### Windows
 
 ```powershell
+# 打包标准 Windows NSIS 安装向导（target\release\TokenPulse-<ver>-x64-setup.exe）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-setup-windows.ps1
-```
 
-产物位于 `target\release\TokenPulse-<version>-x64-setup.exe`，安装向导特性：
-- 存在 `D:\` 时默认推荐安装到 **`D:\TokenPulse`**，也可在向导中自由选择目录；
-- 一并安装 `TokenPulse.exe` 与 `tokenpulse-cli.exe`（含 `tokenpulse.cmd` / `doramonitor.cmd`）；
-- 可勾选创建桌面快捷方式、加入用户 `PATH`、开机自动启动，并注册 Windows 标准卸载器（卸载不删除 `~/.doramonitor-rewrite` 用户账本数据）。
-
-- **源码一键编译直装（`scripts/install-windows.ps1`）**：
-
-仓库同时提供 `scripts/install-windows.ps1`，默认检测是否存在 `D:\`，存在时自动安装到 **`D:\TokenPulse\bin`**（否则回退 `%LOCALAPPDATA%\TokenPulse\bin`，也可通过 `-InstallDir` 显式指定）：
-
-```powershell
-# 编译前端 + Release 版 TokenPulse.exe / tokenpulse-cli.exe，加入用户 PATH，注册登录自启并启动
+# 或直接编译安装到 D:\TokenPulse\bin（无 D 盘时回退 %LOCALAPPDATA%\TokenPulse\bin）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Autostart -Start
-```
 
-安装产物：
-- `D:\TokenPulse\bin\TokenPulse.exe` — 桌面客户端（带托盘与单实例唤起）
-- `D:\TokenPulse\bin\tokenpulse-cli.exe` — 原生 CLI 可执行文件
-- `D:\TokenPulse\bin\tokenpulse.cmd` — `tokenpulse` 命令入口
-- `D:\TokenPulse\bin\doramonitor.cmd` — 兼容旧习惯的 `doramonitor` 命令入口
-- 开始菜单快捷方式 `TokenPulse.lnk`（指向 `D:\TokenPulse\bin\TokenPulse.exe`）
-
-> 升级覆盖安装前，请先右键系统托盘中的 TokenPulse 图标退出正在运行的 `TokenPulse.exe`，否则 Windows 会锁定旧可执行文件。
-
-### 2.2 日常启动与自启脚本
-
-```powershell
-# 启动桌面端（默认）
-.\scripts\start-windows.ps1
-
-# 或直接双击
-scripts\start-windows.bat
-
-# 以无窗口 Web 服务模式后台启动
+# 日常启停脚本
+.\scripts\start-windows.ps1                          # 启动桌面端
 .\scripts\start-windows.ps1 -Mode web -Port 3847 -Background
-
-# 单独注册或取消登录自启（计划任务 / 启动项）
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register-autostart.ps1 -InstallDir D:\TokenPulse
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register-autostart.ps1 -Remove
 ```
 
-## 3. Linux / WSL2 部署与启动
+> 卸载或覆盖安装均**不会删除** `~/.tokenpulse/` 中的用户账本与配置。
 
-### 3.1 一键编译安装（推荐）
+### Linux / WSL2
 
 ```bash
-# 编译前端与 tokenpulse-cli，安装到 ~/.local/bin/tokenpulse（附兼容软链 doramonitor）
-# 并注册 systemd 用户服务 tokenpulse-web.service（默认端口 3847，WSL 可用 3848 避开 Windows 3847）
+# 一键源码编译安装到 ~/.local/bin/tokenpulse（附兼容软链 doramonitor）并注册 systemd 用户服务
 bash scripts/install-linux.sh --with-web --port 3848 --start
-```
 
-脚本特性：
-- 无需 `sudo`，安装到 `~/.local/bin/tokenpulse` 并自动创建 `~/.local/bin/doramonitor` 兼容软链。
-- 传入 `--with-web` 时自动注册 `~/.config/systemd/user/tokenpulse-web.service`，并自动停用遗留旧版 `doramonitor-web.service` / `doramonitor-daemon.service`。
-- 在未启用 systemd 的容器或精简环境中，可直接通过 `scripts/start-linux.sh` 管理后台进程。
-
-### 3.2 打包 Ubuntu / Debian `.deb` 安装包（桌面 GUI + CLI / 无头版）
-
-仓库提供 `scripts/build-deb-linux.sh`，支持直接打包两种 `.deb`：
-
-```bash
-# 自动模式：检测到 GTK3/WebKitGTK 开发库则打完整桌面+CLI 版 .deb，否则打轻量无头版 .deb
-bash scripts/build-deb-linux.sh
-
-# 显式打包完整桌面版 .deb（含原生 Tauri v2 窗口、系统托盘、菜单图标与 CLI）
-# Ubuntu 22.04+ / Debian 12+ 需先装编译依赖：
-# sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
+# 分别打包 Linux 各格式安装包（先编译一次，其余脚本可传 --skip-build 复用二进制）
 bash scripts/build-deb-linux.sh --desktop
-
-# 显式打包轻量无头服务器版 .deb（零 GUI 依赖，含 tokenpulse CLI、内嵌 Web UI 与 systemd 单元）
-bash scripts/build-deb-linux.sh --headless
-
-# 安装并自动拉齐运行时依赖
-sudo apt install ./target/release/tokenpulse_*.deb
+bash scripts/build-deb-linux.sh --headless --skip-build
+bash scripts/build-rpm-linux.sh --desktop --skip-build
+bash scripts/build-appimage-linux.sh --skip-build
+bash scripts/build-tarball-linux.sh --skip-build
 ```
 
-### 3.3 服务管理命令
+服务管理命令：
 
 ```bash
-# 使用 systemd 用户服务（推荐）
+# systemd 用户服务（推荐）
 systemctl --user status tokenpulse-web.service
 systemctl --user restart tokenpulse-web.service
 journalctl --user -u tokenpulse-web.service -n 50 --no-pager
 
-# 卸载 systemd 服务
-systemctl --user disable --now tokenpulse-web.service
-rm -f ~/.config/systemd/user/tokenpulse-web.service
-systemctl --user daemon-reload
-
-# 或使用跨环境脚本启停
+# 无 systemd 环境（容器 / 精简 WSL）
 bash scripts/start-linux.sh -d -p 3848
 bash scripts/start-linux.sh status
 bash scripts/start-linux.sh stop
 ```
 
-## 4. Windows + WSL2 协同部署建议
+## 5. Windows + WSL2 协同部署建议
 
-同一台电脑同时使用 Windows 桌面端和 WSL2 开发时，推荐以下标准拓扑：
+1. **Windows 端**：安装运行 `TokenPulse.exe`（本地 Web 端口 `3847`）。
+2. **WSL2 端**：运行 `tokenpulse-web.service`（端口 `3848`，避开 Windows `3847` 转发冲突），并在 WSL 中启用 RemoteNode（如 `127.0.0.1:3849`）；或直接在 Windows 端用「SSH 一键部署」接入 WSL2。
+3. **自动汇入**：在 Windows 端配对 WSL2 后，总览、洞察、请求日志、官方额度、会话详情与 MCP/Skills 全部自动打通，**无需额外配置共享同步目录**（若需离线目录同步，也可在「用量摘要同步」中指向同一共享路径）。
 
-1. **Windows 端**：运行 `TokenPulse.exe`（本地 Web 端口 `3847`），设备名如 `win-desktop`。
-2. **WSL2 端**：运行 `tokenpulse-web.service`（端口 `3848`，避免与 Windows `3847` 在 localhost 转发时冲突），设备名如 `wsl`。
-3. **用量汇总同步**：两端均使用 `local` 同步后端指向同一共享目录（如 Windows `D:\TokenPulseSync` 对应 WSL `/mnt/d/TokenPulseSync`），各自保留独立的 `~/.doramonitor-rewrite/device-id`。
-4. **跨端实时会话浏览（RemoteNode）**：在 WSL 端开启 RemoteNode（如 `127.0.0.1:3849`）并生成 256-bit 令牌，在 Windows 端「设置 → 同步与跨端互访 → 配对设备」填入 WSL 地址与令牌（或直接粘贴一键配对码）。配对后即可在 Windows 客户端的「会话」页直接切换浏览 WSL 的全部历史对话，无需额外同步原始会话正文。
+## 6. 验证与故障排查
 
-## 5. 验证与故障排查
-
-- **健康检查**：访问 `http://127.0.0.1:3847/api/health`（WSL 为 `3848`），应返回 `{ "ok": true, ... }`。
-- **RemoteNode 健康检查**：访问 `http://127.0.0.1:3849/api/remote/health`，应返回 `{ "ok": true, ... }`。
+- **健康检查**：访问 `http://127.0.0.1:3847/api/health`（WSL 为 `3848`），返回 `{ "ok": true, "mode": "single-process", "pid": ... }`。
+- **RemoteNode 健康检查**：携带 `X-Dora-Session-Token` 访问 `/api/remote/health`，返回 `{ "ok": true, "mode": "remote-read-only", "version": "..." }`。
 - **端口被占用**：切换端口启动（如 `-p 3848`），或执行 `tokenpulse stop` 停止既有后台实例。
-- **页面资源不是最新**：源码更新后需先执行 `npm --prefix frontend run build`，再重新 `cargo build --release`（前端静态资源在编译期通过 `rust-embed` 嵌入二进制）。
-- **某工具未显示**：前往 `/settings?section=tools` 或执行 `tokenpulse tools` 检查真实安装状态与「隐藏工具」开关（隐藏仅作用于 UI 查询，不影响采集）。
+- **源码修改后页面未生效**：先执行 `npm --prefix frontend run build`，再重新 `cargo build --release`（静态资源在编译期通过 `rust-embed` 嵌入）。
 - **页面无法访问**：优先访问 `127.0.0.1` 而非可能解析到 IPv6 `::1` 的 `localhost`。

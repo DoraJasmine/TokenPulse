@@ -11,12 +11,14 @@ TokenPulse 本地 HTTP 服务由 `crates/dm-server`（Axum）提供，默认监�
 
 ---
 
-## 1. 服务健康、事件与运维
+## 1. 服务健康、软件内更新与实时事件
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/health` | 健康检查：`ok`、版本号、PID、数据源模式、账本存在状态（`usage.sqlite3`）等 |
-| `GET /api/version-check` | 只读检查 GitHub Releases 最新版本（`DoraJasmine/TokenPulse`，支持 `?force=1` 绕过缓存） |
+| `GET /api/health` | 健康检查：返回 `{ ok: true, mode: "single-process", pid }` |
+| `GET /api/version-check` | 只读检查 GitHub Releases 最新版本（含 302 重定向零限流兜底），返回 `currentVersion`、`latestVersion`、`hasUpdate`、`canAutoUpdate`、`installStrategy`、`assetName`、`assetSize`、`releaseNotes` |
+| `POST /api/update/start` | 启动异步下载 + 强制 SHA-256 校验 + 平台更新（返回 `202 Accepted` 或 `409 update_already_running`） |
+| `GET /api/update/status` | 轮询软件内更新实时进度（`stage`、`downloadedBytes`、`totalBytes`、`percent`、`manualCommand`、`error`） |
 | `POST /api/admin/shutdown` | 优雅关闭当前后台运行的 TokenPulse 实例（`tokenpulse stop` 调用） |
 | `GET /api/events` | SSE 实时事件流：`hello`、`usage-updated`、`sync-progress`、`sync-updated`、`extensions-updated`、`quota-updated`、`settings-updated` |
 
@@ -26,10 +28,10 @@ TokenPulse 本地 HTTP 服务由 `crates/dm-server`（Axum）提供，默认监�
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/usage/meta` | 页面壳层轻量元数据：已探测工具、设备列表、同步状态、模型数与扫描修订号 |
-| `GET /api/usage/query` | 多维用量聚合：支持 `range`（`today`/`24h`/`7d`/`14d`/`30d`/`90d`/`all`）、`from`/`to`、`start`/`end`、`day`、`tool`、`device`、`workspace`、`model`、`resolved`；返回 `totals`、`tools[]`、`models[]`、`workspaces[]`（含 `devices`/`tools` 归属）、`dailyByTool`、`hourlyByTool`、`dailyByModel`、`heatmap` 等 |
-| `GET /api/usage/records` | 全历史逐笔请求分页查询，支持上述所有筛选参数以及 `limit`（1–500）、`offset` 或稳定游标 `after` |
-| `POST /api/usage/refresh` | 触发一次立即增量重扫并在完成后广播 `usage-updated` 事件 |
+| `GET /api/usage/meta` | 页面壳层轻量元数据：已探测工具、设备列表（本机 / WSL / 同步与 RemoteNode 对端）、会话数、汇率、隐藏工具与扫描修订号 |
+| `GET /api/usage/query` | 多维用量聚合：支持 `range`（`today`/`24h`/`7d`/`14d`/`30d`/`90d`/`all`）、`from`/`to`、`start`/`end`、`day`、`tool`、`device`、`workspace`、`model`、`resolved`；返回 `totals`、`previousTotals`、`tools[]`、`models[]`、`workspaces[]`（含 `devices`/`tools` 归属）、`trend`、`dailyByTool`、`hourlyByTool`、`dailyByModel`、`toolEvents` 等 |
+| `GET /api/usage/records` | 多设备逐笔请求分页查询（合并本机 SQLite 与已选对端近 7 天逐笔明细，返回 `device` 来源标注）；支持 `limit`（1–500）、`offset` 或稳定游标 `after`（合并模式为 `m:<offset>`） |
+| `POST /api/usage/refresh` | 触发一次本机增量重扫并同时唤醒远程节点摘要拉取，完成后经 SSE 广播更新 |
 
 ---
 
@@ -37,7 +39,7 @@ TokenPulse 本地 HTTP 服务由 `crates/dm-server`（Axum）提供，默认监�
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/sessions` | 获取本机工作区与会话列表（含每条会话的 `device`、`deviceLabel` 及行存聚合的 Token 统计），支持 `tool`、`workspace`、`status`、`q` 等筛选；**永不返回原始正文或 `lastPrompt`** |
+| `GET /api/sessions` | 获取本机工作区与会话列表（含每条会话的 `device`、`deviceLabel` 及行存聚合的 Token 统计），支持 `tool`、`workspace`、`status`、`q`、`sort`、`order` 等筛选；**永不返回原始正文或 `lastPrompt`** |
 | `GET /api/sessions/preview` | 获取脱敏后的对话预览消息列表，支持 `tool`、`id`、`scope`、`limit`、`before`（加载更早消息）与完整文本模式 |
 | `POST /api/sessions/kimi/archive` | 归档本机 Kimi Code 会话到 `sessions/.kcd-archive/` |
 | `POST /api/sessions/kimi/unarchive` | 从归档目录恢复 Kimi Code 会话并补写索引 |
@@ -67,47 +69,53 @@ TokenPulse 本地 HTTP 服务由 `crates/dm-server`（Axum）提供，默认监�
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/quota` | 获取本机及对端（同步缓存与 RemoteNode 实时对端）的 Kimi / Codex / Antigravity 官方额度窗口快照、设备列表及等效容量估算（支持 `tool`、`device`、`deviceScope`） |
+| `GET /api/quota` | 获取本机及对端（RemoteNode 实时与同步缓存）的 Kimi / Codex / Antigravity 官方额度窗口快照、设备列表、等效容量估算及自定义测算来源配置（支持 `tool`、`device`、`deviceScope`） |
 | `POST /api/quota/refresh` | 强制刷新本机及已配对 RemoteNode 对端的官方额度窗口 |
 | `GET /api/quota/consumption` | 查询指定时间窗与模型族的额度消耗明细 |
 | `GET /api/quota/samples` | 获取历史额度百分比采样点（支持 `device=local|all|<peer>`、`hours`、`changesOnly=1` 及分页） |
 | `GET /api/quota/capacity/history` | 分页获取历史等效容量测算批次 |
-| `POST /api/quota/capacity/calibration` | 手动校准控制：`action = "start" | "end" | "cancel"` |
+| `POST /api/quota/capacity/calibration` | 手动校准控制：`action = "start" \| "end" \| "cancel"` |
+| `PUT /api/quota/estimation-sources` | 为指定 `accountKey` 保存自定义测算来源（`devices[]` 与 `tools[]`），持久化于 `app-settings.json` |
 
 ---
 
 ## 6. 多设备同步与 RemoteNode 跨端直连
 
-### 6.1 多设备摘要同步
+### 6.1 多设备目录同步（可选）
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/sync` | 读取同步配置脱敏视图、最近尝试/成功时间、实时 `progress` 与对端缓存摘要 |
+| `GET /api/sync` | 读取目录同步配置脱敏视图、最近尝试/成功时间、实时 `progress` 与目录同步对端摘要 |
 | `POST /api/sync` | 排队执行一次立即同步（期间经 SSE 推送 `sync-progress`，结束回到 `idle`） |
-| `PUT /api/sync/settings` | 保存多设备同步配置（含 `local`/`ssh`/`webdav` 后端与 `sync.privacy` 预设/细粒度开关） |
+| `PUT /api/sync/settings` | 保存多设备目录同步配置（含 `local`/`ssh`/`webdav` 后端与 `sync.privacy` 预设/细粒度开关） |
 | `POST /api/sync/cancel` | 请求中止正在进行的同步任务 |
 | `POST /api/sync/test` | 仅测试后端连通性，不写入状态或污染对端缓存 |
 | `GET /api/sync/manifests` | 浏览对端同步过来的脱敏 MCP/Skills 清单 |
 | `POST /api/sync/manifests/apply` | 将选中的对端 MCP 草案安全应用到本机（写前自动备份，广播 `extensions-updated`） |
 
-### 6.2 RemoteNode 跨端实时互访
+### 6.2 RemoteNode 跨端直连、SSH 一键部署与自动摘要汇总
 
 本地管理与代理接口（监听在主回环端口）：
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/remote-node` | 获取本机 RemoteNode 启停状态、监听地址、绑定错误、已配置对端列表（Token 永不明文回传） |
+| `GET /api/remote-node` | 返回本机 RemoteNode 状态、`localVersion`、`outdatedPeerCount` 及每台已配对设备的 `mode`（`direct`/`tunnel`）、隧道状态、`sshTarget`、`remoteVersion`、`updateAvailable` 与 `summary` 同步状态（Token 永不明文回传） |
 | `POST /api/remote-node/config` | 启用/关闭或修改 RemoteNode 监听地址、端口与 `allowRemoteRead` |
 | `POST /api/remote-node/rotate-token` | 生成并持久化新的 256-bit 随机访问令牌（仅在本次响应中展示一次） |
-| `PUT /api/remote-node/peers` | 保存本机配对的远端对端列表（`device`、`baseUrl`、令牌，留空保留既有令牌） |
+| `PUT /api/remote-node/peers` | 保存本机配对的远端对端列表（`device`、`baseUrl`、令牌、`sshTunnel`、`sshTarget`，留空保留既有令牌；移除设备时自动清理其缓存摘要） |
+| `POST /api/remote-node/sync` | 立即拉取指定或全部已配对远程设备的 `/api/remote/summary` 与 `/api/remote/health` 并更新总览/洞察缓存 |
+| `POST /api/remote-node/provision` | 启动 SSH 一键免 `sudo` 远程部署或远端服务一键升级（`forceReinstall: true`），支持直连与内置 SSH 隧道模式 |
+| `GET /api/remote-node/provision/status` | 轮询远程部署 / 升级任务的实时 5 步进度与诊断日志 |
+| `POST /api/ssh/install-key` | 通过临时密码（仅本次经 `SSH_ASKPASS` 使用、绝不落盘）自动生成并部署免密公钥到远端主机 |
 | `GET /api/remote-node/peer/{device}/sessions` | 代理查询已配对对端的实时会话列表（禁止重定向、限制响应体积） |
 | `GET /api/remote-node/peer/{device}/sessions/preview` | 代理查询已配对对端的脱敏对话预览（始终剥离对端宿主机 `sourcePath`） |
 | `GET /api/remote-node/peer/{device}/extensions` | 代理查询已配对对端的实时 MCP/Skills 清单 |
 | `GET /api/remote-node/peer/{device}/quota` | 代理查询已配对对端的实时官方额度快照（支持 `?refresh=1`） |
 | `GET /api/remote-node/peer/{device}/quota/samples` | 代理查询已配对对端的额度采样与变化记录 |
 
-RemoteNode 独立只读端口对外暴露的鉴权端点（需携带 `X-Dora-Session-Token` 请求头，采用恒定时间 HMAC 校验）：
-- `GET /api/remote/health`
+RemoteNode 独立只读端口对外暴露的鉴权端点（仅允许 `GET`，需携带 `X-Dora-Session-Token` 经恒定时间 HMAC 校验）：
+- `GET /api/remote/health`（返回 `{ ok, mode, version }`）
+- `GET /api/remote/summary`（完整用量摘要、近 7 天逐笔请求明细、工作区与额度样本）
 - `GET /api/remote/sessions`
 - `GET /api/remote/sessions/preview`
 - `GET /api/remote/extensions`
@@ -121,17 +129,17 @@ RemoteNode 独立只读端口对外暴露的鉴权端点（需携带 `X-Dora-Ses
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /api/settings` | 汇总返回当前全部非敏感设置：币种/汇率、数据目录、工具来源（含 `installed` 实测状态）、价格覆盖、模型别名、UI 显隐、WSL 与工作区别名 |
-| `PUT /api/settings/app` | 保存应用级设置（如 `currency`、`fxRate`、`scanIntervalSec`、`updatesCheck`） |
-| `PUT /api/settings/pricing` | 保存自定义价格覆盖（`customPrices`）与模型显示别名（`modelAliases`），保存后立即生效 |
-| `PUT /api/settings/ui` | 保存界面偏好（`hiddenTools`、`hiddenQuotaCards`、`heatmapRange`、`dailyRange`） |
+| `PUT /api/settings/app` | 保存应用级设置（`currency`、`scanIntervalSec`、`includeWsl`、`wslDistros`、`skipSyncedDistros`、`hiddenTools`、`hiddenQuotaCards`、`workspaceAliases`、`kimiApiKey`、`clearKimiApiKey`、`kimiQuotaAccount`、`removeKimiQuotaAccount`、`codexQuotaOauth`） |
+| `PUT /api/settings/pricing` | 保存参考汇率（`fxRate`）、自定义价格覆盖（`customPrices`）与模型显示别名（`modelAliases`），保存后立即重算全部历史费用 |
+| `PUT /api/settings/ui` | 保存界面偏好（`hiddenTools`、`workspaceAliases`） |
 | `GET /api/wsl/distros` | 探测 Windows 主机上的 WSL2 发行版、可达性与是否已被同步对端覆盖 |
-| `PUT /api/settings/wsl` | 保存 WSL 扫描开关与自定义发行版列表，并安全重载文件监听 |
-| `GET /api/workspace-aliases` / `PUT /api/workspace-aliases` | 读写仅本机生效的工作区显示别名 |
+| `PUT /api/settings/wsl` | 保存 WSL 扫描开关与自定义发行版列表到 `app-settings.json`，并安全重载文件监听 |
+| `GET /api/workspace-aliases` / `PUT /api/workspace-aliases` | 读写仅本机生效的工作区显示别名（持久化于 `app-settings.json`） |
 | `GET /api/kimi-config` | 读取 Kimi Code `config.toml` 的掩码视图（API Key 仅返回 `hasApiKey`） |
 | `POST /api/kimi-config/provider` / `.../provider/delete` | 新增、更新（支持 `clearApiKey`）或级联删除 Kimi Provider |
 | `POST /api/kimi-config/model` / `.../model/delete` | 新增、更新或删除 Kimi 模型别名 |
 | `POST /api/kimi-config/defaults` | 设置 Kimi 默认模型与副模型 |
 | `GET /api/kimi-config/catalog` / `.../catalog/prices` / `POST .../catalog/refresh` | 检索在线/缓存/内置 `models.dev` 模型目录与价目表 |
 | `GET /api/ccswitch/status` | 查询 CC Switch 数据库、桥接行数、各工具水位线与 `ccs-ssh-sync` 共存状态 |
-| `PUT /api/ccswitch/settings` | 保存 CC Switch 桥接开关、数据库路径与同步间隔（30–86400s） |
+| `PUT /api/ccswitch/settings` | 保存 CC Switch 桥接开关、数据库路径与同步间隔（`30..=86400` 秒） |
 | `POST /api/ccswitch/sync` / `.../reset` / `.../watermark-reset` | 立即执行桥接写入、重置桥接行或清零侧车水位线 |

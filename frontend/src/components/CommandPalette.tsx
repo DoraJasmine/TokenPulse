@@ -16,7 +16,7 @@ interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   meta: UsageMeta | null;
-  onNavigate: (tab: AppTab, extra?: { extensionsSection?: "mcp" | "skills"; settingsSection?: "general" | "sync" }) => void;
+  onNavigate: (tab: AppTab, extra?: { extensionsSection?: "mcp" | "skills"; settingsSection?: "general" | "sync" | "about" }) => void;
   onFilterTool: (toolId: string) => void;
   onRefresh: () => void;
   onCopyFilterLink: () => void;
@@ -117,8 +117,16 @@ export function CommandPalette({
         group: navGroup,
         label: `${t("nav_settings")} · ${lang === "en" ? "Sync" : "同步"}`,
         hint: "/settings?section=sync",
-        keywords: "sync multi device 同步 多设备",
+        keywords: "sync multi device 同步 多设备 ssh remote 远程",
         run: () => onNavigate("settings", { settingsSection: "sync" }),
+      },
+      {
+        id: "nav-about",
+        group: navGroup,
+        label: `${t("nav_settings")} · ${lang === "en" ? "About" : "关于"}`,
+        hint: "/settings?section=about",
+        keywords: "about version update license 关于 版本 更新",
+        run: () => onNavigate("settings", { settingsSection: "about" }),
       },
     ];
 

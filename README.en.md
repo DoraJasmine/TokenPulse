@@ -1,88 +1,251 @@
 <div align="center">
-  <img src="assets/tokenpulse.svg" width="84" height="84" alt="TokenPulse Logo" />
-  <h1>TokenPulse</h1>
-  <p>Local, privacy-first AI coding usage, cost, quota, session &amp; MCP/Skills workbench</p>
-  <p>English · <a href="README.md">简体中文</a> · <a href="docs/README.md">Documentation (ZH)</a></p>
+
+<img src="assets/tokenpulse.svg" alt="TokenPulse Logo" width="84" height="84" />
+
+<h1>TokenPulse</h1>
+
+<p>
+  <strong>Local-first AI Coding Observability &amp; Asset Workbench for Multi-Tool, Multi-Device Workflows</strong><br />
+  Native Rust 2024 + Tauri v2 desktop app and headless server: unify usage, cost, live official quotas, session history, and MCP / Skills across your desktop, WSL, and remote Linux servers in one fast, private, loopback-first workbench.
+</p>
+
+<p>
+  <a href="https://github.com/DoraJasmine/TokenPulse/releases/latest">
+    <img src="https://img.shields.io/github/v/release/DoraJasmine/TokenPulse?style=flat-square&color=2563eb&label=Release" alt="Latest Release" />
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-10b981?style=flat-square" alt="MIT License" />
+  </a>
+  <img src="https://img.shields.io/badge/Rust-2024-ea580c?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024" />
+  <img src="https://img.shields.io/badge/Tauri-v2-0ea5e9?style=flat-square&logo=tauri&logoColor=white" alt="Tauri v2" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20WSL-6366f1?style=flat-square" alt="Platforms" />
+</p>
+
+<p>
+  <a href="README.md">简体中文</a> · <strong>English</strong>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="#why-tokenpulse">Highlights</a> ·
+  <a href="#visual-tour">Visual Tour</a> ·
+  <a href="#supported-ai-coding-tools">Supported Tools</a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#documentation">Docs</a>
+</p>
+
+<br />
+
+<img src="assets/screenshot.png" alt="TokenPulse Overview Workbench" width="100%" />
+
 </div>
 
 ---
 
-## Highlights
+## Why TokenPulse?
 
-- **Native Rust 2024 + Tauri v2**: Single native backend (`dm-server` / `tokenpulse-cli`) and lightweight tray-enabled desktop app (`TokenPulse.exe`) with embedded React 19 UI — zero Node.js runtime dependency.
-- **8-Tool Incremental Ledger & Device Attribution**: Incremental SQLite ledger (`usage.sqlite3`) across Claude Code, Codex, Kimi Code, Grok Build (Cursor), Antigravity, ZCode, dsh, and Oh My Pi, with per-workspace and per-session device badges (local host, WSL2 distros, synced peers).
-- **Usage, Cost & Cache Analytics**: Unified internal CNY ledger with CNY/USD display toggle, custom rate overrides, model display aliases, `models.dev` price lookup, 90-day activity heatmap, adaptive hourly/daily charts, and request-level logs.
-- **Official Quota & Capacity Estimation**: Live polling and background sampling for Kimi, Codex, and Antigravity quota windows, remaining progress & reset countdowns, plus cache-hit-aware (85%/90%/95%/98%) capacity estimation and manual calibration.
-- **Sessions Hub & Cross-Device RemoteNode**: Browse sessions by workspace or time across local and paired peer devices (such as Windows browsing WSL2 sessions live), with full-width reader, in-session search/outline, sanitized Markdown rendering, and Kimi archive/restore/delete actions.
-- **Unified 9-Tool MCP & Skills Matrix**: Manage global and project-level MCP servers and Skills across 9 AI coding tools with toggle, JSON-RPC/HTTP health probing, local skill import, manifest preview, and automatic pre-write backups.
-- **5-Section Settings Hub**: Configure General & Display, Pricing & Aliases, Tools & WSL, Multi-Device Sync & RemoteNode, and Kimi `config.toml` / CC Switch Bridge from `/settings`.
-- **Privacy & Safety First**: Loopback-only (`127.0.0.1`) HTTP binding, strict `Origin` verification on mutating endpoints, zero plaintext secrets returned over HTTP GET, and backward compatibility with `~/.doramonitor` device IDs and `doramonitor` CLI shims.
+Modern AI-assisted engineering rarely lives in a single tool or on a single machine. Developers jump between Claude Code, Codex, Kimi Code, Antigravity, ZCode, and more across Windows desktops, WSL distros, and remote Linux GPU/dev servers — leaving usage scattered, costs opaque, quotas invisible, sessions fragmented, and MCP / Skills configs duplicated by hand.
 
-## Quick Start
+TokenPulse solves this from the ground up with a native, single-binary Rust architecture:
 
-### Prerequisites (when building from source)
+| Capability | How TokenPulse Delivers It |
+| :--- | :--- |
+| **Pure Native Rust 2024 + Tauri v2** | Zero Node.js runtime dependency, instant cold start, tiny memory footprint, native system tray integration, and a SQLite WAL incremental ledger. |
+| **Query-Time Live Repricing** | Read-only incremental collectors ingest request-level usage from 8+ tools; queries dynamically apply custom pricing, FX rates, cache read/write discounts, and model aliases so historical costs stay accurate forever. |
+| **One-Click Sudo-Free SSH Deploy & Built-In Tunnel** | Never SSH into servers to install packages or open firewall ports manually. Provide an SSH host to auto-detect architecture, install sudo-free to `~/.local/bin/tokenpulse`, mint a random Bearer token, and maintain an auto-reconnecting encrypted SSH tunnel — even when remote hosts have no GitHub access. |
+| **True Multi-Device Aggregation** | Paired remote nodes automatically pull read-only summaries every 60 seconds directly into Overview trends, 90-day heatmaps, workspaces, live quotas, and **multi-device Request Logs (with a dedicated Device column & CSV export)**, plus automatic remote version detection and **1-click remote service upgrades**. |
+| **Live Official Quotas & Custom Capacity Estimation** | Track official 5h / 7d windows for Codex, Kimi Code, and Antigravity with minute-level history and reset markers. Invert full-window equivalent token/cost capacity across `85% / 90% / 95% / 98%` cache-hit tiers, with **customizable estimation sources (any combination of devices × tools)**. |
+| **Unified Session Reader & 9-Tool MCP / Skills Matrix** | Browse local and remote sessions with sanitized full-width previews and one-click resume commands; manage global and project-level MCP servers (with JSON-RPC / HTTP health probes) and cross-tool Skills distribution with automatic pre-write backups. |
+| **Full Cross-Platform Packaging & In-App Auto-Updater** | Official GitHub Releases ship Windows NSIS `setup.exe`, Linux `.AppImage`, `.rpm`, `.deb` (desktop & headless), `.tar.gz`, and automated `SHA256SUMS.txt` verification, paired with resumable in-app updates and smooth auto-restart. |
+| **Privacy & Security by Design** | Main server binds strictly to `127.0.0.1` with `Host` and write-`Origin` enforcement, zero plaintext secret responses on GET, zero full-prompt persistence, and physically isolated Bearer-authenticated remote read-only ports. |
 
-- Rust `1.85+` (Edition 2024)
-- Node.js `22.13+` (only required to build `frontend/dist`)
+---
 
-### Windows
+## Supported AI Coding Tools
 
-```powershell
-# Build standard Windows NSIS setup installer (target\release\TokenPulse-2.8.10-x64-setup.exe)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-setup-windows.ps1
+| Tool | Usage & Cost | Live Official Quota | Session Reader | MCP Matrix | Skills Matrix |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Claude Code** | ✅ | — | ✅ | ✅ (Global + Project) | ✅ |
+| **Codex (OpenAI)** | ✅ | ✅ (5h / 7d) | ✅ | ✅ (TOML) | ✅ |
+| **Kimi Code** | ✅ | ✅ (5h / 7d) | ✅ | ✅ | ✅ |
+| **Antigravity** | ✅ | ✅ (Hub RPC) | ✅ | ✅ | ✅ |
+| **Grok Build / Cursor** | ✅ | — | ✅ | ✅ (Global + Project) | ✅ |
+| **ZCode** | ✅ | — | ✅ | ✅ | ✅ |
+| **dsh** | ✅ | — | ✅ | ✅ | ✅ |
+| **Oh My Pi (omp)** | ✅ | — | ✅ | ✅ | ✅ |
+| **Gemini CLI** | — | — | — | ✅ | ✅ |
 
-# Or directly build & install TokenPulse.exe + tokenpulse-cli.exe (defaults to D:\TokenPulse\bin when D:\ exists)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Autostart -Start
+> On Windows, TokenPulse also auto-discovers WSL distro log roots and automatically skips distros already covered by a paired remote peer to prevent double-counting.
 
-# Launch Desktop app
-.\scripts\start-windows.ps1
+---
 
-# Launch headless Web server (default http://127.0.0.1:3847)
-.\scripts\start-windows.ps1 -Mode web -Port 3847 -Background
-```
+## Visual Tour
 
-### Linux / WSL2
+### 1. Deep Insights, 90-Day Activity Heatmap & Multi-Device Request Logs
+Drill down by tool, device, workspace, model, or custom date range with a 90-day activity heatmap, official quota consumption attribution, stacked / unstacked model trends, and multi-device request logs with CSV export.
+
+<img src="assets/screenshot-insights.png" alt="TokenPulse Insights and 90-Day Heatmap" width="100%" />
+
+### 2. Multi-Device Live Quotas & Capacity Estimation
+Monitor local and remote official quota windows in one place. Unconfigured providers collapse into compact cards, and the trend/estimation drawer stays collapsed by default so configuration and custom estimation source pickers remain immediately visible.
+
+<img src="assets/screenshot-quota.png" alt="TokenPulse Live Quota and Estimation" width="100%" />
+
+### 3. Sudo-Free SSH Provisioning, Built-In Tunnels & One-Click Remote Upgrades
+Connect Linux and WSL machines right from **Settings → Multi-Device & Remote** with automatic architecture detection, managed SSH tunnels, 60-second overview aggregation, and one-click upgrades whenever remote nodes trail the local client version.
+
+<img src="assets/screenshot-sync.png" alt="TokenPulse Multi-Device SSH Tunnel and Remote Upgrade" width="100%" />
+
+### 4. Cross-Device Sessions Hub
+Search and filter sessions across local and paired read-only devices, inspect sanitized transcripts in a full-width reader, and copy native resume commands (`claude --resume`, `codex resume`, etc.) in one click.
+
+<img src="assets/screenshot-sessions.png" alt="TokenPulse Sessions Hub" width="100%" />
+
+### 5. 9-Tool MCP & Skills Asset Matrix
+Manage global and project-scoped MCP servers with live JSON-RPC / HTTP health probes alongside a cross-tool Skills distribution matrix with automatic pre-write backups.
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="assets/screenshot-mcp.png" alt="MCP Server Matrix" width="100%" />
+      <p align="center"><sub>Global &amp; Project MCP Matrix with Health Probes</sub></p>
+    </td>
+    <td width="50%">
+      <img src="assets/screenshot-skills.png" alt="Cross-Tool Skills Matrix" width="100%" />
+      <p align="center"><sub>Cross-Tool Skills Matrix &amp; Directory Import</sub></p>
+    </td>
+  </tr>
+</table>
+
+### 6. Native Desktop Polish, About Page & Built-In Auto-Updater
+Includes a custom native title bar, responsive collapsible sidebar, `Ctrl+K` Command Palette, light/dark themes, bilingual UI, system tray residency, diagnostics copy, and a built-in resumable updater.
+
+<img src="assets/screenshot-about.png" alt="TokenPulse About and Updater" width="100%" />
+
+---
+
+## Installation
+
+Download prebuilt binaries and installers from [GitHub Releases](https://github.com/DoraJasmine/TokenPulse/releases/latest) (every release includes verified `SHA256SUMS.txt`):
+
+| Platform | Artifact | Best For |
+| :--- | :--- | :--- |
+| **Windows (x64)** | `TokenPulse-<ver>-x64-setup.exe` | Desktop NSIS installer with silent in-app auto-updates, optional autostart & desktop shortcut |
+| **Linux Universal Desktop (x64)** | `TokenPulse-<ver>-x86_64.AppImage` | Portable desktop bundle across Arch, Fedora, Ubuntu, Debian, openSUSE, and more |
+| **Fedora / RHEL / openSUSE** | `tokenpulse-<ver>-1.x86_64.rpm` | Native RPM desktop package |
+| **Debian / Ubuntu Desktop** | `tokenpulse_<ver>_amd64.deb` | Native DEB desktop package |
+| **Linux Headless / WSL** | `tokenpulse-headless_<ver>_amd64.deb` or `.tar.gz` | Headless servers / WSL (or let the desktop app deploy sudo-free over SSH automatically) |
+
+### Quick Commands
 
 ```bash
-# Build & install to ~/.local/bin/tokenpulse (with legacy `doramonitor` symlink) + systemd user service
-bash scripts/install-linux.sh --with-web --port 3847 --start
+# Linux AppImage
+chmod +x TokenPulse-*.AppImage
+./TokenPulse-*.AppImage
 
-# Or build a Debian/Ubuntu .deb package (--auto / --desktop / --headless)
-bash scripts/build-deb-linux.sh
+# Debian / Ubuntu Desktop
+sudo apt install ./tokenpulse_*_amd64.deb
 
-# Manage foreground or background daemon
-bash scripts/start-linux.sh -d -p 3847
-bash scripts/start-linux.sh status
-bash scripts/start-linux.sh stop
+# Fedora / RHEL Desktop
+sudo dnf install ./tokenpulse-*-1.x86_64.rpm
+
+# Headless Linux Binary
+tar -xzf tokenpulse-headless-*-linux-x86_64.tar.gz
+./tokenpulse serve --port 3847
 ```
 
-## Common CLI Commands
+### Build from Source
+
+Prerequisites: Rust 1.85+ (Edition 2024), Node.js 20+ (build-time only; zero runtime Node dependency).
 
 ```bash
-tokenpulse                      # Start local Web UI (http://127.0.0.1:3847)
-tokenpulse web -p 3848 -d       # Start background daemon on port 3848
-tokenpulse status               # Show JSON health & ledger diagnostics
-tokenpulse status --style plain # One-line summary (also supports --style tmux)
-tokenpulse stop                 # Gracefully stop the running background server
-tokenpulse tools                # Inspect local AI tool roots offline
-tokenpulse sync status          # Inspect multi-device sync status & cached peers
-tokenpulse sync run             # Queue an immediate multi-device sync
-tokenpulse ccswitch status      # Inspect CC Switch bridge status & watermarks
-tokenpulse usage summary --range 7d   # Query local SQLite ledger offline as JSON
+git clone https://github.com/DoraJasmine/TokenPulse.git
+cd TokenPulse
+
+# 1. Build frontend assets (embedded into the Rust binary)
+npm --prefix frontend ci
+npm --prefix frontend run build
+
+# 2. Run headless server (Web UI at http://127.0.0.1:3847)
+cargo run --release -p dm-cli -- serve --open
+
+# 3. Or build the native Tauri v2 desktop app
+cargo tauri build
 ```
+
+### Desktop Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+K` | Open global Command Palette |
+| `Ctrl+1` – `Ctrl+6` | Switch between Overview / Insights / Quota / Sessions / MCP & Skills / Settings |
+| `Ctrl+,` | Open Settings |
+| `R` | Refresh data and trigger incremental scan |
+
+---
+
+## Architecture
+
+TokenPulse is organized as a modular Cargo workspace where desktop and headless deployments share the same Rust engine and embedded frontend bundle:
+
+```mermaid
+flowchart LR
+  subgraph Sources["Local & WSL Sources"]
+    Logs["8+ AI Tool JSONL / SQLite / JSON Logs"]
+    Ext["9-Tool MCP & Skills Configs"]
+    Official["Official Quota APIs (Codex / Kimi / Antigravity)"]
+  end
+
+  subgraph Core["Rust 2024 Core Engine"]
+    Collect["dm-collect\nIncremental Scanners & Session Parsers"]
+    Pricing["dm-pricing\nLive Repricing & Model Aliases"]
+    Store["dm-store\nSQLite WAL Ledger & Cursors"]
+    Sync["dm-sync\nSummary Sync & Privacy Filters"]
+    Server["dm-server\nAxum Loopback API / SSE\nSSH Deployer / Tunnels / Updater"]
+  end
+
+  subgraph Surface["Client & Remote Fleet"]
+    Desktop["Tauri v2 Desktop App\nTray / Window State / React 19 UI"]
+    Remote["Remote Read-Only Nodes\nBearer Token / Auto-Aggregation / 1-Click Upgrade"]
+  end
+
+  Logs --> Collect --> Store
+  Pricing --> Store
+  Store --> Server
+  Ext --> Server
+  Official --> Server
+  Sync <--> Server
+  Server <--> Desktop
+  Server <-->|"SSH Tunnel / Direct"| Remote
+```
+
+---
+
+## CLI Quick Reference
+
+```bash
+tokenpulse serve --port 3847 --open         # Launch local workbench and open browser
+tokenpulse scan                             # Run incremental collection into SQLite WAL
+tokenpulse stats --range 7d --by model      # Inspect 7-day usage grouped by model
+tokenpulse sync status                      # Check multi-device summary sync state
+tokenpulse remote enable --bind 127.0.0.1   # Enable remote read-only node with token
+tokenpulse export --format csv              # Export request ledger (JSON / CSV)
+tokenpulse doctor                           # Diagnose data sources, paths, and permissions
+```
+
+---
 
 ## Documentation
 
-Full documentation lives in [`docs/README.md`](docs/README.md) (in Chinese):
+Comprehensive Chinese documentation covering every subsystem is maintained under [`docs/`](docs/README.md):
 
-- Architecture & Colors: [architecture.md](docs/architecture.md), [design-colors.md](docs/design-colors.md)
-- Features, Tools, Pricing & Quota: [features.md](docs/features.md), [tools.md](docs/tools.md), [pricing.md](docs/pricing.md), [quota-capacity-estimation.md](docs/quota-capacity-estimation.md)
-- Sessions, Sync & Configuration: [sessions.md](docs/sessions.md), [sync.md](docs/sync.md), [configuration.md](docs/configuration.md)
-- CLI, Deployment, API & Development: [cli.md](docs/cli.md), [deployment.md](docs/deployment.md), [api.md](docs/api.md), [development.md](docs/development.md), [release.md](docs/release.md)
-- Privacy, Terminology & Limitations: [privacy.md](docs/privacy.md), [terminology.md](docs/terminology.md), [limitations.md](docs/limitations.md)
+- [Documentation Index](docs/README.md) · [Feature Overview](docs/features.md) · [Architecture](docs/architecture.md)
+- [Multi-Device Sync & SSH Remote Deploy](docs/sync.md) · [Quota & Capacity Estimation](docs/quota-capacity-estimation.md)
+- [Supported Tools](docs/tools.md) · [Pricing & Live Repricing](docs/pricing.md) · [Sessions](docs/sessions.md)
+- [Deployment & Packaging](docs/deployment.md) · [Release Process](docs/release.md) · [Development Guide](docs/development.md)
+- [Configuration](docs/configuration.md) · [HTTP / SSE API](docs/api.md) · [CLI Reference](docs/cli.md)
+- [Privacy & Security](docs/privacy.md) · [Limitations](docs/limitations.md) · [Changelog](CHANGELOG.md)
 
-> The previous Node.js implementation (DoraMonitor v1) is archived under Git tag `legacy-node-v1`. TokenPulse stores its native ledger and settings in `~/.tokenpulse/` (automatically migrating legacy `~/.doramonitor-rewrite/` on startup) while preserving compatibility with legacy `~/.doramonitor/` device IDs and CLI shims.
+---
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Released under the [MIT License](LICENSE).
