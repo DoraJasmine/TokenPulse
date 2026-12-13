@@ -207,6 +207,7 @@ export interface SessionListItem {
   isLocal?: boolean;
   device?: string;
   deviceLabel?: string;
+  peerDevice?: string;
   workspaceKey: string;
   workspaceName: string;
   title: string | null;
@@ -379,6 +380,8 @@ export interface McpServerEntry {
   disabled: boolean;
   writable?: boolean;
   sourceFile: string;
+  device?: string;
+  deviceLabel?: string;
 }
 
 export interface McpHealthResult {
@@ -399,8 +402,19 @@ export interface SkillEntry {
   dirName?: string;
   name: string;
   description: string | null;
+  kind?: "skill" | "command" | "plugin" | string;
   readOnly?: boolean;
   path: string;
+  device?: string;
+  deviceLabel?: string;
+}
+
+export interface ExtensionDeviceOption {
+  id: string;
+  label: string;
+  source: "local" | "remote-node" | "manifest" | "wsl" | string;
+  device: string;
+  readOnly: boolean;
 }
 
 export interface SkillDetail {

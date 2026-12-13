@@ -267,6 +267,12 @@ export function RemoteNodePanel({
   const [keySetupFeedback, setKeySetupFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const sshPasswordInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Inline upgrade state for already-connected peers (never reopens the "Add device" composer)
+  const [inlineUpgradeJob, setInlineUpgradeJob] = useState<ProvisionJobState | null>(null);
+  const [showUpgradeLogs, setShowUpgradeLogs] = useState(false);
+  const [upgradeBatchTotal, setUpgradeBatchTotal] = useState(0);
+  const [upgradeBatchDone, setUpgradeBatchDone] = useState(0);
+
   // Per-peer probe, batch upgrade queue & delete confirm
   const [peerProbes, setPeerProbes] = useState<Record<string, ProbeState>>({});
   const [confirmRemoveDevice, setConfirmRemoveDevice] = useState<string | null>(null);
@@ -321,21 +327,21 @@ export function RemoteNodePanel({
   const launchPeerUpgrade = useCallback(async (peer: RemotePeerInfo) => {
     const target = peer.sshTarget ?? peer.tunnel;
     const isTunnel = peer.mode === "tunnel" || Boolean(peer.tunnel);
-    setEditingDevice(null);
-    setComposerMode("ssh");
-    setSshDevice(peer.device);
-    setSshAuthType("key");
-    setSshPassword("");
-    setSshNetworkMode(isTunnel ? "tunnel" : "direct");
-    setSshForceReinstall(true);
-    setFormError(null);
-    setKeySetupFeedback(null);
-    setShowProvisionLogs(false);
     setConfirmRemoveDevice(null);
-    setComposerOpen(true);
 
     if (!target || !target.host.trim()) {
       // Manually paired peer without saved SSH metadata: prefill composer and let user provide SSH user/host.
+      setEditingDevice(null);
+      setComposerMode("ssh");
+      setSshDevice(peer.device);
+      setSshAuthType("key");
+      setSshPassword("");
+      setSshNetworkMode(isTunnel ? "tunnel" : "direct");
+      setSshForceReinstall(true);
+      setFormError(null);
+      setKeySetupFeedback(null);
+      setShowProvisionLogs(false);
+      setComposerOpen(true);
       setSshHost(extractHostFromUrl(peer.baseUrl));
       setSshPort("22");
       setSshUser("");
@@ -351,13 +357,9 @@ export function RemoteNodePanel({
       return;
     }
 
-    setSshHost(target.host);
-    setSshPort(String(target.port || 22));
-    setSshUser(target.user || "");
-    setSshIdentityFile(target.identityFile || "");
-    setSshRemotePort(String(target.remotePort || 3849));
-    setSshDirectUrl(isTunnel ? "" : peer.baseUrl);
-
+    // Already-connected SSH peer: run an inline upgrade directly inside its device card
+    setComposerOpen(false);
+    setShowUpgradeLogs(false);
     setBusy(true);
     setNotice(null);
     try {
@@ -380,18 +382,21 @@ export function RemoteNodePanel({
           forceReinstall: true,
         }),
       });
-      setProvisionJob(initial);
+      setInlineUpgradeJob(initial);
     } catch (err: unknown) {
       setUpgradeQueue([]);
-      setFormError(
-        `启动远端升级失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
-      );
+      setUpgradeBatchTotal(0);
+      setUpgradeBatchDone(0);
+      setNotice({
+        kind: "error",
+        text: `启动「${peer.device}」远端更新失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
+      });
     } finally {
       setBusy(false);
     }
   }, []);
 
-  // Poll provision status while a deployment job is active
+  // Poll provision status while a new-device deployment job is active
   useEffect(() => {
     if (!provisionJob?.running) return;
     let active = true;
@@ -404,25 +409,10 @@ export function RemoteNodePanel({
             load();
             if (next.ok) {
               onChanged?.();
-              const remaining = upgradeQueueRef.current;
-              if (remaining.length > 0) {
-                const [nextPeer, ...rest] = remaining;
-                setUpgradeQueue(rest);
-                if (nextPeer) {
-                  setNotice({
-                    kind: "ok",
-                    text: `「${next.device}」已更新完成，正在继续更新下一台设备「${nextPeer.device}」…`,
-                  });
-                  void launchPeerUpgrade(nextPeer);
-                  return;
-                }
-              }
               setNotice({
                 kind: "ok",
-                text: `远程设备「${next.device}」已自动安装/更新、启动并完成配对`,
+                text: `远程设备「${next.device}」已自动安装、启动并完成配对`,
               });
-            } else {
-              setUpgradeQueue([]);
             }
           }
         })
@@ -434,7 +424,53 @@ export function RemoteNodePanel({
       active = false;
       window.clearInterval(timer);
     };
-  }, [provisionJob?.running, load, onChanged, launchPeerUpgrade]);
+  }, [provisionJob?.running, load, onChanged]);
+
+  // Poll inline upgrade status for already-connected remote peers
+  useEffect(() => {
+    if (!inlineUpgradeJob?.running) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      fetchJson<ProvisionJobState>("/api/remote-node/provision/status")
+        .then((next) => {
+          if (!active) return;
+          setInlineUpgradeJob(next);
+          if (!next.running) {
+            load();
+            if (next.ok) {
+              onChanged?.();
+              setUpgradeBatchDone((n) => n + 1);
+              const remaining = upgradeQueueRef.current;
+              if (remaining.length > 0) {
+                const [nextPeer, ...rest] = remaining;
+                setUpgradeQueue(rest);
+                if (nextPeer) {
+                  void launchPeerUpgrade(nextPeer);
+                  return;
+                }
+              }
+              setNotice({
+                kind: "ok",
+                text: `远程设备「${next.device}」服务已成功更新${status?.localVersion ? `至 v${status.localVersion}` : ""}`,
+              });
+              setUpgradeBatchTotal(0);
+              setUpgradeBatchDone(0);
+            } else {
+              setUpgradeQueue([]);
+              setUpgradeBatchTotal(0);
+              setUpgradeBatchDone(0);
+            }
+          }
+        })
+        .catch(() => {
+          /* retry next tick */
+        });
+    }, 650);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [inlineUpgradeJob?.running, load, onChanged, launchPeerUpgrade, status?.localVersion]);
 
   const resetComposer = () => {
     if (provisionJob?.running) return;
@@ -554,15 +590,19 @@ export function RemoteNodePanel({
   );
 
   const handleUpgradePeer = async (peer: RemotePeerInfo) => {
-    if (isDeploying || busy) return;
+    if (isDeploying || isUpgrading || busy) return;
     setUpgradeQueue([]);
+    setUpgradeBatchTotal(1);
+    setUpgradeBatchDone(0);
     await launchPeerUpgrade(peer);
   };
 
   const handleUpgradeAllOutdated = async (peersToUpgrade: RemotePeerInfo[]) => {
-    if (isDeploying || busy || peersToUpgrade.length === 0) return;
+    if (isDeploying || isUpgrading || busy || peersToUpgrade.length === 0) return;
     const [first, ...rest] = peersToUpgrade;
     setUpgradeQueue(rest);
+    setUpgradeBatchTotal(peersToUpgrade.length);
+    setUpgradeBatchDone(0);
     if (first) {
       await launchPeerUpgrade(first);
     }
@@ -938,6 +978,30 @@ export function RemoteNodePanel({
   const urlWasAutoPrefixed =
     Boolean(normalizedPreview) && normalizedPreview !== peerUrl.trim().replace(/\/+$/, "");
   const isDeploying = Boolean(provisionJob?.running);
+  const isUpgrading = Boolean(inlineUpgradeJob?.running);
+
+  // Map backend 5-step provision progress into concise 3-phase remote upgrade UX
+  const summarizeUpgradeProgress = (job: ProvisionJobState) => {
+    const steps = job.steps ?? [];
+    const total = Math.max(steps.length, 1);
+    const doneCount = steps.filter((s) => s.status === "done" || s.status === "skipped").length;
+    const activeIdx = steps.findIndex((s) => s.status === "running" || s.status === "error");
+    const percent = job.ok
+      ? 100
+      : Math.min(95, Math.max(12, Math.round(((doneCount + (activeIdx >= 0 ? 0.5 : 0)) / total) * 100)));
+    const phaseLabel = job.ok
+      ? `已更新至 v${localVersion || "最新"}并恢复同步`
+      : job.ok === false
+        ? steps.find((s) => s.status === "error")?.detail || job.error || "远程更新中止"
+        : activeIdx <= 0
+          ? "正在连接远程主机并检查运行环境…"
+          : activeIdx === 1
+            ? `正在推送并热替换 v${localVersion || "新版"} 服务端程序…`
+            : activeIdx <= 3
+              ? "正在重启远程后台服务…"
+              : "正在校验新版本连通性与摘要同步…";
+    return { percent, phaseLabel };
+  };
 
   return (
     <div className="space-y-5 text-xs">
@@ -1000,7 +1064,7 @@ export function RemoteNodePanel({
         </div>
 
         {/* Version mismatch banner when local app is newer than connected remote peers */}
-        {!readOnly && outdatedPeers.length > 0 && !isDeploying ? (
+        {!readOnly && outdatedPeers.length > 0 && !isDeploying && !isUpgrading ? (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-xs">
             <div className="space-y-0.5">
               <div className="font-medium text-warning">
@@ -1026,6 +1090,22 @@ export function RemoteNodePanel({
                 </span>
               </button>
             ) : null}
+          </div>
+        ) : null}
+
+        {/* Compact batch upgrade status bar */}
+        {isUpgrading && upgradeBatchTotal > 1 ? (
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-primary/35 bg-primary/8 px-4 py-2.5 text-xs">
+            <div className="flex items-center gap-2 font-medium text-primary">
+              <IconRefresh size={13} className="icon-spin" />
+              <span>
+                正在批量更新远程服务（{Math.min(upgradeBatchDone + 1, upgradeBatchTotal)} / {upgradeBatchTotal}）：
+                当前处理 {inlineUpgradeJob?.device}
+              </span>
+            </div>
+            <span className="num text-[11px] text-muted-foreground">
+              队列剩余 {upgradeQueue.length} 台
+            </span>
           </div>
         ) : null}
 
@@ -1785,11 +1865,22 @@ export function RemoteNodePanel({
               const probe = peerProbes[p.device];
               const isConfirmingRemove = confirmRemoveDevice === p.device;
               const tunnel = p.tunnel;
+              const isThisUpgrading = inlineUpgradeJob?.device === p.device;
+              const isThisQueued = upgradeQueue.some((q) => q.device === p.device);
+              const upgradeSummary =
+                isThisUpgrading && inlineUpgradeJob
+                  ? summarizeUpgradeProgress(inlineUpgradeJob)
+                  : null;
               return (
                 <div
                   key={p.device}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/75 bg-background/60 px-4 py-3 transition-colors hover:border-border"
+                  className={`rounded-lg border px-4 py-3 transition-colors ${
+                    isThisUpgrading && inlineUpgradeJob?.running
+                      ? "border-primary/45 bg-primary/[0.04]"
+                      : "border-border/75 bg-background/60 hover:border-border"
+                  }`}
                 >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex min-w-0 items-start gap-3">
                     <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border/70 bg-secondary/50 text-foreground">
                       <IconMonitor size={15} />
@@ -1892,26 +1983,36 @@ export function RemoteNodePanel({
                     {!readOnly ? (
                       <button
                         type="button"
-                        disabled={busy || isDeploying}
+                        disabled={busy || isDeploying || isUpgrading}
                         onClick={() => void handleUpgradePeer(p)}
                         title={
                           p.sshTarget ?? p.tunnel
-                            ? "通过 SSH 推送本机版本安装包并无缝重启远端服务"
+                            ? "后台无缝推送本机版本并重启远端服务"
                             : "通过 SSH 部署并升级此远端设备的 TokenPulse 服务"
                         }
                         className={
-                          p.updateAvailable
-                            ? "inline-flex h-7 items-center gap-1 rounded-md bg-primary px-2.5 text-[11px] font-medium text-primary-foreground shadow-sm hover:opacity-90 disabled:opacity-45"
-                            : "inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-secondary disabled:opacity-45"
+                          isThisUpgrading && inlineUpgradeJob?.running
+                            ? "inline-flex h-7 items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2.5 text-[11px] font-medium text-primary"
+                            : p.updateAvailable
+                              ? "inline-flex h-7 items-center gap-1 rounded-md bg-primary px-2.5 text-[11px] font-medium text-primary-foreground shadow-sm hover:opacity-90 disabled:opacity-45"
+                              : "inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-secondary disabled:opacity-45"
                         }
                       >
-                        <IconDownload size={11} />
+                        {isThisUpgrading && inlineUpgradeJob?.running ? (
+                          <IconRefresh size={11} className="icon-spin" />
+                        ) : (
+                          <IconDownload size={11} />
+                        )}
                         <span>
-                          {p.updateAvailable
-                            ? localVersion
-                              ? `更新至 v${localVersion}`
-                              : "更新远端"
-                            : "更新远端"}
+                          {isThisUpgrading && inlineUpgradeJob?.running
+                            ? "正在更新…"
+                            : isThisQueued
+                              ? "等待更新…"
+                              : p.updateAvailable
+                                ? localVersion
+                                  ? `更新至 v${localVersion}`
+                                  : "更新远端"
+                                : "更新远端"}
                         </span>
                       </button>
                     ) : null}
@@ -1968,6 +2069,101 @@ export function RemoteNodePanel({
                       </>
                     ) : null}
                   </div>
+                  </div>
+
+                  {/* Inline per-device upgrade progress (modern updater UX; never reopens Add-Device form) */}
+                  {isThisUpgrading && inlineUpgradeJob && upgradeSummary ? (
+                    <div
+                      className={`mt-3 rounded-md border px-3 py-2.5 text-xs ${
+                        inlineUpgradeJob.ok === false
+                          ? "border-destructive/40 bg-destructive/8"
+                          : inlineUpgradeJob.ok
+                            ? "border-success/40 bg-success/8"
+                            : "border-primary/30 bg-background/85"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          {inlineUpgradeJob.running ? (
+                            <IconRefresh size={12} className="icon-spin shrink-0 text-primary" />
+                          ) : inlineUpgradeJob.ok ? (
+                            <IconCheck size={12} className="shrink-0 text-success" />
+                          ) : (
+                            <IconClose size={12} className="shrink-0 text-destructive" />
+                          )}
+                          <span
+                            className={`truncate font-medium ${
+                              inlineUpgradeJob.ok === false
+                                ? "text-destructive"
+                                : inlineUpgradeJob.ok
+                                  ? "text-success"
+                                  : "text-foreground"
+                            }`}
+                          >
+                            {upgradeSummary.phaseLabel}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          {inlineUpgradeJob.running ? (
+                            <span className="num text-[11px] text-primary">
+                              {upgradeSummary.percent}%
+                            </span>
+                          ) : null}
+                          {inlineUpgradeJob.logs.length > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => setShowUpgradeLogs((v) => !v)}
+                              className="text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                            >
+                              {showUpgradeLogs
+                                ? "收起日志"
+                                : `查看日志 (${inlineUpgradeJob.logs.length})`}
+                            </button>
+                          ) : null}
+                          {!inlineUpgradeJob.running && inlineUpgradeJob.ok === false ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleUpgradePeer(p)}
+                              className="rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+                            >
+                              重试更新
+                            </button>
+                          ) : null}
+                          {!inlineUpgradeJob.running ? (
+                            <button
+                              type="button"
+                              aria-label="关闭更新提示"
+                              onClick={() => setInlineUpgradeJob(null)}
+                              className="text-muted-foreground hover:text-foreground"
+                            >
+                              <IconClose size={12} />
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {/* Slim progress bar */}
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            inlineUpgradeJob.ok === false
+                              ? "bg-destructive"
+                              : inlineUpgradeJob.ok
+                                ? "bg-success"
+                                : "bg-primary"
+                          }`}
+                          style={{ width: `${upgradeSummary.percent}%` }}
+                        />
+                      </div>
+
+                      {showUpgradeLogs && inlineUpgradeJob.logs.length > 0 ? (
+                        <pre className="mt-2 max-h-36 overflow-auto rounded border border-border/60 bg-background/90 p-2 font-mono text-[10px] leading-relaxed text-muted-foreground">
+                          {inlineUpgradeJob.logs.join("\n")}
+                        </pre>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               );
             })}

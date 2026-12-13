@@ -122,6 +122,14 @@ pub(super) fn router(
         )
         .route("/api/extensions", get(extensions::extensions_get))
         .route(
+            "/api/extensions/devices",
+            get(extensions::extensions_devices_get),
+        )
+        .route(
+            "/api/extensions/wsl/{distro}",
+            get(extensions::extensions_wsl_get),
+        )
+        .route(
             "/api/extensions/mcp/upsert",
             post(extensions::mcp_upsert_post),
         )

@@ -21,7 +21,8 @@ import {
   fmtShortTime,
   fmtTokensCompact,
 } from "../lib/format";
-import { SingleSelect } from "../components/FilterDropdown";
+import { FilterDropdown, SingleSelect, type FilterOption } from "../components/FilterDropdown";
+import { HoverCard } from "../components/HoverCard";
 import { ProviderMark } from "../components/ProviderMark";
 import {
   SessionDetailView,
@@ -104,17 +105,20 @@ export function SessionsPage({
   onInspectRequests,
   onSessionsMutated,
 }: SessionsPageProps) {
-  const [peerDevice, setPeerDevice] = useState<string>("");
+  const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
   const [remotePeers, setRemotePeers] = useState<string[]>([]);
-  const [tool, setTool] = useState("all");
+  const [peerWarnings, setPeerWarnings] = useState<string[]>([]);
+  const [selectedTools, setSelectedTools] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState<ArchiveFilter>("all");
-  const [viewMode, setViewMode] = useState<ViewMode>("time");
+  const [viewMode, setViewMode] = useState<ViewMode>("project");
   const [sortBy, setSortBy] = useState<SortField>("updatedAt");
   const [order, setOrder] = useState<SortOrder>("desc");
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [limit, setLimit] = useState(100);
-  const filterSig = `${peerDevice}|${tool}|${statusFilter}|${debouncedSearch}|${sortBy}|${order}|${limit}`;
+  const devicesKey = selectedDevices.join(",");
+  const toolsKey = selectedTools.join(",");
+  const filterSig = `${devicesKey}|${toolsKey}|${statusFilter}|${debouncedSearch}|${sortBy}|${order}|${limit}`;
   const [pageState, setPageState] = useState<{ key: string; page: number }>({
     key: filterSig,
     page: 0,
@@ -169,41 +173,163 @@ export function SessionsPage({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [pendingKimi, kimiBusy]);
 
+  const deviceOptions = useMemo<FilterOption[]>(() => {
+    return [
+      {
+        value: "local",
+        label: "本机",
+        icon: <IconMonitor size={12} className="text-muted-foreground" />,
+      },
+      ...remotePeers.map((dev) => ({
+        value: `peer:${dev}`,
+        label: dev,
+        badge: "只读",
+        icon: <IconMonitor size={12} className="text-primary" />,
+      })),
+    ];
+  }, [remotePeers]);
+
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
+    setPeerWarnings([]);
     const archived =
       statusFilter === "active" ? false : statusFilter === "archived" ? true : undefined;
-    fetchSessions(
-      {
-        tool: tool === "all" ? undefined : tool,
-        archived,
-        q: debouncedSearch || undefined,
-        sortBy,
-        order,
-        limit,
-        offset: pageIndex * limit,
-        peerDevice: peerDevice || undefined,
-      },
-      controller.signal,
-    )
-      .then((res) => {
-        if (!controller.signal.aborted) {
-          setData(res);
-          setLoading(false);
+    const toolParam = selectedTools.length > 0 ? selectedTools.join(",") : undefined;
+    const targets =
+      selectedDevices.length > 0
+        ? selectedDevices
+        : ["local", ...remotePeers.map((dev) => `peer:${dev}`)];
+
+    const fetchTarget = async (
+      target: string,
+      reqLimit: number,
+      reqOffset: number,
+    ): Promise<SessionListResponse> => {
+      const peerName = target.startsWith("peer:") ? target.slice(5) : undefined;
+      try {
+        const res = await fetchSessions(
+          {
+            tool: toolParam,
+            archived,
+            q: debouncedSearch || undefined,
+            sortBy,
+            order,
+            limit: reqLimit,
+            offset: reqOffset,
+            peerDevice: peerName,
+          },
+          controller.signal,
+        );
+        return {
+          ...res,
+          items: (res.items ?? []).map((it) =>
+            peerName
+              ? { ...it, peerDevice: peerName, deviceLabel: peerName, isLocal: false }
+              : it,
+          ),
+        };
+      } catch (err) {
+        // Fallback for older remote peers that only accept a single `tool` param
+        if (peerName && selectedTools.length > 1 && !controller.signal.aborted) {
+          const fallback = await fetchSessions(
+            {
+              archived,
+              q: debouncedSearch || undefined,
+              sortBy,
+              order,
+              limit: 200,
+              offset: 0,
+              peerDevice: peerName,
+            },
+            controller.signal,
+          );
+          const wanted = new Set(selectedTools);
+          const kept = (fallback.items ?? [])
+            .filter((it) => wanted.has(it.tool))
+            .map((it) => ({ ...it, peerDevice: peerName, deviceLabel: peerName, isLocal: false }));
+          return {
+            ...fallback,
+            items: kept,
+            total: kept.length,
+          };
         }
-      })
-      .catch((err: unknown) => {
-        if (!controller.signal.aborted) {
-          setError(err instanceof Error ? err.message : "加载会话列表失败");
-          setLoading(false);
+        throw err;
+      }
+    };
+
+    if (targets.length === 1) {
+      fetchTarget(targets[0]!, limit, pageIndex * limit)
+        .then((res) => {
+          if (!controller.signal.aborted) {
+            setData(res);
+            setLoading(false);
+          }
+        })
+        .catch((err: unknown) => {
+          if (!controller.signal.aborted) {
+            setError(err instanceof Error ? err.message : "加载会话列表失败");
+            setLoading(false);
+          }
+        });
+    } else {
+      const mergeFetchLimit = Math.min(200, Math.max(limit, (pageIndex + 1) * limit));
+      Promise.allSettled(targets.map((t) => fetchTarget(t, mergeFetchLimit, 0))).then((results) => {
+        if (controller.signal.aborted) return;
+        const mergedItems: SessionListItem[] = [];
+        const mergedToolCounts: Record<string, number> = {};
+        let mergedTotal = 0;
+        const failed: string[] = [];
+
+        results.forEach((r, idx) => {
+          const target = targets[idx]!;
+          if (r.status === "fulfilled") {
+            mergedItems.push(...(r.value.items ?? []));
+            mergedTotal += r.value.total ?? 0;
+            for (const [k, v] of Object.entries(r.value.toolCounts ?? {})) {
+              mergedToolCounts[k] = (mergedToolCounts[k] ?? 0) + v;
+            }
+          } else {
+            failed.push(target.startsWith("peer:") ? target.slice(5) : "本机");
+          }
+        });
+
+        mergedItems.sort((a, b) => {
+          let cmp = 0;
+          if (sortBy === "tokens") {
+            cmp = a.totalTokens - b.totalTokens;
+          } else if (sortBy === "createdAt") {
+            cmp = (a.createdAt ?? a.updatedAt ?? 0) - (b.createdAt ?? b.updatedAt ?? 0);
+          } else {
+            cmp = (a.updatedAt ?? a.createdAt ?? 0) - (b.updatedAt ?? b.createdAt ?? 0);
+          }
+          return order === "asc" ? cmp : -cmp;
+        });
+
+        const start = pageIndex * limit;
+        setPeerWarnings(failed);
+        if (failed.length === targets.length) {
+          setError("所有设备的会话列表均无法加载");
+          setData(null);
+        } else {
+          setData({
+            items: mergedItems.slice(start, start + limit),
+            total: mergedTotal,
+            toolCounts: mergedToolCounts,
+            limit,
+            offset: start,
+          });
         }
+        setLoading(false);
       });
+    }
+
     return () => controller.abort();
   }, [
-    peerDevice,
-    tool,
+    devicesKey,
+    remotePeers,
+    toolsKey,
     statusFilter,
     debouncedSearch,
     sortBy,
@@ -220,18 +346,21 @@ export function SessionsPage({
   const startIdx = total === 0 ? 0 : pageIndex * limit + 1;
   const endIdx = Math.min(total, (pageIndex + 1) * limit);
 
-  const toolOptions = useMemo(() => {
+  const allToolsTotalCount = useMemo(
+    () => Object.values(data?.toolCounts ?? {}).reduce((sum, n) => sum + n, 0),
+    [data?.toolCounts],
+  );
+
+  const toolOptions = useMemo<FilterOption[]>(() => {
     const counts = data?.toolCounts ?? {};
-    const allCount = Object.values(counts).reduce((sum, n) => sum + n, 0);
-    const list: { value: string; label: string; icon?: React.ReactNode }[] = [
-      { value: "all", label: allCount > 0 ? `全部工具 (${fmtInt(allCount)})` : "全部工具" },
-    ];
+    const list: FilterOption[] = [];
     for (const item of meta?.tools ?? []) {
       if (item.id === "cursor") continue;
       const c = counts[item.id] ?? 0;
       list.push({
         value: item.id,
-        label: `${item.label} (${fmtInt(c)})`,
+        label: item.label,
+        rightText: fmtInt(c),
         icon: <ProviderMark tool={item.id} label={item.label} size={14} />,
       });
     }
@@ -253,7 +382,7 @@ export function SessionsPage({
       }
     >();
     for (const row of items) {
-      const devLabel = peerDevice || row.deviceLabel || (row.isLocal === false ? "WSL" : "本机");
+      const devLabel = row.peerDevice || row.deviceLabel || (row.isLocal === false ? "WSL" : "本机");
       const key = `${row.workspaceKey || "__default__"}::${devLabel}`;
       let group = map.get(key);
       if (!group) {
@@ -285,7 +414,7 @@ export function SessionsPage({
           ? a.latestAt - b.latestAt
           : b.latestAt - a.latestAt,
     );
-  }, [items, peerDevice, sortBy, order]);
+  }, [items, sortBy, order]);
 
   const toggleGroup = (key: string) => {
     setExpandedGroups((prev) => {
@@ -301,7 +430,7 @@ export function SessionsPage({
       tool: item.tool,
       sessionId: item.sessionId,
       sessionScope: item.sessionScope,
-      peerDevice: peerDevice || undefined,
+      peerDevice: item.peerDevice || undefined,
       item,
     });
   };
@@ -352,7 +481,7 @@ export function SessionsPage({
   };
 
   const handleDeleteEmptyKimiWorkspace = async (workspaceId: string) => {
-    if (readOnly || peerDevice || kimiBusy) return;
+    if (readOnly || kimiBusy) return;
     setKimiBusy(true);
     setKimiNotice(null);
     try {
@@ -485,78 +614,146 @@ export function SessionsPage({
   const renderSessionListItem = (row: SessionListItem, indented = false) => {
     const stamp = row.updatedAt ?? row.createdAt ?? 0;
     const isKimiWritable =
-      !readOnly && !peerDevice && row.tool === "kimi-code" && (row.isLocal ?? true);
-    const devLabel = peerDevice || row.deviceLabel || (row.isLocal === false ? "WSL" : "本机");
+      !readOnly && !row.peerDevice && row.tool === "kimi-code" && (row.isLocal ?? true);
+    const devLabel = row.peerDevice || row.deviceLabel || (row.isLocal === false ? "WSL" : "本机");
+    const cachePct = `${(row.cacheHitRate * 100).toFixed(1)}%`;
+
+    const hoverDetail = (
+      <div className="space-y-2">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <ProviderMark tool={row.tool} label={row.toolLabel} size={15} />
+            <span className="break-words text-xs font-semibold text-foreground">
+              {row.title || row.sessionId}
+            </span>
+          </div>
+          <span
+            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+              devLabel === "本机"
+                ? "bg-secondary text-muted-foreground"
+                : "bg-primary/15 text-primary"
+            }`}
+          >
+            {devLabel}
+          </span>
+        </div>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
+          <dt className="text-muted-foreground">工具</dt>
+          <dd className="text-foreground">
+            {row.toolLabel}
+            {row.archived ? "（已归档）" : ""}
+          </dd>
+          {row.primaryModel ? (
+            <>
+              <dt className="text-muted-foreground">主模型</dt>
+              <dd className="font-mono text-foreground">{row.primaryModel}</dd>
+            </>
+          ) : null}
+          {row.workspaceName || row.workspaceKey ? (
+            <>
+              <dt className="text-muted-foreground">工作区</dt>
+              <dd className="break-all font-mono text-[10px] text-foreground">
+                {row.workspaceKey || row.workspaceName}
+              </dd>
+            </>
+          ) : null}
+          <dt className="text-muted-foreground">会话 ID</dt>
+          <dd className="break-all font-mono text-[10px] text-foreground">{row.sessionId}</dd>
+          {row.createdAt ? (
+            <>
+              <dt className="text-muted-foreground">创建时间</dt>
+              <dd className="num text-foreground">{fmtFullTime(row.createdAt)}</dd>
+            </>
+          ) : null}
+          {row.updatedAt ? (
+            <>
+              <dt className="text-muted-foreground">最近活跃</dt>
+              <dd className="num text-foreground">{fmtFullTime(row.updatedAt)}</dd>
+            </>
+          ) : null}
+          <dt className="text-muted-foreground">请求 / 费用</dt>
+          <dd className="num text-foreground">
+            {fmtInt(row.requests)} 次请求 · {fmtMoney(row.costCny, currency, fxRate)}
+          </dd>
+          <dt className="text-muted-foreground">Token 明细</dt>
+          <dd className="num text-foreground">
+            总计 {fmtTokensCompact(row.totalTokens)}（输入 {fmtTokensCompact(row.inputOther)} · 缓存读{" "}
+            {fmtTokensCompact(row.inputCacheRead)} · 输出 {fmtTokensCompact(row.output)} · 命中率{" "}
+            {cachePct}）
+          </dd>
+        </dl>
+      </div>
+    );
+
     return (
       <li
-        key={`${row.tool}:${row.sessionScope ?? ""}:${row.sessionId}`}
+        key={`${row.peerDevice ?? "local"}:${row.tool}:${row.sessionScope ?? ""}:${row.sessionId}`}
         className={`flex items-center justify-between gap-3 py-3 transition-colors hover:bg-secondary/45 ${
           indented ? "pl-10 pr-4" : "px-4"
         }`}
       >
-        <button
-          type="button"
-          onClick={() => openFullDetail(row)}
-          className="flex min-w-0 flex-1 flex-col gap-1 text-left"
-        >
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="inline-flex min-w-0 items-center gap-2">
-              <ProviderMark tool={row.tool} label={row.toolLabel} size={15} />
-              <span className="truncate text-sm font-medium text-foreground">
-                {row.title || row.sessionId}
-              </span>
-              {!indented ? (
-                <span
-                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                    devLabel === "本机"
-                      ? "bg-secondary/80 text-muted-foreground"
-                      : devLabel.startsWith("WSL")
-                        ? "bg-primary/15 text-primary"
-                        : "bg-accent text-accent-foreground"
-                  }`}
-                >
-                  {devLabel}
+        <HoverCard
+          className="min-w-0 flex-1"
+          widthClassName="w-[380px] max-w-[92vw]"
+          content={hoverDetail}
+          trigger={
+            <button
+              type="button"
+              onClick={() => openFullDetail(row)}
+              className="flex w-full min-w-0 flex-col gap-1 text-left"
+            >
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="inline-flex min-w-0 items-center gap-2">
+                  <ProviderMark tool={row.tool} label={row.toolLabel} size={15} />
+                  <span className="truncate text-sm font-medium text-foreground">
+                    {row.title || row.sessionId}
+                  </span>
+                  {!indented ? (
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                        devLabel === "本机"
+                          ? "bg-secondary/80 text-muted-foreground"
+                          : devLabel.startsWith("WSL")
+                            ? "bg-primary/15 text-primary"
+                            : "bg-accent text-accent-foreground"
+                      }`}
+                    >
+                      {devLabel}
+                    </span>
+                  ) : null}
+                  {row.archived ? (
+                    <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                      已归档
+                    </span>
+                  ) : null}
                 </span>
-              ) : null}
-              {row.archived ? (
-                <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                  已归档
-                </span>
-              ) : null}
-            </span>
-            <div className="flex shrink-0 items-center gap-2.5 num">
-              {row.totalTokens > 0 ? (
-                <span
-                  className="rounded bg-secondary/80 px-1.5 py-0.5 text-[11px] text-foreground/85"
-                  title={`输入 ${fmtInt(row.inputOther)} · 输出 ${fmtInt(row.output)} · 缓存读 ${fmtInt(row.inputCacheRead)} · 费用 ${fmtMoney(row.costCny, currency, fxRate)}`}
-                >
-                  {fmtTokensCompact(row.totalTokens)} tok
-                </span>
-              ) : null}
-              <span
-                className="text-[11px] text-muted-foreground"
-                title={stamp ? fmtFullTime(stamp) : undefined}
-              >
-                {stamp ? fmtShortTime(stamp) : "—"}
-              </span>
-            </div>
-          </div>
+                <div className="flex shrink-0 items-center gap-2.5 num">
+                  {row.totalTokens > 0 ? (
+                    <span className="rounded bg-secondary/80 px-1.5 py-0.5 text-[11px] text-foreground/85">
+                      {fmtTokensCompact(row.totalTokens)} tok
+                    </span>
+                  ) : null}
+                  <span className="text-[11px] text-muted-foreground">
+                    {stamp ? fmtShortTime(stamp) : "—"}
+                  </span>
+                </div>
+              </div>
 
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-[23px] text-[11px] text-muted-foreground">
-            <span>{row.toolLabel}</span>
-            {!indented && row.workspaceName ? (
-              <span className="truncate font-mono opacity-85" title={row.workspaceKey}>
-                {row.workspaceName}
-              </span>
-            ) : null}
-            {row.primaryModel ? (
-              <span className="truncate opacity-75">· {row.primaryModel}</span>
-            ) : null}
-            {row.costCny > 0 ? (
-              <span className="num opacity-75">· {fmtMoney(row.costCny, currency, fxRate)}</span>
-            ) : null}
-          </div>
-        </button>
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-[23px] text-[11px] text-muted-foreground">
+                <span>{row.toolLabel}</span>
+                {!indented && row.workspaceName ? (
+                  <span className="truncate font-mono opacity-85">{row.workspaceName}</span>
+                ) : null}
+                {row.primaryModel ? (
+                  <span className="truncate opacity-75">· {row.primaryModel}</span>
+                ) : null}
+                {row.costCny > 0 ? (
+                  <span className="num opacity-75">· {fmtMoney(row.costCny, currency, fxRate)}</span>
+                ) : null}
+              </div>
+            </button>
+          }
+        />
 
         {isKimiWritable ? (
           <div className="flex shrink-0 items-center gap-1">
@@ -617,37 +814,28 @@ export function SessionsPage({
           <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-1 flex-wrap items-center gap-2">
               {remotePeers.length > 0 ? (
-                <SingleSelect
+                <FilterDropdown
                   ariaLabel="设备来源"
-                  value={peerDevice}
+                  allLabel="全部设备"
+                  options={deviceOptions}
+                  value={selectedDevices}
                   onChange={(next) => {
-                    setPeerDevice(next);
-                    setTool("all");
+                    setSelectedDevices(next);
                     setExpandedGroups(new Set());
                   }}
-                  options={[
-                    {
-                      value: "",
-                      label: "本机",
-                      icon: <IconMonitor size={12} className="text-muted-foreground" />,
-                    },
-                    ...remotePeers.map((dev) => ({
-                      value: dev,
-                      label: dev,
-                      badge: "只读",
-                      icon: <IconMonitor size={12} className="text-primary" />,
-                    })),
-                  ]}
-                  className="min-w-[132px]"
+                  triggerIcon={<IconMonitor size={12} className="text-muted-foreground" />}
+                  triggerClassName="min-w-[132px] max-w-[200px]"
                 />
               ) : null}
 
-              <SingleSelect
+              <FilterDropdown
                 ariaLabel="筛选工具"
-                value={tool}
-                onChange={setTool}
+                allLabel="全部工具"
+                allRightText={allToolsTotalCount > 0 ? fmtInt(allToolsTotalCount) : undefined}
                 options={toolOptions}
-                className="w-[172px]"
+                value={selectedTools}
+                onChange={setSelectedTools}
+                triggerClassName="min-w-[164px] max-w-[220px]"
               />
 
               <SingleSelect
@@ -728,6 +916,12 @@ export function SessionsPage({
             </div>
           </div>
 
+          {peerWarnings.length > 0 ? (
+            <div className="rounded-md border border-warning/40 bg-warning/10 px-3.5 py-2 text-xs text-warning">
+              部分远程设备暂不可达（已展示其余设备会话）：{peerWarnings.join("、")}
+            </div>
+          ) : null}
+
           {kimiNotice ? (
             <div
               className={`flex items-center justify-between rounded-md border px-3.5 py-2 text-xs ${
@@ -771,9 +965,12 @@ export function SessionsPage({
                   const isOpen = debouncedSearch.trim().length > 0 || expandedGroups.has(group.key);
                   const canCleanEmptyKimi =
                     !readOnly &&
-                    !peerDevice &&
                     group.sessions.every(
-                      (r) => r.tool === "kimi-code" && Boolean(r.kimiWorkspaceId) && r.archived,
+                      (r) =>
+                        !r.peerDevice &&
+                        r.tool === "kimi-code" &&
+                        Boolean(r.kimiWorkspaceId) &&
+                        r.archived,
                     );
                   return (
                     <li key={group.key}>

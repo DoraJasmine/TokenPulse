@@ -245,18 +245,60 @@ pub(crate) fn scan_all(roots: &ExtensionRoots) -> Vec<McpServerEntry> {
             collect_from_file(spec, spec.format, &path, "global", None, true, &mut out);
         }
     }
-    // Read-only secondary Claude settings file
-    let claude_settings = roots.home.join(".claude").join("settings.json");
-    if let Some(claude) = find_tool("claude-code") {
-        collect_from_file(
-            claude,
+    // Secondary / fallback global MCP config paths (CC Switch & ecosystem conventions)
+    let secondary_files: [(&str, ConfigFormat, PathBuf); 6] = [
+        (
+            "claude-code",
             ConfigFormat::JsonMcpServers,
-            &claude_settings,
-            "global",
-            None,
-            false,
-            &mut out,
-        );
+            roots.home.join(".claude").join("settings.json"),
+        ),
+        (
+            "claude-code",
+            ConfigFormat::JsonMcpServers,
+            roots.home.join(".claude").join("mcp.json"),
+        ),
+        (
+            "kimi-code",
+            ConfigFormat::JsonMcpServers,
+            roots.home.join(".kimi").join("mcp.json"),
+        ),
+        (
+            "omp",
+            ConfigFormat::JsonMcpServers,
+            roots.home.join(".pi").join("agent").join("mcp.json"),
+        ),
+        (
+            "zcode",
+            ConfigFormat::JsonZcodeNested,
+            roots.home.join(".zcode").join("mcp.json"),
+        ),
+        (
+            "cursor",
+            ConfigFormat::TomlCodex,
+            roots.home.join(".grok").join("config.toml"),
+        ),
+    ];
+    for (tool_id, fmt, path) in secondary_files {
+        if let Some(spec) = find_tool(tool_id) {
+            if path.is_file() {
+                let before = out.len();
+                collect_from_file(spec, fmt, &path, "global", None, false, &mut out);
+                // Deduplicate secondary entries already present from primary config for same tool
+                if out.len() > before {
+                    let mut existing: std::collections::BTreeSet<(String, String)> = out[..before]
+                        .iter()
+                        .filter(|e| e.scope == "global")
+                        .map(|e| (e.tool.to_owned(), e.name.clone()))
+                        .collect();
+                    let tail = out.split_off(before);
+                    for entry in tail {
+                        if existing.insert((entry.tool.to_owned(), entry.name.clone())) {
+                            out.push(entry);
+                        }
+                    }
+                }
+            }
+        }
     }
     // Authorized local project MCP configs
     for proj in &roots.authorized_projects {
@@ -402,7 +444,15 @@ fn collect_codex_toml(
     let Ok(root) = toml::from_str::<toml::Value>(&text) else {
         return;
     };
-    let Some(servers) = root.get("mcp_servers").and_then(toml::Value::as_table) else {
+    let Some(servers) = root
+        .get("mcp_servers")
+        .and_then(toml::Value::as_table)
+        .or_else(|| {
+            root.get("mcp")
+                .and_then(|m| m.get("servers"))
+                .and_then(toml::Value::as_table)
+        })
+    else {
         return;
     };
     let source_file = path.display().to_string();

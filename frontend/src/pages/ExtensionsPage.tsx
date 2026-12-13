@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
+  ExtensionDeviceOption,
   ExtensionsInventory,
   McpHealthResult,
   McpServerEntry,
@@ -20,7 +21,8 @@ import {
   toggleMcpServer,
   upsertMcpServer,
 } from "../lib/api";
-import { SingleSelect } from "../components/FilterDropdown";
+import { FilterDropdown, SingleSelect, type FilterOption } from "../components/FilterDropdown";
+import { HoverCard } from "../components/HoverCard";
 import { ProviderMark } from "../components/ProviderMark";
 import { Switch } from "../components/Switch";
 import {
@@ -123,16 +125,34 @@ interface McpMatrixRow {
   name: string;
   scope: "global" | "project";
   projectPath: string;
+  device: string;
+  deviceLabel: string;
+  isLocal: boolean;
   sample: McpServerEntry;
   byTool: Record<string, McpServerEntry>;
 }
 
 interface SkillMatrixRow {
+  key: string;
   dirName: string;
   name: string;
   description: string | null;
+  device: string;
+  deviceLabel: string;
+  isLocal: boolean;
   sample: SkillEntry;
   byTool: Record<string, SkillEntry>;
+}
+
+function isPluginOrCommandSkill(sk: SkillEntry): boolean {
+  if (sk.kind === "plugin" || sk.kind === "command") return true;
+  if (sk.kind === "skill") return false;
+  return (
+    sk.toolLabel === "Claude Command" ||
+    sk.toolLabel.includes("Command") ||
+    sk.toolLabel.includes("Plugin") ||
+    (sk.dirName ?? "").startsWith("cmd:")
+  );
 }
 
 function mcpKey(srv: McpServerEntry): string {
@@ -201,8 +221,11 @@ export function ExtensionsPage({
   const [mcpScope, setMcpScope] = useState<McpScopeFilter>("all");
   const [skillScope, setSkillScope] = useState<SkillScopeFilter>("all");
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set());
-  const [activePeer, setActivePeer] = useState<string>("");
-  const [remotePeers, setRemotePeers] = useState<string[]>([]);
+  const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
+  const [availableDevices, setAvailableDevices] = useState<ExtensionDeviceOption[]>([
+    { id: "local", label: "本机", source: "local", device: "local", readOnly: false },
+  ]);
+  const [deviceWarnings, setDeviceWarnings] = useState<string[]>([]);
   const [data, setData] = useState<ExtensionsInventory | null>(null);
   const [peerManifests, setPeerManifests] = useState<SavedPeerManifests | null>(null);
   const [loading, setLoading] = useState(true);
@@ -238,8 +261,11 @@ export function ExtensionsPage({
     existing: McpServerEntry | null;
   } | null>(null);
 
-  const effectiveReadOnly = readOnly || Boolean(activePeer);
+  const includesLocal =
+    selectedDevices.length === 0 || selectedDevices.includes("local");
+  const effectiveReadOnly = readOnly || !includesLocal;
   const loadSeqRef = useRef(0);
+  const devicesKey = selectedDevices.join(",");
 
   useEffect(() => {
     setTabState(initialSection);
@@ -282,63 +308,226 @@ export function ExtensionsPage({
     onSectionChange?.(next);
   };
 
-  const load = (peerOverride?: string) => {
-    const targetPeer = peerOverride !== undefined ? peerOverride : activePeer;
+  const load = (overrideSelection?: string[]) => {
+    const activeSelection = overrideSelection !== undefined ? overrideSelection : selectedDevices;
     const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
-    const req = targetPeer
-      ? fetchJson<ExtensionsInventory>(
-          `/api/remote-node/peer/${encodeURIComponent(targetPeer)}/extensions`,
-        )
-      : fetchExtensions();
-    req
-      .then((res) => {
+    setDeviceWarnings([]);
+
+    Promise.all([
+      fetchJson<{ devices?: ExtensionDeviceOption[] }>("/api/extensions/devices").catch(() => null),
+      fetchJson<{ peers?: { device: string }[] }>("/api/remote-node").catch(() => null),
+      fetchJson<SavedPeerManifests>("/api/sync/manifests").catch(() => null),
+    ])
+      .then(async ([devRes, remoteRes, manifestRes]) => {
         if (loadSeqRef.current !== seq) return;
-        setData(res);
+        if (manifestRes) setPeerManifests(manifestRes);
+
+        let devicesList: ExtensionDeviceOption[] = [];
+        if (devRes?.devices && devRes.devices.length > 0) {
+          devicesList = devRes.devices;
+        } else {
+          devicesList = [
+            { id: "local", label: "本机", source: "local", device: "local", readOnly: false },
+          ];
+          const seen = new Set<string>(["local"]);
+          for (const p of remoteRes?.peers ?? []) {
+            const name = p.device?.trim();
+            if (name && !seen.has(name.toLowerCase())) {
+              seen.add(name.toLowerCase());
+              devicesList.push({
+                id: `peer:${name}`,
+                label: name,
+                source: "remote-node",
+                device: name,
+                readOnly: true,
+              });
+            }
+          }
+          for (const mf of manifestRes?.manifests ?? []) {
+            const name = mf.device?.trim();
+            if (name && !seen.has(name.toLowerCase())) {
+              seen.add(name.toLowerCase());
+              devicesList.push({
+                id: `manifest:${name}`,
+                label: name,
+                source: "manifest",
+                device: name,
+                readOnly: true,
+              });
+            }
+          }
+        }
+        setAvailableDevices(devicesList);
+
+        const targets =
+          activeSelection.length > 0
+            ? devicesList.filter((d) => activeSelection.includes(d.id))
+            : devicesList;
+        const effectiveTargets = targets.length > 0 ? targets : [devicesList[0]!];
+
+        const fetchForDevice = async (
+          dev: ExtensionDeviceOption,
+        ): Promise<{ dev: ExtensionDeviceOption; inv: ExtensionsInventory }> => {
+          if (dev.source === "local") {
+            const inv = await fetchExtensions();
+            return { dev, inv };
+          }
+          if (dev.source === "remote-node") {
+            const inv = await fetchJson<ExtensionsInventory>(
+              `/api/remote-node/peer/${encodeURIComponent(dev.device)}/extensions`,
+            );
+            return { dev, inv };
+          }
+          if (dev.source === "wsl") {
+            const inv = await fetchJson<ExtensionsInventory>(
+              `/api/extensions/wsl/${encodeURIComponent(dev.device)}`,
+            );
+            return { dev, inv };
+          }
+          const mf = (manifestRes?.manifests ?? []).find((m) => m.device === dev.device);
+          const inv: ExtensionsInventory = {
+            mcpServers: (mf?.mcpServers ?? []).map((srv) => ({
+              tool: srv.tool,
+              toolLabel: srv.toolLabel,
+              name: srv.name,
+              scope: "global",
+              transport: srv.transport,
+              target: srv.target,
+              args: srv.args ?? [],
+              envKeys: srv.envKeys ?? [],
+              headerKeys: srv.headerKeys ?? [],
+              disabled: srv.disabled,
+              writable: false,
+              sourceFile: "同步脱敏清单 (.mcp-skills.json)",
+            })),
+            skills: (mf?.skills ?? []).map((sk) => ({
+              tool: sk.tool,
+              toolLabel: sk.toolLabel,
+              dirName: sk.dirName,
+              name: sk.name,
+              description: sk.description ?? null,
+              kind: "skill",
+              readOnly: true,
+              path: "同步脱敏清单 (.mcp-skills.json)",
+            })),
+            tools: [],
+            authorizedProjects: [],
+          };
+          return { dev, inv };
+        };
+
+        const settled = await Promise.allSettled(effectiveTargets.map(fetchForDevice));
+        if (loadSeqRef.current !== seq) return;
+
+        const mergedMcp: McpServerEntry[] = [];
+        const mergedSkills: SkillEntry[] = [];
+        let mergedTools: ToolExtensionCapabilities[] = [];
+        const mergedProjects = new Set<string>();
+        const failedLabels: string[] = [];
+
+        settled.forEach((res, idx) => {
+          const dev = effectiveTargets[idx]!;
+          if (res.status === "fulfilled") {
+            const { inv } = res.value;
+            if (inv.tools && inv.tools.length > 0) {
+              if (mergedTools.length === 0) {
+                mergedTools = inv.tools.map((t) => ({ ...t }));
+              } else {
+                const byId = new Map(mergedTools.map((t) => [t.id, t]));
+                for (const t of inv.tools) {
+                  const prev = byId.get(t.id);
+                  if (prev) prev.installed = prev.installed || t.installed;
+                  else {
+                    mergedTools.push({ ...t });
+                    byId.set(t.id, t);
+                  }
+                }
+              }
+            }
+            for (const p of inv.authorizedProjects ?? []) mergedProjects.add(p);
+            for (const srv of inv.mcpServers ?? []) {
+              mergedMcp.push({
+                ...srv,
+                device: dev.id,
+                deviceLabel: dev.label,
+                writable: dev.source === "local" ? srv.writable : false,
+              });
+            }
+            for (const sk of inv.skills ?? []) {
+              mergedSkills.push({
+                ...sk,
+                device: dev.id,
+                deviceLabel: dev.label,
+                readOnly: dev.source === "local" ? sk.readOnly : true,
+              });
+            }
+          } else {
+            failedLabels.push(dev.label);
+          }
+        });
+
+        setDeviceWarnings(failedLabels);
+        if (failedLabels.length === effectiveTargets.length) {
+          setError(`读取设备扩展失败：${failedLabels.join("、")}`);
+          setData(null);
+        } else {
+          setData({
+            mcpServers: mergedMcp,
+            skills: mergedSkills,
+            tools: mergedTools,
+            authorizedProjects: [...mergedProjects],
+          });
+        }
         setLoading(false);
       })
       .catch((err: unknown) => {
         if (loadSeqRef.current !== seq) return;
-        setError(
-          err instanceof Error
-            ? err.message
-            : targetPeer
-              ? `读取远端设备「${targetPeer}」扩展失败`
-              : "扫描本地扩展失败",
-        );
+        setError(err instanceof Error ? err.message : "扫描扩展失败");
         setLoading(false);
       });
-    fetchJson<SavedPeerManifests>("/api/sync/manifests")
-      .then((res) => {
-        if (loadSeqRef.current === seq) setPeerManifests(res);
-      })
-      .catch(() => {});
-    fetchJson<{ peers?: { device: string }[] }>("/api/remote-node")
-      .then((res) => {
-        if (loadSeqRef.current === seq) {
-          setRemotePeers((res.peers ?? []).map((p) => p.device).filter(Boolean));
-        }
-      })
-      .catch(() => {});
   };
 
   useEffect(() => {
-    load(activePeer);
+    load(selectedDevices);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePeer]);
+  }, [devicesKey]);
 
   useEffect(() => {
     const onSse = (event: Event) => {
       const detail = (event as CustomEvent<{ type?: string }>).detail;
-      if (detail?.type === "extensions-updated" && !activePeer) {
-        load("");
+      if (detail?.type === "extensions-updated" && includesLocal) {
+        load();
       }
     };
     window.addEventListener("dm:sse", onSse);
     return () => window.removeEventListener("dm:sse", onSse);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePeer]);
+  }, [devicesKey, includesLocal]);
+
+  const deviceOptions = useMemo<FilterOption[]>(
+    () =>
+      availableDevices.map((d) => ({
+        value: d.id,
+        label: d.label,
+        badge:
+          d.source === "local"
+            ? undefined
+            : d.source === "wsl"
+              ? "WSL 只读"
+              : d.source === "manifest"
+                ? "同步清单"
+                : "只读",
+        icon: (
+          <IconMonitor
+            size={12}
+            className={d.source === "local" ? "text-muted-foreground" : "text-primary"}
+          />
+        ),
+      })),
+    [availableDevices],
+  );
 
   const toolCaps: ToolExtensionCapabilities[] = useMemo(() => data?.tools ?? [], [data]);
   const writableMcpTools = useMemo(
@@ -356,18 +545,22 @@ export function ExtensionsPage({
 
   const q = search.trim().toLowerCase();
 
-  // Build deduplicated MCP rows separated into Global vs Project-scoped
+  // Build deduplicated MCP rows separated into Global vs Project-scoped (partitioned by device)
   const { globalMcpRows, projectMcpGroups, totalProjectMcp } = useMemo(() => {
     const globalMap = new Map<string, McpMatrixRow>();
     const projectMap = new Map<string, Map<string, McpMatrixRow>>();
 
     for (const srv of data?.mcpServers ?? []) {
+      const devId = srv.device || "local";
+      const devLabel = srv.deviceLabel || "本机";
+      const isLocal = devId === "local";
       const isProject = srv.scope === "project" && Boolean(srv.projectPath);
       if (q) {
         const hit =
           srv.name.toLowerCase().includes(q) ||
           srv.target.toLowerCase().includes(q) ||
           srv.toolLabel.toLowerCase().includes(q) ||
+          devLabel.toLowerCase().includes(q) ||
           (srv.projectPath ?? "").toLowerCase().includes(q);
         if (!hit) continue;
       }
@@ -378,84 +571,111 @@ export function ExtensionsPage({
           bucket = new Map();
           projectMap.set(pPath, bucket);
         }
-        let row = bucket.get(srv.name);
+        const rowId = `${devId}:${srv.name}`;
+        let row = bucket.get(rowId);
         if (!row) {
           row = {
-            key: `project:${pPath}:${srv.name}`,
+            key: `project:${devId}:${pPath}:${srv.name}`,
             name: srv.name,
             scope: "project",
             projectPath: pPath,
+            device: devId,
+            deviceLabel: devLabel,
+            isLocal,
             sample: srv,
             byTool: {},
           };
-          bucket.set(srv.name, row);
+          bucket.set(rowId, row);
         }
         row.byTool[srv.tool] = srv;
       } else {
-        let row = globalMap.get(srv.name);
+        const rowId = `${devId}:${srv.name}`;
+        let row = globalMap.get(rowId);
         if (!row) {
           row = {
-            key: `global:${srv.name}`,
+            key: `global:${devId}:${srv.name}`,
             name: srv.name,
             scope: "global",
             projectPath: "",
+            device: devId,
+            deviceLabel: devLabel,
+            isLocal,
             sample: srv,
             byTool: {},
           };
-          globalMap.set(srv.name, row);
+          globalMap.set(rowId, row);
         }
         row.byTool[srv.tool] = srv;
       }
     }
 
-    const globalRows = [...globalMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const sortRows = (a: McpMatrixRow, b: McpMatrixRow) =>
+      a.name.localeCompare(b.name) ||
+      Number(b.isLocal) - Number(a.isLocal) ||
+      a.deviceLabel.localeCompare(b.deviceLabel);
+
+    const globalRows = [...globalMap.values()].sort(sortRows);
     const groups = [...projectMap.entries()]
       .map(([projectPath, map]) => ({
         projectPath,
         projectName: projectBaseName(projectPath),
-        items: [...map.values()].sort((a, b) => a.name.localeCompare(b.name)),
+        items: [...map.values()].sort(sortRows),
       }))
       .sort((a, b) => a.projectName.localeCompare(b.projectName));
     const totalProj = groups.reduce((sum, g) => sum + g.items.length, 0);
     return { globalMcpRows: globalRows, projectMcpGroups: groups, totalProjectMcp: totalProj };
   }, [data, q]);
 
-  // Build deduplicated Skills rows separated into Global (editable) vs Read-only Plugin/Command discovery
+  // Build deduplicated Skills rows separated into Global Skills Matrix vs Plugin/Command discovery
   const { globalSkillRows, pluginSkills } = useMemo(() => {
     const globalMap = new Map<string, SkillMatrixRow>();
     const plugins: SkillEntry[] = [];
 
     for (const sk of data?.skills ?? []) {
+      const devId = sk.device || "local";
+      const devLabel = sk.deviceLabel || "本机";
+      const isLocal = devId === "local";
       if (q) {
         const hit =
           sk.name.toLowerCase().includes(q) ||
           (sk.dirName ?? "").toLowerCase().includes(q) ||
           (sk.description ?? "").toLowerCase().includes(q) ||
-          sk.toolLabel.toLowerCase().includes(q);
+          sk.toolLabel.toLowerCase().includes(q) ||
+          devLabel.toLowerCase().includes(q);
         if (!hit) continue;
       }
-      if (sk.readOnly) {
+      if (isPluginOrCommandSkill(sk)) {
         plugins.push(sk);
         continue;
       }
-      const key = sk.dirName ?? sk.name;
-      let row = globalMap.get(key);
+      const dirKey = sk.dirName ?? sk.name;
+      const rowKey = `${devId}:${dirKey}`;
+      let row = globalMap.get(rowKey);
       if (!row) {
         row = {
-          dirName: key,
+          key: rowKey,
+          dirName: dirKey,
           name: sk.name,
           description: sk.description ?? null,
+          device: devId,
+          deviceLabel: devLabel,
+          isLocal,
           sample: sk,
           byTool: {},
         };
-        globalMap.set(key, row);
+        globalMap.set(rowKey, row);
       }
       if (!row.description && sk.description) row.description = sk.description;
       row.byTool[sk.tool] = sk;
     }
 
     return {
-      globalSkillRows: [...globalMap.values()].sort((a, b) => a.name.localeCompare(b.name)),
+      globalSkillRows: [...globalMap.values()].sort(
+        (a, b) =>
+          a.name.localeCompare(b.name) ||
+          Number(b.isLocal) - Number(a.isLocal) ||
+          a.deviceLabel.localeCompare(b.deviceLabel),
+      ),
       pluginSkills: plugins,
     };
   }, [data, q]);
@@ -540,7 +760,7 @@ export function ExtensionsPage({
     toolCap: ToolExtensionCapabilities,
     nextChecked: boolean,
   ) => {
-    if (effectiveReadOnly) return;
+    if (readOnly || !row.isLocal) return;
     const cellKey = `${row.key}:${toolCap.id}`;
     setBusyKey(cellKey);
     setNotice(null);
@@ -653,7 +873,7 @@ export function ExtensionsPage({
     targetToolId: string,
     nextChecked: boolean,
   ) => {
-    if (effectiveReadOnly) return;
+    if (readOnly || !row.isLocal) return;
     const existing = row.byTool[targetToolId];
     if (!nextChecked) {
       if (existing && !existing.readOnly) {
@@ -661,7 +881,7 @@ export function ExtensionsPage({
       }
       return;
     }
-    const cellKey = `skill:${row.dirName}:${targetToolId}`;
+    const cellKey = `skill:${row.key}:${targetToolId}`;
     setBusyKey(cellKey);
     setNotice(null);
     try {
@@ -688,14 +908,15 @@ export function ExtensionsPage({
 
   const openSkillEditor = async (sk: SkillEntry) => {
     const dirName = sk.dirName ?? sk.name;
+    const isRemote = Boolean(sk.device && sk.device !== "local");
     setNotice(null);
-    if (activePeer) {
+    if (isRemote) {
       setSkillEditor({
         isNew: false,
         tool: sk.tool,
         dirName,
         readOnly: true,
-        content: `# ${sk.name}\n\n${sk.description || "（远端只读视图仅展示摘要元数据）"}`,
+        content: `# ${sk.name}\n\n设备：${sk.deviceLabel || sk.device}\n路径：${sk.path || "（远端只读）"}\n\n${sk.description || "（远端只读视图仅展示摘要元数据）"}`,
       });
       return;
     }
@@ -850,6 +1071,95 @@ export function ExtensionsPage({
                   row.sample.args.length > 0
                     ? `${row.sample.target} ${row.sample.args.join(" ")}`
                     : row.sample.target;
+                const rowReadOnly = readOnly || !row.isLocal;
+                const enabledToolLabels = writableMcpTools
+                  .filter((c) => row.byTool[c.id] && !row.byTool[c.id].disabled)
+                  .map((c) => c.label);
+                const envKeys = [...new Set(Object.values(row.byTool).flatMap((e) => e.envKeys ?? []))];
+                const headerKeys = [
+                  ...new Set(Object.values(row.byTool).flatMap((e) => e.headerKeys ?? [])),
+                ];
+
+                const mcpHoverContent = (
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
+                        <span className="break-words text-xs font-semibold text-foreground">
+                          {row.name}
+                        </span>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                          row.isLocal
+                            ? "bg-secondary text-muted-foreground"
+                            : "bg-primary/15 text-primary"
+                        }`}
+                      >
+                        {row.deviceLabel}
+                      </span>
+                    </div>
+                    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
+                      <dt className="text-muted-foreground">作用域</dt>
+                      <dd className="text-foreground">
+                        {row.scope === "project" ? "项目级" : "全局"}
+                        {rowReadOnly ? "（只读）" : ""}
+                      </dd>
+                      {row.projectPath || row.sample.sourceFile ? (
+                        <>
+                          <dt className="text-muted-foreground">
+                            {row.projectPath ? "项目路径" : "配置文件"}
+                          </dt>
+                          <dd className="break-all font-mono text-[10px] text-foreground">
+                            {row.projectPath || row.sample.sourceFile}
+                          </dd>
+                        </>
+                      ) : null}
+                      <dt className="text-muted-foreground">传输方式</dt>
+                      <dd className="font-mono uppercase text-foreground">
+                        {row.sample.transport}
+                      </dd>
+                      {summaryLine ? (
+                        <>
+                          <dt className="text-muted-foreground">命令 / 端点</dt>
+                          <dd className="break-all font-mono text-[10px] text-foreground">
+                            {summaryLine}
+                          </dd>
+                        </>
+                      ) : null}
+                      {envKeys.length > 0 ? (
+                        <>
+                          <dt className="text-muted-foreground">环境变量键</dt>
+                          <dd className="break-all font-mono text-[10px] text-foreground">
+                            {envKeys.join(", ")}
+                          </dd>
+                        </>
+                      ) : null}
+                      {headerKeys.length > 0 ? (
+                        <>
+                          <dt className="text-muted-foreground">请求头键</dt>
+                          <dd className="break-all font-mono text-[10px] text-foreground">
+                            {headerKeys.join(", ")}
+                          </dd>
+                        </>
+                      ) : null}
+                      {health ? (
+                        <>
+                          <dt className="text-muted-foreground">连通探测</dt>
+                          <dd className={health.ok ? "text-success" : "text-destructive"}>
+                            {health.ok
+                              ? `正常 (${health.latencyMs}ms${health.toolCount != null ? ` · ${health.toolCount} tools` : ""})`
+                              : health.detail || "不可达"}
+                          </dd>
+                        </>
+                      ) : null}
+                      <dt className="text-muted-foreground">已启用工具</dt>
+                      <dd className="text-foreground">
+                        {enabledToolLabels.length > 0 ? enabledToolLabels.join(" · ") : "未启用"}
+                      </dd>
+                    </dl>
+                  </div>
+                );
 
                 return (
                   <tr
@@ -860,39 +1170,55 @@ export function ExtensionsPage({
                       scope="row"
                       className="sticky left-0 z-[1] max-w-[24rem] border-b border-border/60 bg-card px-4 py-2.5 text-left font-normal shadow-[1px_0_0_0_hsl(var(--border)/0.6)] transition-colors group-hover:bg-secondary/35"
                     >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
-                        <span className="truncate text-sm font-medium text-foreground">
-                          {row.name}
-                        </span>
-                        <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                          {row.sample.transport}
-                        </span>
-                        {!enabledAny ? (
-                          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                            已停用
-                          </span>
-                        ) : null}
-                        {health ? (
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium num ${
-                              health.ok
-                                ? "bg-success/15 text-success"
-                                : "bg-warning/15 text-warning"
-                            }`}
-                          >
-                            {health.ok
-                              ? `就绪 ${health.latencyMs}ms${health.toolCount != null ? ` · ${health.toolCount} tools` : ""}`
-                              : health.detail || "不可达"}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div
-                        className="mt-1 truncate pl-4 font-mono text-[11px] text-muted-foreground"
-                        title={summaryLine}
-                      >
-                        {summaryLine}
-                      </div>
+                      <HoverCard
+                        widthClassName="w-[380px] max-w-[92vw]"
+                        content={mcpHoverContent}
+                        trigger={
+                          <div className="cursor-default">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
+                              <span className="truncate text-sm font-medium text-foreground">
+                                {row.name}
+                              </span>
+                              {availableDevices.length > 1 ? (
+                                <span
+                                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                    row.isLocal
+                                      ? "bg-secondary/80 text-muted-foreground"
+                                      : "bg-primary/15 text-primary"
+                                  }`}
+                                >
+                                  {row.deviceLabel}
+                                </span>
+                              ) : null}
+                              <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                                {row.sample.transport}
+                              </span>
+                              {!enabledAny ? (
+                                <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                  已停用
+                                </span>
+                              ) : null}
+                              {health ? (
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium num ${
+                                    health.ok
+                                      ? "bg-success/15 text-success"
+                                      : "bg-warning/15 text-warning"
+                                  }`}
+                                >
+                                  {health.ok
+                                    ? `就绪 ${health.latencyMs}ms${health.toolCount != null ? ` · ${health.toolCount} tools` : ""}`
+                                    : health.detail || "不可达"}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="mt-1 truncate pl-4 font-mono text-[11px] text-muted-foreground">
+                              {summaryLine}
+                            </div>
+                          </div>
+                        }
+                      />
                     </th>
 
                     {writableMcpTools.map((c) => {
@@ -908,7 +1234,7 @@ export function ExtensionsPage({
                           <Switch
                             checked={checked}
                             disabled={
-                              effectiveReadOnly ||
+                              rowReadOnly ||
                               cellBusy ||
                               !supports ||
                               (!entry && row.scope !== "project" && !c.installed)
@@ -916,11 +1242,13 @@ export function ExtensionsPage({
                             onCheckedChange={(v) => void handleSwitchMcpApp(row, c, v)}
                             aria-label={`${row.name} → ${c.label}`}
                             title={
-                              !supports
-                                ? `${c.label} 不支持 ${row.sample.transport}`
-                                : checked
-                                  ? `点击在 ${c.label} 停用`
-                                  : `点击在 ${c.label} 启用`
+                              rowReadOnly
+                                ? `远端设备「${row.deviceLabel}」只读`
+                                : !supports
+                                  ? `${c.label} 不支持 ${row.sample.transport}`
+                                  : checked
+                                    ? `点击在 ${c.label} 停用`
+                                    : `点击在 ${c.label} 启用`
                             }
                           />
                         </td>
@@ -929,7 +1257,7 @@ export function ExtensionsPage({
 
                     <td className="border-b border-border/60 px-3 py-2.5 text-right align-middle">
                       <div className="inline-flex items-center justify-end gap-1">
-                        {!activePeer ? (
+                        {row.isLocal ? (
                           <button
                             type="button"
                             disabled={probingKey === probeKey}
@@ -943,7 +1271,7 @@ export function ExtensionsPage({
                             />
                           </button>
                         ) : null}
-                        {!effectiveReadOnly ? (
+                        {!rowReadOnly ? (
                           <>
                             <button
                               type="button"
@@ -1027,37 +1355,102 @@ export function ExtensionsPage({
             ) : (
               rows.map((row) => {
                 const hasShared = Boolean(row.byTool["shared"]);
+                const rowReadOnly = readOnly || !row.isLocal;
+                const enabledSkillTools = SKILL_APPS.filter((a) => Boolean(row.byTool[a.id])).map(
+                  (a) => a.label,
+                );
+                const skillHoverContent = (
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="break-words text-xs font-semibold text-foreground">
+                        {row.name}
+                      </span>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                          row.isLocal
+                            ? "bg-secondary text-muted-foreground"
+                            : "bg-primary/15 text-primary"
+                        }`}
+                      >
+                        {row.deviceLabel}
+                      </span>
+                    </div>
+                    {row.description ? (
+                      <p className="text-[11px] leading-relaxed text-muted-foreground">
+                        {row.description}
+                      </p>
+                    ) : null}
+                    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
+                      <dt className="text-muted-foreground">目录名</dt>
+                      <dd className="break-all font-mono text-[10px] text-foreground">
+                        {row.dirName}
+                      </dd>
+                      {row.sample.path ? (
+                        <>
+                          <dt className="text-muted-foreground">路径</dt>
+                          <dd className="break-all font-mono text-[10px] text-foreground">
+                            {row.sample.path}
+                          </dd>
+                        </>
+                      ) : null}
+                      <dt className="text-muted-foreground">已启用工具</dt>
+                      <dd className="text-foreground">
+                        {enabledSkillTools.length > 0 ? enabledSkillTools.join(" · ") : "无"}
+                      </dd>
+                      <dt className="text-muted-foreground">权限</dt>
+                      <dd className="text-foreground">
+                        {rowReadOnly ? "远端只读" : row.sample.readOnly ? "软链接 / 系统只读" : "可读写与分发"}
+                      </dd>
+                    </dl>
+                  </div>
+                );
                 return (
                   <tr
-                    key={row.dirName}
+                    key={row.key}
                     className="group transition-colors hover:bg-secondary/35"
                   >
                     <th
                       scope="row"
                       className="sticky left-0 z-[1] max-w-[24rem] border-b border-border/60 bg-card px-4 py-2.5 text-left font-normal shadow-[1px_0_0_0_hsl(var(--border)/0.6)] transition-colors group-hover:bg-secondary/35"
                     >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-sm font-medium text-foreground">
-                          {row.name}
-                        </span>
-                        {hasShared ? (
-                          <span className="rounded border border-border/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                            .agents 共享
-                          </span>
-                        ) : null}
-                      </div>
-                      <div
-                        className="mt-1 truncate text-xs text-muted-foreground"
-                        title={row.description || row.dirName}
-                      >
-                        {row.description || row.dirName}
-                      </div>
+                      <HoverCard
+                        widthClassName="w-[380px] max-w-[92vw]"
+                        content={skillHoverContent}
+                        trigger={
+                          <div className="cursor-default">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="truncate text-sm font-medium text-foreground">
+                                {row.name}
+                              </span>
+                              {availableDevices.length > 1 ? (
+                                <span
+                                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                    row.isLocal
+                                      ? "bg-secondary/80 text-muted-foreground"
+                                      : "bg-primary/15 text-primary"
+                                  }`}
+                                >
+                                  {row.deviceLabel}
+                                </span>
+                              ) : null}
+                              {hasShared ? (
+                                <span className="rounded border border-border/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                  .agents 共享
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="mt-1 truncate text-xs text-muted-foreground">
+                              {row.description || row.dirName}
+                            </div>
+                          </div>
+                        }
+                      />
                     </th>
 
                     {SKILL_APPS.map((a) => {
                       const entry = row.byTool[a.id];
                       const checked = Boolean(entry);
-                      const cellBusy = busyKey === `skill:${row.dirName}:${a.id}`;
+                      const cellBusy = busyKey === `skill:${row.key}:${a.id}`;
                       return (
                         <td
                           key={a.id}
@@ -1065,13 +1458,15 @@ export function ExtensionsPage({
                         >
                           <Switch
                             checked={checked}
-                            disabled={effectiveReadOnly || cellBusy}
+                            disabled={rowReadOnly || cellBusy}
                             onCheckedChange={(v) => void handleSwitchSkillApp(row, a.id, v)}
                             aria-label={`${row.dirName} → ${a.label}`}
                             title={
-                              checked
-                                ? `已安装在 ${a.label}（点击移除）`
-                                : `点击同步复制到 ${a.label}`
+                              rowReadOnly
+                                ? `远端设备「${row.deviceLabel}」只读`
+                                : checked
+                                  ? `已安装在 ${a.label}（点击移除）`
+                                  : `点击同步复制到 ${a.label}`
                             }
                           />
                         </td>
@@ -1083,13 +1478,13 @@ export function ExtensionsPage({
                         <button
                           type="button"
                           onClick={() => void openSkillEditor(row.sample)}
-                          title="编辑 SKILL.md"
+                          title={rowReadOnly ? "只读查看 Skill 摘要" : "编辑 SKILL.md"}
                           aria-label={`编辑 ${row.name}`}
                           className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                         >
                           <IconEdit size={13} />
                         </button>
-                        {!effectiveReadOnly ? (
+                        {!rowReadOnly ? (
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteSkill(row.sample)}
@@ -1213,25 +1608,15 @@ export function ExtensionsPage({
           {/* Device bar + Search + HubScopeTabs */}
           <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-wrap items-center gap-2.5">
-              {remotePeers.length > 0 ? (
-                <SingleSelect
+              {availableDevices.length > 1 ? (
+                <FilterDropdown
                   ariaLabel="切换设备"
-                  value={activePeer}
-                  onChange={setActivePeer}
-                  options={[
-                    {
-                      value: "",
-                      label: "本机",
-                      icon: <IconMonitor size={12} className="text-muted-foreground" />,
-                    },
-                    ...remotePeers.map((dev) => ({
-                      value: dev,
-                      label: dev,
-                      badge: "只读",
-                      icon: <IconMonitor size={12} className="text-primary" />,
-                    })),
-                  ]}
-                  className="min-w-[132px]"
+                  allLabel="全部设备"
+                  options={deviceOptions}
+                  value={selectedDevices}
+                  onChange={setSelectedDevices}
+                  triggerIcon={<IconMonitor size={12} className="text-muted-foreground" />}
+                  triggerClassName="min-w-[132px] max-w-[200px]"
                 />
               ) : null}
 
@@ -1318,6 +1703,12 @@ export function ExtensionsPage({
                 : "切换开关即刻复制同步到对应工具目录"}
             </span>
           </div>
+
+          {deviceWarnings.length > 0 ? (
+            <div className="rounded-md border border-warning/40 bg-warning/10 px-3.5 py-2 text-xs text-warning">
+              部分设备扩展暂不可达（已显示其余设备）：{deviceWarnings.join("、")}
+            </div>
+          ) : null}
 
           {notice ? (
             <div
@@ -1511,32 +1902,87 @@ export function ExtensionsPage({
                     </div>
                   ) : (
                     <div className="max-h-96 divide-y divide-border/60 overflow-auto rounded-md border border-border bg-card">
-                      {pluginSkills.map((sk) => (
-                        <button
-                          key={`${sk.tool}:${sk.path}`}
-                          type="button"
-                          onClick={() => void openSkillEditor(sk)}
-                          className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs transition-colors hover:bg-secondary/35"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <ProviderMark tool={sk.tool} label={sk.toolLabel} size={14} />
-                              <span className="truncate text-sm font-medium text-foreground">
-                                {sk.name}
-                              </span>
-                              <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                                {sk.toolLabel}
-                              </span>
-                            </div>
-                            {sk.description ? (
-                              <p className="mt-0.5 truncate text-muted-foreground">{sk.description}</p>
-                            ) : null}
-                          </div>
-                          <span className="hidden max-w-[240px] shrink-0 truncate font-mono text-[10px] text-muted-foreground sm:inline">
-                            {sk.path}
-                          </span>
-                        </button>
-                      ))}
+                      {pluginSkills.map((sk) => {
+                        const skDevLabel = sk.deviceLabel || "本机";
+                        const skIsLocal = !sk.device || sk.device === "local";
+                        return (
+                          <HoverCard
+                            key={`${sk.device ?? "local"}:${sk.tool}:${sk.dirName ?? sk.name}:${sk.path}`}
+                            widthClassName="w-[360px] max-w-[92vw]"
+                            content={
+                              <div className="space-y-2">
+                                <div className="flex items-start justify-between gap-2">
+                                  <span className="break-words text-xs font-semibold text-foreground">
+                                    {sk.name}
+                                  </span>
+                                  <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                    {sk.toolLabel}
+                                  </span>
+                                </div>
+                                {sk.description ? (
+                                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                                    {sk.description}
+                                  </p>
+                                ) : null}
+                                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
+                                  <dt className="text-muted-foreground">设备</dt>
+                                  <dd className="text-foreground">{skDevLabel}</dd>
+                                  <dt className="text-muted-foreground">类型</dt>
+                                  <dd className="text-foreground">
+                                    {sk.kind === "command" ? "斜杠命令" : "插件技能"}（只读）
+                                  </dd>
+                                  {sk.path ? (
+                                    <>
+                                      <dt className="text-muted-foreground">路径</dt>
+                                      <dd className="break-all font-mono text-[10px] text-foreground">
+                                        {sk.path}
+                                      </dd>
+                                    </>
+                                  ) : null}
+                                </dl>
+                              </div>
+                            }
+                            trigger={
+                              <button
+                                type="button"
+                                onClick={() => void openSkillEditor(sk)}
+                                className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs transition-colors hover:bg-secondary/35"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <ProviderMark tool={sk.tool} label={sk.toolLabel} size={14} />
+                                    <span className="truncate text-sm font-medium text-foreground">
+                                      {sk.name}
+                                    </span>
+                                    {availableDevices.length > 1 ? (
+                                      <span
+                                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                          skIsLocal
+                                            ? "bg-secondary/80 text-muted-foreground"
+                                            : "bg-primary/15 text-primary"
+                                        }`}
+                                      >
+                                        {skDevLabel}
+                                      </span>
+                                    ) : null}
+                                    <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                      {sk.toolLabel}
+                                    </span>
+                                  </div>
+                                  {sk.description ? (
+                                    <p className="mt-0.5 truncate text-muted-foreground">
+                                      {sk.description}
+                                    </p>
+                                  ) : null}
+                                </div>
+                                <span className="hidden max-w-[240px] shrink-0 truncate font-mono text-[10px] text-muted-foreground sm:inline">
+                                  {sk.path}
+                                </span>
+                              </button>
+                            }
+                          />
+                        );
+                      })}
                     </div>
                   )}
                 </div>

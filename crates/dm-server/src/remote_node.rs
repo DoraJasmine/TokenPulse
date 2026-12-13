@@ -536,19 +536,21 @@ async fn remote_extensions(State(state): State<Arc<RemoteAppState>>) -> Response
             return Err("home_unavailable");
         };
         let roots = ExtensionRoots {
-            home,
+            home: home.clone(),
             data_dir,
             authorized_projects: std::collections::BTreeSet::new(),
         };
         let mut inv = scan_with_roots(&roots);
-        // Strip local filesystem paths & project configs from remote read responses.
+        // Strip local host filesystem prefixes & project configs from remote read responses,
+        // while keeping sanitized `~/...` display hints and preserving `skill.kind`.
         inv.mcp_servers.retain(|s| s.scope == "global");
         for srv in &mut inv.mcp_servers {
-            srv.source_file.clear();
+            srv.source_file =
+                crate::extensions::sanitize_home_display_path(&home, &srv.source_file);
             srv.writable = false;
         }
         for sk in &mut inv.skills {
-            sk.path.clear();
+            sk.path = crate::extensions::sanitize_home_display_path(&home, &sk.path);
             sk.read_only = true;
         }
         inv.authorized_projects.clear();

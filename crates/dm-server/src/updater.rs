@@ -866,6 +866,7 @@ fn ps_single_quote(text: &str) -> String {
 }
 
 #[cfg(any(target_os = "windows", test))]
+#[allow(clippy::too_many_lines)]
 fn build_windows_update_script(
     pid: u32,
     setup_exe: &Path,
@@ -887,7 +888,7 @@ fn build_windows_update_script(
         )
     } else {
         format!(
-            "  Start-Process -WindowStyle Normal -WorkingDirectory '{root_str}' -FilePath '{relaunch_str}'"
+            "  # Launch via explorer.exe first so TokenPulse starts inside the interactive desktop shell\n  # with SW_SHOWNORMAL and foreground rights instead of inheriting hidden PowerShell flags.\n  Start-Process -FilePath 'explorer.exe' -ArgumentList '\"{relaunch_str}\"'\n  Start-Sleep -Milliseconds 1800\n  $nowUp = Get-Process -Name 'TokenPulse' -ErrorAction SilentlyContinue\n  if (-not $nowUp) {{\n    Write-UpdateLog 'explorer.exe did not spawn TokenPulse yet; falling back to Start-Process -WindowStyle Normal'\n    Start-Process -WindowStyle Normal -WorkingDirectory '{root_str}' -FilePath '{relaunch_str}'\n  }}"
         )
     };
 
@@ -930,6 +931,7 @@ for ($i = 0; $i -lt 50; $i++) {{
   }}
 }}
 
+$env:TOKENPULSE_UPDATER_RELAUNCH = '1'
 $nsisArgs = '/S /D=' + '{root_str}'
 Write-UpdateLog \"Launching installer: {setup_str} $nsisArgs\"
 $exitCode = -1
@@ -945,11 +947,12 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {{
   Start-Sleep -Milliseconds 1500
 }}
 
-Start-Sleep -Milliseconds 1200
+Start-Sleep -Milliseconds 800
 if (Test-Path -LiteralPath '{relaunch_str}') {{
   $alreadyUp = Get-Process -Name 'TokenPulse' -ErrorAction SilentlyContinue
   if ($alreadyUp -and '{relaunch_str}' -like '*TokenPulse.exe') {{
-    Write-UpdateLog \"TokenPulse already relaunched by installer (PID $($alreadyUp[0].Id))\"
+    Write-UpdateLog \"TokenPulse already running (PID $($alreadyUp[0].Id)); activating main window via explorer.exe\"
+    try {{ Start-Process -FilePath 'explorer.exe' -ArgumentList '\"{relaunch_str}\"' }} catch {{}}
   }} else {{
     Write-UpdateLog 'Relaunching {relaunch_str}'
     try {{
@@ -957,13 +960,21 @@ if (Test-Path -LiteralPath '{relaunch_str}') {{
     }} catch {{
       Write-UpdateLog \"Relaunch threw: $($_.Exception.Message)\"
     }}
-    Start-Sleep -Milliseconds 1000
+    Start-Sleep -Milliseconds 1500
     $nowUp = Get-Process -Name 'TokenPulse' -ErrorAction SilentlyContinue
     if ($nowUp) {{
-      Write-UpdateLog \"Relaunch confirmed (PID $($nowUp[0].Id))\"
+      Write-UpdateLog \"Relaunch confirmed (PID $($nowUp[0].Id), hWnd=$($nowUp[0].MainWindowHandle))\"
+      if ($nowUp[0].MainWindowHandle -eq 0 -and '{relaunch_str}' -like '*TokenPulse.exe') {{
+        Start-Sleep -Milliseconds 1200
+        $recheck = Get-Process -Id $nowUp[0].Id -ErrorAction SilentlyContinue
+        if ($recheck -and $recheck.MainWindowHandle -eq 0) {{
+          Write-UpdateLog 'MainWindowHandle still 0; sending second activation via explorer.exe'
+          try {{ Start-Process -FilePath 'explorer.exe' -ArgumentList '\"{relaunch_str}\"' }} catch {{}}
+        }}
+      }}
     }} else {{
-      Write-UpdateLog 'Relaunch not detected via Start-Process; retrying via explorer.exe'
-      try {{ Start-Process -FilePath 'explorer.exe' -ArgumentList '\"{relaunch_str}\"' }} catch {{}}
+      Write-UpdateLog 'Relaunch still not detected; final retry via Start-Process -WindowStyle Normal'
+      try {{ Start-Process -WindowStyle Normal -WorkingDirectory '{root_str}' -FilePath '{relaunch_str}' }} catch {{}}
     }}
   }}
 }} else {{

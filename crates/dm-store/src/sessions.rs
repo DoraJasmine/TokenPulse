@@ -40,6 +40,7 @@ pub struct SessionUsage {
 #[derive(Debug, Default)]
 pub struct SessionListFilter<'a> {
     pub tool: Option<Tool>,
+    pub tools: &'a [Tool],
     pub workspace: Option<&'a str>,
     pub archived: Option<bool>,
     pub search: Option<&'a str>,
@@ -346,6 +347,7 @@ fn query_tool_counts(
 ) -> Result<BTreeMap<String, usize>> {
     let count_filter = SessionListFilter {
         tool: None,
+        tools: &[],
         workspace: filter.workspace,
         archived: filter.archived,
         search: filter.search,
@@ -369,18 +371,24 @@ fn query_tool_counts(
 }
 
 fn build_session_where(filter: &SessionListFilter<'_>) -> (String, Vec<Value>) {
-    let mut clauses: Vec<&str> = Vec::new();
+    let mut clauses: Vec<String> = Vec::new();
     let mut bound: Vec<Value> = Vec::new();
-    if let Some(tool) = filter.tool {
-        clauses.push("s.tool = ?");
+    if !filter.tools.is_empty() {
+        let placeholders = vec!["?"; filter.tools.len()].join(",");
+        clauses.push(format!("s.tool IN ({placeholders})"));
+        for tool in filter.tools {
+            bound.push(Value::Text(tool.id().to_owned()));
+        }
+    } else if let Some(tool) = filter.tool {
+        clauses.push("s.tool = ?".to_owned());
         bound.push(Value::Text(tool.id().to_owned()));
     }
     if let Some(workspace) = filter.workspace.filter(|value| !value.is_empty()) {
-        clauses.push("s.workspace_key = ?");
+        clauses.push("s.workspace_key = ?".to_owned());
         bound.push(Value::Text(workspace.to_owned()));
     }
     if let Some(archived) = filter.archived {
-        clauses.push("s.archived = ?");
+        clauses.push("s.archived = ?".to_owned());
         bound.push(Value::Integer(i64::from(archived)));
     }
     if let Some(search) = filter
@@ -390,7 +398,7 @@ fn build_session_where(filter: &SessionListFilter<'_>) -> (String, Vec<Value>) {
     {
         let pattern = format!("%{}%", search.to_lowercase());
         clauses.push(
-            "(LOWER(COALESCE(s.title,'')) LIKE ? OR LOWER(s.session_id) LIKE ? OR LOWER(s.workspace_name) LIKE ? OR LOWER(s.workspace_key) LIKE ?)",
+            "(LOWER(COALESCE(s.title,'')) LIKE ? OR LOWER(s.session_id) LIKE ? OR LOWER(s.workspace_name) LIKE ? OR LOWER(s.workspace_key) LIKE ?)".to_owned(),
         );
         for _ in 0..4 {
             bound.push(Value::Text(pattern.clone()));

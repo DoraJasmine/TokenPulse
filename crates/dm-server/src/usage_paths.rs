@@ -14,7 +14,7 @@ use crate::sync::peer_id;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct WslDistroInfo {
+pub(crate) struct WslDistroInfo {
     pub name: String,
     pub reachable: bool,
     pub readable_homes: Vec<String>,
@@ -573,7 +573,7 @@ fn child_directories(parent: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(not(windows))]
-pub(super) fn probe_wsl_distros(peers: &[Summary]) -> Vec<WslDistroInfo> {
+pub(crate) fn probe_wsl_distros(peers: &[Summary]) -> Vec<WslDistroInfo> {
     let _ = peers;
     Vec::new()
 }
@@ -630,7 +630,7 @@ fn readable_distro_homes(name: &str) -> Vec<PathBuf> {
 }
 
 #[cfg(windows)]
-pub(super) fn probe_wsl_distros(peers: &[Summary]) -> Vec<WslDistroInfo> {
+pub(crate) fn probe_wsl_distros(peers: &[Summary]) -> Vec<WslDistroInfo> {
     registered_wsl_distro_names()
         .into_iter()
         .map(|name| {

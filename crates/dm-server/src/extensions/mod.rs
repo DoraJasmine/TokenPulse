@@ -134,6 +134,7 @@ pub struct SkillEntry {
     pub dir_name: String,
     pub name: String,
     pub description: Option<String>,
+    pub kind: &'static str,
     pub read_only: bool,
     pub path: String,
 }
@@ -350,10 +351,189 @@ pub(crate) fn scan_with_roots(roots: &ExtensionRoots) -> ExtensionsInventory {
     }
 }
 
+pub(crate) fn sanitize_home_display_path(home: &Path, raw_path: &str) -> String {
+    let path = Path::new(raw_path);
+    if let Ok(rel) = path.strip_prefix(home) {
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if rel_str.is_empty() {
+            return "~".to_owned();
+        }
+        return format!("~/{rel_str}");
+    }
+    String::new()
+}
+
 pub async fn extensions_get(State(state): State<Arc<AppState>>) -> Response {
     let result = tokio::task::spawn_blocking(move || {
         let roots = ExtensionRoots::from_state(&state)?;
         Ok(scan_with_roots(&roots))
+    })
+    .await
+    .unwrap_or(Err(ExtError::IoFailed));
+    into_response(result)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtensionDeviceOption {
+    id: String,
+    label: String,
+    source: &'static str,
+    device: String,
+    read_only: bool,
+}
+
+pub async fn extensions_devices_get(State(state): State<Arc<AppState>>) -> Response {
+    let data_dir = state.usage.snapshot().data_dir;
+    let live_peers = state.remote_node.configured_peer_names();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut devices = vec![ExtensionDeviceOption {
+            id: "local".to_owned(),
+            label: "本机".to_owned(),
+            source: "local",
+            device: "local".to_owned(),
+            read_only: false,
+        }];
+        let mut seen_names: BTreeSet<String> = BTreeSet::new();
+        for name in live_peers {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if seen_names.insert(trimmed.to_ascii_lowercase()) {
+                devices.push(ExtensionDeviceOption {
+                    id: format!("peer:{trimmed}"),
+                    label: trimmed.to_owned(),
+                    source: "remote-node",
+                    device: trimmed.to_owned(),
+                    read_only: true,
+                });
+            }
+        }
+        let saved_manifests = crate::sync::manifest::load_cached(&data_dir);
+        for mf in saved_manifests.manifests {
+            let trimmed = mf.device.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if seen_names.insert(trimmed.to_ascii_lowercase()) {
+                devices.push(ExtensionDeviceOption {
+                    id: format!("manifest:{trimmed}"),
+                    label: trimmed.to_owned(),
+                    source: "manifest",
+                    device: trimmed.to_owned(),
+                    read_only: true,
+                });
+            }
+        }
+        let app = crate::app_settings::AppSettings::load_from_dir(&data_dir).unwrap_or_default();
+        if app.include_wsl.unwrap_or(false) {
+            let selected_set: BTreeSet<String> = app
+                .wsl_distros
+                .iter()
+                .map(|s| s.to_ascii_lowercase())
+                .collect();
+            for info in crate::usage_paths::probe_wsl_distros(&[]) {
+                if !info.reachable || info.readable_homes.is_empty() {
+                    continue;
+                }
+                if !selected_set.is_empty()
+                    && !selected_set.contains(&info.name.to_ascii_lowercase())
+                {
+                    continue;
+                }
+                if seen_names.contains(&info.name.to_ascii_lowercase())
+                    || info
+                        .covered_by_peer
+                        .as_deref()
+                        .is_some_and(|p| seen_names.contains(&p.to_ascii_lowercase()))
+                {
+                    continue;
+                }
+                devices.push(ExtensionDeviceOption {
+                    id: format!("wsl:{}", info.name),
+                    label: format!("WSL · {}", info.name),
+                    source: "wsl",
+                    device: info.name,
+                    read_only: true,
+                });
+            }
+        }
+        json!({ "devices": devices })
+    })
+    .await;
+    match result {
+        Ok(body) => Json(body).into_response(),
+        Err(_) => into_response::<Value>(Err(ExtError::IoFailed)),
+    }
+}
+
+pub async fn extensions_wsl_get(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(distro): axum::extract::Path<String>,
+) -> Response {
+    let data_dir = state.usage.snapshot().data_dir;
+    let result = tokio::task::spawn_blocking(move || {
+        let trimmed = distro.trim();
+        if trimmed.is_empty()
+            || trimmed.contains("..")
+            || trimmed.contains('/')
+            || trimmed.contains('\\')
+        {
+            return Err(ExtError::InvalidName);
+        }
+        let info = crate::usage_paths::probe_wsl_distros(&[])
+            .into_iter()
+            .find(|d| d.name.eq_ignore_ascii_case(trimmed))
+            .ok_or(ExtError::NotFound)?;
+        if !info.reachable || info.readable_homes.is_empty() {
+            return Err(ExtError::NotFound);
+        }
+        let mut merged = ExtensionsInventory {
+            mcp_servers: Vec::new(),
+            skills: Vec::new(),
+            tools: Vec::new(),
+            authorized_projects: Vec::new(),
+        };
+        let mut seen_mcp: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut seen_skills: BTreeSet<(String, String)> = BTreeSet::new();
+        for home_str in info.readable_homes {
+            let home = PathBuf::from(&home_str);
+            if !home.is_dir() {
+                continue;
+            }
+            let roots = ExtensionRoots {
+                home: home.clone(),
+                data_dir: data_dir.clone(),
+                authorized_projects: BTreeSet::new(),
+            };
+            let inv = scan_with_roots(&roots);
+            if merged.tools.is_empty() {
+                merged.tools = inv.tools;
+            } else {
+                for (dst, src) in merged.tools.iter_mut().zip(inv.tools.iter()) {
+                    dst.installed |= src.installed;
+                }
+            }
+            for mut srv in inv.mcp_servers {
+                if srv.scope != "global" {
+                    continue;
+                }
+                if seen_mcp.insert((srv.tool.to_owned(), srv.name.clone())) {
+                    srv.source_file = sanitize_home_display_path(&home, &srv.source_file);
+                    srv.writable = false;
+                    merged.mcp_servers.push(srv);
+                }
+            }
+            for mut sk in inv.skills {
+                if seen_skills.insert((sk.tool.to_owned(), sk.dir_name.clone())) {
+                    sk.path = sanitize_home_display_path(&home, &sk.path);
+                    sk.read_only = true;
+                    merged.skills.push(sk);
+                }
+            }
+        }
+        Ok(merged)
     })
     .await
     .unwrap_or(Err(ExtError::IoFailed));

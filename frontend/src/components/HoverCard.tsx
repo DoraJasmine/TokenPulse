@@ -1,0 +1,145 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+
+interface HoverCardProps {
+  trigger: ReactNode;
+  content: ReactNode;
+  widthClassName?: string;
+  openDelayMs?: number;
+  closeDelayMs?: number;
+  className?: string;
+  disabled?: boolean;
+}
+
+/**
+ * Portal-rendered hover detail card with smart viewport clamping and flip,
+ * so table rows inside `overflow-x-auto` / `overflow-hidden` never clip tooltips.
+ */
+export function HoverCard({
+  trigger,
+  content,
+  widthClassName = "w-[360px] max-w-[92vw]",
+  openDelayMs = 180,
+  closeDelayMs = 140,
+  className = "",
+  disabled = false,
+}: HoverCardProps) {
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const openTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
+    top: 0,
+    left: 0,
+    ready: false,
+  });
+
+  const clearTimers = useCallback(() => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const updatePosition = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const cardW = cardRef.current?.offsetWidth || 360;
+    const cardH = cardRef.current?.offsetHeight || 220;
+    const margin = 12;
+    const gap = 6;
+
+    let left = rect.left;
+    if (left + cardW > window.innerWidth - margin) {
+      left = window.innerWidth - cardW - margin;
+    }
+    if (left < margin) left = margin;
+
+    const spaceBelow = window.innerHeight - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    let top: number;
+    if (spaceBelow >= cardH + gap || spaceBelow >= spaceAbove) {
+      top = Math.min(rect.bottom + gap, window.innerHeight - cardH - margin);
+    } else {
+      top = Math.max(margin, rect.top - cardH - gap);
+    }
+    setCoords({ top, left, ready: true });
+  }, []);
+
+  const scheduleOpen = () => {
+    if (disabled) return;
+    clearTimers();
+    openTimerRef.current = window.setTimeout(() => {
+      setOpen(true);
+    }, openDelayMs);
+  };
+
+  const scheduleClose = () => {
+    clearTimers();
+    closeTimerRef.current = window.setTimeout(() => {
+      setOpen(false);
+    }, closeDelayMs);
+  };
+
+  useEffect(() => {
+    if (!open) {
+      setCoords((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+      return undefined;
+    }
+    updatePosition();
+    const raf = window.requestAnimationFrame(updatePosition);
+    const onScrollOrResize = () => setOpen(false);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [open, updatePosition]);
+
+  useEffect(() => clearTimers, [clearTimers]);
+
+  return (
+    <div
+      ref={triggerRef}
+      onMouseEnter={scheduleOpen}
+      onMouseLeave={scheduleClose}
+      className={className}
+    >
+      {trigger}
+      {open && !disabled && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              ref={cardRef}
+              role="tooltip"
+              onMouseEnter={() => {
+                if (closeTimerRef.current !== null) {
+                  window.clearTimeout(closeTimerRef.current);
+                  closeTimerRef.current = null;
+                }
+              }}
+              onMouseLeave={scheduleClose}
+              style={{
+                position: "fixed",
+                top: `${coords.top}px`,
+                left: `${coords.left}px`,
+                opacity: coords.ready ? 1 : 0,
+              }}
+              className={`z-[70] rounded-lg border border-border bg-card/98 px-3.5 py-3 text-left text-xs text-foreground shadow-panel backdrop-blur-md transition-opacity duration-100 select-text ${widthClassName}`}
+            >
+              {content}
+            </div>,
+            document.body,
+          )
+        : null}
+    </div>
+  );
+}

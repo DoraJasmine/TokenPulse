@@ -566,14 +566,26 @@ impl LocalUsage {
     pub(super) fn sessions(&self, params: &SessionQuery) -> Result<Value> {
         let pricing = self.pricing()?;
         let ui = self.ui_settings();
-        let tool = match params.tool.as_deref() {
-            None | Some("" | "all") => None,
-            Some(id) => Some(Tool::from_id(id).ok_or(InvalidQuery("invalid_tool"))?),
-        };
+        let mut tools = Vec::new();
+        if let Some(raw_tool) = params.tool.as_deref().map(str::trim) {
+            if !raw_tool.is_empty() && raw_tool != "all" {
+                for part in raw_tool.split(',') {
+                    let id = part.trim();
+                    if id.is_empty() || id == "all" {
+                        continue;
+                    }
+                    let parsed = Tool::from_id(id).ok_or(InvalidQuery("invalid_tool"))?;
+                    if !tools.contains(&parsed) {
+                        tools.push(parsed);
+                    }
+                }
+            }
+        }
         let limit = usize::try_from(params.limit.unwrap_or(50)).unwrap_or(50);
         let offset = usize::try_from(params.offset.unwrap_or(0)).unwrap_or(0);
         let filter = SessionListFilter {
-            tool,
+            tool: None,
+            tools: &tools,
             workspace: params.workspace.as_deref(),
             archived: params.archived,
             search: params.q.as_deref(),

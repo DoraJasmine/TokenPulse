@@ -55,12 +55,53 @@ pub(crate) fn valid_skill_dir_name(name: &str) -> bool {
 
 pub(crate) fn scan_all(roots: &ExtensionRoots) -> Vec<SkillEntry> {
     let mut skills = Vec::new();
+    let mut seen: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
     for (tool, label) in SKILL_TOOLS {
         if let Some(dir) = tool_skills_dir(&roots.home, tool) {
-            collect_skills(tool, label, &dir, &mut skills);
+            collect_skills(tool, label, &dir, &mut skills, &mut seen);
         }
     }
-    collect_claude_commands(&roots.home.join(".claude").join("commands"), &mut skills);
+    // CC Switch & ecosystem fallback skill directories (read-only discovery / shared aliases)
+    let fallback_dirs: [(&str, &str, PathBuf); 4] = [
+        (
+            "shared",
+            "Shared (.cc-switch)",
+            roots.home.join(".cc-switch").join("skills"),
+        ),
+        (
+            "kimi-code",
+            "Kimi Code",
+            roots.home.join(".kimi").join("skills"),
+        ),
+        (
+            "omp",
+            "Oh My Pi",
+            roots.home.join(".pi").join("agent").join("skills"),
+        ),
+        ("cursor", "Cursor", roots.home.join(".grok").join("skills")),
+    ];
+    for (tool, label, dir) in fallback_dirs {
+        collect_skills(tool, label, &dir, &mut skills, &mut seen);
+    }
+
+    collect_commands(
+        "claude-code",
+        "Claude Command",
+        &roots.home.join(".claude").join("commands"),
+        &mut skills,
+    );
+    collect_commands(
+        "cursor",
+        "Cursor Command",
+        &roots.home.join(".cursor").join("commands"),
+        &mut skills,
+    );
+    collect_commands(
+        "cursor",
+        "Grok Command",
+        &roots.home.join(".grok").join("commands"),
+        &mut skills,
+    );
     collect_plugin_skills(
         "claude-code",
         "Claude Plugin",
@@ -82,16 +123,18 @@ pub(crate) fn scan_all(roots: &ExtensionRoots) -> Vec<SkillEntry> {
     skills
 }
 
-fn collect_claude_commands(dir: &Path, out: &mut Vec<SkillEntry>) {
+fn collect_commands(
+    tool: &'static str,
+    tool_label: &'static str,
+    dir: &Path,
+    out: &mut Vec<SkillEntry>,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() || !ft.is_file() {
+        if !path.is_file() {
             continue;
         }
         let Some(fname) = entry.file_name().to_str().map(ToOwned::to_owned) else {
@@ -102,11 +145,12 @@ fn collect_claude_commands(dir: &Path, out: &mut Vec<SkillEntry>) {
         };
         let (name, description) = parse_skill_frontmatter(&path, &format!("/{stem}"));
         out.push(SkillEntry {
-            tool: "claude-code",
-            tool_label: "Claude Command",
+            tool,
+            tool_label,
             dir_name: format!("cmd:{stem}"),
             name,
             description,
+            kind: "command",
             read_only: true,
             path: path.display().to_string(),
         });
@@ -129,10 +173,7 @@ fn collect_plugin_skills(
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_symlink() || !ft.is_dir() {
+            if !path.is_dir() {
                 continue;
             }
             let Some(folder_name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
@@ -149,6 +190,7 @@ fn collect_plugin_skills(
                 dir_name: folder_name,
                 name,
                 description,
+                kind: "plugin",
                 read_only: true,
                 path: path.display().to_string(),
             });
@@ -161,6 +203,7 @@ fn collect_skills(
     tool_label: &'static str,
     dir: &Path,
     out: &mut Vec<SkillEntry>,
+    seen: &mut std::collections::BTreeSet<(String, String)>,
 ) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -170,10 +213,8 @@ fn collect_skills(
         let Some(folder_name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
             continue;
         };
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() || !ft.is_dir() {
+        // Follow symlinks safely during read-only discovery (CC Switch / npx skills / .agents symlinks).
+        if !path.is_dir() {
             continue;
         }
         let is_system = folder_name.starts_with('.');
@@ -181,6 +222,10 @@ fn collect_skills(
         if !skill_md.is_file() {
             continue;
         }
+        if !seen.insert((tool.to_owned(), folder_name.clone())) {
+            continue;
+        }
+        let is_symlink = entry.file_type().is_ok_and(|ft| ft.is_symlink());
         let (name, description) = parse_skill_frontmatter(&skill_md, &folder_name);
         out.push(SkillEntry {
             tool,
@@ -188,7 +233,8 @@ fn collect_skills(
             dir_name: folder_name,
             name,
             description,
-            read_only: is_system,
+            kind: "skill",
+            read_only: is_system || is_symlink,
             path: path.display().to_string(),
         });
     }

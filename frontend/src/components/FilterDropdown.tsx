@@ -6,8 +6,10 @@ export interface FilterOption {
   value: string;
   label: string;
   meta?: string;
+  badge?: string;
   icon?: ReactNode;
   tokens?: number;
+  rightText?: string;
 }
 
 interface FilterDropdownProps {
@@ -15,10 +17,12 @@ interface FilterDropdownProps {
   value: string[];
   onChange: (next: string[]) => void;
   allLabel: string;
+  allRightText?: string;
   ariaLabel?: string;
   searchable?: boolean;
   searchPlaceholder?: string;
   triggerClassName?: string;
+  triggerIcon?: ReactNode;
 }
 
 const SEARCH_THRESHOLD = 8;
@@ -28,10 +32,12 @@ export function FilterDropdown({
   value,
   onChange,
   allLabel,
+  allRightText,
   ariaLabel,
   searchable = false,
   searchPlaceholder = "搜索...",
   triggerClassName = "min-w-[140px] max-w-[200px]",
+  triggerIcon,
 }: FilterDropdownProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -112,13 +118,24 @@ export function FilterDropdown({
         }`}
       >
         <span className="flex min-w-0 items-center gap-1.5 truncate">
-          {activeSingleIcon ? <span className="shrink-0">{activeSingleIcon}</span> : null}
+          {activeSingleIcon ? (
+            <span className="shrink-0">{activeSingleIcon}</span>
+          ) : triggerIcon ? (
+            <span className="shrink-0">{triggerIcon}</span>
+          ) : null}
           <span className="truncate">{summary}</span>
         </span>
-        <IconChevronDown
-          size={13}
-          className={`shrink-0 opacity-60 transition-transform duration-150 ${open ? "rotate-180" : ""}`}
-        />
+        <span className="flex shrink-0 items-center gap-1.5">
+          {allSelected && allRightText ? (
+            <span className="num text-[11px] font-normal text-muted-foreground">
+              {allRightText}
+            </span>
+          ) : null}
+          <IconChevronDown
+            size={13}
+            className={`shrink-0 opacity-60 transition-transform duration-150 ${open ? "rotate-180" : ""}`}
+          />
+        </span>
       </button>
 
       {open ? (
@@ -131,24 +148,31 @@ export function FilterDropdown({
             <button
               type="button"
               onClick={() => onChange([])}
-              className={`rounded px-2 py-1 text-xs transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-xs transition-colors ${
                 allSelected
                   ? "bg-accent font-medium text-accent-foreground"
                   : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
               }`}
             >
-              {allLabel}
-              {allSelected ? " ✓" : ""}
+              <span>
+                {allLabel}
+                {allSelected ? " ✓" : ""}
+              </span>
             </button>
-            {!allSelected ? (
-              <button
-                type="button"
-                onClick={() => onChange([])}
-                className="px-2 text-[11px] text-muted-foreground hover:text-foreground hover:underline"
-              >
-                清除
-              </button>
-            ) : null}
+            <div className="flex items-center gap-2 pr-1">
+              {allRightText ? (
+                <span className="num text-[11px] text-muted-foreground">{allRightText}</span>
+              ) : null}
+              {!allSelected ? (
+                <button
+                  type="button"
+                  onClick={() => onChange([])}
+                  className="px-1 text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                >
+                  清除
+                </button>
+              ) : null}
+            </div>
           </div>
 
           {showSearch ? (
@@ -199,15 +223,26 @@ export function FilterDropdown({
                     </span>
                     {opt.icon ? <span className="shrink-0">{opt.icon}</span> : null}
                     <span className="min-w-0 flex-1 truncate">
-                      <span className="block truncate text-foreground">{opt.label}</span>
+                      <span className="flex items-center gap-1.5 truncate">
+                        <span className="truncate text-foreground">{opt.label}</span>
+                        {opt.badge ? (
+                          <span className="shrink-0 rounded bg-secondary px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
+                            {opt.badge}
+                          </span>
+                        ) : null}
+                      </span>
                       {opt.meta ? (
                         <span className="mt-0.5 block truncate font-mono text-[10px] text-muted-foreground">
                           {opt.meta}
                         </span>
                       ) : null}
                     </span>
-                    {opt.tokens != null ? (
-                      <span className="num shrink-0 text-[11px] text-muted-foreground">
+                    {opt.rightText != null ? (
+                      <span className="num ml-auto shrink-0 pl-2 text-right text-[11px] text-muted-foreground">
+                        {opt.rightText}
+                      </span>
+                    ) : opt.tokens != null ? (
+                      <span className="num ml-auto shrink-0 pl-2 text-right text-[11px] text-muted-foreground">
                         {fmtTokensCompact(opt.tokens)}
                       </span>
                     ) : null}

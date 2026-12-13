@@ -427,3 +427,68 @@ async fn mcp_stdio_health_handshake_runs_initialize_and_tools_list() -> anyhow::
     assert!(!serde_json::to_string(&result)?.contains("stdio-secret-42"));
     Ok(())
 }
+
+#[test]
+fn discovers_ccswitch_fallback_mcp_and_skills_with_kind_and_sanitized_paths() -> anyhow::Result<()>
+{
+    let (_tmp, roots) = make_roots()?;
+
+    // Fallback MCP configs: ~/.kimi/mcp.json + ~/.grok/config.toml
+    fs::create_dir_all(roots.home.join(".kimi"))?;
+    fs::write(
+        roots.home.join(".kimi").join("mcp.json"),
+        r#"{ "mcpServers": { "kimi-docs": { "url": "https://docs.kimi.com/mcp" } } }"#,
+    )?;
+    fs::create_dir_all(roots.home.join(".grok"))?;
+    fs::write(
+        roots.home.join(".grok").join("config.toml"),
+        "[mcp_servers.grok-ctx]\ncommand = \"npx\"\nargs = [\"-y\", \"@ctx/mcp\"]\n",
+    )?;
+
+    // CC Switch shared skills + Claude command
+    let ccs_skill = roots
+        .home
+        .join(".cc-switch")
+        .join("skills")
+        .join("clean-code");
+    fs::create_dir_all(&ccs_skill)?;
+    fs::write(
+        ccs_skill.join("SKILL.md"),
+        "---\nname: clean-code\ndescription: Clean code rules\n---\n\n# Body\n",
+    )?;
+    let cmd_dir = roots.home.join(".claude").join("commands");
+    fs::create_dir_all(&cmd_dir)?;
+    fs::write(
+        cmd_dir.join("review.md"),
+        "---\nname: /review\n---\nReview PR",
+    )?;
+
+    let mcps = scan_mcp(&roots);
+    assert!(
+        mcps.iter()
+            .any(|m| m.tool == "kimi-code" && m.name == "kimi-docs")
+    );
+    assert!(
+        mcps.iter()
+            .any(|m| m.tool == "cursor" && m.name == "grok-ctx")
+    );
+
+    let skills = scan_skills(&roots);
+    let found_skill = skills
+        .iter()
+        .find(|s| s.dir_name == "clean-code")
+        .expect("cc-switch skill discovered");
+    assert_eq!(found_skill.kind, "skill");
+    assert_eq!(found_skill.tool, "shared");
+    let found_cmd = skills
+        .iter()
+        .find(|s| s.dir_name == "cmd:review")
+        .expect("claude command discovered");
+    assert_eq!(found_cmd.kind, "command");
+
+    assert_eq!(
+        super::sanitize_home_display_path(&roots.home, &found_skill.path),
+        "~/.cc-switch/skills/clean-code"
+    );
+    Ok(())
+}

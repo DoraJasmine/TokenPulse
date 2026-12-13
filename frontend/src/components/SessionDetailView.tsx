@@ -359,8 +359,8 @@ export function SessionDetailView({
         </div>
       </div>
 
-      {/* Controls: in-session search + safe Markdown / plain toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
+      {/* Sticky Controls: stays pinned at top while scrolling through long transcripts */}
+      <div className="sticky top-14 z-20 -mx-5 flex flex-wrap items-center justify-between gap-2.5 border-y border-border/70 bg-background/95 px-5 py-2.5 shadow-sm backdrop-blur-md [.shell-sidebar_&]:top-0">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <IconSearch

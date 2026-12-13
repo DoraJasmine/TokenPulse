@@ -293,6 +293,9 @@ fn main() -> Result<()> {
 
             let window = builder.build()?;
             window_state::restore(&window, &close_data_dir);
+            // Explicitly show, unminimize, and focus the main window on startup so
+            // relaunches triggered from a silent installer or background updater never stay hidden.
+            show_main_window(app.handle());
 
             let event_window = window.clone();
             window.on_window_event(move |event| match event {

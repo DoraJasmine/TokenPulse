@@ -5,7 +5,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "2.8.10"
+  !define APP_VERSION "2.8.11"
 !endif
 !ifndef STAGE_DIR
   !define STAGE_DIR "..\target\installer-stage"
@@ -86,11 +86,13 @@ FunctionEnd
 !macroend
 
 Function .onInstSuccess
-  ; In silent (/S) auto-update mode, MUI_PAGE_FINISH is skipped — relaunch desktop app directly.
-  ; Single-instance mutex safely deduplicates if the outer updater script also attempts relaunch.
+  ; In silent (/S) mode, skip relaunch when driven by TokenPulse's in-app updater script
+  ; (which handles interactive shell relaunch after NSIS exits) to avoid SW_HIDE inheritance races.
   IfSilent 0 done
+  ReadEnvStr $0 "TOKENPULSE_UPDATER_RELAUNCH"
+  StrCmp $0 "1" done
   IfFileExists "$INSTDIR\bin\TokenPulse.exe" 0 done
-  Exec '"$INSTDIR\bin\TokenPulse.exe"'
+  ExecShell "open" "$INSTDIR\bin\TokenPulse.exe"
 done:
 FunctionEnd
 
