@@ -872,6 +872,37 @@ impl Reader {
 
     /// Count indexed sessions per tool (returns an empty map for legacy databases).
     ///
+    /// Count distinct sessions matching the given usage filter, grouped by tool.
+    ///
+    /// # Errors
+    ///
+    /// Returns a SQLite error if `usage_records` cannot be queried.
+    pub fn session_counts_for_filter(&self, filter: &Filter) -> Result<BTreeMap<Tool, u64>> {
+        if filter.empty {
+            return Ok(BTreeMap::new());
+        }
+        let connection = self.connection()?;
+        let (clause, values) = filter.sql("model_resolved");
+        let mut stmt = connection.prepare(&format!(
+            "SELECT tool, COUNT(DISTINCT COALESCE(NULLIF(session_id, ''), NULLIF(session, '')))
+             FROM usage_records {clause}
+             GROUP BY tool"
+        ))?;
+        let mut rows = stmt.query(params_from_iter(values))?;
+        let mut counts = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let tool_id: String = row.get(0)?;
+            let count: i64 = row.get(1)?;
+            let n = u64::try_from(count.max(0)).unwrap_or(0);
+            if n > 0 {
+                if let Some(tool) = Tool::from_id(&tool_id) {
+                    counts.insert(tool, n);
+                }
+            }
+        }
+        Ok(counts)
+    }
+
     /// # Errors
     ///
     /// Returns a SQLite error if `session_index` cannot be queried.

@@ -817,6 +817,31 @@ impl LocalUsage {
         };
 
         let mut payload = summary_payload(&dates, &result, &pricing, &ui, event_rows);
+        let mut session_counts = if run_sql {
+            self.reader
+                .session_counts_for_filter(sql_filter)
+                .unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
+        let mut includes_peers = peers.is_none();
+        if let Some(peers) = peers {
+            let (peer_sessions, peer_complete) = peers.session_counts(filter);
+            for (tool, count) in peer_sessions {
+                *session_counts.entry(tool).or_default() += count;
+            }
+            includes_peers = peer_complete;
+        }
+        let total_sessions: u64 = session_counts.values().sum();
+        let sessions_by_tool: BTreeMap<&'static str, u64> = session_counts
+            .into_iter()
+            .map(|(tool, count)| (tool.id(), count))
+            .collect();
+        payload["sessions"] = json!({
+            "total": total_sessions,
+            "byTool": sessions_by_tool,
+            "includesPeers": includes_peers,
+        });
         payload["coverage"] = serde_json::to_value(&coverage)?;
         if let Some(window) = subday {
             payload["peerHourlyLimited"] = json!(matches!(

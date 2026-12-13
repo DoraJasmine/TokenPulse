@@ -299,11 +299,14 @@ pub fn compute_quota_consumption(
     let mut delta = 0.0_f64;
     let mut reset_count = 0_u32;
     let mut max_gap_ms = 0_i64;
+    let cycle_ms = window_cycle_ms(query.window);
     for pair in obs.windows(2) {
         let (t0, prev) = pair[0];
         let (t1, curr) = pair[1];
-        max_gap_ms = max_gap_ms.max(t1.saturating_sub(t0));
-        if same_reset_chain(prev, curr) {
+        let gap = t1.saturating_sub(t0);
+        max_gap_ms = max_gap_ms.max(gap);
+        let exceeded_cycle = prev.used_percent > 0.05 && cycle_ms.is_some_and(|c| gap >= c);
+        if !exceeded_cycle && same_reset_chain(prev, curr) {
             delta += (curr.used_percent - prev.used_percent).max(0.0);
         } else {
             reset_count += 1;
@@ -312,17 +315,34 @@ pub fn compute_quota_consumption(
     }
 
     let crossed_reset = reset_count > 0;
-    let span_ms = query.to_ms.saturating_sub(query.from_ms).max(1);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    // Clamp upper bound to `now` when the selected range extends into the future (e.g. "today" ending at 24:00),
+    // while preserving historical ranges whose `to_ms` is already in the past.
+    let effective_to = if query.from_ms <= now_ms && query.to_ms > now_ms {
+        now_ms
+    } else {
+        query.to_ms
+    };
+    let span_ms = effective_to.saturating_sub(query.from_ms).max(1);
     let covered_start = obs
         .first()
-        .map_or(query.to_ms, |(t, _)| (*t).max(query.from_ms));
+        .map_or(effective_to, |(t, _)| (*t).max(query.from_ms));
     let covered_end = obs
         .last()
-        .map_or(query.from_ms, |(t, _)| (*t).min(query.to_ms));
+        .map_or(query.from_ms, |(t, _)| (*t).min(effective_to));
     let covered_ms = covered_end.saturating_sub(covered_start);
-    let partial = crossed_reset
-        || max_gap_ms > 2 * 3_600_000
+    let leading_gap_ms = covered_start.saturating_sub(query.from_ms);
+    let trailing_gap_ms = effective_to.saturating_sub(covered_end);
+    let gap_threshold_ms = if is_weekly_window(query.window) {
+        6 * 3_600_000
+    } else {
+        2 * 3_600_000
+    };
+    let has_offline_gap = max_gap_ms > gap_threshold_ms
+        || leading_gap_ms > gap_threshold_ms
+        || trailing_gap_ms > gap_threshold_ms
         || (span_ms > 3_600_000 && covered_ms * 2 < span_ms);
+    let partial = crossed_reset || has_offline_gap;
 
     QuotaConsumptionItem {
         provider: query.provider.to_owned(),
@@ -346,8 +366,46 @@ pub fn compute_quota_consumption(
     }
 }
 
+fn is_weekly_window(window: &str) -> bool {
+    let lower = window.to_ascii_lowercase();
+    lower.contains("week") || lower.contains("7d")
+}
+
+fn window_cycle_ms(window: &str) -> Option<i64> {
+    let lower = window.to_ascii_lowercase();
+    if lower.contains("week") || lower.contains("7d") {
+        Some(7 * 24 * 3_600_000)
+    } else if lower == "session" || lower.contains("5h") {
+        Some(5 * 3_600_000)
+    } else {
+        None
+    }
+}
+
+fn resets_differ(prev: Option<&str>, curr: Option<&str>) -> bool {
+    let (Some(a), Some(b)) = (prev, curr) else {
+        return false;
+    };
+    if a == b {
+        return false;
+    }
+    let ta = parse_iso_ms(a);
+    let tb = parse_iso_ms(b);
+    if ta > 0 && tb > 0 {
+        // Ignore <= 2 min server clock / rounding drift; real resets jump by hours/days.
+        (tb - ta).abs() > 120_000
+    } else {
+        true
+    }
+}
+
 fn same_reset_chain(prev: &QuotaSample, curr: &QuotaSample) -> bool {
-    if prev.resets_at.is_some() && curr.resets_at.is_some() && prev.resets_at != curr.resets_at {
+    // When the previous sample had effectively zero usage (idle sliding window, e.g. Antigravity
+    // rolling `resetsAt = now + 5h` while at 0%), advancing `resetsAt` is NOT a quota reset.
+    if prev.used_percent <= 0.05 {
+        return true;
+    }
+    if resets_differ(prev.resets_at.as_deref(), curr.resets_at.as_deref()) {
         return false;
     }
     curr.used_percent + 1.0 >= prev.used_percent
@@ -487,7 +545,7 @@ pub fn build_intervals_with_tools(
             anchor = Some(sample);
             continue;
         }
-        let reset_changed = prev.2 != sample.2;
+        let reset_changed = prev.1 > 0.05 && resets_differ(prev.2, sample.2);
         if reset_changed || sample.1 < prev.1 {
             anchor = Some(sample);
             continue;
@@ -1318,5 +1376,140 @@ mod tests {
         );
         assert_eq!(custom_iv.len(), 1);
         assert!((custom_iv[0].total_tokens - 210_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn idle_rolling_resets_at_drift_does_not_inflate_reset_count() {
+        let samples = vec![
+            QuotaSample {
+                provider: "antigravity".into(),
+                window: "session".into(),
+                sampled_at: "2026-12-13T03:36:47Z".into(),
+                used_percent: 0.0,
+                resets_at: Some("2026-12-13T08:36:14Z".into()),
+                account_key: "antigravity:default".into(),
+                source: "auto".into(),
+                device: Some("local".into()),
+            },
+            QuotaSample {
+                provider: "antigravity".into(),
+                window: "session".into(),
+                sampled_at: "2026-12-13T03:42:47Z".into(),
+                used_percent: 0.0,
+                resets_at: Some("2026-12-13T08:41:16Z".into()),
+                account_key: "antigravity:default".into(),
+                source: "auto".into(),
+                device: Some("local".into()),
+            },
+            QuotaSample {
+                provider: "antigravity".into(),
+                window: "session".into(),
+                sampled_at: "2026-12-13T05:32:47Z".into(),
+                used_percent: 0.0,
+                resets_at: Some("2026-12-13T10:32:32Z".into()),
+                account_key: "antigravity:default".into(),
+                source: "auto".into(),
+                device: Some("local".into()),
+            },
+            QuotaSample {
+                provider: "antigravity".into(),
+                window: "session".into(),
+                sampled_at: "2026-12-13T05:38:47Z".into(),
+                used_percent: 1.2,
+                resets_at: Some("2026-12-13T10:33:16Z".into()),
+                account_key: "antigravity:default".into(),
+                source: "auto".into(),
+                device: Some("local".into()),
+            },
+            QuotaSample {
+                provider: "antigravity".into(),
+                window: "session".into(),
+                sampled_at: "2026-12-13T10:34:47Z".into(),
+                used_percent: 5.7,
+                resets_at: Some("2026-12-13T10:33:16Z".into()),
+                account_key: "antigravity:default".into(),
+                source: "auto".into(),
+                device: Some("local".into()),
+            },
+            QuotaSample {
+                provider: "antigravity".into(),
+                window: "session".into(),
+                sampled_at: "2026-12-13T10:36:47Z".into(),
+                used_percent: 0.0,
+                resets_at: Some("2026-12-13T15:33:16Z".into()),
+                account_key: "antigravity:default".into(),
+                source: "auto".into(),
+                device: Some("local".into()),
+            },
+            QuotaSample {
+                provider: "antigravity".into(),
+                window: "session".into(),
+                sampled_at: "2026-12-13T14:29:44Z".into(),
+                used_percent: 16.0,
+                resets_at: Some("2026-12-13T15:33:16Z".into()),
+                account_key: "antigravity:default".into(),
+                source: "auto".into(),
+                device: Some("local".into()),
+            },
+        ];
+        let res = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: "antigravity",
+                tool: "antigravity",
+                label: "Antigravity",
+                account_key: "antigravity:default",
+                window: "session",
+                from_ms: parse_iso_ms("2026-12-13T00:00:00Z"),
+                to_ms: parse_iso_ms("2026-12-13T15:00:00Z"),
+                attribution_supported: false,
+            },
+            &samples,
+            &[],
+        );
+        assert_eq!(res.reset_count, 1);
+        assert!(res.crossed_reset);
+        assert_eq!(res.delta_percent, Some(21.7));
+
+        // Offline gap: app stopped for 8h (>5h session cycle) with resets_at=None while active
+        let offline_samples = vec![
+            QuotaSample {
+                provider: "kimi".into(),
+                window: "session".into(),
+                sampled_at: "2026-12-13T02:00:00Z".into(),
+                used_percent: 12.0,
+                resets_at: None,
+                account_key: "kimi:default".into(),
+                source: "auto".into(),
+                device: Some("local".into()),
+            },
+            QuotaSample {
+                provider: "kimi".into(),
+                window: "session".into(),
+                sampled_at: "2026-12-13T10:00:00Z".into(),
+                used_percent: 18.0,
+                resets_at: None,
+                account_key: "kimi:default".into(),
+                source: "auto".into(),
+                device: Some("local".into()),
+            },
+        ];
+        let offline = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: "kimi",
+                tool: "kimi-code",
+                label: "Kimi",
+                account_key: "kimi:default",
+                window: "session",
+                from_ms: parse_iso_ms("2026-12-13T00:00:00Z"),
+                to_ms: parse_iso_ms("2026-12-13T12:00:00Z"),
+                attribution_supported: false,
+            },
+            &offline_samples,
+            &[],
+        );
+        assert_eq!(offline.sample_coverage, "partial");
+        assert_eq!(offline.reset_count, 1);
+        assert_eq!(offline.delta_percent, Some(18.0));
     }
 }

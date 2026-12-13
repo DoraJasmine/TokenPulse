@@ -712,6 +712,33 @@ impl PeerView {
         filter
     }
 
+    pub(super) fn session_counts(&self, filter: &Filter) -> (BTreeMap<Tool, u64>, bool) {
+        let mut seen: BTreeMap<Tool, std::collections::BTreeSet<(String, String)>> =
+            BTreeMap::new();
+        let mut complete = true;
+        for peer in self.selected() {
+            let filter = self.filter_for(filter, peer);
+            if filter.empty {
+                continue;
+            }
+            if peer.has_uncovered_daily_in_window(&filter) {
+                complete = false;
+            }
+            for row in peer.timed_rows(&filter, &self.secret) {
+                if let Some(sid) = row.record.session.as_deref().filter(|s| !s.is_empty()) {
+                    seen.entry(row.record.tool)
+                        .or_default()
+                        .insert((peer.device.clone(), sid.to_owned()));
+                }
+            }
+        }
+        let counts = seen
+            .into_iter()
+            .map(|(tool, set)| (tool, u64::try_from(set.len()).unwrap_or(0)))
+            .collect();
+        (counts, complete)
+    }
+
     pub(super) fn detail_records(
         &self,
         filter: &Filter,

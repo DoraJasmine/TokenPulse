@@ -114,8 +114,9 @@ export function OverviewPage({
 
   const activeDevices = useMemo(() => resolveActiveDevices(device, meta), [device, meta]);
   const multiDevice = activeDevices.length > 1 || activeDevices[0] !== "local";
-  const localSessions = activeDevices.includes("local") ? meta?.sessions : undefined;
-  const sessionLabel = multiDevice ? "本机会话" : "会话";
+  const rangeSessions = data?.sessions;
+  const sessionLabel =
+    rangeSessions?.includesPeers || !multiDevice ? "会话" : "本机会话";
   const effectiveTool = toolsSel.length > 0 ? toolsSel.join(",") : undefined;
   const customFrom = range === "custom" ? queryScope.customFrom ?? undefined : undefined;
   const customTo =
@@ -196,12 +197,12 @@ export function OverviewPage({
   const cellPad = dense ? "py-1.5" : "py-2.5";
   const cacheRate = computeCacheHitRate(totals);
   const sessionTotal = useMemo(() => {
-    if (!localSessions) return 0;
+    if (!rangeSessions) return 0;
     if (toolsSel.length > 0) {
-      return toolsSel.reduce((sum, id) => sum + (localSessions.byTool[id] ?? 0), 0);
+      return toolsSel.reduce((sum, id) => sum + (rangeSessions.byTool[id] ?? 0), 0);
     }
-    return localSessions.total;
-  }, [localSessions, toolsSel]);
+    return rangeSessions.total;
+  }, [rangeSessions, toolsSel]);
 
   const sortedTools = useMemo(() => {
     const rows = [...(data?.tools ?? [])];
@@ -460,7 +461,7 @@ export function OverviewPage({
                   const rowVal = metric === "cost" ? row.costCny : row.totalTokens;
                   const ratio = heroTotalVal > 0 ? rowVal / heroTotalVal : 0;
                   const active = toolsSel.length === 1 && toolsSel[0] === row.tool;
-                  const toolSessions = localSessions?.byTool?.[row.tool] ?? 0;
+                  const toolSessions = rangeSessions?.byTool?.[row.tool] ?? 0;
                   return (
                     <button
                       key={row.tool}

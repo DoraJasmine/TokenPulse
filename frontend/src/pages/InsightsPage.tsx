@@ -229,8 +229,9 @@ export function InsightsPage({
 
   const activeDevices = useMemo(() => resolveActiveDevices(device, meta), [device, meta]);
   const multiDevice = activeDevices.length > 1 || activeDevices[0] !== "local";
-  const localSessions = activeDevices.includes("local") ? meta?.sessions : undefined;
-  const sessionLabel = multiDevice ? "本机会话" : "会话";
+  const rangeSessions = data?.sessions;
+  const sessionLabel =
+    rangeSessions?.includesPeers || !multiDevice ? "会话" : "本机会话";
   const effectiveTool = toolsSel.length > 0 ? toolsSel.join(",") : undefined;
   const wsParam = workspacesSel.length > 0 ? workspacesSel.join(",") : undefined;
   const modelParam = modelsSel.length > 0 ? modelsSel.join(",") : undefined;
@@ -479,12 +480,12 @@ export function InsightsPage({
 
   const totalTokens = data?.totals.totalTokens ?? 0;
   const totalSessions = useMemo(() => {
-    if (!localSessions) return 0;
+    if (!rangeSessions) return 0;
     if (toolsSel.length > 0) {
-      return toolsSel.reduce((sum, id) => sum + (localSessions.byTool[id] ?? 0), 0);
+      return toolsSel.reduce((sum, id) => sum + (rangeSessions.byTool[id] ?? 0), 0);
     }
-    return localSessions.total;
-  }, [localSessions, toolsSel]);
+    return rangeSessions.total;
+  }, [rangeSessions, toolsSel]);
 
   // Adaptive trend chart directly from backend `data.trend` (1h / 2h / 3h / 1d for both tools & models)
   const trendBundle = useMemo(() => {
@@ -934,7 +935,7 @@ export function InsightsPage({
                 </span>
               </div>
               <div className="mt-1 text-xs text-muted-foreground num">
-                {localSessions ? `${fmtInt(totalSessions)} ${sessionLabel} · ` : ""}
+                {rangeSessions && totalSessions > 0 ? `${fmtInt(totalSessions)} ${sessionLabel} · ` : ""}
                 {fmtInt(data?.totals.requests ?? 0)} 请求 · 缓存命中{" "}
                 {fmtPct(data ? computeCacheHitRate(data.totals) : 0)}
               </div>
@@ -949,7 +950,7 @@ export function InsightsPage({
                       >
                         {col.map((row) => {
                           const share = totalTokens > 0 ? row.totalTokens / totalTokens : 0;
-                          const toolSessions = localSessions?.byTool?.[row.tool] ?? 0;
+                          const toolSessions = rangeSessions?.byTool?.[row.tool] ?? 0;
                           const caption = `占 ${fmtPct(share)} · ${fmtMoney(row.costCny, currency, fxRate)} · 缓存 ${fmtPct(computeCacheHitRate(row))}`;
                           return (
                             <div
@@ -1073,19 +1074,33 @@ export function InsightsPage({
                           ? "bg-primary"
                           : "bg-muted-foreground/30";
                     const metaTags: string[] = [];
-                    if (item.crossedReset && item.resetCount > 0) {
-                      metaTags.push(`跨重置 ×${item.resetCount}`);
-                    } else if (item.sampleCoverage === "partial") {
-                      metaTags.push("部分采样覆盖");
+                    if (item.status === "no_samples") {
+                      metaTags.push("未运行 / 无采样");
+                    } else {
+                      if (item.crossedReset && item.resetCount > 0) {
+                        metaTags.push(`跨重置 ×${item.resetCount}`);
+                      }
+                      if (item.sampleCoverage === "partial") {
+                        metaTags.push("含离线空白");
+                      }
+                      if (item.sampleCount > 0) {
+                        metaTags.push(`${item.sampleCount} 次采样`);
+                      }
                     }
-                    if (item.sampleCount > 0) {
-                      metaTags.push(`${item.sampleCount} 次采样`);
-                    }
+                    const cardTitle =
+                      item.status === "no_samples"
+                        ? "所选区间内软件未运行或未采集到额度采样点"
+                        : item.status === "insufficient"
+                          ? "所选区间内仅有 1 次采样，暂无法计算消耗差值"
+                          : item.sampleCoverage === "partial"
+                            ? "所选区间内存在软件未运行空白或跨窗口重置，当前数值为已观测到的消耗下限"
+                            : "所选区间内全程连续采样观测";
                     return (
                       <button
                         key={`${item.accountKey}:${item.window}`}
                         type="button"
                         onClick={onOpenQuota}
+                        title={cardTitle}
                         className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border/70 bg-secondary/25 px-3 py-2.5 text-left transition-colors hover:border-primary/45 hover:bg-secondary/45"
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -1096,7 +1111,11 @@ export function InsightsPage({
                             </span>
                           </span>
                           <span className="num shrink-0 text-xs font-semibold text-foreground">
-                            {pct != null ? `${pct.toFixed(1)}%` : "采样不足"}
+                            {pct != null
+                              ? `${pct.toFixed(1)}%`
+                              : item.status === "no_samples"
+                                ? "无采样"
+                                : "采样不足"}
                           </span>
                         </div>
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">

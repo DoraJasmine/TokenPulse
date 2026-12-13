@@ -1868,11 +1868,17 @@ RestartSec=3
 WantedBy=default.target
 EOF
   systemctl --user daemon-reload
+  systemctl --user stop tokenpulse-web.service >/dev/null 2>&1 || true
+  "$BIN" stop >/dev/null 2>&1 || true
+  pkill -f 'tokenpulse web' >/dev/null 2>&1 || true
+  sleep 0.5
   systemctl --user enable tokenpulse-web.service >/dev/null 2>&1 || true
   systemctl --user restart tokenpulse-web.service
   MODE="systemd"
 else
   "$BIN" stop >/dev/null 2>&1 || true
+  pkill -f 'tokenpulse web' >/dev/null 2>&1 || true
+  sleep 0.4
   "$BIN" web --port {web_port} --no-open -d >/dev/null
   MODE="daemon"
 fi
@@ -2364,9 +2370,9 @@ async fn execute_wsl_upgrade_job(
     // Step 4: Restart WSL service
     tracker.set_step("start_service", "running", "正在重启 WSL 后台服务…");
     let restart_script = if has_systemd {
-        "if systemctl --user list-unit-files tokenpulse-web.service 2>/dev/null | grep -q tokenpulse-web; then systemctl --user restart tokenpulse-web.service; else pkill -f 'tokenpulse web' >/dev/null 2>&1 || true; sleep 0.4; nohup \"$HOME/.local/bin/tokenpulse\" web -d --no-open >/dev/null 2>&1 </dev/null & fi"
+        "if systemctl --user list-unit-files tokenpulse-web.service 2>/dev/null | grep -q tokenpulse-web; then systemctl --user stop tokenpulse-web.service >/dev/null 2>&1 || true; \"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; pkill -f 'tokenpulse web' >/dev/null 2>&1 || true; sleep 0.5; systemctl --user restart tokenpulse-web.service; else \"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; pkill -f 'tokenpulse web' >/dev/null 2>&1 || true; sleep 0.4; nohup \"$HOME/.local/bin/tokenpulse\" web -d --no-open >/dev/null 2>&1 </dev/null & fi"
     } else {
-        "pkill -f 'tokenpulse web' >/dev/null 2>&1 || true; sleep 0.4; nohup \"$HOME/.local/bin/tokenpulse\" web -d --no-open >/dev/null 2>&1 </dev/null &"
+        "\"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; pkill -f 'tokenpulse web' >/dev/null 2>&1 || true; sleep 0.4; nohup \"$HOME/.local/bin/tokenpulse\" web -d --no-open >/dev/null 2>&1 </dev/null &"
     };
     let (code, _out, stderr) =
         match run_wsl_sh(&distro, restart_script, None, SSH_CMD_TIMEOUT).await {

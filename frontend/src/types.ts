@@ -133,6 +133,11 @@ export interface UsageQueryResponse {
   peerHourlyLimited?: boolean;
   coverage?: UsageCoverage;
   trend?: TrendBundle;
+  sessions?: {
+    total: number;
+    byTool: Record<string, number>;
+    includesPeers?: boolean;
+  };
   toolEvents?: {
     total: number;
     byName: ToolEventCount[];
