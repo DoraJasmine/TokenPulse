@@ -9,7 +9,9 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+use anyhow::Context;
+use anyhow::Result;
 #[cfg(target_os = "linux")]
 use anyhow::{anyhow, bail};
 use axum::Json;
@@ -551,6 +553,10 @@ pub(crate) async fn update_start_post(State(state): State<Arc<AppState>>) -> Res
 async fn run_update_job(
     updater: Arc<UpdateManager>,
     data_dir: PathBuf,
+    #[cfg_attr(
+        not(any(target_os = "windows", target_os = "linux")),
+        allow(unused_variables)
+    )]
     shutdown: CancellationToken,
 ) {
     let current = env!("CARGO_PKG_VERSION");
