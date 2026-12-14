@@ -26,7 +26,7 @@ use super::usage_paths::{Settings, env_path, probe_wsl_distros};
 use super::usage_query::{InvalidQuery, LocalUsage, SessionPreviewQuery, SessionQuery, UsageQuery};
 use super::watcher;
 
-const POLLED_TOOL_INTERVAL: Duration = Duration::from_secs(30);
+const POLLED_TOOL_INTERVAL: Duration = Duration::from_secs(10);
 
 pub(super) enum WorkerCommand {
     Refresh,
@@ -256,6 +256,26 @@ impl UsageState {
 
     pub fn command_sender(&self) -> Option<async_mpsc::UnboundedSender<WorkerCommand>> {
         self.cmd_tx.clone()
+    }
+
+    /// Trigger an immediate incremental usage scan and wait briefly for it to complete.
+    pub async fn trigger_refresh_and_wait(&self, timeout: Duration) {
+        let Some(tx) = self.cmd_tx.as_ref() else {
+            return;
+        };
+        let mut rx = self.status.subscribe();
+        let before = rx.borrow().scanned_at.clone();
+        if tx.send(WorkerCommand::Refresh).is_err() {
+            return;
+        }
+        let _ = tokio::time::timeout(timeout, async {
+            while rx.changed().await.is_ok() {
+                if rx.borrow().scanned_at != before {
+                    break;
+                }
+            }
+        })
+        .await;
     }
 
     pub fn snapshot(&self) -> SettingsSnapshot {

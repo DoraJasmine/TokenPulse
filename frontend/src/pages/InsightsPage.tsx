@@ -152,6 +152,7 @@ export function InsightsPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [syncingNow, setSyncingNow] = useState(false);
+  const [manualSyncNonce, setManualSyncNonce] = useState(0);
   const [quotaConsumption, setQuotaConsumption] = useState<QuotaConsumptionItem[]>([]);
 
   useEffect(() => {
@@ -283,7 +284,7 @@ export function InsightsPage({
         }
       });
     return () => controller.abort();
-  }, [mainFilter, revision]);
+  }, [mainFilter, revision, manualSyncNonce]);
 
   // Read-only interval quota consumption (local account/window observations)
   useEffect(() => {
@@ -671,13 +672,26 @@ export function InsightsPage({
             disabled={syncingNow}
             onClick={() => {
               setSyncingNow(true);
-              fetchJson("/api/sync", { method: "POST" })
-                .catch((err: unknown) => {
+              setError(null);
+              void (async () => {
+                try {
+                  const remoteRes = await fetchJson<{ peers?: unknown[] }>(
+                    "/api/remote-node/sync-summaries",
+                    { method: "POST" },
+                  );
+                  const hasRemotePeers = (remoteRes?.peers?.length ?? 0) > 0;
+                  if (!hasRemotePeers) {
+                    await fetchJson("/api/sync", { method: "POST" });
+                  } else {
+                    await fetchJson("/api/sync", { method: "POST" }).catch(() => null);
+                  }
+                  setManualSyncNonce((n) => n + 1);
+                } catch (err: unknown) {
                   setError(err instanceof Error ? `触发同步失败：${err.message}` : "触发同步失败");
-                })
-                .finally(() => {
-                  window.setTimeout(() => setSyncingNow(false), 1200);
-                });
+                } finally {
+                  window.setTimeout(() => setSyncingNow(false), 600);
+                }
+              })();
             }}
             className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
           >
@@ -1281,7 +1295,7 @@ export function InsightsPage({
         meta={meta}
         currency={currency}
         fxRate={fxRate}
-        revision={revision}
+        revision={`${revision}:${manualSyncNonce}`}
         filter={tableFilter}
         tools={activeTableTools}
         models={activeTableModels}

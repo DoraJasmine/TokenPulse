@@ -48,7 +48,7 @@ const PROXY_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_PROXY_BYTES: usize = 8 * 1024 * 1024;
 const SUMMARY_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_SUMMARY_BYTES: usize = 32 * 1024 * 1024;
-const SUMMARY_POLL_INTERVAL: Duration = Duration::from_secs(60);
+const SUMMARY_POLL_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug)]
 struct PeerSummarySyncState {
@@ -606,7 +606,26 @@ async fn remote_health() -> impl IntoResponse {
     }))
 }
 
-async fn remote_summary(State(state): State<Arc<RemoteAppState>>) -> Response {
+#[derive(Default, Deserialize)]
+struct RemoteSummaryQuery {
+    #[serde(default)]
+    refresh: Option<String>,
+}
+
+async fn remote_summary(
+    State(state): State<Arc<RemoteAppState>>,
+    Query(params): Query<RemoteSummaryQuery>,
+) -> Response {
+    let want_refresh = params
+        .refresh
+        .as_deref()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    if want_refresh {
+        state
+            .usage
+            .trigger_refresh_and_wait(Duration::from_secs(3))
+            .await;
+    }
     let usage = state.usage.clone();
     let data_dir = state.data_dir.clone();
     match tokio::task::spawn_blocking(move || {
@@ -950,7 +969,10 @@ pub async fn sync_summaries_post(
     if let Some(device) = device {
         let _ = state.remote_node.sync_peer_summary_by_name(&device).await;
     } else {
-        state.remote_node.sync_all_peer_summaries().await;
+        let ((), _) = tokio::join!(
+            state.usage.trigger_refresh_and_wait(Duration::from_secs(2)),
+            state.remote_node.sync_all_peer_summaries_with_refresh(true),
+        );
     }
     Json(state.remote_node.status_json()).into_response()
 }
@@ -1285,8 +1307,13 @@ impl RemoteNodeService {
     async fn fetch_peer_summary_bytes(
         base: &str,
         token: &str,
+        force_refresh: bool,
     ) -> Result<Vec<u8>, (&'static str, String)> {
-        let target = format!("{base}/api/remote/summary");
+        let target = if force_refresh {
+            format!("{base}/api/remote/summary?refresh=1")
+        } else {
+            format!("{base}/api/remote/summary")
+        };
         let is_loopback =
             target.starts_with("http://127.0.0.1") || target.starts_with("http://localhost");
         let mut builder = reqwest::Client::builder()
@@ -1363,7 +1390,7 @@ impl RemoteNodeService {
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn pull_peer_summary(&self, peer: &SessionPeerEntry) -> bool {
+    async fn pull_peer_summary(&self, peer: &SessionPeerEntry, force_refresh: bool) -> bool {
         let device = peer.device.trim();
         if device.is_empty()
             || device.eq_ignore_ascii_case("local")
@@ -1391,7 +1418,7 @@ impl RemoteNodeService {
         };
         let ((health_ok, health_ver), summary_res) = tokio::join!(
             Self::fetch_peer_health_version(&base, &peer.token),
-            Self::fetch_peer_summary_bytes(&base, &peer.token),
+            Self::fetch_peer_summary_bytes(&base, &peer.token, force_refresh),
         );
         let base_state = PeerSummarySyncState {
             remote_version: if health_ok {
@@ -1479,7 +1506,7 @@ impl RemoteNodeService {
             .into_iter()
             .find(|p| p.device == device.trim())
             .ok_or_else(|| "peer_not_configured".to_owned())?;
-        let changed = self.pull_peer_summary(&peer).await;
+        let changed = self.pull_peer_summary(&peer, true).await;
         if changed {
             self.usage.sync_updated();
         }
@@ -1487,6 +1514,10 @@ impl RemoteNodeService {
     }
 
     pub(crate) async fn sync_all_peer_summaries(&self) -> bool {
+        self.sync_all_peer_summaries_with_refresh(false).await
+    }
+
+    pub(crate) async fn sync_all_peer_summaries_with_refresh(&self, force_refresh: bool) -> bool {
         if self.usage.is_legacy() {
             return false;
         }
@@ -1496,9 +1527,12 @@ impl RemoteNodeService {
         if peers.is_empty() {
             return false;
         }
-        let results =
-            futures_util::future::join_all(peers.iter().map(|peer| self.pull_peer_summary(peer)))
-                .await;
+        let results = futures_util::future::join_all(
+            peers
+                .iter()
+                .map(|peer| self.pull_peer_summary(peer, force_refresh)),
+        )
+        .await;
         let any_changed = results.into_iter().any(|c| c);
         if any_changed {
             self.usage.sync_updated();

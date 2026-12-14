@@ -356,6 +356,46 @@
   }
 }
 
+/* Newly arrived request log row highlight: holds a warm amber tint briefly,
+   then smoothly fades back to the normal table row background. */
+@keyframes row-fresh-highlight-dark {
+  0% {
+    background-color: hsl(28 92% 54% / 0.18);
+    box-shadow: inset 2px 0 0 hsl(28 92% 58% / 0.65);
+  }
+  35% {
+    background-color: hsl(28 92% 54% / 0.12);
+    box-shadow: inset 2px 0 0 hsl(28 92% 58% / 0.4);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 2px 0 0 transparent;
+  }
+}
+
+@keyframes row-fresh-highlight-light {
+  0% {
+    background-color: hsl(25 95% 58% / 0.16);
+    box-shadow: inset 2px 0 0 hsl(25 90% 54% / 0.6);
+  }
+  35% {
+    background-color: hsl(25 95% 58% / 0.11);
+    box-shadow: inset 2px 0 0 hsl(25 90% 54% / 0.35);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 2px 0 0 transparent;
+  }
+}
+
+.row-fresh-highlight {
+  animation: row-fresh-highlight-dark 4.5s ease-out forwards;
+}
+
+:root.light .row-fresh-highlight {
+  animation: row-fresh-highlight-light 4.5s ease-out forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

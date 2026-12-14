@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Currency,
   ModelRow,
@@ -51,6 +51,20 @@ const PAGE_SIZE_OPTIONS = [
   { value: "100", label: "每页 100" },
 ];
 
+const FRESH_ROW_HIGHLIGHT_MS = 4600;
+
+// Persist per-scope seen baselines across page switches (e.g. Overview/Quota -> Insights)
+// so requests arriving while away from the Insights page still highlight once the user returns.
+const seenLogsByScope = new Map<string, { keys: Set<string>; minTime: number }>();
+
+function recordRowKey(r: PricedRequestRecord): string {
+  return `${r.device ?? "local"}|${r.tool}|${r.time}|${r.nativeId ?? ""}|${r.totalTokens}`;
+}
+
+function isWindowForeground(): boolean {
+  return typeof document !== "undefined" && !document.hidden && document.hasFocus();
+}
+
 export function InsightTables({
   meta,
   currency,
@@ -83,6 +97,69 @@ export function InsightTables({
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
   const [selectedRecord, setSelectedRecord] = useState<PricedRequestRecord | null>(null);
+  const [freshRowKeys, setFreshRowKeys] = useState<Set<string>>(() => new Set());
+  const pendingFreshKeysRef = useRef<Set<string>>(new Set());
+  const freshTimersRef = useRef<Map<string, number>>(new Map());
+  const visibleRowsKeySetRef = useRef<Set<string>>(new Set());
+  const tabRef = useRef<TableTab>(tab);
+  tabRef.current = tab;
+
+  const triggerHighlightForKeys = useCallback((keys: Iterable<string>) => {
+    const toPlay: string[] = [];
+    for (const key of keys) {
+      if (visibleRowsKeySetRef.current.has(key)) {
+        toPlay.push(key);
+      }
+    }
+    if (toPlay.length === 0) return;
+    setFreshRowKeys((current) => {
+      const next = new Set(current);
+      for (const key of toPlay) next.add(key);
+      return next;
+    });
+    for (const key of toPlay) {
+      const existingTimer = freshTimersRef.current.get(key);
+      if (existingTimer != null) window.clearTimeout(existingTimer);
+      const timer = window.setTimeout(() => {
+        freshTimersRef.current.delete(key);
+        setFreshRowKeys((current) => {
+          if (!current.has(key)) return current;
+          const next = new Set(current);
+          next.delete(key);
+          return next;
+        });
+      }, FRESH_ROW_HIGHLIGHT_MS);
+      freshTimersRef.current.set(key, timer);
+    }
+  }, []);
+
+  const flushPendingHighlights = useCallback(() => {
+    if (tab !== "logs" || !isWindowForeground()) return;
+    if (pendingFreshKeysRef.current.size === 0) return;
+    const queued = [...pendingFreshKeysRef.current];
+    pendingFreshKeysRef.current.clear();
+    triggerHighlightForKeys(queued);
+  }, [tab, triggerHighlightForKeys]);
+
+  useEffect(() => {
+    const timers = freshTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+
+  // Only start fade-out animations when the window becomes visible & focused on the Insights logs tab.
+  useEffect(() => {
+    flushPendingHighlights();
+    const onWake = () => flushPendingHighlights();
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
+  }, [flushPendingHighlights]);
 
   useEffect(() => {
     if (focusLogsSignal > 0) setTab("logs");
@@ -103,14 +180,69 @@ export function InsightTables({
 
   useEffect(() => {
     const controller = new AbortController();
+    const scope = `${filterKey}|${limit}|${currentAfter ?? ""}`;
     setLogsLoading(true);
     setLogsError(null);
     fetchUsageRecords(filter, { limit, after: currentAfter, signal: controller.signal })
       .then((res) => {
-        if (!controller.signal.aborted) {
-          setRecordsPage(res);
-          setLogsLoading(false);
+        if (controller.signal.aborted) return;
+        const incoming = res.rows ?? [];
+        const incomingKeys = incoming.map(recordRowKey);
+        visibleRowsKeySetRef.current = new Set(incomingKeys);
+        const minIncomingTime = incoming.reduce(
+          (min, item) => (item.time < min ? item.time : min),
+          Number.POSITIVE_INFINITY,
+        );
+        const prev = seenLogsByScope.get(scope);
+        if (!prev) {
+          // First load for this filter/page in this app session: record baseline without flashing.
+          for (const timer of freshTimersRef.current.values()) window.clearTimeout(timer);
+          freshTimersRef.current.clear();
+          pendingFreshKeysRef.current.clear();
+          setFreshRowKeys(new Set());
+          if (seenLogsByScope.size >= 24) {
+            const oldestKey = seenLogsByScope.keys().next().value;
+            if (oldestKey !== undefined) seenLogsByScope.delete(oldestKey);
+          }
+          seenLogsByScope.set(scope, {
+            keys: new Set(incomingKeys),
+            minTime: Number.isFinite(minIncomingTime) ? minIncomingTime : 0,
+          });
+        } else if (!currentAfter && incoming.length > 0) {
+          // Live update or return to Insights page 1: detect newly arrived requests.
+          const newlyAdded: string[] = [];
+          for (let idx = 0; idx < incoming.length; idx++) {
+            const key = incomingKeys[idx];
+            if (!prev.keys.has(key) && (prev.keys.size === 0 || incoming[idx].time >= prev.minTime)) {
+              newlyAdded.push(key);
+            }
+          }
+          const nextSeen = new Set(prev.keys);
+          for (const key of incomingKeys) nextSeen.add(key);
+          if (nextSeen.size > 400) {
+            seenLogsByScope.set(scope, {
+              keys: new Set(incomingKeys),
+              minTime: Number.isFinite(minIncomingTime) ? minIncomingTime : prev.minTime,
+            });
+          } else {
+            seenLogsByScope.set(scope, {
+              keys: nextSeen,
+              minTime: Number.isFinite(minIncomingTime)
+                ? Math.min(prev.minTime, minIncomingTime)
+                : prev.minTime,
+            });
+          }
+          if (newlyAdded.length > 0) {
+            if (tabRef.current === "logs" && isWindowForeground()) {
+              triggerHighlightForKeys(newlyAdded);
+            } else {
+              // Hold until the user focuses TokenPulse and views Insights -> 请求日志.
+              for (const key of newlyAdded) pendingFreshKeysRef.current.add(key);
+            }
+          }
         }
+        setRecordsPage(res);
+        setLogsLoading(false);
       })
       .catch((err: unknown) => {
         if (!controller.signal.aborted) {
@@ -119,7 +251,7 @@ export function InsightTables({
         }
       });
     return () => controller.abort();
-  }, [filterKey, limit, currentAfter, revision]);
+  }, [filterKey, limit, currentAfter, revision, triggerHighlightForKeys]);
 
   const toolLabelMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -315,11 +447,13 @@ export function InsightTables({
                           : null;
                     const speed =
                       r.output > 0 && durSec != null && durSec > 0 ? r.output / durSec : null;
+                    const rowKey = recordRowKey(r);
+                    const isFresh = freshRowKeys.has(rowKey);
                     return (
                       <tr
                         key={`${r.device ?? "local"}-${r.tool}-${r.time}-${r.nativeId ?? i}`}
                         onClick={() => setSelectedRecord(r)}
-                        className="cursor-pointer transition-colors hover:bg-secondary/45"
+                        className={`cursor-pointer transition-colors hover:bg-secondary/45${isFresh ? " row-fresh-highlight" : ""}`}
                         title="点击查看该条请求的完整拆解与元数据"
                       >
                         <td className={`whitespace-nowrap pl-4 pr-3 text-muted-foreground num ${cellPad}`}>

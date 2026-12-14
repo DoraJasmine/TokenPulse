@@ -560,10 +560,14 @@ fn omp_home(
 }
 
 fn add_antigravity(out: &mut Vec<PathBuf>, gemini: &Path, home: &Path) {
-    out.extend([gemini.join("antigravity"), gemini.join("antigravity-cli")]);
-    out.extend(child_directories(&home.join(".orca/agy-sessions")));
+    out.extend([
+        gemini.join("antigravity"),
+        gemini.join("antigravity-cli"),
+        home.join(".orca/agy-sessions"),
+    ]);
 }
 
+#[cfg(windows)]
 fn child_directories(parent: &Path) -> Vec<PathBuf> {
     let Ok(entries) = parent.read_dir() else {
         return Vec::new();

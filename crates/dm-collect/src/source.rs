@@ -327,7 +327,7 @@ impl Source {
                     }
                 }
                 Layout::Conversations => {
-                    if let Some(primary) = classify_conversation_path(home, path) {
+                    if let Some(primary) = classify_conversation_root_path(home, path) {
                         return DirtyPath::File(primary, priority);
                     }
                 }
@@ -384,14 +384,24 @@ impl Source {
                     continue;
                 }
                 Layout::Conversations => {
-                    let summary = home.join("conversation_summaries.db");
-                    if path_exists_accessible(&summary)? {
-                        let stamp = self.stamp(locations, &summary, priority)?;
-                        files.insert(summary, DiscoveredFile::current(stamp));
-                        found_root = true;
+                    for conv_home in expand_conversation_homes(home) {
+                        let summary = conv_home.join("conversation_summaries.db");
+                        if path_exists_accessible(&summary)? {
+                            let stamp = self.stamp(locations, &summary, priority)?;
+                            files.insert(summary, DiscoveredFile::current(stamp));
+                            found_root = true;
+                        }
+                        found_root |= walk_antigravity_brain(&conv_home, priority, &mut files)?;
+                        found_root |= self.walk(
+                            locations,
+                            &conv_home.join("conversations"),
+                            1,
+                            db_name,
+                            priority,
+                            &mut files,
+                        )?;
                     }
-                    found_root |= walk_antigravity_brain(home, priority, &mut files)?;
-                    (home.join("conversations"), 1, db_name as fn(&str) -> bool)
+                    continue;
                 }
                 Layout::Grok => (
                     home.join("agent-host/sessions"),
@@ -655,6 +665,38 @@ fn shm(path: &Path) -> PathBuf {
     path.into()
 }
 
+fn is_agy_sessions_container(home: &Path) -> bool {
+    home.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("agy-sessions"))
+}
+
+fn expand_conversation_homes(home: &Path) -> Vec<PathBuf> {
+    if !is_agy_sessions_container(home) {
+        return vec![home.to_path_buf()];
+    }
+    let Ok(entries) = fs::read_dir(home) else {
+        return Vec::new();
+    };
+    let mut homes: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect();
+    homes.sort_unstable();
+    homes
+}
+
+fn classify_conversation_root_path(home: &Path, path: &Path) -> Option<PathBuf> {
+    if is_agy_sessions_container(home) {
+        let rel = path.strip_prefix(home).ok()?;
+        let child = rel.components().next()?;
+        let conv_home = home.join(child.as_os_str());
+        return classify_conversation_path(&conv_home, path);
+    }
+    classify_conversation_path(home, path)
+}
+
 fn classify_conversation_path(home: &Path, path: &Path) -> Option<PathBuf> {
     let summary = home.join("conversation_summaries.db");
     if path == summary || path == wal(&summary) || path == shm(&summary) {
@@ -825,5 +867,33 @@ mod tests {
         );
         assert_eq!(locations.device_for_path(&local_file), None);
         assert_eq!(locations.device_for_path(&cache), None);
+    }
+
+    #[test]
+    fn dynamically_discovers_new_orca_agy_sessions_subdirectories() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let agy_sessions = temp.path().join(".orca").join("agy-sessions");
+        let source = SOURCES
+            .iter()
+            .find(|s| s.tool == Tool::Antigravity)
+            .expect("antigravity source");
+        let locations = Locations::new(agy_sessions.clone());
+
+        // Before Orca creates any session directories, discovery returns SourceUnavailable cleanly.
+        assert!(source.discover(&locations).is_err());
+
+        // Orca creates a brand-new session hash directory AFTER startup.
+        let session_dir = agy_sessions.join("f0de578267cfc8c5d0ead2c2696a7bf0");
+        let conv_db = session_dir.join("conversations").join("chat-1.db");
+        fs::create_dir_all(conv_db.parent().unwrap())?;
+        fs::write(&conv_db, b"")?;
+
+        let discovered = source.discover(&locations)?;
+        assert!(discovered.contains_key(&conv_db));
+        assert!(matches!(
+            source.classify_dirty_path(&locations, &wal(&conv_db)),
+            DirtyPath::File(ref p, 0) if p == &conv_db
+        ));
+        Ok(())
     }
 }

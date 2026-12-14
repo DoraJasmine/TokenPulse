@@ -69,20 +69,80 @@ Function .onInit
 done:
 FunctionEnd
 
-!macro StopRunningTokenPulse
+!macro StopRunningTokenPulse ID
   DetailPrint "正在检查并停止运行中的 TokenPulse 进程..."
-  ; Stop desktop app and CLI background server WITHOUT `/T` so an outer in-app updater script
-  ; spawned by the exiting desktop process is never killed as part of the process tree.
-  nsExec::ExecToStack 'taskkill.exe /F /IM TokenPulse.exe'
+  InitPluginsDir
+  ; Write a clean helper script into $PLUGINSDIR (auto-removed on exit) to avoid NSIS/PowerShell quoting issues.
+  FileOpen $9 "$PLUGINSDIR\stop-tokenpulse.ps1" w
+  FileWrite $9 '$$instDir = "$INSTDIR"$\r$\n'
+  FileWrite $9 '$$targets = @((Join-Path $$instDir "bin\TokenPulse.exe"), (Join-Path $$instDir "bin\tokenpulse-cli.exe"))$\r$\n'
+  FileWrite $9 'function Stop-TpProcesses {$\r$\n'
+  FileWrite $9 '  $$tp = @(Get-Process -Name "TokenPulse","tokenpulse-cli" -ErrorAction SilentlyContinue)$\r$\n'
+  FileWrite $9 '  if ($$tp.Count -gt 0) {$\r$\n'
+  FileWrite $9 '    $$tpPids = @($$tp | ForEach-Object { $$_.Id })$\r$\n'
+  FileWrite $9 '    try {$\r$\n'
+  FileWrite $9 '      Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $$_.Name -eq "ssh.exe" -and $$tpPids -contains $$_.ParentProcessId } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }$\r$\n'
+  FileWrite $9 '    } catch {}$\r$\n'
+  FileWrite $9 '    $$tp | ForEach-Object { try { $$_.CloseMainWindow() | Out-Null } catch {} }$\r$\n'
+  FileWrite $9 '    Start-Sleep -Milliseconds 350$\r$\n'
+  FileWrite $9 '    Get-Process -Name "TokenPulse","tokenpulse-cli" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue$\r$\n'
+  FileWrite $9 '  }$\r$\n'
+  FileWrite $9 '}$\r$\n'
+  FileWrite $9 'Stop-TpProcesses$\r$\n'
+  FileWrite $9 'for ($$i = 0; $$i -lt 40; $$i++) {$\r$\n'
+  FileWrite $9 '  $$procs = @(Get-Process -Name "TokenPulse","tokenpulse-cli" -ErrorAction SilentlyContinue)$\r$\n'
+  FileWrite $9 '  if ($$procs.Count -gt 0) { Stop-TpProcesses; Start-Sleep -Milliseconds 200; continue }$\r$\n'
+  FileWrite $9 '  $$locked = $$false$\r$\n'
+  FileWrite $9 '  foreach ($$t in $$targets) {$\r$\n'
+  FileWrite $9 '    if (Test-Path -LiteralPath $$t) {$\r$\n'
+  FileWrite $9 '      try { $$fs = [System.IO.File]::Open($$t, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None); $$fs.Close() } catch { $$locked = $$true; break }$\r$\n'
+  FileWrite $9 '    }$\r$\n'
+  FileWrite $9 '  }$\r$\n'
+  FileWrite $9 '  if (-not $$locked) { break }$\r$\n'
+  FileWrite $9 '  Start-Sleep -Milliseconds 200$\r$\n'
+  FileWrite $9 '}$\r$\n'
+  FileClose $9
+
+  ; Run helper script FIRST so child ssh.exe tunnels are matched by parent PID before TokenPulse exits,
+  ; then issue explicit full-path taskkill as belt-and-suspenders (NO `/T` so an outer updater script is never killed).
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-tokenpulse.ps1"'
   Pop $0
   Pop $1
-  nsExec::ExecToStack 'taskkill.exe /F /IM tokenpulse-cli.exe'
+  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM TokenPulse.exe'
   Pop $0
   Pop $1
-  ; Wait until processes exit and target binaries are unlocked before overwriting/deleting
-  nsExec::ExecToStack 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$targets = @(\"$INSTDIR\bin\TokenPulse.exe\", \"$INSTDIR\bin\tokenpulse-cli.exe\"); for ($$i = 0; $$i -lt 40; $$i++) { $$procs = Get-Process -Name \"TokenPulse\",\"tokenpulse-cli\" -ErrorAction SilentlyContinue; if ($$procs) { $$procs | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 200; continue }; $$locked = $$false; foreach ($$t in $$targets) { if (Test-Path -LiteralPath $$t) { try { $$fs = [System.IO.File]::Open($$t, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None); $$fs.Close() } catch { $$locked = $$true; break } } }; if (-not $$locked) { break }; Start-Sleep -Milliseconds 200 }"'
+  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM tokenpulse-cli.exe'
   Pop $0
   Pop $1
+
+  ; Clean up any leftover .old files from a previous rename-on-lock upgrade
+  Delete "$INSTDIR\bin\TokenPulse.exe.old"
+  Delete "$INSTDIR\bin\tokenpulse-cli.exe.old"
+
+  ; Rename-on-lock safety net: Windows allows renaming a locked EXE on the same volume so new files write cleanly.
+  IfFileExists "$INSTDIR\bin\TokenPulse.exe" 0 tp_skip_rename_${ID}
+    ClearErrors
+    FileOpen $8 "$INSTDIR\bin\TokenPulse.exe" a
+    IfErrors tp_do_rename_${ID} tp_unlocked_${ID}
+    tp_do_rename_${ID}:
+      Rename "$INSTDIR\bin\TokenPulse.exe" "$INSTDIR\bin\TokenPulse.exe.old"
+      Delete /REBOOTOK "$INSTDIR\bin\TokenPulse.exe.old"
+      Goto tp_skip_rename_${ID}
+    tp_unlocked_${ID}:
+      FileClose $8
+  tp_skip_rename_${ID}:
+
+  IfFileExists "$INSTDIR\bin\tokenpulse-cli.exe" 0 cli_skip_rename_${ID}
+    ClearErrors
+    FileOpen $8 "$INSTDIR\bin\tokenpulse-cli.exe" a
+    IfErrors cli_do_rename_${ID} cli_unlocked_${ID}
+    cli_do_rename_${ID}:
+      Rename "$INSTDIR\bin\tokenpulse-cli.exe" "$INSTDIR\bin\tokenpulse-cli.exe.old"
+      Delete /REBOOTOK "$INSTDIR\bin\tokenpulse-cli.exe.old"
+      Goto cli_skip_rename_${ID}
+    cli_unlocked_${ID}:
+      FileClose $8
+  cli_skip_rename_${ID}:
 !macroend
 
 Function .onInstSuccess
@@ -98,7 +158,7 @@ FunctionEnd
 
 Section "TokenPulse 核心程序（桌面端 + CLI）" SecCore
   SectionIn RO
-  !insertmacro StopRunningTokenPulse
+  !insertmacro StopRunningTokenPulse install
   SetOutPath "$INSTDIR\bin"
 
   File "${STAGE_DIR}\bin\TokenPulse.exe"
@@ -152,7 +212,7 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
-  !insertmacro StopRunningTokenPulse
+  !insertmacro StopRunningTokenPulse uninstall
 
   ; Remove shortcuts
   Delete "$DESKTOP\TokenPulse.lnk"
