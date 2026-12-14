@@ -128,7 +128,7 @@ pub struct KimiConfigView {
     pub provider_types: &'static [&'static str],
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpsertProviderPayload {
     pub id: String,

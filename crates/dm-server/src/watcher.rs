@@ -409,6 +409,7 @@ mod platform {
             unsafe {
                 ResetEvent(io_event.0);
             }
+            // SAFETY: Win32 requires a zero-initialized OVERLAPPED before assigning hEvent.
             let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
             overlapped.hEvent = io_event.0;
 
@@ -441,29 +442,26 @@ mod platform {
             let handles = [stop_event, io_event.0];
             // SAFETY: Both handles stay valid while this thread runs.
             let wait = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
-            if wait == WAIT_OBJECT_0 {
-                // Stop requested: cancel the pending overlapped read and wait for completion
-                // so the kernel never writes into `buffer` or `overlapped` after return.
-                // SAFETY: `dir.0` and `overlapped` are valid for the active request.
+            if wait != WAIT_OBJECT_0 + 1 {
+                // SAFETY: The request, directory and buffer stay live through the blocking drain.
                 unsafe {
                     CancelIoEx(dir.0, &raw const overlapped);
                     let mut transferred = 0_u32;
                     GetOverlappedResult(dir.0, &raw const overlapped, &raw mut transferred, 1);
                 }
-                break;
-            }
-            if wait != WAIT_OBJECT_0 + 1 {
-                let _ = tx.send(RawEvent::RootReset {
-                    tool,
-                    root: root.to_path_buf(),
-                });
+                if wait != WAIT_OBJECT_0 {
+                    let _ = tx.send(RawEvent::RootReset {
+                        tool,
+                        root: root.to_path_buf(),
+                    });
+                }
                 break;
             }
 
             let mut transferred = 0_u32;
-            // SAFETY: `io_event` has signaled completion for this `overlapped` request.
+            // SAFETY: The request and buffer stay live until this blocking completion returns.
             let ok = unsafe {
-                GetOverlappedResult(dir.0, &raw const overlapped, &raw mut transferred, 0)
+                GetOverlappedResult(dir.0, &raw const overlapped, &raw mut transferred, 1)
             };
             if ok == 0 {
                 // SAFETY: `GetLastError` reads the calling thread's error code.
@@ -491,8 +489,10 @@ mod platform {
                 continue;
             }
 
-            let bytes: &[u8] =
-                unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast(), transferred as usize) };
+            // SAFETY: Win32 completed the read into this allocation with byte count bounded by buffer_bytes.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), transferred as usize)
+            };
             parse_notify_buffer(tool, root, bytes, tx);
         }
     }

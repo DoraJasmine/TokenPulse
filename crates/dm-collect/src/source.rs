@@ -384,7 +384,7 @@ impl Source {
                     continue;
                 }
                 Layout::Conversations => {
-                    for conv_home in expand_conversation_homes(home) {
+                    for conv_home in expand_conversation_homes(home)? {
                         let summary = conv_home.join("conversation_summaries.db");
                         if path_exists_accessible(&summary)? {
                             let stamp = self.stamp(locations, &summary, priority)?;
@@ -435,7 +435,7 @@ impl Source {
     ) -> Result<bool> {
         let root_meta = match fs::metadata(root) {
             Ok(metadata) => metadata,
-            Err(error) if is_inaccessible(&error) => return Ok(false),
+            Err(error) if is_missing(&error) => return Ok(false),
             Err(error) => {
                 return Err(error).with_context(|| format!("stat {}", root.display()));
             }
@@ -447,18 +447,9 @@ impl Source {
         );
         let mut stack = vec![(root.to_path_buf(), 0usize)];
         while let Some((dir, current_depth)) = stack.pop() {
-            let entries = match fs::read_dir(&dir) {
-                Ok(entries) => entries,
-                Err(error) if is_inaccessible(&error) => {
-                    if dir == root {
-                        return Ok(false);
-                    }
-                    continue;
-                }
-                Err(error) => {
-                    return Err(error).with_context(|| format!("reading {}", dir.display()));
-                }
-            };
+            // A partial listing cannot prove that previously indexed files disappeared.
+            let entries =
+                fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?;
             for entry in entries {
                 let entry = entry?;
                 let file_type = entry.file_type()?;
@@ -659,7 +650,7 @@ pub(super) fn wal(path: &Path) -> PathBuf {
     path.into()
 }
 
-fn shm(path: &Path) -> PathBuf {
+pub(super) fn shm(path: &Path) -> PathBuf {
     let mut path = path.as_os_str().to_owned();
     path.push("-shm");
     path.into()
@@ -671,20 +662,24 @@ fn is_agy_sessions_container(home: &Path) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case("agy-sessions"))
 }
 
-fn expand_conversation_homes(home: &Path) -> Vec<PathBuf> {
+fn expand_conversation_homes(home: &Path) -> Result<Vec<PathBuf>> {
     if !is_agy_sessions_container(home) {
-        return vec![home.to_path_buf()];
+        return Ok(vec![home.to_path_buf()]);
     }
-    let Ok(entries) = fs::read_dir(home) else {
-        return Vec::new();
+    let entries = match fs::read_dir(home) {
+        Ok(entries) => entries,
+        Err(error) if is_missing(&error) => return Ok(Vec::new()),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", home.display())),
     };
-    let mut homes: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map(|entry| entry.path())
-        .collect();
+    let mut homes = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            homes.push(entry.path());
+        }
+    }
     homes.sort_unstable();
-    homes
+    Ok(homes)
 }
 
 fn classify_conversation_root_path(home: &Path, path: &Path) -> Option<PathBuf> {
@@ -735,29 +730,19 @@ fn strip_sqlite_sidecar(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn is_inaccessible(error: &io::Error) -> bool {
-    if matches!(
-        error.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory
-    ) {
-        return true;
-    }
+pub(super) fn is_missing(error: &io::Error) -> bool {
+    // A disconnected WSL/UNC share may also map to NotFound on Windows.
     #[cfg(windows)]
-    {
-        // ERROR_ACCESS_DENIED (5), ERROR_BAD_NETPATH (53),
-        // ERROR_BAD_NET_NAME (67), ERROR_NETWORK_UNREACHABLE (1231)
-        matches!(error.raw_os_error(), Some(5 | 53 | 67 | 1231))
+    if matches!(error.raw_os_error(), Some(53 | 67 | 1231)) {
+        return false;
     }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    error.kind() == io::ErrorKind::NotFound
 }
 
 fn path_exists_accessible(path: &Path) -> Result<bool> {
-    match path.try_exists() {
-        Ok(exists) => Ok(exists),
-        Err(error) if is_inaccessible(&error) => Ok(false),
+    match path.metadata() {
+        Ok(_) => Ok(true),
+        Err(error) if is_missing(&error) => Ok(false),
         Err(error) => Err(error).with_context(|| format!("checking {}", path.display())),
     }
 }
@@ -765,7 +750,7 @@ fn path_exists_accessible(path: &Path) -> Result<bool> {
 fn optional_stamp(path: &Path) -> Result<Option<FileStamp>> {
     match path.metadata() {
         Ok(metadata) => Ok(Some(FileStamp::from_metadata(&metadata)?)),
-        Err(err) if is_inaccessible(&err) => Ok(None),
+        Err(err) if is_missing(&err) => Ok(None),
         Err(err) => Err(err).with_context(|| format!("stat {}", path.display())),
     }
 }
@@ -816,7 +801,7 @@ fn walk_antigravity_brain(
     let brain_dir = home.join("brain");
     let entries = match std::fs::read_dir(&brain_dir) {
         Ok(entries) => entries,
-        Err(error) if is_inaccessible(&error) => return Ok(false),
+        Err(error) if is_missing(&error) => return Ok(false),
         Err(error) => {
             return Err(error).with_context(|| format!("reading {}", brain_dir.display()));
         }
@@ -839,7 +824,7 @@ fn walk_antigravity_brain(
                 );
             }
             Ok(_) => {}
-            Err(error) if is_inaccessible(&error) => {}
+            Err(error) if is_missing(&error) => {}
             Err(error) => return Err(error).with_context(|| format!("stat {}", path.display())),
         }
     }
@@ -848,6 +833,17 @@ fn walk_antigravity_brain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_missing_paths_are_deletions() {
+        assert!(is_missing(&io::ErrorKind::NotFound.into()));
+        assert!(!is_missing(&io::ErrorKind::PermissionDenied.into()));
+        assert!(!is_missing(&io::ErrorKind::TimedOut.into()));
+        #[cfg(windows)]
+        for code in [53, 67, 1231] {
+            assert!(!is_missing(&io::Error::from_raw_os_error(code)));
+        }
+    }
 
     #[test]
     fn wsl_roots_map_to_device_without_touching_local_or_account_cache() {

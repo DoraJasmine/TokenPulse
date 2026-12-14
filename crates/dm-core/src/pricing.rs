@@ -519,4 +519,66 @@ mod tests {
         assert_eq!(settings.display_alias("model-v2"), None);
         assert_eq!(settings.display_alias("Model"), None);
     }
+
+    #[test]
+    fn gpt_6_3_astra_catalog_entry_and_long_context_pricing() {
+        let entry = super::catalog_entries()
+            .into_iter()
+            .find(|e| e.id == "gpt-6.3-astra")
+            .expect("gpt-6.3-astra must exist in built-in catalog");
+        assert_eq!(entry.currency, "USD");
+        assert!((entry.input - 8.0).abs() < 1e-9);
+        assert!((entry.output - 40.0).abs() < 1e-9);
+        assert!((entry.cache_hit - 0.4).abs() < 1e-9);
+        assert_eq!(entry.cache_write, Some(10.0));
+        assert_eq!(entry.cache_write_long, Some(20.0));
+        assert!(!entry.estimated);
+
+        let settings = PriceSettings {
+            fx_rate: 1.0,
+            ..PriceSettings::default()
+        };
+        let mut pricer = super::Pricer::new(&settings);
+        let std_rec = crate::Record {
+            tool: crate::Tool::Codex,
+            time: 0,
+            day: "2026-12-14".to_owned(),
+            model: "gpt-6.3-astra".to_owned(),
+            model_display: "gpt-6.3-astra".to_owned(),
+            model_resolved: "gpt-6.3-astra".to_owned(),
+            workspace_key: String::new(),
+            workspace_name: String::new(),
+            session: None,
+            native_id: None,
+            tokens: crate::Tokens {
+                input_other: 100_000,
+                input_cache_read: 100_000,
+                output: 10_000,
+                ..crate::Tokens::default()
+            },
+            cache_creation_short: None,
+            cache_creation_long: None,
+            requests: 1,
+            metadata: crate::RecordMetadata::default(),
+            rate_key: None,
+        };
+        let std_quote = pricer.quote(&std_rec);
+        assert_eq!(std_quote.price_id, "gpt-6.3-astra");
+        // 0.1M * 8 + 0.1M * 0.4 + 0.01M * 40 = 0.8 + 0.04 + 0.4 = 1.24 USD
+        assert!((std_quote.cost_cny - 1.24).abs() < 1e-6);
+
+        let long_rec = crate::Record {
+            tokens: crate::Tokens {
+                input_other: 200_000,
+                input_cache_read: 100_000, // total input 300k > 272k
+                output: 10_000,
+                ..crate::Tokens::default()
+            },
+            ..std_rec
+        };
+        let long_quote = pricer.quote(&long_rec);
+        assert_eq!(long_quote.price_id, "gpt-6.3-astra");
+        // 0.2M * 16 + 0.1M * 0.8 + 0.01M * 60 = 3.2 + 0.08 + 0.6 = 3.88 USD
+        assert!((long_quote.cost_cny - 3.88).abs() < 1e-6);
+    }
 }

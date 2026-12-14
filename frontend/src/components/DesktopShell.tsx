@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+﻿import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AppTab, Currency, EventConnectionState, ThemeMode, UsageMeta } from "../types";
 import type { SettingsSection } from "../lib/routing";
 import { fmtRelativeIso } from "../lib/format";
@@ -452,7 +452,7 @@ export function DesktopShell({
                 <div className="truncate text-xs font-semibold tracking-tight text-foreground">
                   TokenPulse
                 </div>
-                <div className="truncate text-[10px] text-muted-foreground">
+                <div className="num truncate text-[10px] text-muted-foreground">
                   {deviceCount > 1
                     ? lang === "en"
                       ? `${deviceCount} devices synced`
@@ -484,6 +484,7 @@ export function DesktopShell({
                     <div key={key} className="space-y-0.5">
                       <button
                         type="button"
+                        aria-expanded={isSettingsItem && !sidebarCollapsed ? showSettingsChildren : undefined}
                         onClick={() => {
                           if (isSettingsItem) {
                             if (activeTab === "settings") {
@@ -524,9 +525,9 @@ export function DesktopShell({
                         </span>
                         {!sidebarCollapsed ? (
                           isSettingsItem ? (
-                            <span className="flex shrink-0 items-center gap-1.5">
+                            <span className="num flex shrink-0 items-center gap-1.5">
                               {outdatedRemoteCount > 0 && !showSettingsChildren ? (
-                                <span className="rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                                <span className="num rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
                                   {outdatedRemoteCount}
                                 </span>
                               ) : null}
@@ -572,7 +573,7 @@ export function DesktopShell({
                                 </span>
                                 {sub.id === "sync" && outdatedRemoteCount > 0 ? (
                                   <span
-                                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium ${
+                                    className={`num shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium ${
                                       subActive
                                         ? "bg-primary-foreground/20 text-primary-foreground"
                                         : "bg-warning/15 text-warning"
@@ -612,7 +613,7 @@ export function DesktopShell({
               <span className={`h-2 w-2 shrink-0 rounded-full ${liveDotClass}`} />
               {!sidebarCollapsed ? (
                 <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium text-foreground/90">
+                  <div className="num truncate font-medium text-foreground/90">
                     {errorTools.length > 0
                       ? lang === "en"
                         ? `${errorTools.length} source error(s)`
@@ -621,7 +622,7 @@ export function DesktopShell({
                         ? `${(meta?.tools ?? []).filter((x) => x.status === "ready").length} tools ready`
                         : `${(meta?.tools ?? []).filter((x) => x.status === "ready").length} 个工具就绪`}
                   </div>
-                  <div className="truncate text-[10px] text-muted-foreground">
+                  <div className="num truncate text-[10px] text-muted-foreground">
                     {fmtRelativeIso(meta?.scannedAt)}
                   </div>
                 </div>
@@ -648,7 +649,7 @@ export function DesktopShell({
               className="inline-flex h-[22px] items-center gap-1.5 rounded px-1.5 transition-colors hover:bg-secondary hover:text-foreground"
             >
               <span className={`h-1.5 w-1.5 rounded-full ${liveDotClass}`} />
-              <span className="truncate">
+              <span className="num truncate">
                 {errorTools.length > 0
                   ? `${errorTools.length} ${t("sources_error_suffix")}`
                   : eventState === "connected"
@@ -693,7 +694,7 @@ export function DesktopShell({
                         : t("connecting")}
                   </dd>
                   <dt className="text-muted-foreground">{t("last_scan")}</dt>
-                  <dd className="text-right text-foreground">{fmtRelativeIso(meta?.scannedAt)}</dd>
+                  <dd className="num text-right text-foreground">{fmtRelativeIso(meta?.scannedAt)}</dd>
                 </dl>
 
                 {(meta?.tools?.length ?? 0) > 0 ? (
@@ -769,10 +770,10 @@ export function DesktopShell({
               title={`发现新版本 v${updateVersion}，点击一键更新`}
               className="ml-1 inline-flex h-[20px] items-center gap-1 rounded bg-primary/15 px-1.5 font-mono text-[10px] font-semibold text-primary hover:bg-primary/25"
             >
-              <span>↑ 新版本 v{updateVersion}</span>
+              <span className="num">↑ 新版本 v{updateVersion}</span>
             </button>
           ) : (
-            <span className="ml-1 hidden font-mono text-[10px] text-muted-foreground/65 sm:inline">
+            <span className="num ml-1 hidden font-mono text-[10px] text-muted-foreground/65 sm:inline">
               v{version}
             </span>
           )}

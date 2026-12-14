@@ -36,7 +36,7 @@ use crate::app_settings::{
 use crate::routes::AppState;
 use crate::usage::UsageState;
 
-use cache::atomic_json;
+pub(crate) use cache::atomic_json;
 pub(super) use cache::{Cache as PeerCache, peer_id};
 use summary::PeerRow;
 pub(super) use summary::Summary;
@@ -631,7 +631,7 @@ impl PeerCoverage {
 }
 
 pub(super) struct PeerView {
-    summaries: Arc<[Summary]>,
+    summaries: Arc<[Arc<Summary>]>,
     device: Option<String>,
     secret: String,
     peer_secrets: std::collections::HashMap<String, String>,
@@ -687,12 +687,12 @@ impl PeerView {
             .collect()
     }
 
-    pub(super) fn summaries(&self) -> Arc<[Summary]> {
+    pub(super) fn summaries(&self) -> Arc<[Arc<Summary>]> {
         Arc::clone(&self.summaries)
     }
 
     fn selected(&self) -> impl Iterator<Item = &Summary> {
-        self.summaries.iter().filter(|peer| {
+        self.summaries.iter().map(AsRef::as_ref).filter(|peer| {
             self.device.as_deref().is_some_and(|selection| {
                 if selection == "all" {
                     return true;

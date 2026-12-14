@@ -7,7 +7,7 @@ mod window_state;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -89,7 +89,7 @@ fn open_external_url(url: &str) {
 fn setup_tray(
     app: &AppHandle,
     server_url: String,
-    server_handle: Arc<Mutex<Option<LocalServer>>>,
+    server_handle: Weak<LocalServer>,
     quitting: Arc<AtomicBool>,
     pending_bounds: Arc<Mutex<Option<WindowState>>>,
     data_dir: PathBuf,
@@ -123,7 +123,7 @@ fn setup_tray(
         .build()?;
 
     let autostart_handle = autostart_item.clone();
-    let tooltip_server = Arc::clone(&server_handle);
+    let tooltip_server = server_handle.clone();
     let tooltip_quitting = Arc::clone(&quitting);
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
@@ -136,10 +136,8 @@ fn setup_tray(
             "nav_quota" => navigate_window(app, "quota"),
             "nav_sessions" => navigate_window(app, "sessions"),
             "refresh" => {
-                if let Ok(guard) = server_handle.lock() {
-                    if let Some(server) = guard.as_ref() {
-                        let _ = server.trigger_refresh();
-                    }
+                if let Some(server) = server_handle.upgrade() {
+                    let _ = server.trigger_refresh();
                 }
             }
             "open_web" => open_in_browser(&server_url),
@@ -206,9 +204,8 @@ fn setup_tray(
                 break;
             }
             let tip = tooltip_server
-                .lock()
-                .ok()
-                .and_then(|guard| guard.as_ref().map(LocalServer::today_tray_tooltip));
+                .upgrade()
+                .map(|server| server.today_tray_tooltip());
             if let Some(text) = tip {
                 let _ = tray.set_tooltip(Some(&text));
             }
@@ -246,11 +243,11 @@ fn main() -> Result<()> {
     let server_shutdown = server.shutdown_token();
     let url: tauri::Url = server_url.parse().context("invalid local server URL")?;
     let origin = url.origin();
-    let server_slot = Arc::new(Mutex::new(Some(server)));
+    let mut server = Arc::new(server);
     let quitting = Arc::new(AtomicBool::new(false));
     let pending_bounds: Arc<Mutex<Option<WindowState>>> = Arc::new(Mutex::new(None));
 
-    let tray_server = Arc::clone(&server_slot);
+    let tray_server = Arc::downgrade(&server);
     let tray_quitting = Arc::clone(&quitting);
     let tray_bounds = Arc::clone(&pending_bounds);
     let tray_data_dir = data_dir.clone();
@@ -366,9 +363,15 @@ fn main() -> Result<()> {
             ops::write_window_state(&data_dir, st);
         }
     }
-    let server = server_slot.lock().ok().and_then(|mut guard| guard.take());
-    if let Some(server) = server {
-        async_runtime::block_on(server.stop()).context("could not stop the desktop HTTP server")?;
-    }
+    quitting.store(true, Ordering::SeqCst);
+    // Only an in-flight tray callback can still own a strong reference.
+    let server = loop {
+        match Arc::try_unwrap(server) {
+            Ok(owned) => break owned,
+            Err(shared) => server = shared,
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    async_runtime::block_on(server.stop()).context("could not stop the desktop HTTP server")?;
     std::process::exit(exit_code);
 }

@@ -26,7 +26,7 @@
  │  ├─ quota (Kimi / Codex / Antigravity 额度采样 + 自定义来源容量测算)     │
  │  ├─ remote_node + remote_provision                                     │
  │  │   ├─ 只读节点 (/api/remote/{health,summary,sessions,extensions,quota})│
- │  │   ├─ 后台每 60s 自动拉取远端摘要汇入 remote-cache/ (总览/洞察/日志)  │
+ │  │   ├─ 后台按配置间隔(默认15s)并发拉取远端摘要汇入 remote-cache/        │
  │  │   ├─ SSH 一键免 sudo 部署/升级 + TunnelManager 内置加密隧道         │
  │  ├─ sync (可选 Local / WebDAV / SSH 共享目录摘要与脱敏清单同步)         │
  │  ├─ updater + http_download (SHA-256 校验自更新 + 系统代理/断点续传)    │
@@ -50,12 +50,12 @@
 | Crate / 目录 | 职责 |
 | --- | --- |
 | `crates/dm-core` | 核心领域模型（`Tool`、`UsageRecord`、定价引擎、CNY 账本、模型身份解析、Token 四分项与安全脱敏工具） |
-| `crates/dm-collect` | 8 款 AI 工具的只读采集器、多帧 zstd 解压、Protobuf/SQLite 读取、会话扫描与安全文本预览重建 |
-| `crates/dm-store` | 基于 `rusqlite`（bundled SQLite WAL）的行存账本 `usage.sqlite3`、Schema 迁移、多维聚合查询、游标分页与对端合并 |
-| `crates/dm-server` | Axum HTTP/SSE 服务、内嵌静态资源（`rust-embed`）、原生文件监听（`watcher.rs`）、额度采样与测算、多设备目录同步、`remote_node.rs`（只读节点与后台摘要拉取）、`remote_provision.rs`（SSH 一键免 sudo 部署/升级与 `TunnelManager`）、`updater.rs` + `http_download.rs`（软件内自更新）、9 工具 MCP/Skills 托管、Kimi `config.toml` 管理与 CC Switch 桥接 |
-| `crates/dm-cli` | 原生 CLI 入口（Windows 为 `tokenpulse-cli.exe` / `tokenpulse.cmd`，Linux 为 `tokenpulse`，兼容 `doramonitor` 别名）：Web 启停、状态行、离线账本查询、同步与 CC Switch 子命令 |
-| `src-tauri` | Tauri v2 桌面壳（Windows `TokenPulse.exe` / Linux `TokenPulse`）：内置 `dm-server`、系统托盘（实时显示今日消费与快捷跳转）、关闭最小化到托盘、窗口几何记忆（`window_state.rs`）、开机自启（`autostart.rs`）与 Windows 单实例互斥锁唤醒 |
-| `frontend/` | React 19 + TypeScript + Vite 6 + Tailwind CSS 3 SPA，构建产物 `frontend/dist` 编译期直接嵌入 `dm-server` |
+| `crates/dm-collect` | 8 款 AI 工具的只读采集器、共享只读 SQLite 快照封装（`sqlite.rs`）、多帧 zstd 解压、16 MiB 单行防 OOM 守卫、会话扫描与安全文本预览重建 |
+| `crates/dm-store` | 基于 `rusqlite`（bundled SQLite WAL，受控页缓存与双读连接池）的行存账本 `usage.sqlite3`、Schema 迁移、CTE 先分页后关联查询与对端合并 |
+| `crates/dm-server` | Axum HTTP/SSE 服务、内嵌静态资源（`rust-embed`）、原生文件监听（`watcher.rs`）、额度采样与测算、多设备目录同步、`remote_node.rs`（只读节点与共享连接池并发摘要拉取）、`remote_provision.rs`（SSH 一键免 sudo 部署/升级与 `TunnelManager`）、`updater.rs` + `http_download.rs`（软件内自更新）、9 工具 MCP/Skills 托管与 CC Switch 桥接 |
+| `crates/dm-cli` | 原生 CLI 入口（有界 Tokio 运行时；Windows 为 `tokenpulse-cli.exe` / `tokenpulse.cmd`，Linux 为 `tokenpulse`，兼容 `doramonitor` 别名）：Web 启停、状态行、离线账本查询、同步与 CC Switch 子命令 |
+| `src-tauri` | Tauri v2 桌面壳（Windows `TokenPulse.exe` / Linux `TokenPulse`）：内置 `dm-server`、轻量缓存系统托盘（实时显示今日消费与快捷跳转）、关闭最小化到托盘、窗口几何记忆（`window_state.rs`）、开机自启（`autostart.rs`）与 Windows 单实例互斥锁唤醒 |
+| `frontend/` | React 19 + TypeScript + Vite 6 + Tailwind CSS 3 SPA（路由级 `React.lazy` 按需分包，版本从根 `Cargo.toml` 注入），构建产物 `frontend/dist` 编译期直接嵌入 `dm-server` |
 
 ## 3. 核心数据流与设计不变量
 
@@ -76,7 +76,7 @@ TokenPulse 的 `PeerCache`（`sync/cache.rs`）维护两份独立持久化且自
 
 1. **RemoteNode 实时直连与 SSH 隧道（推荐，`remote-cache/remote-peers-v7.json`）**：
    - 在「设置 → 多设备与远程」通过 **SSH 一键部署**（免 `sudo`，支持直连模式与内置 `ssh -N -L` 加密隧道，远端服务器无需访问 GitHub）或配对码接入远程设备。
-   - 本地后台任务每 60 秒（以及配对、编辑、手动刷新时）自动拉取对端 `GET /api/remote/summary` 与 `GET /api/remote/health`，基于内容哈希去重写入缓存并经 SSE 推送刷新——**无需配置任何共享目录或网盘**，远程设备即自动汇入总览、洞察、工作区、额度测算与近 7 天逐笔请求日志。
+   - 本地后台任务按配置间隔（默认 **15 秒**，以及配对、编辑、手动刷新时）经共享 `reqwest::Client` 连接池以受控并发（`buffer_unordered(3)`）拉取对端 `GET /api/remote/summary` 与 `GET /api/remote/health`，基于确定性内容哈希去重写入缓存（排除 AES-GCM 随机密文避免无效落盘）并经 SSE 推送刷新——**无需配置任何共享目录或网盘**，远程设备即自动汇入总览、洞察、工作区、额度测算与近 7 天逐笔请求日志。
    - 同时通过点对点代理实时查看对端的会话全文预览、官方额度与 MCP/Skills，并自动比对远端版本号支持一键升级远端服务。
 2. **目录摘要同步（可选，`remote-cache/peers-v7.json`）**：
    - 适合离线或单向共享存储场景，通过本地共享目录、SSH/SCP 或 WebDAV 交换 `<device>.json` 聚合摘要与 `<device>.mcp-skills.json` 脱敏清单，支持标准 / 严格隐私 / 自定义 7 项隐私开关和工作区 `scrypt + AES-256-GCM` 加密。
@@ -85,6 +85,13 @@ TokenPulse 的 `PeerCache`（`sync/cache.rs`）维护两份独立持久化且自
 
 - 前端通过 `/api/events` 建立 SSE 长连接，后端在采集入库、远程摘要更新、同步进度、扩展修改与设置保存后推送轻量事件，前端按需刷新视图。
 - URL 路由与跨页筛选由 `frontend/src/lib/routing.ts` 统一编解码，支持深链直达 `/`、`/usage`、`/quota`、`/sessions`、`/sessions/:tool/:id`、`/extensions`、`/settings?section=general|prices|tools|sync|integrations|about` 及兼容旧路径 `/mcp`、`/skills`、`/tools`、`/sync`。
+
+### 3.5 性能、内存与安装包体控制
+
+- **SQLite 内存与查询优化**：`dm-store` 将 Writer 页缓存限制为 `-8192`（8 MiB）、Reader 页缓存限制为 `-4096`（4 MiB）且读连接池上限为 `2`（总页缓存预算约 16 MiB）；会话列表查询采用 CTE 先分页再关联详情并按批定价，避免大库全表扫描。
+- **采集器与缓存有界化**：第三方工具 SQLite（`zcode` / `antigravity`）共享 `dm-collect/src/sqlite.rs` 只读快照封装（`busy_timeout(5s)` + 锁/WSL 9P 临时副本回退）；文本/JSONL 读取强制 16 MiB 单行防 OOM 守卫与惰性游标解码；后端缓存统一采用 `Arc<Summary>` / `Arc<Value>` 零拷贝共享、`UsageCache` 上限 `32`、远端会话缓存 LRU 上限 `16` 与 `BufWriter` 流式落盘；WSL 发行版列表与托盘今日摘要均走短 TTL 缓存。
+- **前端按需加载与受控缓存**：6 个主页面均通过 `React.lazy` + `Suspense` 实现路由级代码分割（首屏入口 JS 压缩至 ~307 KB）；额度页前端缓存限制为 12 份快照 / 24 份采样；洞察页热力图使用 90 天专用轻查询，避免全量拉取。
+- **产物体积控制**：根目录 `Cargo.toml` 统一启用 `[profile.release]`（`opt-level = "s"`、`lto = "thin"`、`codegen-units = 1`、`strip = "symbols"`），Windows NSIS 安装包启用 `SetCompressorDictSize 64`。
 
 ## 4. 目录结构速查
 

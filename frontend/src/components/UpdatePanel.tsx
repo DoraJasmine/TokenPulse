@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+﻿import { useCallback, useEffect, useState } from "react";
 import {
   fetchUpdateStatus,
   fetchVersionCheck,
@@ -52,6 +52,7 @@ function useUpdateController(initialInfo?: VersionCheckInfo | null) {
     if (!job?.running) return undefined;
     let active = true;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       fetchUpdateStatus()
         .then((next) => {
           if (active) setJob(next);
@@ -83,6 +84,7 @@ function useUpdateController(initialInfo?: VersionCheckInfo | null) {
     if (job?.stage !== "restarting") return undefined;
     let active = true;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       fetch("/api/health", { cache: "no-store" })
         .then((r) => {
           if (active && r.ok) {
@@ -165,6 +167,7 @@ function UpdateProgressBox({
 
   return (
     <div
+      role={isError ? "alert" : "status"}
       className={`mt-3 space-y-2.5 rounded-md border p-3 text-xs ${
         isError
           ? "border-destructive/40 bg-destructive/10 text-destructive"
@@ -176,7 +179,7 @@ function UpdateProgressBox({
       <div className="flex items-center justify-between gap-2">
         <span className="font-medium">{job.message || "正在处理更新…"}</span>
         {job.stage === "downloading" ? (
-          <span className="shrink-0 font-mono text-[11px] font-semibold text-primary">
+          <span className="num shrink-0 font-mono text-[11px] font-semibold text-primary">
             {job.percent}%
           </span>
         ) : null}
@@ -254,7 +257,7 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-foreground">软件更新</span>
-            <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+            <span className="num rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
               当前 v{currentVer}
             </span>
           </div>
@@ -268,7 +271,7 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
           onClick={() => void checkNow()}
           className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-45"
         >
-          <IconRefresh size={13} className={checking ? "animate-spin" : ""} />
+          <IconRefresh size={13} className={checking ? "icon-spin" : ""} />
           <span>{checking ? "检查中…" : "检查更新"}</span>
         </button>
       </div>
@@ -296,11 +299,11 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
             <div className="space-y-3 rounded-lg border border-primary/35 bg-primary/5 p-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded bg-primary px-2 py-0.5 text-[11px] font-semibold text-primary-foreground">
+                  <span className="num rounded bg-primary px-2 py-0.5 text-[11px] font-semibold text-primary-foreground">
                     发现新版本 v{info.latestVersion}
                   </span>
                   {info.assetName ? (
-                    <span className="font-mono text-[11px] text-muted-foreground">
+                    <span className="num font-mono text-[11px] text-muted-foreground">
                       {info.assetName}
                       {info.assetSize ? ` (${formatBytes(info.assetSize)})` : ""}
                     </span>
@@ -312,7 +315,7 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
                 <a
                   href={info.releaseUrl}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="text-[11px] text-primary underline hover:opacity-80"
                 >
                   查看 Release 详情 →
@@ -355,11 +358,11 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
           ) : (
             <div className="flex items-center gap-2 rounded-md border border-border/60 bg-secondary/35 px-3 py-2 text-xs">
               <IconCheck size={14} className="text-success" />
-              <span className="text-success font-medium">当前 v{info.currentVersion} 已是最新版本</span>
+              <span className="num text-success font-medium">当前 v{info.currentVersion} 已是最新版本</span>
               <a
                 href={info.releaseUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="ml-auto text-[11px] text-muted-foreground underline hover:text-foreground"
               >
                 GitHub Releases
@@ -367,7 +370,7 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
             </div>
           )
         ) : (
-          <div className="rounded-md border border-border/60 bg-secondary/35 px-3 py-2 text-xs text-muted-foreground">
+          <div role="alert" className="rounded-md border border-border/60 bg-secondary/35 px-3 py-2 text-xs text-muted-foreground">
             无法连接 GitHub Releases（{info.error || "离线"}）
           </div>
         )
@@ -430,14 +433,14 @@ export function UpdateModal({
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-base font-semibold text-foreground">
+              <h2 className="num text-base font-semibold text-foreground">
                 发现新版本 v{info.latestVersion}
               </h2>
               <span className="rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-medium text-success">
                 SHA-256 校验
               </span>
             </div>
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className="num mt-1 text-xs text-muted-foreground">
               当前版本 <span className="font-mono">v{info.currentVersion}</span> → 最新版本{" "}
               <span className="font-mono font-medium text-foreground">v{info.latestVersion}</span>
               {info.assetName ? ` · ${info.assetName}` : ""}
@@ -480,7 +483,7 @@ export function UpdateModal({
           <a
             href={info.releaseUrl}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="text-xs text-muted-foreground underline hover:text-foreground"
           >
             在 GitHub 查看完整更新说明
@@ -514,7 +517,7 @@ export function UpdateModal({
               <a
                 href={info.releaseUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90"
               >
                 前往下载

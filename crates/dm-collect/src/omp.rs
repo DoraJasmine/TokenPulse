@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+﻿use std::borrow::Cow;
 use std::io::BufRead;
 use std::path::Path;
 
@@ -11,7 +11,7 @@ use super::{
     integer, metadata_title, text, timestamp, usage_record,
 };
 
-#[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct State {
     is_session: bool,
     session: Option<String>,
@@ -151,7 +151,7 @@ impl State {
             return Ok(None);
         }
         let mut line = Vec::new();
-        if reader.read_until(b'\n', &mut line)? == 0 {
+        if !super::transcript::read_log_line(reader, &mut line)? {
             return Ok(None);
         }
         self.title_slot_read = true;

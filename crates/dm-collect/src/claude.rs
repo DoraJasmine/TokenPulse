@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+﻿use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::BufRead;
 use std::path::Path;
 
@@ -31,7 +31,7 @@ const EVENT_MARKERS: &[&str] = &[
     "\"queue-operation\"",
 ];
 
-#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct State {
     chain: HashMap<String, ChainNode>,
     api_requests: HashMap<String, i64>,
@@ -47,13 +47,13 @@ pub(super) struct State {
 }
 
 // Reverse links let a late parent or attachment update just the windows that depend on it.
-#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct ChainLinks {
     attachments: HashSet<String>,
     windows: Vec<String>,
 }
 
-#[derive(PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 
 struct ChainNode {
     parent: Option<String>,
@@ -61,7 +61,7 @@ struct ChainNode {
     attachment: bool,
 }
 
-#[derive(PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Window {
     first_parent: Option<String>,
     request_ref: Option<String>,

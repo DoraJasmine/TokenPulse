@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -25,7 +25,7 @@ struct SavedPeers {
     saved_at: Option<String>,
     #[serde(default)]
     peer_count: Option<usize>,
-    peers: Arc<[Summary]>,
+    peers: Arc<[Arc<Summary>]>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -34,19 +34,20 @@ struct SavedRemotePeers {
     saved_at: Option<String>,
     #[serde(default)]
     peer_count: Option<usize>,
-    peers: BTreeMap<String, Summary>,
+    peers: BTreeMap<String, Arc<Summary>>,
 }
 
 struct MergedSnapshot {
     key: String,
     generation: u64,
-    peers: Arc<[Summary]>,
+    peers: Arc<[Arc<Summary>]>,
 }
 
 pub(crate) struct Cache {
     state: RwLock<Option<SavedPeers>>,
-    remote: RwLock<BTreeMap<String, Summary>>,
+    remote: RwLock<BTreeMap<String, Arc<Summary>>>,
     merged: RwLock<Option<MergedSnapshot>>,
+    disk: Mutex<()>,
     generation: AtomicU64,
 }
 
@@ -56,12 +57,13 @@ impl Default for Cache {
             state: RwLock::new(None),
             remote: RwLock::new(BTreeMap::new()),
             merged: RwLock::new(None),
+            disk: Mutex::new(()),
             generation: AtomicU64::new(1),
         }
     }
 }
 
-pub(super) fn atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+pub(crate) fn atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let parent = path.parent().context("sync path has no parent")?;
     fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
@@ -173,6 +175,7 @@ impl Cache {
             state: RwLock::new(state),
             remote: RwLock::new(remote),
             merged: RwLock::new(None),
+            disk: Mutex::new(()),
             generation: AtomicU64::new(1),
         }
     }
@@ -181,7 +184,7 @@ impl Cache {
         self.generation.load(Ordering::Acquire)
     }
 
-    pub(crate) fn directory_snapshot(&self, settings: &SyncSettings) -> Arc<[Summary]> {
+    pub(crate) fn directory_snapshot(&self, settings: &SyncSettings) -> Arc<[Arc<Summary>]> {
         if !settings.enabled {
             return Arc::default();
         }
@@ -195,7 +198,7 @@ impl Cache {
         }
     }
 
-    pub(crate) fn snapshot(&self, settings: &SyncSettings) -> Arc<[Summary]> {
+    pub(crate) fn snapshot(&self, settings: &SyncSettings) -> Arc<[Arc<Summary>]> {
         let key = snapshot_key(settings);
         let generation = self.generation();
         {
@@ -221,18 +224,18 @@ impl Cache {
             .remote
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let active_remote_summaries: Vec<&Summary> = remote_guard
+        let active_remote_summaries: Vec<&Arc<Summary>> = remote_guard
             .iter()
             .filter(|(name, _)| active_remote.contains(name.as_str()))
             .map(|(_, summary)| summary)
             .collect();
 
-        let merged: Arc<[Summary]> = if active_remote_summaries.is_empty() {
+        let merged: Arc<[Arc<Summary>]> = if active_remote_summaries.is_empty() {
             dir_peers
         } else if dir_peers.is_empty() {
             active_remote_summaries.into_iter().cloned().collect()
         } else {
-            let mut combined: Vec<Summary> = dir_peers.iter().cloned().collect();
+            let mut combined = dir_peers.to_vec();
             for remote in active_remote_summaries {
                 let duplicate_idx = combined.iter().position(|existing| {
                     existing.device == remote.device
@@ -241,10 +244,10 @@ impl Cache {
                 match duplicate_idx {
                     Some(idx) => {
                         if combined[idx].generated_at() <= remote.generated_at() {
-                            combined[idx] = remote.clone();
+                            combined[idx] = Arc::clone(remote);
                         }
                     }
-                    None => combined.push(remote.clone()),
+                    None => combined.push(Arc::clone(remote)),
                 }
             }
             combined.into()
@@ -269,6 +272,10 @@ impl Cache {
         settings: &SyncSettings,
         peers: Vec<Summary>,
     ) -> Result<()> {
+        let _disk = self
+            .disk
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let connection = connection_key(settings);
         let current = AppSettings::load_from_dir(data_dir)?.sync;
         if !current.enabled || connection != connection_key(&current) {
@@ -278,7 +285,7 @@ impl Cache {
             connection,
             saved_at: Some(Utc::now().to_rfc3339()),
             peer_count: Some(peers.len()),
-            peers: peers.into(),
+            peers: peers.into_iter().map(Arc::new).collect(),
         };
         atomic_json(&data_dir.join(CACHE_DIR).join(CACHE_FILE), &next)?;
         *self
@@ -307,31 +314,43 @@ impl Cache {
         summary.validate()?;
         let new_hash = summary.content_hash();
 
-        let mut guard = self
-            .remote
-            .write()
+        let _disk = self
+            .disk
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = guard.get(device) {
-            if existing.content_hash() == new_hash {
-                return Ok(false);
-            }
+        let mut peers = self
+            .remote
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if peers
+            .get(device)
+            .is_some_and(|existing| existing.content_hash() == new_hash)
+        {
+            return Ok(false);
         }
-        let mut next_map = guard.clone();
-        next_map.insert(device.to_owned(), summary);
+        peers.insert(device.to_owned(), Arc::new(summary));
+        self.save_remote(data_dir, peers)?;
+        Ok(true)
+    }
+
+    fn save_remote(&self, data_dir: &Path, peers: BTreeMap<String, Arc<Summary>>) -> Result<()> {
         let saved = SavedRemotePeers {
             saved_at: Some(Utc::now().to_rfc3339()),
-            peer_count: Some(next_map.len()),
-            peers: next_map.clone(),
+            peer_count: Some(peers.len()),
+            peers,
         };
         atomic_json(&data_dir.join(CACHE_DIR).join(REMOTE_CACHE_FILE), &saved)?;
-        *guard = next_map;
-        drop(guard);
+        *self
+            .remote
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = saved.peers;
         *self
             .merged
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.generation.fetch_add(1, Ordering::AcqRel);
-        Ok(true)
+        Ok(())
     }
 
     pub(crate) fn retain_remote_peers(
@@ -339,29 +358,21 @@ impl Cache {
         data_dir: &Path,
         active_devices: &BTreeSet<String>,
     ) -> Result<bool> {
-        let mut guard = self
-            .remote
-            .write()
+        let _disk = self
+            .disk
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let before = guard.len();
-        let mut next_map = guard.clone();
-        next_map.retain(|name, _| active_devices.contains(name));
-        if next_map.len() == before {
+        let mut peers = self
+            .remote
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let before = peers.len();
+        peers.retain(|name, _| active_devices.contains(name));
+        if peers.len() == before {
             return Ok(false);
         }
-        let saved = SavedRemotePeers {
-            saved_at: Some(Utc::now().to_rfc3339()),
-            peer_count: Some(next_map.len()),
-            peers: next_map.clone(),
-        };
-        atomic_json(&data_dir.join(CACHE_DIR).join(REMOTE_CACHE_FILE), &saved)?;
-        *guard = next_map;
-        drop(guard);
-        *self
-            .merged
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.save_remote(data_dir, peers)?;
         Ok(true)
     }
 }

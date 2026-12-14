@@ -315,6 +315,10 @@ impl LocalUsage {
     /// # Errors
     /// Returns an error for invalid filters, pricing configuration or SQLite queries.
     pub fn summary(&self, params: &UsageQuery) -> Result<Value> {
+        self.shared_summary(params).map(Arc::unwrap_or_clone)
+    }
+
+    pub(super) fn shared_summary(&self, params: &UsageQuery) -> Result<Arc<Value>> {
         let now = Local::now();
         let filter = params.filter_at(now)?;
         let selection = params.device_selection();
@@ -343,16 +347,22 @@ impl LocalUsage {
             .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         let mut out = if subday.is_none() && run_sql && peers.is_none() {
             if let Some(cache) = &self.cache {
-                let value =
-                    cache.get_or_load_summary(self.pricing.as_deref(), &sql_filter, || {
-                        self.compute_summary(&filter, &sql_filter, None, false, now, None, true)
-                    })?;
-                (*value).clone()
+                cache.get_or_load_summary(self.pricing.as_deref(), &sql_filter, || {
+                    self.compute_summary(&filter, &sql_filter, None, false, now, None, true)
+                })?
             } else {
-                self.compute_summary(&filter, &sql_filter, None, false, now, None, true)?
+                Arc::new(self.compute_summary(
+                    &filter,
+                    &sql_filter,
+                    None,
+                    false,
+                    now,
+                    None,
+                    true,
+                )?)
             }
         } else {
-            self.compute_summary(
+            Arc::new(self.compute_summary(
                 &filter,
                 &sql_filter,
                 subday,
@@ -360,14 +370,15 @@ impl LocalUsage {
                 now,
                 peers.as_ref(),
                 run_sql,
-            )?
+            )?)
         };
         if want_prev {
             if let Some(prev_query) = previous_period_query(params, now) {
-                if let Ok(prev_val) = self.summary(&prev_query) {
-                    if let (Some(obj), Some(prev_totals)) =
-                        (out.as_object_mut(), prev_val.get("totals").cloned())
-                    {
+                if let Ok(prev_val) = self.shared_summary(&prev_query) {
+                    if let (Some(obj), Some(prev_totals)) = (
+                        Arc::make_mut(&mut out).as_object_mut(),
+                        prev_val.get("totals").cloned(),
+                    ) {
                         obj.insert("previousTotals".to_owned(), prev_totals);
                     }
                 }
@@ -391,7 +402,7 @@ impl LocalUsage {
 
     fn covered_wsl_devices(
         &self,
-        peer_summaries: &[crate::sync::Summary],
+        peer_summaries: &[Arc<crate::sync::Summary>],
         recorded: &[String],
     ) -> (BTreeSet<String>, BTreeSet<String>) {
         let mut covered_ids = BTreeSet::new();
@@ -471,7 +482,7 @@ impl LocalUsage {
         if !selection.query_all_sql {
             return None;
         }
-        let peer_summaries: Arc<[crate::sync::Summary]> = self
+        let peer_summaries: Arc<[Arc<crate::sync::Summary>]> = self
             .peer_view(None)
             .map(|view| view.summaries())
             .unwrap_or_default();
@@ -507,7 +518,7 @@ impl LocalUsage {
             "available": true,
             "coveredSources": [],
         })];
-        let mut peer_summaries: Arc<[crate::sync::Summary]> = Arc::default();
+        let mut peer_summaries: Arc<[Arc<crate::sync::Summary>]> = Arc::default();
         if let Some(peer_view) = self.peer_view(None) {
             devices.extend(peer_view.devices());
             peer_summaries = peer_view.summaries();
@@ -1160,13 +1171,12 @@ fn ranked(key: &str, value: impl Serialize, totals: &Totals) -> Value {
 }
 
 fn extract_scope_device(scope: &str) -> (bool, String, String) {
-    let rest = if scope.len() >= 16 && scope[..16].eq_ignore_ascii_case(r"\\wsl.localhost\") {
-        Some(&scope[16..])
-    } else if scope.len() >= 7 && scope[..7].eq_ignore_ascii_case(r"\\wsl$\") {
-        Some(&scope[7..])
-    } else {
-        None
-    };
+    let rest = [r"\\wsl.localhost\", r"\\wsl$\"]
+        .into_iter()
+        .find_map(|prefix| {
+            let (head, tail) = scope.split_at_checked(prefix.len())?;
+            head.eq_ignore_ascii_case(prefix).then_some(tail)
+        });
     if let Some(rest) = rest {
         if let Some(distro) = rest.split(['\\', '/']).next().filter(|s| !s.is_empty()) {
             return (false, format!("wsl:{distro}"), format!("WSL · {distro}"));
@@ -1554,6 +1564,16 @@ mod tests {
     use chrono::TimeZone;
 
     use super::*;
+
+    #[test]
+    fn scope_detects_wsl_without_splitting_unicode() {
+        assert!(extract_scope_device("中文路径中文路径").0);
+        assert_eq!(extract_scope_device(r"\\WSL$\Ubuntu\路径").1, "wsl:Ubuntu");
+        assert_eq!(
+            extract_scope_device(r"\\wsl.localhost\Debian\路径").1,
+            "wsl:Debian"
+        );
+    }
 
     #[test]
     fn calendar_and_rolling_ranges_use_different_boundaries() -> Result<()> {

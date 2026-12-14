@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Currency,
   ModelRow,
@@ -23,13 +23,17 @@ import {
   formatDeviceLabel,
   MAX_PLAUSIBLE_SPEED,
   resolveReasoningEffort,
+  readCompactTableDensity,
 } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
 import { ModelMark } from "./ModelMark";
 import { SingleSelect } from "./FilterDropdown";
 import { SegmentedTabs } from "./SegmentedControl";
-import { RequestDetailModal } from "./RequestDetailModal";
 import { IconChevronLeft, IconChevronRight, IconDownload } from "./Icons";
+
+const RequestDetailModal = lazy(() =>
+  import("./RequestDetailModal").then((m) => ({ default: m.RequestDetailModal })),
+);
 
 interface InsightTablesProps {
   meta: UsageMeta | null;
@@ -83,20 +87,14 @@ export function InsightTables({
 }: InsightTablesProps) {
   const [tab, setTab] = useState<TableTab>("logs");
   const [limit, setLimit] = useState(20);
-  const [compact, setCompact] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("dm_table_density") !== "comfortable";
-    } catch {
-      return true;
-    }
-  });
+  const [compact, setCompact] = useState(readCompactTableDensity);
   const filterKey = JSON.stringify(filter);
   const queryKey = `${filterKey}|${limit}`;
   const [cursorState, setCursorState] = useState<{
     key: string;
     stack: (string | undefined)[];
   }>({ key: queryKey, stack: [undefined] });
-  const [recordsPage, setRecordsPage] = useState<RecordsPageResponse | null>(null);
+  const [records, setRecords] = useState<{ scope: string; page: RecordsPageResponse } | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
   const [selectedRecord, setSelectedRecord] = useState<PricedRequestRecord | null>(null);
@@ -180,10 +178,11 @@ export function InsightTables({
   const activeStack = cursorState.key === queryKey ? cursorState.stack : [undefined];
   const currentAfter = activeStack[activeStack.length - 1];
   const pageIndex = activeStack.length - 1;
+  const scope = `${queryKey}|${currentAfter ?? ""}`;
+  const recordsPage = records?.scope === scope ? records.page : null;
 
   useEffect(() => {
     const controller = new AbortController();
-    const scope = `${filterKey}|${limit}|${currentAfter ?? ""}`;
     setLogsLoading(true);
     setLogsError(null);
     fetchUsageRecords(filter, { limit, after: currentAfter, signal: controller.signal })
@@ -192,6 +191,9 @@ export function InsightTables({
         const incoming = res.rows ?? [];
         const incomingKeys = incoming.map(recordRowKey);
         visibleRowsKeySetRef.current = new Set(incomingKeys);
+        for (const key of pendingFreshKeysRef.current) {
+          if (!visibleRowsKeySetRef.current.has(key)) pendingFreshKeysRef.current.delete(key);
+        }
         const minIncomingTime = incoming.reduce(
           (min, item) => (item.time < min ? item.time : min),
           Number.POSITIVE_INFINITY,
@@ -244,7 +246,7 @@ export function InsightTables({
             }
           }
         }
-        setRecordsPage(res);
+        setRecords({ scope, page: res });
         setLogsLoading(false);
       })
       .catch((err: unknown) => {
@@ -728,18 +730,20 @@ export function InsightTables({
       )}
 
       {selectedRecord ? (
-        <RequestDetailModal
-          record={selectedRecord}
-          toolLabel={toolLabelMap.get(selectedRecord.tool) ?? selectedRecord.tool}
-          deviceLabel={
-            !selectedRecord.device || selectedRecord.device === "local"
-              ? "本机"
-              : formatDeviceLabel(selectedRecord.device, deviceLabelMap)
-          }
-          currency={currency}
-          fxRate={fxRate}
-          onClose={() => setSelectedRecord(null)}
-        />
+        <Suspense fallback={null}>
+          <RequestDetailModal
+            record={selectedRecord}
+            toolLabel={toolLabelMap.get(selectedRecord.tool) ?? selectedRecord.tool}
+            deviceLabel={
+              !selectedRecord.device || selectedRecord.device === "local"
+                ? "本机"
+                : formatDeviceLabel(selectedRecord.device, deviceLabelMap)
+            }
+            currency={currency}
+            fxRate={fxRate}
+            onClose={() => setSelectedRecord(null)}
+          />
+        </Suspense>
       ) : null}
     </section>
   );

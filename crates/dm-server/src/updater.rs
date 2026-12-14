@@ -223,7 +223,7 @@ fn current_install_strategy() -> InstallStrategy {
             .as_deref()
             .and_then(Path::file_name)
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case("TokenPulse"));
+            == Some("TokenPulse");
         if in_system_dir || is_desktop {
             InstallStrategy::DebManual
         } else {
@@ -888,6 +888,11 @@ fn build_windows_update_script(
     let script_str = ps_single_quote(&script_path.display().to_string());
     let log_str = ps_single_quote(&log_path.display().to_string());
 
+    let process_name = if is_cli {
+        "tokenpulse-cli"
+    } else {
+        "TokenPulse"
+    };
     let relaunch_block = if is_cli {
         format!(
             "  Start-Process -WindowStyle Hidden -WorkingDirectory '{root_str}' -FilePath '{relaunch_str}' -ArgumentList 'web','--no-open'"
@@ -955,8 +960,10 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {{
 
 Start-Sleep -Milliseconds 800
 if (Test-Path -LiteralPath '{relaunch_str}') {{
-  $alreadyUp = Get-Process -Name 'TokenPulse' -ErrorAction SilentlyContinue
-  if ($alreadyUp -and '{relaunch_str}' -like '*TokenPulse.exe') {{
+  $alreadyUp = Get-Process -Name '{process_name}' -ErrorAction SilentlyContinue
+  if ($alreadyUp -and '{process_name}' -eq 'tokenpulse-cli') {{
+    Write-UpdateLog 'CLI already running'
+  }} elseif ($alreadyUp) {{
     Write-UpdateLog \"TokenPulse already running (PID $($alreadyUp[0].Id)); activating main window via explorer.exe\"
     try {{ Start-Process -FilePath 'explorer.exe' -ArgumentList '\"{relaunch_str}\"' }} catch {{}}
   }} else {{
@@ -967,7 +974,7 @@ if (Test-Path -LiteralPath '{relaunch_str}') {{
       Write-UpdateLog \"Relaunch threw: $($_.Exception.Message)\"
     }}
     Start-Sleep -Milliseconds 1500
-    $nowUp = Get-Process -Name 'TokenPulse' -ErrorAction SilentlyContinue
+    $nowUp = Get-Process -Name '{process_name}' -ErrorAction SilentlyContinue
     if ($nowUp) {{
       Write-UpdateLog \"Relaunch confirmed (PID $($nowUp[0].Id), hWnd=$($nowUp[0].MainWindowHandle))\"
       if ($nowUp[0].MainWindowHandle -eq 0 -and '{relaunch_str}' -like '*TokenPulse.exe') {{
@@ -979,8 +986,10 @@ if (Test-Path -LiteralPath '{relaunch_str}') {{
         }}
       }}
     }} else {{
-      Write-UpdateLog 'Relaunch still not detected; final retry via Start-Process -WindowStyle Normal'
-      try {{ Start-Process -WindowStyle Normal -WorkingDirectory '{root_str}' -FilePath '{relaunch_str}' }} catch {{}}
+      Write-UpdateLog 'Relaunch still not detected; retrying'
+      try {{
+{relaunch_block}
+      }} catch {{}}
     }}
   }}
 }} else {{
@@ -1300,5 +1309,16 @@ mod tests {
         assert!(script.contains("$nsisArgs = '/S /D=' + 'D:\\TokenPulse'"));
         assert!(script.contains("Start-Process -WindowStyle Normal"));
         assert!(script.contains("last-update.log"));
+        let cli = build_windows_update_script(
+            4242,
+            Path::new("setup.exe"),
+            Path::new("."),
+            Path::new("tokenpulse-cli.exe"),
+            Path::new("update.ps1"),
+            Path::new("log"),
+            true,
+        );
+        assert!(cli.contains("Get-Process -Name 'tokenpulse-cli'"));
+        assert_eq!(cli.matches("-ArgumentList 'web','--no-open'").count(), 2);
     }
 }

@@ -28,6 +28,7 @@ mod identity;
 mod kimi;
 mod omp;
 mod source;
+mod sqlite;
 mod transcript;
 mod zcode;
 
@@ -81,7 +82,7 @@ struct SessionObservation {
     from_state: bool,
 }
 
-#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 enum ParserState {
     #[default]
     Stateless,
@@ -145,12 +146,18 @@ fn deps_hash(dependencies: &[Option<FileStamp>]) -> Vec<u8> {
     out
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct CursorPayload {
     cursor: Option<transcript::Cursor>,
     session: Option<SessionObservation>,
     #[serde(default)]
     content_hash: u64,
+}
+
+#[derive(Clone, PartialEq)]
+enum SlotPayload {
+    Stored(Vec<u8>),
+    Parsed(Box<CursorPayload>),
 }
 
 /// Lightweight per-file state held in memory (no historical records or events).
@@ -162,12 +169,17 @@ struct FileSlot {
     deps_hash: Vec<u8>,
     format: u8,
     record_count: u64,
-    content_hash: u64,
-    cursor: Option<transcript::Cursor>,
-    session: Option<SessionObservation>,
+    payload: SlotPayload,
 }
 
 impl FileSlot {
+    fn payload(&self) -> Result<std::borrow::Cow<'_, CursorPayload>> {
+        match &self.payload {
+            SlotPayload::Stored(blob) => Ok(std::borrow::Cow::Owned(codec::decode(blob)?)),
+            SlotPayload::Parsed(payload) => Ok(std::borrow::Cow::Borrowed(payload)),
+        }
+    }
+
     fn matches_stamp(&self, stamp: &Stamp, deps: &[u8]) -> bool {
         self.priority == stamp.priority
             && self.mtime_ns == stamp.file.mtime_ns()
@@ -176,16 +188,10 @@ impl FileSlot {
     }
 
     fn encode_checkpoint(&self, path: Vec<u8>) -> Result<SourceFileCheckpoint> {
-        let cursor_blob =
-            if self.cursor.is_none() && self.session.is_none() && self.content_hash == 0 {
-                None
-            } else {
-                Some(codec::encode(&CursorPayloadRef {
-                    cursor: self.cursor.as_ref(),
-                    session: self.session.as_ref(),
-                    content_hash: self.content_hash,
-                })?)
-            };
+        let cursor_blob = match &self.payload {
+            SlotPayload::Stored(blob) => Some(blob.clone()),
+            SlotPayload::Parsed(payload) => Some(codec::encode(payload)?),
+        };
         Ok(SourceFileCheckpoint {
             path,
             priority: self.priority,
@@ -197,13 +203,6 @@ impl FileSlot {
             cursor_blob,
         })
     }
-}
-
-#[derive(Serialize)]
-struct CursorPayloadRef<'a> {
-    cursor: Option<&'a transcript::Cursor>,
-    session: Option<&'a SessionObservation>,
-    content_hash: u64,
 }
 
 struct TranscriptOutcome {
@@ -264,8 +263,8 @@ impl Collector {
     ///
     /// # Errors
     ///
-    /// Returns a decoding error when a stored checkpoint payload is incompatible;
-    /// callers can drop it and let the next scan rebuild cleanly.
+    /// Returns an error for incompatible parser versions. Individual payloads
+    /// are decoded on demand and rebuilt from the log if invalid.
     pub fn restore_checkpoint(&mut self, checkpoint: ToolCheckpoint) -> Result<()> {
         if checkpoint.parser_version != PARSER_VERSION {
             anyhow::bail!(
@@ -276,13 +275,6 @@ impl Collector {
         }
         let mut slots = HashMap::with_capacity(checkpoint.files.len());
         for file in checkpoint.files {
-            let (cursor, session, content_hash) = match file.cursor_blob {
-                None => (None, None, 0),
-                Some(blob) => {
-                    let payload: CursorPayload = codec::decode(&blob)?;
-                    (payload.cursor, payload.session, payload.content_hash)
-                }
-            };
             slots.insert(
                 file.path,
                 FileSlot {
@@ -292,9 +284,9 @@ impl Collector {
                     deps_hash: file.deps_hash,
                     format: file.format,
                     record_count: file.record_count,
-                    content_hash,
-                    cursor,
-                    session,
+                    payload: file
+                        .cursor_blob
+                        .map_or_else(|| SlotPayload::Parsed(Box::default()), SlotPayload::Stored),
                 },
             );
         }
@@ -380,7 +372,7 @@ impl Collector {
                 Err(error)
                     if error
                         .downcast_ref::<std::io::Error>()
-                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+                        .is_some_and(source::is_missing) =>
                 {
                     if self.slots.contains_key(key) {
                         removes.push(key.to_vec());
@@ -457,7 +449,7 @@ impl Collector {
                 Err(error)
                     if error
                         .downcast_ref::<std::io::Error>()
-                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+                        .is_some_and(source::is_missing) =>
                 {
                     if self.slots.contains_key(key) {
                         removes.push(key.to_vec());
@@ -723,7 +715,10 @@ impl Collector {
         reset: bool,
         force_replace: bool,
     ) -> Result<Option<(FileAction, FileSlot)>> {
-        let previous = if reset { None } else { self.slots.get(key) };
+        // Only changed files need parser state. A corrupt payload forces a full replay.
+        let cached = self.slots.get(key).filter(|_| !reset && !force_replace);
+        let payload = cached.and_then(|slot| slot.payload().ok());
+        let previous = cached.zip(payload.as_deref());
         let parsed_result = match parser {
             PreparedParser::Snapshot(parse) => Some(TranscriptOutcome {
                 parsed: parse(path)?,
@@ -731,15 +726,9 @@ impl Collector {
                 format_code: 4_u8,
                 is_append: false,
             }),
-            PreparedParser::Transcript { parse, compressed } => self.refresh_transcript(
-                parse.as_ref(),
-                *compressed,
-                path,
-                stamp,
-                &deps,
-                previous,
-                force_replace,
-            )?,
+            PreparedParser::Transcript { parse, compressed } => {
+                self.refresh_transcript(parse.as_ref(), *compressed, path, stamp, &deps, previous)?
+            }
         };
         let Some(TranscriptOutcome {
             parsed,
@@ -748,7 +737,7 @@ impl Collector {
             is_append,
         }) = parsed_result
         else {
-            let prev = previous.expect("unchanged branch requires previous slot");
+            let (prev, _) = previous.expect("unchanged branch requires previous slot");
             return self.unchanged_file_action(path, key, stamp, deps, prev);
         };
 
@@ -757,13 +746,13 @@ impl Collector {
 
         let new_record_count = if is_append {
             previous
-                .map_or(0, |prev| prev.record_count)
+                .map_or(0, |(slot, _)| slot.record_count)
                 .saturating_add(parsed.records.len() as u64)
         } else {
             parsed.records.len() as u64
         };
         let content_hash = if is_append {
-            previous.map_or(0, |prev| prev.content_hash)
+            previous.map_or(0, |(_, prev)| prev.content_hash)
         } else {
             parsed_content_hash(&parsed)
         };
@@ -774,30 +763,33 @@ impl Collector {
             deps_hash: deps,
             format: format_code,
             record_count: new_record_count,
-            content_hash,
-            cursor,
-            session: parsed.session.clone(),
+            payload: SlotPayload::Parsed(Box::new(CursorPayload {
+                content_hash,
+                cursor,
+                session: parsed.session.clone(),
+            })),
         };
 
-        if !force_replace {
-            if let Some(prev) = previous {
-                let content_unchanged = if is_append {
-                    parsed.records.is_empty()
-                        && parsed.events.is_empty()
-                        && parsed.timing_patches.is_empty()
-                        && parsed.session == prev.session
-                } else {
-                    slot.content_hash == prev.content_hash
-                        && slot.record_count == prev.record_count
-                        && slot.session == prev.session
-                };
-                if content_unchanged {
-                    if slot == *prev {
-                        return Ok(None);
-                    }
-                    let cp = slot.encode_checkpoint(key.to_vec())?;
-                    return Ok(Some((FileAction::TouchStamp(cp), slot)));
+        if let Some((old_slot, prev)) = previous {
+            let content_unchanged = if is_append {
+                parsed.records.is_empty()
+                    && parsed.events.is_empty()
+                    && parsed.timing_patches.is_empty()
+                    && parsed.session == prev.session
+            } else {
+                content_hash == prev.content_hash
+                    && slot.record_count == old_slot.record_count
+                    && parsed.session == prev.session
+            };
+            if content_unchanged {
+                if old_slot.matches_stamp(stamp, &slot.deps_hash)
+                    && old_slot.format == slot.format
+                    && slot.payload()?.as_ref() == prev
+                {
+                    return Ok(None);
                 }
+                let cp = slot.encode_checkpoint(key.to_vec())?;
+                return Ok(Some((FileAction::TouchStamp(cp), slot)));
             }
         }
 
@@ -817,7 +809,6 @@ impl Collector {
         Ok(Some((action, slot)))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn refresh_transcript(
         &self,
         parse: &ParseLog,
@@ -825,8 +816,7 @@ impl Collector {
         path: &Path,
         stamp: &Stamp,
         deps: &[u8],
-        previous: Option<&FileSlot>,
-        force_replace: bool,
+        previous: Option<(&FileSlot, &CursorPayload)>,
     ) -> Result<Option<TranscriptOutcome>> {
         let format = if path
             .extension()
@@ -844,62 +834,37 @@ impl Collector {
         } else {
             path
         };
-        if !force_replace
-            && previous.is_some_and(|prev| {
-                prev.deps_hash == deps
-                    && prev
-                        .cursor
-                        .as_ref()
-                        .is_some_and(|cp| log.matches_unchanged(cp, prev.size).unwrap_or(false))
-            })
+        if let Some((slot, prev)) = previous
+            && slot.deps_hash == deps
+            && let Some(prev_cursor) = &prev.cursor
         {
-            return Ok(None);
-        }
-        let can_resume = !force_replace
-            && previous.is_some_and(|prev| {
-                prev.deps_hash == deps
-                    && prev
-                        .cursor
-                        .as_ref()
-                        .is_some_and(|cp| log.can_resume(cp, prev.size).unwrap_or(false))
-            });
-        if can_resume {
-            let prev = previous.expect("checked previous slot");
-            let prev_cursor = prev.cursor.as_ref().expect("checked cursor");
-            let cloned_cursor = codec::decode(&codec::encode(prev_cursor)?)?;
-            let mut parsed = ParsedFile {
-                record_base_seq: usize::try_from(prev.record_count).unwrap_or(usize::MAX),
-                session: prev.session.clone(),
-                ..ParsedFile::default()
-            };
-            let new_cursor = log.parse(Some(cloned_cursor), |reader, state| {
-                parse(reader, parse_path, &mut parsed, state)
-            })?;
-            let session_invalidated = prev.session.as_ref().is_some_and(|old| {
-                parsed
-                    .session
-                    .as_ref()
-                    .is_none_or(|new| new.id != old.id || new.first_linkable != old.first_linkable)
-            });
-            if !session_invalidated {
-                return Ok(Some(TranscriptOutcome {
-                    parsed,
-                    cursor: new_cursor,
-                    format_code: format.code(),
-                    is_append: true,
-                }));
+            if log.matches_unchanged(prev_cursor, slot.size)? {
+                return Ok(None);
             }
-            let log = Log::open(path, format)?;
-            let mut full = ParsedFile::default();
-            let new_cursor = log.parse(None, |reader, state| {
-                parse(reader, parse_path, &mut full, state)
-            })?;
-            return Ok(Some(TranscriptOutcome {
-                parsed: full,
-                cursor: new_cursor,
-                format_code: format.code(),
-                is_append: false,
-            }));
+            if log.can_resume(prev_cursor, slot.size)? {
+                let mut parsed = ParsedFile {
+                    record_base_seq: usize::try_from(slot.record_count).unwrap_or(usize::MAX),
+                    session: prev.session.clone(),
+                    ..ParsedFile::default()
+                };
+                let new_cursor = log.parse(Some(prev_cursor.clone()), |reader, state| {
+                    parse(reader, parse_path, &mut parsed, state)
+                })?;
+                let session_invalidated = prev.session.as_ref().is_some_and(|old| {
+                    parsed.session.as_ref().is_none_or(|new| {
+                        new.id != old.id || new.first_linkable != old.first_linkable
+                    })
+                });
+                if !session_invalidated {
+                    return Ok(Some(TranscriptOutcome {
+                        parsed,
+                        cursor: new_cursor,
+                        format_code: format.code(),
+                        is_append: true,
+                    }));
+                }
+                log = Log::open(path, format)?;
+            }
         }
         let mut parsed = ParsedFile::default();
         let new_cursor = log.parse(None, |reader, state| {
@@ -933,13 +898,7 @@ impl Collector {
             deps_hash: deps,
             format: prev.format,
             record_count: prev.record_count,
-            content_hash: prev.content_hash,
-            cursor: prev
-                .cursor
-                .as_ref()
-                .map(|cp| codec::encode(cp).and_then(|b| codec::decode(&b)))
-                .transpose()?,
-            session: prev.session.clone(),
+            payload: prev.payload.clone(),
         };
         let cp = slot.encode_checkpoint(key.to_vec())?;
         Ok(Some((FileAction::TouchStamp(cp), slot)))
@@ -1098,14 +1057,13 @@ fn for_each_event(
     mut f: impl FnMut(&Value),
 ) -> Result<()> {
     let mut line = Vec::new();
-    while reader.read_until(b'\n', &mut line)? != 0 {
+    while transcript::read_log_line(&mut reader, &mut line)? {
         let text = String::from_utf8_lossy(&line);
         if kinds.iter().any(|kind| text.contains(kind)) {
             if let Ok(event) = serde_json::from_str(&text) {
                 f(&event);
             }
         }
-        line.clear();
     }
     Ok(())
 }
@@ -1182,7 +1140,7 @@ fn metadata_title(title: Option<&str>) -> Option<String> {
 fn canonical_scope(path: &Path) -> Result<Option<Vec<u8>>> {
     match path.canonicalize() {
         Ok(path) => Ok(Some(path.as_os_str().as_encoded_bytes().to_vec())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if source::is_missing(&error) => Ok(None),
         Err(error) => {
             Err(error).with_context(|| format!("cannot resolve session source {}", path.display()))
         }
@@ -1363,6 +1321,30 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_discovery_keeps_checkpoints_until_a_successful_scan() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let sessions = temp.path().join("sessions");
+        fs::create_dir(&sessions)?;
+        let log = sessions.join("a.jsonl");
+        fs::write(&log, b"{}\n")?;
+        let mut collector = collector(Tool::Codex, temp.path());
+        collector.scan_delta()?.expect("first scan");
+        collector.commit();
+        let other = temp.path().join("archived_sessions");
+        fs::write(&other, b"not a directory")?;
+        fs::remove_file(log)?;
+        assert!(collector.scan_delta().is_err());
+        assert_eq!(collector.slots.len(), 1);
+        fs::remove_file(other)?;
+        let delta = collector.scan_delta()?.expect("confirmed removal");
+        assert!(matches!(
+            delta.actions.as_slice(),
+            [FileAction::Remove { .. }]
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn warm_scan_emits_only_appended_rows_and_retries_uncommitted_changes() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let sessions = temp.path().join("sessions");
@@ -1391,7 +1373,15 @@ mod tests {
         let initial = cold.scan_delta()?.expect("initial scan");
         assert_eq!(initial.actions.len(), 2);
         let mut warm = collector(Tool::Codex, temp.path());
-        warm.restore_checkpoint(checkpoint_from(&initial))?;
+        let mut checkpoint = checkpoint_from(&initial);
+        // Unchanged logs must never need their historical payload decoded.
+        let untouched = checkpoint
+            .files
+            .iter_mut()
+            .find(|file| file.path == second.as_os_str().as_encoded_bytes())
+            .expect("second log");
+        untouched.cursor_blob = Some(vec![0]);
+        warm.restore_checkpoint(checkpoint)?;
         assert!(warm.scan_delta()?.is_none());
 
         OpenOptions::new()

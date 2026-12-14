@@ -31,8 +31,14 @@ mod usage_paths;
 pub mod usage_query;
 mod watcher;
 
+struct TrayTooltip {
+    key: (String, u64, chrono::NaiveDate, String),
+    text: String,
+}
+
 /// A running HTTP server. Dropping the handle initiates shutdown.
 pub struct LocalServer {
+    tray: std::sync::Mutex<Option<TrayTooltip>>,
     address: SocketAddrV4,
     data_dir: std::path::PathBuf,
     usage: usage::UsageState,
@@ -121,6 +127,7 @@ impl LocalServer {
         });
 
         Ok(Self {
+            tray: std::sync::Mutex::new(None),
             address,
             data_dir,
             usage,
@@ -147,7 +154,23 @@ impl LocalServer {
     #[allow(clippy::cast_precision_loss)]
     pub fn today_tray_tooltip(&self) -> String {
         let query = self.usage.query();
-        let Ok(summary) = query.summary(&usage_query::UsageQuery {
+        let app = app_settings::AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+        let key = (
+            self.usage.status().revision,
+            query.peer_cache().map_or(0, sync::PeerCache::generation),
+            chrono::Local::now().date_naive(),
+            app.currency,
+        );
+        if let Some(hit) = self
+            .tray
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|hit| hit.key == key)
+        {
+            return hit.text.clone();
+        }
+        let Ok(summary) = query.shared_summary(&usage_query::UsageQuery {
             range: Some("today".to_owned()),
             device: Some("all".to_owned()),
             ..usage_query::UsageQuery::default()
@@ -163,11 +186,11 @@ impl LocalServer {
             .and_then(|t| t.get("costCny"))
             .and_then(serde_json::Value::as_f64)
             .unwrap_or(0.0);
-        let app = app_settings::AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+
         let fx = query
             .current_pricing()
             .map_or(6.67, |p| p.effective_fx_rate().max(0.01));
-        let cost_str = if app.currency.eq_ignore_ascii_case("USD") {
+        let cost_str = if key.3.eq_ignore_ascii_case("USD") {
             format!("${:.2}", cost_cny / fx)
         } else {
             format!("¥{cost_cny:.2}")
@@ -179,7 +202,15 @@ impl LocalServer {
         } else {
             tokens.to_string()
         };
-        format!("TokenPulse · 今日 {cost_str} · {tok_str} tokens")
+        let text = format!("TokenPulse · 今日 {cost_str} · {tok_str} tokens");
+        *self
+            .tray
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(TrayTooltip {
+            key,
+            text: text.clone(),
+        });
+        text
     }
 
     /// Return the browser URL for this server instance.

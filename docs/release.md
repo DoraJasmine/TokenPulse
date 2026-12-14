@@ -33,15 +33,17 @@ cargo test --workspace --locked
 | 全 Linux 免安装桌面端 | `scripts/build-appimage-linux.sh` | `TokenPulse-<ver>-x86_64.AppImage` |
 | 全 Linux 通用压缩包 | `scripts/build-tarball-linux.sh` | `tokenpulse-<ver>-linux-x86_64.tar.gz`、`tokenpulse-<ver>-linux-x86_64-desktop.tar.gz` |
 
+> Release 构建统一启用根 `Cargo.toml` 的 `[profile.release]`（`opt-level = "s"`、`lto = "thin"`、`codegen-units = 1`、`strip = "symbols"`），Windows NSIS 脚本启用 `SetCompressorDictSize 64` 且按安装目录精准停止旧进程。
+
 ## 3. 版本号更新与 GitHub Actions 全自动发布
 
 TokenPulse 的版本检查与软件内自更新逻辑位于 `crates/dm-server/src/updater.rs`（主通道查询 `https://api.github.com/repos/DoraJasmine/TokenPulse/releases/latest`，并内置 `releases/latest` 302 重定向零限流兜底与 `SHA256SUMS.txt` 强制校验）。
 
 ### 发版步骤
 
-1. 同步更新以下文件中的版本号（`Cargo.lock` 仅更新 6 个 Workspace crate：`dm-cli`、`dm-collect`、`dm-core`、`dm-desktop`、`dm-server`、`dm-store`）：
+1. 同步更新以下文件中的版本号（`Cargo.lock` 仅更新 6 个 Workspace crate：`dm-cli`、`dm-collect`、`dm-core`、`dm-desktop`、`dm-server`、`dm-store`；前端构建时由 `frontend/vite.config.ts` 直接读取根 `Cargo.toml` 注入 `__TOKENPULSE_VERSION__`，无需手动改动 `desktop.ts`）：
    - `Cargo.toml`、`Cargo.lock`、`src-tauri/tauri.conf.json`
-   - `frontend/package.json`、`frontend/package-lock.json`、`frontend/src/lib/desktop.ts`
+   - `frontend/package.json`、`frontend/package-lock.json`
    - `scripts/installer.nsi`、`scripts/build-setup-windows.ps1`、`scripts/build-deb-linux.sh`、`scripts/build-rpm-linux.sh`、`scripts/build-appimage-linux.sh`、`scripts/build-tarball-linux.sh`
    - `CHANGELOG.md`
 2. 重新运行完整前端构建与 §1 全部门禁。
@@ -62,5 +64,5 @@ git push origin main vX.Y.Z
 ## 4. 发布后验证
 
 1. 通过 `gh release view vX.Y.Z` 确认 8 份产物完整（7 个安装包 + `SHA256SUMS.txt`）且非草稿/非预发布。
-2. 在本机桌面端打开「设置 → 关于 / 通用与外观」点击「检查更新 → 立即下载并更新」，验证 SHA-256 校验、静默覆盖与自动重启。
+2. 在本机桌面端打开「设置 → 关于」点击「检查更新 → 立即下载并更新」，验证 SHA-256 校验、静默覆盖与自动重启。
 3. 在「设置 → 多设备与远程」确认已连接远端出现版本更新提示，并验证一键更新远端服务成功。

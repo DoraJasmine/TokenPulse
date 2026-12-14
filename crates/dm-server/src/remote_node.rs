@@ -135,7 +135,35 @@ pub struct RemoteNodeConfigPatch {
     pub remote_poll_interval_sec: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
+fn shared_peer_http_client(target: &str) -> Option<&'static reqwest::Client> {
+    static LOOPBACK_CLIENT: std::sync::OnceLock<Option<reqwest::Client>> =
+        std::sync::OnceLock::new();
+    static DIRECT_CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    let is_loopback =
+        target.starts_with("http://127.0.0.1") || target.starts_with("http://localhost");
+    if is_loopback {
+        LOOPBACK_CLIENT
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .no_proxy()
+                    .build()
+                    .ok()
+            })
+            .as_ref()
+    } else {
+        DIRECT_CLIENT
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .ok()
+            })
+            .as_ref()
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerEntryPatch {
     pub device: String,
@@ -150,7 +178,7 @@ pub struct PeerEntryPatch {
     pub ssh_target: Option<SshTunnelConfig>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePeersPayload {
     pub peers: Vec<PeerEntryPatch>,
@@ -231,23 +259,15 @@ impl RemoteNodeService {
             .resolve_peer_base_url(&peer)
             .ok_or_else(|| "tunnel_not_ready".to_owned())?;
         let target = format!("{base}/api/remote/sessions?limit=1");
-        let is_loopback =
-            target.starts_with("http://127.0.0.1") || target.starts_with("http://localhost");
-        let mut builder = reqwest::Client::builder()
-            .timeout(Duration::from_secs(6))
-            .redirect(reqwest::redirect::Policy::none());
-        if is_loopback {
-            builder = builder.no_proxy();
-        }
-        let client = builder
-            .build()
-            .map_err(|_| "http_client_error".to_owned())?;
+        let client =
+            shared_peer_http_client(&target).ok_or_else(|| "http_client_error".to_owned())?;
         let mut headers = HeaderMap::new();
         if let Ok(val) = reqwest::header::HeaderValue::from_str(peer.token.trim()) {
             headers.insert(TOKEN_HEADER, val);
         }
         let resp = client
             .get(&target)
+            .timeout(Duration::from_secs(6))
             .headers(headers)
             .send()
             .await
@@ -360,7 +380,7 @@ impl RemoteNodeService {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let wsl_distros: Vec<String> = if cfg!(target_os = "windows") {
-            crate::usage_paths::probe_wsl_distros(&[])
+            crate::extensions::cache::cached_wsl_distros()
                 .into_iter()
                 .filter(|d| d.reachable)
                 .map(|d| d.name)
@@ -551,7 +571,7 @@ async fn remote_auth_guard(
     next.run(request).await
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RemoteQuotaConfigPatch {
     kimi_api_key: Option<String>,
@@ -712,7 +732,7 @@ fn scan_remote_extensions_value(
     data_dir: &std::path::Path,
     usage: &UsageState,
     force: bool,
-) -> Option<Value> {
+) -> Option<Arc<Value>> {
     let home = dirs::home_dir()?;
     let authorized_projects = crate::extensions::collect_authorized_projects(usage, &home);
     let roots = ExtensionRoots {
@@ -1066,6 +1086,10 @@ pub async fn sync_summaries_post(
     Json(state.remote_node.status_json()).into_response()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Handles peer lookup, HTTP forwarding, size limits, and chunk error mapping cleanly in one handler."
+)]
 async fn proxy_peer_request(
     state: &AppState,
     device: &str,
@@ -1101,15 +1125,7 @@ async fn proxy_peer_request(
             .into_response();
     };
     let target = format!("{base}{path_and_query}");
-    let is_loopback =
-        target.starts_with("http://127.0.0.1") || target.starts_with("http://localhost");
-    let mut builder = reqwest::Client::builder()
-        .timeout(PROXY_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none());
-    if is_loopback {
-        builder = builder.no_proxy();
-    }
-    let Ok(client) = builder.build() else {
+    let Some(client) = shared_peer_http_client(&target) else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "http_client_error" })),
@@ -1121,9 +1137,13 @@ async fn proxy_peer_request(
         headers.insert(TOKEN_HEADER, val);
     }
     let req = if let Some(body) = post_body {
-        client.post(&target).headers(headers).json(&body)
+        client
+            .post(&target)
+            .timeout(PROXY_TIMEOUT)
+            .headers(headers)
+            .json(&body)
     } else {
-        client.get(&target).headers(headers)
+        client.get(&target).timeout(PROXY_TIMEOUT).headers(headers)
     };
     let resp = match req.send().await {
         Ok(r) => r,
@@ -1149,15 +1169,27 @@ async fn proxy_peer_request(
     }
     let mut bytes = Vec::new();
     let mut resp = resp;
-    while let Ok(Some(chunk)) = resp.chunk().await {
-        if bytes.len().saturating_add(chunk.len()) > MAX_PROXY_BYTES {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": "peer_response_too_large" })),
-            )
-                .into_response();
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len().saturating_add(chunk.len()) > MAX_PROXY_BYTES {
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({ "error": "peer_response_too_large" })),
+                    )
+                        .into_response();
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(_) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "error": "peer_read_failed" })),
+                )
+                    .into_response();
+            }
         }
-        bytes.extend_from_slice(&chunk);
     }
     match serde_json::from_slice::<Value>(&bytes) {
         Ok(val) => (status, Json(val)).into_response(),
@@ -1277,7 +1309,11 @@ pub async fn peer_sessions_get(
                     if let Some(val) =
                         fetch_peer_json_raw(&base_url, &token, &remote_path, PROXY_TIMEOUT).await
                     {
-                        crate::extensions::cache::write_peer_sessions(&bg_dir, &bg_cache_key, val);
+                        crate::extensions::cache::write_peer_sessions(
+                            &bg_dir,
+                            &bg_cache_key,
+                            Arc::new(val),
+                        );
                     }
                 });
             }
@@ -1287,8 +1323,9 @@ pub async fn peer_sessions_get(
     if let Some(base_url) = base
         && let Some(val) = fetch_peer_json_raw(&base_url, &token, &remote_path, PROXY_TIMEOUT).await
     {
-        crate::extensions::cache::write_peer_sessions(&data_dir, &cache_key, val.clone());
-        return Json(val).into_response();
+        let shared = Arc::new(val);
+        crate::extensions::cache::write_peer_sessions(&data_dir, &cache_key, Arc::clone(&shared));
+        return Json(shared).into_response();
     }
     if let Some((cached, _)) = crate::extensions::cache::read_peer_sessions(&data_dir, &cache_key) {
         return Json(cached).into_response();
@@ -1348,7 +1385,11 @@ pub async fn peer_extensions_get(
                     )
                     .await
                     {
-                        crate::extensions::cache::write_peer_extensions(&bg_dir, &bg_dev, val);
+                        crate::extensions::cache::write_peer_extensions(
+                            &bg_dir,
+                            &bg_dev,
+                            Arc::new(val),
+                        );
                     }
                 });
             }
@@ -1358,8 +1399,9 @@ pub async fn peer_extensions_get(
     if let Some(base_url) = base
         && let Some(val) = fetch_peer_json_raw(&base_url, &token, remote_path, PROXY_TIMEOUT).await
     {
-        crate::extensions::cache::write_peer_extensions(&data_dir, &dev_key, val.clone());
-        return Json(val).into_response();
+        let shared = Arc::new(val);
+        crate::extensions::cache::write_peer_extensions(&data_dir, &dev_key, Arc::clone(&shared));
+        return Json(shared).into_response();
     }
     if let Some((cached, _)) = crate::extensions::cache::read_peer_extensions(&data_dir, &dev_key) {
         return Json(cached).into_response();
@@ -1398,29 +1440,33 @@ async fn fetch_peer_json_raw(
     timeout: Duration,
 ) -> Option<Value> {
     let target = format!("{}{}", base_url.trim_end_matches('/'), path_and_query);
-    let is_loopback =
-        target.starts_with("http://127.0.0.1") || target.starts_with("http://localhost");
-    let mut builder = reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none());
-    if is_loopback {
-        builder = builder.no_proxy();
-    }
-    let client = builder.build().ok()?;
+    let client = shared_peer_http_client(&target)?;
     let mut headers = HeaderMap::new();
     if let Ok(val) = reqwest::header::HeaderValue::from_str(token.trim()) {
         headers.insert(TOKEN_HEADER, val);
     }
-    let mut resp = client.get(&target).headers(headers).send().await.ok()?;
+    let mut resp = client
+        .get(&target)
+        .timeout(timeout)
+        .headers(headers)
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
     let mut bytes = Vec::new();
-    while let Ok(Some(chunk)) = resp.chunk().await {
-        if bytes.len().saturating_add(chunk.len()) > MAX_PROXY_BYTES {
-            return None;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len().saturating_add(chunk.len()) > MAX_PROXY_BYTES {
+                    return None;
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(_) => return None,
         }
-        bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes).ok()
 }
@@ -1641,23 +1687,15 @@ impl RemoteNodeService {
         } else {
             format!("{base}/api/remote/summary")
         };
-        let is_loopback =
-            target.starts_with("http://127.0.0.1") || target.starts_with("http://localhost");
-        let mut builder = reqwest::Client::builder()
-            .timeout(SUMMARY_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none());
-        if is_loopback {
-            builder = builder.no_proxy();
-        }
-        let client = builder
-            .build()
-            .map_err(|_| ("error", "http_client_error".to_owned()))?;
+        let client = shared_peer_http_client(&target)
+            .ok_or_else(|| ("error", "http_client_error".to_owned()))?;
         let mut headers = HeaderMap::new();
         if let Ok(val) = reqwest::header::HeaderValue::from_str(token.trim()) {
             headers.insert(TOKEN_HEADER, val);
         }
         let resp = client
             .get(&target)
+            .timeout(SUMMARY_TIMEOUT)
             .headers(headers)
             .send()
             .await
@@ -1692,11 +1730,17 @@ impl RemoteNodeService {
         }
         let mut bytes = Vec::new();
         let mut resp = resp;
-        while let Ok(Some(chunk)) = resp.chunk().await {
-            if bytes.len().saturating_add(chunk.len()) > MAX_SUMMARY_BYTES {
-                return Err(("error", "远端摘要体积超过上限".to_owned()));
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if bytes.len().saturating_add(chunk.len()) > MAX_SUMMARY_BYTES {
+                        return Err(("error", "远端摘要体积超过上限".to_owned()));
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(_) => return Err(("unreachable", "读取远端摘要流中断".to_owned())),
             }
-            bytes.extend_from_slice(&chunk);
         }
         Ok(bytes)
     }
@@ -1881,6 +1925,7 @@ impl RemoteNodeService {
     }
 
     pub(crate) async fn sync_all_peer_summaries_with_refresh(&self, force_refresh: bool) -> bool {
+        use futures_util::stream::{self, StreamExt};
         if self.usage.is_legacy() {
             return false;
         }
@@ -1890,13 +1935,12 @@ impl RemoteNodeService {
         if peers.is_empty() {
             return false;
         }
-        let results = futures_util::future::join_all(
-            peers
-                .iter()
-                .filter(|peer| peer.enabled)
-                .map(|peer| self.pull_peer_summary(peer, force_refresh)),
-        )
-        .await;
+        let enabled_peers: Vec<_> = peers.into_iter().filter(|peer| peer.enabled).collect();
+        let results: Vec<bool> = stream::iter(enabled_peers)
+            .map(|peer| async move { self.pull_peer_summary(&peer, force_refresh).await })
+            .buffer_unordered(3)
+            .collect()
+            .await;
         let any_changed = results.into_iter().any(|c| c);
         if any_changed {
             self.usage.sync_updated();
@@ -1904,6 +1948,10 @@ impl RemoteNodeService {
         any_changed
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Coordinates startup warmup across local extensions, peer quotas, peer extensions, and default sessions."
+    )]
     async fn warm_extensions_and_sessions_caches(self: Arc<Self>) {
         let data_dir = self.data_dir.clone();
         let usage = self.usage.clone();
@@ -1980,7 +2028,7 @@ impl RemoteNodeService {
                             crate::extensions::cache::write_peer_extensions(
                                 &dir,
                                 &peer.device,
-                                val,
+                                Arc::new(val),
                             );
                         }
                     }
@@ -1996,7 +2044,11 @@ impl RemoteNodeService {
                         if let Some(val) =
                             fetch_peer_json_raw(&base, &peer.token, &sess_path, PROXY_TIMEOUT).await
                         {
-                            crate::extensions::cache::write_peer_sessions(&dir, &cache_key, val);
+                            crate::extensions::cache::write_peer_sessions(
+                                &dir,
+                                &cache_key,
+                                Arc::new(val),
+                            );
                         }
                     }
                 };

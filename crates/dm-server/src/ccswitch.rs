@@ -34,6 +34,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+static BRIDGE_SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use crate::app_settings::{AppSettings, CcSwitchSettings};
 use crate::routes::AppState;
 use crate::sync::PeerCache;
@@ -349,25 +351,18 @@ fn table_columns(conn: &Connection, table: &str) -> Result<BTreeSet<String>> {
     Ok(cols)
 }
 
-fn read_remote_watermarks(conn: &Connection, has_data_source: bool) -> BTreeMap<String, i64> {
-    let mut out = BTreeMap::new();
+fn read_remote_watermarks(
+    conn: &Connection,
+    has_data_source: bool,
+) -> Result<BTreeMap<String, i64>> {
     if !has_data_source {
-        return out;
+        return Ok(BTreeMap::new());
     }
-    let Ok(mut stmt) = conn.prepare(
+    let mut stmt = conn.prepare(
         "SELECT app_type, MAX(created_at) FROM proxy_request_logs WHERE data_source = ?1 GROUP BY app_type",
-    ) else {
-        return out;
-    };
-    let Ok(rows) = stmt.query_map([CCS_REMOTE_SOURCE], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-    }) else {
-        return out;
-    };
-    for pair in rows.flatten() {
-        out.insert(pair.0, pair.1);
-    }
-    out
+    )?;
+    let rows = stmt.query_map([CCS_REMOTE_SOURCE], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 fn load_cc_model_pricing(conn: &Connection) -> BTreeMap<String, CcModelPrice> {
@@ -475,7 +470,7 @@ fn read_bridged_devices(conn: &Connection, has_data_source: bool) -> Vec<Bridged
     } else {
         "SELECT provider_id, app_type, COUNT(*), MAX(created_at)
          FROM proxy_request_logs
-         WHERE request_id LIKE 'dora_bridge:%'
+         WHERE request_id GLOB 'dora_bridge:*'
          GROUP BY provider_id, app_type
          ORDER BY MAX(created_at) DESC
          LIMIT 24"
@@ -501,6 +496,10 @@ fn read_bridged_devices(conn: &Connection, has_data_source: bool) -> Vec<Bridged
     bridged_devices
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Aggregates target DB status, sidecar ledger, watermarks, and per-source summaries in one pass."
+)]
 pub(crate) fn inspect_status(data_dir: &Path, custom_db: Option<&Path>) -> BridgeStatus {
     let app = AppSettings::load_from_dir(data_dir).unwrap_or_default();
     let settings = app.ccswitch;
@@ -560,9 +559,13 @@ pub(crate) fn inspect_status(data_dir: &Path, custom_db: Option<&Path>) -> Bridg
             settings,
         };
     };
-    let _ = conn.busy_timeout(Duration::from_secs(5));
-    let cols = table_columns(&conn, "proxy_request_logs").unwrap_or_default();
-    let has_data_source = cols.contains("data_source");
+    let columns = conn
+        .busy_timeout(Duration::from_secs(5))
+        .map_err(anyhow::Error::from)
+        .and_then(|()| table_columns(&conn, "proxy_request_logs"));
+    let has_data_source = columns
+        .as_ref()
+        .is_ok_and(|cols| cols.contains("data_source"));
     let (dora_bridge_rows, remote_sync_rows) = if has_data_source {
         let dora = conn
             .query_row(
@@ -583,8 +586,18 @@ pub(crate) fn inspect_status(data_dir: &Path, custom_db: Option<&Path>) -> Bridg
         (0, 0)
     };
     let bridged_devices = read_bridged_devices(&conn, has_data_source);
-    let watermarks = read_remote_watermarks(&conn, has_data_source);
-    let active_conflict = is_active_remote_sync(&watermarks, remote_sync_rows);
+    let (watermarks, active_conflict, last_error) =
+        match columns.and_then(|_| read_remote_watermarks(&conn, has_data_source)) {
+            Ok(map) => {
+                let conflict = is_active_remote_sync(&map, remote_sync_rows);
+                (map, conflict, last_error)
+            }
+            Err(err) => (
+                BTreeMap::new(),
+                true,
+                Some(format!("读取同步水位失败：{err}")),
+            ),
+        };
     BridgeStatus {
         db_path: db_path.display().to_string(),
         db_exists: true,
@@ -648,17 +661,15 @@ pub(crate) fn run_bridge_rows(
     let has_is_streaming = cols.contains("is_streaming");
     let has_cost_multiplier = cols.contains("cost_multiplier");
     let remote_sync_rows = if has_data_source {
-        cc_conn
-            .query_row(
-                "SELECT COUNT(*) FROM proxy_request_logs WHERE data_source = ?1",
-                [CCS_REMOTE_SOURCE],
-                |r| r.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
+        cc_conn.query_row(
+            "SELECT COUNT(*) FROM proxy_request_logs WHERE data_source = ?1",
+            [CCS_REMOTE_SOURCE],
+            |r| r.get::<_, i64>(0),
+        )?
     } else {
         0
     };
-    let watermarks = read_remote_watermarks(&cc_conn, has_data_source);
+    let watermarks = read_remote_watermarks(&cc_conn, has_data_source)?;
     let active_conflict = is_active_remote_sync(&watermarks, remote_sync_rows);
     if active_conflict && !allow_coexist {
         return Ok(BridgeSyncReport {
@@ -688,7 +699,7 @@ pub(crate) fn run_bridge_rows(
         let sql = if has_data_source {
             "SELECT request_id FROM proxy_request_logs WHERE data_source = ?1"
         } else {
-            "SELECT request_id FROM proxy_request_logs WHERE request_id LIKE 'dora_bridge:%'"
+            "SELECT request_id FROM proxy_request_logs WHERE request_id GLOB 'dora_bridge:*'"
         };
         let mut stmt = cc_conn.prepare(sql)?;
         if has_data_source {
@@ -925,9 +936,21 @@ pub(crate) fn run_bridge_rows(
             col_names.join(", "),
             placeholders
         );
-        let changed = tx.execute(&insert_sql, params_from_iter(values))?;
+        let changed = tx.execute(&insert_sql, params_from_iter(&values))?;
         if changed > 0 {
             inserted += 1;
+        } else {
+            // Recover a committed target after a crash only if every projected column agrees.
+            let predicates = col_names
+                .iter()
+                .map(|name| format!("{name} IS ?"))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            let sql = format!("SELECT EXISTS(SELECT 1 FROM proxy_request_logs WHERE {predicates})");
+            if !tx.query_row(&sql, params_from_iter(&values), |r| r.get::<_, bool>(0))? {
+                continue;
+            }
+            skipped_unchanged += 1;
         }
         ledger_updates.push((req_id, hash, row.day.clone()));
     }
@@ -979,7 +1002,7 @@ pub(crate) fn reset_bridge(data_dir: &Path, db_path: &Path) -> Result<usize> {
             )?
         } else {
             conn.execute(
-                "DELETE FROM proxy_request_logs WHERE request_id LIKE 'dora_bridge:%'",
+                "DELETE FROM proxy_request_logs WHERE request_id GLOB 'dora_bridge:*'",
                 [],
             )?
         };
@@ -994,6 +1017,32 @@ pub(crate) fn reset_watermark_ledger(data_dir: &Path) -> Result<usize> {
     let ledger = open_ledger(data_dir)?;
     let cleared = ledger.execute("DELETE FROM bridged_rows", [])?;
     Ok(cleared)
+}
+
+fn local_request_key(row: &Value, ordinals: &mut BTreeMap<[u8; 32], usize>) -> String {
+    if let Some(id) = row["nativeId"].as_str().filter(|id| !id.trim().is_empty()) {
+        return id.to_owned();
+    }
+    let mut hash = Sha256::new();
+    for field in ["device", "tool", "model", "modelResolved"] {
+        let value = row[field].as_str().unwrap_or_default();
+        hash.update((value.len() as u64).to_le_bytes());
+        hash.update(value.as_bytes());
+    }
+    for field in [
+        "time",
+        "inputOther",
+        "output",
+        "inputCacheRead",
+        "inputCacheCreation",
+    ] {
+        hash.update(row[field].as_i64().unwrap_or_default().to_le_bytes());
+    }
+    hash.update(row["credits"].as_f64().unwrap_or_default().to_le_bytes());
+    let fingerprint: [u8; 32] = hash.finalize().into();
+    let ordinal = ordinals.entry(fingerprint).or_default();
+    *ordinal += 1;
+    format!("h:{}:{ordinal}", hex::encode(fingerprint))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1034,7 +1083,8 @@ pub(crate) fn collect_usage_rows_for_bridge(
     let mut local_rows = 0usize;
     if include_local {
         let mut cursor: Option<String> = None;
-        for page_idx in 0..200 {
+        let mut ordinals = BTreeMap::new();
+        for _ in 0..200 {
             let page = query.records(&UsageQuery {
                 range: Some("30d".into()),
                 device: Some("local".into()),
@@ -1048,7 +1098,7 @@ pub(crate) fn collect_usage_rows_for_bridge(
             if arr.is_empty() {
                 break;
             }
-            for (row_idx, r) in arr.iter().enumerate() {
+            for r in arr {
                 let tool = r.get("tool").and_then(Value::as_str).unwrap_or("");
                 if Tool::from_id(tool).is_none() || map_app_type(tool).is_none() {
                     continue;
@@ -1072,14 +1122,7 @@ pub(crate) fn collect_usage_rows_for_bridge(
                     .unwrap_or("unknown");
                 let time_ms = r.get("time").and_then(Value::as_i64).unwrap_or(0);
                 let output = r.get("output").and_then(Value::as_i64).unwrap_or(0);
-                let req_key = r
-                    .get("nativeId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map_or_else(
-                        || format!("{tool}:{time_ms}:{output}:{page_idx}:{row_idx}"),
-                        str::to_owned,
-                    );
+                let req_key = local_request_key(r, &mut ordinals);
                 rows.push(BridgeRowInput {
                     device: device.to_owned(),
                     tool: tool.to_owned(),
@@ -1148,6 +1191,9 @@ pub(crate) async fn run_scheduler(usage: UsageState, shutdown: CancellationToken
         let query = usage.query().clone();
         let cfg = app.ccswitch.clone();
         let _ = tokio::task::spawn_blocking(move || {
+            let _sync = BRIDGE_SYNC
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let db_path = resolve_db_path(None, &cfg.db_path);
             if !db_path.is_file() {
                 record_bridge_outcome(&data_dir, None, Some("未找到 cc-switch.db"));
@@ -1254,6 +1300,9 @@ pub(crate) async fn sync_post(
     let data_dir = state.usage.snapshot().data_dir;
     let query = state.usage.query().clone();
     let result = tokio::task::spawn_blocking(move || {
+        let _sync = BRIDGE_SYNC
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let saved = AppSettings::load_from_dir(&data_dir)
             .map(|a| a.ccswitch)
             .unwrap_or_default();
@@ -1370,8 +1419,24 @@ pub(crate) async fn watermark_reset_post(
 mod tests {
     use super::*;
 
+    #[test]
+    fn local_keys_ignore_page_shifts_and_distinguish_duplicates() {
+        let row = json!({"tool":"codex", "time": 10, "output": 5});
+        let mut counts = BTreeMap::new();
+        let first = local_request_key(&row, &mut counts);
+        assert_ne!(first, local_request_key(&row, &mut counts));
+        counts.clear();
+        local_request_key(&json!({"time":11}), &mut counts);
+        assert_eq!(first, local_request_key(&row, &mut counts));
+        assert_eq!(
+            local_request_key(&json!({"nativeId":"known"}), &mut counts),
+            "known"
+        );
+    }
+
     fn create_mock_cc_switch_db(path: &Path) -> Result<()> {
         let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch(
             "CREATE TABLE proxy_request_logs (
                 request_id TEXT PRIMARY KEY,
@@ -1425,6 +1490,7 @@ mod tests {
         // Seed CC Switch model_pricing so cost resolves from cc-switch.db
         {
             let conn = Connection::open(&cc_db)?;
+            conn.busy_timeout(Duration::from_secs(5))?;
             conn.execute(
                 "INSERT INTO model_pricing VALUES ('gpt-5', 2.0, 10.0, 0.5, 0.0)",
                 [],
@@ -1477,6 +1543,7 @@ mod tests {
         assert_eq!(r1.updated, 0);
         {
             let conn = Connection::open(&cc_db)?;
+            conn.busy_timeout(Duration::from_secs(5))?;
             let (provider, cost, lat, ft, dur, sem): (String, String, i64, Option<i64>, Option<i64>, i64) =
                 conn.query_row(
                     "SELECT provider_id, total_cost_usd, latency_ms, first_token_ms, duration_ms, input_token_semantics
@@ -1514,6 +1581,7 @@ mod tests {
         // Simulate CC Switch 30-day rollup_and_prune deleting the bridged rows
         {
             let conn = Connection::open(&cc_db)?;
+            conn.busy_timeout(Duration::from_secs(5))?;
             conn.execute("DELETE FROM proxy_request_logs", [])?;
         }
         // Re-running bridge MUST NOT resurrect the archived rows!
@@ -1535,6 +1603,7 @@ mod tests {
         let wm_ts = day_to_unix_secs("2026-04-02");
         {
             let conn = Connection::open(&cc_db)?;
+            conn.busy_timeout(Duration::from_secs(5))?;
             conn.execute(
                 "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, total_cost_usd, latency_ms, status_code, created_at, data_source)
                  VALUES ('ccs:1','p','codex','gpt-5',1,1,0,0,'0.01',100,200,?1,'remote_sync')",
@@ -1550,6 +1619,7 @@ mod tests {
         let active_ts = now_unix_secs() - 30;
         {
             let conn = Connection::open(&cc_db)?;
+            conn.busy_timeout(Duration::from_secs(5))?;
             conn.execute(
                 "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, total_cost_usd, latency_ms, status_code, created_at, data_source)
                  VALUES ('ccs:active','p','claude','claude-4',1,1,0,0,'0.01',100,200,?1,'remote_sync')",

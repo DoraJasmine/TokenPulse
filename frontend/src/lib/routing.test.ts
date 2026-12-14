@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import test from "node:test";
 import {
   defaultQueryScope,
@@ -95,7 +95,7 @@ test("custom range bounds round-trip without leaking secrets", () => {
   assert.equal(parsed.scope.liveEnd, false);
   assert.equal(
     serializeRouteUrl(parsed.route, parsed.scope),
-    "/usage?from=1700000000000&to=1700086400000",
+    "/usage?from=1700000000000&to=1700086400000&tool=all&device=all",
   );
 });
 
@@ -113,4 +113,38 @@ test("all six settings sections round-trip through URL", () => {
       section === "general" ? "/settings" : `/settings?section=${section}`,
     );
   }
+});
+
+test("invalid session path escapes return to the session list", () => {
+  for (const path of ["/sessions/%/id", "/sessions/tool/%E0%A4"]) {
+    assert.deepEqual(parseRouteAndScope(path, "", BASE_SCOPE).route, {
+      tab: "sessions",
+      sessionDetail: null,
+    });
+  }
+});
+
+test("a remote session link keeps the peer separate from the usage filter", () => {
+  const route = {
+    tab: "sessions" as const,
+    sessionDetail: { tool: "codex", sessionId: "a/b", sessionScope: "abc", peerDevice: "a & b" },
+  };
+  const url = new URL(serializeRouteUrl(route, BASE_SCOPE), "https://localhost");
+  assert.deepEqual(parseRouteAndScope(url.pathname, url.search, BASE_SCOPE).route, route);
+});
+
+test("shared defaults override the recipient's saved filters", () => {
+  const url = new URL(
+    serializeRouteUrl({ tab: "overview", sessionDetail: null }, BASE_SCOPE),
+    "https://localhost",
+  );
+  const { scope } = parseRouteAndScope(url.pathname, url.search, {
+    ...BASE_SCOPE,
+    range: "custom",
+    customFrom: 123,
+    liveEnd: true,
+    tools: ["codex"],
+    devices: ["peer:abc"],
+  });
+  assert.deepEqual(scope, BASE_SCOPE);
 });

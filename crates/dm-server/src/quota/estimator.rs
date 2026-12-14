@@ -199,11 +199,8 @@ pub(crate) fn account_key_matches(provider: &str, sample_key: &str, query_key: &
     {
         return true;
     }
-    if provider == "kimi"
-        && sample_key.starts_with("kimi:default")
-        && query_key.starts_with("kimi:default")
-    {
-        return true;
+    if provider == "kimi" && (sample_key == "kimi:default" || query_key == "kimi:default") {
+        return sample_key.starts_with("kimi:default") && query_key.starts_with("kimi:default");
     }
     false
 }

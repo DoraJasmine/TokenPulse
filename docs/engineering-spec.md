@@ -1,7 +1,6 @@
 # TokenPulse 项目工程与设计规范
 
-> **基线版本**：`v2.8.16`（含本地未提交的 SSH 加密私钥口令、`~/.ssh/config` 选择器与 `SingleSelect` 统一改动）  
-> **代码规模基线**：Rust 工作空间 `42,338 LOC`（61 个 `.rs` 文件 / 6 个成员 crate）+ 前端 `24,132 LOC`（42 个 `.ts/.tsx` 文件）+ 18 份文档 + 12 个构建/安装脚本  
+> **基线版本**：`v2.8.20`（含 2026-12-14 多模型深度审计、性能/内存/包体优化与 `gpt-6.3-astra` 价目更新）  
 > **规范强制等级**：本文档使用 **MUST / MUST NOT**（强制红线，CI 或代码审查阻断）、**SHOULD / SHOULD NOT**（默认遵循，偏离需说明理由）、**MAY**（可选建议）。
 
 ---
@@ -62,7 +61,8 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 - **MUST NOT**：用同一把 `tokio::sync::Mutex` 同时保护「慢速网络 I/O」与「快速只读缓存」。
   - 正确模式：使用 `fetch_gate: tokio::sync::Mutex<()>` 串行化外部拉取 + `cache: std::sync::RwLock<Snapshot>` 供只读接口零等待读取（修复 `crates/dm-server/src/quota/mod.rs:200,238-302` 拉取额度时阻塞 `GET /api/quota` 达 10–30 秒的问题）。
 - **MUST**：在 `async fn` 路由处理器或异步任务中执行同步磁盘/SQLite 操作（特别是 `AppSettings::load_from_dir` / `update_in_dir`、外部 `rusqlite` 查询）时，必须通过 `tokio::task::spawn_blocking` 卸载到阻塞线程池。
-- **MUST**：所有 SQLite 连接（含外部库如 `cc-switch.db` 与 `ccswitch-bridge-ledger.sqlite`）打开后必须配置 `busy_timeout(Duration::from_secs(5))`；自管写库必须开启 `WAL` + `foreign_keys = ON` + 事务性 `user_version` 迁移（修复 `crates/dm-server/src/ccswitch.rs:219-231,421` 缺失 `busy_timeout` 与 WAL 的问题）。
+- **MUST**：所有 SQLite 连接（含外部库如 `cc-switch.db` 与 `cc-switch-bridge-state.db`）打开后必须配置 `busy_timeout(Duration::from_secs(5))`；自管写库必须开启 `WAL` + `foreign_keys = ON` + 事务性 `user_version` 迁移；TokenPulse 自有账本统一限制页缓存与读连接池上限（Writer `-8192` / Reader `-4096` / `READER_POOL_CAPACITY = 2`，总页缓存约 16 MiB），会话列表查询必须先分页再关联详情。
+- **MUST**：远端摘要内容哈希（`Summary::content_hash()`）仅包含确定性字段（排除每次随机化的 AES-GCM 密文）；所有内存/磁盘缓存（`UsageCache`、`extensions/cache.rs`、前端 `QuotaPage` 缓存）必须有明确容量上限，文本采集器强制单行 16 MiB 防 OOM 守卫。
 - **MUST**：所有后台长驻或耗时 `tokio::spawn` 任务（含自动更新下载、SSH 部署、WSL 升级）必须接收从 `LocalServer` 派生的 `CancellationToken`，在服务关闭时可取消并收尾。
 
 ---
@@ -215,46 +215,50 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 
 ---
 
-## 7. 全项目审查现存问题与整改清单
+## 7. 全项目审查问题整改台账
 
-以下清单全部基于本次静态深度审查的真实 `file:line` 证据，建议按优先级分批消化：
+以下台账追踪静态审查与多模型深度审计所发现的全部问题与整改状态：
 
-### P0 — 功能缺陷、安全隐患与红线违规（建议优先修复）
+### P0 — 功能缺陷、安全隐患与红线违规（已全部清零）
 
-| # | 类别 | 位置 | 问题描述 |
+| # | 类别 | 状态 | 整改说明 |
 | --- | --- | --- | --- |
-| P0-1 | 跨平台 SSH | `crates/dm-server/src/remote_provision.rs:603,680` | 连接 Windows OpenSSH（默认 PowerShell）时硬套 `sh -c` 直接报错，且透传 ANSI 转义码 `[31;1m` |
-| P0-2 | 深色主题失效 | `tailwind.config.cjs:3` + `frontend/src/lib/api.ts:564` + `QuotaPage.tsx:339-443` | 未同步 `.dark` 类名，导致深色模式下 16 处会员等级徽章 `dark:text-*-300` 全部失效 |
-| P0-3 | 远程升级角标失效 | `frontend/src/App.tsx:248-255` | 读取不存在的 `p.versionStatus === "outdated"`（后端返回 `updateAvailable`/`outdatedPeerCount`），启动时远端更新提醒恒为 0 |
-| P0-4 | WSL 升级自杀风险 | `crates/dm-server/src/remote_provision.rs:2271,2441-2443` | `run_wsl_sh` 裸传含 `pkill -f 'tokenpulse web'` 的命令，易命中自身父进程提前中止重启 |
-| P0-5 | 洞察额度口径偏差 | `crates/dm-server/src/quota/mod.rs:2130-2133` | `quota_consumption_get` 仅读本机样本与用量，却附带远端设备标签，与容量测算口径不一致 |
-| P0-6 | 版本号漂移 | `frontend/src/lib/desktop.ts:44` + 6 个 `scripts/build-*` / `installer.nsi:8` | 硬编码过时版本号 `"2.8.14"`，Web 模式展示旧版本 |
-| P0-7 | 凭据安全 | `remote_provision.rs:357,2933` + `app_settings.rs:236,279` + `quota/mod.rs:2229` | 含密码/口令/API Key 的结构体派生 `#[derive(Debug)]`；转发远端查询参数未 percent-encode |
-| P0-8 | 权限/SQLite 安全 | `extensions/mod.rs:664,219` + `ccswitch.rs:219,421` | `POST /api/extensions/mcp/health` 缺 `is_legacy()` 守卫；`ensure_within_root` 双不存在边界早退；`ccswitch.rs` 缺 `busy_timeout`/WAL |
-| P0-9 | 禁止第三方致谢 | `docs/tools.md:284,294-295,336` | 残留第三方开源项目名称与外链，违反原创文档红线 |
-| P0-10 | README 严重失实 | `README.md` + `README.en.md` | 写有不存在的 `dm-pricing`/`dm-sync` crate、6 个不存在的 CLI 命令、错误的 Tailwind v4/ECharts/`Bearer Token`/产物名 |
+| P0-1 | 跨平台 SSH | ✅ 已修复 | 支持 Windows PowerShell `-EncodedCommand` 分支与统一 ANSI 转义码剥离 |
+| P0-2 | 深色主题失效 | ✅ 已修复 | `useTheme()` 同步维护 `.dark` / `.light`，会员徽章深色对比度全部生效 |
+| P0-3 | 远程升级角标失效 | ✅ 已修复 | `App.tsx` 改消费后端权威 `outdatedPeerCount` / `updateAvailable` |
+| P0-4 | WSL 升级自杀风险 | ✅ 已修复 | 清除 `pkill -f 'tokenpulse web'`，全量经 `wrap_posix_sh` + 超时/`kill_on_drop` 执行 |
+| P0-5 | 洞察额度口径偏差 | ✅ 已修复 | 统一多设备样本合并、`liveEnd` 区间窗口、Kimi 严格同账号匹配与启用对端过滤 |
+| P0-6 | 版本号漂移 | ✅ 已修复 | `vite.config.ts` 从根 `Cargo.toml` 注入版本，彻底移除 `desktop.ts` 硬编码兜底 |
+| P0-7 | 凭据安全 | ✅ 已修复 | 移除所有含密结构体的 `#[derive(Debug)]`、前端提交/关闭即刻清密、远端参数统一编码 |
+| P0-8 | 权限/SQLite 安全 | ✅ 已修复 | 补齐 `is_legacy()`、`busy_timeout(5s)`、WAL、共享 `dm-collect/src/sqlite.rs` 锁回退封装 |
+| P0-9 | 禁止第三方致谢 | ✅ 已修复 | 清理 `docs/` 与 `CHANGELOG.md` 中所有第三方来源/致谢措辞 |
+| P0-10 | README 与文档漂移 | ✅ 已修复 | 重写中英文 README 并同步 `docs/*` 与真实实现 |
+| P0-11 | 额度页无限循环请求 | ✅ 已修复 | `QuotaPage.tsx` 移除 `useQuotaRequest` 对 `initialData` 的无效依赖并加有界 LRU 缓存 |
+| P0-12 | 加密摘要无效高频写盘 | ✅ 已修复 | `Summary::content_hash()` 排除随机 AES-GCM 密文，消除未变更摘要每 15s 重写磁盘 |
+| P0-13 | CC Switch 桥接幂等与锁 | ✅ 已修复 | 确定性指纹 `request_id`、`GLOB 'dora_bridge:*'`、串行同步锁与严格账本落盘 |
+| P0-14 | UTF-8 切片与句柄安全 | ✅ 已修复 | 修复 `usage_query.rs` / `dm-collect/src/lib.rs` 切片越界风险；`watcher.rs` 全路径 `CancelIoEx` + `// SAFETY:` |
 
-### P1 — 体验一致性、稳定性与打包健壮性（建议下版本前清理）
+### P1 — 体验一致性、稳定性与打包健壮性（核心项已修复）
 
-| # | 类别 | 位置 | 问题描述 |
+| # | 类别 | 状态 | 整改说明 |
 | --- | --- | --- | --- |
-| P1-1 | 原生控件残留 | `KimiAndBridgePanel.tsx:517`、`SyncSettingsPanel.tsx:505,620,632`、`SettingsPage.tsx:876`、`RangePicker.tsx:416`、`QuotaPage.tsx:2491,2504` | 尚余 5 处原生 `<select>` 与 3 处原生 `<input type="checkbox">`，需全部替换为 `SingleSelect` / `Switch` |
-| P1-2 | 弹窗/Sticky 缺陷 | `UpdatePanel.tsx:410`、`SettingsPage.tsx:650`、`App.tsx:693` | `UpdateModal` 缺 `role="dialog"`/`aria-modal`/`Escape` 且关闭态仍触发请求；`SettingsPage` `sticky top-2` 在顶栏壳层下被遮挡 |
-| P1-3 | 后台无门控轮询 | `QuotaPage.tsx:110,123`、`UpdatePanel.tsx:54,85`、`RemoteNodePanel.tsx:504,534` | 6 处 `setInterval` 在窗口隐藏/最小化时仍持续轮询 |
-| P1-4 | Windows 窗口闪现 | `crates/dm-server/src/extensions/health.rs:108-116` | `taskkill` 遗漏 `CREATE_NO_WINDOW` |
-| P1-5 | 额度读阻塞与退避 | `crates/dm-server/src/quota/mod.rs:200,238,378,561,827` + `antigravity.rs:84` | `cache` 锁跨网络 I/O 阻塞读请求；Codex WHAM/Kimi 缺 429 冷却；`is_named_kimi` 误判 `"kimi:default"`；macOS `/proc` 失效 |
-| P1-6 | Skills 只读缺陷 | `crates/dm-server/src/extensions/skills.rs:755-840` + `extensions/mod.rs:477` | `read_skill_content` 无法读取嵌套/软链/项目级/回退目录 Skill；`extensions_devices_get` WSL 去重传空列表 |
-| P1-7 | 远端包安全与升级 | `remote_provision.rs:1239,1261,1679,2392` + `remote_node.rs:860` | 远端包未强制 SHA-256、404 回退缓存投毒、WSL 升级未更新 `ExecStart=`、`peers_put` 未校验 SSH 字段 |
-| P1-8 | 采集与更新细节 | `dm-collect/src/zcode.rs:10` + `updater.rs:718,958` + `http_download.rs:682` | ZCode 缺 WSL 安全只读回退；`updater.rs` CLI 重启进程名检查错误 & `[..12]` 切片；`http_download.rs` 1 处 `.unwrap()` |
-| P1-9 | CI/发布门禁 | `.github/workflows/release.yml:66,162` + `scripts/build-appimage-linux.sh:122` | 缺少 tag==version 预检、单平台失败仍发 `SHA256SUMS.txt`、`appimagetool` 未固定版本/校验和 |
-| P1-10 | 文档漂移 | `docs/api.md`、`docs/sync.md`、`docs/privacy.md`、`docs/features.md`、`docs/tools.md`、`CHANGELOG.md:18` | 缺 6 个新增端点、轮询周期仍写 60s/30s、文件监听误写 `notify`、未同步 v2.8.12–v2.8.16 与 WIP 特性 |
+| P1-1 | 原生控件残留 | ✅ 已修复 | 全站替换原生 `<select>` / `<input type="checkbox">` 为 `SingleSelect` / `Switch` |
+| P1-2 | 弹窗 / Tooltip / Sticky | ✅ 已修复 | 引入全站 `GlobalTooltip`，修复 `UpdateModal` 无障碍与双壳 `sticky` 偏移 |
+| P1-3 | 后台无门控轮询 & 动效 | ✅ 已修复 | 所有周期性 `setInterval` 接入 `!document.hidden`；全站清除 `animate-spin` 改用 `.icon-spin` |
+| P1-4 | Windows 窗口闪现 | ✅ 已修复 | 补齐所有 Windows 子进程 `CREATE_NO_WINDOW`；NSIS 按安装目录精准停进程 |
+| P1-5 | 额度读阻塞与跨平台探针 | ✅ 已修复 | 读/拉分离、Kimi/Codex 冷却与 macOS 非 `/proc` 进程检测已修复 |
+| P1-6 | Skills 只读与内置过滤 | ✅ 已修复 | 支持嵌套/软链/项目级只读查看，屏蔽内置/系统与插件诊断 Skill，修复 WSL 设备去重 |
+| P1-7 | 远端包校验与版本缓存 | ✅ 已修复 | 远端/WSL 包强制 `SHA256SUMS.txt` 校验并按实际 `target_ver` 缓存，批量升级队列化 |
+| P1-8 | 采集与更新细节 | ✅ 已修复 | `zcode` 接入 `sqlite.rs` 安全快照；修复 `updater.rs` Linux 大小写与 Windows CLI 重启 |
+| P1-9 | 性能、内存与包体优化 | ✅ 已修复 | SQLite 页缓存 140 MiB → 16 MiB、CTE 分页 66ms → 3.6ms、首屏 JS 745 KB → 307 KB、`[profile.release]` + NSIS 字典 64 MB |
+| P1-10 | CI / 发布脚本预检 | ⏳ 待后续 | `.github/workflows/release.yml` 版本一致性预检与 `appimagetool` 版本固定（发版前补齐） |
 
 ### P2 — 长期架构演进与工程质量提升
 
 | # | 类别 | 说明 |
 | --- | --- | --- |
-| P2-1 | 核心测试补齐 | 为 `dm-core/pricing.rs`、`routes.rs`、`remote_node.rs`、`kimi_sessions.rs`、`ccswitch.rs`、`SafeMarkdown.tsx`、`lib/format.ts` 补齐单元测试并接入 CI |
-| P2-2 | 前端原语与样式收口 | 抽离共享 `<Modal>` / `<ConfirmDialog>` / `<ExternalLink>`，合并 `style.css` 到 `styles.css`，清理硬编码 Hex / `animate-spin` / 冲突 `localStorage` 默认值，统一 i18n 策略 |
-| P2-3 | 巨石文件拆分 | 拆分 `remote_provision.rs`、`quota/mod.rs`、`ExtensionsPage.tsx`、`QuotaPage.tsx`、`RemoteNodePanel.tsx` 等超 1,500 行大文件 |
+| P2-1 | 核心测试补齐 | 已补齐 `gpt-6.3-astra` 定价、`routing.ts`、`sessions` CTE 等单测；后续继续扩充 `routes.rs`、`remote_node.rs`、`SafeMarkdown.tsx` 覆盖 |
+| P2-2 | 前端原语与样式收口 | 抽离共享 `<Modal>` / `<ConfirmDialog>` / `<ExternalLink>`，统一 i18n 覆盖 |
+| P2-3 | 巨石文件拆分 | 逐步拆分 `remote_provision.rs`、`quota/mod.rs`、`ExtensionsPage.tsx`、`QuotaPage.tsx`、`RemoteNodePanel.tsx` 等超长文件 |
 | P2-4 | 异步阻塞与生命周期 | 将异步 Handler 中的 `AppSettings` 磁盘读写迁入 `spawn_blocking`；将 `updater` / `provision` 任务接入 `CancellationToken` |
-| P2-5 | 仓库治理补齐 | 补充根目录 `AGENTS.md`、`rust-toolchain.toml`，规范 `.gitattributes` 行尾，启用 `tsconfig.json` `noUnusedLocals`/`noUnusedParameters` |
+| P2-5 | 仓库治理补齐 | 根目录 `AGENTS.md` 已落地；后续补充 `rust-toolchain.toml`、`.gitattributes` 行尾规则与 `tsconfig.json` 严格未使用检查 |

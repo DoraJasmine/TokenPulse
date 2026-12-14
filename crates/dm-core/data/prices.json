@@ -66,6 +66,7 @@
     {"id":"grok-build-0.1","patterns":["(?i)^grok[-_ ]?build[-_ ]?0\\.1$"],"cacheHit":0.2,"input":1,"output":2,"context":256000,"longContextThreshold":199999,"longContextInputMultiplier":2,"longContextOutputMultiplier":2,"currency":"USD"},
     {"id":"composer-2.5-fast","patterns":["(?i)^composer[-_ ]?2\\.5[-_ ]?fast$"],"cacheHit":0.5,"input":3,"output":15,"context":200000,"currency":"USD"},
     {"id":"composer-2.5","patterns":["(?i)^composer[-_ ]?2\\.5(?:[-_ ]?standard)?$"],"cacheHit":0.2,"input":0.5,"output":2.5,"context":200000,"currency":"USD"},
+    {"id":"gpt-6.3-astra","patterns":["(?i)gpt[_-]?6\\.3[_-]?astra(?:[_-]?healthcare)?"],"cacheHit":0.4,"cacheWrite":10,"cacheWriteLong":20,"input":8,"output":40,"context":1050000,"longContextThreshold":272000,"currency":"USD"},
     {"id":"gpt-6.2-astra","patterns":["(?i)gpt[_-]?6\\.2[_-]?astra(?:[_-]?healthcare)?"],"cacheHit":0.4,"cacheWrite":10,"cacheWriteLong":20,"input":8,"output":40,"context":1050000,"longContextThreshold":272000,"currency":"USD"},
     {"id":"gpt-6.2-sol","patterns":["(?i)gpt[_-]?6\\.2[_-]?sol(?:[_-]?healthcare)?","(?i)^gpt[_-]?6\\.2$"],"cacheHit":0.1,"cacheWrite":2.5,"cacheWriteLong":5,"input":2,"output":10,"context":1050000,"longContextThreshold":272000,"currency":"USD"},
     {"id":"gpt-6.1-terra","patterns":["(?i)gpt[_-]?6\\.1[_-]?terra"],"cacheHit":0.05,"cacheWrite":1.25,"cacheWriteLong":2.5,"input":1,"output":5,"context":1050000,"longContextThreshold":272000,"currency":"USD"},

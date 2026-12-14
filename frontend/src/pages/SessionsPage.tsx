@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+﻿import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Currency,
   SessionListItem,
@@ -24,10 +24,7 @@ import {
 import { FilterDropdown, SingleSelect, type FilterOption } from "../components/FilterDropdown";
 import { HoverCard } from "../components/HoverCard";
 import { ProviderMark } from "../components/ProviderMark";
-import {
-  SessionDetailView,
-  type SessionDetailTarget,
-} from "../components/SessionDetailView";
+import type { SessionDetailTarget } from "../components/SessionDetailView";
 import {
   IconChevronDown,
   IconChevronLeft,
@@ -39,6 +36,10 @@ import {
   IconSearch,
   IconTrash,
 } from "../components/Icons";
+
+const SessionDetailView = lazy(() =>
+  import("../components/SessionDetailView").then((m) => ({ default: m.SessionDetailView })),
+);
 
 interface SessionsPageProps {
   meta: UsageMeta | null;
@@ -127,9 +128,11 @@ export function SessionsPage({
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [limit, setLimit] = useState(100);
-  const devicesKey = selectedDevices.join(",");
-  const toolsKey = selectedTools.join(",");
-  const filterSig = `${devicesKey}|${toolsKey}|${statusFilter}|${debouncedSearch}|${sortBy}|${order}|${limit}`;
+  const targets = useMemo(
+    () => selectedDevices.length ? selectedDevices : ["local", ...remotePeers.map((dev) => `peer:${dev}`)],
+    [selectedDevices, remotePeers],
+  );
+  const filterSig = JSON.stringify([targets, selectedTools, statusFilter, debouncedSearch, sortBy, order, limit, viewMode]);
   const [pageState, setPageState] = useState<{ key: string; page: number }>({
     key: filterSig,
     page: 0,
@@ -147,10 +150,12 @@ export function SessionsPage({
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [groupVisibleCounts, setGroupVisibleCounts] = useState<Record<string, number>>({});
 
-  const [data, setData] = useState<SessionListResponse | null>(() =>
-    sessionsPageStore.lastSig === filterSig ? sessionsPageStore.data : null,
-  );
-  const [loading, setLoading] = useState(() => sessionsPageStore.data === null);
+  const cacheKey = `${filterSig}:${pageIndex}`;
+  const [result, setResult] = useState(() => ({
+    key: sessionsPageStore.lastSig, data: sessionsPageStore.data,
+  }));
+  const data = result.key === cacheKey ? result.data : null;
+  const [loading, setLoading] = useState(() => !data);
   const [syncingCount, setSyncingCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
@@ -216,97 +221,59 @@ export function SessionsPage({
     const controller = new AbortController();
     const forceRefresh = forceRefreshRef.current;
     forceRefreshRef.current = false;
-    const hasWarmData = sessionsPageStore.data !== null && sessionsPageStore.lastSig === filterSig;
-    if (!hasWarmData) {
-      setLoading(true);
-    }
+    setLoading(!sessionsPageStore.data || sessionsPageStore.lastSig !== cacheKey);
+    const setData = (data: SessionListResponse | null) => {
+      sessionsPageStore.lastSig = cacheKey;
+      sessionsPageStore.data = data;
+      setResult({ key: cacheKey, data });
+    };
     setError(null);
     setPeerWarnings([]);
     const archived =
       statusFilter === "active" ? false : statusFilter === "archived" ? true : undefined;
     const toolParam = selectedTools.length > 0 ? selectedTools.join(",") : undefined;
-    const targets =
-      selectedDevices.length > 0
-        ? selectedDevices
-        : ["local", ...remotePeers.map((dev) => `peer:${dev}`)];
-
     const fetchTarget = async (
       target: string,
-      reqLimit: number,
-      reqOffset: number,
+      count: number,
+      offset = 0,
     ): Promise<SessionListResponse> => {
-      const peerName = target.startsWith("peer:") ? target.slice(5) : undefined;
-      try {
-        const res = await fetchSessions(
-          {
-            tool: toolParam,
-            archived,
-            q: debouncedSearch || undefined,
-            sortBy,
-            order,
-            limit: reqLimit,
-            offset: reqOffset,
-            peerDevice: peerName,
-            refresh: forceRefresh && Boolean(peerName) ? true : undefined,
-          },
-          controller.signal,
-        );
-        return {
-          ...res,
-          items: (res.items ?? []).map((it) =>
-            peerName
-              ? { ...it, peerDevice: peerName, deviceLabel: peerName, isLocal: false }
-              : it,
-          ),
-        };
-      } catch (err) {
-        // Fallback for older remote peers that only accept a single `tool` param
-        if (peerName && selectedTools.length > 1 && !controller.signal.aborted) {
-          const fallback = await fetchSessions(
-            {
-              archived,
-              q: debouncedSearch || undefined,
-              sortBy,
-              order,
-              limit: 200,
-              offset: 0,
-              peerDevice: peerName,
-            },
-            controller.signal,
-          );
-          const wanted = new Set(selectedTools);
-          const kept = (fallback.items ?? [])
-            .filter((it) => wanted.has(it.tool))
-            .map((it) => ({ ...it, peerDevice: peerName, deviceLabel: peerName, isLocal: false }));
-          return {
-            ...fallback,
-            items: kept,
-            total: kept.length,
-          };
-        }
-        throw err;
-      }
-    };
+      const peerDevice = target.startsWith("peer:") ? target.slice(5) : undefined;
+      const fetchPage = (start: number, size: number, tool?: string) =>
+        fetchSessions({
+          tool, archived, q: debouncedSearch || undefined, sortBy, order,
+          limit: Math.min(2000, size), offset: start, peerDevice,
+          refresh: forceRefresh && peerDevice && start === offset ? true : undefined,
+        }, controller.signal);
 
-    const fetchTargetUpTo = async (
-      target: string,
-      maxNeeded: number,
-    ): Promise<SessionListResponse> => {
-      const first = await fetchTarget(target, Math.min(2000, maxNeeded), 0);
-      const items = [...(first.items ?? [])];
-      const targetCap = Math.min(first.total ?? items.length, maxNeeded);
-      // Gracefully page through older remote peers that still cap `limit` at 200.
-      if (items.length > 0 && items.length < targetCap) {
-        const pageStep = items.length;
-        for (let off = items.length; off < targetCap && !controller.signal.aborted; off += pageStep) {
-          const next = await fetchTarget(target, Math.min(pageStep, targetCap - off), off);
-          const batch = next.items ?? [];
-          if (batch.length === 0) break;
-          items.push(...batch);
-          if (batch.length < pageStep) break;
-        }
+      let page: SessionListResponse;
+      let legacy = false;
+      try {
+        page = await fetchPage(offset, count, toolParam);
+      } catch (err) {
+        if (!peerDevice || selectedTools.length < 2 || controller.signal.aborted) throw err;
+        // Older peers reject multiple tools. Count matches across all pages, retaining only the requested slice.
+        legacy = true;
+        page = await fetchPage(0, 200);
       }
-      return { ...first, items };
+      const items: SessionListItem[] = [];
+      let cursor = legacy ? 0 : offset;
+      let matches = 0;
+      while (true) {
+        controller.signal.throwIfAborted();
+        for (const item of page.items) {
+          if (legacy && (!selectedTools.includes(item.tool) || matches++ < offset)) continue;
+          if (items.length < count) {
+            items.push(peerDevice ? { ...item, peerDevice, deviceLabel: peerDevice, isLocal: false } : item);
+          }
+        }
+        cursor += page.items.length;
+        if (cursor >= page.total || (!legacy && items.length >= count)) break;
+        if (!page.items.length) throw new Error("设备返回的会话分页不完整");
+        page = legacy
+          ? await fetchPage(cursor, 200)
+          : await fetchPage(cursor, count - items.length, toolParam);
+      }
+      return { ...page, items, total: legacy ? matches : page.total, offset, limit: count };
     };
 
     const runProgressiveMerge = (maxPerDevice: number, sliceWindow: { start: number; size: number } | null) => {
@@ -324,7 +291,7 @@ export function SessionsPage({
         for (const t of targets) {
           const res = settledMap.get(t);
           if (!res) continue;
-          mergedItems.push(...(res.items ?? []));
+          for (const item of res.items) mergedItems.push(item);
           mergedTotal += res.total ?? 0;
           for (const [k, v] of Object.entries(res.toolCounts ?? {})) {
             mergedToolCounts[k] = (mergedToolCounts[k] ?? 0) + v;
@@ -362,8 +329,6 @@ export function SessionsPage({
                 limit: mergedItems.length,
                 offset: 0,
               };
-          sessionsPageStore.lastSig = filterSig;
-          sessionsPageStore.data = nextData;
           setData(nextData);
           setLoading(false);
         } else if (isFinal) {
@@ -379,7 +344,7 @@ export function SessionsPage({
       };
 
       for (const target of targets) {
-        fetchTargetUpTo(target, maxPerDevice)
+        fetchTarget(target, maxPerDevice)
           .then((res) => {
             if (controller.signal.aborted) return;
             settledMap.set(target, res);
@@ -403,8 +368,6 @@ export function SessionsPage({
       fetchTarget(targets[0]!, limit, pageIndex * limit)
         .then((res) => {
           if (!controller.signal.aborted) {
-            sessionsPageStore.lastSig = filterSig;
-            sessionsPageStore.data = res;
             setData(res);
             setLoading(false);
           }
@@ -416,26 +379,13 @@ export function SessionsPage({
           }
         });
     } else {
-      const mergeFetchLimit = Math.min(2000, Math.max(limit, (pageIndex + 1) * limit));
+      const mergeFetchLimit = (pageIndex + 1) * limit;
       runProgressiveMerge(mergeFetchLimit, { start: pageIndex * limit, size: limit });
     }
 
     return () => controller.abort();
-  }, [
-    devicesKey,
-    remotePeers,
-    toolsKey,
-    statusFilter,
-    debouncedSearch,
-    viewMode,
-    sortBy,
-    order,
-    limit,
-    pageIndex,
-    revision,
-    refreshNonce,
-    filterSig,
-  ]);
+  }, [cacheKey, targets, selectedTools, statusFilter, debouncedSearch, viewMode, sortBy, order,
+    limit, pageIndex, revision, refreshNonce]);
 
   const items = useMemo(() => data?.items ?? [], [data]);
   const total = data?.total ?? 0;
@@ -601,6 +551,7 @@ export function SessionsPage({
     if (activeDetail.item) return activeDetail;
     const matched = items.find(
       (r) =>
+        r.peerDevice === activeDetail.peerDevice &&
         r.tool === activeDetail.tool &&
         r.sessionId === activeDetail.sessionId &&
         (!activeDetail.sessionScope || r.sessionScope === activeDetail.sessionScope),
@@ -694,15 +645,18 @@ export function SessionsPage({
             </button>
           </div>
         ) : null}
-        <SessionDetailView
-          target={enrichedDetail}
-          currency={currency}
-          fxRate={fxRate}
-          readOnly={readOnly || Boolean(enrichedDetail.peerDevice)}
-          onBack={onCloseDetail}
-          onInspectRequests={onInspectRequests}
-          onKimiAction={(action, item) => setPendingKimi({ action, item })}
-        />
+        <Suspense fallback={<div role="status" className="p-4 text-xs text-muted-foreground">加载中…</div>}>
+          <SessionDetailView
+            key={JSON.stringify([enrichedDetail.peerDevice, enrichedDetail.tool, enrichedDetail.sessionId, enrichedDetail.sessionScope])}
+            target={enrichedDetail}
+            currency={currency}
+            fxRate={fxRate}
+            readOnly={readOnly || Boolean(enrichedDetail.peerDevice)}
+            onBack={onCloseDetail}
+            onInspectRequests={onInspectRequests}
+            onKimiAction={(action, item) => setPendingKimi({ action, item })}
+          />
+        </Suspense>
         {confirmModal}
       </>
     );

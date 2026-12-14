@@ -1,4 +1,4 @@
-export type DesktopPlatform = "windows" | "macos" | "linux" | "web";
+﻿export type DesktopPlatform = "windows" | "macos" | "linux" | "web";
 export type LayoutPreference = "auto" | "sidebar" | "topbar";
 export type ShellMode = "sidebar" | "topbar";
 
@@ -11,7 +11,7 @@ interface TauriInternals {
   invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
 
-declare const __APP_VERSION__: string | undefined;
+declare const __APP_VERSION__: string;
 
 declare global {
   interface Window {
@@ -43,7 +43,7 @@ export function getDesktopVersion(): string {
   if (typeof window !== "undefined" && window.__DM_DESKTOP__?.version) {
     return window.__DM_DESKTOP__.version;
   }
-  return typeof __APP_VERSION__ === "string" && __APP_VERSION__ ? __APP_VERSION__ : "0.0.0";
+  return __APP_VERSION__;
 }
 
 export function loadLayoutPreference(): LayoutPreference {

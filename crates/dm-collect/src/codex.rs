@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+﻿use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::Path;
@@ -24,7 +24,7 @@ struct Turn {
     effort: Option<String>,
 }
 
-#[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct State {
     turns: HashMap<String, Turn>,
     latest: Turn,
@@ -56,10 +56,7 @@ pub(super) fn resume(
         .find_map(|suffix| filename.strip_suffix(suffix))
         .unwrap_or(&filename);
     let mut buffer = Vec::new();
-    while {
-        buffer.clear();
-        reader.read_until(b'\n', &mut buffer)? != 0
-    } {
+    while super::transcript::read_log_line(reader, &mut buffer)? {
         let line = String::from_utf8_lossy(&buffer);
         if line.contains("\"session_meta\"")
             && let Ok(header) = serde_json::from_str::<HeaderEvent>(&line)
@@ -280,7 +277,7 @@ struct TimingPayload<'a> {
     started_at_ms: Option<i64>,
 }
 
-#[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct TimingState {
     active_turn: Option<String>,
     anonymous: RequestTimer,
@@ -396,14 +393,14 @@ impl TimingState {
 const LATENCY_MS: std::ops::RangeInclusive<i64> = 100..=3_600_000;
 const SAME_FLUSH_SLACK_MS: i64 = 100;
 
-#[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct RequestTimer {
     boundary_ms: Option<i64>,
     output: Option<ModelOutput>,
     previous_end_ms: Option<i64>,
 }
 
-#[derive(PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct ModelOutput {
     request_start_ms: Option<i64>,
     first_completion_ms: Option<i64>,

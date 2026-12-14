@@ -247,7 +247,7 @@ impl UsageState {
         self.query.invalidate_cache();
     }
 
-    fn peer_snapshot(&self, data_dir: &Path) -> Arc<[Summary]> {
+    fn peer_snapshot(&self, data_dir: &Path) -> Arc<[Arc<Summary>]> {
         let app = AppSettings::load_from_dir(data_dir).unwrap_or_default();
         self.query
             .peer_cache()
@@ -641,7 +641,7 @@ pub(super) async fn query(
     Query(params): Query<UsageQuery>,
 ) -> Response {
     let query = state.usage.query.clone();
-    blocking(move || query.summary(&params)).await
+    blocking(move || query.shared_summary(&params)).await
 }
 
 pub(super) async fn records(
@@ -910,7 +910,9 @@ pub(super) async fn pricing_put(
     .await
 }
 
-async fn blocking(run: impl FnOnce() -> Result<Value> + Send + 'static) -> Response {
+async fn blocking<T: serde::Serialize + Send + 'static>(
+    run: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Response {
     match tokio::task::spawn_blocking(run).await {
         Ok(Ok(body)) => Json(body).into_response(),
         Ok(Err(error)) if error.is::<InvalidQuery>() => {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+﻿import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ExtensionDeviceOption,
   ExtensionsInventory,
@@ -334,8 +334,11 @@ export function ExtensionsPage({
 
   const includesLocal =
     selectedDevices.length === 0 || selectedDevices.includes("local");
-  const effectiveReadOnly = readOnly || !includesLocal;
-  const loadSeqRef = useRef(0);
+  const effectiveReadOnly = readOnly || !includesLocal ||
+    !availableDevices.some((d) => d.id === "local" && !d.readOnly);
+  const loadRef = useRef<AbortController | null>(null);
+  const activeKeyRef = useRef<string | null>(null);
+  const skillSeq = useRef(0);
   const devicesKey = selectedDevices.join(",");
 
   useEffect(() => {
@@ -379,10 +382,13 @@ export function ExtensionsPage({
     onSectionChange?.(next);
   };
 
-  const load = (overrideSelection?: string[], forceRefresh = false) => {
-    const activeSelection = overrideSelection !== undefined ? overrideSelection : selectedDevices;
-    const activeKey = activeSelection.join(",");
-    const seq = ++loadSeqRef.current;
+  const load = (forceRefresh = false) => {
+    if (activeKeyRef.current !== devicesKey) return;
+    loadRef.current?.abort();
+    const controller = new AbortController();
+    loadRef.current = controller;
+    const { signal } = controller;
+    const activeKey = devicesKey;
     const hasWarm =
       !forceRefresh &&
       extensionsPageStore.data !== null &&
@@ -394,14 +400,14 @@ export function ExtensionsPage({
     setDeviceWarnings([]);
 
     Promise.all([
-      fetchJson<{ devices?: ExtensionDeviceOption[] }>("/api/extensions/devices").catch(() => null),
-      fetchJson<{ peers?: { device: string; enabled?: boolean }[] }>("/api/remote-node").catch(
+      fetchJson<{ devices?: ExtensionDeviceOption[] }>("/api/extensions/devices", { signal }).catch(() => null),
+      fetchJson<{ peers?: { device: string; enabled?: boolean }[] }>("/api/remote-node", { signal }).catch(
         () => null,
       ),
-      fetchJson<SavedPeerManifests>("/api/sync/manifests").catch(() => null),
+      fetchJson<SavedPeerManifests>("/api/sync/manifests", { signal }).catch(() => null),
     ])
       .then(([devRes, remoteRes, manifestRes]) => {
-        if (loadSeqRef.current !== seq) return;
+        if (signal.aborted) return;
         if (manifestRes) {
           extensionsPageStore.peerManifests = manifestRes;
           setPeerManifests(manifestRes);
@@ -446,29 +452,35 @@ export function ExtensionsPage({
         extensionsPageStore.availableDevices = devicesList;
         setAvailableDevices(devicesList);
 
-        const targets =
-          activeSelection.length > 0
-            ? devicesList.filter((d) => activeSelection.includes(d.id))
-            : devicesList;
-        const effectiveTargets = targets.length > 0 ? targets : [devicesList[0]!];
+        const missing = selectedDevices.filter((id) => !devicesList.some((d) => d.id === id));
+        const effectiveTargets = selectedDevices.length
+          ? devicesList.filter((d) => selectedDevices.includes(d.id))
+          : devicesList;
+        if (!effectiveTargets.length) {
+          extensionsPageStore.data = null;
+          setData(null);
+          throw new Error(`所选设备不可用：${missing.join("、")}。请重新选择设备。`);
+        }
 
         const fetchForDevice = async (
           dev: ExtensionDeviceOption,
         ): Promise<{ dev: ExtensionDeviceOption; inv: ExtensionsInventory }> => {
           if (dev.source === "local") {
-            const inv = await fetchExtensions(undefined, forceRefresh);
+            const inv = await fetchExtensions(signal, forceRefresh);
             return { dev, inv };
           }
           if (dev.source === "remote-node") {
             const qs = forceRefresh ? "?refresh=1" : "";
             const inv = await fetchJson<ExtensionsInventory>(
               `/api/remote-node/peer/${encodeURIComponent(dev.device)}/extensions${qs}`,
+              { signal },
             );
             return { dev, inv };
           }
           if (dev.source === "wsl") {
             const inv = await fetchJson<ExtensionsInventory>(
               `/api/extensions/wsl/${encodeURIComponent(dev.device)}`,
+              { signal },
             );
             return { dev, inv };
           }
@@ -506,12 +518,12 @@ export function ExtensionsPage({
 
         // Progressive per-device merge so fast/cached devices render immediately.
         const resolvedMap = new Map<string, ExtensionsInventory>();
-        const failedLabels: string[] = [];
+        const failedLabels = [...missing];
         let remaining = effectiveTargets.length;
         setSyncingPeers(effectiveTargets.length > 1 ? effectiveTargets.length : 0);
 
         const flush = (isFinal: boolean) => {
-          if (loadSeqRef.current !== seq) return;
+          if (signal.aborted) return;
           const mergedMcp: McpServerEntry[] = [];
           const mergedSkills: SkillEntry[] = [];
           let mergedTools: ToolExtensionCapabilities[] = [];
@@ -541,7 +553,7 @@ export function ExtensionsPage({
                 ...srv,
                 device: dev.id,
                 deviceLabel: dev.label,
-                writable: dev.source === "local" ? srv.writable : false,
+                writable: dev.source === "local" && !dev.readOnly && srv.writable !== false,
               });
             }
             for (const sk of inv.skills ?? []) {
@@ -550,7 +562,7 @@ export function ExtensionsPage({
                 ...sk,
                 device: dev.id,
                 deviceLabel: dev.label,
-                readOnly: dev.source === "local" ? sk.readOnly : true,
+                readOnly: dev.source !== "local" || dev.readOnly || sk.readOnly,
               });
             }
           }
@@ -578,13 +590,13 @@ export function ExtensionsPage({
         for (const dev of effectiveTargets) {
           fetchForDevice(dev)
             .then(({ inv }) => {
-              if (loadSeqRef.current !== seq) return;
+              if (signal.aborted) return;
               resolvedMap.set(dev.id, inv);
               remaining -= 1;
               flush(remaining === 0);
             })
             .catch(() => {
-              if (loadSeqRef.current !== seq) return;
+              if (signal.aborted) return;
               failedLabels.push(dev.label);
               remaining -= 1;
               flush(remaining === 0);
@@ -592,7 +604,7 @@ export function ExtensionsPage({
         }
       })
       .catch((err: unknown) => {
-        if (loadSeqRef.current !== seq) return;
+        if (signal.aborted) return;
         setError(err instanceof Error ? err.message : "扫描扩展失败");
         setLoading(false);
         setSyncingPeers(0);
@@ -600,7 +612,14 @@ export function ExtensionsPage({
   };
 
   useEffect(() => {
-    load(selectedDevices);
+    activeKeyRef.current = devicesKey;
+    setData(extensionsPageStore.devicesKey === devicesKey ? extensionsPageStore.data : null);
+    load();
+    return () => {
+      activeKeyRef.current = null;
+      loadRef.current?.abort();
+      skillSeq.current++;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [devicesKey]);
 
@@ -963,6 +982,7 @@ export function ExtensionsPage({
   };
 
   const openEditMcp = (srv: McpServerEntry) => {
+    if (effectiveReadOnly || srv.writable === false) return;
     setMcpEditor({
       isNew: false,
       tool: srv.tool,
@@ -972,7 +992,7 @@ export function ExtensionsPage({
       transport:
         srv.transport === "http" || srv.transport === "sse" ? srv.transport : "stdio",
       target: srv.target,
-      argsText: srv.args.join(" "),
+      argsText: srv.args.join("\n"),
       preservedEnvKeys: [...srv.envKeys],
       preservedHeaderKeys: [...(srv.headerKeys ?? [])],
       kvLines: "",
@@ -982,6 +1002,8 @@ export function ExtensionsPage({
 
   const handleSaveMcp = async () => {
     if (!mcpEditor || mcpSaving) return;
+    setMcpEditor({ ...mcpEditor, kvLines: "" });
+    if (effectiveReadOnly) return;
     setMcpSaving(true);
     setNotice(null);
     try {
@@ -994,12 +1016,7 @@ export function ExtensionsPage({
         projectPath: mcpEditor.scope === "project" ? mcpEditor.projectPath.trim() : undefined,
         transport: mcpEditor.transport,
         target: mcpEditor.target.trim(),
-        args: isStdio
-          ? mcpEditor.argsText
-              .split(/\s+/)
-              .map((s) => s.trim())
-              .filter(Boolean)
-          : [],
+        args: isStdio && mcpEditor.argsText ? mcpEditor.argsText.split(/\r?\n/) : [],
         env: isStdio ? kv : {},
         headers: isStdio ? {} : kv,
         preserveEnvKeys: mcpEditor.preservedEnvKeys,
@@ -1024,7 +1041,8 @@ export function ExtensionsPage({
     toolCap: ToolExtensionCapabilities,
     nextChecked: boolean,
   ) => {
-    if (readOnly || !row.isLocal) return;
+    if (effectiveReadOnly || !row.isLocal || row.sample.writable === false ||
+        row.byTool[toolCap.id]?.writable === false || !toolCap.mcpWritable) return;
     const cellKey = `${row.key}:${toolCap.id}`;
     setBusyKey(cellKey);
     setNotice(null);
@@ -1077,7 +1095,7 @@ export function ExtensionsPage({
   };
 
   const handleDeleteMcpRow = async () => {
-    if (!confirmDeleteMcp) return;
+    if (!confirmDeleteMcp || effectiveReadOnly || !confirmDeleteMcp.isLocal) return;
     setNotice(null);
     const targets = Object.values(confirmDeleteMcp.byTool).filter((s) => s.writable !== false);
     try {
@@ -1137,7 +1155,7 @@ export function ExtensionsPage({
     targetToolId: string,
     nextChecked: boolean,
   ) => {
-    if (readOnly || !row.isLocal) return;
+    if (effectiveReadOnly || !row.isLocal || row.sample.readOnly || row.byTool[targetToolId]?.readOnly) return;
     const existing = row.byTool[targetToolId];
     if (!nextChecked) {
       if (existing && !existing.readOnly) {
@@ -1171,6 +1189,7 @@ export function ExtensionsPage({
   };
 
   const openSkillEditor = async (sk: SkillEntry) => {
+    const seq = ++skillSeq.current;
     const dirName = sk.dirName ?? sk.name;
     const isRemote = Boolean(sk.device && sk.device !== "local");
     setNotice(null);
@@ -1186,14 +1205,16 @@ export function ExtensionsPage({
     }
     try {
       const detail: SkillDetail = await fetchSkillContent(sk.tool, dirName);
+      if (seq !== skillSeq.current) return;
       setSkillEditor({
         isNew: false,
         tool: detail.tool,
         dirName: detail.dirName,
-        readOnly: detail.readOnly || effectiveReadOnly,
+        readOnly: Boolean(sk.readOnly || detail.readOnly || effectiveReadOnly),
         content: detail.content,
       });
     } catch (err: unknown) {
+      if (seq !== skillSeq.current) return;
       setNotice({
         kind: "error",
         text: `读取 SKILL.md 失败：${err instanceof Error ? err.message : "未知错误"}`,
@@ -1202,7 +1223,7 @@ export function ExtensionsPage({
   };
 
   const handleSaveSkill = async () => {
-    if (!skillEditor || skillSaving || skillEditor.readOnly) return;
+    if (effectiveReadOnly || !skillEditor || skillSaving || skillEditor.readOnly) return;
     setSkillSaving(true);
     setNotice(null);
     try {
@@ -1225,7 +1246,7 @@ export function ExtensionsPage({
   };
 
   const handleDeleteSkill = async () => {
-    if (!confirmDeleteSkill) return;
+    if (!confirmDeleteSkill || effectiveReadOnly || confirmDeleteSkill.readOnly) return;
     setNotice(null);
     try {
       await deleteSkill({
@@ -1248,7 +1269,7 @@ export function ExtensionsPage({
   };
 
   const handleImportSkillDir = async () => {
-    if (!importSkillModal || !importSkillModal.sourcePath.trim()) return;
+    if (effectiveReadOnly || !importSkillModal || !importSkillModal.sourcePath.trim()) return;
     setNotice(null);
     try {
       const res = await importSkillFromDir({
@@ -1335,7 +1356,7 @@ export function ExtensionsPage({
                   row.sample.args.length > 0
                     ? `${row.sample.target} ${row.sample.args.join(" ")}`
                     : row.sample.target;
-                const rowReadOnly = readOnly || !row.isLocal;
+                const rowReadOnly = effectiveReadOnly || !row.isLocal || row.sample.writable === false;
                 const enabledToolLabels = writableMcpTools
                   .filter((c) => row.byTool[c.id] && !row.byTool[c.id].disabled)
                   .map((c) => c.label);
@@ -1444,7 +1465,7 @@ export function ExtensionsPage({
                               <span className="truncate text-sm font-medium text-foreground">
                                 {row.name}
                               </span>
-                              {availableDevices.length > 1 ? (
+                              {availableDevices.length > 1 || selectedDevices.length > 0 ? (
                                 <span
                                   className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
                                     row.isLocal
@@ -1498,7 +1519,7 @@ export function ExtensionsPage({
                           <Switch
                             checked={checked}
                             disabled={
-                              rowReadOnly ||
+                              rowReadOnly || entry?.writable === false ||
                               cellBusy ||
                               !supports ||
                               (!entry && row.scope !== "project" && !c.installed)
@@ -1507,7 +1528,7 @@ export function ExtensionsPage({
                             aria-label={`${row.name} → ${c.label}`}
                             title={
                               rowReadOnly
-                                ? `远端设备「${row.deviceLabel}」只读`
+                                ? "只读"
                                 : !supports
                                   ? `${c.label} 不支持 ${row.sample.transport}`
                                   : checked
@@ -1619,7 +1640,7 @@ export function ExtensionsPage({
             ) : (
               rows.map((row) => {
                 const hasShared = Boolean(row.byTool["shared"]);
-                const rowReadOnly = readOnly || !row.isLocal;
+                const rowReadOnly = effectiveReadOnly || !row.isLocal || row.sample.readOnly;
                 const enabledSkillTools = SKILL_APPS.filter((a) => Boolean(row.byTool[a.id])).map(
                   (a) => a.label,
                 );
@@ -1663,7 +1684,7 @@ export function ExtensionsPage({
                       </dd>
                       <dt className="text-muted-foreground">权限</dt>
                       <dd className="text-foreground">
-                        {rowReadOnly ? "远端只读" : row.sample.readOnly ? "软链接 / 系统只读" : "可读写与分发"}
+                        {rowReadOnly ? "只读" : "可读写与分发"}
                       </dd>
                     </dl>
                   </div>
@@ -1722,12 +1743,12 @@ export function ExtensionsPage({
                         >
                           <Switch
                             checked={checked}
-                            disabled={rowReadOnly || cellBusy}
+                            disabled={rowReadOnly || entry?.readOnly || cellBusy}
                             onCheckedChange={(v) => void handleSwitchSkillApp(row, a.id, v)}
                             aria-label={`${row.dirName} → ${a.label}`}
                             title={
                               rowReadOnly
-                                ? `远端设备「${row.deviceLabel}」只读`
+                                ? "只读"
                                 : checked
                                   ? `已安装在 ${a.label}（点击移除）`
                                   : `点击同步复制到 ${a.label}`
@@ -1826,7 +1847,7 @@ export function ExtensionsPage({
             <button
               type="button"
               disabled={loading || syncingPeers > 0}
-              onClick={() => load(undefined, true)}
+              onClick={() => load(true)}
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-card px-3 text-xs text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
             >
               <IconRefresh size={13} className={loading || syncingPeers > 0 ? "icon-spin text-primary" : ""} />
@@ -1855,6 +1876,7 @@ export function ExtensionsPage({
                   if (tab === "mcp") {
                     openNewMcp(mcpScope === "project" ? "project" : "global");
                   } else {
+                    skillSeq.current++;
                     setSkillEditor({
                       isNew: true,
                       tool: "shared",
@@ -2083,6 +2105,7 @@ export function ExtensionsPage({
                             <div className="flex flex-wrap items-center justify-between gap-2 bg-secondary/30 px-3.5 py-2">
                               <button
                                 type="button"
+                                aria-expanded={isOpen}
                                 onClick={() =>
                                   setExpandedProjects((prev) => {
                                     const next = new Set(prev);
@@ -2195,6 +2218,7 @@ export function ExtensionsPage({
                           >
                             <button
                               type="button"
+                              aria-expanded={isOpen}
                               onClick={() =>
                                 setExpandedSkillProjects((prev) => {
                                   const next = new Set(prev);
@@ -2281,6 +2305,7 @@ export function ExtensionsPage({
                           >
                             <button
                               type="button"
+                              aria-expanded={isOpen}
                               onClick={() =>
                                 setExpandedSkillGroups((prev) => {
                                   const next = new Set(prev);
@@ -2453,7 +2478,7 @@ export function ExtensionsPage({
                             onClick={() => {
                               const existing =
                                 (data?.mcpServers ?? []).find(
-                                  (m) => m.tool === srv.tool && m.name === srv.name,
+                                  (m) => m.device === "local" && m.scope === "global" && m.tool === srv.tool && m.name === srv.name,
                                 ) ?? null;
                               setPeerDiffDraft({
                                 peerDevice: peer.device,
@@ -2494,6 +2519,7 @@ export function ExtensionsPage({
               </h3>
               <button
                 type="button"
+                disabled={mcpSaving}
                 onClick={() => setMcpEditor(null)}
                 className="text-muted-foreground hover:text-foreground"
               >
@@ -2621,15 +2647,15 @@ export function ExtensionsPage({
 
             {mcpEditor.transport === "stdio" ? (
               <label className="flex flex-col gap-1">
-                <span className="text-muted-foreground">命令行参数（空格分隔）</span>
-                <input
-                  type="text"
+                <span className="text-muted-foreground">命令行参数（每行一个，保留空格）</span>
+                <textarea
+                  rows={3}
                   value={mcpEditor.argsText}
                   onChange={(e) =>
                     setMcpEditor((p) => (p ? { ...p, argsText: e.target.value } : p))
                   }
-                  placeholder="-y @modelcontextprotocol/server-filesystem"
-                  className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                  placeholder={"-y\n@modelcontextprotocol/server-filesystem"}
+                  className="py-1.5 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
                 />
               </label>
             ) : null}
@@ -2642,6 +2668,7 @@ export function ExtensionsPage({
               </span>
               <textarea
                 rows={3}
+                disabled={mcpSaving || effectiveReadOnly}
                 value={mcpEditor.kvLines}
                 onChange={(e) =>
                   setMcpEditor((p) => (p ? { ...p, kvLines: e.target.value } : p))
@@ -2675,7 +2702,7 @@ export function ExtensionsPage({
                 <button
                   type="button"
                   disabled={
-                    mcpSaving ||
+                    effectiveReadOnly || mcpSaving ||
                     !mcpEditor.name.trim() ||
                     !mcpEditor.target.trim() ||
                     (mcpEditor.scope === "project" && !mcpEditor.projectPath.trim())
@@ -2791,7 +2818,7 @@ export function ExtensionsPage({
             ) : null}
             <textarea
               rows={15}
-              readOnly={skillEditor.readOnly}
+              readOnly={effectiveReadOnly || skillEditor.readOnly}
               value={skillEditor.content}
               onChange={(e) =>
                 setSkillEditor((p) => (p ? { ...p, content: e.target.value } : p))
@@ -2806,7 +2833,7 @@ export function ExtensionsPage({
               >
                 {skillEditor.readOnly ? "关闭" : "取消"}
               </button>
-              {!skillEditor.readOnly ? (
+              {!effectiveReadOnly && !skillEditor.readOnly ? (
                 <button
                   type="button"
                   disabled={skillSaving || !skillEditor.dirName.trim()}
@@ -2986,6 +3013,7 @@ export function ExtensionsPage({
               </button>
               <button
                 type="button"
+                disabled={effectiveReadOnly || peerDiffDraft.existing?.writable === false}
                 onClick={() => {
                   const srv = peerDiffDraft.incoming;
                   const existing = peerDiffDraft.existing;
@@ -3001,7 +3029,7 @@ export function ExtensionsPage({
                         ? srv.transport
                         : "stdio",
                     target: srv.target,
-                    argsText: srv.args.join(" "),
+                    argsText: srv.args.join("\n"),
                     preservedEnvKeys: existing ? [...existing.envKeys] : [],
                     preservedHeaderKeys: existing ? [...(existing.headerKeys ?? [])] : [],
                     kvLines: [

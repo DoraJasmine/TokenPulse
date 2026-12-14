@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+﻿use std::path::PathBuf;
 use std::process::{Command as StdCommand, Stdio};
 use std::time::Duration;
 
@@ -200,13 +200,23 @@ impl From<Filters> for UsageQuery {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let cmd = Cli::parse().command.unwrap_or(Command::Web {
         port: 3847,
         no_open: false,
         background: false,
     });
+    let mut runtime = if matches!(cmd, Command::Web { .. }) {
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        builder.worker_threads(2);
+        builder
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+    };
+    runtime.enable_all().build()?.block_on(run(cmd))
+}
+
+async fn run(cmd: Command) -> Result<()> {
     match cmd {
         Command::Web {
             port,

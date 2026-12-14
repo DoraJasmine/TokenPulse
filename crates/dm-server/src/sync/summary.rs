@@ -857,8 +857,8 @@ impl Summary {
             requests_days: &'a [String],
             ws_daily: &'a DayBuckets<WorkspaceBuckets>,
             ws_names: &'a BTreeMap<String, String>,
-            ws_keys: &'a BTreeMap<String, String>,
-            ws_enc_names: &'a BTreeMap<String, String>,
+            ws_keys: Vec<&'a String>,
+            ws_enc_names: Vec<&'a String>,
             ws_salt: &'a Option<String>,
             tools: &'a [ToolMeta],
             codex_quota: &'a Option<QuotaSnapshot>,
@@ -875,8 +875,9 @@ impl Summary {
             requests_days: &self.requests_days,
             ws_daily: &self.ws_daily,
             ws_names: &self.ws_names,
-            ws_keys: &self.ws_keys,
-            ws_enc_names: &self.ws_enc_names,
+            // Encrypted values use fresh nonces. Only the HMAC slots are stable.
+            ws_keys: self.ws_keys.keys().collect(),
+            ws_enc_names: self.ws_enc_names.keys().collect(),
             ws_salt: &self.ws_salt,
             tools: &self.tools,
             codex_quota: &self.codex_quota,
@@ -1969,6 +1970,19 @@ fn window_label(kind: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_hash_tracks_slots_but_ignores_nonce_changes() {
+        let mut summary = Summary::default();
+        summary.ws_keys.insert("slot".into(), "a".into());
+        summary.ws_enc_names.insert("slot".into(), "b".into());
+        let before = summary.content_hash();
+        summary.ws_keys.insert("slot".into(), "c".into());
+        summary.ws_enc_names.insert("slot".into(), "d".into());
+        assert_eq!(before, summary.content_hash());
+        summary.ws_enc_names.clear();
+        assert_ne!(before, summary.content_hash());
+    }
     use serde_json::json;
 
     #[test]

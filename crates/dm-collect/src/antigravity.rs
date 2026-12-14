@@ -1,7 +1,5 @@
-use std::borrow::Cow;
+﻿use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fs;
-use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -10,99 +8,11 @@ use chrono::DateTime;
 use dm_core::{Tokens, Tool, Workspace};
 use percent_encoding::percent_decode_str;
 use regex::Regex;
-use rusqlite::{Connection, ErrorCode, OpenFlags, Statement};
+use rusqlite::{Connection, Statement};
+
+use super::sqlite::read_db;
 
 use super::{ParsedFile, SessionObservation, Signature, metadata_title, usage_record};
-
-fn is_open_or_lock_error<T>(result: &Result<T>) -> bool {
-    result.as_ref().is_err_and(|error| {
-        error
-            .downcast_ref::<rusqlite::Error>()
-            .is_some_and(|error| {
-                matches!(
-                    error.sqlite_error_code(),
-                    Some(
-                        ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked | ErrorCode::CannotOpen
-                    )
-                )
-            })
-    })
-}
-
-fn wal_absent_or_empty(path: &Path) -> bool {
-    match fs::metadata(super::source::wal(path)) {
-        Ok(meta) => meta.len() == 0,
-        Err(error) if error.kind() == ErrorKind::NotFound => true,
-        Err(_) => false,
-    }
-}
-
-fn immutable_uri(path: &Path) -> Option<String> {
-    let raw = path.to_str()?;
-    let encoded_tail = |segment: &str| {
-        let mut out = String::with_capacity(segment.len() + 16);
-        for ch in segment.chars() {
-            match ch {
-                '\\' => out.push('/'),
-                '%' => out.push_str("%25"),
-                '?' => out.push_str("%3F"),
-                '#' => out.push_str("%23"),
-                _ => out.push(ch),
-            }
-        }
-        out
-    };
-    let uri = if let Some(unc) = raw.strip_prefix(r"\\") {
-        // SQLite URI requires an empty authority; Windows UNC `\\server\share\...`
-        // is encoded as `file:////server/share/...?immutable=1`.
-        format!("file:////{}?immutable=1", encoded_tail(unc))
-    } else if raw.starts_with('/') {
-        format!("file://{}?immutable=1", encoded_tail(raw))
-    } else {
-        // Windows drive path `C:\foo\bar.db` -> `file:///C:/foo/bar.db?immutable=1`
-        format!("file:///{}?immutable=1", encoded_tail(raw))
-    };
-    Some(uri)
-}
-
-fn read_db<T>(path: &Path, read: impl Fn(&mut Connection) -> Result<T>) -> Result<T> {
-    // Closed/historical DBs without an active WAL can be read directly with
-    // `immutable=1`, avoiding `-shm` creation failures and multi-hundred-MB
-    // temp copies over WSL 9P shares. The collector re-checks DB+WAL stamps
-    // after parsing, so concurrent writers are still detected.
-    if wal_absent_or_empty(path) {
-        if let Some(uri) = immutable_uri(path) {
-            let immutable = Connection::open_with_flags(
-                uri,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-            )
-            .map_err(anyhow::Error::from)
-            .and_then(|mut db| read(&mut db));
-            if !is_open_or_lock_error(&immutable) {
-                return immutable;
-            }
-        }
-    }
-    let direct = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(anyhow::Error::from)
-        .and_then(|mut db| read(&mut db));
-    if !is_open_or_lock_error(&direct) {
-        return direct;
-    }
-    // Some live WSL databases cannot be opened directly. SQLite can rebuild
-    // its shared-memory index beside a private copy, not beside the source.
-    // The collector compares the source DB and WAL stamps after this read.
-    let temp = tempfile::tempdir()?;
-    let copy = temp.path().join("source.db");
-    fs::copy(path, &copy)?;
-    match fs::copy(super::source::wal(path), super::source::wal(&copy)) {
-        Ok(_) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    let mut db = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    read(&mut db)
-}
 
 pub(super) fn parse(path: &Path) -> Result<ParsedFile> {
     if path
@@ -322,12 +232,12 @@ fn workspace_path(json: &str) -> Option<String> {
     if !uri.get(..7)?.eq_ignore_ascii_case("file://") {
         return None;
     }
-    let mut path = &uri[7..];
+    let mut path = uri.get(7..)?;
     if path
         .get(..9)
         .is_some_and(|host| host.eq_ignore_ascii_case("localhost"))
     {
-        path = &path[9..];
+        path = path.get(9..)?;
     }
     if !path.starts_with('/') {
         return None;
@@ -347,7 +257,7 @@ fn workspace_path(json: &str) -> Option<String> {
         Cow::Borrowed(path)
     };
     if matches!(decoded.as_bytes(), [b'/', drive, b':', ..] if drive.is_ascii_alphabetic()) {
-        return Some(decoded[1..].to_owned());
+        return decoded.strip_prefix('/').map(str::to_owned);
     }
     Some(decoded.into_owned())
 }
@@ -598,6 +508,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let path = root.path().join("session.db");
         let db = Connection::open(&path)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(
             "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
              CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);",
@@ -668,6 +579,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let path = root.path().join("legacy.db");
         let db = Connection::open(&path)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(
             "CREATE TABLE gen_metadata (data BLOB);
              INSERT INTO gen_metadata VALUES (X'0A0B22020805AA010478686967');
@@ -695,6 +607,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let path = root.path().join("conversation_summaries.db");
         let db = Connection::open(&path)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(
             r#"CREATE TABLE conversation_summaries (
                  conversation_id TEXT PRIMARY KEY, workspace_uris TEXT, title TEXT,
@@ -726,6 +639,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let path = root.path().join("conversation_summaries.db");
         let db = Connection::open(&path)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(
             r#"CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT);
              INSERT INTO conversation_summaries VALUES ('legacy', '["file:///work/legacy"]');"#,

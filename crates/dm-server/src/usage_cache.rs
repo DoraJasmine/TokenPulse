@@ -1,6 +1,6 @@
 //! Generation-guarded query and count caches for the local HTTP server.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,7 +11,7 @@ use anyhow::Result;
 use dm_store::Filter;
 use serde_json::Value;
 
-const SUMMARY_CAPACITY: usize = 128;
+const SUMMARY_CAPACITY: usize = 32;
 const COUNT_CAPACITY: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +46,7 @@ enum PricingStampState {
 pub(crate) struct UsageCache {
     generation: AtomicU64,
     pricing_stamp: Mutex<PricingStampState>,
-    summary: RwLock<HashMap<Filter, (u64, Arc<Value>)>>,
+    summary: RwLock<VecDeque<(Filter, u64, Arc<Value>)>>,
     counts: RwLock<HashMap<Filter, (u64, u64)>>,
 }
 
@@ -62,7 +62,7 @@ impl UsageCache {
         Self {
             generation: AtomicU64::new(1),
             pricing_stamp: Mutex::new(PricingStampState::Unchecked),
-            summary: RwLock::new(HashMap::new()),
+            summary: RwLock::new(VecDeque::new()),
             counts: RwLock::new(HashMap::new()),
         }
     }
@@ -105,12 +105,12 @@ impl UsageCache {
     ) -> Result<Arc<Value>> {
         self.check_pricing(pricing_path);
         let generation = self.generation();
-        if let Ok(entries) = self.summary.read() {
-            if let Some((version, value)) = entries.get(filter) {
-                if *version == generation {
-                    return Ok(Arc::clone(value));
-                }
-            }
+        if let Ok(entries) = self.summary.read()
+            && let Some((_, _, value)) = entries
+                .iter()
+                .find(|(key, version, _)| key == filter && *version == generation)
+        {
+            return Ok(Arc::clone(value));
         }
         let value = Arc::new(load()?);
         if self.generation() == generation {
@@ -118,11 +118,14 @@ impl UsageCache {
                 .summary
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            entries.retain(|_, (version, _)| *version == generation);
-            if entries.len() >= SUMMARY_CAPACITY {
-                entries.clear();
+            if self.generation() != generation {
+                return Ok(value);
             }
-            entries.insert(filter.clone(), (generation, Arc::clone(&value)));
+            entries.retain(|(key, version, _)| *version == generation && key != filter);
+            if entries.len() >= SUMMARY_CAPACITY {
+                entries.pop_front();
+            }
+            entries.push_back((filter.clone(), generation, Arc::clone(&value)));
         }
         Ok(value)
     }
@@ -149,6 +152,9 @@ impl UsageCache {
             .counts
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.generation() != generation {
+            return;
+        }
         entries.retain(|_, (version, _)| *version == generation);
         if entries.len() >= COUNT_CAPACITY {
             entries.clear();

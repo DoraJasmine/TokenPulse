@@ -68,6 +68,7 @@ fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
+    // SAFETY: OpenProcess takes a numeric PID. We query only a valid handle and close it once.
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
@@ -85,12 +86,15 @@ fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
-    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+    #[cfg(target_os = "linux")]
     if Path::new("/proc").is_dir() {
-        proc_dir.exists()
-    } else {
-        true
+        return PathBuf::from(format!("/proc/{pid}")).exists();
     }
+    std::process::Command::new("ps")
+        .arg("-p")
+        .arg(pid.to_string())
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 #[cfg(not(any(windows, unix)))]

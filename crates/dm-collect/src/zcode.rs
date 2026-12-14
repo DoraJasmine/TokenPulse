@@ -1,13 +1,16 @@
-use std::path::Path;
+﻿use std::path::Path;
 
 use anyhow::Result;
 use dm_core::{Tokens, Tool, Workspace};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 
 use super::{ParsedFile, SessionObservation, metadata_title, usage_record};
 
 pub(super) fn parse(path: &Path) -> Result<ParsedFile> {
-    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    super::sqlite::read_db(path, parse_db)
+}
+
+fn parse_db(db: &mut Connection) -> Result<ParsedFile> {
     let tx = db.transaction()?;
     let columns: Vec<String> = tx
         .prepare("SELECT name FROM pragma_table_info('session')")?
@@ -161,6 +164,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let path = root.path().join("db.sqlite");
         let db = Connection::open(&path)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(
             "CREATE TABLE session (id TEXT, directory TEXT);
              INSERT INTO session VALUES ('s', '  /work/demo  ');
@@ -196,6 +200,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let path = root.path().join("db.sqlite");
         let db = Connection::open(&path)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(
             "CREATE TABLE session (
                  id TEXT PRIMARY KEY, cwd TEXT, owner_project_path TEXT, title TEXT,

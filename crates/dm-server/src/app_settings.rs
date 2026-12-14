@@ -49,7 +49,7 @@ pub struct LocalSyncBackend {
     pub path: String,
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct WebDavSyncBackend {
     pub url: String,
@@ -79,7 +79,7 @@ impl Default for SshSyncBackend {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SessionNodeSettings {
     pub enabled: bool,
@@ -125,7 +125,7 @@ impl Default for SshTunnelConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SessionPeerEntry {
     pub device: String,
@@ -164,7 +164,7 @@ fn default_remote_poll_interval_sec() -> u64 {
     15
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SyncSettings {
     pub enabled: bool,
@@ -201,14 +201,14 @@ impl Default for SyncSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KimiQuotaAccount {
     pub label: String,
     pub api_key: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KimiQuotaAccountPatch {
     account_key: String,

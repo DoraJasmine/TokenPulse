@@ -198,7 +198,7 @@ fn read_zcode_sqlite_messages(
         db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     let mut msg_stmt = conn.prepare(
         "SELECT id, data, time_created
          FROM message

@@ -1,8 +1,28 @@
 # 更新日志
 
-本文件的格式参考 Keep a Changelog；版本号遵循语义化版本。
+TokenPulse 版本号遵循语义化版本。
 
 ## [未发布]
+
+### 新增与优化
+
+- **内置价目表新增 `gpt-6.3-astra`**：补充 `gpt-6.3-astra` 官方定价（标准档输入 `$8` / 缓存命中 `$0.40` / 缓存写入 `$10`（30m）与 `$20`（12h）/ 输出 `$40` 每百万 Token；1,050,000 上下文；> 272K 长上下文输入/缓存 ×2、输出 ×1.5），并补充对应单元测试与文档。
+- **全链路性能、内存与包体深度优化**：
+  - **SQLite 内存瘦身与分页提速**：Writer / Reader 页缓存收紧至 `8 MiB` / `4 MiB` 且读连接池上限收口至 `2`（页缓存上限由约 `140.6 MiB` 降至 `16 MiB`）；会话列表改用 CTE 先分页后关联详情并批量计价（基准测试 `66.3 ms → 3.6 ms`）。
+  - **前端路由按需分包**：6 个主页面全部切换为 `React.lazy` + `Suspense` 代码分割，首屏入口 JS 体积由 `744.9 KB` 降至 `307.3 KB`（-58.7%）；洞察页热力图改用 90 天专用轻查询；额度页前端缓存收敛为有界 LRU（12 份快照 / 24 份采样）。
+  - **后端缓存与运行时优化**：`sync/cache.rs` 与 `extensions/cache.rs` 切换 `Arc` 零拷贝共享、`UsageCache` 上限收紧至 `32`、远端会话缓存 LRU 上限 `16` 并改用 `BufWriter` 流式落盘；远端摘要拉取复用 `OnceLock` 全局 HTTP 连接池并采用 `buffer_unordered(3)` 受控并发；`dm-cli` 使用有界 Tokio 运行时，`src-tauri` 托盘摘要改为轻量缓存且不跨锁刷新；`dm-collect` 新增共享只读 `sqlite.rs` 快照封装与 16 MiB 单行防 OOM 守卫。
+  - **安装包体与构建瘦身**：根 `Cargo.toml` 启用 `[profile.release]`（`opt-level = "s"`、`lto = "thin"`、`codegen-units = 1`、`strip = "symbols"`），NSIS 脚本启用 `SetCompressorDictSize 64` 并按安装目录精准停止旧实例。
+- **远程工作区路径端到端加密与全站体验升级**：
+  - `RemoteNode` 直连/配对自动复用共享节点 Token 作为 `scrypt + AES-256-GCM` 密钥，零配置加密传输并还原远端工作区完整路径；
+  - 请求详情弹窗新增完整工作区路径，洞察页额度消耗卡片补齐账户会员等级徽标与账号 ID，全站原生 `title` 悬停提示统一替换为 `GlobalTooltip`；
+  - 扩展、默认会话列表与远端额度接入持久化磁盘缓存与启动预热；批量一键更新远端设备支持队列连续推进；Skills 自动屏蔽各工具内置/插件诊断技能；CC Switch 桥接自动适配历史 `remote_sync` 共存。
+
+### 修复与安全加固
+
+- **修复额度页 `useQuotaRequest` 无限请求循环**，并修复 Kimi 跨账号误合并、仅设 `from` 时额度消耗区间计算偏差、已禁用对端残留缓存额度以及 macOS 非 `/proc` 进程检测问题。
+- **修复加密远端摘要每 15 秒重复重写磁盘**：`Summary::content_hash()` 排除每次随机生成的 AES-GCM 密文，仅对确定性 HMAC 槽位键做哈希。
+- **加固 CC Switch 桥接幂等与并发安全**：本地桥接行改用基于内容指纹与同键序号的确定性 `request_id`，前缀匹配由 `LIKE 'dora_bridge:%'` 修正为精确 `GLOB 'dora_bridge:*'`，串行化手动与定时同步并严格透传 sidecar 账本错误。
+- **安全与规范全面清零**：移除所有含密结构体的 `#[derive(Debug)]`、前端弹窗提交/关闭即刻清空内存密文；修复 `usage_query.rs` 与 `dm-collect` 的 UTF-8 切片边界风险；`watcher.rs` 全错误退出路径补齐 `CancelIoEx` 与 `// SAFETY:` 注释；`remote_provision.rs` 彻底清除 `pkill -f`、强制远端包 `SHA256SUMS.txt` 校验并补齐 WSL 命令超时与 ANSI 清理；修复 `updater.rs` Linux 大小写判定与 Windows CLI 重启逻辑；`vite.config.ts` 从根 `Cargo.toml` 注入版本号消除硬编码兜底；修复路由 `decodeURIComponent` 异常与 `peerDevice` 深链丢失；全站清理 `animate-spin`、补齐 `!document.hidden` 轮询门控与 `rel="noopener noreferrer"`。
 
 ## [2.8.20] - 2026-12-14
 
@@ -217,7 +237,7 @@
 
 ### 优化与修复
 
-- **全面升级下载与远程部署可靠性（对齐 VS Code Remote-SSH / Tauri / Scoop 架构）**：
+- **全面升级下载与远程部署可靠性**：
   - **消除 `api.github.com` 60 次/小时限流单点故障**：远程 SSH 部署不再强依赖 GitHub REST API，直接按版本号拉取确定性发布地址（开发版 404 时再通过无限流的 `releases/latest` 302 重定向解析）；软件内检查更新在 `api.github.com` 返回 403 限流或超时时自动降级到 302 重定向与 `SHA256SUMS.txt` 校验；
   - **新增系统 `curl` 原生兜底通道**：在 `reqwest`（HTTP/1.1 + 系统代理 + `Range` 断点续传）全部重试失败后，自动调用系统 `curl.exe` / `curl`（Windows 走系统 SChannel 证书库，原生支持 SOCKS5 代理、企业/杀软根证书与 `-C -` 续传），并兼容 `localhost` IPv4/IPv6 回环代理探测；
   - **新增远程部署双端下载兜底与完整根因日志**：本机所有通道均无法拉取时，自动尝试由远端 Linux 主机直接执行 `curl` / `wget` 拉取并免 `sudo` 解压安装，同时在诊断日志与报错中完整输出底层原因链（`{err:#}`）。
@@ -528,7 +548,7 @@
 工具图标由 `ProviderMark` 按**工具 id**绘制（非模型供应商：明细表/排行一律显示所属工具标，不按 `gpt-*`/`claude-*` 换成 OpenAI/Anthropic），接入排行榜、明细表、工具下拉与图表 tooltip。
 - **按提供方聚合与滚动 24h 窗口 API**（`src/store.js` `usageQuery` 扩展 + `docs/api.md` §24）：新增 `tools[]`（每工具 token 四分 + 费用 + 缓存命中率 + 缓存节省）、`dailyByTool`（连续日期、零填充、含 `valuesCost`）、`sessions`（按工具 `COUNT(DISTINCT session)`）、`totals.cacheSavedCny`（缓存读取 × (输入价 − 缓存价)，查询时计价，随显示币种换算为 `cacheSaved`）；`range=24h` 滚动窗口——`groupedCells` 新增 `byHour` 模式（GROUP BY day, hour, tool, model, rate_key）并按记录时间 `time >= sinceMs` 过滤，`hourly`/`hourlyByTool` 常填。`GET /api/tools` 响应新增 `devices[]`（本机 + 同步对端，供首页筛选条轻量取元数据）。
 - **对端小时序列合并（排行与折线图同口径）**（`src/usage-merge.js`，新模块）：对端合并逻辑从 `server.js` 拆出为独立数据整理层（`mergePeerUsage`/`mergePeerWorkspaces`/`peerMatchesResolved`/`usageHitRate`）；滚动窗口内对端请求级记录带真实时间戳，按本地小时分桶并入 `hourly`/`hourlyByTool`（对端独有小时补行、按时间排序）——修复「提供方排行含对端用量而折线图缺失（如 Codex 全在对端）」的口径不一致；`totals = Σtools = ΣhourlyByTool` 三口径一致（测试锁定）。
-- **首页图表渲染架构**（`web/src/components/usage/ProviderAreaChart.jsx`）：ResizeObserver 量取绘图区实际像素后按真实尺寸绘制（Linear/Vercel 系 dashboard 标准做法），线条/圆点/虚线 1:1 无 viewBox 拉伸形变；y 轴 nice 刻度（1/2/5×10ⁿ）与 x 轴首/中/尾标签保持在 HTML 层；Fritsch–Carlson 单调三次插值、各系列从 0 起叠加（非堆叠）+ 半透明填充、按总量降序 z-order、hover 竖向参考线 + 翻面 tooltip + 数据点标记 + sr-only 数据表镜像。
+- **首页图表渲染架构**（`web/src/components/usage/ProviderAreaChart.jsx`）：ResizeObserver 量取绘图区实际像素后按真实尺寸绘制，线条/圆点/虚线 1:1 无 viewBox 拉伸形变；y 轴 nice 刻度（1/2/5×10ⁿ）与 x 轴首/中/尾标签保持在 HTML 层；Fritsch–Carlson 单调三次插值、各系列从 0 起叠加（非堆叠）+ 半透明填充、按总量降序 z-order、hover 竖向参考线 + 翻面 tooltip + 数据点标记 + sr-only 数据表镜像。
 
 ### 变更
 

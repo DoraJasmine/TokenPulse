@@ -1,4 +1,4 @@
-import type { AppTab, RangePreset } from "../types";
+﻿import type { AppTab, RangePreset } from "../types";
 import type { SessionDetailTarget } from "../components/SessionDetailView";
 
 export type ExtensionsSection = "mcp" | "skills";
@@ -99,14 +99,21 @@ export function parseRouteAndScope(
 
   const detailMatch = pathname.match(/^\/sessions\/([^/]+)\/([^/]+)$/);
   if (detailMatch) {
-    route = {
-      tab: "sessions",
-      sessionDetail: {
-        tool: decodeURIComponent(detailMatch[1]),
-        sessionId: decodeURIComponent(detailMatch[2]),
-        sessionScope: sp.get("scope") || undefined,
-      },
-    };
+    const peerDevice = sp.get("peerDevice");
+    try {
+      route = {
+        tab: "sessions",
+        sessionDetail: {
+          tool: decodeURIComponent(detailMatch[1]),
+          sessionId: decodeURIComponent(detailMatch[2]),
+          sessionScope: sp.get("scope") || undefined,
+          ...(peerDevice ? { peerDevice } : {}),
+        },
+      };
+    } catch (error) {
+      if (!(error instanceof URIError)) throw error;
+      route = { tab: "sessions", sessionDetail: null };
+    }
   } else if (pathname === "/usage") {
     route = { tab: "insights", sessionDetail: null };
   } else if (pathname === "/quota") {
@@ -187,6 +194,7 @@ export function serializeRouteUrl(
     if (route.sessionDetail.sessionScope) {
       sp.set("scope", route.sessionDetail.sessionScope);
     }
+    if (route.sessionDetail.peerDevice) sp.set("peerDevice", route.sessionDetail.peerDevice);
   } else {
     switch (route.tab) {
       case "insights":
@@ -224,11 +232,11 @@ export function serializeRouteUrl(
       if (!scope.liveEnd && scope.customTo != null) {
         sp.set("to", String(Math.floor(scope.customTo)));
       }
-    } else if (scope.range !== "today") {
-      sp.set("range", scope.range);
+    } else {
+      sp.set("range", scope.range === "custom" ? "today" : scope.range);
     }
-    if (scope.tools.length > 0) sp.set("tool", scope.tools.join(","));
-    if (scope.devices.length > 0) sp.set("device", scope.devices.join(","));
+    sp.set("tool", scope.tools.join(",") || "all");
+    sp.set("device", scope.devices.join(",") || "all");
     if (extras?.day) sp.set("day", extras.day);
   }
 

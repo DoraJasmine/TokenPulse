@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+﻿import { useEffect, useRef, useState } from "react";
 import type { AppTab, Currency, EventConnectionState, ThemeMode, UsageMeta } from "../types";
 import { fmtRelativeIso } from "../lib/format";
 import { useI18n } from "../lib/i18n";
@@ -193,7 +193,7 @@ export function ShellHeader({
                       onClick={onRefresh}
                       className="inline-flex items-center gap-1 rounded border border-border/80 bg-secondary/50 px-2 py-0.5 text-[11px] text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
                     >
-                      <IconRefresh size={11} className={refreshing ? "animate-spin text-primary" : ""} />
+                      <IconRefresh size={11} className={refreshing ? "icon-spin text-primary" : ""} />
                       <span>{refreshing ? t("rescanning") : t("rescan_now")}</span>
                     </button>
                   </div>
@@ -309,7 +309,7 @@ export function ShellHeader({
             title={t("rescan_now")}
             className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border/80 bg-card/80 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
           >
-            <IconRefresh size={14} className={refreshing ? "animate-spin text-primary" : ""} />
+            <IconRefresh size={14} className={refreshing ? "icon-spin text-primary" : ""} />
           </button>
 
           <button

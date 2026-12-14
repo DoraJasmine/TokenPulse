@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+﻿import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   CatalogEntry,
   CustomPrice,
@@ -131,6 +131,7 @@ export function SettingsPage({
 
   const [visibilityDevice, setVisibilityDevice] = useState<string>("local");
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
+  const locked = !settings || settings.readOnly;
   const [wslInfo, setWslInfo] = useState<WslDistrosResponse | null>(null);
   const [wslProbing, setWslProbing] = useState(false);
   const [wslError, setWslError] = useState<string | null>(null);
@@ -153,6 +154,8 @@ export function SettingsPage({
   const [newWsKey, setNewWsKey] = useState("");
   const [newWsAlias, setNewWsAlias] = useState("");
   const [catalogSearch, setCatalogSearch] = useState("");
+  const [settingsNonce, setSettingsNonce] = useState(0);
+  const [modelsDevNonce, setModelsDevNonce] = useState(0);
   const [modelsDevQuery, setModelsDevQuery] = useState("");
   const [modelsDevPrices, setModelsDevPrices] = useState<ModelsDevPriceItem[]>([]);
   const [saving, setSaving] = useState(false);
@@ -182,6 +185,7 @@ export function SettingsPage({
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
+    setError(null);
     fetchSettings(controller.signal)
       .then((res) => {
         if (!controller.signal.aborted) {
@@ -205,7 +209,7 @@ export function SettingsPage({
         }
       });
     return () => controller.abort();
-  }, []);
+  }, [settingsNonce]);
 
   useEffect(() => {
     if (section !== "prices") return undefined;
@@ -226,7 +230,7 @@ export function SettingsPage({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [section, modelsDevQuery]);
+  }, [section, modelsDevQuery, modelsDevNonce]);
 
   const probeWsl = async () => {
     setWslProbing(true);
@@ -328,7 +332,7 @@ export function SettingsPage({
   const addModelAliasDraft = () => {
     const k = newAliasKey.trim();
     const v = newAliasTarget.trim();
-    if (!k || !v || settings?.readOnly) return;
+    if (!k || !v || locked) return;
     setModelAliases((prev) => ({ ...prev, [k]: v }));
     setNewAliasKey("");
     setNewAliasTarget("");
@@ -339,7 +343,7 @@ export function SettingsPage({
   };
 
   const removeModelAliasDraft = (key: string) => {
-    if (settings?.readOnly) return;
+    if (locked) return;
     setModelAliases((prev) => {
       const next = { ...prev };
       delete next[key];
@@ -367,7 +371,7 @@ export function SettingsPage({
     : "local";
 
   const toggleHiddenTool = async (toolId: string, visible: boolean) => {
-    if (settings?.readOnly) return;
+    if (locked) return;
     const dev = activeVisibilityDevice;
     const scopedKey = `${dev}:${toolId}`;
     const prevHidden = hiddenTools;
@@ -393,7 +397,7 @@ export function SettingsPage({
     nextSkipSynced = skipSyncedDistros,
     reason?: string,
   ) => {
-    if (settings?.readOnly) return;
+    if (locked) return;
     setWslSaving(true);
     setSaveFeedback(null);
     try {
@@ -438,7 +442,7 @@ export function SettingsPage({
   const addWorkspaceAlias = async () => {
     const key = newWsKey.trim();
     const alias = newWsAlias.trim();
-    if (!key || !alias || settings?.readOnly) return;
+    if (!key || !alias || locked) return;
     const prevAliases = workspaceAliases;
     const nextAliases = { ...prevAliases, [key]: alias };
     setWorkspaceAliases(nextAliases);
@@ -458,7 +462,7 @@ export function SettingsPage({
   };
 
   const removeWorkspaceAlias = async (key: string) => {
-    if (settings?.readOnly) return;
+    if (locked) return;
     const prevAliases = workspaceAliases;
     const nextAliases = { ...prevAliases };
     delete nextAliases[key];
@@ -477,6 +481,7 @@ export function SettingsPage({
   };
 
   const handleSaveGeneral = async () => {
+    if (locked || saving) return;
     const scanSec = Math.round(Number(scanIntervalInput));
     if (!Number.isFinite(scanSec) || scanSec < 15 || scanSec > 3600) {
       setSaveFeedback({ kind: "err", text: "兜底全量巡检间隔需在 15 ~ 3600 秒之间" });
@@ -500,6 +505,7 @@ export function SettingsPage({
   };
 
   const handleSavePricing = async () => {
+    if (locked || saving) return;
     const fx = Number(fxRateInput);
     if (!Number.isFinite(fx) || fx <= 0 || fx > 1000) {
       setSaveFeedback({ kind: "err", text: "汇率必须为 0 ~ 1000 之间的有效数字" });
@@ -586,6 +592,21 @@ export function SettingsPage({
     );
   }
 
+  if (!settings) {
+    return (
+      <div role="alert" className="flex items-center gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-xs text-destructive">
+        {error || "加载设置失败"}
+        <button
+          type="button"
+          className="rounded-md border border-border bg-card px-3 py-1 text-foreground hover:bg-secondary"
+          onClick={() => setSettingsNonce((n) => n + 1)}
+        >
+          重试
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-4 pb-8">
       {/* Compact horizontal fallback pills only when primary desktop sidebar is collapsed or in Web topbar mode */}
@@ -622,7 +643,7 @@ export function SettingsPage({
                         : "bg-warning/15 text-warning"
                     }`}
                   >
-                    {outdatedRemoteCount} 待更新
+                    <span className="num">{outdatedRemoteCount}</span> 待更新
                   </span>
                 ) : null}
               </button>
@@ -639,16 +660,10 @@ export function SettingsPage({
           </div>
         ) : null}
 
-        {error ? (
-          <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
-            {error}
-          </div>
-        ) : null}
-
         {saveFeedback ? (
           <div
             role={saveFeedback.kind === "ok" ? "status" : "alert"}
-            className={`sticky top-14 z-20 flex items-center justify-between gap-2 rounded-lg px-4 py-2.5 text-xs shadow-sm backdrop-blur-sm [.shell-sidebar_&]:top-2 ${
+            className={`sticky top-14 z-20 flex items-center justify-between gap-2 rounded-lg px-4 py-2.5 text-xs shadow-sm backdrop-blur-sm [.shell-sidebar_&]:top-0 ${
               saveFeedback.kind === "ok"
                 ? "border border-success/40 bg-success/15 text-success"
                 : "border border-destructive/40 bg-destructive/15 text-destructive"
@@ -727,13 +742,13 @@ export function SettingsPage({
                     min="15"
                     max="3600"
                     value={scanIntervalInput}
-                    disabled={Boolean(settings?.readOnly)}
+                    disabled={locked}
                     onChange={(e) => setScanIntervalInput(e.target.value)}
                     className="h-9 w-24 rounded-md border border-border bg-background px-3 text-xs text-foreground outline-none focus:border-primary num"
                   />
                   <button
                     type="button"
-                    disabled={saving || Boolean(settings?.readOnly)}
+                    disabled={saving || locked}
                     onClick={() => void handleSaveGeneral()}
                     className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
                   >
@@ -789,7 +804,7 @@ export function SettingsPage({
               </div>
               <button
                 type="button"
-                disabled={saving || Boolean(settings?.readOnly)}
+                disabled={saving || locked}
                 onClick={() => void handleSavePricing()}
                 className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
               >
@@ -814,7 +829,7 @@ export function SettingsPage({
                   step="0.01"
                   min="0.01"
                   value={fxRateInput}
-                  disabled={Boolean(settings?.readOnly)}
+                  disabled={locked}
                   onChange={(e) => setFxRateInput(e.target.value)}
                   className="h-9 w-28 rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary num"
                 />
@@ -824,7 +839,7 @@ export function SettingsPage({
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-medium text-foreground">
-                      自定义价格覆盖（{rows.length} 条）
+                      自定义价格覆盖（<span className="num">{rows.length}</span> 条）
                     </h2>
                     <p className="text-xs text-muted-foreground">
                       高于内置价目表优先级，支持精确模型 ID 或规则前缀
@@ -832,7 +847,7 @@ export function SettingsPage({
                   </div>
                   <button
                     type="button"
-                    disabled={Boolean(settings?.readOnly)}
+                    disabled={locked}
                     onClick={addEmptyRow}
                     className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-card px-3 text-xs text-foreground hover:bg-secondary disabled:opacity-45"
                   >
@@ -866,7 +881,7 @@ export function SettingsPage({
                             <td className="py-1.5 pl-3 pr-2">
                               <input
                                 type="text"
-                                disabled={Boolean(settings?.readOnly)}
+                                disabled={locked}
                                 value={row.model}
                                 placeholder="如 claude-sonnet-4-5"
                                 onChange={(e) => updateRow(idx, { model: e.target.value })}
@@ -876,7 +891,7 @@ export function SettingsPage({
                             <td className="py-1.5 px-1.5">
                               <SingleSelect
                                 ariaLabel="币种"
-                                disabled={Boolean(settings?.readOnly)}
+                                disabled={locked}
                                 value={row.currency}
                                 onChange={(next) =>
                                   updateRow(idx, {
@@ -899,7 +914,7 @@ export function SettingsPage({
                                   type="number"
                                   step="0.01"
                                   min="0"
-                                  disabled={Boolean(settings?.readOnly)}
+                                  disabled={locked}
                                   value={row[field]}
                                   placeholder="—"
                                   onChange={(e) => updateRow(idx, { [field]: e.target.value })}
@@ -911,7 +926,7 @@ export function SettingsPage({
                               <button
                                 type="button"
                                 aria-label="删除此行"
-                                disabled={Boolean(settings?.readOnly)}
+                                disabled={locked}
                                 onClick={() => removeRow(idx)}
                                 className="rounded p-1.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive disabled:opacity-40"
                               >
@@ -931,7 +946,7 @@ export function SettingsPage({
             <section className="space-y-4 rounded-lg border border-border bg-card p-5 shadow-card">
               <div>
                 <h2 className="text-sm font-medium text-foreground">
-                  模型显示别名（{Object.keys(modelAliases).length} 条）
+                  模型显示别名（<span className="num">{Object.keys(modelAliases).length}</span> 条）
                 </h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   将冗长或内部模型 ID 映射为更易读的展示名称；编辑后点击上方「保存定价」统一落盘
@@ -941,7 +956,7 @@ export function SettingsPage({
                 <input
                   type="text"
                   aria-label="原始模型 ID"
-                  disabled={Boolean(settings?.readOnly)}
+                  disabled={locked}
                   value={newAliasKey}
                   onChange={(e) => setNewAliasKey(e.target.value)}
                   placeholder="原始模型 ID（如 claude-sonnet-4-5-20250929）"
@@ -950,7 +965,7 @@ export function SettingsPage({
                 <input
                   type="text"
                   aria-label="模型显示名称"
-                  disabled={Boolean(settings?.readOnly)}
+                  disabled={locked}
                   value={newAliasTarget}
                   onChange={(e) => setNewAliasTarget(e.target.value)}
                   placeholder="显示名称（如 Sonnet 4.5）"
@@ -958,7 +973,7 @@ export function SettingsPage({
                 />
                 <button
                   type="button"
-                  disabled={Boolean(settings?.readOnly) || !newAliasKey.trim() || !newAliasTarget.trim()}
+                  disabled={locked || !newAliasKey.trim() || !newAliasTarget.trim()}
                   onClick={addModelAliasDraft}
                   className="h-9 rounded-md border border-border bg-card px-3.5 text-xs text-foreground hover:bg-secondary disabled:opacity-45"
                 >
@@ -1019,16 +1034,11 @@ export function SettingsPage({
                   </div>
                   <button
                     type="button"
-                    disabled={Boolean(settings?.readOnly)}
+                    disabled={locked}
                     onClick={async () => {
                       try {
                         await fetchJson("/api/kimi-config/catalog/refresh", { method: "POST" });
-                        const sp = new URLSearchParams({ limit: "30" });
-                        if (modelsDevQuery.trim()) sp.set("q", modelsDevQuery.trim());
-                        const res = await fetchJson<{ items?: ModelsDevPriceItem[] }>(
-                          `/api/kimi-config/catalog/prices?${sp.toString()}`,
-                        );
-                        setModelsDevPrices(res.items ?? []);
+                        setModelsDevNonce((n) => n + 1);
                         setSaveFeedback({ kind: "ok", text: "已刷新 models.dev 模型价格目录" });
                       } catch (err: unknown) {
                         setSaveFeedback({
@@ -1073,7 +1083,7 @@ export function SettingsPage({
                           <td className="py-2 pl-2 pr-3 text-right">
                             <button
                               type="button"
-                              disabled={Boolean(settings?.readOnly)}
+                              disabled={locked}
                               onClick={() => importModelsDevPrice(item)}
                               className="rounded border border-border bg-card px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary disabled:opacity-40"
                             >
@@ -1094,7 +1104,7 @@ export function SettingsPage({
                 <div>
                   <h2 className="text-sm font-medium text-foreground">内置参考价目表</h2>
                   <p className="mt-0.5 text-xs text-muted-foreground num">
-                    共 {settings?.catalog.length ?? 0} 条内置定价规则
+                    共 <span className="num">{settings?.catalog.length ?? 0}</span> 条内置定价规则
                   </p>
                 </div>
                 <div className="relative">
@@ -1147,7 +1157,7 @@ export function SettingsPage({
                         <td className="py-2 pl-2 pr-3 text-right">
                           <button
                             type="button"
-                            disabled={Boolean(settings?.readOnly)}
+                            disabled={locked}
                             onClick={() => overrideCatalogEntry(entry)}
                             className="rounded border border-border bg-card px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary disabled:opacity-40"
                           >
@@ -1245,7 +1255,7 @@ export function SettingsPage({
                         <span className="text-xs text-muted-foreground">在界面中显示</span>
                         <Switch
                           checked={visible}
-                          disabled={Boolean(settings?.readOnly)}
+                          disabled={locked}
                           onCheckedChange={(on) => void toggleHiddenTool(src.id, on)}
                           aria-label={`${src.label} 在界面中显示`}
                         />
@@ -1323,7 +1333,7 @@ export function SettingsPage({
                     </div>
                     <Switch
                       checked={includeWsl}
-                      disabled={wslSaving || Boolean(settings?.readOnly)}
+                      disabled={wslSaving || locked}
                       onCheckedChange={(on) => void handleApplyWsl(on, selectedDistros)}
                       aria-label="启用 WSL 日志采集"
                     />
@@ -1341,7 +1351,7 @@ export function SettingsPage({
                       </div>
                       <Switch
                         checked={skipSyncedDistros}
-                        disabled={wslSaving || Boolean(settings?.readOnly)}
+                        disabled={wslSaving || locked}
                         onCheckedChange={(on) =>
                           void handleApplyWsl(
                             includeWsl,
@@ -1368,7 +1378,7 @@ export function SettingsPage({
                               <button
                                 key={d.name}
                                 type="button"
-                                disabled={wslSaving || Boolean(settings?.readOnly)}
+                                disabled={wslSaving || locked}
                                 onClick={() => {
                                   const next = active
                                     ? selectedDistros.filter((n) => n !== d.name)
@@ -1425,7 +1435,7 @@ export function SettingsPage({
               <div className="grid gap-2.5 sm:grid-cols-[1.4fr_1fr_auto]">
                 <input
                   type="text"
-                  disabled={Boolean(settings?.readOnly)}
+                  disabled={locked}
                   value={newWsKey}
                   onChange={(e) => setNewWsKey(e.target.value)}
                   placeholder="工作区原始 key / 路径"
@@ -1433,7 +1443,7 @@ export function SettingsPage({
                 />
                 <input
                   type="text"
-                  disabled={Boolean(settings?.readOnly)}
+                  disabled={locked}
                   value={newWsAlias}
                   onChange={(e) => setNewWsAlias(e.target.value)}
                   placeholder="显示别名（如 TokenPulse）"
@@ -1441,7 +1451,7 @@ export function SettingsPage({
                 />
                 <button
                   type="button"
-                  disabled={Boolean(settings?.readOnly) || !newWsKey.trim() || !newWsAlias.trim()}
+                  disabled={locked || !newWsKey.trim() || !newWsAlias.trim()}
                   onClick={() => void addWorkspaceAlias()}
                   className="h-9 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
                 >
@@ -1493,7 +1503,7 @@ export function SettingsPage({
             </div>
 
             <SyncSettingsPanel
-              readOnly={Boolean(settings?.readOnly)}
+              readOnly={locked}
               onChanged={onPricingSaved}
               onOutdatedCountChange={setOutdatedRemoteCount}
             />
@@ -1551,7 +1561,7 @@ export function SettingsPage({
                 将已连接的远程设备（及可选本机）用量逐笔幂等桥接至 CC Switch 本地数据库
               </p>
             </div>
-            <KimiAndBridgePanel readOnly={Boolean(settings?.readOnly)} />
+            <KimiAndBridgePanel readOnly={locked} />
           </div>
         ) : null}
 
@@ -1560,7 +1570,7 @@ export function SettingsPage({
           <AboutPanel
             dataDir={settings?.dataDir}
             deviceCount={deviceList.length}
-            readOnly={Boolean(settings?.readOnly)}
+            readOnly={locked}
           />
         ) : null}
       </div>

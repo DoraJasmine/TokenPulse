@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+﻿use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::Path;
 
@@ -17,7 +17,7 @@ const MAX_STEP_STARTS: usize = 256;
 
 type Step = (Option<u64>, Option<u64>);
 
-#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct State {
     #[serde(with = "step_starts")]
     step_starts: HashMap<Step, i64>,

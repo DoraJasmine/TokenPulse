@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import {
   IconCheck,
@@ -67,46 +67,51 @@ const RECORD_PAGE = 20;
 const quotaSnapshotCache = new Map<string, QuotaSnapshot>();
 const quotaSamplesCache = new Map<string, { samples: QuotaSample[]; fetchedAt: number }>();
 
+function rememberQuota<T>(cache: Map<string, T>, key: string, value: T, limit: number) {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > limit) cache.delete(cache.keys().next().value!);
+}
+
 function useQuotaRequest<T>(
   load: (signal: AbortSignal) => Promise<T>,
   fallback: string,
   revision?: string,
+  cacheKey = "",
   initialData?: T | null,
 ) {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<{
+    cacheKey: string;
     load: typeof load;
     revision?: string;
     attempt: number;
     data: T | null;
     error: string | null;
-  } | null>(() =>
-    initialData !== undefined && initialData !== null
-      ? { load, revision, attempt: -1, data: initialData, error: null }
-      : null,
-  );
+  } | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     load(controller.signal).then(
       (data) => {
-        if (!controller.signal.aborted) setState({ load, revision, attempt, data, error: null });
+        if (!controller.signal.aborted) setState({ cacheKey, load, revision, attempt, data, error: null });
       },
       (error: unknown) => {
         if (!controller.signal.aborted) {
           setState((previous) => ({
+            cacheKey,
             load,
             revision,
             attempt,
-            data: previous?.data ?? initialData ?? null,
+            data: previous?.cacheKey === cacheKey ? previous.data : null,
             error: quotaError(error, fallback),
           }));
         }
       },
     );
     return () => controller.abort();
-  }, [attempt, fallback, load, revision, initialData]);
-  const fetching = !state || state.load !== load || state.revision !== revision || state.attempt !== attempt;
-  const resolvedData = state?.data ?? initialData ?? null;
+  }, [attempt, cacheKey, fallback, load, revision]);
+  const fetching = state?.cacheKey !== cacheKey || state.load !== load || state.revision !== revision || state.attempt !== attempt;
+  const resolvedData = (state?.cacheKey === cacheKey ? state.data : null) ?? initialData ?? null;
   return {
     data: resolvedData,
     error: fetching ? null : state.error,
@@ -123,7 +128,7 @@ function useQuotaSnapshot(deviceFilter = "all", deviceScope = "all") {
   const load = useCallback(
     async (signal: AbortSignal) => {
       const snap = await fetchQuota(request.refresh, signal, { device: deviceFilter, deviceScope });
-      quotaSnapshotCache.set(cacheKey, snap);
+      if (!signal.aborted) rememberQuota(quotaSnapshotCache, cacheKey, snap, 12);
       return snap;
     },
     [request, deviceFilter, deviceScope, cacheKey],
@@ -136,7 +141,7 @@ function useQuotaSnapshot(deviceFilter = "all", deviceScope = "all") {
     }, 60_000);
     return () => window.clearInterval(timer);
   }, []);
-  const snapshot = useQuotaRequest(load, "加载额度失败。", undefined, cached);
+  const snapshot = useQuotaRequest(load, "加载额度失败。", undefined, cacheKey, cached);
   return {
     ...snapshot,
     loading: snapshot.refreshing,
@@ -1083,7 +1088,7 @@ function QuotaDetails({
           />
 
           <CapacityTable
-            accountKey={provider.accountKey}
+            key={provider.accountKey}
             providerLabel={provider.label}
             window={selected.label}
             targets={capacity?.filter((item) => item.window === selected.value)}
@@ -1309,7 +1314,7 @@ function QuotaSamples({
       const samples = await fetchQuotaSamples({ provider, accountKey, window }, hours, signal, { device });
       samples.sort((a, b) => Date.parse(a.sampledAt) - Date.parse(b.sampledAt));
       const entry = { samples, fetchedAt: Date.now() };
-      quotaSamplesCache.set(sampleCacheKey, entry);
+      if (!signal.aborted) rememberQuota(quotaSamplesCache, sampleCacheKey, entry, 24);
       return entry;
     },
     [provider, accountKey, window, device, hours, sampleCacheKey],
@@ -1318,6 +1323,7 @@ function QuotaSamples({
     load,
     "加载额度采样失败。",
     revision,
+    sampleCacheKey,
     cachedSamples,
   );
 
@@ -1635,6 +1641,7 @@ function QuotaTrend({
     () => buildTrendGeometry(samples, start, now, metric),
     [samples, start, now, metric],
   );
+  const changePoints = useMemo(() => points.filter((p) => p.isChange).slice(-80), [points]);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   if (points.length === 0) {
     return (
@@ -1649,15 +1656,14 @@ function QuotaTrend({
     if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
     const targetX = ratio * PLOT_WIDTH;
-    let best = 0;
-    let bestDist = Infinity;
-    for (let i = 0; i < points.length; i++) {
-      const dist = Math.abs(points[i]!.x - targetX);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = i;
-      }
+    let lo = 0;
+    let hi = points.length - 1;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (points[mid]!.x < targetX) lo = mid + 1;
+      else hi = mid;
     }
+    const best = lo > 0 && targetX - points[lo - 1]!.x <= points[lo]!.x - targetX ? lo - 1 : lo;
     setHoverIdx(best);
   };
 
@@ -1746,10 +1752,7 @@ function QuotaTrend({
               />
             </g>
           ))}
-          {points
-            .filter((p) => p.isChange)
-            .slice(-80)
-            .map((p, idx) => (
+          {changePoints.map((p, idx) => (
               <circle
                 key={`${p.time}:${idx}`}
                 cx={p.x}
@@ -1794,7 +1797,6 @@ function QuotaTrend({
 }
 
 function CapacityTable({
-  accountKey,
   providerLabel,
   window,
   targets,
@@ -1808,7 +1810,6 @@ function CapacityTable({
   onDeviceScopeChange,
   onSaveSources,
 }: {
-  accountKey: string;
   providerLabel: string;
   window: string;
   targets?: CapacityTarget[];
@@ -1826,13 +1827,8 @@ function CapacityTable({
   const maxIntervals = targets?.reduce((acc, t) => Math.max(acc, t.sampleCount), 0) ?? 0;
 
   const [configOpen, setConfigOpen] = useState(false);
-  const [draftDevices, setDraftDevices] = useState<string[]>(() => savedSources?.devices ?? []);
-  const [draftTools, setDraftTools] = useState<string[]>(() => savedSources?.tools ?? []);
-
-  useEffect(() => {
-    setDraftDevices(savedSources?.devices ?? []);
-    setDraftTools(savedSources?.tools ?? []);
-  }, [accountKey, savedSources]);
+  const [draftDevices, setDraftDevices] = useState<string[]>([]);
+  const [draftTools, setDraftTools] = useState<string[]>([]);
 
   const hasCustomDevices = (savedSources?.devices?.length ?? 0) > 0;
   const hasCustomTools = (savedSources?.tools?.length ?? 0) > 0;
@@ -1905,7 +1901,14 @@ function CapacityTable({
             ) : null}
             <button
               type="button"
-              onClick={() => setConfigOpen((v) => !v)}
+              aria-expanded={configOpen}
+              onClick={() => {
+                if (!configOpen) {
+                  setDraftDevices(savedSources?.devices ?? []);
+                  setDraftTools(savedSources?.tools ?? []);
+                }
+                setConfigOpen(!configOpen);
+              }}
               className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
                 configOpen || hasCustom
                   ? "border-primary/40 bg-primary/10 text-primary hover:bg-primary/15"
@@ -2164,7 +2167,9 @@ function CalibrationHistory({ provider, accountKey, window, revision }: DetailRe
     (signal: AbortSignal) => fetchQuotaHistory({ provider, accountKey, window }, signal),
     [provider, accountKey, window],
   );
-  const { data, error, loading, retry } = useQuotaRequest(load, "加载测算历史失败。", revision);
+  const { data, error, loading, retry } = useQuotaRequest(
+    load, "加载测算历史失败。", revision, JSON.stringify([provider, accountKey, window]),
+  );
   return (
     <section
       className="rounded-lg border border-border/70"
@@ -2293,10 +2298,10 @@ function QuotaConfiguration({
       : (remoteDevices.find((d) => d.id === targetDevice)?.label ?? targetDevice);
 
   useEffect(() => {
-    if (targetDevice !== "local" && !remoteDevices.some((d) => d.id === targetDevice)) {
+    if (!remoteSaving && targetDevice !== "local" && !remoteDevices.some((d) => d.id === targetDevice)) {
       setTargetDevice("local");
     }
-  }, [targetDevice, remoteDevices]);
+  }, [targetDevice, remoteDevices, remoteSaving]);
 
   useEffect(() => {
     setDefaultKey("");
@@ -2365,11 +2370,13 @@ function QuotaConfiguration({
   async function saveDefault(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const kimiApiKey = defaultKey.trim();
-    if (kimiApiKey && (await saveForTarget({ kimiApiKey }))) setDefaultKey("");
+    setDefaultKey("");
+    if (kimiApiKey) await saveForTarget({ kimiApiKey });
   }
 
   async function clearDefault() {
-    if (await saveForTarget({ clearKimiApiKey: true })) setDefaultKey("");
+    setDefaultKey("");
+    await saveForTarget({ clearKimiApiKey: true });
   }
 
   async function removeAccount(accountKey: string) {
@@ -2392,7 +2399,13 @@ function QuotaConfiguration({
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setTargetDevice(item.id)}
+                  disabled={remoteSaving}
+                  onClick={() => {
+                    if (active || remoteSaving) return;
+                    setDefaultKey("");
+                    setRemoteConfig(null);
+                    setTargetDevice(item.id);
+                  }}
                   className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                     active
                       ? "bg-card text-foreground shadow-sm"
@@ -2565,8 +2578,9 @@ function NamedAccountForm({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!valid || (!account && !apiKey.trim())) return;
     const apiKeyValue = apiKey.trim();
+    setApiKey("");
+    if (!valid || (!account && !apiKeyValue)) return;
     if (
       await save({
         kimiQuotaAccount: {
@@ -2579,7 +2593,6 @@ function NamedAccountForm({
       onCancel();
       setAccountKey("");
       setLabel("");
-      setApiKey("");
     }
   }
 
@@ -2622,7 +2635,7 @@ function NamedAccountForm({
           {account ? "保存账号" : "添加账号"}
         </button>
         {account && (
-          <button type="button" className={BUTTON} disabled={disabled} onClick={onCancel}>
+          <button type="button" className={BUTTON} disabled={disabled} onClick={() => { setApiKey(""); onCancel(); }}>
             取消编辑
           </button>
         )}

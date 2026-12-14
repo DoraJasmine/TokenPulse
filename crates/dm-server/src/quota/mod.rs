@@ -839,7 +839,7 @@ impl QuotaService {
         out
     }
 
-    fn synced_peer_summaries(&self, data_dir: &Path) -> Arc<[crate::sync::Summary]> {
+    fn synced_peer_summaries(&self, data_dir: &Path) -> Arc<[Arc<crate::sync::Summary>]> {
         let app = AppSettings::load_from_dir(data_dir).unwrap_or_default();
         if let Some(cache) = self.usage.query().peer_cache() {
             return cache.snapshot(&app.sync);
@@ -1819,14 +1819,16 @@ async fn build_quota_response(
     refresh: bool,
 ) -> Response {
     let configured_remote_names = state.remote_node.configured_peer_names();
+    let configured_set: BTreeSet<String> = configured_remote_names.iter().cloned().collect();
     let remote_peers = if refresh {
         let fetched = state.remote_node.fetch_peer_quotas(true).await;
-        if !fetched.is_empty() {
+        if !fetched.is_empty() || configured_set.is_empty() {
             state.quota.store_remote_peers(&fetched);
         }
         fetched
     } else {
-        let (cached, needs_refresh) = state.quota.read_cached_remote_peers();
+        let (mut cached, needs_refresh) = state.quota.read_cached_remote_peers();
+        cached.retain(|(dev, _)| configured_set.contains(dev));
         if needs_refresh && !configured_remote_names.is_empty() {
             spawn_background_peer_quota_refresh(&state);
         }
@@ -1980,6 +1982,10 @@ fn resolve_consumption_window(
     if let (Some(from), Some(to)) = (params.from, params.to) {
         return (from <= to).then_some((from, to));
     }
+    if let Some(from) = params.from {
+        let to = now.timestamp_millis();
+        return (from <= to).then_some((from, to));
+    }
     if let Some(day_raw) = params.day.as_deref() {
         let day = NaiveDate::parse_from_str(day_raw, "%Y-%m-%d").ok()?;
         let from = Local
@@ -2067,7 +2073,7 @@ fn push_device_label(
 fn build_consumption_items(
     cached_providers: &[ProviderQuota],
     remote_peers: &[(String, Vec<ProviderQuota>)],
-    peer_summaries: &[crate::sync::Summary],
+    peer_summaries: &[Arc<crate::sync::Summary>],
     mut samples: Vec<QuotaSample>,
     records: &[UsageEntry],
     from_ms: i64,
@@ -2153,8 +2159,7 @@ fn build_consumption_items(
                 return primary.to_owned();
             }
         }
-        if provider == "kimi" && (raw_key == "kimi:default" || raw_key.starts_with("kimi:default:"))
-        {
+        if provider == "kimi" && raw_key == "kimi:default" {
             if let Some(primary) = primary_kimi.as_deref() {
                 return primary.to_owned();
             }

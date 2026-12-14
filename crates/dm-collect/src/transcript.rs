@@ -10,16 +10,32 @@ use zstd::stream::read::Decoder;
 use super::ParserState;
 
 const SAMPLE_SIZE: usize = 1024;
+const MAX_LINE: usize = 16 * 1024 * 1024;
 
-#[derive(PartialEq, Serialize, Deserialize)]
+// Consume an oversized line through its delimiter without parsing a suffix as a new event.
+pub(super) fn read_log_line(reader: &mut dyn BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
+    line.clear();
+    let len = reader.take(MAX_LINE as u64 + 1).read_until(b'\n', line)?;
+    if len > MAX_LINE {
+        if !line.ends_with(b"\n") {
+            reader.skip_until(b'\n')?;
+        }
+        line.clear();
+    }
+    Ok(len != 0)
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Cursor {
     offset: u64,
+    #[serde(default)]
+    discard_tail: bool,
     file: FileIdentity,
     fingerprint: u64,
     pub state: ParserState,
 }
 
-#[derive(PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct FileIdentity {
     created: Option<SystemTime>,
     #[cfg(unix)]
@@ -102,24 +118,32 @@ impl Log {
         checkpoint: Option<Cursor>,
         mut parse: impl FnMut(&mut dyn BufRead, &mut ParserState) -> anyhow::Result<()>,
     ) -> anyhow::Result<Option<Cursor>> {
-        let (start, mut state) = checkpoint.map_or_else(
-            || (0, ParserState::default()),
-            |checkpoint| (checkpoint.offset, checkpoint.state),
+        let (start, mut state, mut discard_tail) = checkpoint.map_or_else(
+            || (0, ParserState::default(), false),
+            |checkpoint| (checkpoint.offset, checkpoint.state, checkpoint.discard_tail),
         );
         let end = match self.format {
             Format::Jsonl => {
-                let end = complete_lines(&mut self.file, start, self.size)?;
+                let complete = complete_lines(&mut self.file, start, self.size)?;
                 self.file.seek(SeekFrom::Start(start))?;
-                let mut reader = BufReader::new((&mut self.file).take(end - start));
+                let mut reader = BufReader::new((&mut self.file).take(complete - start));
+                if discard_tail {
+                    reader.skip_until(b'\n')?;
+                }
                 parse(&mut reader, &mut state)?;
-                end
+                discard_tail =
+                    (discard_tail && complete == start) || self.size - complete > MAX_LINE as u64;
+                if discard_tail { self.size } else { complete }
             }
             Format::ZstdFrames => {
                 self.file.seek(SeekFrom::Start(start))?;
                 let file = BufReader::new(&mut self.file);
-                parse_frames(file.take(self.size - start), start, |reader| {
-                    parse(reader, &mut state)
-                })?
+                parse_frames(
+                    file.take(self.size - start),
+                    start,
+                    &mut discard_tail,
+                    |reader| parse(reader, &mut state),
+                )?
             }
             Format::ZstdSnapshot => {
                 let mut reader = BufReader::new(Decoder::new(self.file.take(self.size))?);
@@ -134,6 +158,7 @@ impl Log {
         let fingerprint = fingerprint(&mut self.file, end)?;
         Ok(Some(Cursor {
             offset: end,
+            discard_tail,
             file: self.identity,
             fingerprint,
             state,
@@ -186,29 +211,63 @@ fn complete_lines(file: &mut File, start: u64, mut end: u64) -> io::Result<u64> 
 }
 
 fn parse_frames(
-    mut reader: io::Take<impl BufRead>,
+    mut reader: io::Take<impl BufRead + Seek>,
     start: u64,
+    discard_tail: &mut bool,
     mut parse: impl FnMut(&mut dyn BufRead) -> anyhow::Result<()>,
 ) -> anyhow::Result<u64> {
     let length = reader.limit();
     let mut decoded = Vec::new();
     let mut committed = start;
-    while !reader.fill_buf()?.is_empty() {
-        let mut frame = Decoder::with_buffer(&mut reader)?.single_frame();
-        match frame.read_to_end(&mut decoded) {
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
-            Err(error) => return Err(error.into()),
-        }
-        // A logical JSONL line can span frames. Do not advance across any
-        // part of an unfinished line, and never persist raw decoded bytes.
-        if decoded.is_empty() || decoded.ends_with(b"\n") {
-            if !decoded.is_empty() {
-                parse(&mut decoded.as_slice())?;
-                decoded.clear();
+    let mut tail = if *discard_tail { MAX_LINE + 1 } else { 0 };
+    let mut replay = false;
+    'frames: while !reader.fill_buf()?.is_empty() {
+        let mut frame = BufReader::new(Decoder::with_buffer(&mut reader)?.single_frame());
+        loop {
+            let chunk = match frame.fill_buf() {
+                Ok([]) => break,
+                Ok(chunk) => chunk,
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break 'frames,
+                Err(error) => return Err(error.into()),
+            };
+            let len = chunk.len();
+            tail = chunk
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or_else(|| tail.saturating_add(len), |last| len - last - 1);
+            replay |= decoded.len() + len > MAX_LINE;
+            if !replay {
+                decoded.extend_from_slice(chunk);
             }
-            committed = start + (length - reader.limit());
+            frame.consume(len);
         }
+        // A logical line may span frames. Commit only at a line boundary or
+        // after a known oversized tail whose continuation will be discarded.
+        if (1..=MAX_LINE).contains(&tail) {
+            continue;
+        }
+        let end = start + (length - reader.limit());
+        let mut consume = |input: &mut dyn BufRead| -> anyhow::Result<()> {
+            if *discard_tail {
+                input.skip_until(b'\n')?;
+            }
+            parse(input)
+        };
+        if replay {
+            // Replay large complete frame groups as a stream, retaining valid short lines.
+            let file = reader.get_mut();
+            file.seek(SeekFrom::Start(committed))?;
+            consume(&mut BufReader::new(Decoder::new(
+                file.take(end - committed),
+            )?))?;
+            file.seek(SeekFrom::Start(end))?;
+        } else if !decoded.is_empty() {
+            consume(&mut decoded.as_slice())?;
+        }
+        *discard_tail = tail > MAX_LINE;
+        committed = end;
+        decoded.clear();
+        replay = false;
     }
     Ok(committed)
 }
@@ -257,6 +316,40 @@ mod tests {
             Ok(())
         })?;
         assert_eq!(seen, "{\"new\":true}\n{\"another\":true}\n");
+        Ok(())
+    }
+
+    #[test]
+    fn skips_oversized_lines_across_appends_without_losing_valid_neighbors() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("large");
+        let mut first = b"before\n".to_vec();
+        first.resize(MAX_LINE + 32, b'x');
+        for format in [Format::Jsonl, Format::ZstdFrames] {
+            let encode = |bytes: &[u8]| match format {
+                Format::ZstdFrames => zstd::stream::encode_all(bytes, 1),
+                _ => Ok(bytes.to_vec()),
+            };
+            let mut seen = Vec::new();
+            let mut collect = |reader: &mut dyn BufRead, _: &mut ParserState| -> Result<()> {
+                let mut line = Vec::new();
+                while read_log_line(reader, &mut line)? {
+                    seen.extend_from_slice(&line);
+                }
+                Ok(())
+            };
+            fs::write(&path, encode(&first)?)?;
+            let cursor = Log::open(&path, format)?
+                .parse(None, &mut collect)?
+                .expect("incremental cursor");
+            assert_eq!(cursor.offset, path.metadata()?.len());
+            OpenOptions::new()
+                .append(true)
+                .open(&path)?
+                .write_all(&encode(b"ignored suffix\nafter\n")?)?;
+            Log::open(&path, format)?.parse(Some(cursor), collect)?;
+            assert_eq!(seen, b"before\nafter\n");
+        }
         Ok(())
     }
 

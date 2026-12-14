@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::sync::Summary;
 use crate::sync::peer_id;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,7 +156,7 @@ impl Settings {
         include_wsl: bool,
         selected_distros: &[String],
         skip_synced_distros: bool,
-        peers: &[Summary],
+        peers: &[Arc<Summary>],
     ) -> BTreeMap<Tool, Locations> {
         let wsl_scopes = if include_wsl {
             wsl_device_scopes(selected_distros, peers)
@@ -304,7 +305,7 @@ fn wsl_sync_device_name(user_home: &Path) -> Option<String> {
 fn match_covered_peer(
     install_id: Option<&str>,
     sync_device_name: Option<&str>,
-    peers: &[Summary],
+    peers: &[Arc<Summary>],
 ) -> Option<(String, String, BTreeSet<Tool>)> {
     for peer in peers {
         let id_match = install_id
@@ -321,7 +322,7 @@ fn match_covered_peer(
 
 pub(super) fn wsl_device_scopes_from_homes(
     homes: Vec<(String, PathBuf)>,
-    peers: &[Summary],
+    peers: &[Arc<Summary>],
 ) -> Vec<WslDeviceScope> {
     let mut distro_counts: BTreeMap<String, usize> = BTreeMap::new();
     for (distro, _) in &homes {
@@ -364,7 +365,7 @@ pub(super) fn wsl_device_scopes_from_homes(
 
 pub(super) fn wsl_device_scopes(
     selected_distros: &[String],
-    peers: &[Summary],
+    peers: &[Arc<Summary>],
 ) -> Vec<WslDeviceScope> {
     wsl_device_scopes_from_homes(wsl_homes_filtered(selected_distros), peers)
 }
@@ -582,7 +583,7 @@ fn child_directories(parent: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn probe_wsl_distros(peers: &[Summary]) -> Vec<WslDistroInfo> {
+pub(crate) fn probe_wsl_distros(peers: &[Arc<Summary>]) -> Vec<WslDistroInfo> {
     let _ = peers;
     Vec::new()
 }
@@ -639,7 +640,7 @@ fn readable_distro_homes(name: &str) -> Vec<PathBuf> {
 }
 
 #[cfg(windows)]
-pub(crate) fn probe_wsl_distros(peers: &[Summary]) -> Vec<WslDistroInfo> {
+pub(crate) fn probe_wsl_distros(peers: &[Arc<Summary>]) -> Vec<WslDistroInfo> {
     registered_wsl_distro_names()
         .into_iter()
         .map(|name| {
@@ -784,7 +785,7 @@ mod tests {
                 }
             }
         });
-        let peer: Summary = serde_json::from_value(peer_json)?;
+        let peer: Arc<Summary> = serde_json::from_value(peer_json)?;
         let scopes =
             wsl_device_scopes_from_homes(vec![("Ubuntu".to_owned(), wsl_home.clone())], &[peer]);
         assert_eq!(scopes.len(), 1);

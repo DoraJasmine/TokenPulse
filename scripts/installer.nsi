@@ -1,4 +1,4 @@
-; TokenPulse Windows NSIS Installer Script (Unicode, Per-User, Zero Admin Required)
+﻿; TokenPulse Windows NSIS Installer Script (Unicode, Per-User, Zero Admin Required)
 Unicode true
 
 !include "MUI2.nsh"
@@ -27,6 +27,7 @@ Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUT_FILE}"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
+SetCompressorDictSize 64
 BrandingText "TokenPulse · Local AI Usage & Quota Workbench"
 
 ; Default install dir: D:\TokenPulse if D:\ exists, otherwise %LOCALAPPDATA%\TokenPulse
@@ -74,10 +75,13 @@ FunctionEnd
   InitPluginsDir
   ; Write a clean helper script into $PLUGINSDIR (auto-removed on exit) to avoid NSIS/PowerShell quoting issues.
   FileOpen $9 "$PLUGINSDIR\stop-tokenpulse.ps1" w
-  FileWrite $9 '$$instDir = "$INSTDIR"$\r$\n'
+  FileWrite $9 'param([string]$$instDir)$\r$\n'
   FileWrite $9 '$$targets = @((Join-Path $$instDir "bin\TokenPulse.exe"), (Join-Path $$instDir "bin\tokenpulse-cli.exe"))$\r$\n'
+  FileWrite $9 'function Get-TpProcesses {$\r$\n'
+  FileWrite $9 '  Get-Process -Name "TokenPulse","tokenpulse-cli" -ErrorAction SilentlyContinue | Where-Object { $$targets -contains $$_.Path }$\r$\n'
+  FileWrite $9 '}$\r$\n'
   FileWrite $9 'function Stop-TpProcesses {$\r$\n'
-  FileWrite $9 '  $$tp = @(Get-Process -Name "TokenPulse","tokenpulse-cli" -ErrorAction SilentlyContinue)$\r$\n'
+  FileWrite $9 '  $$tp = @(Get-TpProcesses)$\r$\n'
   FileWrite $9 '  if ($$tp.Count -gt 0) {$\r$\n'
   FileWrite $9 '    $$tpPids = @($$tp | ForEach-Object { $$_.Id })$\r$\n'
   FileWrite $9 '    try {$\r$\n'
@@ -85,12 +89,12 @@ FunctionEnd
   FileWrite $9 '    } catch {}$\r$\n'
   FileWrite $9 '    $$tp | ForEach-Object { try { $$_.CloseMainWindow() | Out-Null } catch {} }$\r$\n'
   FileWrite $9 '    Start-Sleep -Milliseconds 350$\r$\n'
-  FileWrite $9 '    Get-Process -Name "TokenPulse","tokenpulse-cli" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue$\r$\n'
+  FileWrite $9 '    $$tp | Stop-Process -Force -ErrorAction SilentlyContinue$\r$\n'
   FileWrite $9 '  }$\r$\n'
   FileWrite $9 '}$\r$\n'
   FileWrite $9 'Stop-TpProcesses$\r$\n'
   FileWrite $9 'for ($$i = 0; $$i -lt 40; $$i++) {$\r$\n'
-  FileWrite $9 '  $$procs = @(Get-Process -Name "TokenPulse","tokenpulse-cli" -ErrorAction SilentlyContinue)$\r$\n'
+  FileWrite $9 '  $$procs = @(Get-TpProcesses)$\r$\n'
   FileWrite $9 '  if ($$procs.Count -gt 0) { Stop-TpProcesses; Start-Sleep -Milliseconds 200; continue }$\r$\n'
   FileWrite $9 '  $$locked = $$false$\r$\n'
   FileWrite $9 '  foreach ($$t in $$targets) {$\r$\n'
@@ -103,15 +107,8 @@ FunctionEnd
   FileWrite $9 '}$\r$\n'
   FileClose $9
 
-  ; Run helper script FIRST so child ssh.exe tunnels are matched by parent PID before TokenPulse exits,
-  ; then issue explicit full-path taskkill as belt-and-suspenders (NO `/T` so an outer updater script is never killed).
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-tokenpulse.ps1"'
-  Pop $0
-  Pop $1
-  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM TokenPulse.exe'
-  Pop $0
-  Pop $1
-  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM tokenpulse-cli.exe'
+  ; Stop only this installation and its SSH children. Leave the outer updater running.
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-tokenpulse.ps1" -instDir "$INSTDIR"'
   Pop $0
   Pop $1
 

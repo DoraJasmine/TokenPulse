@@ -137,9 +137,57 @@ fn exact_session_scope_excludes_missing_identity_and_keeps_empty_sessions() -> R
 }
 
 #[test]
+fn session_pages_price_exact_scopes_and_sort_tokens_before_pagination() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let mut sessions = [
+        indexed(b"a", "same"),
+        indexed(b"b", "same"),
+        indexed(b"c", "empty"),
+    ];
+    sessions[0].updated_at = Some(300);
+    sessions[1].created_at = Some(300);
+    let mut rows = [
+        usage_row(b"first", request(100, 10)),
+        usage_row(b"second", request(101, 50)),
+        usage_row(b"third", request(102, 100)),
+    ];
+    rows[0].record.model_display = "minor".into();
+    for (row, index) in rows.iter_mut().zip([0, 0, 1]) {
+        row.record.session = Some("same".into());
+        row.session_key = Some(Arc::new(sessions[index].key.clone()));
+    }
+    writer.sync(Tool::Codex, &rows, &[], &sessions, &checkpoint())?;
+    let pricing = PriceSettings::default();
+    let mut filter = super::SessionListFilter {
+        limit: 2,
+        ..Default::default()
+    };
+    let page = reader.list_sessions(&filter, &pricing)?;
+    assert_eq!(page.total, 3);
+    assert_eq!(page.items[0].session.key, sessions[0].key);
+    assert_eq!(page.items[0].tokens.total(), 100);
+    assert_eq!(page.items[0].requests, 2);
+    assert_eq!(page.items[0].primary_model.as_deref(), Some("gpt-5.6"));
+    assert_eq!(page.items[1].primary_model, None);
+    filter.limit = 1;
+    for sort in ["createdAt", "tokens"] {
+        filter.sort_by = Some(sort);
+        let page = reader.list_sessions(&filter, &pricing)?;
+        assert_eq!(page.items[0].session.key, sessions[1].key);
+        assert_eq!(page.items[0].tokens.total(), 120);
+    }
+    filter.offset = 1;
+    let page = reader.list_sessions(&filter, &pricing)?;
+    assert_eq!(page.items[0].session.key, sessions[0].key);
+    Ok(())
+}
+
+#[test]
 fn upgrading_v4_invalidates_only_session_source_checkpoints_without_removing_usage() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db = Connection::open(temp.path().join("usage.sqlite3"))?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
     for sql in &MIGRATIONS[..4] {
         db.execute_batch(sql)?;
     }
@@ -221,6 +269,7 @@ fn upgrading_a_v1_database_preserves_rows_and_registers_the_cache_schema() -> Re
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage.sqlite3");
     let connection = Connection::open(&path)?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
     connection.execute_batch(SCHEMA_V1)?;
     connection.pragma_update(None, "application_id", APPLICATION_ID)?;
     connection.pragma_update(None, "user_version", 1)?;
@@ -252,6 +301,7 @@ fn upgrading_a_v1_database_preserves_rows_and_registers_the_cache_schema() -> Re
 fn v4_rekeys_only_tools_with_a_committed_snapshot() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let connection = Connection::open(temp.path().join("usage.sqlite3"))?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
     for sql in &MIGRATIONS[..3] {
         connection.execute_batch(sql)?;
     }
@@ -512,6 +562,7 @@ fn aggregation_prices_standard_and_long_requests_separately() -> Result<()> {
 fn upgrading_v5_preserves_checkpoint_and_usage_groups() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db = Connection::open(temp.path().join("usage.sqlite3"))?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
     for sql in &MIGRATIONS[..5] {
         db.execute_batch(sql)?;
     }
@@ -623,6 +674,7 @@ fn read_only_open_validates_the_ledger_without_migrating() -> Result<()> {
     assert!(!path.exists());
 
     let connection = Connection::open(path)?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
     connection.execute_batch(SCHEMA_V1)?;
     connection.pragma_update(None, "user_version", 1)?;
     assert!(Reader::open(temp.path()).is_err());
@@ -813,6 +865,7 @@ fn daily_rollups_match_raw_records_across_updates_deletes_and_millisecond_bounds
 fn upgrading_v6_backfills_daily_rollups_without_rescan() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db = Connection::open(temp.path().join("usage.sqlite3"))?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
     for sql in &MIGRATIONS[..6] {
         db.execute_batch(sql)?;
     }

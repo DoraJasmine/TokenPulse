@@ -1,4 +1,4 @@
-import { useState } from "react";
+﻿import { useState } from "react";
 import { getDesktopVersion } from "../lib/desktop";
 import { BrandMark, IconCheck } from "./Icons";
 import { UpdatePanel } from "./UpdatePanel";
@@ -83,7 +83,7 @@ export function AboutPanel({
             <a
               href={REPO_URL}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
             >
               GitHub
@@ -95,7 +95,7 @@ export function AboutPanel({
           <a
             href={`${REPO_URL}/releases`}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="text-muted-foreground transition-colors hover:text-primary"
           >
             版本发布
@@ -103,7 +103,7 @@ export function AboutPanel({
           <a
             href={`${REPO_URL}/blob/main/CHANGELOG.md`}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="text-muted-foreground transition-colors hover:text-primary"
           >
             更新日志
@@ -111,7 +111,7 @@ export function AboutPanel({
           <a
             href={`${REPO_URL}/blob/main/docs/README.md`}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="text-muted-foreground transition-colors hover:text-primary"
           >
             使用文档
@@ -119,7 +119,7 @@ export function AboutPanel({
           <a
             href={`${REPO_URL}/issues`}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="text-muted-foreground transition-colors hover:text-primary"
           >
             问题反馈

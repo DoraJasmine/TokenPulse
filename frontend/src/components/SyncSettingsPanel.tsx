@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+﻿import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { fmtFullTime } from "../lib/format";
 import type { ComponentPropsWithoutRef } from "react";
 import { fetchJson } from "../lib/api";
 import { SingleSelect } from "./FilterDropdown";
-import { RemoteNodePanel } from "./RemoteNodePanel";
 import { Switch } from "./Switch";
+
+const RemoteNodePanel = lazy(() =>
+  import("./RemoteNodePanel").then((m) => ({ default: m.RemoteNodePanel })),
+);
 
 interface Privacy {
   preset: string;
@@ -146,7 +150,7 @@ function formatError(error: string) {
 function formatTime(value: string | null | undefined) {
   if (!value) return "—";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? value : fmtFullTime(date.getTime());
 }
 
 const inputClass = "h-8 w-full rounded-md border border-border/80 bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-45";
@@ -156,7 +160,7 @@ function SyncInput({ label, ...props }: ComponentPropsWithoutRef<"input"> & { la
   return (
     <label className="flex min-w-0 flex-col gap-1 text-xs">
       {label}
-      <input className={inputClass} {...props} />
+      <input className={props.type === "number" ? `num ${inputClass}` : inputClass} {...props} />
     </label>
   );
 }
@@ -285,6 +289,14 @@ export function SyncSettingsPanel({
   const peers = status?.peers ?? [];
   const locked = readOnly || busy !== null || sshKeyBusy;
 
+  function clearSecrets() {
+    setSshKeyPassword("");
+    setShowSshKeyPassword(false);
+    setEdited((prev) => prev && ({
+      ...prev, workspaceSecret: "", webdav: { ...prev.webdav, password: "" },
+    }));
+  }
+
   async function installSyncSshKey() {
     if (!draft) return;
     setSshKeyMsg(null);
@@ -302,6 +314,7 @@ export function SyncSettingsPanel({
       setSshKeyMsg({ kind: "error", text: "请输入一次 SSH 登录密码（仅用于写入公钥，绝不保存）。" });
       return;
     }
+    clearSecrets();
     setSshKeyBusy(true);
     try {
       const res = await fetchJson<{
@@ -320,9 +333,13 @@ export function SyncSettingsPanel({
           identityFile: draft.ssh.identityFile.trim(),
         }),
       });
-      setSshKeyPassword("");
       if (res.keyPath && res.verifiedPasswordless) {
-        change({ ssh: { ...draft.ssh, identityFile: res.keyPath } });
+        setEdited((prev) => ({
+          ...(prev ?? draft),
+          workspaceSecret: "",
+          webdav: { ...(prev ?? draft).webdav, password: "" },
+          ssh: { ...(prev ?? draft).ssh, identityFile: res.keyPath },
+        }));
       }
       setSshKeyMsg({
         kind: res.ok && res.verifiedPasswordless ? "ok" : "error",
@@ -341,6 +358,10 @@ export function SyncSettingsPanel({
   const change = (patch: Partial<SyncDraft>) => {
     if (!draft || locked) return;
     setEdited({ ...draft, ...patch });
+    if (patch.backend && patch.backend !== draft.backend) {
+      clearSecrets();
+      setSshKeyPanelOpen(false);
+    }
     setFeedback(null);
   };
 
@@ -351,6 +372,7 @@ export function SyncSettingsPanel({
   async function runAction(action: SyncAction, payload?: object) {
     if (locked) return;
     const { path, method, label } = ACTIONS[action];
+    clearSecrets();
     setBusy(action);
     setFeedback(null);
     try {
@@ -425,7 +447,11 @@ export function SyncSettingsPanel({
       <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-border bg-secondary/40 p-1">
         <button
           type="button"
-          onClick={() => setActiveTab("remote")}
+          onClick={() => {
+            clearSecrets();
+            setSshKeyPanelOpen(false);
+            setActiveTab("remote");
+          }}
           className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
             activeTab === "remote"
               ? "bg-card text-foreground shadow-sm"
@@ -434,12 +460,12 @@ export function SyncSettingsPanel({
         >
           <span>远程设备直连</span>
           {remotePeerCount !== null ? (
-            <span className="rounded-full bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+            <span className="num rounded-full bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
               {remotePeerCount}
             </span>
           ) : null}
           {outdatedRemoteCount > 0 ? (
-            <span className="rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
+            <span className="num rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
               {outdatedRemoteCount} 待更新
             </span>
           ) : null}
@@ -467,16 +493,18 @@ export function SyncSettingsPanel({
       </div>
 
       {activeTab === "remote" ? (
-        <RemoteNodePanel
-          readOnly={readOnly}
-          deviceName={saved?.deviceName || draft?.deviceName}
-          onPeersCountChange={setRemotePeerCount}
-          onOutdatedCountChange={(cnt) => {
-            setOutdatedRemoteCount(cnt);
-            onOutdatedCountChange?.(cnt);
-          }}
-          onChanged={onChanged}
-        />
+        <Suspense fallback={<div role="status" className="p-4 text-xs text-muted-foreground">加载中…</div>}>
+          <RemoteNodePanel
+            readOnly={readOnly}
+            deviceName={saved?.deviceName || draft?.deviceName}
+            onPeersCountChange={setRemotePeerCount}
+            onOutdatedCountChange={(cnt) => {
+              setOutdatedRemoteCount(cnt);
+              onOutdatedCountChange?.(cnt);
+            }}
+            onChanged={onChanged}
+          />
+        </Suspense>
       ) : null}
 
       {activeTab === "sync" ? (
@@ -528,7 +556,7 @@ export function SyncSettingsPanel({
                 <SyncInput label="WebDAV 地址" placeholder="https://example.com/dav/" value={draft.webdav.url} onChange={(e) => change({ webdav: { ...draft.webdav, url: e.target.value } })} />
                 <SyncInput label="用户名" autoComplete="off" value={draft.webdav.username} onChange={(e) => change({ webdav: { ...draft.webdav, username: e.target.value } })} />
                 <SyncInput label="WebDAV 密码" type="password" autoComplete="new-password" placeholder={saved.webdav?.hasPassword ? "已设置，留空保留" : "未设置"} disabled={draft.webdav.clearPassword} value={draft.webdav.password} onChange={(e) => change({ webdav: { ...draft.webdav, password: e.target.value } })} />
-                {saved.webdav?.hasPassword && <SyncCheckbox label="保存时清除 WebDAV 密码" checked={draft.webdav.clearPassword} onChange={(e) => change({ webdav: { ...draft.webdav, clearPassword: e.target.checked } })} />}
+                {saved.webdav?.hasPassword && <SyncCheckbox label="保存时清除 WebDAV 密码" checked={draft.webdav.clearPassword} onChange={(e) => change({ webdav: { ...draft.webdav, password: "", clearPassword: e.target.checked } })} />}
               </div>
             )}
             {draft.backend === "ssh" && (
@@ -541,7 +569,10 @@ export function SyncSettingsPanel({
                     <button
                       type="button"
                       disabled={locked}
+                      aria-expanded={sshKeyPanelOpen}
                       onClick={() => {
+                        setSshKeyPassword("");
+                        setShowSshKeyPassword(false);
                         setSshKeyPanelOpen((v) => !v);
                         setSshKeyMsg(null);
                       }}
@@ -666,7 +697,7 @@ export function SyncSettingsPanel({
                   <SyncCheckbox key={key} label={label} checked={draft.privacy[key]} onChange={(e) => changePrivacy({ [key]: e.target.checked })} />
                 ))}
                 <SyncInput label="工作区加密口令" type="password" autoComplete="new-password" placeholder={saved.hasWorkspaceSecret ? "已设置，留空保留" : "未设置"} disabled={draft.clearWorkspaceSecret} value={draft.workspaceSecret} onChange={(e) => change({ workspaceSecret: e.target.value })} />
-                {saved.hasWorkspaceSecret && <SyncCheckbox label="保存时清除工作区口令" checked={draft.clearWorkspaceSecret} onChange={(e) => change({ clearWorkspaceSecret: e.target.checked })} />}
+                {saved.hasWorkspaceSecret && <SyncCheckbox label="保存时清除工作区口令" checked={draft.clearWorkspaceSecret} onChange={(e) => change({ workspaceSecret: "", clearWorkspaceSecret: e.target.checked })} />}
               </div>
               <p className="t-caption">使用自动模式时，在各设备设置相同口令才能解密对端工作区。</p>
             </div>
@@ -688,12 +719,12 @@ export function SyncSettingsPanel({
           {edited && <p className="t-caption">测试与立即同步均使用已保存的设置。</p>}
           <div className="flex flex-wrap gap-x-4 gap-y-1 t-caption">
             <span>{status.running ? (status.stage ? STAGE_LABELS[status.stage] ?? "正在同步" : "正在同步") : "当前未运行"}</span>
-            <span>最近尝试：{formatTime(status.lastAttemptAt)}</span>
-            <span>最近成功：{formatTime(status.lastSync)}</span>
+            <span className="num">最近尝试：{formatTime(status.lastAttemptAt)}</span>
+            <span className="num">最近成功：{formatTime(status.lastSync)}</span>
           </div>
-          {status.error && <p className="break-words text-xs text-destructive">上次用量同步结果：{formatError(status.error)}</p>}
+          {status.error && <p role="alert" className="break-words text-xs text-destructive">上次用量同步结果：{formatError(status.error)}</p>}
           {status.manifestSync && (status.manifestSync.count || status.manifestSync.error) ? (
-            <p className="t-caption">
+            <p role={status.manifestSync.error ? "alert" : undefined} className="num t-caption">
               扩展脱敏清单通道：{status.manifestSync.count ?? 0} 台对端
               {status.manifestSync.lastSync ? ` · 更新于 ${formatTime(status.manifestSync.lastSync)}` : ""}
               {status.manifestSync.error ? ` · 状态：${status.manifestSync.error}` : ""}
@@ -711,13 +742,13 @@ export function SyncSettingsPanel({
               {feedback.text}
             </div>
           )}
-          <h3 className="t-label">已同步的对端设备（{peers.length}）</h3>
+          <h3 className="num t-label">已同步的对端设备（{peers.length}）</h3>
           {peers.length === 0 ? <p className="t-caption">尚未收到其他设备的摘要。</p> : (
             <ul className="divide-y divide-border/45 text-xs">
               {peers.map((peer) => (
                 <li key={peer.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
                   <span className="break-all" title={peer.id}>{peer.label || peer.id}</span>
-                  <span className="text-muted-foreground">摘要时间：{formatTime(peer.generatedAt)}</span>
+                  <span className="num text-muted-foreground">摘要时间：{formatTime(peer.generatedAt)}</span>
                 </li>
               ))}
             </ul>

@@ -272,32 +272,7 @@ impl Reader {
             i64::try_from(filter.offset).unwrap_or(i64::MAX),
         ));
 
-        let order_dir = if filter.order.is_some_and(|o| o.eq_ignore_ascii_case("asc")) {
-            "ASC"
-        } else {
-            "DESC"
-        };
-        let order_expr = match filter.sort_by.unwrap_or("updatedAt") {
-            "createdAt" => "COALESCE(s.created_at,s.updated_at,0)",
-            "tokens" => {
-                "(COALESCE(SUM(u.i),0)+COALESCE(SUM(u.o),0)+COALESCE(SUM(u.cr),0)+COALESCE(SUM(u.cc),0))"
-            }
-            _ => "COALESCE(s.updated_at,s.created_at,0)",
-        };
-
-        let page_sql = format!(
-            "SELECT s.tool,s.scope,s.session_id,s.workspace_key,s.workspace_name,s.title,
-                    s.created_at,s.updated_at,s.archived,
-                    COALESCE(SUM(u.i),0),COALESCE(SUM(u.o),0),
-                    COALESCE(SUM(u.cr),0),COALESCE(SUM(u.cc),0),COALESCE(SUM(u.req),0)
-             FROM session_index s
-             LEFT JOIN usage_records u ON u.tool = s.tool AND u.session_scope = s.scope
-                AND u.session_id = s.session_id
-             {where_sql}
-             GROUP BY s.tool,s.scope,s.session_id
-             ORDER BY {order_expr} {order_dir},s.tool,s.session_id
-             LIMIT ? OFFSET ?"
-        );
+        let page_sql = session_page_sql(filter, &where_sql);
         let mut stmt = connection.prepare(&page_sql)?;
         let mut items: Vec<SessionListItem> = stmt
             .query_map(params_from_iter(&page_params), |row| {
@@ -339,6 +314,41 @@ impl Reader {
             tool_counts,
         })
     }
+}
+
+fn session_page_sql(filter: &SessionListFilter<'_>, where_sql: &str) -> String {
+    let direction = if filter.order.is_some_and(|o| o.eq_ignore_ascii_case("asc")) {
+        "ASC"
+    } else {
+        "DESC"
+    };
+    let sort = match filter.sort_by {
+        Some("createdAt") => "COALESCE(s.created_at,s.updated_at,0)",
+        Some("tokens") => {
+            "(COALESCE(SUM(u.i),0)+COALESCE(SUM(u.o),0)+COALESCE(SUM(u.cr),0)+COALESCE(SUM(u.cc),0))"
+        }
+        _ => "COALESCE(s.updated_at,s.created_at,0)",
+    };
+    let order = format!("ORDER BY {sort} {direction},s.tool,s.session_id,s.scope");
+    let aggregate = "SELECT s.tool,s.scope,s.session_id,s.workspace_key,s.workspace_name,s.title,
+                    s.created_at,s.updated_at,s.archived,
+                    COALESCE(SUM(u.i),0),COALESCE(SUM(u.o),0),
+                    COALESCE(SUM(u.cr),0),COALESCE(SUM(u.cc),0),COALESCE(SUM(u.req),0)";
+    let join = "LEFT JOIN usage_records u ON u.tool = s.tool AND u.session_scope = s.scope
+                AND u.session_id = s.session_id";
+    if filter.sort_by == Some("tokens") {
+        return format!(
+            "{aggregate} FROM session_index s {join} {where_sql}
+             GROUP BY s.tool,s.scope,s.session_id {order} LIMIT ? OFFSET ?"
+        );
+    }
+    format!(
+        "WITH page AS MATERIALIZED (
+            SELECT s.* FROM session_index s {where_sql} {order} LIMIT ? OFFSET ?
+         )
+         {aggregate} FROM page s {join}
+         GROUP BY s.tool,s.scope,s.session_id {order}"
+    )
 }
 
 fn query_tool_counts(
@@ -418,23 +428,32 @@ fn price_session_items(
     pricing: &PriceSettings,
 ) -> Result<()> {
     let mut pricer = Pricer::new(pricing);
-    let mut model_stmt = connection.prepare(
-        "SELECT time,day,model,model_display,model_resolved,rate_key,i,o,cr,cc,cs,cl,req
-         FROM usage_records
-         WHERE tool = ?1 AND session_scope = ?2 AND session_id = ?3",
-    )?;
-    for item in items {
-        if item.tokens.total() == 0 && item.requests == 0 {
-            continue;
-        }
-        let mut cost_cny = 0.0;
-        let mut model_tokens: HashMap<String, i64> = HashMap::new();
-        let mut rows = model_stmt.query(params![
-            item.tool.id(),
-            item.session.key.scope,
-            item.session.key.id
-        ])?;
+    // Keep each batch below SQLite's historical limit of 999 parameters.
+    for batch in items.chunks_mut(240) {
+        let values = vec!["(?,?,?,?)"; batch.len()].join(",");
+        let mut stmt = connection.prepare(&format!(
+            "WITH page(idx,tool,scope,session_id) AS (VALUES {values})
+             SELECT u.time,u.day,u.model,u.model_display,u.model_resolved,u.rate_key,
+                    u.i,u.o,u.cr,u.cc,u.cs,u.cl,u.req,p.idx
+             FROM page p CROSS JOIN usage_records u
+             ON u.tool = p.tool AND u.session_scope = p.scope AND u.session_id = p.session_id"
+        ))?;
+        let params = batch.iter().enumerate().flat_map(|(idx, item)| {
+            [
+                Value::Integer(i64::try_from(idx).expect("bounded batch index")),
+                Value::Text(item.tool.id().to_owned()),
+                Value::Blob(item.session.key.scope.clone()),
+                Value::Text(item.session.key.id.clone()),
+            ]
+        });
+        let mut rows = stmt.query(params_from_iter(params))?;
+        let mut models = vec![HashMap::<String, i64>::new(); batch.len()];
         while let Some(row) = rows.next()? {
+            let idx: usize = row.get(13)?;
+            let item = &mut batch[idx];
+            if item.tokens.total() == 0 && item.requests == 0 {
+                continue;
+            }
             let model: String = row
                 .get::<_, Option<String>>(2)?
                 .unwrap_or_else(|| "unknown".to_owned());
@@ -450,7 +469,7 @@ fn price_session_items(
                 input_cache_read: row.get(8)?,
                 input_cache_creation: row.get(9)?,
             };
-            *model_tokens.entry(model_display.clone()).or_default() += tokens.total();
+            *models[idx].entry(model_display.clone()).or_default() += tokens.total();
             let record = Record {
                 tool: item.tool,
                 time: row.get(0)?,
@@ -469,13 +488,14 @@ fn price_session_items(
                 requests: row.get(12)?,
                 metadata: RecordMetadata::default(),
             };
-            cost_cny += pricer.quote(&record).cost_cny;
+            item.cost_cny += pricer.quote(&record).cost_cny;
         }
-        item.cost_cny = cost_cny;
-        item.primary_model = model_tokens
-            .into_iter()
-            .max_by_key(|(_, total)| *total)
-            .map(|(model, _)| model);
+        for (item, model_tokens) in batch.iter_mut().zip(models) {
+            item.primary_model = model_tokens
+                .into_iter()
+                .max_by_key(|(_, total)| *total)
+                .map(|(model, _)| model);
+        }
     }
     Ok(())
 }

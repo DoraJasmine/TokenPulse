@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ const EXT_CACHE_FILE: &str = "extensions-cache.json";
 const SESSIONS_CACHE_FILE: &str = "remote-sessions-cache.json";
 const EXT_CACHE_VERSION: u32 = 2;
 const SESSIONS_CACHE_VERSION: u32 = 1;
-const MAX_SESSION_CACHE_ENTRIES: usize = 64;
+const MAX_SESSION_CACHE_ENTRIES: usize = 16;
 
 pub(crate) const LOCAL_EXT_STALE_SECS: i64 = 15;
 pub(crate) const PEER_EXT_STALE_SECS: i64 = 30;
@@ -31,7 +31,7 @@ pub(crate) const PEER_SESSIONS_STALE_SECS: i64 = 20;
 pub(crate) struct CachedEntry {
     pub fingerprint: String,
     pub updated_at: i64,
-    pub payload: Value,
+    pub payload: Arc<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -80,30 +80,7 @@ fn now_unix_secs() -> i64 {
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) {
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if fs::create_dir_all(parent).is_err() {
-        return;
-    }
-    let Ok(bytes) = serde_json::to_vec(value) else {
-        return;
-    };
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let tmp = path.with_file_name(format!(
-        ".{}.{stamp}.tmp",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("cache")
-    ));
-    if fs::write(&tmp, &bytes).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return;
-    }
-    if fs::rename(&tmp, path).is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
+    let _ = crate::sync::atomic_json(path, value);
 }
 
 fn load_ext_disk(data_dir: &Path) -> ExtensionsDiskCache {
@@ -335,7 +312,7 @@ pub(crate) fn compute_local_fingerprint(roots: &ExtensionRoots) -> String {
 }
 
 /// Read cached local extensions inventory (`(payload, needs_background_refresh)`).
-pub(crate) fn read_local_cached(data_dir: &Path, remote_view: bool) -> Option<(Value, bool)> {
+pub(crate) fn read_local_cached(data_dir: &Path, remote_view: bool) -> Option<(Arc<Value>, bool)> {
     ensure_ext_loaded(data_dir);
     let guard = ext_store()
         .read()
@@ -363,7 +340,7 @@ pub(crate) fn refresh_local_incremental<F>(
     remote_view: bool,
     force: bool,
     scan_fn: F,
-) -> Option<Value>
+) -> Option<Arc<Value>>
 where
     F: FnOnce(&ExtensionRoots) -> ExtensionsInventory,
 {
@@ -394,7 +371,7 @@ where
     }
 
     let inv = scan_fn(roots);
-    let payload = serde_json::to_value(&inv).ok()?;
+    let payload = Arc::new(serde_json::to_value(&inv).ok()?);
     let entry = CachedEntry {
         fingerprint: fp,
         updated_at: now_unix_secs(),
@@ -449,7 +426,7 @@ pub(crate) fn invalidate_local(data_dir: &Path) {
 }
 
 /// Read cached remote peer extensions (`(payload, needs_background_refresh)`).
-pub(crate) fn read_peer_extensions(data_dir: &Path, device: &str) -> Option<(Value, bool)> {
+pub(crate) fn read_peer_extensions(data_dir: &Path, device: &str) -> Option<(Arc<Value>, bool)> {
     ensure_ext_loaded(data_dir);
     let guard = ext_store()
         .read()
@@ -462,7 +439,7 @@ pub(crate) fn read_peer_extensions(data_dir: &Path, device: &str) -> Option<(Val
 }
 
 /// Persist remote peer extensions into memory and disk cache.
-pub(crate) fn write_peer_extensions(data_dir: &Path, device: &str, payload: Value) {
+pub(crate) fn write_peer_extensions(data_dir: &Path, device: &str, payload: Arc<Value>) {
     ensure_ext_loaded(data_dir);
     let snapshot = {
         let mut guard = ext_store()
@@ -495,7 +472,7 @@ pub(crate) fn write_peer_extensions(data_dir: &Path, device: &str, payload: Valu
 }
 
 /// Read cached remote peer sessions response (`(payload, needs_background_refresh)`).
-pub(crate) fn read_peer_sessions(data_dir: &Path, cache_key: &str) -> Option<(Value, bool)> {
+pub(crate) fn read_peer_sessions(data_dir: &Path, cache_key: &str) -> Option<(Arc<Value>, bool)> {
     ensure_sess_loaded(data_dir);
     let guard = sess_store()
         .read()
@@ -508,7 +485,7 @@ pub(crate) fn read_peer_sessions(data_dir: &Path, cache_key: &str) -> Option<(Va
 }
 
 /// Persist remote peer sessions response into memory and disk cache (bounded LRU by timestamp).
-pub(crate) fn write_peer_sessions(data_dir: &Path, cache_key: &str, payload: Value) {
+pub(crate) fn write_peer_sessions(data_dir: &Path, cache_key: &str, payload: Arc<Value>) {
     ensure_sess_loaded(data_dir);
     let snapshot = {
         let mut guard = sess_store()
@@ -532,6 +509,7 @@ pub(crate) fn write_peer_sessions(data_dir: &Path, cache_key: &str, payload: Val
                 payload,
             },
         );
+        mem.verified_keys_since_boot.insert(cache_key.to_owned());
         if mem.disk.entries.len() > MAX_SESSION_CACHE_ENTRIES {
             let mut order: Vec<(String, i64)> = mem
                 .disk
@@ -547,9 +525,10 @@ pub(crate) fn write_peer_sessions(data_dir: &Path, cache_key: &str, payload: Val
                 .saturating_sub(MAX_SESSION_CACHE_ENTRIES);
             for (k, _) in order.into_iter().take(remove) {
                 mem.disk.entries.remove(&k);
+                mem.verified_keys_since_boot.remove(&k);
             }
         }
-        mem.verified_keys_since_boot.insert(cache_key.to_owned());
+
         mem.disk.clone()
     };
     write_json_atomic(&data_dir.join(SESSIONS_CACHE_FILE), &snapshot);

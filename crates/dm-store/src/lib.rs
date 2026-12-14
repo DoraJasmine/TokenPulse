@@ -1,4 +1,4 @@
-//! Isolated SQLite storage and read-only access to the old usage table.
+﻿//! Isolated SQLite storage and read-only access to the old usage table.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write};
@@ -236,7 +236,7 @@ const MIGRATIONS: &[&str] = &[
     SPEED_AND_EFFORT_V9,
 ];
 
-const READER_POOL_CAPACITY: usize = 8;
+const READER_POOL_CAPACITY: usize = 2;
 
 /// The writer owns a per-directory lock for the lifespan of the scanner.
 pub struct Writer {
@@ -303,7 +303,7 @@ fn configure_writer(connection: &Connection) -> rusqlite::Result<()> {
          PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -16000;",
+         PRAGMA cache_size = -8192;",
     )
 }
 
@@ -312,7 +312,7 @@ fn configure_reader(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(
         "PRAGMA query_only = ON;
          PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -16000;",
+         PRAGMA cache_size = -4096;",
     )
 }
 

@@ -1,4 +1,4 @@
-import type { Currency, Totals } from "../types";
+﻿import type { Currency, Totals } from "../types";
 
 export const TOOL_COLORS: Record<string, string> = {
   "kimi-code": "var(--tool-kimi-code)",
@@ -295,4 +295,12 @@ export function formatWorkspaceDevices(
     }
   }
   return labels;
+}
+
+export function readCompactTableDensity(): boolean {
+  try {
+    return localStorage.getItem("dm_table_density") === "compact";
+  } catch {
+    return false;
+  }
 }

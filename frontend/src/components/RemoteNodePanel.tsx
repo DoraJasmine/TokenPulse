@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchJson } from "../lib/api";
 import { SingleSelect } from "./FilterDropdown";
 import { Switch } from "./Switch";
@@ -230,14 +230,20 @@ async function drainUpgradeBatchQueue() {
       notifyUpgradeListeners();
 
       let latest = initial;
+      let failures = 0;
       while (latest.running) {
-        await sleepMs(650);
+        await sleepMs(Math.min(650 * 2 ** failures, 10_000));
+        if (document.hidden) continue;
         try {
-          latest = await fetchJson<ProvisionJobState>("/api/remote-node/provision/status");
+          latest = await fetchJson<ProvisionJobState>("/api/remote-node/provision/status", {
+            signal: AbortSignal.timeout(15_000),
+          });
+          failures = 0;
           persistedUpgradeBatch.activeJob = latest;
           notifyUpgradeListeners();
         } catch {
-          // Transient poll hiccup; keep polling until backend reports completion.
+          failures += 1;
+          if (failures >= 6) throw new Error("连续无法读取远端升级状态，请检查连接并确认升级结果。");
         }
       }
 
@@ -634,6 +640,18 @@ export function RemoteNodePanel({
     };
   }, [load, onChanged]);
 
+  const clearComposerSecrets = useCallback(() => {
+    setPairCodeInput("");
+    setPairParseError(null);
+    setPairParsed(false);
+    setPeerToken("");
+    setShowPeerToken(false);
+    setSshPassword("");
+    setShowSshPassword(false);
+    setSshKeyPassphrase("");
+    setShowSshKeyPassphrase(false);
+  }, []);
+
   const openManualUpgradeComposer = useCallback((peer: RemotePeerInfo) => {
     const isTunnel = peer.mode === "tunnel" || Boolean(peer.tunnel);
     setConfirmRemoveDevice(null);
@@ -641,7 +659,7 @@ export function RemoteNodePanel({
     setComposerMode("ssh");
     setSshDevice(peer.device);
     setSshAuthType("key");
-    setSshPassword("");
+    clearComposerSecrets();
     setSshNetworkMode(isTunnel ? "tunnel" : "direct");
     setSshForceReinstall(true);
     setFormError(null);
@@ -660,13 +678,14 @@ export function RemoteNodePanel({
       kind: "ok",
       text: `设备「${peer.device}」由手动/配对码添加，请补充 SSH 主机与用户名后点击「开始连接并自动部署」即可升级其远端服务`,
     });
-  }, []);
+  }, [clearComposerSecrets]);
 
   // Poll provision status while a new-device deployment job is active
   useEffect(() => {
     if (!provisionJob?.running) return;
     let active = true;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       fetchJson<ProvisionJobState>("/api/remote-node/provision/status")
         .then((next) => {
           if (!active) return;
@@ -698,6 +717,7 @@ export function RemoteNodePanel({
     if (!inlineUpgradeJob?.running || upgradeBatchRunning) return;
     let active = true;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       fetchJson<ProvisionJobState>("/api/remote-node/provision/status")
         .then((next) => {
           if (!active) return;
@@ -781,17 +801,9 @@ export function RemoteNodePanel({
     if (provisionJob?.running) return;
     setComposerOpen(false);
     setEditingDevice(null);
-    setPairCodeInput("");
-    setPairParseError(null);
-    setPairParsed(false);
     setPeerDevice("");
     setPeerUrl("");
-    setPeerToken("");
-    setShowPeerToken(false);
-    setSshPassword("");
-    setShowSshPassword(false);
-    setSshKeyPassphrase("");
-    setShowSshKeyPassphrase(false);
+    clearComposerSecrets();
     setSelectedSshConfigAlias("");
     setFormError(null);
     setProvisionJob(null);
@@ -801,17 +813,9 @@ export function RemoteNodePanel({
   const openAddComposer = (initialMode: ComposerMode = "ssh") => {
     setEditingDevice(null);
     setComposerMode(initialMode);
-    setPairCodeInput("");
-    setPairParseError(null);
-    setPairParsed(false);
     setPeerDevice("");
     setPeerUrl("");
-    setPeerToken("");
-    setShowPeerToken(false);
-    setSshPassword("");
-    setShowSshPassword(false);
-    setSshKeyPassphrase("");
-    setShowSshKeyPassphrase(false);
+    clearComposerSecrets();
     setSelectedSshConfigAlias("");
     setFormError(null);
     setProvisionJob(null);
@@ -823,17 +827,9 @@ export function RemoteNodePanel({
   const openEditComposer = (peer: RemotePeerInfo) => {
     setEditingDevice(peer.device);
     setComposerMode("manual");
-    setPairCodeInput("");
-    setPairParseError(null);
-    setPairParsed(false);
     setPeerDevice(peer.device);
     setPeerUrl(peer.baseUrl);
-    setPeerToken("");
-    setShowPeerToken(false);
-    setSshPassword("");
-    setShowSshPassword(false);
-    setSshKeyPassphrase("");
-    setShowSshKeyPassphrase(false);
+    clearComposerSecrets();
     setFormError(null);
     setProvisionJob(null);
     setConfirmRemoveDevice(null);
@@ -841,6 +837,7 @@ export function RemoteNodePanel({
   };
 
   const handlePairCodeChange = (raw: string) => {
+    setPeerToken("");
     setPairCodeInput(raw);
     setFormError(null);
     if (!raw.trim()) {
@@ -913,7 +910,7 @@ export function RemoteNodePanel({
       openManualUpgradeComposer(peer);
       return;
     }
-    setComposerOpen(false);
+    resetComposer();
     setShowUpgradeLogs(false);
     enqueueRemoteUpgrades([peer]);
   };
@@ -925,7 +922,7 @@ export function RemoteNodePanel({
       return Boolean((t && t.host.trim()) || p.wslUpgradeable);
     });
     if (autoUpgradable.length === 0) return;
-    setComposerOpen(false);
+    resetComposer();
     setShowUpgradeLogs(false);
     enqueueRemoteUpgrades(autoUpgradable);
   };
@@ -964,33 +961,33 @@ export function RemoteNodePanel({
     setNotice(null);
     setShowProvisionLogs(false);
     try {
+      const body = JSON.stringify({
+        device,
+        sshHost: host,
+        sshPort: parsedSshPort,
+        sshUser: sshUser.trim(),
+        identityFile: sshAuthType === "key" ? sshIdentityFile.trim() : "",
+        sshPassword: sshAuthType === "password" ? sshPassword : null,
+        sshKeyPassphrase:
+          sshAuthType === "key" && sshKeyPassphrase.length > 0 ? sshKeyPassphrase : null,
+        installSshKey:
+          sshAuthType === "password" || (sshAuthType === "key" && sshKeyPassphrase.length > 0)
+            ? sshInstallKey || sshNetworkMode === "tunnel"
+            : false,
+        mode: sshNetworkMode,
+        remotePort: parsedRemotePort,
+        webPort: parsedWebPort,
+        directUrl: sshNetworkMode === "direct" ? sshDirectUrl.trim() : "",
+        localPackagePath: sshLocalPkg.trim(),
+        forceReinstall: sshForceReinstall,
+      });
+      clearComposerSecrets();
       const initial = await fetchJson<ProvisionJobState>("/api/remote-node/provision", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          device,
-          sshHost: host,
-          sshPort: parsedSshPort,
-          sshUser: sshUser.trim(),
-          identityFile: sshAuthType === "key" ? sshIdentityFile.trim() : "",
-          sshPassword: sshAuthType === "password" ? sshPassword : null,
-          sshKeyPassphrase:
-            sshAuthType === "key" && sshKeyPassphrase.length > 0 ? sshKeyPassphrase : null,
-          installSshKey:
-            sshAuthType === "password" || (sshAuthType === "key" && sshKeyPassphrase.length > 0)
-              ? sshInstallKey || sshNetworkMode === "tunnel"
-              : false,
-          mode: sshNetworkMode,
-          remotePort: parsedRemotePort,
-          webPort: parsedWebPort,
-          directUrl: sshNetworkMode === "direct" ? sshDirectUrl.trim() : "",
-          localPackagePath: sshLocalPkg.trim(),
-          forceReinstall: sshForceReinstall,
-        }),
+        body,
       });
       setProvisionJob(initial);
-      setSshPassword("");
-      setSshKeyPassphrase("");
     } catch (err: unknown) {
       setFormError(
         `启动部署失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
@@ -1023,6 +1020,15 @@ export function RemoteNodePanel({
     }
     setKeySetupBusy(true);
     try {
+      const body = JSON.stringify({
+        host,
+        port: parsedSshPort,
+        user: sshUser.trim(),
+        password: mode === "password" ? sshPassword : "",
+        keyPassphrase: mode === "passphrase" ? sshKeyPassphrase : null,
+        identityFile: sshIdentityFile.trim(),
+      });
+      clearComposerSecrets();
       const res = await fetchJson<{
         ok: boolean;
         keyPath: string;
@@ -1031,17 +1037,8 @@ export function RemoteNodePanel({
       }>("/api/ssh/install-key", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          host,
-          port: parsedSshPort,
-          user: sshUser.trim(),
-          password: mode === "password" ? sshPassword : "",
-          keyPassphrase: mode === "passphrase" ? sshKeyPassphrase : null,
-          identityFile: sshIdentityFile.trim(),
-        }),
+        body,
       });
-      setSshPassword("");
-      setSshKeyPassphrase("");
       if (res.keyPath) {
         setSshIdentityFile(res.keyPath);
       }
@@ -1062,6 +1059,7 @@ export function RemoteNodePanel({
   };
 
   const switchToPasswordAutoKey = () => {
+    clearComposerSecrets();
     setSshAuthType("password");
     setSshInstallKey(true);
     setFormError(null);
@@ -1137,6 +1135,7 @@ export function RemoteNodePanel({
             : {}),
         },
       ];
+      clearComposerSecrets();
       const next = await fetchJson<RemoteNodeStatus>("/api/remote-node/peers", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -1356,6 +1355,7 @@ export function RemoteNodePanel({
   };
 
   const handleRotateToken = async () => {
+    setRevealedToken(null);
     setBusy(true);
     setNotice(null);
     try {
@@ -1625,6 +1625,7 @@ export function RemoteNodePanel({
                     type="button"
                     disabled={isDeploying}
                     onClick={() => {
+                      if (tab.id !== composerMode) clearComposerSecrets();
                       setComposerMode(tab.id);
                       setFormError(null);
                     }}
@@ -1783,7 +1784,10 @@ export function RemoteNodePanel({
                       <button
                         type="button"
                         disabled={busy || isDeploying}
-                        onClick={() => setSshAuthType("key")}
+                        onClick={() => {
+                          if (sshAuthType !== "key") clearComposerSecrets();
+                          setSshAuthType("key");
+                        }}
                         className={`h-9 flex-1 rounded-md border text-xs font-medium transition-colors ${
                           sshAuthType === "key"
                             ? "border-primary bg-primary/10 text-primary"
@@ -1795,7 +1799,10 @@ export function RemoteNodePanel({
                       <button
                         type="button"
                         disabled={busy || isDeploying || keySetupBusy}
-                        onClick={() => setSshAuthType("password")}
+                        onClick={() => {
+                          if (sshAuthType !== "password") clearComposerSecrets();
+                          setSshAuthType("password");
+                        }}
                         className={`h-9 flex-1 rounded-md border text-xs font-medium transition-colors ${
                           sshAuthType === "password"
                             ? "border-primary bg-primary/10 text-primary"
@@ -2011,6 +2018,7 @@ export function RemoteNodePanel({
                 <div>
                   <button
                     type="button"
+                    aria-expanded={showSshAdvanced}
                     onClick={() => setShowSshAdvanced((v) => !v)}
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
                   >
@@ -2179,6 +2187,7 @@ export function RemoteNodePanel({
                       <div className="border-t border-border/50 pt-2">
                         <button
                           type="button"
+                          aria-expanded={showProvisionLogs}
                           onClick={() => setShowProvisionLogs((v) => !v)}
                           className="text-[11px] text-muted-foreground underline hover:text-foreground"
                         >
@@ -2592,7 +2601,7 @@ export function RemoteNodePanel({
                         {endpointText}
                       </div>
                       {isPeerEnabled && tunnel?.error && !tunnel.running ? (
-                        <div className="mt-0.5 truncate text-[11px] text-destructive" title={tunnel.error}>
+                        <div role="alert" className="mt-0.5 truncate text-[11px] text-destructive" title={tunnel.error}>
                           隧道提示：{tunnel.error}
                         </div>
                       ) : null}
@@ -2603,7 +2612,7 @@ export function RemoteNodePanel({
                       ) : isPeerEnabled &&
                         (p.summary?.status === "error" || p.summary?.status === "unreachable") &&
                         p.summary.error ? (
-                        <div className="mt-0.5 truncate text-[11px] text-destructive" title={p.summary.error}>
+                        <div role="alert" className="mt-0.5 truncate text-[11px] text-destructive" title={p.summary.error}>
                           连接提示：{p.summary.error}
                         </div>
                       ) : null}
@@ -2771,6 +2780,7 @@ export function RemoteNodePanel({
                           {inlineUpgradeJob.logs.length > 0 ? (
                             <button
                               type="button"
+                              aria-expanded={showUpgradeLogs}
                               onClick={() => setShowUpgradeLogs((v) => !v)}
                               className="text-[11px] text-muted-foreground hover:text-foreground hover:underline"
                             >
@@ -2892,6 +2902,7 @@ export function RemoteNodePanel({
             disabled={readOnly || busy}
             checked={shareEnabled}
             onCheckedChange={(next) => {
+              if (!next) setRevealedToken(null);
               setShareEnabled(next);
               if (next && (!portInput || portInput === "0")) {
                 setPortInput("3849");
@@ -3036,6 +3047,9 @@ export function RemoteNodePanel({
                     {tokenCopied === "token" ? "✓ 已复制" : "仅复制令牌"}
                   </button>
                 </div>
+                <button type="button" className="text-xs text-primary" onClick={() => setRevealedToken(null)}>
+                  隐藏并清除令牌
+                </button>
                 <p className="text-[11px] text-muted-foreground">
                   推荐点击「一键复制配对码」，直接粘贴到另一台设备的「添加远程设备 → 粘贴配对码」中即可完成配对。
                 </p>

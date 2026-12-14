@@ -920,7 +920,7 @@ async fn run_ssh_raw(
 
     Ok(SshExecResult {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        stderr: strip_ansi(&String::from_utf8_lossy(&output.stderr)),
         success: output.status.success(),
     })
 }
@@ -1037,7 +1037,7 @@ async fn run_scp_upload(
 
     Ok(SshExecResult {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        stderr: strip_ansi(&String::from_utf8_lossy(&output.stderr)),
         success: output.status.success(),
     })
 }
@@ -1191,7 +1191,7 @@ async fn ensure_local_ssh_pubkey(preferred_identity: Option<&str>) -> Result<Loc
     if !out.status.success() {
         bail!(
             "生成本机 SSH 密钥失败：{}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            strip_ansi(&String::from_utf8_lossy(&out.stderr)).trim()
         );
     }
     let pub_path = ssh_dir.join(format!("{key_name}.pub"));
@@ -1387,6 +1387,30 @@ async fn download_deb_with_progress(
     .await
 }
 
+#[derive(Debug)]
+struct IntegrityFailure;
+
+impl std::fmt::Display for IntegrityFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("安装包 SHA-256 校验失败")
+    }
+}
+
+async fn verify_release_asset(version: &str, name: &str, bytes: &[u8]) -> Result<()> {
+    let url = format!("{RELEASE_DOWNLOAD_BASE}/v{version}/SHA256SUMS.txt");
+    let ua = format!("TokenPulse/{}", env!("CARGO_PKG_VERSION"));
+    let sums = fetch_text_with_retry(&url, &ua, Duration::from_secs(15))
+        .await
+        .context("无法拉取 SHA256SUMS.txt 校验清单")?;
+    let expected = parse_sha256sums(&sums, name)
+        .with_context(|| format!("SHA256SUMS.txt 中未包含 {name} 的有效校验值"))
+        .context(IntegrityFailure)?;
+    if expected != hex::encode(Sha256::digest(bytes)) {
+        return Err(anyhow!("{name} 与发布清单不匹配")).context(IntegrityFailure);
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)]
 async fn load_or_download_package(
     data_dir: &Path,
@@ -1440,6 +1464,12 @@ async fn load_or_download_package(
     let cached_tar = cache_dir.join(format!("tokenpulse-{version}-linux-{tar_arch}.tar.gz"));
     if let Ok(bytes) = std::fs::read(&cached_tar) {
         if is_gzip_bytes(&bytes) && bytes.len() > 100_000 {
+            verify_release_asset(
+                version,
+                &format!("tokenpulse-{version}-linux-{tar_arch}.tar.gz"),
+                &bytes,
+            )
+            .await?;
             tracker.push_log(format!("命中本机通用安装包缓存：{}", cached_tar.display()));
             return Ok(PackagePayload::TarGz(
                 bytes,
@@ -1451,6 +1481,12 @@ async fn load_or_download_package(
     let cached_deb = cache_dir.join(format!("tokenpulse_{version}_{deb_arch}-headless.deb"));
     if let Ok(bytes) = std::fs::read(&cached_deb) {
         if bytes.starts_with(b"!<arch>\n") && bytes.len() > 100_000 {
+            verify_release_asset(
+                version,
+                &format!("tokenpulse_{version}_{deb_arch}-headless.deb"),
+                &bytes,
+            )
+            .await?;
             tracker.push_log(format!("命中本机安装包缓存：{}", cached_deb.display()));
             return Ok(PackagePayload::Deb(
                 bytes,
@@ -1528,23 +1564,12 @@ async fn load_or_download_package(
         tracker.push_log(format!("已通过本机系统代理 {proxy} 完成下载"));
     }
 
-    // Best-effort SHA-256 verification against SHA256SUMS.txt from the same release.
-    let sums_url = format!("{RELEASE_DOWNLOAD_BASE}/v{target_ver}/SHA256SUMS.txt");
-    if let Ok(sums_txt) = fetch_text_with_retry(&sums_url, &ua, Duration::from_secs(15)).await {
-        if let Some(expected) = parse_sha256sums(&sums_txt, &asset_name) {
-            if !summary.sha256_hex.eq_ignore_ascii_case(&expected) {
-                let _ = std::fs::remove_file(&tmp_cache);
-                bail!(
-                    "下载的 Linux 安装包 SHA-256 校验失败（预期 {}…，实际 {}…），已删除损坏文件",
-                    &expected[..12],
-                    &summary.sha256_hex[..12]
-                );
-            }
-            tracker.push_log("安装包 SHA-256 完整性校验通过");
-        }
-    }
-
     let bytes = std::fs::read(&tmp_cache).context("读取下载的 Linux 安装包失败")?;
+    if let Err(err) = verify_release_asset(&target_ver, &asset_name, &bytes).await {
+        let _ = std::fs::remove_file(&tmp_cache);
+        return Err(err);
+    }
+    tracker.push_log("安装包 SHA-256 完整性校验通过");
     if is_tar {
         if !is_gzip_bytes(&bytes) || bytes.len() < 100_000 {
             let _ = std::fs::remove_file(&tmp_cache);
@@ -1607,6 +1632,12 @@ async fn load_or_download_windows_setup(
         && bytes.len() > 1_000_000
         && bytes.starts_with(b"MZ")
     {
+        verify_release_asset(
+            version,
+            &format!("TokenPulse-{version}-x64-setup.exe"),
+            &bytes,
+        )
+        .await?;
         let sha256_hex = hex::encode(Sha256::digest(&bytes));
         tracker.push_log(format!(
             "命中本机 Windows 安装包缓存：{}",
@@ -2831,13 +2862,12 @@ ln -sf tokenpulse "$HOME/.local/bin/doramonitor"
             Err(local_err) => {
                 let local_reason = format!("{local_err:#}");
                 tracker.push_log(format!("本机下载失败：{local_reason}"));
-                if !req.local_package_path.trim().is_empty() {
+                if local_err.is::<IntegrityFailure>() || !req.local_package_path.trim().is_empty() {
                     tracker.finish_err("install_binary", local_reason);
                     return;
                 }
 
-                // VS Code Remote-SSH dual-side fallback: download directly on the remote Linux host
-                // (prefers distro-agnostic `.tar.gz`, falling back to `.deb` for older releases).
+                // Retry transport failures on the remote host, verifying before extraction.
                 let tar_arch = deb_arch_to_tar_arch(deb_arch);
                 let remote_tar_asset = format!("tokenpulse-{local_ver}-linux-{tar_arch}.tar.gz");
                 let remote_tar_url =
@@ -2870,10 +2900,18 @@ dl() {{
     return 1
   fi
 }}
+dl "{RELEASE_DOWNLOAD_BASE}/v{local_ver}/SHA256SUMS.txt" "$TMP/sums"
+verify() {{
+  expected="$(awk -v name="$1" '$2 == name || $2 == "*" name {{print $1}}' "$TMP/sums")"
+  [ "${{#expected}}" -eq 64 ] || {{ echo "missing or invalid SHA-256 for $1" >&2; exit 1; }}
+  printf '%s  %s\n' "$expected" "$2" | sha256sum -c -
+}}
 if dl "$TAR_URL" "$TMP/pkg.tar.gz"; then
+  verify "{remote_tar_asset}" "$TMP/pkg.tar.gz"
   tar -xzf "$TMP/pkg.tar.gz" -C "$TMP/out"
   BIN="$(find "$TMP/out" -maxdepth 3 -type f -name tokenpulse | head -n 1)"
 elif dl "$DEB_URL" "$TMP/pkg.deb"; then
+  verify "{remote_deb_asset}" "$TMP/pkg.deb"
   if command -v dpkg-deb >/dev/null 2>&1; then
     dpkg-deb -x "$TMP/pkg.deb" "$TMP/out"
   elif command -v bsdtar >/dev/null 2>&1; then
@@ -3114,14 +3152,12 @@ EOF
   systemctl --user daemon-reload
   systemctl --user stop tokenpulse-web.service >/dev/null 2>&1 || true
   "$BIN" stop >/dev/null 2>&1 || true
-  pkill -f 'tokenpulse web' >/dev/null 2>&1 || true
   sleep 0.5
   systemctl --user enable tokenpulse-web.service >/dev/null 2>&1 || true
   systemctl --user restart tokenpulse-web.service
   MODE="systemd"
 else
   "$BIN" stop >/dev/null 2>&1 || true
-  pkill -f 'tokenpulse web' >/dev/null 2>&1 || true
   sleep 0.4
   "$BIN" web --port {web_port} --no-open -d >/dev/null
   MODE="daemon"
@@ -3446,7 +3482,9 @@ async fn run_wsl_sh(
 ) -> Result<(i32, String, String)> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut cmd = Command::new("wsl.exe");
-    cmd.args(["-d", distro, "--", "sh", "-eu", "-c", script])
+    let wrapped = wrap_posix_sh(&format!("set -eu\n{script}"));
+    cmd.args(["-d", distro, "--", "sh", "-eu", "-c", &wrapped])
+        .kill_on_drop(true)
         .stdin(if stdin_bytes.is_some() {
             Stdio::piped()
         } else {
@@ -3457,22 +3495,25 @@ async fn run_wsl_sh(
         .creation_flags(CREATE_NO_WINDOW);
 
     let mut child = cmd.spawn().context("无法启动 wsl.exe")?;
-    if let Some(bytes) = stdin_bytes {
-        if let Some(mut stdin) = child.stdin.take() {
+    let output = tokio::time::timeout(timeout, async move {
+        if let Some(bytes) = stdin_bytes {
+            let mut stdin = child.stdin.take().context("无法打开 WSL 输入管道")?;
             stdin
                 .write_all(bytes)
                 .await
                 .context("向 WSL 管道写入安装包失败")?;
-            let _ = stdin.shutdown().await;
+            stdin.shutdown().await.context("关闭 WSL 管道失败")?;
         }
-    }
-    let output = tokio::time::timeout(timeout, child.wait_with_output())
-        .await
-        .map_err(|_| anyhow!("WSL 命令执行超时"))?
-        .context("等待 WSL 命令退出失败")?;
+        child
+            .wait_with_output()
+            .await
+            .context("等待 WSL 命令退出失败")
+    })
+    .await
+    .map_err(|_| anyhow!("WSL 命令执行超时"))??;
     let code = output.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     Ok((code, stdout, stderr))
 }
 
@@ -3613,16 +3654,15 @@ async fn execute_wsl_upgrade_job(
     // Step 3: Preserve existing remote config & pairing token
     tracker.set_step("configure_remote", "skipped", "保留现有 WSL 节点配置与令牌");
 
-    // Step 4: Restart WSL service (base64-wrapped + pkill -x so sh -c never self-terminates)
+    // Step 4: Restart WSL service
     tracker.set_step("start_service", "running", "正在重启 WSL 后台服务…");
     let restart_script = if has_systemd {
-        "if systemctl --user list-unit-files tokenpulse-web.service 2>/dev/null | grep -q tokenpulse-web; then systemctl --user stop tokenpulse-web.service >/dev/null 2>&1 || true; \"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; pkill -x tokenpulse >/dev/null 2>&1 || true; sleep 0.5; systemctl --user restart tokenpulse-web.service; else \"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; pkill -x tokenpulse >/dev/null 2>&1 || true; sleep 0.4; nohup \"$HOME/.local/bin/tokenpulse\" web -d --no-open >/dev/null 2>&1 </dev/null & fi"
+        "if systemctl --user list-unit-files tokenpulse-web.service 2>/dev/null | grep -q tokenpulse-web; then systemctl --user stop tokenpulse-web.service >/dev/null 2>&1 || true; \"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; sleep 0.5; systemctl --user restart tokenpulse-web.service; else \"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; sleep 0.4; nohup \"$HOME/.local/bin/tokenpulse\" web -d --no-open >/dev/null 2>&1 </dev/null & fi"
     } else {
-        "\"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; pkill -x tokenpulse >/dev/null 2>&1 || true; sleep 0.4; nohup \"$HOME/.local/bin/tokenpulse\" web -d --no-open >/dev/null 2>&1 </dev/null &"
+        "\"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; sleep 0.4; nohup \"$HOME/.local/bin/tokenpulse\" web -d --no-open >/dev/null 2>&1 </dev/null &"
     };
-    let wrapped_restart = wrap_posix_sh(restart_script);
     let (code, _out, stderr) =
-        match run_wsl_sh(&distro, &wrapped_restart, None, SSH_CMD_TIMEOUT).await {
+        match run_wsl_sh(&distro, restart_script, None, SSH_CMD_TIMEOUT).await {
             Ok(res) => res,
             Err(err) => {
                 tracker.finish_err("start_service", format!("重启 WSL 服务失败：{err}"));

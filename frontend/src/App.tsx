@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+﻿import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { AppTab, Currency, UsageFilterParams, UsageMeta } from "./types";
 import {
   fetchJson,
@@ -34,9 +34,7 @@ import { ShellHeader } from "./components/ShellHeader";
 import { DesktopShell } from "./components/DesktopShell";
 import { FilterDropdown } from "./components/FilterDropdown";
 import { GlobalTooltip } from "./components/GlobalTooltip";
-import { CommandPalette } from "./components/CommandPalette";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
-import { UpdateModal } from "./components/UpdatePanel";
 import {
   checkUpdatesOnStartup,
   dismissUpdateVersion,
@@ -44,12 +42,31 @@ import {
   UPDATE_INFO_EVENT,
   type VersionCheckInfo,
 } from "./lib/updater";
-import { OverviewPage } from "./pages/OverviewPage";
-import { InsightsPage } from "./pages/InsightsPage";
-import { SessionsPage } from "./pages/SessionsPage";
-import { ExtensionsPage } from "./pages/ExtensionsPage";
-import { SettingsPage } from "./pages/SettingsPage";
-import { QuotaPage } from "./pages/QuotaPage";
+
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
+const UpdateModal = lazy(() =>
+  import("./components/UpdatePanel").then((m) => ({ default: m.UpdateModal })),
+);
+const OverviewPage = lazy(() =>
+  import("./pages/OverviewPage").then((m) => ({ default: m.OverviewPage })),
+);
+const InsightsPage = lazy(() =>
+  import("./pages/InsightsPage").then((m) => ({ default: m.InsightsPage })),
+);
+const SessionsPage = lazy(() =>
+  import("./pages/SessionsPage").then((m) => ({ default: m.SessionsPage })),
+);
+const ExtensionsPage = lazy(() =>
+  import("./pages/ExtensionsPage").then((m) => ({ default: m.ExtensionsPage })),
+);
+const SettingsPage = lazy(() =>
+  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })),
+);
+const QuotaPage = lazy(() =>
+  import("./pages/QuotaPage").then((m) => ({ default: m.QuotaPage })),
+);
 
 const CURRENCY_STORAGE = "dm_currency";
 
@@ -150,7 +167,8 @@ export function App() {
   }, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
-  const refreshTimerRef = useRef<number | null>(null);
+  const refreshSeq = useRef(0);
+  const [metaNonce, setMetaNonce] = useState(0);
 
   const [insightsDay, setInsightsDay] = useState<string | null>(initial.day);
   const [insightsDrilldown, setInsightsDrilldown] = useState<Partial<UsageFilterParams> | null>(
@@ -174,7 +192,7 @@ export function App() {
   const visibleDevices = queryScope.devices.filter((id) =>
     deviceOptions.some((option) => option.value === id),
   );
-  const device = hasPeers ? visibleDevices.join(",") || "all" : undefined;
+  const device = queryScope.devices.join(",") || (hasPeers ? "all" : undefined);
   const devicePicker = hasPeers ? (
     <FilterDropdown
       allLabel={t("all_devices")}
@@ -201,25 +219,23 @@ export function App() {
         }
       });
     return () => controller.abort();
-  }, [effectiveRevision]);
+  }, [effectiveRevision, metaNonce]);
 
   useEffect(() => {
-    if (refreshing) {
-      setRefreshing(false);
-      if (refreshTimerRef.current != null) {
-        window.clearTimeout(refreshTimerRef.current);
-        refreshTimerRef.current = null;
-      }
-    }
+    setRefreshing(false);
+    return () => {
+      refreshSeq.current++;
+    };
   }, [revision]);
 
   useEffect(() => {
-    return () => {
-      if (refreshTimerRef.current != null) {
-        window.clearTimeout(refreshTimerRef.current);
-      }
-    };
-  }, []);
+    if (!refreshing) return;
+    const timer = window.setTimeout(() => {
+      setRefreshing(false);
+      setMetaNonce((n) => n + 1);
+    }, 2200);
+    return () => window.clearTimeout(timer);
+  }, [refreshing]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -265,38 +281,23 @@ export function App() {
   }, [effectiveRevision, meta?.readOnly]);
 
   const toggleCurrency = useCallback(() => {
-    setCurrency((prev) => {
-      const next: Currency = prev === "CNY" ? "USD" : "CNY";
-      try {
-        localStorage.setItem(CURRENCY_STORAGE, next);
-      } catch {
-        /* ignore */
-      }
-      if (!meta?.readOnly) {
-        void saveAppSettings({ currency: next }).catch(() => {});
-      }
-      return next;
-    });
-  }, [meta?.readOnly]);
+    const next = currency === "CNY" ? "USD" : "CNY";
+    setCurrency(next);
+    try {
+      localStorage.setItem(CURRENCY_STORAGE, next);
+    } catch {
+      /* ignore */
+    }
+    if (!meta?.readOnly) void saveAppSettings({ currency: next }).catch(() => {});
+  }, [currency, meta?.readOnly]);
 
   const handleRefresh = useCallback(() => {
     if (refreshing || meta?.readOnly) return;
+    const seq = ++refreshSeq.current;
     setRefreshing(true);
-    triggerUsageRefresh()
-      .then(() => {
-        refreshTimerRef.current = window.setTimeout(() => {
-          setRefreshing(false);
-          refreshTimerRef.current = null;
-          fetchUsageMeta()
-            .then(setMeta)
-            .catch(() => {
-              /* ignore */
-            });
-        }, 2200);
-      })
-      .catch(() => {
-        setRefreshing(false);
-      });
+    triggerUsageRefresh().catch(() => {
+      if (seq === refreshSeq.current) setRefreshing(false);
+    });
   }, [refreshing, meta?.readOnly]);
 
   const navigateRoute = useCallback((next: AppRoute) => {
@@ -306,6 +307,9 @@ export function App() {
       if (
         last &&
         last.tab === next.tab &&
+        last.sessionDetail?.peerDevice === next.sessionDetail?.peerDevice &&
+        last.sessionDetail?.tool === next.sessionDetail?.tool &&
+        last.sessionDetail?.sessionScope === next.sessionDetail?.sessionScope &&
         last.sessionDetail?.sessionId === next.sessionDetail?.sessionId &&
         last.extensionsSection === next.extensionsSection &&
         last.settingsSection === next.settingsSection
@@ -581,116 +585,122 @@ export function App() {
   const pageBody = (
     <>
       {health.status === "unavailable" ? (
-        <div className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+        <div role="alert" className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
           {t("service_unavailable_banner")}
         </div>
       ) : null}
 
       {metaError ? (
-        <div className="mb-4 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-xs text-warning">
+        <div role="alert" className="mb-4 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-xs text-warning">
           {t("meta_error_prefix")}
           {metaError}
         </div>
       ) : null}
 
       <PageErrorBoundary resetKey={`${route.tab}:${route.sessionDetail?.sessionId ?? ""}`}>
-        {route.tab === "overview" ? (
-          <OverviewPage
-            meta={meta}
-            currency={currency}
-            fxRate={fxRate}
-            revision={effectiveRevision}
-            device={device}
-            devicePicker={devicePicker}
-            queryScope={queryScope}
-            onUpdateScope={updateQueryScope}
-            onCopyFilterLink={handleCopyFilterLink}
-            linkCopied={linkCopied}
-            onInspectRequests={handleInspectRequests}
-            onOpenInsightsDay={handleOpenInsightsDay}
-            onOpenQuota={() => handleTabChange("quota")}
-          />
-        ) : route.tab === "insights" ? (
-          <InsightsPage
-            meta={meta}
-            currency={currency}
-            fxRate={fxRate}
-            revision={effectiveRevision}
-            device={device}
-            devicePicker={devicePicker}
-            queryScope={queryScope}
-            onUpdateScope={updateQueryScope}
-            onCopyFilterLink={handleCopyFilterLink}
-            linkCopied={linkCopied}
-            initialDay={insightsDay}
-            initialDrilldown={insightsDrilldown}
-            onClearInitialDay={() => setInsightsDay(null)}
-            onClearDrilldown={() => setInsightsDrilldown(null)}
-            onUiSettingsChanged={() => setPricingTick((n) => n + 1)}
-            onOpenQuota={() => handleTabChange("quota")}
-          />
-        ) : route.tab === "quota" ? (
-          <QuotaPage currency={currency} fxRate={fxRate} readOnly={Boolean(meta?.readOnly)} />
-        ) : route.tab === "sessions" ? (
-          <SessionsPage
-            meta={meta}
-            currency={currency}
-            fxRate={fxRate}
-            revision={effectiveRevision}
-            readOnly={Boolean(meta?.readOnly)}
-            activeDetail={route.sessionDetail}
-            onOpenDetail={(detail) =>
-              navigateRoute({ tab: "sessions", sessionDetail: detail })
-            }
-            onCloseDetail={() => navigateRoute({ tab: "sessions", sessionDetail: null })}
-            onInspectRequests={handleInspectRequests}
-            onSessionsMutated={() => setPricingTick((n) => n + 1)}
-          />
-        ) : route.tab === "extensions" ? (
-          <ExtensionsPage
-            readOnly={Boolean(meta?.readOnly)}
-            initialSection={route.extensionsSection ?? "mcp"}
-            onSectionChange={(section) =>
-              replaceCurrentRoute((prev) => ({ ...prev, extensionsSection: section }))
-            }
-          />
-        ) : (
-          <SettingsPage
-            devices={meta?.devices ?? []}
-            initialSection={route.settingsSection ?? "general"}
-            onSectionChange={(section) =>
-              replaceCurrentRoute((prev) => ({ ...prev, settingsSection: section }))
-            }
-            hideSideNav={shellMode === "sidebar" && !effectiveSidebarCollapsed}
-            onOutdatedRemoteCountChange={setOutdatedRemoteCount}
-            layoutPreference={layoutPref}
-            onLayoutPreferenceChange={handleLayoutPrefChange}
-            onPricingSaved={() => setPricingTick((n) => n + 1)}
-          />
-        )}
+        <Suspense fallback={<div role="status" className="p-4 text-xs text-muted-foreground">加载中…</div>}>
+          {route.tab === "overview" ? (
+            <OverviewPage
+              meta={meta}
+              currency={currency}
+              fxRate={fxRate}
+              revision={effectiveRevision}
+              device={device}
+              devicePicker={devicePicker}
+              queryScope={queryScope}
+              onUpdateScope={updateQueryScope}
+              onCopyFilterLink={handleCopyFilterLink}
+              linkCopied={linkCopied}
+              onInspectRequests={handleInspectRequests}
+              onOpenInsightsDay={handleOpenInsightsDay}
+              onOpenQuota={() => handleTabChange("quota")}
+            />
+          ) : route.tab === "insights" ? (
+            <InsightsPage
+              meta={meta}
+              currency={currency}
+              fxRate={fxRate}
+              revision={effectiveRevision}
+              device={device}
+              devicePicker={devicePicker}
+              queryScope={queryScope}
+              onUpdateScope={updateQueryScope}
+              onCopyFilterLink={handleCopyFilterLink}
+              linkCopied={linkCopied}
+              initialDay={insightsDay}
+              initialDrilldown={insightsDrilldown}
+              onClearInitialDay={() => setInsightsDay(null)}
+              onClearDrilldown={() => setInsightsDrilldown(null)}
+              onUiSettingsChanged={() => setPricingTick((n) => n + 1)}
+              onOpenQuota={() => handleTabChange("quota")}
+            />
+          ) : route.tab === "quota" ? (
+            <QuotaPage currency={currency} fxRate={fxRate} readOnly={Boolean(meta?.readOnly)} />
+          ) : route.tab === "sessions" ? (
+            <SessionsPage
+              meta={meta}
+              currency={currency}
+              fxRate={fxRate}
+              revision={effectiveRevision}
+              readOnly={Boolean(meta?.readOnly)}
+              activeDetail={route.sessionDetail}
+              onOpenDetail={(detail) =>
+                navigateRoute({ tab: "sessions", sessionDetail: detail })
+              }
+              onCloseDetail={() => navigateRoute({ tab: "sessions", sessionDetail: null })}
+              onInspectRequests={handleInspectRequests}
+              onSessionsMutated={() => setPricingTick((n) => n + 1)}
+            />
+          ) : route.tab === "extensions" ? (
+            <ExtensionsPage
+              readOnly={Boolean(meta?.readOnly)}
+              initialSection={route.extensionsSection ?? "mcp"}
+              onSectionChange={(section) =>
+                replaceCurrentRoute((prev) => ({ ...prev, extensionsSection: section }))
+              }
+            />
+          ) : (
+            <SettingsPage
+              devices={meta?.devices ?? []}
+              initialSection={route.settingsSection ?? "general"}
+              onSectionChange={(section) =>
+                replaceCurrentRoute((prev) => ({ ...prev, settingsSection: section }))
+              }
+              hideSideNav={shellMode === "sidebar" && !effectiveSidebarCollapsed}
+              onOutdatedRemoteCountChange={setOutdatedRemoteCount}
+              layoutPreference={layoutPref}
+              onLayoutPreferenceChange={handleLayoutPrefChange}
+              onPricingSaved={() => setPricingTick((n) => n + 1)}
+            />
+          )}
+        </Suspense>
       </PageErrorBoundary>
     </>
   );
 
-  const commandPalette = (
-    <CommandPalette
-      open={paletteOpen}
-      onClose={() => setPaletteOpen(false)}
-      meta={meta}
-      onNavigate={handleTabChange}
-      onFilterTool={(toolId) => {
-        updateQueryScope({ tools: [toolId] });
-        if (route.tab !== "overview" && route.tab !== "insights") {
-          navigateRoute({ tab: "insights", sessionDetail: null });
-        }
-      }}
-      onRefresh={handleRefresh}
-      onCopyFilterLink={handleCopyFilterLink}
-      onToggleCurrency={toggleCurrency}
-      onCycleTheme={cycleTheme}
-      onToggleLang={toggleLang}
-    />
-  );
+  const commandPalette = paletteOpen ? (
+    <PageErrorBoundary resetKey="CommandPalette">
+      <Suspense fallback={null}>
+        <CommandPalette
+          open={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          meta={meta}
+          onNavigate={handleTabChange}
+          onFilterTool={(toolId) => {
+            updateQueryScope({ tools: [toolId] });
+            if (route.tab !== "overview" && route.tab !== "insights") {
+              navigateRoute({ tab: "insights", sessionDetail: null });
+            }
+          }}
+          onRefresh={handleRefresh}
+          onCopyFilterLink={handleCopyFilterLink}
+          onToggleCurrency={toggleCurrency}
+          onCycleTheme={cycleTheme}
+          onToggleLang={toggleLang}
+        />
+      </Suspense>
+    </PageErrorBoundary>
+  ) : null;
 
   const availableUpdateVersion =
     updateInfo?.ok && updateInfo.hasUpdate && updateInfo.latestVersion
@@ -698,11 +708,15 @@ export function App() {
       : null;
 
   const updateModal = updateModalOpen ? (
-    <UpdateModal
-      open={updateModalOpen}
-      info={updateInfo}
-      onClose={() => setUpdateModalOpen(false)}
-    />
+    <PageErrorBoundary resetKey="UpdateModal">
+      <Suspense fallback={null}>
+        <UpdateModal
+          open={updateModalOpen}
+          info={updateInfo}
+          onClose={() => setUpdateModalOpen(false)}
+        />
+      </Suspense>
+    </PageErrorBoundary>
   ) : null;
 
   if (shellMode === "sidebar") {

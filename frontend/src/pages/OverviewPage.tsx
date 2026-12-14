@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+﻿import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import type {
   Currency,
   MetricMode,
@@ -20,6 +20,7 @@ import {
   fmtPct,
   fmtTokensCompact,
   toolColor,
+  readCompactTableDensity,
 } from "../lib/format";
 import {
   RANGE_OPTIONS,
@@ -30,9 +31,12 @@ import { ProviderMark } from "../components/ProviderMark";
 import { ModelMark } from "../components/ModelMark";
 import { TokenShareBar } from "../components/TokenShareBar";
 import { TrendAreaChart } from "../components/TrendAreaChart";
-import { ModelDetailModal } from "../components/ModelDetailModal";
 import type { ReactNode } from "react";
 import type { SharedQueryScope } from "../lib/routing";
+
+const ModelDetailModal = lazy(() =>
+  import("../components/ModelDetailModal").then((m) => ({ default: m.ModelDetailModal })),
+);
 
 interface OverviewPageProps {
   meta: UsageMeta | null;
@@ -75,12 +79,9 @@ const EMPTY_TOTALS = {
 };
 
 const overviewPageStore: {
-  data: UsageQueryResponse | null;
-  facetTools: UsageQueryResponse["tools"];
-} = {
-  data: null,
-  facetTools: [],
-};
+  main: { key: string; data: UsageQueryResponse } | null;
+  facets: { key: string; tools: UsageQueryResponse["tools"] } | null;
+} = { main: null, facets: null };
 
 export function OverviewPage({
   meta,
@@ -99,20 +100,16 @@ export function OverviewPage({
   const range = queryScope.range;
   const toolsSel = queryScope.tools;
   const [metric, setMetric] = useState<MetricMode>("tokens");
-  const [dense, setDense] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("dm_table_density") === "compact";
-    } catch {
-      return false;
-    }
-  });
+  const [dense, setDense] = useState(readCompactTableDensity);
   const [detailTab, setDetailTab] = useState<"models" | "daily">("models");
   const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
-  const [data, setData] = useState<UsageQueryResponse | null>(() => overviewPageStore.data);
-  const [facetTools, setFacetTools] = useState<UsageQueryResponse["tools"]>(
-    () => overviewPageStore.facetTools,
-  );
-  const [loading, setLoading] = useState(() => overviewPageStore.data === null);
+  const queryKey = JSON.stringify([queryScope, device]);
+  const facetKey = JSON.stringify([range, queryScope.customFrom, queryScope.customTo, queryScope.liveEnd, device]);
+  const [main, setMain] = useState(overviewPageStore.main);
+  const [facets, setFacets] = useState(overviewPageStore.facets);
+  const data = main?.key === queryKey ? main.data : null;
+  const facetTools = facets?.key === facetKey ? facets.tools : [];
+  const [loading, setLoading] = useState(!data);
   const [error, setError] = useState<string | null>(null);
 
   const setRange = (next: Exclude<RangePreset, "custom">) => {
@@ -134,7 +131,7 @@ export function OverviewPage({
 
   useEffect(() => {
     const controller = new AbortController();
-    if (!overviewPageStore.data) setLoading(true);
+    setLoading(overviewPageStore.main?.key !== queryKey);
     setError(null);
     fetchUsageQuery(
       {
@@ -149,11 +146,11 @@ export function OverviewPage({
     )
       .then((res) => {
         if (!controller.signal.aborted) {
-          overviewPageStore.data = res;
-          setData(res);
+          overviewPageStore.main = { key: queryKey, data: res };
+          setMain(overviewPageStore.main);
           if (toolsSel.length === 0) {
-            overviewPageStore.facetTools = res.tools;
-            setFacetTools(res.tools);
+            overviewPageStore.facets = { key: facetKey, tools: res.tools };
+            setFacets(overviewPageStore.facets);
           }
           setLoading(false);
         }
@@ -165,7 +162,7 @@ export function OverviewPage({
         }
       });
     return () => controller.abort();
-  }, [range, customFrom, customTo, effectiveTool, device, toolsSel.length, revision]);
+  }, [queryKey, facetKey, range, customFrom, customTo, effectiveTool, device, toolsSel.length, revision]);
 
   useEffect(() => {
     if (toolsSel.length === 0) return undefined;
@@ -175,13 +172,16 @@ export function OverviewPage({
       controller.signal,
     )
       .then((res) => {
-        if (!controller.signal.aborted) setFacetTools(res.tools);
+        if (!controller.signal.aborted) {
+          overviewPageStore.facets = { key: facetKey, tools: res.tools };
+          setFacets(overviewPageStore.facets);
+        }
       })
       .catch(() => {
         /* ignore */
       });
     return () => controller.abort();
-  }, [range, customFrom, customTo, toolsSel.length, device, revision]);
+  }, [facetKey, range, customFrom, customTo, toolsSel.length, device, revision]);
 
   const toolOptions = useMemo(() => {
     const byId = new Map(facetTools.map((r) => [r.tool, r]));
@@ -339,7 +339,7 @@ export function OverviewPage({
       ) : null}
 
       {error ? (
-        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+        <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
           查询失败：{error}
         </div>
       ) : null}
@@ -768,24 +768,26 @@ export function OverviewPage({
       </section>
 
       {selectedModel ? (
-        <ModelDetailModal
-          model={selectedModel}
-          baseFilter={modelModalFilter}
-          currency={currency}
-          fxRate={fxRate}
-          onClose={() => setSelectedModel(null)}
-          onInspectRequests={() =>
-            onInspectRequests({
-              range,
-              from: range === "custom" ? customFrom : undefined,
-              to: range === "custom" ? customTo : undefined,
-              device,
-              day: undefined,
-              tool: toolsSel.length > 0 ? toolsSel.join(",") : undefined,
-              model: selectedModel.model,
-            })
-          }
-        />
+        <Suspense fallback={null}>
+          <ModelDetailModal
+            model={selectedModel}
+            baseFilter={modelModalFilter}
+            currency={currency}
+            fxRate={fxRate}
+            onClose={() => setSelectedModel(null)}
+            onInspectRequests={() =>
+              onInspectRequests({
+                range,
+                from: range === "custom" ? customFrom : undefined,
+                to: range === "custom" ? customTo : undefined,
+                device,
+                day: undefined,
+                tool: toolsSel.length > 0 ? toolsSel.join(",") : undefined,
+                model: selectedModel.model,
+              })
+            }
+          />
+        </Suspense>
       ) : null}
     </div>
   );

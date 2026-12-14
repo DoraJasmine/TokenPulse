@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+﻿import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type {
   Currency,
@@ -28,6 +28,7 @@ import {
   fmtTokensCompact,
   formatWorkspaceDevices,
   toolColor,
+  CHART_FALLBACK_COLORS,
 } from "../lib/format";
 import { RANGE_OPTIONS, SegmentedTabs } from "../components/SegmentedControl";
 import { FilterDropdown } from "../components/FilterDropdown";
@@ -37,7 +38,6 @@ import { ModelMark } from "../components/ModelMark";
 import { RangePicker, fmtCustomRangeLabel, type CustomRangeBounds } from "../components/RangePicker";
 import { ActivityHeatmap } from "../components/ActivityHeatmap";
 import { TrendAreaChart } from "../components/TrendAreaChart";
-import { ModelDetailModal } from "../components/ModelDetailModal";
 import { InsightTables } from "../components/InsightTables";
 import {
   IconCheck,
@@ -49,6 +49,10 @@ import {
 } from "../components/Icons";
 
 import type { SharedQueryScope } from "../lib/routing";
+
+const ModelDetailModal = lazy(() =>
+  import("../components/ModelDetailModal").then((m) => ({ default: m.ModelDetailModal })),
+);
 
 interface InsightsPageProps {
   meta: UsageMeta | null;
@@ -76,30 +80,16 @@ const TREND_DIM_OPTIONS: { value: TrendDimension; label: string }[] = [
   { value: "tool", label: "按工具" },
 ];
 
-const WS_COLORS = [
-  "#366AE5",
-  "#5D8DF7",
-  "#2753BF",
-  "#81ACFF",
-  "#7C3AED",
-  "#DB2777",
-  "#E19B1B",
-  "#64748B",
-];
-
 const WS_COLLAPSED_COUNT = 6;
 
+type QueryResult = { key: string; data: UsageQueryResponse };
+
 const insightsPageStore: {
-  data: UsageQueryResponse | null;
-  heatmapData: UsageQueryResponse | null;
-  facets: { tools: ToolRow[]; workspaces: WorkspaceRow[]; models: ModelRow[] };
-  quotaConsumption: QuotaConsumptionItem[];
-} = {
-  data: null,
-  heatmapData: null,
-  facets: { tools: [], workspaces: [], models: [] },
-  quotaConsumption: [],
-};
+  main: QueryResult | null;
+  heatmap: QueryResult | null;
+  facets: { key: string; tools: ToolRow[]; workspaces: WorkspaceRow[]; models: ModelRow[] } | null;
+  quota: { key: string; items: QuotaConsumptionItem[] } | null;
+} = { main: null, heatmap: null, facets: null, quota: null };
 
 export function InsightsPage({
   meta,
@@ -154,23 +144,14 @@ export function InsightsPage({
   const [editingWsName, setEditingWsName] = useState("");
   const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
 
-  const [data, setData] = useState<UsageQueryResponse | null>(() => insightsPageStore.data);
-  const [dayData, setDayData] = useState<UsageQueryResponse | null>(null);
-  const [heatmapData, setHeatmapData] = useState<UsageQueryResponse | null>(
-    () => insightsPageStore.heatmapData,
-  );
-  const [facets, setFacets] = useState<{
-    tools: ToolRow[];
-    workspaces: WorkspaceRow[];
-    models: ModelRow[];
-  }>(() => insightsPageStore.facets);
-  const [loading, setLoading] = useState(() => insightsPageStore.data === null);
+  const [main, setMain] = useState(insightsPageStore.main);
+  const [day, setDay] = useState<QueryResult | null>(null);
+  const [heatmap, setHeatmap] = useState(insightsPageStore.heatmap);
+  const [facetResult, setFacetResult] = useState(insightsPageStore.facets);
   const [error, setError] = useState<string | null>(null);
   const [syncingNow, setSyncingNow] = useState(false);
   const [manualSyncNonce, setManualSyncNonce] = useState(0);
-  const [quotaConsumption, setQuotaConsumption] = useState<QuotaConsumptionItem[]>(
-    () => insightsPageStore.quotaConsumption,
-  );
+  const [quota, setQuota] = useState(insightsPageStore.quota);
 
   useEffect(() => {
     if (initialDay) {
@@ -198,6 +179,9 @@ export function InsightsPage({
       scopePatch.tools = initialDrilldown.tool
         ? initialDrilldown.tool.split(",").filter(Boolean)
         : [];
+    }
+    if (initialDrilldown.device) {
+      scopePatch.devices = initialDrilldown.device === "all" ? [] : initialDrilldown.device.split(",");
     }
     if (Object.keys(scopePatch).length > 0) {
       onUpdateScope(scopePatch);
@@ -247,9 +231,6 @@ export function InsightsPage({
 
   const activeDevices = useMemo(() => resolveActiveDevices(device, meta), [device, meta]);
   const multiDevice = activeDevices.length > 1 || activeDevices[0] !== "local";
-  const rangeSessions = data?.sessions;
-  const sessionLabel =
-    rangeSessions?.includesPeers || !multiDevice ? "会话" : "本机会话";
   const effectiveTool = toolsSel.length > 0 ? toolsSel.join(",") : undefined;
   const wsParam = workspacesSel.length > 0 ? workspacesSel.join(",") : undefined;
   const modelParam = modelsSel.length > 0 ? modelsSel.join(",") : undefined;
@@ -282,16 +263,30 @@ export function InsightsPage({
     return selectedDay ? { ...mainFilter, day: selectedDay } : mainFilter;
   }, [mainFilter, selectedDay, selectedBucket]);
 
+  const queryKey = JSON.stringify(mainFilter);
+  const tableKey = JSON.stringify(tableFilter);
+  const heatmapKey = JSON.stringify([effectiveTool, device, wsParam, modelParam]);
+  const facetKey = JSON.stringify([range, customFrom, customTo, liveEnd, device]);
+  const quotaKey = JSON.stringify([range, selectedDay, customFrom, customTo, liveEnd]);
+  const data = main?.key === queryKey ? main.data : null;
+  const dayData = day?.key === tableKey ? day.data : null;
+  const heatmapData = heatmap?.key === heatmapKey ? heatmap.data : null;
+  const facets = facetResult?.key === facetKey ? facetResult : { tools: [], workspaces: [], models: [] };
+  const quotaConsumption = quota?.key === quotaKey ? quota.items : [];
+  const [loading, setLoading] = useState(!data);
+  const rangeSessions = data?.sessions;
+  const sessionLabel = rangeSessions?.includesPeers || !multiDevice ? "会话" : "本机会话";
+
   // Main insights query
   useEffect(() => {
     const controller = new AbortController();
-    if (!insightsPageStore.data) setLoading(true);
+    setLoading(insightsPageStore.main?.key !== queryKey);
     setError(null);
     fetchUsageQuery({ ...mainFilter, prev: range !== "all" }, controller.signal)
       .then((res) => {
         if (!controller.signal.aborted) {
-          insightsPageStore.data = res;
-          setData(res);
+          insightsPageStore.main = { key: queryKey, data: res };
+          setMain(insightsPageStore.main);
           setLoading(false);
         }
       })
@@ -302,7 +297,7 @@ export function InsightsPage({
         }
       });
     return () => controller.abort();
-  }, [mainFilter, revision, manualSyncNonce]);
+  }, [mainFilter, queryKey, revision, manualSyncNonce]);
 
   // Read-only interval quota consumption (local account/window observations)
   useEffect(() => {
@@ -324,42 +319,38 @@ export function InsightsPage({
               item.status === "reset" ||
               item.status === "insufficient",
           );
-          insightsPageStore.quotaConsumption = next;
-          setQuotaConsumption(next);
+          insightsPageStore.quota = { key: quotaKey, items: next };
+          setQuota(insightsPageStore.quota);
         }
       })
-      .catch(() => {
-        if (!controller.signal.aborted && insightsPageStore.quotaConsumption.length === 0) {
-          setQuotaConsumption([]);
-        }
-      });
+      .catch(() => {});
     return () => controller.abort();
-  }, [range, selectedDay, customFrom, customTo, liveEnd, revision]);
+  }, [range, selectedDay, customFrom, customTo, liveEnd, quotaKey, revision, manualSyncNonce]);
 
   const hasDrilldown = Boolean(selectedDay || selectedBucket);
 
   // Day / hourly-bucket drill-down query for bottom tables when clicking a chart point
   useEffect(() => {
     if (!hasDrilldown) {
-      setDayData(null);
+      setDay(null);
       return undefined;
     }
     const controller = new AbortController();
     fetchUsageQuery(tableFilter, controller.signal)
       .then((res) => {
-        if (!controller.signal.aborted) setDayData(res);
+        if (!controller.signal.aborted) setDay({ key: tableKey, data: res });
       })
       .catch(() => {
         /* ignore */
       });
     return () => controller.abort();
-  }, [hasDrilldown, tableFilter, revision]);
+  }, [hasDrilldown, tableFilter, tableKey, revision, manualSyncNonce]);
 
   // 90-day heatmap query (fixed 90d window like GitHub activity chart) + dropdown facet counts
   useEffect(() => {
     const controller = new AbortController();
-    const heatParams: UsageFilterParams = {
-      range: "all",
+    const heatParams = {
+      range: "90d" as const,
       tool: effectiveTool,
       device,
       workspace: wsParam,
@@ -368,8 +359,8 @@ export function InsightsPage({
     fetchUsageQuery(heatParams, controller.signal)
       .then((res) => {
         if (!controller.signal.aborted) {
-          insightsPageStore.heatmapData = res;
-          setHeatmapData(res);
+          insightsPageStore.heatmap = { key: heatmapKey, data: res };
+          setHeatmap(insightsPageStore.heatmap);
         }
       })
       .catch(() => {
@@ -388,16 +379,105 @@ export function InsightsPage({
     )
       .then((res) => {
         if (!controller.signal.aborted) {
-          const nextFacets = { tools: res.tools, workspaces: res.workspaces, models: res.models };
+          const nextFacets = { key: facetKey, tools: res.tools, workspaces: res.workspaces, models: res.models };
           insightsPageStore.facets = nextFacets;
-          setFacets(nextFacets);
+          setFacetResult(nextFacets);
         }
       })
       .catch(() => {
         /* ignore */
       });
     return () => controller.abort();
-  }, [range, customFrom, customTo, liveEnd, effectiveTool, device, wsParam, modelParam, revision]);
+  }, [range, customFrom, customTo, liveEnd, effectiveTool, device, wsParam, modelParam, heatmapKey, facetKey, revision, manualSyncNonce]);
+
+  const { displayGroups, hiddenIdleTools } = useMemo(() => {
+    const windowOrder = (win: string) => {
+      const lower = win.toLowerCase();
+      if (lower === "session" || lower === "5h") return 0;
+      if (lower === "weekly" || lower === "7d") return 1;
+      if (lower === "bucket:3p-5h") return 2;
+      if (lower === "bucket:3p-weekly") return 3;
+      return 4;
+    };
+    const isPrimaryWindow = (win: string) => {
+      const lower = win.toLowerCase();
+      return lower === "session" || lower === "5h" || lower === "weekly" || lower === "7d";
+    };
+
+    const groupMap = new Map<
+      string,
+      {
+        key: string;
+        tool: string;
+        label: string;
+        accountKey: string;
+        planType: string | null;
+        devices: string[];
+        windows: QuotaConsumptionItem[];
+        maxDelta: number;
+        hasActivity: boolean;
+      }
+    >();
+    for (const item of quotaConsumption) {
+      const gKey = `${item.tool}::${item.accountKey}`;
+      let grp = groupMap.get(gKey);
+      if (!grp) {
+        grp = {
+          key: gKey,
+          tool: item.tool,
+          label: item.label,
+          accountKey: item.accountKey,
+          planType: item.planType ?? null,
+          devices: [],
+          windows: [],
+          maxDelta: -1,
+          hasActivity: false,
+        };
+        groupMap.set(gKey, grp);
+      }
+      if (!grp.planType && item.planType) {
+        grp.planType = item.planType;
+      }
+      for (const dev of item.devices ?? []) {
+        if (dev && !grp.devices.includes(dev)) {
+          if (dev === "本机") grp.devices.unshift(dev);
+          else grp.devices.push(dev);
+        }
+      }
+      grp.windows.push(item);
+      const d = item.deltaPercent ?? -1;
+      if (d > grp.maxDelta) grp.maxDelta = d;
+      if ((item.deltaPercent ?? 0) > 0.05) grp.hasActivity = true;
+    }
+
+    const allGroups = [...groupMap.values()]
+      .map((grp) => {
+        const sortedWins = [...grp.windows].sort(
+          (a, b) => windowOrder(a.window) - windowOrder(b.window),
+        );
+        // Always display 5h & weekly together; include extra 3p buckets if they have consumption
+        const visibleWins = sortedWins.filter(
+          (w) => isPrimaryWindow(w.window) || (w.deltaPercent ?? 0) > 0.05,
+        );
+        return {
+          ...grp,
+          windows: visibleWins.length > 0 ? visibleWins : sortedWins,
+        };
+      })
+      .sort(
+        (a, b) =>
+          Number(b.hasActivity) - Number(a.hasActivity) ||
+          b.maxDelta - a.maxDelta ||
+          a.label.localeCompare(b.label),
+      );
+
+    const activeGroups = allGroups.filter((g) => g.hasActivity);
+    const displayGroups = activeGroups.length > 0 ? activeGroups : allGroups;
+    const hiddenIdleTools =
+      activeGroups.length > 0 ? allGroups.length - activeGroups.length : 0;
+
+    return { displayGroups, hiddenIdleTools };
+  }, [quotaConsumption]);
 
   const toolOptions = useMemo(() => {
     const byId = new Map(facets.tools.map((r) => [r.tool, r]));
@@ -744,7 +824,7 @@ export function InsightsPage({
       </div>
 
       {error ? (
-        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+        <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
           查询失败：{error}
         </div>
       ) : null}
@@ -773,7 +853,7 @@ export function InsightsPage({
               {visibleWorkspaces.map((ws, idx) => {
                 const share = ws.totalTokens / wsTotalTokens;
                 const active = workspacesSel.includes(ws.workspaceKey);
-                const color = WS_COLORS[idx % WS_COLORS.length]!;
+                const color = CHART_FALLBACK_COLORS[idx % CHART_FALLBACK_COLORS.length]!;
                 const isEditing = editingWsKey === ws.workspaceKey;
                 const deviceLabels = formatWorkspaceDevices(ws.devices, deviceLabelMap);
                 const displayPath =
@@ -1052,6 +1132,7 @@ export function InsightsPage({
                 fxRate={fxRate}
                 selectedDate={selectedDay}
                 onSelectDate={(d) => {
+                  setSelectedBucket(null);
                   setSelectedDay(d);
                   if (!d) onClearInitialDay();
                 }}
@@ -1073,91 +1154,6 @@ export function InsightsPage({
               if (lower === "weekly" || lower === "7d") return "每周";
               return win.replace(/^bucket:/i, "");
             };
-            const windowOrder = (win: string) => {
-              const lower = win.toLowerCase();
-              if (lower === "session" || lower === "5h") return 0;
-              if (lower === "weekly" || lower === "7d") return 1;
-              if (lower === "bucket:3p-5h") return 2;
-              if (lower === "bucket:3p-weekly") return 3;
-              return 4;
-            };
-            const isPrimaryWindow = (win: string) => {
-              const lower = win.toLowerCase();
-              return lower === "session" || lower === "5h" || lower === "weekly" || lower === "7d";
-            };
-
-            const groupMap = new Map<
-              string,
-              {
-                key: string;
-                tool: string;
-                label: string;
-                accountKey: string;
-                planType: string | null;
-                devices: string[];
-                windows: QuotaConsumptionItem[];
-                maxDelta: number;
-                hasActivity: boolean;
-              }
-            >();
-            for (const item of quotaConsumption) {
-              const gKey = `${item.tool}::${item.accountKey}`;
-              let grp = groupMap.get(gKey);
-              if (!grp) {
-                grp = {
-                  key: gKey,
-                  tool: item.tool,
-                  label: item.label,
-                  accountKey: item.accountKey,
-                  planType: item.planType ?? null,
-                  devices: [],
-                  windows: [],
-                  maxDelta: -1,
-                  hasActivity: false,
-                };
-                groupMap.set(gKey, grp);
-              }
-              if (!grp.planType && item.planType) {
-                grp.planType = item.planType;
-              }
-              for (const dev of item.devices ?? []) {
-                if (dev && !grp.devices.includes(dev)) {
-                  if (dev === "本机") grp.devices.unshift(dev);
-                  else grp.devices.push(dev);
-                }
-              }
-              grp.windows.push(item);
-              const d = item.deltaPercent ?? -1;
-              if (d > grp.maxDelta) grp.maxDelta = d;
-              if ((item.deltaPercent ?? 0) > 0.05) grp.hasActivity = true;
-            }
-
-            const allGroups = [...groupMap.values()]
-              .map((grp) => {
-                const sortedWins = [...grp.windows].sort(
-                  (a, b) => windowOrder(a.window) - windowOrder(b.window),
-                );
-                // Always display 5h & weekly together; include extra 3p buckets if they have consumption
-                const visibleWins = sortedWins.filter(
-                  (w) => isPrimaryWindow(w.window) || (w.deltaPercent ?? 0) > 0.05,
-                );
-                return {
-                  ...grp,
-                  windows: visibleWins.length > 0 ? visibleWins : sortedWins,
-                };
-              })
-              .sort(
-                (a, b) =>
-                  Number(b.hasActivity) - Number(a.hasActivity) ||
-                  b.maxDelta - a.maxDelta ||
-                  a.label.localeCompare(b.label),
-              );
-
-            const activeGroups = allGroups.filter((g) => g.hasActivity);
-            const displayGroups = activeGroups.length > 0 ? activeGroups : allGroups;
-            const hiddenIdleTools =
-              activeGroups.length > 0 ? allGroups.length - activeGroups.length : 0;
-
             return (
               <div className="border-t border-border/60 pt-4">
                 <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -1165,7 +1161,7 @@ export function InsightsPage({
                     <h3 className="text-xs font-semibold text-foreground">本区间官方额度消耗</h3>
                     {hiddenIdleTools > 0 ? (
                       <span className="text-[11px] text-muted-foreground">
-                        已折叠 {hiddenIdleTools} 个无消耗工具
+                        已折叠 <span className="num">{hiddenIdleTools}</span> 个无消耗工具
                       </span>
                     ) : null}
                   </div>
@@ -1388,17 +1384,19 @@ export function InsightsPage({
       ) : null}
 
       {selectedModel ? (
-        <ModelDetailModal
-          model={selectedModel}
-          baseFilter={tableFilter}
-          currency={currency}
-          fxRate={fxRate}
-          onClose={() => setSelectedModel(null)}
-          onInspectRequests={() => {
-            setModelsSel([selectedModel.model]);
-            setFocusLogsSignal((n) => n + 1);
-          }}
-        />
+        <Suspense fallback={null}>
+          <ModelDetailModal
+            model={selectedModel}
+            baseFilter={tableFilter}
+            currency={currency}
+            fxRate={fxRate}
+            onClose={() => setSelectedModel(null)}
+            onInspectRequests={() => {
+              setModelsSel([selectedModel.model]);
+              setFocusLogsSignal((n) => n + 1);
+            }}
+          />
+        </Suspense>
       ) : null}
     </div>
   );

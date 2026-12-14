@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+﻿import { useCallback, useEffect, useState } from "react";
 import type {
   AppSettingsPatchPayload,
   AppSettingsRedacted,
@@ -35,7 +35,11 @@ export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> 
   return (await response.json()) as T;
 }
 
-export function buildUsageSearchParams(filter: UsageFilterParams): URLSearchParams {
+type UsageQueryFilter = Omit<UsageFilterParams, "range"> & {
+  range: UsageFilterParams["range"] | "90d";
+};
+
+export function buildUsageSearchParams(filter: UsageQueryFilter): URLSearchParams {
   const params = new URLSearchParams();
   if (filter.day) {
     params.set("day", filter.day);
@@ -69,7 +73,7 @@ export function fetchUsageMeta(signal?: AbortSignal): Promise<UsageMeta> {
 }
 
 export function fetchUsageQuery(
-  filter: UsageFilterParams,
+  filter: UsageQueryFilter,
   signal?: AbortSignal,
 ): Promise<UsageQueryResponse> {
   const params = buildUsageSearchParams(filter);

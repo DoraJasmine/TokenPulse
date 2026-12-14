@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Currency,
   PreviewMessage,
@@ -348,6 +348,7 @@ export function SessionDetailView({
               onInspectRequests({
                 range: "all",
                 tool: target.tool,
+                device: target.peerDevice ? `peer:${target.peerDevice}` : target.item?.device || "local",
                 session: target.sessionId,
                 sessionScope: target.sessionScope,
               })
