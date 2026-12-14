@@ -76,28 +76,51 @@ FunctionEnd
   ; Write a clean helper script into $PLUGINSDIR (auto-removed on exit) to avoid NSIS/PowerShell quoting issues.
   FileOpen $9 "$PLUGINSDIR\stop-tokenpulse.ps1" w
   FileWrite $9 'param([string]$$instDir)$\r$\n'
-  FileWrite $9 '$$targets = @((Join-Path $$instDir "bin\TokenPulse.exe"), (Join-Path $$instDir "bin\tokenpulse-cli.exe"))$\r$\n'
-  FileWrite $9 'function Get-TpProcesses {$\r$\n'
-  FileWrite $9 '  Get-Process -Name "TokenPulse","tokenpulse-cli" -ErrorAction SilentlyContinue | Where-Object { $$targets -contains $$_.Path }$\r$\n'
+  FileWrite $9 '$$instDir = [System.IO.Path]::GetFullPath($$instDir.Trim()).TrimEnd("\")$\r$\n'
+  FileWrite $9 '$$binDir = Join-Path $$instDir "bin"$\r$\n'
+  FileWrite $9 '$$targets = @($\r$\n'
+  FileWrite $9 '  (Join-Path $$binDir "TokenPulse.exe"),$\r$\n'
+  FileWrite $9 '  (Join-Path $$binDir "tokenpulse-cli.exe"),$\r$\n'
+  FileWrite $9 '  (Join-Path $$binDir "TokenPulse.exe.old"),$\r$\n'
+  FileWrite $9 '  (Join-Path $$binDir "tokenpulse-cli.exe.old")$\r$\n'
+  FileWrite $9 ') | ForEach-Object { $$_.ToLowerInvariant() }$\r$\n'
+  FileWrite $9 'function Get-TpPids {$\r$\n'
+  FileWrite $9 '  $$found = New-Object System.Collections.Generic.List[int]$\r$\n'
+  FileWrite $9 '  try {$\r$\n'
+  FileWrite $9 '    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {$\r$\n'
+  FileWrite $9 '      $$_.ExecutablePath -and ($$targets -contains $$_.ExecutablePath.ToLowerInvariant())$\r$\n'
+  FileWrite $9 '    } | ForEach-Object { $$found.Add([int]$$_.ProcessId) }$\r$\n'
+  FileWrite $9 '  } catch {}$\r$\n'
+  FileWrite $9 '  if ($$found.Count -eq 0) {$\r$\n'
+  FileWrite $9 '    Get-Process -Name "TokenPulse","tokenpulse-cli" -ErrorAction SilentlyContinue | ForEach-Object {$\r$\n'
+  FileWrite $9 '      try {$\r$\n'
+  FileWrite $9 '        if ($$_.Path -and ($$targets -contains $$_.Path.ToLowerInvariant())) { $$found.Add([int]$$_.Id) }$\r$\n'
+  FileWrite $9 '      } catch {}$\r$\n'
+  FileWrite $9 '    }$\r$\n'
+  FileWrite $9 '  }$\r$\n'
+  FileWrite $9 '  return @($$found | Select-Object -Unique)$\r$\n'
   FileWrite $9 '}$\r$\n'
   FileWrite $9 'function Stop-TpProcesses {$\r$\n'
-  FileWrite $9 '  $$tp = @(Get-TpProcesses)$\r$\n'
-  FileWrite $9 '  if ($$tp.Count -gt 0) {$\r$\n'
-  FileWrite $9 '    $$tpPids = @($$tp | ForEach-Object { $$_.Id })$\r$\n'
+  FileWrite $9 '  $$tpPids = @(Get-TpPids)$\r$\n'
+  FileWrite $9 '  if ($$tpPids.Count -gt 0) {$\r$\n'
   FileWrite $9 '    try {$\r$\n'
-  FileWrite $9 '      Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $$_.Name -eq "ssh.exe" -and $$tpPids -contains $$_.ParentProcessId } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }$\r$\n'
+  FileWrite $9 '      Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $$_.Name -eq "ssh.exe" -and $$tpPids -contains [int]$$_.ParentProcessId } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }$\r$\n'
   FileWrite $9 '    } catch {}$\r$\n'
-  FileWrite $9 '    $$tp | ForEach-Object { try { $$_.CloseMainWindow() | Out-Null } catch {} }$\r$\n'
+  FileWrite $9 '    foreach ($$procId in $$tpPids) {$\r$\n'
+  FileWrite $9 '      try { $$p = Get-Process -Id $$procId -ErrorAction SilentlyContinue; if ($$p) { $$p.CloseMainWindow() | Out-Null } } catch {}$\r$\n'
+  FileWrite $9 '    }$\r$\n'
   FileWrite $9 '    Start-Sleep -Milliseconds 350$\r$\n'
-  FileWrite $9 '    $$tp | Stop-Process -Force -ErrorAction SilentlyContinue$\r$\n'
+  FileWrite $9 '    foreach ($$procId in $$tpPids) {$\r$\n'
+  FileWrite $9 '      Stop-Process -Id $$procId -Force -ErrorAction SilentlyContinue$\r$\n'
+  FileWrite $9 '    }$\r$\n'
   FileWrite $9 '  }$\r$\n'
   FileWrite $9 '}$\r$\n'
   FileWrite $9 'Stop-TpProcesses$\r$\n'
   FileWrite $9 'for ($$i = 0; $$i -lt 40; $$i++) {$\r$\n'
-  FileWrite $9 '  $$procs = @(Get-TpProcesses)$\r$\n'
-  FileWrite $9 '  if ($$procs.Count -gt 0) { Stop-TpProcesses; Start-Sleep -Milliseconds 200; continue }$\r$\n'
+  FileWrite $9 '  $$running = @(Get-TpPids)$\r$\n'
+  FileWrite $9 '  if ($$running.Count -gt 0) { Stop-TpProcesses; Start-Sleep -Milliseconds 200; continue }$\r$\n'
   FileWrite $9 '  $$locked = $$false$\r$\n'
-  FileWrite $9 '  foreach ($$t in $$targets) {$\r$\n'
+  FileWrite $9 '  foreach ($$t in @((Join-Path $$binDir "TokenPulse.exe"), (Join-Path $$binDir "tokenpulse-cli.exe"))) {$\r$\n'
   FileWrite $9 '    if (Test-Path -LiteralPath $$t) {$\r$\n'
   FileWrite $9 '      try { $$fs = [System.IO.File]::Open($$t, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None); $$fs.Close() } catch { $$locked = $$true; break }$\r$\n'
   FileWrite $9 '    }$\r$\n'
@@ -107,8 +130,16 @@ FunctionEnd
   FileWrite $9 '}$\r$\n'
   FileClose $9
 
-  ; Stop only this installation and its SSH children. Leave the outer updater running.
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-tokenpulse.ps1" -instDir "$INSTDIR"'
+  ; Prefer native 64-bit PowerShell under WoW64 so 64-bit process paths are always readable;
+  ; Stop-TpProcesses also uses Win32_Process which works in both 32-bit and 64-bit PowerShell.
+  IfFileExists "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" 0 tp_ps_sysdir_${ID}
+    StrCpy $7 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+    Goto tp_ps_run_${ID}
+  tp_ps_sysdir_${ID}:
+    StrCpy $7 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+  tp_ps_run_${ID}:
+  ; Strip any trailing backslash via a safe non-trailing arg format (append \.) so `"$INSTDIR"` never escapes the closing quote.
+  nsExec::ExecToStack '"$7" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-tokenpulse.ps1" -instDir "$INSTDIR\."'
   Pop $0
   Pop $1
 
@@ -117,13 +148,14 @@ FunctionEnd
   Delete "$INSTDIR\bin\tokenpulse-cli.exe.old"
 
   ; Rename-on-lock safety net: Windows allows renaming a locked EXE on the same volume so new files write cleanly.
+  ; Never use /REBOOTOK (per-user installers cannot schedule HKLM reboot deletes and /REBOOTOK triggers NSIS's reboot page).
   IfFileExists "$INSTDIR\bin\TokenPulse.exe" 0 tp_skip_rename_${ID}
     ClearErrors
     FileOpen $8 "$INSTDIR\bin\TokenPulse.exe" a
     IfErrors tp_do_rename_${ID} tp_unlocked_${ID}
     tp_do_rename_${ID}:
       Rename "$INSTDIR\bin\TokenPulse.exe" "$INSTDIR\bin\TokenPulse.exe.old"
-      Delete /REBOOTOK "$INSTDIR\bin\TokenPulse.exe.old"
+      Delete "$INSTDIR\bin\TokenPulse.exe.old"
       Goto tp_skip_rename_${ID}
     tp_unlocked_${ID}:
       FileClose $8
@@ -135,11 +167,13 @@ FunctionEnd
     IfErrors cli_do_rename_${ID} cli_unlocked_${ID}
     cli_do_rename_${ID}:
       Rename "$INSTDIR\bin\tokenpulse-cli.exe" "$INSTDIR\bin\tokenpulse-cli.exe.old"
-      Delete /REBOOTOK "$INSTDIR\bin\tokenpulse-cli.exe.old"
+      Delete "$INSTDIR\bin\tokenpulse-cli.exe.old"
       Goto cli_skip_rename_${ID}
     cli_unlocked_${ID}:
       FileClose $8
   cli_skip_rename_${ID}:
+
+  SetRebootFlag false
 !macroend
 
 Function .onInstSuccess
