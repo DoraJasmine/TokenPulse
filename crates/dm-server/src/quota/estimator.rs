@@ -177,6 +177,28 @@ pub struct QuotaConsumptionItem {
     pub usage_cost_cny: Option<f64>,
 }
 
+/// Match sample/history `account_key` against a query `account_key`, seamlessly preserving
+/// legacy pre-identity keys (`antigravity:default`, `kimi:default:<root_hash>`) so historical
+/// curves and calibration intervals remain intact after upgrading to cross-device account IDs.
+#[must_use]
+pub(crate) fn account_key_matches(provider: &str, sample_key: &str, query_key: &str) -> bool {
+    if sample_key == query_key {
+        return true;
+    }
+    if provider == "antigravity"
+        && (sample_key == "antigravity:default" || query_key == "antigravity:default")
+    {
+        return true;
+    }
+    if provider == "kimi"
+        && sample_key.starts_with("kimi:default")
+        && query_key.starts_with("kimi:default")
+    {
+        return true;
+    }
+    false
+}
+
 fn collect_window_observations<'a>(
     query: &QuotaConsumptionQuery<'_>,
     samples: &'a [QuotaSample],
@@ -185,7 +207,7 @@ fn collect_window_observations<'a>(
         .iter()
         .filter(|s| {
             s.provider == query.provider
-                && s.account_key == query.account_key
+                && account_key_matches(query.provider, &s.account_key, query.account_key)
                 && s.window == query.window
                 && s.used_percent.is_finite()
         })
@@ -514,7 +536,7 @@ pub fn build_intervals_with_tools(
         .filter(|s| {
             s.provider == provider
                 && s.window == window
-                && account_key.is_none_or(|k| s.account_key == k)
+                && account_key.is_none_or(|k| account_key_matches(provider, &s.account_key, k))
         })
         .map(|s| {
             (

@@ -4,6 +4,26 @@
 
 ## [未发布]
 
+## [2.8.14] - 2026-12-14
+
+### 新增与优化
+
+- **三工具跨设备同账号识别与默认折叠**：
+  - Kimi Code 改为从 OAuth JWT 提取稳定的 `user_id` / `sub` 生成脱敏 `accountKey`（替代本地目录哈希）；Antigravity 改为从 `GetUserStatus` 的 `userStatus.email` 生成脱敏哈希标识（与 OpenAI `account_id` 保持一致），并无缝兼容保留历史 `antigravity:default` 与 `kimi:default:*` 采样曲线与校准区间；
+  - 多设备登录同一官方账号时，额度页默认自动合并为主卡（优先展示实时有效的设备并标注 `同账号 · 本机 / wsl`），其余重复/过期副卡自动收起至底部可展开栏。
+- **额度卡片时效与有效性标识**：每张额度卡片新增 `实时有效`、`缓存旧值 · 待刷新`、`历史快照`、`部分窗口已过期`、`已失效 · 历史缓存` 状态徽标与原因说明条；简略不可用卡片细分 `凭证过期` / `未运行` / `未配置`，不再笼统显示「未配置」。
+- **额度页布局精简与测算去重**：
+  - 「额度变化记录」与「测算结算历史」改为可折叠卡片且默认收起；
+  - 「等效额度测算」重构为上层 3 格共享核心指标（100% 窗口等效金额、置信度评级、有效校准区间）+ 下层 4 格缓存命中假设折算 Token，彻底消除重复列。
+- **洞察页官方额度消耗按工具分组**：同一工具合并为一张卡片，卡片内固定同时展示 **5 小时** 与 **每周** 两个窗口的消耗进度与采样状态。
+- **Kimi OAuth 刷新与缓存加固**：支持从 `config.toml` 读取 `oauth_host`（默认 `https://auth.kimi.com`，回退 `https://auth.kimi.ai`）与 `base_url`；增加进程内刷新互斥锁防并发撞车、`401` 自动强制刷新重试一次，并在 15 分钟凭证暂时失效时保留上次有效缓存快照。
+- **GitHub Release 自动同步更新日志**：[.github/workflows/release.yml](.github/workflows/release.yml) 发布时自动从 `CHANGELOG.md` 提取对应版本正文并附上 `Full Changelog` 对比链接写入 Release 页面。
+
+### 修复
+
+- **修复桌面端点击外链无反应**：在 Tauri 窗口补充 `.on_new_window(...)`、新增 `open_external_url` 命令并接入桌面端全局外链点击拦截，Windows 改用 `rundll32.exe url.dll,FileProtocolHandler` 安全唤起系统默认浏览器。
+- **修复 WSL / Linux 下 Antigravity 额度探测失败**：扩展守护进程文件扫描以同时兼容 `hub_<pid>.json` 与 `ls_<hash>.json`。
+
 ## [2.8.13] - 2026-12-13
 
 ### 修复与优化

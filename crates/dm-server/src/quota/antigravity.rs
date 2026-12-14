@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::{
     ProviderQuota, QuotaWindow, parse_epoch_iso, pick_f64, read_cached_provider,
@@ -128,14 +129,24 @@ fn hubs(roots: &[PathBuf]) -> Vec<HubCandidate> {
         };
         for entry in files.flatten() {
             let name = entry.file_name();
-            let Some(pid_str) = name
-                .to_str()
-                .and_then(|n| n.strip_prefix("hub_"))
-                .and_then(|n| n.strip_suffix(".json"))
-            else {
+            let Some(name_str) = name.to_str() else {
                 continue;
             };
-            let Ok(file_pid) = pid_str.parse::<u32>() else {
+            let file_pid = if let Some(pid_str) = name_str
+                .strip_prefix("hub_")
+                .and_then(|n| n.strip_suffix(".json"))
+            {
+                let Ok(parsed) = pid_str.parse::<u32>() else {
+                    continue;
+                };
+                parsed
+            } else if name_str.starts_with("ls_")
+                && Path::new(name_str)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            {
+                0
+            } else {
                 continue;
             };
             let modified = entry
@@ -152,6 +163,9 @@ fn hubs(roots: &[PathBuf]) -> Vec<HubCandidate> {
                 continue;
             }
             let pid = if hub.pid > 0 { hub.pid } else { file_pid };
+            if pid == 0 {
+                continue;
+            }
             result.push(HubCandidate {
                 http_port: hub.http_port,
                 https_port: hub.https_port,
@@ -268,7 +282,17 @@ pub(super) async fn fetch(data_dir: &Path, roots: Vec<PathBuf>) -> ProviderQuota
                         })
                         .and_then(Value::as_str)
                         .map(str::to_owned);
-                    return Some((windows, plan));
+                    let account_key = status
+                        .as_ref()
+                        .and_then(|value| value.pointer("/userStatus/email"))
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .map(|email| {
+                            let digest = hex::encode(Sha256::digest(email.as_bytes()));
+                            format!("antigravity:{}", &digest[..16])
+                        });
+                    return Some((windows, plan, account_key));
                 }
             }
         }
@@ -277,7 +301,10 @@ pub(super) async fn fetch(data_dir: &Path, roots: Vec<PathBuf>) -> ProviderQuota
     .await
     .ok()
     .flatten();
-    if let Some((windows, plan)) = result {
+    if let Some((windows, plan, account_key)) = result {
+        if let Some(key) = account_key {
+            quota.account_key = key;
+        }
         quota.windows = windows;
         quota.available = true;
         quota.reason = None;

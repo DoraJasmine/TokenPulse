@@ -5,7 +5,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "2.8.13"
+  !define APP_VERSION "2.8.14"
 !endif
 !ifndef STAGE_DIR
   !define STAGE_DIR "..\target\installer-stage"

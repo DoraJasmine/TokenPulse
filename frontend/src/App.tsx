@@ -20,6 +20,7 @@ import {
   type SharedQueryScope,
 } from "./lib/routing";
 import {
+  desktopOpenExternal,
   desktopSetTitle,
   isDesktopRuntime,
   loadLayoutPreference,
@@ -475,12 +476,31 @@ export function App() {
       if (sel && sel.length > 0) return;
       event.preventDefault();
     };
+    const onExternalAnchorClick = (event: MouseEvent) => {
+      if (!isDesktopRuntime()) return;
+      if (event.defaultPrevented || event.button !== 0) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const anchor = target.closest("a[href]") as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const href = anchor.getAttribute("href") ?? "";
+      if (!/^https?:\/\//i.test(href)) return;
+      try {
+        const parsed = new URL(href);
+        if (parsed.origin === window.location.origin) return;
+        event.preventDefault();
+        void desktopOpenExternal(parsed.toString());
+      } catch {
+        /* ignore malformed href */
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("mouseup", onMouseUp);
     window.addEventListener("dm:navigate", onTrayNavigate);
     window.addEventListener("dragover", preventFileDrop);
     window.addEventListener("drop", preventFileDrop);
     window.addEventListener("contextmenu", onContextMenu);
+    document.addEventListener("click", onExternalAnchorClick, true);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("mouseup", onMouseUp);
@@ -488,6 +508,7 @@ export function App() {
       window.removeEventListener("dragover", preventFileDrop);
       window.removeEventListener("drop", preventFileDrop);
       window.removeEventListener("contextmenu", onContextMenu);
+      document.removeEventListener("click", onExternalAnchorClick, true);
     };
   }, [handleGoBack, handleGoForward, handleRefresh, handleTabChange, handleToggleSidebar]);
 

@@ -30,7 +30,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$REPO_ROOT/Cargo.toml" | head -n 1)"
-VERSION="${VERSION:-2.8.13}"
+VERSION="${VERSION:-2.8.14}"
 RAW_ARCH="$(uname -m)"
 case "$RAW_ARCH" in
   x86_64|amd64)   APP_ARCH="x86_64" ;;

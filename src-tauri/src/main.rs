@@ -54,23 +54,35 @@ fn navigate_window(app: &AppHandle, path: &str) {
 }
 
 fn open_in_browser(url: &str) {
+    let Ok(parsed) = url.trim().parse::<tauri::Url>() else {
+        return;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return;
+    }
+    let clean = parsed.as_str();
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = Command::new("cmd")
-            .args(["/C", "start", "", url])
+        let _ = Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", clean])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg(url).spawn();
+        let _ = Command::new("open").arg(clean).spawn();
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = Command::new("xdg-open").arg(url).spawn();
+        let _ = Command::new("xdg-open").arg(clean).spawn();
     }
+}
+
+#[tauri::command]
+fn open_external_url(url: &str) {
+    open_in_browser(url);
 }
 
 #[allow(clippy::too_many_lines)]
@@ -242,6 +254,7 @@ fn main() -> Result<()> {
     );
 
     let app = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![open_external_url])
         .setup(move |app| {
             let exit_handle = app.handle().clone();
             async_runtime::spawn(async move {
@@ -278,6 +291,12 @@ fn main() -> Result<()> {
                         open_in_browser(target.as_str());
                     }
                     false
+                })
+                .on_new_window(move |target, _features| {
+                    if matches!(target.scheme(), "http" | "https") {
+                        open_in_browser(target.as_str());
+                    }
+                    tauri::webview::NewWindowResponse::Deny
                 });
 
             #[cfg(not(target_os = "macos"))]

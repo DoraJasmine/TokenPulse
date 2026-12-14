@@ -157,11 +157,55 @@ jobs:
           gh release upload $tag $exe --clobber
 
   publish-checksums:
-    name: Publish SHA256SUMS.txt
+    name: Publish SHA256SUMS.txt & Release Notes
     needs: [build-linux-deb, build-windows-setup]
     if: always() && (needs.build-linux-deb.result == 'success' || needs.build-windows-setup.result == 'success')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync Release Notes from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          python3 - "$TAG" "$VER" <<'PY'
+          import os, re, subprocess, sys
+          tag, ver = sys.argv[1], sys.argv[2]
+          repo = os.environ["GH_REPO"]
+          with open("CHANGELOG.md", encoding="utf-8") as f:
+              text = f.read()
+          m = re.search(
+              rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              text,
+              flags=re.M | re.S,
+          )
+          if not m:
+              print(f"No CHANGELOG section found for {ver}, keeping existing notes")
+              sys.exit(0)
+          body = m.group(1).strip()
+          prev_tag = ""
+          try:
+              prev_tag = subprocess.check_output(
+                  ["git", "describe", "--tags", "--abbrev=0", f"{tag}^"],
+                  text=True,
+                  stderr=subprocess.DEVNULL,
+              ).strip()
+          except Exception:
+              pass
+          if prev_tag:
+              body += f"\n\n---\n**Full Changelog**: https://github.com/{repo}/compare/{prev_tag}...{tag}\n"
+          with open("release-notes.md", "w", encoding="utf-8", newline="\n") as out:
+              out.write(body)
+          subprocess.check_call(["gh", "release", "edit", tag, "--notes-file", "release-notes.md"])
+          print(f"Synced CHANGELOG.md notes to Release {tag}")
+          PY
+
       - name: Generate and upload SHA256SUMS.txt from release assets
         env:
           GH_TOKEN: ${{ github.token }}

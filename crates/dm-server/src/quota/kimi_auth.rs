@@ -2,8 +2,11 @@ use std::borrow::Cow;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
@@ -13,24 +16,118 @@ use serde_json::Value;
 
 use super::HTTP_TIMEOUT;
 
-const TOKEN_URL: &str = "https://auth.kimi.ai/api/oauth/token";
+const DEFAULT_OAUTH_HOST: &str = "https://auth.kimi.com";
+const FALLBACK_OAUTH_HOST: &str = "https://auth.kimi.ai";
+const DEFAULT_USAGE_BASE_URL: &str = "https://api.kimi.com/coding/v1";
 const CLIENT_ID: &str = "17e5f671-d194-4dfb-9706-5516cb48c098";
 const REFRESH_MARGIN_SECS: f64 = 30.0;
 const DEFAULT_LIFETIME_SECS: u64 = 900;
 
+static REFRESH_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+fn refresh_lock() -> &'static tokio::sync::Mutex<()> {
+    REFRESH_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+pub(super) struct ResolvedKimiAuth {
+    pub bearer: String,
+    pub root: PathBuf,
+    pub usage_url: String,
+}
+
+/// Extract a stable account identifier (`user_id` or `sub`) from a Kimi OAuth JWT payload
+/// without exposing the raw token or verifying external signatures.
+pub(super) fn extract_jwt_user_id(token: &str) -> Option<String> {
+    let payload_b64 = token.split('.').nth(1)?;
+    let decoded = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
+    let claims: Value = serde_json::from_slice(&decoded).ok()?;
+    for key in ["user_id", "sub"] {
+        if let Some(val) = claims.get(key).and_then(Value::as_str) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn extract_jwt_exp(token: &str) -> Option<f64> {
+    let payload_b64 = token.split('.').nth(1)?;
+    let decoded = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
+    let claims: Value = serde_json::from_slice(&decoded).ok()?;
+    seconds(&claims["exp"]).filter(|v| *v > 0.0)
+}
+
+/// Best-effort read of `user_id`/`sub` from any existing `kimi-code.json` (even if expired)
+/// so cached quota snapshots and cross-device same-account matching keep a stable identity.
+pub(super) fn peek_jwt_user_id(roots: &[PathBuf]) -> Option<String> {
+    for root in roots {
+        let path = root.join("credentials").join("kimi-code.json");
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        if let Some(token) = value.get("access_token").and_then(Value::as_str) {
+            if let Some(uid) = extract_jwt_user_id(token) {
+                return Some(uid);
+            }
+        }
+    }
+    None
+}
+
+fn read_kimi_endpoints(root: &Path) -> (String, String) {
+    let cfg_path = root.join("config.toml");
+    let parsed = fs::read_to_string(cfg_path)
+        .ok()
+        .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
+    let managed = parsed
+        .as_ref()
+        .and_then(|v| v.get("providers"))
+        .and_then(|p| p.get("managed:kimi-code"));
+    let oauth_host = managed
+        .and_then(|m| m.get("oauth"))
+        .and_then(|o| o.get("oauth_host"))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+        .unwrap_or(DEFAULT_OAUTH_HOST)
+        .trim_end_matches('/')
+        .to_owned();
+    let base_url = managed
+        .and_then(|m| m.get("base_url"))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+        .unwrap_or(DEFAULT_USAGE_BASE_URL)
+        .trim_end_matches('/');
+    let usage_url = format!("{base_url}/usages");
+    (oauth_host, usage_url)
+}
+
 /// Finds the first usable Kimi CLI credentials in root order and renews them if needed.
+/// Serialized with an in-process mutex to prevent concurrent rotating-refresh-token races.
 pub(super) async fn access_token(
     client: &Client,
     roots: &[PathBuf],
-) -> Result<(String, PathBuf), &'static str> {
+    force_refresh: bool,
+) -> Result<ResolvedKimiAuth, &'static str> {
+    let _guard = refresh_lock().lock().await;
     let roots = roots.to_vec();
-    let (root, path, credential) = tokio::task::spawn_blocking(move || find_credentials(roots))
-        .await
-        .map_err(|_| "credentials_read_failed")??;
-    let token = match credential {
+    let (root, path, credential, oauth_host, usage_url) = tokio::task::spawn_blocking(move || {
+        let (root, path, credential) = find_credentials(roots, force_refresh)?;
+        let (oauth_host, usage_url) = read_kimi_endpoints(&root);
+        Ok::<_, &'static str>((root, path, credential, oauth_host, usage_url))
+    })
+    .await
+    .map_err(|_| "credentials_read_failed")??;
+    let bearer = match credential {
         Credential::Access(token) => token,
         Credential::Refresh(refresh_token) => {
-            let credentials = renew(client, refresh_token).await?;
+            let credentials = renew(client, &oauth_host, refresh_token).await?;
             tokio::task::spawn_blocking(move || {
                 // A failed write must not discard the bearer for this request.
                 let _ = persist(&path, &credentials);
@@ -40,7 +137,11 @@ pub(super) async fn access_token(
             .map_err(|_| "refresh_persist_failed")?
         }
     };
-    Ok((token, root))
+    Ok(ResolvedKimiAuth {
+        bearer,
+        root,
+        usage_url,
+    })
 }
 
 enum Credential {
@@ -48,7 +149,10 @@ enum Credential {
     Refresh(String),
 }
 
-fn find_credentials(roots: Vec<PathBuf>) -> Result<(PathBuf, PathBuf, Credential), &'static str> {
+fn find_credentials(
+    roots: Vec<PathBuf>,
+    force_refresh: bool,
+) -> Result<(PathBuf, PathBuf, Credential), &'static str> {
     let mut reason = "no_credentials";
     for root in roots {
         let path = root.join("credentials").join("kimi-code.json");
@@ -58,7 +162,7 @@ fn find_credentials(roots: Vec<PathBuf>) -> Result<(PathBuf, PathBuf, Credential
         let Ok(mut value) = serde_json::from_slice(&bytes) else {
             continue;
         };
-        match select_credential(&mut value, unix_time().as_secs_f64()) {
+        match select_credential(&mut value, unix_time().as_secs_f64(), force_refresh) {
             Ok(credential) => return Ok((root, path, credential)),
             Err("no_credentials") => {}
             Err(error) => reason = error,
@@ -67,11 +171,18 @@ fn find_credentials(roots: Vec<PathBuf>) -> Result<(PathBuf, PathBuf, Credential
     Err(reason)
 }
 
-fn select_credential(value: &mut Value, now: f64) -> Result<Credential, &'static str> {
-    // The CLI stores epoch seconds. Missing or zero expiry means it is unknown.
-    let expires_soon = seconds(&value["expires_at"])
-        .is_some_and(|expiry| expiry != 0.0 && expiry <= now + REFRESH_MARGIN_SECS);
-    let reason = match (take_text(value, "access_token"), expires_soon) {
+fn select_credential(
+    value: &mut Value,
+    now: f64,
+    force_refresh: bool,
+) -> Result<Credential, &'static str> {
+    let access_opt = take_text(value, "access_token");
+    // The CLI stores epoch seconds; fall back to JWT `exp` when `expires_at` is missing or zero.
+    let expiry = seconds(&value["expires_at"])
+        .filter(|e| *e != 0.0)
+        .or_else(|| access_opt.as_deref().and_then(extract_jwt_exp));
+    let expires_soon = force_refresh || expiry.is_some_and(|exp| exp <= now + REFRESH_MARGIN_SECS);
+    let reason = match (access_opt, expires_soon) {
         (Some(token), false) => return Ok(Credential::Access(token)),
         (Some(_), true) => "credentials_expired",
         (None, _) => "no_credentials",
@@ -81,26 +192,45 @@ fn select_credential(value: &mut Value, now: f64) -> Result<Credential, &'static
         .ok_or(reason)
 }
 
-async fn renew(client: &Client, refresh_token: String) -> Result<RenewedCredentials, &'static str> {
-    let response = client
-        .post(TOKEN_URL)
-        .timeout(HTTP_TIMEOUT)
-        .form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token.as_str()),
-            ("client_id", CLIENT_ID),
-        ])
-        .send()
-        .await
-        .map_err(|_| "refresh_request_failed")?;
-    if !response.status().is_success() {
-        return Err("refresh_http_error");
+async fn renew(
+    client: &Client,
+    primary_oauth_host: &str,
+    refresh_token: String,
+) -> Result<RenewedCredentials, &'static str> {
+    let mut hosts = vec![primary_oauth_host];
+    if !primary_oauth_host.eq_ignore_ascii_case(FALLBACK_OAUTH_HOST) {
+        hosts.push(FALLBACK_OAUTH_HOST);
     }
-    let data = response
-        .json()
-        .await
-        .map_err(|_| "refresh_invalid_response")?;
-    normalize_renewal(data, refresh_token, unix_time().as_secs())
+    let mut last_err = "refresh_request_failed";
+    for host in hosts {
+        let token_url = format!("{}/api/oauth/token", host.trim_end_matches('/'));
+        let Ok(resp) = client
+            .post(&token_url)
+            .timeout(HTTP_TIMEOUT)
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token.as_str()),
+                ("client_id", CLIENT_ID),
+            ])
+            .send()
+            .await
+        else {
+            last_err = "refresh_request_failed";
+            continue;
+        };
+        if !resp.status().is_success() {
+            last_err = "refresh_http_error";
+            // 400/401 invalid_grant means the refresh token itself was rejected; stop retrying other hosts
+            // unless we were hitting a non-default host.
+            if resp.status().as_u16() == 400 || resp.status().as_u16() == 401 {
+                break;
+            }
+            continue;
+        }
+        let data = resp.json().await.map_err(|_| "refresh_invalid_response")?;
+        return normalize_renewal(data, refresh_token, unix_time().as_secs());
+    }
+    Err(last_err)
 }
 
 #[derive(Serialize)]
@@ -197,13 +327,17 @@ mod tests {
             "expires_at": "1030",
         });
         assert!(matches!(
-            select_credential(&mut credentials.clone(), now),
+            select_credential(&mut credentials.clone(), now, false),
             Ok(Credential::Refresh(token)) if token == "refresh"
         ));
         credentials["expires_at"] = json!(1030.5);
         assert!(matches!(
-            select_credential(&mut credentials, now),
+            select_credential(&mut credentials.clone(), now, false),
             Ok(Credential::Access(token)) if token == "access"
+        ));
+        assert!(matches!(
+            select_credential(&mut credentials, now, true),
+            Ok(Credential::Refresh(token)) if token == "refresh"
         ));
     }
 
@@ -214,17 +348,25 @@ mod tests {
         let mut expired = json!({"access_token": "access", "expires_at": 999});
         let mut refresh_only = json!({"access_token": " \t", "refresh_token": "refresh"});
         assert!(matches!(
-            select_credential(&mut unknown_expiry, now),
+            select_credential(&mut unknown_expiry, now, false),
             Ok(Credential::Access(_))
         ));
         assert!(matches!(
-            select_credential(&mut expired, now),
+            select_credential(&mut expired, now, false),
             Err("credentials_expired")
         ));
         assert!(matches!(
-            select_credential(&mut refresh_only, now),
+            select_credential(&mut refresh_only, now, false),
             Ok(Credential::Refresh(_))
         ));
+    }
+
+    #[test]
+    fn extracts_jwt_user_id_and_exp() {
+        let payload = URL_SAFE_NO_PAD.encode(r#"{"user_id":"uid_abc123","exp":1797183381}"#);
+        let jwt = format!("hdr.{payload}.sig");
+        assert_eq!(extract_jwt_user_id(&jwt).as_deref(), Some("uid_abc123"));
+        assert_eq!(extract_jwt_exp(&jwt), Some(1_797_183_381.0));
     }
 
     #[test]

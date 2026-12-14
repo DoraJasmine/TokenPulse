@@ -1020,7 +1020,7 @@ export function InsightsPage({
             </div>
           </div>
 
-          {/* Row 1.5: Dedicated, Intuitive Quota Consumption Strip */}
+          {/* Row 1.5: Tool-grouped Quota Consumption Cards (always showing both 5h & weekly) */}
           {quotaConsumption.length > 0 ? (() => {
             const formatWindow = (tool: string, win: string) => {
               const lower = win.toLowerCase();
@@ -1030,25 +1030,90 @@ export function InsightsPage({
                 if (lower === "bucket:3p-5h") return "Claude · 5小时";
                 if (lower === "bucket:3p-weekly") return "Claude · 每周";
               }
-              if (lower === "session" || lower === "5h") return "5 小时窗口";
-              if (lower === "weekly" || lower === "7d") return "每周窗口";
+              if (lower === "session" || lower === "5h") return "5 小时";
+              if (lower === "weekly" || lower === "7d") return "每周";
               return win.replace(/^bucket:/i, "");
             };
-            const sorted = [...quotaConsumption].sort(
-              (a, b) => (b.deltaPercent ?? -1) - (a.deltaPercent ?? -1),
-            );
-            const activeItems = sorted.filter((item) => (item.deltaPercent ?? 0) > 0.05);
-            const displayItems = activeItems.length > 0 ? activeItems : sorted.slice(0, 4);
-            const hiddenIdleCount =
-              activeItems.length > 0 ? sorted.length - activeItems.length : 0;
+            const windowOrder = (win: string) => {
+              const lower = win.toLowerCase();
+              if (lower === "session" || lower === "5h") return 0;
+              if (lower === "weekly" || lower === "7d") return 1;
+              if (lower === "bucket:3p-5h") return 2;
+              if (lower === "bucket:3p-weekly") return 3;
+              return 4;
+            };
+            const isPrimaryWindow = (win: string) => {
+              const lower = win.toLowerCase();
+              return lower === "session" || lower === "5h" || lower === "weekly" || lower === "7d";
+            };
+
+            const groupMap = new Map<
+              string,
+              {
+                key: string;
+                tool: string;
+                label: string;
+                accountKey: string;
+                windows: QuotaConsumptionItem[];
+                maxDelta: number;
+                hasActivity: boolean;
+              }
+            >();
+            for (const item of quotaConsumption) {
+              const gKey = `${item.tool}::${item.accountKey}`;
+              let grp = groupMap.get(gKey);
+              if (!grp) {
+                grp = {
+                  key: gKey,
+                  tool: item.tool,
+                  label: item.label,
+                  accountKey: item.accountKey,
+                  windows: [],
+                  maxDelta: -1,
+                  hasActivity: false,
+                };
+                groupMap.set(gKey, grp);
+              }
+              grp.windows.push(item);
+              const d = item.deltaPercent ?? -1;
+              if (d > grp.maxDelta) grp.maxDelta = d;
+              if ((item.deltaPercent ?? 0) > 0.05) grp.hasActivity = true;
+            }
+
+            const allGroups = [...groupMap.values()]
+              .map((grp) => {
+                const sortedWins = [...grp.windows].sort(
+                  (a, b) => windowOrder(a.window) - windowOrder(b.window),
+                );
+                // Always display 5h & weekly together; include extra 3p buckets if they have consumption
+                const visibleWins = sortedWins.filter(
+                  (w) => isPrimaryWindow(w.window) || (w.deltaPercent ?? 0) > 0.05,
+                );
+                return {
+                  ...grp,
+                  windows: visibleWins.length > 0 ? visibleWins : sortedWins,
+                };
+              })
+              .sort(
+                (a, b) =>
+                  Number(b.hasActivity) - Number(a.hasActivity) ||
+                  b.maxDelta - a.maxDelta ||
+                  a.label.localeCompare(b.label),
+              );
+
+            const activeGroups = allGroups.filter((g) => g.hasActivity);
+            const displayGroups = activeGroups.length > 0 ? activeGroups : allGroups;
+            const hiddenIdleTools =
+              activeGroups.length > 0 ? allGroups.length - activeGroups.length : 0;
+
             return (
               <div className="border-t border-border/60 pt-4">
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <h3 className="text-xs font-semibold text-foreground">本区间官方额度消耗</h3>
-                    {hiddenIdleCount > 0 ? (
+                    {hiddenIdleTools > 0 ? (
                       <span className="text-[11px] text-muted-foreground">
-                        已折叠 {hiddenIdleCount} 个无消耗窗口
+                        已折叠 {hiddenIdleTools} 个无消耗工具
                       </span>
                     ) : null}
                   </div>
@@ -1062,77 +1127,87 @@ export function InsightsPage({
                     </button>
                   ) : null}
                 </div>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                  {displayItems.slice(0, 4).map((item) => {
-                    const winLabel = formatWindow(item.tool, item.window);
-                    const pct = item.deltaPercent;
-                    const barWidth = pct != null ? Math.min(100, Math.max(pct, pct > 0 ? 3 : 0)) : 0;
-                    const barColor =
-                      pct != null && pct >= 80
-                        ? "bg-warning"
-                        : pct != null && pct > 0
-                          ? "bg-primary"
-                          : "bg-muted-foreground/30";
-                    const metaTags: string[] = [];
-                    if (item.status === "no_samples") {
-                      metaTags.push("未运行 / 无采样");
-                    } else {
-                      if (item.crossedReset && item.resetCount > 0) {
-                        metaTags.push(`跨重置 ×${item.resetCount}`);
-                      }
-                      if (item.sampleCoverage === "partial") {
-                        metaTags.push("含离线空白");
-                      }
-                      if (item.sampleCount > 0) {
-                        metaTags.push(`${item.sampleCount} 次采样`);
-                      }
-                    }
-                    const cardTitle =
-                      item.status === "no_samples"
-                        ? "所选区间内软件未运行或未采集到额度采样点"
-                        : item.status === "insufficient"
-                          ? "所选区间内仅有 1 次采样，暂无法计算消耗差值"
-                          : item.sampleCoverage === "partial"
-                            ? "所选区间内存在软件未运行空白或跨窗口重置，当前数值为已观测到的消耗下限"
-                            : "所选区间内全程连续采样观测";
-                    return (
-                      <button
-                        key={`${item.accountKey}:${item.window}`}
-                        type="button"
-                        onClick={onOpenQuota}
-                        title={cardTitle}
-                        className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border/70 bg-secondary/25 px-3 py-2.5 text-left transition-colors hover:border-primary/45 hover:bg-secondary/45"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <ProviderMark tool={item.tool} label={item.label} size={14} />
-                            <span className="truncate text-xs font-medium text-foreground">
-                              {item.label}
-                            </span>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {displayGroups.map((grp) => (
+                    <button
+                      key={grp.key}
+                      type="button"
+                      onClick={onOpenQuota}
+                      className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border/70 bg-secondary/20 p-3 text-left transition-colors hover:border-primary/45 hover:bg-secondary/35"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <ProviderMark tool={grp.tool} label={grp.label} size={15} />
+                          <span className="truncate text-xs font-semibold text-foreground">
+                            {grp.label}
                           </span>
-                          <span className="num shrink-0 text-xs font-semibold text-foreground">
-                            {pct != null
-                              ? `${pct.toFixed(1)}%`
-                              : item.status === "no_samples"
-                                ? "无采样"
-                                : "采样不足"}
-                          </span>
-                        </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
-                          <div
-                            className={`h-full rounded-full transition-all ${barColor}`}
-                            style={{ width: `${barWidth}%` }}
-                          />
-                        </div>
-                        <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                          <span className="truncate">{winLabel}</span>
-                          <span className="shrink-0 truncate num">
-                            {metaTags.join(" · ") || "实时观测"}
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
+                        </span>
+                        <span className="shrink-0 text-[10px] text-muted-foreground">
+                          {grp.windows.length} 个窗口
+                        </span>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        {grp.windows.map((item) => {
+                          const winLabel = formatWindow(item.tool, item.window);
+                          const pct = item.deltaPercent;
+                          const barWidth =
+                            pct != null ? Math.min(100, Math.max(pct, pct > 0 ? 3 : 0)) : 0;
+                          const barColor =
+                            pct != null && pct >= 80
+                              ? "bg-warning"
+                              : pct != null && pct > 0
+                                ? "bg-primary"
+                                : "bg-muted-foreground/30";
+                          const metaTags: string[] = [];
+                          if (item.status === "no_samples") {
+                            metaTags.push("未运行 / 无采样");
+                          } else {
+                            if (item.crossedReset && item.resetCount > 0) {
+                              metaTags.push(`跨重置 ×${item.resetCount}`);
+                            }
+                            if (item.sampleCoverage === "partial") {
+                              metaTags.push("含离线空白");
+                            }
+                            if (item.sampleCount > 0) {
+                              metaTags.push(`${item.sampleCount} 次采样`);
+                            }
+                          }
+                          const rowTitle =
+                            item.status === "no_samples"
+                              ? "所选区间内软件未运行或未采集到额度采样点"
+                              : item.status === "insufficient"
+                                ? "所选区间内仅有 1 次采样，暂无法计算消耗差值"
+                                : item.sampleCoverage === "partial"
+                                  ? "所选区间内存在软件未运行空白或跨窗口重置，当前数值为已观测到的消耗下限"
+                                  : "所选区间内全程连续采样观测";
+                          return (
+                            <div key={item.window} title={rowTitle} className="space-y-1">
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="font-medium text-foreground/90">{winLabel}</span>
+                                <span className="num font-semibold text-foreground">
+                                  {pct != null
+                                    ? `${pct.toFixed(1)}%`
+                                    : item.status === "no_samples"
+                                      ? "无采样"
+                                      : "采样不足"}
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                                <div
+                                  className={`h-full rounded-full transition-all ${barColor}`}
+                                  style={{ width: `${barWidth}%` }}
+                                />
+                              </div>
+                              <div className="truncate text-[10px] text-muted-foreground num">
+                                {metaTags.join(" · ") || "实时观测"}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </button>
+                  ))}
                 </div>
               </div>
             );

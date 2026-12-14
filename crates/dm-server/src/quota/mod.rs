@@ -357,16 +357,53 @@ impl QuotaService {
         let cache = data_dir.join("kimi-quota.json");
         let label = "Kimi Code".to_owned();
         let quota = if api_key.is_empty() {
-            match kimi_auth::access_token(&self.http, roots).await {
-                Ok((bearer, root)) => {
-                    let key = private_account_key("kimi", root.to_string_lossy().as_bytes());
-                    self.fetch_kimi_account(&bearer, key, label, "oauth").await
+            match kimi_auth::access_token(&self.http, roots, false).await {
+                Ok(auth) => {
+                    let key = match kimi_auth::extract_jwt_user_id(&auth.bearer) {
+                        Some(uid) => private_account_key("kimi", uid.as_bytes()),
+                        None => private_account_key("kimi", auth.root.to_string_lossy().as_bytes()),
+                    };
+                    let first = self
+                        .fetch_kimi_account_at(
+                            &auth.usage_url,
+                            &auth.bearer,
+                            key.clone(),
+                            label.clone(),
+                            "oauth",
+                        )
+                        .await;
+                    // If the 15-minute access token was rejected with 401 before local `expires_at`,
+                    // force one serialized OAuth refresh and retry once.
+                    if !first.available && first.reason.as_deref() == Some("http_401") {
+                        if let Ok(refreshed) =
+                            kimi_auth::access_token(&self.http, roots, true).await
+                        {
+                            self.fetch_kimi_account_at(
+                                &refreshed.usage_url,
+                                &refreshed.bearer,
+                                key,
+                                label,
+                                "oauth",
+                            )
+                            .await
+                        } else {
+                            first
+                        }
+                    } else {
+                        first
+                    }
                 }
-                Err(reason) => unavailable_kimi("kimi:default".to_owned(), label, "oauth", reason),
+                Err(reason) => {
+                    let key = kimi_auth::peek_jwt_user_id(roots).map_or_else(
+                        || "kimi:default".to_owned(),
+                        |uid| private_account_key("kimi", uid.as_bytes()),
+                    );
+                    unavailable_kimi(key, label, "oauth", reason)
+                }
             }
         } else {
             let key = private_account_key("kimi", api_key.as_bytes());
-            self.fetch_kimi_account(api_key, key, label, "api-key")
+            self.fetch_kimi_account_at(KIMI_USAGES_URL, api_key, key, label, "api-key")
                 .await
         };
         if quota.available {
@@ -386,7 +423,13 @@ impl QuotaService {
     ) -> ProviderQuota {
         let cache = named_kimi_cache_path(data_dir, &account_key);
         let quota = self
-            .fetch_kimi_account(api_key, account_key.clone(), label, "api-key")
+            .fetch_kimi_account_at(
+                KIMI_USAGES_URL,
+                api_key,
+                account_key.clone(),
+                label,
+                "api-key",
+            )
             .await;
         if quota.available {
             write_cached_provider(&cache, &quota);
@@ -396,21 +439,16 @@ impl QuotaService {
         }
     }
 
-    async fn fetch_kimi_account(
+    async fn fetch_kimi_account_at(
         &self,
+        usage_url: &str,
         bearer: &str,
         account_key: String,
         label: String,
         source: &str,
     ) -> ProviderQuota {
         let mut quota = unavailable_kimi(account_key, label, source, "fetch_failed");
-        if let Ok(response) = self
-            .http
-            .get(KIMI_USAGES_URL)
-            .bearer_auth(bearer)
-            .send()
-            .await
-        {
+        if let Ok(response) = self.http.get(usage_url).bearer_auth(bearer).send().await {
             if !response.status().is_success() {
                 quota.reason = Some(format!("http_{}", response.status().as_u16()));
             } else if let Ok(body) = response.json::<Value>().await {
@@ -480,8 +518,12 @@ impl QuotaService {
             .iter()
             .filter(|sample| {
                 providers.iter().filter(eligible).any(|provider| {
-                    provider.account_key == sample.account_key
-                        && provider.provider == sample.provider
+                    provider.provider == sample.provider
+                        && estimator::account_key_matches(
+                            &provider.provider,
+                            &sample.account_key,
+                            &provider.account_key,
+                        )
                 })
             })
             .map(|sample| sample_time(&sample.sampled_at))
@@ -1089,8 +1131,14 @@ fn estimator_dir(data_dir: &Path) -> PathBuf {
 
 fn read_cached_provider(path: &Path, account_key: &str) -> Option<ProviderQuota> {
     let mut quota: ProviderQuota = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
-    if quota.account_key != account_key || !quota.available || quota.windows.is_empty() {
+    if !estimator::account_key_matches(&quota.provider, &quota.account_key, account_key)
+        || !quota.available
+        || quota.windows.is_empty()
+    {
         return None;
+    }
+    if account_key != "kimi:default" && account_key != "antigravity:default" {
+        account_key.clone_into(&mut quota.account_key);
     }
     quota.reason = Some("stale".to_owned());
     Some(quota)
@@ -1213,7 +1261,9 @@ fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) -> Result<u
         }
         for w in &p.windows {
             let last = existing.iter().rev().find(|s| {
-                s.provider == p.provider && s.account_key == p.account_key && s.window == w.kind
+                s.provider == p.provider
+                    && estimator::account_key_matches(&p.provider, &s.account_key, &p.account_key)
+                    && s.window == w.kind
             });
             let should_write = match last {
                 None => true,
@@ -1256,16 +1306,20 @@ fn record_auto_anchor(
     let end_ms = sample_time(&end.sampled_at);
     let last_ended_at = history
         .iter()
-        .find(|item| item["accountKey"] == end.account_key && item["window"] == end.window)
+        .find(|item| {
+            item["accountKey"]
+                .as_str()
+                .is_some_and(|k| estimator::account_key_matches(&end.provider, k, &end.account_key))
+                && item["window"] == end.window
+        })
         .and_then(|item| item["endedAt"].as_str())
         .map(str::to_owned);
     let last_checkpoint = last_ended_at.as_deref().map_or(0, sample_time);
     let mut anchor = end;
-    for earlier in samples
-        .iter()
-        .rev()
-        .filter(|sample| sample.account_key == end.account_key && sample.window == end.window)
-    {
+    for earlier in samples.iter().rev().filter(|sample| {
+        estimator::account_key_matches(&end.provider, &sample.account_key, &end.account_key)
+            && sample.window == end.window
+    }) {
         let earlier_ms = sample_time(&earlier.sampled_at);
         if earlier_ms < last_checkpoint
             || earlier.resets_at != end.resets_at
@@ -1433,10 +1487,9 @@ async fn build_quota_response(
                     .provider
                     .as_deref()
                     .is_none_or(|tool| quota_path_matches(&p.provider, tool))
-                && params
-                    .account_key
-                    .as_deref()
-                    .is_none_or(|key| p.account_key == key)
+                && params.account_key.as_deref().is_none_or(|key| {
+                    estimator::account_key_matches(&p.provider, &p.account_key, key)
+                })
         });
 
         let capacity = svc.compute_capacities(&providers, &device_scope);
@@ -1847,7 +1900,7 @@ fn quota_matches(params: &SamplesQuery, provider: &str, account_key: &str, windo
         && params
             .account_key
             .as_deref()
-            .is_none_or(|key| key == account_key)
+            .is_none_or(|key| estimator::account_key_matches(provider, account_key, key))
         && params
             .window
             .as_deref()

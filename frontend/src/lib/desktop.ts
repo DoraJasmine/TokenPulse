@@ -41,7 +41,7 @@ export function getDesktopVersion(): string {
   if (typeof window !== "undefined" && window.__DM_DESKTOP__?.version) {
     return window.__DM_DESKTOP__.version;
   }
-  return "2.8.13";
+  return "2.8.14";
 }
 
 export function loadLayoutPreference(): LayoutPreference {
@@ -124,4 +124,19 @@ export function desktopSetTitle(title: string): void {
   if (isDesktopRuntime()) {
     void invokeWindow("set_title", { value: title });
   }
+}
+
+export async function desktopOpenExternal(url: string): Promise<boolean> {
+  if (!/^https?:\/\//i.test(url)) return false;
+  const internals = typeof window !== "undefined" ? window.__TAURI_INTERNALS__ : undefined;
+  if (internals?.invoke) {
+    try {
+      await internals.invoke("open_external_url", { url });
+      return true;
+    } catch {
+      /* fallback below */
+    }
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+  return true;
 }
