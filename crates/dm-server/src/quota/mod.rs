@@ -118,7 +118,19 @@ struct CapacityCache {
     capacities: BTreeMap<String, CapacitySnapshot>,
 }
 
-type RemotePeersSnapshot = (Instant, Vec<(String, Vec<ProviderQuota>)>);
+const PEER_QUOTAS_CACHE_FILE: &str = "peer-quotas-cache.json";
+const PEER_QUOTAS_STALE_SECS: u64 = 30;
+const PEER_SAMPLES_STALE_SECS: u64 = 30;
+
+#[derive(Default)]
+struct RemotePeersState {
+    loaded_from_disk: bool,
+    verified_since_boot: bool,
+    updated_at: Option<Instant>,
+    peers: Vec<(String, Vec<ProviderQuota>)>,
+}
+
+type RemoteSamplesCache = BTreeMap<String, (Instant, Vec<QuotaSample>)>;
 type KimiMeCache = BTreeMap<String, (Instant, KimiMeInfo)>;
 
 pub struct QuotaService {
@@ -129,7 +141,8 @@ pub struct QuotaService {
     storage: Mutex<()>,
     sample_status: Mutex<SampleStatus>,
     capacity_cache: Mutex<CapacityCache>,
-    remote_peers_cache: Mutex<Option<RemotePeersSnapshot>>,
+    remote_peers_cache: Mutex<RemotePeersState>,
+    remote_samples_cache: Mutex<RemoteSamplesCache>,
     kimi_me_cache: Mutex<KimiMeCache>,
 }
 
@@ -150,7 +163,8 @@ impl QuotaService {
             storage: Mutex::new(()),
             sample_status: Mutex::new(SampleStatus::default()),
             capacity_cache: Mutex::new(CapacityCache::default()),
-            remote_peers_cache: Mutex::new(None),
+            remote_peers_cache: Mutex::new(RemotePeersState::default()),
+            remote_samples_cache: Mutex::new(BTreeMap::new()),
             kimi_me_cache: Mutex::new(BTreeMap::new()),
         })
     }
@@ -164,22 +178,81 @@ impl QuotaService {
     }
 
     pub(crate) fn store_remote_peers(&self, peers: &[(String, Vec<ProviderQuota>)]) {
-        let mut guard = self
-            .remote_peers_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = Some((Instant::now(), peers.to_vec()));
+        let data_dir = self.usage.snapshot().data_dir;
+        let to_persist = {
+            let mut guard = self
+                .remote_peers_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.loaded_from_disk = true;
+            guard.verified_since_boot = true;
+            guard.updated_at = Some(Instant::now());
+            guard.peers = peers.to_vec();
+            guard.peers.clone()
+        };
+        persist_remote_peers_cache(&data_dir, &to_persist);
     }
 
-    pub(crate) fn cached_remote_peers(&self) -> Option<Vec<(String, Vec<ProviderQuota>)>> {
+    /// Return cached remote peer quotas immediately (`(peers, needs_background_refresh)`),
+    /// loading `<data_dir>/peer-quotas-cache.json` once on cold boot so restarts are instant.
+    pub(crate) fn read_cached_remote_peers(&self) -> (Vec<(String, Vec<ProviderQuota>)>, bool) {
+        let need_load = {
+            let guard = self
+                .remote_peers_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            !guard.loaded_from_disk
+        };
+        if need_load {
+            let data_dir = self.usage.snapshot().data_dir;
+            let loaded = load_remote_peers_cache(&data_dir);
+            let mut guard = self
+                .remote_peers_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !guard.loaded_from_disk {
+                guard.loaded_from_disk = true;
+                if guard.peers.is_empty() {
+                    guard.peers = loaded;
+                }
+            }
+        }
         let guard = self
             .remote_peers_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .as_ref()
-            .filter(|(ts, _)| ts.elapsed() < Duration::from_secs(60))
-            .map(|(_, peers)| peers.clone())
+        let stale = !guard.verified_since_boot
+            || guard
+                .updated_at
+                .is_none_or(|ts| ts.elapsed() >= Duration::from_secs(PEER_QUOTAS_STALE_SECS));
+        (guard.peers.clone(), stale)
+    }
+
+    pub(crate) fn read_cached_remote_samples(&self, key: &str) -> Option<(Vec<QuotaSample>, bool)> {
+        let guard = self
+            .remote_samples_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (ts, list) = guard.get(key)?;
+        let stale = ts.elapsed() >= Duration::from_secs(PEER_SAMPLES_STALE_SECS);
+        Some((list.clone(), stale))
+    }
+
+    pub(crate) fn store_remote_samples(&self, key: String, samples: Vec<QuotaSample>) {
+        let mut guard = self
+            .remote_samples_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.insert(key, (Instant::now(), samples));
+        if guard.len() > 64 {
+            let oldest_key = guard
+                .iter()
+                .min_by_key(|(_, (ts, _))| *ts)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = oldest_key {
+                guard.remove(&k);
+            }
+        }
     }
 
     pub async fn run_sampler(self: Arc<Self>, shutdown: CancellationToken) {
@@ -191,7 +264,18 @@ impl QuotaService {
             () = tokio::time::sleep(Duration::from_secs(2)) => {}
         }
         loop {
-            let _ = self.sample_once(false).await;
+            let providers = self.sample_once(false).await;
+            // Pre-warm capacity estimation cache in the background so opening QuotaPage is instant.
+            let svc = Arc::clone(&self);
+            let _ = tokio::task::spawn_blocking(move || {
+                let (remote_peers, _) = svc.read_cached_remote_peers();
+                let mut all = providers;
+                for (_, list) in remote_peers {
+                    all.extend(list);
+                }
+                let _ = svc.compute_capacities(&all, "all");
+            })
+            .await;
             tokio::select! {
                 () = shutdown.cancelled() => break,
                 _ = ticker.tick() => {}
@@ -1682,6 +1766,51 @@ fn dedupe_samples(samples: &mut Vec<QuotaSample>) {
     });
 }
 
+fn load_remote_peers_cache(data_dir: &Path) -> Vec<(String, Vec<ProviderQuota>)> {
+    let path = data_dir.join(PEER_QUOTAS_CACHE_FILE);
+    let Ok(bytes) = fs::read(path) else {
+        return Vec::new();
+    };
+    serde_json::from_slice::<Vec<(String, Vec<ProviderQuota>)>>(&bytes).unwrap_or_default()
+}
+
+fn persist_remote_peers_cache(data_dir: &Path, peers: &[(String, Vec<ProviderQuota>)]) {
+    if fs::create_dir_all(data_dir).is_err() {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec(peers) else {
+        return;
+    };
+    let path = data_dir.join(PEER_QUOTAS_CACHE_FILE);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = data_dir.join(format!(".{PEER_QUOTAS_CACHE_FILE}.{stamp}.tmp"));
+    if fs::write(&tmp, &bytes).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return;
+    }
+    if fs::rename(&tmp, &path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+fn spawn_background_peer_quota_refresh(state: &Arc<AppState>) {
+    let key = format!("peer-quotas:{}", state.usage.snapshot().data_dir.display());
+    let Some(guard) = crate::extensions::cache::try_begin_refresh(key) else {
+        return;
+    };
+    let bg_state = Arc::clone(state);
+    tokio::spawn(async move {
+        let _guard = guard;
+        let fetched = bg_state.remote_node.fetch_peer_quotas(false).await;
+        if !fetched.is_empty() {
+            bg_state.quota.store_remote_peers(&fetched);
+        }
+    });
+}
+
 #[allow(clippy::too_many_lines)]
 async fn build_quota_response(
     state: Arc<AppState>,
@@ -1689,9 +1818,20 @@ async fn build_quota_response(
     params: QuotaQuery,
     refresh: bool,
 ) -> Response {
-    let remote_peers = state.remote_node.fetch_peer_quotas(refresh).await;
-    state.quota.store_remote_peers(&remote_peers);
     let configured_remote_names = state.remote_node.configured_peer_names();
+    let remote_peers = if refresh {
+        let fetched = state.remote_node.fetch_peer_quotas(true).await;
+        if !fetched.is_empty() {
+            state.quota.store_remote_peers(&fetched);
+        }
+        fetched
+    } else {
+        let (cached, needs_refresh) = state.quota.read_cached_remote_peers();
+        if needs_refresh && !configured_remote_names.is_empty() {
+            spawn_background_peer_quota_refresh(&state);
+        }
+        cached
+    };
     let svc = Arc::clone(&state.quota);
     let data_dir = state.usage.snapshot().data_dir;
     let sample_status = svc.current_sample_status();
@@ -2033,11 +2173,21 @@ fn build_consumption_items(
     }
 
     let mut devices_by_account: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut plan_type_by_account: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut identities: BTreeMap<(String, String, String), (String, String, bool)> =
         BTreeMap::new();
 
+    let mut note_plan = |provider: &str, key: &str, plan: Option<&str>| {
+        if let Some(plan) = plan.map(str::trim).filter(|s| !s.is_empty()) {
+            plan_type_by_account
+                .entry((provider.to_owned(), key.to_owned()))
+                .or_insert_with(|| plan.to_owned());
+        }
+    };
+
     for p in cached_providers {
         let key = canonical_key(&p.provider, &p.account_key);
+        note_plan(&p.provider, &key, p.plan_type.as_deref());
         if p.available && !p.windows.is_empty() {
             push_device_label(&mut devices_by_account, &p.provider, &key, "本机");
         }
@@ -2052,16 +2202,18 @@ fn build_consumption_items(
 
     for (dev, list) in remote_peers {
         for p in list {
+            let key = canonical_key(&p.provider, &p.account_key);
+            note_plan(&p.provider, &key, p.plan_type.as_deref());
             if p.available && !p.windows.is_empty() {
-                let key = canonical_key(&p.provider, &p.account_key);
                 push_device_label(&mut devices_by_account, &p.provider, &key, dev);
             }
         }
     }
     for summary in peer_summaries {
         for p in summary.peer_provider_quotas() {
+            let key = canonical_key(&p.provider, &p.account_key);
+            note_plan(&p.provider, &key, p.plan_type.as_deref());
             if p.available && !p.windows.is_empty() {
-                let key = canonical_key(&p.provider, &p.account_key);
                 push_device_label(&mut devices_by_account, &p.provider, &key, &summary.device);
             }
         }
@@ -2114,10 +2266,12 @@ fn build_consumption_items(
             &samples,
             records,
         );
+        let acct_pair = (provider, account_key);
         item.devices = devices_by_account
-            .get(&(provider, account_key))
+            .get(&acct_pair)
             .cloned()
             .unwrap_or_default();
+        item.plan_type = plan_type_by_account.get(&acct_pair).cloned();
         items.push(item);
     }
     items
@@ -2136,15 +2290,10 @@ pub async fn quota_consumption_get(
             .into_response();
     };
     let cached_providers = state.quota.read_cached_providers().await;
-    let remote_peers = if let Some(cached) = state.quota.cached_remote_peers() {
-        cached
-    } else if !state.remote_node.configured_peer_names().is_empty() {
-        let fetched = state.remote_node.fetch_peer_quotas(false).await;
-        state.quota.store_remote_peers(&fetched);
-        fetched
-    } else {
-        Vec::new()
-    };
+    let (remote_peers, needs_refresh) = state.quota.read_cached_remote_peers();
+    if needs_refresh && !state.remote_node.configured_peer_names().is_empty() {
+        spawn_background_peer_quota_refresh(&state);
+    }
     let svc = Arc::clone(&state.quota);
     let data_dir = state.usage.snapshot().data_dir;
     match tokio::task::spawn_blocking(move || {
@@ -2296,10 +2445,38 @@ pub async fn quota_samples_get(
         .to_owned();
     let qs = samples_query_string(&params);
     let remote_samples = if device != "local" && device != "all" {
-        state
-            .remote_node
-            .fetch_peer_quota_samples(&device, &qs)
-            .await
+        let cache_key = format!("{device}|{qs}");
+        if let Some((cached, stale)) = state.quota.read_cached_remote_samples(&cache_key) {
+            if stale {
+                let bg_key = format!("peer-qsamples:{cache_key}");
+                if let Some(guard) = crate::extensions::cache::try_begin_refresh(bg_key) {
+                    let bg_state = Arc::clone(&state);
+                    let bg_dev = device.clone();
+                    let bg_qs = qs.clone();
+                    let bg_cache_key = cache_key.clone();
+                    tokio::spawn(async move {
+                        let _guard = guard;
+                        if let Some(fresh) = bg_state
+                            .remote_node
+                            .fetch_peer_quota_samples(&bg_dev, &bg_qs)
+                            .await
+                        {
+                            bg_state.quota.store_remote_samples(bg_cache_key, fresh);
+                        }
+                    });
+                }
+            }
+            Some(cached)
+        } else {
+            let fetched = state
+                .remote_node
+                .fetch_peer_quota_samples(&device, &qs)
+                .await;
+            if let Some(ref fresh) = fetched {
+                state.quota.store_remote_samples(cache_key, fresh.clone());
+            }
+            fetched
+        }
     } else {
         None
     };

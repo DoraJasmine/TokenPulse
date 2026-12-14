@@ -262,8 +262,18 @@ export function RequestDetailModal({
           ) : null}
 
           <dt className="text-muted-foreground">工作区</dt>
-          <dd className="break-all font-mono text-[11px] text-foreground">
-            {record.workspaceName || record.workspaceKey || "—"}
+          <dd className="min-w-0 text-foreground">
+            <div className="font-medium text-foreground">
+              {record.workspaceName || record.workspaceKey || "—"}
+            </div>
+            {record.workspaceKey &&
+            record.workspaceKey !== "__unknown__" &&
+            record.workspaceKey !== "__legacy__" &&
+            record.workspaceKey !== record.workspaceName ? (
+              <div className="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">
+                {record.workspaceKey}
+              </div>
+            ) : null}
           </dd>
 
           {record.session ? (

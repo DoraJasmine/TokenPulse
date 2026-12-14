@@ -71,7 +71,6 @@ export function ProviderMark({
         style={{ fill }}
         aria-hidden
       >
-        <title>{tip}</title>
         <path d={path} />
       </svg>
     );

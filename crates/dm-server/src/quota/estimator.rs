@@ -177,6 +177,8 @@ pub struct QuotaConsumptionItem {
     pub usage_cost_cny: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_type: Option<String>,
 }
 
 /// Match sample/history `account_key` against a query `account_key`, seamlessly preserving
@@ -287,6 +289,7 @@ fn empty_consumption_item(
         usage_tokens: usage.0,
         usage_cost_cny: usage.1,
         devices: Vec::new(),
+        plan_type: None,
     }
 }
 
@@ -399,6 +402,7 @@ pub fn compute_quota_consumption(
         usage_tokens: usage.0,
         usage_cost_cny: usage.1,
         devices: Vec::new(),
+        plan_type: None,
     }
 }
 

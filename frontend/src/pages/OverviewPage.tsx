@@ -74,6 +74,14 @@ const EMPTY_TOTALS = {
   cacheHitRate: 0,
 };
 
+const overviewPageStore: {
+  data: UsageQueryResponse | null;
+  facetTools: UsageQueryResponse["tools"];
+} = {
+  data: null,
+  facetTools: [],
+};
+
 export function OverviewPage({
   meta,
   currency,
@@ -100,9 +108,11 @@ export function OverviewPage({
   });
   const [detailTab, setDetailTab] = useState<"models" | "daily">("models");
   const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
-  const [data, setData] = useState<UsageQueryResponse | null>(null);
-  const [facetTools, setFacetTools] = useState<UsageQueryResponse["tools"]>([]);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<UsageQueryResponse | null>(() => overviewPageStore.data);
+  const [facetTools, setFacetTools] = useState<UsageQueryResponse["tools"]>(
+    () => overviewPageStore.facetTools,
+  );
+  const [loading, setLoading] = useState(() => overviewPageStore.data === null);
   const [error, setError] = useState<string | null>(null);
 
   const setRange = (next: Exclude<RangePreset, "custom">) => {
@@ -124,7 +134,7 @@ export function OverviewPage({
 
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
+    if (!overviewPageStore.data) setLoading(true);
     setError(null);
     fetchUsageQuery(
       {
@@ -139,8 +149,12 @@ export function OverviewPage({
     )
       .then((res) => {
         if (!controller.signal.aborted) {
+          overviewPageStore.data = res;
           setData(res);
-          if (toolsSel.length === 0) setFacetTools(res.tools);
+          if (toolsSel.length === 0) {
+            overviewPageStore.facetTools = res.tools;
+            setFacetTools(res.tools);
+          }
           setLoading(false);
         }
       })

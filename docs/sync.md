@@ -33,19 +33,20 @@ TokenPulse 提供两条互补、缓存完全隔离的多设备协同通道：
 
 ### 1.2 自动汇入总览、洞察与请求日志
 
-- 本机 `RemoteNodeService` 在启动后及每 **60 秒**（以及新增/修改设备、手动刷新、点击「测试连接」时）并发拉取所有已连接对端的 `GET /api/remote/summary` 与 `GET /api/remote/health`。
-- 摘要经校验并按内容哈希去重后，持久化至 `~/.tokenpulse/remote-cache/remote-peers-v7.json`（与目录同步缓存 `peers-v7.json` 相互隔离、查询时按时间自动合并去重），移除设备时自动清理。
+- 本机 `RemoteNodeService` 在启动后及按配置的拉取间隔（默认 **15 秒**，以及新增/修改设备、手动刷新、点击「测试连接」时）并发拉取所有已启用对端的 `GET /api/remote/summary` 与 `GET /api/remote/health`。
+- **工作区路径自动端到端加密**：`RemoteNode` 在直连/配对时自动复用双方共享的节点配对 Token 作为 `scrypt + AES-256-GCM` 工作区路径密钥（零手动配置），在 `/api/remote/summary` 中将真实工作区路径密文写入 `wsKeys`/`wsEncNames`，本机拉取后自动解密还原路径用于洞察页与请求详情展示。
+- 摘要经校验并按内容哈希去重后，持久化至 `~/.tokenpulse/remote-cache/remote-peers-v7.json`（与目录同步缓存 `peers-v7.json` 相互隔离、查询时按时间自动合并去重），移除设备时自动清理；远端扩展、默认会话列表与远端额度快照同步持久化至 `~/.tokenpulse/extensions-cache.json`、`remote-sessions-cache.json` 与 `peer-quotas-cache.json`，重启后毫秒级秒开并后台预热刷新。
 - 对端只读端点严格限定为 `GET` 白名单，采用 `X-Dora-Session-Token` 恒定时间 HMAC 校验，本地代理禁用了 HTTP 重定向（`Policy::none()`）并强制体积上限，且始终剥离对端宿主机 `sourcePath`：
   - `/api/remote/health`（返回 `{ ok, mode, version }`）
-  - `/api/remote/summary`（用量摘要、近 7 天逐笔请求明细、工作区与额度样本）
+  - `/api/remote/summary`（用量摘要、近 7 天逐笔请求明细、AES-256-GCM 加密工作区路径与额度样本）
   - `/api/remote/sessions`、`/api/remote/sessions/preview`
-  - `/api/remote/extensions`
+  - `/api/remote/extensions`（支持 `?refresh=1` 强制重扫）
   - `/api/remote/quota`、`/api/remote/quota/samples`
 
 ### 1.3 远端版本检测与一键同步升级
 
 - 每次拉取远端健康接口时，本机会将远端版本号与本机当前版本进行语义比对（旧版 `<= v2.8.8` 自动识别为待更新）。
-- 当本机升级到新版本后，「设置 → 通用与外观」、左侧导航「多设备与远程」以及设备列表顶部会自动提示待更新设备数量；点击单台设备的 **「更新至 vX.Y.Z」** 或顶部的 **「一键更新全部远端」**，即可免密推送新版服务端、采用 `.tokenpulse.new.$$` + `mv -f` 原子替换二进制（避免 Linux `Text file busy`）并无缝重启远端服务。
+- 当本机升级到新版本后，「多设备与远程」与设备列表顶部会自动提示待更新设备数量；点击单台设备的 **「更新远端」** 或顶部的 **「一键更新全部远端」**，通过模块级持久化任务队列依次免密推送新版服务端、采用 `.tokenpulse.new.$$` + `mv -f` 原子替换二进制（避免 Linux `Text file busy`）并无缝重启远端服务（支持切换页面不丢进度与单台失败继续队列）。
 
 ---
 
@@ -95,5 +96,5 @@ TokenPulse 提供两条互补、缓存完全隔离的多设备协同通道：
 
 - **逐笔明细与净输入语义**：近 7 天远程设备请求按单笔原始时间戳、延迟、TTFT 与模型逐条写入（更早历史按日汇总补齐），统一写入非缓存净输入语义（`input_token_semantics = 2`）与十进制文本格式费用，避免与 CC Switch 原生记录统计口径冲突。
 - **独立命名空间与幂等性**：所有桥接行使用 `data_source = 'dora_bridge'` 与确定性 `request_id`，与 `ccs-ssh-sync` 的 `remote_sync` 互不干扰。
-- **时间水位线共存**：按工具维度维护单调递增的时间水位线（持久化于 `~/.tokenpulse/cc-switch-bridge-state.db`），自动跳过已由 `ccs-ssh-sync` 写入的区间，并避免 CC Switch 30 天归档清理后的历史记录被复活。
+- **时间水位线共存**：按工具维度维护单调递增的时间水位线（持久化于 `~/.tokenpulse/cc-switch-bridge-state.db`），默认开启按水位线共存（仅在检测到 `remote_sync` 10 分钟内活跃写入且手动关闭共存时才自动暂停），历史归档行安全跳过且不复活 30 天归档清理前的旧记录。
 - **安全重置与周期**：默认同步周期 `300` 秒（支持 `30..=86400` 秒）；设置页维护与重置操作配备二次确认弹窗，CLI 需显式传入 `--confirm`。

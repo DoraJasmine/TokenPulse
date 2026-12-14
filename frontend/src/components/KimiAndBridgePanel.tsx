@@ -363,7 +363,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
           </div>
         ) : null}
 
-        {/* Conflict protection banner */}
+        {/* Historical remote_sync info or active conflict protection banner */}
         {bridge?.conflictDetected ? (
           <div
             className={`rounded-md border px-3 py-2 text-[11px] ${
@@ -373,16 +373,36 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
             }`}
           >
             <div>
-              检测到 CC Switch 数据库中存在{" "}
-              <span className="font-semibold num">{fmtInt(bridge.remoteSyncRows)}</span> 条历史{" "}
-              <code className="font-mono">remote_sync</code> 记录。
+              检测到 <code className="font-mono">remote_sync</code> 正在活跃写入（共{" "}
+              <span className="font-semibold num">{fmtInt(bridge.remoteSyncRows)}</span> 条）。
               {allowCoexist
-                ? "已开启水位线共存保护，早于各工具水位线的旧记录会自动跳过。"
-                : "为防止重复计数，默认已暂停写入；如需与历史数据共存，请开启下方「允许与 remote_sync 按水位线共存」并保存。"}
+                ? "已开启共存保护，早于各工具水位线的记录会自动跳过。"
+                : "为防止实时并发重复写入，默认暂停桥接；如需同时运行，请开启下方「允许与 remote_sync 实时共存」。"}
             </div>
             {watermarks.length > 0 ? (
               <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                 <span className="text-[10px] opacity-85">工具水位线：</span>
+                {watermarks.map(([tool, ts]) => (
+                  <span
+                    key={tool}
+                    className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-[10px] text-foreground num"
+                  >
+                    {tool}: {fmtFullTime(ts * 1000)}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : (bridge?.remoteSyncRows ?? 0) > 0 ? (
+          <div className="rounded-md border border-border/60 bg-secondary/25 px-3 py-2 text-[11px] text-muted-foreground">
+            <div>
+              检测到 CC Switch 数据库中存在{" "}
+              <span className="font-medium text-foreground num">{fmtInt(bridge?.remoteSyncRows ?? 0)}</span>{" "}
+              条历史 <code className="font-mono">remote_sync</code> 存档（当前无活跃写入）。TokenPulse 会自动按各工具水位线跳过旧区间并安全同步新记录，不会重复计数。
+            </div>
+            {watermarks.length > 0 ? (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px]">历史水位线：</span>
                 {watermarks.map(([tool, ts]) => (
                   <span
                     key={tool}

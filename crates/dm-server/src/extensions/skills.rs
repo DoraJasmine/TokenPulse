@@ -68,20 +68,73 @@ const RESOURCE_SUBDIRS: [&str; 12] = [
     "tests",
 ];
 
+const KNOWN_BUILTIN_SKILL_NAMES: [&str; 13] = [
+    "create-statusline",
+    "imagegen",
+    "match-settings-to-the-task",
+    "openai-docs",
+    "review-agent",
+    "skill-creator",
+    "skill-installer",
+    "create-skill",
+    "create-grok-skill",
+    "grok-skill-creator",
+    "ctx-doctor",
+    "ctx-stats",
+    "ctx-upgrade",
+];
+
 fn codex_system_skill_names(home: &Path) -> std::collections::BTreeSet<String> {
     let mut names = std::collections::BTreeSet::new();
+    for known in KNOWN_BUILTIN_SKILL_NAMES {
+        names.insert(known.to_owned());
+    }
     let sys_dir = home.join(".codex").join("skills").join(".system");
-    let Ok(entries) = fs::read_dir(sys_dir) else {
-        return names;
-    };
-    for entry in entries.flatten() {
-        if entry.path().is_dir() {
-            if let Some(n) = entry.file_name().to_str() {
-                names.insert(n.to_owned());
+    if let Ok(entries) = fs::read_dir(sys_dir) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                if let Some(n) = entry.file_name().to_str() {
+                    names.insert(n.to_owned());
+                }
+            }
+        }
+    }
+    // Also exclude Codex marketplace/plugin cached skills that mirror into ~/.codex/skills
+    for container in [
+        home.join(".codex").join(".tmp").join("marketplaces"),
+        home.join(".codex")
+            .join(".tmp")
+            .join("plugins")
+            .join("plugins"),
+    ] {
+        let Ok(plugins) = fs::read_dir(container) else {
+            continue;
+        };
+        for plug in plugins.flatten() {
+            let skills_dir = plug.path().join("skills");
+            let Ok(items) = fs::read_dir(skills_dir) else {
+                continue;
+            };
+            for item in items.flatten() {
+                if item.path().is_dir() {
+                    if let Some(n) = item.file_name().to_str() {
+                        names.insert(n.to_owned());
+                    }
+                }
             }
         }
     }
     names
+}
+
+fn is_builtin_skill_description(description: Option<&str>) -> bool {
+    let Some(desc) = description.map(str::trim) else {
+        return false;
+    };
+    let lower = desc.to_ascii_lowercase();
+    lower.starts_with("interactively create a new grok skill")
+        || lower.starts_with("create or update a codex skill")
+        || lower.starts_with("install codex skills into $codex_home/skills")
 }
 
 /// Mirror legacy `readGeminiPluginStates` + `isDisabledOrBuiltinPlugin`:
@@ -144,6 +197,7 @@ pub(crate) fn scan_all(roots: &ExtensionRoots) -> Vec<SkillEntry> {
         std::collections::BTreeSet::new();
     let codex_sys_names = codex_system_skill_names(&roots.home);
     let shared_agents_dir = roots.home.join(".agents").join("skills");
+    let cc_switch_skills_dir = roots.home.join(".cc-switch").join("skills");
 
     for (tool, label) in SKILL_TOOLS {
         if let Some(dir) = tool_skills_dir(&roots.home, tool) {
@@ -155,6 +209,7 @@ pub(crate) fn scan_all(roots: &ExtensionRoots) -> Vec<SkillEntry> {
                 None,
                 &codex_sys_names,
                 &shared_agents_dir,
+                &cc_switch_skills_dir,
                 &mut skills,
                 &mut seen,
             );
@@ -165,7 +220,7 @@ pub(crate) fn scan_all(roots: &ExtensionRoots) -> Vec<SkillEntry> {
         (
             "shared",
             "Shared (.cc-switch)",
-            roots.home.join(".cc-switch").join("skills"),
+            cc_switch_skills_dir.clone(),
         ),
         (
             "kimi-code",
@@ -188,6 +243,7 @@ pub(crate) fn scan_all(roots: &ExtensionRoots) -> Vec<SkillEntry> {
             None,
             &codex_sys_names,
             &shared_agents_dir,
+            &cc_switch_skills_dir,
             &mut skills,
             &mut seen,
         );
@@ -249,6 +305,7 @@ pub(crate) fn scan_all(roots: &ExtensionRoots) -> Vec<SkillEntry> {
                     Some(&proj_str),
                     &codex_sys_names,
                     &shared_agents_dir,
+                    &cc_switch_skills_dir,
                     &mut skills,
                     &mut seen,
                 );
@@ -451,6 +508,7 @@ fn collect_skills(
     project_path: Option<&str>,
     codex_sys_names: &std::collections::BTreeSet<String>,
     shared_agents_dir: &Path,
+    cc_switch_skills_dir: &Path,
     out: &mut Vec<SkillEntry>,
     seen: &mut std::collections::BTreeSet<(String, String, String)>,
 ) {
@@ -467,12 +525,11 @@ fn collect_skills(
         if folder_name.starts_with('.') {
             continue;
         }
-        // Skip Codex built-in system skills unless explicitly shared in ~/.agents/skills
-        if scope == "global"
-            && tool == "codex"
-            && codex_sys_names.contains(&folder_name)
-            && !shared_agents_dir.join(&folder_name).exists()
-        {
+        let user_managed = tool == "shared"
+            || shared_agents_dir.join(&folder_name).exists()
+            || cc_switch_skills_dir.join(&folder_name).exists();
+        // Skip agent built-in / marketplace plugin skills unless explicitly managed in ~/.agents/skills or ~/.cc-switch/skills
+        if scope == "global" && !user_managed && codex_sys_names.contains(&folder_name) {
             continue;
         }
         // Follow symlinks safely during read-only discovery (CC Switch / npx skills / .agents symlinks).
@@ -482,10 +539,18 @@ fn collect_skills(
         let skill_md = path.join("SKILL.md");
         let is_symlink = entry.file_type().is_ok_and(|ft| ft.is_symlink());
         if skill_md.is_file() {
+            let (name, description, disable_model_invocation) =
+                parse_skill_frontmatter_full(&skill_md, &folder_name);
+            if scope == "global"
+                && !user_managed
+                && (disable_model_invocation
+                    || is_builtin_skill_description(description.as_deref()))
+            {
+                continue;
+            }
             if !seen.insert((scope_key.to_owned(), tool.to_owned(), folder_name.clone())) {
                 continue;
             }
-            let (name, description) = parse_skill_frontmatter(&skill_md, &folder_name);
             out.push(SkillEntry {
                 tool,
                 tool_label,
@@ -603,10 +668,41 @@ fn collect_nested_skills(
 }
 
 fn parse_skill_frontmatter(path: &Path, fallback_name: &str) -> (String, Option<String>) {
+    let (name, description, _) = parse_skill_frontmatter_full(path, fallback_name);
+    (name, description)
+}
+
+fn parse_skill_frontmatter_full(
+    path: &Path,
+    fallback_name: &str,
+) -> (String, Option<String>, bool) {
     let Ok(text) = fs::read_to_string(path) else {
-        return (fallback_name.to_owned(), None);
+        return (fallback_name.to_owned(), None, false);
     };
-    extract_frontmatter_fields(&text, fallback_name)
+    let (name, description) = extract_frontmatter_fields(&text, fallback_name);
+    let disable_model_invocation = has_disable_model_invocation(&text);
+    (name, description, disable_model_invocation)
+}
+
+fn has_disable_model_invocation(text: &str) -> bool {
+    let trimmed = text.trim_start_matches('\u{feff}');
+    let Some(rest) = trimmed
+        .strip_prefix("---\r\n")
+        .or_else(|| trimmed.strip_prefix("---\n"))
+    else {
+        return false;
+    };
+    let Some((header, _)) = rest.split_once("\n---") else {
+        return false;
+    };
+    header.lines().any(|line| {
+        let trimmed = line.trim();
+        let Some((k, v)) = trimmed.split_once(':') else {
+            return false;
+        };
+        k.trim().eq_ignore_ascii_case("disable-model-invocation")
+            && v.trim().eq_ignore_ascii_case("true")
+    })
 }
 
 fn extract_frontmatter_fields(text: &str, fallback_name: &str) -> (String, Option<String>) {

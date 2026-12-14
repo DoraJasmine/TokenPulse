@@ -31,6 +31,7 @@ import {
 } from "../lib/format";
 import { RANGE_OPTIONS, SegmentedTabs } from "../components/SegmentedControl";
 import { FilterDropdown } from "../components/FilterDropdown";
+import { PlanTierBadge } from "../components/PlanTierBadge";
 import { ProviderMark } from "../components/ProviderMark";
 import { ModelMark } from "../components/ModelMark";
 import { RangePicker, fmtCustomRangeLabel, type CustomRangeBounds } from "../components/RangePicker";
@@ -88,6 +89,18 @@ const WS_COLORS = [
 
 const WS_COLLAPSED_COUNT = 6;
 
+const insightsPageStore: {
+  data: UsageQueryResponse | null;
+  heatmapData: UsageQueryResponse | null;
+  facets: { tools: ToolRow[]; workspaces: WorkspaceRow[]; models: ModelRow[] };
+  quotaConsumption: QuotaConsumptionItem[];
+} = {
+  data: null,
+  heatmapData: null,
+  facets: { tools: [], workspaces: [], models: [] },
+  quotaConsumption: [],
+};
+
 export function InsightsPage({
   meta,
   currency,
@@ -141,19 +154,23 @@ export function InsightsPage({
   const [editingWsName, setEditingWsName] = useState("");
   const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
 
-  const [data, setData] = useState<UsageQueryResponse | null>(null);
+  const [data, setData] = useState<UsageQueryResponse | null>(() => insightsPageStore.data);
   const [dayData, setDayData] = useState<UsageQueryResponse | null>(null);
-  const [heatmapData, setHeatmapData] = useState<UsageQueryResponse | null>(null);
+  const [heatmapData, setHeatmapData] = useState<UsageQueryResponse | null>(
+    () => insightsPageStore.heatmapData,
+  );
   const [facets, setFacets] = useState<{
     tools: ToolRow[];
     workspaces: WorkspaceRow[];
     models: ModelRow[];
-  }>({ tools: [], workspaces: [], models: [] });
-  const [loading, setLoading] = useState(true);
+  }>(() => insightsPageStore.facets);
+  const [loading, setLoading] = useState(() => insightsPageStore.data === null);
   const [error, setError] = useState<string | null>(null);
   const [syncingNow, setSyncingNow] = useState(false);
   const [manualSyncNonce, setManualSyncNonce] = useState(0);
-  const [quotaConsumption, setQuotaConsumption] = useState<QuotaConsumptionItem[]>([]);
+  const [quotaConsumption, setQuotaConsumption] = useState<QuotaConsumptionItem[]>(
+    () => insightsPageStore.quotaConsumption,
+  );
 
   useEffect(() => {
     if (initialDay) {
@@ -268,11 +285,12 @@ export function InsightsPage({
   // Main insights query
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
+    if (!insightsPageStore.data) setLoading(true);
     setError(null);
     fetchUsageQuery({ ...mainFilter, prev: range !== "all" }, controller.signal)
       .then((res) => {
         if (!controller.signal.aborted) {
+          insightsPageStore.data = res;
           setData(res);
           setLoading(false);
         }
@@ -300,18 +318,20 @@ export function InsightsPage({
     )
       .then((res) => {
         if (!controller.signal.aborted) {
-          setQuotaConsumption(
-            res.items.filter(
-              (item) =>
-                item.status === "available" ||
-                item.status === "reset" ||
-                item.status === "insufficient",
-            ),
+          const next = res.items.filter(
+            (item) =>
+              item.status === "available" ||
+              item.status === "reset" ||
+              item.status === "insufficient",
           );
+          insightsPageStore.quotaConsumption = next;
+          setQuotaConsumption(next);
         }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setQuotaConsumption([]);
+        if (!controller.signal.aborted && insightsPageStore.quotaConsumption.length === 0) {
+          setQuotaConsumption([]);
+        }
       });
     return () => controller.abort();
   }, [range, selectedDay, customFrom, customTo, liveEnd, revision]);
@@ -347,7 +367,10 @@ export function InsightsPage({
     };
     fetchUsageQuery(heatParams, controller.signal)
       .then((res) => {
-        if (!controller.signal.aborted) setHeatmapData(res);
+        if (!controller.signal.aborted) {
+          insightsPageStore.heatmapData = res;
+          setHeatmapData(res);
+        }
       })
       .catch(() => {
         /* ignore */
@@ -365,7 +388,9 @@ export function InsightsPage({
     )
       .then((res) => {
         if (!controller.signal.aborted) {
-          setFacets({ tools: res.tools, workspaces: res.workspaces, models: res.models });
+          const nextFacets = { tools: res.tools, workspaces: res.workspaces, models: res.models };
+          insightsPageStore.facets = nextFacets;
+          setFacets(nextFacets);
         }
       })
       .catch(() => {
@@ -1068,6 +1093,7 @@ export function InsightsPage({
                 tool: string;
                 label: string;
                 accountKey: string;
+                planType: string | null;
                 devices: string[];
                 windows: QuotaConsumptionItem[];
                 maxDelta: number;
@@ -1083,12 +1109,16 @@ export function InsightsPage({
                   tool: item.tool,
                   label: item.label,
                   accountKey: item.accountKey,
+                  planType: item.planType ?? null,
                   devices: [],
                   windows: [],
                   maxDelta: -1,
                   hasActivity: false,
                 };
                 groupMap.set(gKey, grp);
+              }
+              if (!grp.planType && item.planType) {
+                grp.planType = item.planType;
               }
               for (const dev of item.devices ?? []) {
                 if (dev && !grp.devices.includes(dev)) {
@@ -1157,29 +1187,38 @@ export function InsightsPage({
                       onClick={onOpenQuota}
                       className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border/70 bg-secondary/20 p-3 text-left transition-colors hover:border-primary/45 hover:bg-secondary/35"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <ProviderMark tool={grp.tool} label={grp.label} size={15} />
-                          <span className="truncate text-xs font-semibold text-foreground">
-                            {grp.label}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <ProviderMark tool={grp.tool} label={grp.label} size={15} />
+                            <span className="truncate text-xs font-semibold text-foreground">
+                              {grp.label}
+                            </span>
+                            <PlanTierBadge tool={grp.tool} planType={grp.planType} />
                           </span>
-                        </span>
-                        {grp.devices.length > 1 ? (
-                          <span
-                            title={`已识别为同一官方账号，共享于：${grp.devices.join("、")}`}
-                            className="shrink-0 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary"
-                          >
-                            同账号 · {grp.devices.join(" / ")}
-                          </span>
-                        ) : grp.devices.length === 1 ? (
-                          <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                            {grp.devices[0]}
-                          </span>
-                        ) : (
-                          <span className="shrink-0 text-[10px] text-muted-foreground">
-                            {grp.windows.length} 个窗口
-                          </span>
-                        )}
+                          {grp.devices.length > 1 ? (
+                            <span
+                              title={`已识别为同一官方账号，共享于：${grp.devices.join("、")}`}
+                              className="shrink-0 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary"
+                            >
+                              同账号 · {grp.devices.join(" / ")}
+                            </span>
+                          ) : grp.devices.length === 1 ? (
+                            <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                              {grp.devices[0]}
+                            </span>
+                          ) : (
+                            <span className="shrink-0 text-[10px] text-muted-foreground">
+                              {grp.windows.length} 个窗口
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          className="truncate font-mono text-[11px] text-muted-foreground"
+                          title={grp.accountKey}
+                        >
+                          {grp.accountKey}
+                        </p>
                       </div>
 
                       <div className="space-y-2.5">

@@ -113,6 +113,7 @@ export interface QuotaConsumptionItem {
   usageTokens: number | null;
   usageCostCny: number | null;
   devices?: string[];
+  planType?: string | null;
 }
 
 export interface QuotaConsumptionResponse {

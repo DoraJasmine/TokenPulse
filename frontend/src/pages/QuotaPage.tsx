@@ -9,6 +9,7 @@ import {
   IconSettings,
 } from "../components/Icons";
 import { SingleSelect } from "../components/FilterDropdown";
+import { PlanTierBadge } from "../components/PlanTierBadge";
 import { ProviderMark } from "../components/ProviderMark";
 import { SegmentedTabs } from "../components/SegmentedControl";
 import { Switch } from "../components/Switch";
@@ -62,7 +63,16 @@ const INPUT =
 const CELL = "whitespace-nowrap px-3 py-2 text-left";
 const RECORD_PAGE = 20;
 
-function useQuotaRequest<T>(load: (signal: AbortSignal) => Promise<T>, fallback: string, revision?: string) {
+// Module-level caches so navigating back to QuotaPage or switching device filters renders in 0ms.
+const quotaSnapshotCache = new Map<string, QuotaSnapshot>();
+const quotaSamplesCache = new Map<string, { samples: QuotaSample[]; fetchedAt: number }>();
+
+function useQuotaRequest<T>(
+  load: (signal: AbortSignal) => Promise<T>,
+  fallback: string,
+  revision?: string,
+  initialData?: T | null,
+) {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<{
     load: typeof load;
@@ -70,7 +80,11 @@ function useQuotaRequest<T>(load: (signal: AbortSignal) => Promise<T>, fallback:
     attempt: number;
     data: T | null;
     error: string | null;
-  } | null>(null);
+  } | null>(() =>
+    initialData !== undefined && initialData !== null
+      ? { load, revision, attempt: -1, data: initialData, error: null }
+      : null,
+  );
   useEffect(() => {
     const controller = new AbortController();
     load(controller.signal).then(
@@ -83,37 +97,50 @@ function useQuotaRequest<T>(load: (signal: AbortSignal) => Promise<T>, fallback:
             load,
             revision,
             attempt,
-            data: previous?.data ?? null,
+            data: previous?.data ?? initialData ?? null,
             error: quotaError(error, fallback),
           }));
         }
       },
     );
     return () => controller.abort();
-  }, [attempt, fallback, load, revision]);
-  const loading = !state || state.load !== load || state.revision !== revision || state.attempt !== attempt;
+  }, [attempt, fallback, load, revision, initialData]);
+  const fetching = !state || state.load !== load || state.revision !== revision || state.attempt !== attempt;
+  const resolvedData = state?.data ?? initialData ?? null;
   return {
-    data: state?.data ?? null,
-    error: loading ? null : state.error,
-    loading,
+    data: resolvedData,
+    error: fetching ? null : state.error,
+    loading: fetching && resolvedData === null,
+    refreshing: fetching,
     retry: () => setAttempt((value) => value + 1),
   };
 }
 
 function useQuotaSnapshot(deviceFilter = "all", deviceScope = "all") {
+  const cacheKey = `${deviceFilter}|${deviceScope}`;
+  const cached = quotaSnapshotCache.get(cacheKey) ?? null;
   const [request, setRequest] = useState({ refresh: false, seq: 0 });
   const load = useCallback(
-    (signal: AbortSignal) =>
-      fetchQuota(request.refresh, signal, { device: deviceFilter, deviceScope }),
-    [request, deviceFilter, deviceScope],
+    async (signal: AbortSignal) => {
+      const snap = await fetchQuota(request.refresh, signal, { device: deviceFilter, deviceScope });
+      quotaSnapshotCache.set(cacheKey, snap);
+      return snap;
+    },
+    [request, deviceFilter, deviceScope, cacheKey],
   );
   useEffect(() => {
-    const timer = setInterval(() => setRequest((r) => ({ refresh: false, seq: r.seq + 1 })), 60_000);
-    return () => clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        setRequest((r) => ({ refresh: false, seq: r.seq + 1 }));
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
   }, []);
-  const snapshot = useQuotaRequest(load, "加载额度失败。");
+  const snapshot = useQuotaRequest(load, "加载额度失败。", undefined, cached);
   return {
     ...snapshot,
+    loading: snapshot.refreshing,
+    initialLoading: snapshot.loading,
     refresh: (refresh = true) => setRequest((r) => ({ refresh, seq: r.seq + 1 })),
   };
 }
@@ -121,8 +148,10 @@ function useQuotaSnapshot(deviceFilter = "all", deviceScope = "all") {
 function useClock() {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(timer);
   }, []);
   return now;
 }
@@ -171,7 +200,7 @@ function LoadError({ message, retry }: { message: string; retry?: () => void }) 
 function RefreshButton({ loading, onClick }: { loading: boolean; onClick: () => void }) {
   return (
     <button type="button" className={BUTTON} disabled={loading} onClick={onClick}>
-      <IconRefresh size={13} className={loading ? "animate-spin" : ""} />
+      <IconRefresh size={13} className={loading ? "icon-spin" : ""} />
       {loading ? "正在刷新" : "刷新额度"}
     </button>
   );
@@ -327,140 +356,6 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
     dot: "bg-success",
     detail: `已于 ${fetchedLabel} 实时校验，当前额度数据有效`,
   };
-}
-
-function resolvePlanBadgeStyle(tool: string, planType: string): { label: string; tone: string } {
-  const raw = planType.trim();
-  const lower = raw.toLowerCase();
-
-  if (tool === "antigravity") {
-    if (lower.includes("ultra") && lower.includes("5x")) {
-      return {
-        label: raw,
-        tone: "border-orange-500/40 bg-orange-500/15 text-orange-700 dark:text-orange-300",
-      };
-    }
-    if (lower.includes("ultra")) {
-      return {
-        label: raw,
-        tone: "border-amber-500/45 bg-amber-500/18 text-amber-700 dark:text-amber-300",
-      };
-    }
-    if (lower.includes("trial")) {
-      return {
-        label: raw,
-        tone: "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300",
-      };
-    }
-    if (lower.includes("pro")) {
-      return {
-        label: raw,
-        tone: "border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300",
-      };
-    }
-    if (lower.includes("enterprise") || lower.includes("workspace")) {
-      return {
-        label: raw,
-        tone: "border-blue-500/35 bg-blue-500/12 text-blue-700 dark:text-blue-300",
-      };
-    }
-    return {
-      label: raw,
-      tone: "border-border/70 bg-secondary text-muted-foreground",
-    };
-  }
-
-  if (tool === "kimi-code") {
-    if (lower.includes("vivace") || lower.includes("presto") || lower.includes("max") || lower.includes("ultra")) {
-      return {
-        label: raw,
-        tone: "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300",
-      };
-    }
-    if (lower.includes("allegro") || lower === "pro") {
-      return {
-        label: raw,
-        tone: "border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300",
-      };
-    }
-    if (lower.includes("allegretto")) {
-      return {
-        label: raw,
-        tone: "border-teal-500/35 bg-teal-500/12 text-teal-700 dark:text-teal-300",
-      };
-    }
-    if (lower.includes("moderato") || lower === "plus") {
-      return {
-        label: raw,
-        tone: "border-blue-500/35 bg-blue-500/12 text-blue-700 dark:text-blue-300",
-      };
-    }
-    if (lower.includes("andante")) {
-      return {
-        label: raw,
-        tone: "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300",
-      };
-    }
-    return {
-      label: raw,
-      tone: "border-border/70 bg-secondary text-muted-foreground",
-    };
-  }
-
-  // Codex (OpenAI) and general fallback
-  if (lower.includes("enterprise")) {
-    return {
-      label: raw,
-      tone: "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300",
-    };
-  }
-  if (lower.includes("20x") || lower.includes("ultra")) {
-    return {
-      label: raw,
-      tone: "border-fuchsia-500/40 bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300",
-    };
-  }
-  if (lower.includes("pro")) {
-    return {
-      label: raw,
-      tone: "border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300",
-    };
-  }
-  if (lower.includes("team") || lower.includes("edu")) {
-    return {
-      label: raw,
-      tone: "border-blue-500/35 bg-blue-500/12 text-blue-700 dark:text-blue-300",
-    };
-  }
-  if (lower.includes("plus")) {
-    return {
-      label: raw,
-      tone: "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
-    };
-  }
-  if (lower === "go") {
-    return {
-      label: raw,
-      tone: "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300",
-    };
-  }
-  return {
-    label: raw,
-    tone: "border-border/70 bg-secondary text-muted-foreground",
-  };
-}
-
-function PlanTierBadge({ tool, planType }: { tool: string; planType?: string | null }) {
-  if (!planType || !planType.trim()) return null;
-  const { label, tone } = resolvePlanBadgeStyle(tool, planType);
-  return (
-    <span
-      title={`当前账户会员等级：${label}`}
-      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-tight ${tone}`}
-    >
-      {label}
-    </span>
-  );
 }
 
 function ProviderHeading({ provider, now }: { provider: ProviderQuota; now: number }) {
@@ -1407,15 +1302,24 @@ function QuotaSamples({
   const [logMode, setLogMode] = useState<(typeof LOG_MODES)[number]["value"]>("changes");
   const [limit, setLimit] = useState(RECORD_PAGE);
   const [logsOpen, setLogsOpen] = useState(false);
+  const sampleCacheKey = `${device ?? "local"}|${provider}|${accountKey}|${window}|${hours}`;
+  const cachedSamples = quotaSamplesCache.get(sampleCacheKey) ?? null;
   const load = useCallback(
     async (signal: AbortSignal) => {
       const samples = await fetchQuotaSamples({ provider, accountKey, window }, hours, signal, { device });
       samples.sort((a, b) => Date.parse(a.sampledAt) - Date.parse(b.sampledAt));
-      return { samples, fetchedAt: Date.now() };
+      const entry = { samples, fetchedAt: Date.now() };
+      quotaSamplesCache.set(sampleCacheKey, entry);
+      return entry;
     },
-    [provider, accountKey, window, device, hours],
+    [provider, accountKey, window, device, hours, sampleCacheKey],
   );
-  const { data, error, loading, retry } = useQuotaRequest(load, "加载额度采样失败。", revision);
+  const { data, error, loading, retry } = useQuotaRequest(
+    load,
+    "加载额度采样失败。",
+    revision,
+    cachedSamples,
+  );
 
   const changeEvents = useMemo(() => deriveChangeEvents(data?.samples ?? []), [data?.samples]);
   const summary = useMemo(() => {

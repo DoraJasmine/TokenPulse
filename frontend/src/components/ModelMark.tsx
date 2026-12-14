@@ -90,7 +90,6 @@ export function ModelMark({
         fill={fam.color}
         aria-hidden
       >
-        <title>{tip}</title>
         <path d={fam.path} />
       </svg>
     );

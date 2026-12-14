@@ -481,3 +481,62 @@ async fn peer_coverage_distinguishes_complete_and_aggregate_only_windows() -> Re
     carol_strict.stop().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn remote_summary_auto_encrypts_and_decrypts_workspace_paths_via_peer_token() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let remote = test_server(dir.path(), "wsl", 150).await?;
+    let local_dir = dir.path().join("local-data");
+    fs::create_dir_all(&local_dir)?;
+
+    crate::app_settings::AppSettings::update_in_dir(remote.data_dir(), |remote_app| {
+        remote_app.sync.device_name = "wsl".to_owned();
+        remote_app.sync.session_node.token = "tp-shared-pair-secret-0123456789abcdef".to_owned();
+        Ok(())
+    })?;
+
+    let summary = super::build_remote_summary(&remote.usage, remote.data_dir())?;
+    let wire = serde_json::to_value(&summary)?;
+    let ws_keys = wire["wsKeys"].as_object().context("encrypted wsKeys map")?;
+    assert!(
+        !ws_keys.is_empty(),
+        "wsKeys must be AES-256-GCM encrypted using session_node.token"
+    );
+    for cipher in ws_keys.values().filter_map(Value::as_str) {
+        assert!(!cipher.contains("private-project-wsl"));
+    }
+
+    crate::app_settings::AppSettings::update_in_dir(&local_dir, |local_app| {
+        local_app
+            .sync
+            .session_peers
+            .push(crate::app_settings::SessionPeerEntry {
+                device: "wsl".to_owned(),
+                base_url: "http://127.0.0.1:3848".to_owned(),
+                token: "tp-shared-pair-secret-0123456789abcdef".to_owned(),
+                enabled: true,
+                ssh_tunnel: None,
+                ssh_target: None,
+            });
+        Ok(())
+    })?;
+
+    let cache = super::PeerCache::open(&local_dir);
+    cache.upsert_remote_peer(&local_dir, "wsl", summary)?;
+    let view = super::PeerView::load(&cache, &local_dir, Some("all"), Vec::new());
+    let mut usage = dm_store::Usage::default();
+    let _ = view.aggregate(
+        &dm_store::Filter::default(),
+        &dm_core::PriceSettings::default(),
+        &mut usage,
+        None,
+    );
+    let expected_path = dir.path().join("private-project-wsl");
+    let expected_str = expected_path.to_string_lossy();
+    assert!(
+        usage.workspaces.keys().any(|k| k == expected_str.as_ref()),
+        "remote workspace path must decrypt back to original path via peer token"
+    );
+    remote.stop().await?;
+    Ok(())
+}

@@ -243,7 +243,7 @@ impl Default for CcSwitchSettings {
             db_path: String::new(),
             interval_sec: 300,
             include_local: false,
-            allow_coexist: false,
+            allow_coexist: true,
         }
     }
 }

@@ -1,0 +1,90 @@
+export function resolvePlanBadgeStyle(
+  tool: string,
+  planType: string,
+): { label: string; toneClass: string } {
+  const raw = planType.trim();
+  const lower = raw.toLowerCase();
+
+  if (tool === "antigravity") {
+    if (lower.includes("ultra") && lower.includes("5x")) {
+      return { label: raw, toneClass: "plan-tier-ultra-5x" };
+    }
+    if (lower.includes("ultra")) {
+      return { label: raw, toneClass: "plan-tier-ultra" };
+    }
+    if (lower.includes("trial")) {
+      return { label: raw, toneClass: "plan-tier-trial" };
+    }
+    if (lower.includes("pro")) {
+      return { label: raw, toneClass: "plan-tier-pro" };
+    }
+    if (lower.includes("enterprise") || lower.includes("workspace")) {
+      return { label: raw, toneClass: "plan-tier-enterprise" };
+    }
+    return { label: raw, toneClass: "plan-tier-neutral" };
+  }
+
+  if (tool === "kimi-code") {
+    if (
+      lower.includes("vivace") ||
+      lower.includes("presto") ||
+      lower.includes("max") ||
+      lower.includes("ultra")
+    ) {
+      return { label: raw, toneClass: "plan-tier-ultra" };
+    }
+    if (lower.includes("allegro") || lower === "pro") {
+      return { label: raw, toneClass: "plan-tier-pro" };
+    }
+    if (lower.includes("allegretto")) {
+      return { label: raw, toneClass: "plan-tier-allegretto" };
+    }
+    if (lower.includes("moderato") || lower === "plus") {
+      return { label: raw, toneClass: "plan-tier-enterprise" };
+    }
+    if (lower.includes("andante")) {
+      return { label: raw, toneClass: "plan-tier-trial" };
+    }
+    return { label: raw, toneClass: "plan-tier-neutral" };
+  }
+
+  // Codex (OpenAI) and general fallback
+  if (lower.includes("enterprise")) {
+    return { label: raw, toneClass: "plan-tier-ultra" };
+  }
+  if (lower.includes("20x") || lower.includes("ultra")) {
+    return { label: raw, toneClass: "plan-tier-ultra-max" };
+  }
+  if (lower.includes("pro")) {
+    return { label: raw, toneClass: "plan-tier-pro" };
+  }
+  if (lower.includes("team") || lower.includes("edu")) {
+    return { label: raw, toneClass: "plan-tier-enterprise" };
+  }
+  if (lower.includes("plus")) {
+    return { label: raw, toneClass: "plan-tier-plus" };
+  }
+  if (lower === "go") {
+    return { label: raw, toneClass: "plan-tier-trial" };
+  }
+  return { label: raw, toneClass: "plan-tier-neutral" };
+}
+
+export function PlanTierBadge({
+  tool,
+  planType,
+}: {
+  tool: string;
+  planType?: string | null;
+}) {
+  if (!planType || !planType.trim()) return null;
+  const { label, toneClass } = resolvePlanBadgeStyle(tool, planType);
+  return (
+    <span
+      title={`当前账户会员等级：${label}`}
+      className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-tight ${toneClass}`}
+    >
+      {label}
+    </span>
+  );
+}

@@ -1,6 +1,7 @@
 //! Local MCP server & Skills discovery, format-preserving atomic writes,
 //! pre-write backups with rollback, real MCP JSON-RPC health checks, and Skills CRUD/distribution.
 
+pub(crate) mod cache;
 mod health;
 pub(crate) mod mcp;
 pub(crate) mod skills;
@@ -405,10 +406,58 @@ pub(crate) fn sanitize_remote_display_path(home: &Path, raw_path: &str) -> Strin
     strip_windows_verbatim(raw_path)
 }
 
-pub async fn extensions_get(State(state): State<Arc<AppState>>) -> Response {
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ExtensionsQuery {
+    pub refresh: Option<String>,
+}
+
+pub async fn extensions_get(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ExtensionsQuery>,
+) -> Response {
+    let force_refresh = matches!(query.refresh.as_deref(), Some("1" | "true" | "yes"));
+    let data_dir = state.usage.snapshot().data_dir;
+
+    if !force_refresh
+        && let Some((cached, needs_refresh)) = cache::read_local_cached(&data_dir, false)
+    {
+        if needs_refresh
+            && let Some(guard) =
+                cache::try_begin_refresh(format!("ext:local:{}", data_dir.display()))
+        {
+            let bg_state = Arc::clone(&state);
+            let bg_dir = data_dir.clone();
+            tokio::spawn(async move {
+                let _guard = guard;
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Ok(roots) = ExtensionRoots::from_state(&bg_state) {
+                        let _ = cache::refresh_local_incremental(
+                            &bg_dir,
+                            &roots,
+                            false,
+                            false,
+                            scan_with_roots,
+                        );
+                    }
+                })
+                .await;
+            });
+        }
+        return Json(cached).into_response();
+    }
+
     let result = tokio::task::spawn_blocking(move || {
         let roots = ExtensionRoots::from_state(&state)?;
-        Ok(scan_with_roots(&roots))
+        let val = cache::refresh_local_incremental(
+            &data_dir,
+            &roots,
+            false,
+            force_refresh,
+            scan_with_roots,
+        )
+        .ok_or(ExtError::IoFailed)?;
+        Ok(val)
     })
     .await
     .unwrap_or(Err(ExtError::IoFailed));
@@ -475,7 +524,7 @@ pub async fn extensions_devices_get(State(state): State<Arc<AppState>>) -> Respo
                 .iter()
                 .map(|s| s.to_ascii_lowercase())
                 .collect();
-            let probed = crate::usage_paths::probe_wsl_distros(&[]);
+            let probed = cache::cached_wsl_distros();
             let reachable_names: Vec<String> = probed
                 .iter()
                 .filter(|d| d.reachable)
@@ -541,7 +590,7 @@ pub async fn extensions_wsl_get(
         {
             return Err(ExtError::InvalidName);
         }
-        let info = crate::usage_paths::probe_wsl_distros(&[])
+        let info = cache::cached_wsl_distros()
             .into_iter()
             .find(|d| d.name.eq_ignore_ascii_case(trimmed))
             .ok_or(ExtError::NotFound)?;
@@ -614,6 +663,7 @@ pub async fn mcp_upsert_post(
     .await
     .unwrap_or(Err(ExtError::IoFailed));
     if result.is_ok() {
+        cache::invalidate_local(&usage.snapshot().data_dir);
         usage.emit_event("extensions-updated", json!({ "kind": "mcp" }).to_string());
     }
     into_response(result)
@@ -634,6 +684,7 @@ pub async fn mcp_toggle_post(
     .await
     .unwrap_or(Err(ExtError::IoFailed));
     if result.is_ok() {
+        cache::invalidate_local(&usage.snapshot().data_dir);
         usage.emit_event("extensions-updated", json!({ "kind": "mcp" }).to_string());
     }
     into_response(result)
@@ -657,6 +708,7 @@ pub async fn mcp_delete_post(
     .await
     .unwrap_or(Err(ExtError::IoFailed));
     if result.is_ok() {
+        cache::invalidate_local(&usage.snapshot().data_dir);
         usage.emit_event("extensions-updated", json!({ "kind": "mcp" }).to_string());
     }
     into_response(result)
@@ -715,6 +767,7 @@ pub async fn skill_save_post(
     .await
     .unwrap_or(Err(ExtError::IoFailed));
     if result.is_ok() {
+        cache::invalidate_local(&usage.snapshot().data_dir);
         usage.emit_event(
             "extensions-updated",
             json!({ "kind": "skills" }).to_string(),
@@ -738,6 +791,7 @@ pub async fn skill_distribute_post(
     .await
     .unwrap_or(Err(ExtError::IoFailed));
     if result.is_ok() {
+        cache::invalidate_local(&usage.snapshot().data_dir);
         usage.emit_event(
             "extensions-updated",
             json!({ "kind": "skills" }).to_string(),
@@ -761,6 +815,7 @@ pub async fn skill_import_post(
     .await
     .unwrap_or(Err(ExtError::IoFailed));
     if result.is_ok() {
+        cache::invalidate_local(&usage.snapshot().data_dir);
         usage.emit_event(
             "extensions-updated",
             json!({ "kind": "skills" }).to_string(),
@@ -787,6 +842,7 @@ pub async fn skill_delete_post(
     .await
     .unwrap_or(Err(ExtError::IoFailed));
     if result.is_ok() {
+        cache::invalidate_local(&usage.snapshot().data_dir);
         usage.emit_event(
             "extensions-updated",
             json!({ "kind": "skills" }).to_string(),

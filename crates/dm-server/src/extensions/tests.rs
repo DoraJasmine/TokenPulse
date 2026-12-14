@@ -634,3 +634,100 @@ fn filters_builtin_gemini_plugins_parses_multiline_yaml_and_scans_project_and_gr
 
     Ok(())
 }
+
+#[test]
+fn filters_codex_builtin_plugin_and_grok_builtin_skills_while_preserving_user_skills()
+-> anyhow::Result<()> {
+    let (_tmp, roots) = make_roots()?;
+
+    // Plugin-bundled diagnostic skills copied into ~/.codex/skills with disable-model-invocation: true
+    for (dir, md) in [
+        (
+            "ctx-doctor",
+            "---\nname: ctx-doctor\ndescription: Check that context-mode is installed.\ndisable-model-invocation: true\n---\n",
+        ),
+        (
+            "ctx-stats",
+            "---\nname: ctx-stats\ndescription: Show context stats.\ndisable-model-invocation: true\n---\n",
+        ),
+        (
+            "skill-creator",
+            "---\nname: skill-creator\ndescription: Create or update a Codex skill\n---\n",
+        ),
+        (
+            "my-user-skill",
+            "---\nname: my-user-skill\ndescription: Real custom workflow skill\n---\n",
+        ),
+    ] {
+        let p = roots.home.join(".codex").join("skills").join(dir);
+        fs::create_dir_all(&p)?;
+        fs::write(p.join("SKILL.md"), md)?;
+    }
+
+    // Grok built-in skill creator under ~/.grok/skills
+    let grok_builtin = roots.home.join(".grok").join("skills").join("make-skill");
+    fs::create_dir_all(&grok_builtin)?;
+    fs::write(
+        grok_builtin.join("SKILL.md"),
+        "---\nname: make-skill\ndescription: Interactively create a new Grok skill (SKILL.md + optional scripts)\n---\n",
+    )?;
+
+    // User-managed skill under ~/.agents/skills (always kept even if disable-model-invocation is set)
+    let shared_skill = roots.home.join(".agents").join("skills").join("humanizer");
+    fs::create_dir_all(&shared_skill)?;
+    fs::write(
+        shared_skill.join("SKILL.md"),
+        "---\nname: humanizer\ndescription: Remove AI writing patterns\n---\n",
+    )?;
+
+    let skills = scan_skills(&roots);
+    assert!(!skills.iter().any(|s| s.dir_name == "ctx-doctor"));
+    assert!(!skills.iter().any(|s| s.dir_name == "ctx-stats"));
+    assert!(!skills.iter().any(|s| s.dir_name == "skill-creator"));
+    assert!(!skills.iter().any(|s| s.dir_name == "make-skill"));
+    assert!(skills.iter().any(|s| s.dir_name == "my-user-skill"));
+    assert!(skills.iter().any(|s| s.dir_name == "humanizer"));
+    Ok(())
+}
+
+#[test]
+fn extensions_cache_skips_unchanged_scan_and_invalidates_on_write() -> anyhow::Result<()> {
+    let (_tmp, roots) = make_roots()?;
+    let mut scan_calls = 0usize;
+
+    let first =
+        super::cache::refresh_local_incremental(&roots.data_dir, &roots, false, false, |r| {
+            scan_calls += 1;
+            super::scan_with_roots(r)
+        });
+    assert!(first.is_some());
+    assert_eq!(scan_calls, 1);
+
+    // Unchanged directory fingerprint must skip calling scan_fn
+    let second =
+        super::cache::refresh_local_incremental(&roots.data_dir, &roots, false, false, |r| {
+            scan_calls += 1;
+            super::scan_with_roots(r)
+        });
+    assert!(second.is_some());
+    assert_eq!(scan_calls, 1);
+
+    // Disk file exists and can be read immediately via read_local_cached
+    assert!(roots.data_dir.join("extensions-cache.json").exists());
+    let (cached_val, stale) =
+        super::cache::read_local_cached(&roots.data_dir, false).expect("cached entry");
+    assert!(cached_val.is_object());
+    assert!(!stale);
+
+    // Invalidating clears local entry so next refresh re-scans
+    super::cache::invalidate_local(&roots.data_dir);
+    assert!(super::cache::read_local_cached(&roots.data_dir, false).is_none());
+    let third =
+        super::cache::refresh_local_incremental(&roots.data_dir, &roots, false, false, |r| {
+            scan_calls += 1;
+            super::scan_with_roots(r)
+        });
+    assert!(third.is_some());
+    assert_eq!(scan_calls, 2);
+    Ok(())
+}

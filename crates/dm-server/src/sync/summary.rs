@@ -475,12 +475,11 @@ impl PublishRows<'_> {
                                     );
                                 }
                             }
-                        } else if self.share_names {
-                            if let Some(name) =
+                        } else if self.share_names
+                            && let Some(name) =
                                 bare_name(&record.workspace_name).or_else(|| bare_name(workspace))
-                            {
-                                self.summary.ws_names.insert(slot.clone(), name.to_owned());
-                            }
+                        {
+                            self.summary.ws_names.insert(slot.clone(), name.to_owned());
                         }
                         entry.insert(slot).as_str()
                     }

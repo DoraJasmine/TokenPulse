@@ -396,6 +396,77 @@
   animation: row-fresh-highlight-light 4.5s ease-out forwards;
 }
 
+/* Semantic plan-tier badge tones (shared by QuotaPage & InsightsPage) */
+.plan-tier-ultra-5x {
+  border-color: hsl(24 92% 52% / 0.42);
+  background-color: hsl(24 92% 52% / 0.14);
+  color: hsl(24 92% 68%);
+}
+:root.light .plan-tier-ultra-5x {
+  color: hsl(22 86% 38%);
+}
+.plan-tier-ultra {
+  border-color: hsl(38 92% 50% / 0.44);
+  background-color: hsl(38 92% 50% / 0.16);
+  color: hsl(40 94% 68%);
+}
+:root.light .plan-tier-ultra {
+  color: hsl(34 88% 34%);
+}
+.plan-tier-ultra-max {
+  border-color: hsl(292 84% 60% / 0.42);
+  background-color: hsl(292 84% 60% / 0.15);
+  color: hsl(292 88% 76%);
+}
+:root.light .plan-tier-ultra-max {
+  color: hsl(292 72% 38%);
+}
+.plan-tier-pro {
+  border-color: hsl(262 83% 58% / 0.36);
+  background-color: hsl(262 83% 58% / 0.13);
+  color: hsl(262 90% 76%);
+}
+:root.light .plan-tier-pro {
+  color: hsl(262 72% 42%);
+}
+.plan-tier-trial {
+  border-color: hsl(199 89% 48% / 0.36);
+  background-color: hsl(199 89% 48% / 0.12);
+  color: hsl(199 92% 70%);
+}
+:root.light .plan-tier-trial {
+  color: hsl(201 86% 36%);
+}
+.plan-tier-enterprise {
+  border-color: hsl(217 91% 60% / 0.36);
+  background-color: hsl(217 91% 60% / 0.12);
+  color: hsl(214 95% 74%);
+}
+:root.light .plan-tier-enterprise {
+  color: hsl(221 83% 44%);
+}
+.plan-tier-allegretto {
+  border-color: hsl(173 80% 40% / 0.36);
+  background-color: hsl(173 80% 40% / 0.12);
+  color: hsl(172 78% 64%);
+}
+:root.light .plan-tier-allegretto {
+  color: hsl(175 80% 30%);
+}
+.plan-tier-plus {
+  border-color: hsl(160 84% 39% / 0.36);
+  background-color: hsl(160 84% 39% / 0.12);
+  color: hsl(158 76% 64%);
+}
+:root.light .plan-tier-plus {
+  color: hsl(161 84% 28%);
+}
+.plan-tier-neutral {
+  border-color: hsl(var(--border) / 0.7);
+  background-color: hsl(var(--secondary));
+  color: hsl(var(--muted-foreground));
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -126,18 +126,210 @@ interface RemotePeerInfo {
   summary?: PeerSummarySyncStatus | null;
 }
 
-// Module-level batch queue & dismissed-job memory so switching tabs/pages never drops remote upgrade state.
+// Module-level batch upgrade runner so multi-device upgrades keep advancing across
+// tab/page switches, tolerate single-peer failures, and allow enqueueing extra peers mid-run.
+interface BatchUpgradeResult {
+  device: string;
+  ok: boolean;
+  error?: string;
+}
+
 const persistedUpgradeBatch: {
   queue: RemotePeerInfo[];
+  activeJob: ProvisionJobState | null;
   total: number;
   done: number;
+  running: boolean;
+  results: BatchUpgradeResult[];
+  notice: { kind: "ok" | "error"; text: string } | null;
   dismissedUpdatedAt: string | null;
+  listeners: Set<() => void>;
+  onPeerSettled: Set<() => void>;
 } = {
   queue: [],
+  activeJob: null,
   total: 0,
   done: 0,
+  running: false,
+  results: [],
+  notice: null,
   dismissedUpdatedAt: null,
+  listeners: new Set(),
+  onPeerSettled: new Set(),
 };
+
+function notifyUpgradeListeners() {
+  for (const fn of persistedUpgradeBatch.listeners) fn();
+}
+
+function notifyUpgradePeerSettled() {
+  for (const fn of persistedUpgradeBatch.onPeerSettled) fn();
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function startSinglePeerUpgradeRequest(peer: RemotePeerInfo): Promise<ProvisionJobState> {
+  const target = peer.sshTarget ?? peer.tunnel;
+  const isTunnel = peer.mode === "tunnel" || Boolean(peer.tunnel);
+  const endpoint =
+    (!target || !target.host.trim()) && peer.wslUpgradeable
+      ? "/api/remote-node/upgrade-wsl"
+      : "/api/remote-node/provision";
+  const body =
+    endpoint === "/api/remote-node/upgrade-wsl"
+      ? {
+          device: peer.device,
+          distro: peer.wslDistro || undefined,
+        }
+      : {
+          device: peer.device,
+          sshHost: target!.host,
+          sshPort: target!.port || 22,
+          sshUser: target!.user || "",
+          identityFile: target!.identityFile || "",
+          sshPassword: null,
+          installSshKey: false,
+          mode: isTunnel ? "tunnel" : "direct",
+          remotePort: target!.remotePort || 3849,
+          webPort: 3848,
+          directUrl: isTunnel ? "" : peer.baseUrl,
+          localPackagePath: "",
+          forceReinstall: true,
+        };
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      return await fetchJson<ProvisionJobState>(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("provision_already_running") && attempt < 3) {
+        await sleepMs(1200);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("provision_already_running");
+}
+
+async function drainUpgradeBatchQueue() {
+  while (persistedUpgradeBatch.queue.length > 0) {
+    const peer = persistedUpgradeBatch.queue.shift()!;
+    persistedUpgradeBatch.dismissedUpdatedAt = null;
+    notifyUpgradeListeners();
+
+    try {
+      const initial = await startSinglePeerUpgradeRequest(peer);
+      persistedUpgradeBatch.activeJob = initial;
+      notifyUpgradeListeners();
+
+      let latest = initial;
+      while (latest.running) {
+        await sleepMs(650);
+        try {
+          latest = await fetchJson<ProvisionJobState>("/api/remote-node/provision/status");
+          persistedUpgradeBatch.activeJob = latest;
+          notifyUpgradeListeners();
+        } catch {
+          // Transient poll hiccup; keep polling until backend reports completion.
+        }
+      }
+
+      persistedUpgradeBatch.done += 1;
+      persistedUpgradeBatch.results.push({
+        device: peer.device,
+        ok: Boolean(latest.ok),
+        error: latest.ok ? undefined : latest.error || "远程更新中止",
+      });
+      notifyUpgradePeerSettled();
+      notifyUpgradeListeners();
+    } catch (err: unknown) {
+      const errText = err instanceof Error ? formatRemoteError(err.message) : "未知错误";
+      persistedUpgradeBatch.done += 1;
+      persistedUpgradeBatch.results.push({
+        device: peer.device,
+        ok: false,
+        error: errText,
+      });
+      persistedUpgradeBatch.activeJob = {
+        running: false,
+        ok: false,
+        device: peer.device,
+        mode: peer.wslUpgradeable ? "wsl" : peer.mode || "tunnel",
+        steps: [],
+        error: errText,
+        logs: [],
+        updatedAt: new Date().toISOString(),
+      };
+      notifyUpgradePeerSettled();
+      notifyUpgradeListeners();
+    }
+
+    if (persistedUpgradeBatch.queue.length > 0) {
+      await sleepMs(600);
+    }
+  }
+
+  persistedUpgradeBatch.running = false;
+  const okCount = persistedUpgradeBatch.results.filter((r) => r.ok).length;
+  const failed = persistedUpgradeBatch.results.filter((r) => !r.ok);
+  const totalCount = persistedUpgradeBatch.results.length;
+  if (totalCount > 1) {
+    if (failed.length === 0) {
+      persistedUpgradeBatch.notice = {
+        kind: "ok",
+        text: `已批量完成 ${okCount}/${totalCount} 台远程设备服务更新`,
+      };
+    } else {
+      const failedNames = failed.map((f) => f.device).join("、");
+      persistedUpgradeBatch.notice = {
+        kind: "error",
+        text: `批量更新完成：成功 ${okCount} 台，失败 ${failed.length} 台（${failedNames}）`,
+      };
+    }
+  } else if (totalCount === 1 && okCount === 1) {
+    persistedUpgradeBatch.notice = {
+      kind: "ok",
+      text: `远程设备「${persistedUpgradeBatch.results[0]!.device}」服务已成功更新`,
+    };
+  }
+  persistedUpgradeBatch.total = 0;
+  persistedUpgradeBatch.done = 0;
+  notifyUpgradeListeners();
+}
+
+function enqueueRemoteUpgrades(peers: RemotePeerInfo[]): boolean {
+  const activeDev = persistedUpgradeBatch.running ? persistedUpgradeBatch.activeJob?.device : null;
+  const existing = new Set<string>([
+    ...persistedUpgradeBatch.queue.map((p) => p.device),
+    ...(activeDev ? [activeDev] : []),
+  ]);
+  const toAdd = peers.filter((p) => !existing.has(p.device));
+  if (toAdd.length === 0) return false;
+
+  persistedUpgradeBatch.notice = null;
+  persistedUpgradeBatch.dismissedUpdatedAt = null;
+  if (!persistedUpgradeBatch.running) {
+    persistedUpgradeBatch.running = true;
+    persistedUpgradeBatch.queue = [...toAdd];
+    persistedUpgradeBatch.total = toAdd.length;
+    persistedUpgradeBatch.done = 0;
+    persistedUpgradeBatch.results = [];
+    notifyUpgradeListeners();
+    void drainUpgradeBatchQueue();
+  } else {
+    persistedUpgradeBatch.queue = [...persistedUpgradeBatch.queue, ...toAdd];
+    persistedUpgradeBatch.total += toAdd.length;
+    notifyUpgradeListeners();
+  }
+  return true;
+}
 
 interface RemoteNodeStatus {
   running: boolean;
@@ -328,11 +520,14 @@ export function RemoteNodePanel({
   const [sshConfigLoading, setSshConfigLoading] = useState(false);
   const [selectedSshConfigAlias, setSelectedSshConfigAlias] = useState("");
 
-  // Inline upgrade state for already-connected peers (never reopens the "Add device" composer)
-  const [inlineUpgradeJob, setInlineUpgradeJob] = useState<ProvisionJobState | null>(null);
+  // Inline upgrade state synced from the module-level batch runner
+  const [inlineUpgradeJob, setInlineUpgradeJob] = useState<ProvisionJobState | null>(
+    () => persistedUpgradeBatch.activeJob,
+  );
   const [showUpgradeLogs, setShowUpgradeLogs] = useState(false);
   const [upgradeBatchTotal, setUpgradeBatchTotal] = useState(() => persistedUpgradeBatch.total);
   const [upgradeBatchDone, setUpgradeBatchDone] = useState(() => persistedUpgradeBatch.done);
+  const [upgradeBatchRunning, setUpgradeBatchRunning] = useState(() => persistedUpgradeBatch.running);
 
   // Per-peer probe, retry, batch upgrade queue & delete confirm
   const [peerProbes, setPeerProbes] = useState<Record<string, ProbeState>>({});
@@ -341,17 +536,27 @@ export function RemoteNodePanel({
   const [pollIntervalSaving, setPollIntervalSaving] = useState(false);
   const [confirmRemoveDevice, setConfirmRemoveDevice] = useState<string | null>(null);
   const [upgradeQueue, setUpgradeQueue] = useState<RemotePeerInfo[]>(
-    () => persistedUpgradeBatch.queue,
+    () => [...persistedUpgradeBatch.queue],
   );
-  const upgradeQueueRef = useRef<RemotePeerInfo[]>(persistedUpgradeBatch.queue);
+
   useEffect(() => {
-    upgradeQueueRef.current = upgradeQueue;
-    persistedUpgradeBatch.queue = upgradeQueue;
-  }, [upgradeQueue]);
-  useEffect(() => {
-    persistedUpgradeBatch.total = upgradeBatchTotal;
-    persistedUpgradeBatch.done = upgradeBatchDone;
-  }, [upgradeBatchTotal, upgradeBatchDone]);
+    const syncBatch = () => {
+      setInlineUpgradeJob(persistedUpgradeBatch.activeJob);
+      setUpgradeQueue([...persistedUpgradeBatch.queue]);
+      setUpgradeBatchTotal(persistedUpgradeBatch.total);
+      setUpgradeBatchDone(persistedUpgradeBatch.done);
+      setUpgradeBatchRunning(persistedUpgradeBatch.running);
+      if (persistedUpgradeBatch.notice) {
+        setNotice(persistedUpgradeBatch.notice);
+        persistedUpgradeBatch.notice = null;
+      }
+    };
+    persistedUpgradeBatch.listeners.add(syncBatch);
+    syncBatch();
+    return () => {
+      persistedUpgradeBatch.listeners.delete(syncBatch);
+    };
+  }, []);
 
   const syncFromStatus = useCallback(
     (res: RemoteNodeStatus) => {
@@ -418,107 +623,43 @@ export function RemoteNodePanel({
     return () => controller.abort();
   }, [load]);
 
-  const launchPeerUpgrade = useCallback(async (peer: RemotePeerInfo) => {
-    const target = peer.sshTarget ?? peer.tunnel;
+  useEffect(() => {
+    const onSettled = () => {
+      load();
+      onChanged?.();
+    };
+    persistedUpgradeBatch.onPeerSettled.add(onSettled);
+    return () => {
+      persistedUpgradeBatch.onPeerSettled.delete(onSettled);
+    };
+  }, [load, onChanged]);
+
+  const openManualUpgradeComposer = useCallback((peer: RemotePeerInfo) => {
     const isTunnel = peer.mode === "tunnel" || Boolean(peer.tunnel);
     setConfirmRemoveDevice(null);
-    persistedUpgradeBatch.dismissedUpdatedAt = null;
-
-    // Local WSL peer on Windows: upgrade directly via wsl.exe without requiring SSH credentials
-    if ((!target || !target.host.trim()) && peer.wslUpgradeable) {
-      setComposerOpen(false);
-      setShowUpgradeLogs(false);
-      setBusy(true);
-      setNotice(null);
-      try {
-        const initial = await fetchJson<ProvisionJobState>("/api/remote-node/upgrade-wsl", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            device: peer.device,
-            distro: peer.wslDistro || undefined,
-          }),
-        });
-        setInlineUpgradeJob(initial);
-      } catch (err: unknown) {
-        setUpgradeQueue([]);
-        setUpgradeBatchTotal(0);
-        setUpgradeBatchDone(0);
-        setNotice({
-          kind: "error",
-          text: `启动「${peer.device}」WSL 更新失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
-        });
-      } finally {
-        setBusy(false);
-      }
-      return;
-    }
-
-    if (!target || !target.host.trim()) {
-      // Manually paired peer without saved SSH metadata: prefill composer and let user provide SSH user/host.
-      setEditingDevice(null);
-      setComposerMode("ssh");
-      setSshDevice(peer.device);
-      setSshAuthType("key");
-      setSshPassword("");
-      setSshNetworkMode(isTunnel ? "tunnel" : "direct");
-      setSshForceReinstall(true);
-      setFormError(null);
-      setKeySetupFeedback(null);
-      setShowProvisionLogs(false);
-      setComposerOpen(true);
-      setSshHost(extractHostFromUrl(peer.baseUrl));
-      setSshPort("22");
-      setSshUser("");
-      setSshIdentityFile("");
-      setSshRemotePort("3849");
-      setSshDirectUrl(isTunnel ? "" : peer.baseUrl);
-      setShowSshAdvanced(!isTunnel);
-      setProvisionJob(null);
-      setNotice({
-        kind: "ok",
-        text: `设备「${peer.device}」由手动/配对码添加，请补充 SSH 主机与用户名后点击「开始连接并自动部署」即可升级其远端服务`,
-      });
-      return;
-    }
-
-    // Already-connected SSH peer: run an inline upgrade directly inside its device card
-    setComposerOpen(false);
-    setShowUpgradeLogs(false);
-    setBusy(true);
-    setNotice(null);
-    try {
-      const initial = await fetchJson<ProvisionJobState>("/api/remote-node/provision", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          device: peer.device,
-          sshHost: target.host,
-          sshPort: target.port || 22,
-          sshUser: target.user || "",
-          identityFile: target.identityFile || "",
-          sshPassword: null,
-          installSshKey: false,
-          mode: isTunnel ? "tunnel" : "direct",
-          remotePort: target.remotePort || 3849,
-          webPort: 3848,
-          directUrl: isTunnel ? "" : peer.baseUrl,
-          localPackagePath: "",
-          forceReinstall: true,
-        }),
-      });
-      setInlineUpgradeJob(initial);
-    } catch (err: unknown) {
-      setUpgradeQueue([]);
-      setUpgradeBatchTotal(0);
-      setUpgradeBatchDone(0);
-      setNotice({
-        kind: "error",
-        text: `启动「${peer.device}」远端更新失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
-      });
-    } finally {
-      setBusy(false);
-    }
+    setEditingDevice(null);
+    setComposerMode("ssh");
+    setSshDevice(peer.device);
+    setSshAuthType("key");
+    setSshPassword("");
+    setSshNetworkMode(isTunnel ? "tunnel" : "direct");
+    setSshForceReinstall(true);
+    setFormError(null);
+    setKeySetupFeedback(null);
+    setShowProvisionLogs(false);
+    setComposerOpen(true);
+    setSshHost(extractHostFromUrl(peer.baseUrl));
+    setSshPort("22");
+    setSshUser("");
+    setSshIdentityFile("");
+    setSshRemotePort("3849");
+    setSshDirectUrl(isTunnel ? "" : peer.baseUrl);
+    setShowSshAdvanced(!isTunnel);
+    setProvisionJob(null);
+    setNotice({
+      kind: "ok",
+      text: `设备「${peer.device}」由手动/配对码添加，请补充 SSH 主机与用户名后点击「开始连接并自动部署」即可升级其远端服务`,
+    });
   }, []);
 
   // Poll provision status while a new-device deployment job is active
@@ -551,39 +692,25 @@ export function RemoteNodePanel({
     };
   }, [provisionJob?.running, load, onChanged]);
 
-  // Poll inline upgrade status for already-connected remote peers
+  // If a peer upgrade was already running on the backend before mount (e.g. after full page reload)
+  // without our module-level batch runner, poll until it completes.
   useEffect(() => {
-    if (!inlineUpgradeJob?.running) return;
+    if (!inlineUpgradeJob?.running || upgradeBatchRunning) return;
     let active = true;
     const timer = window.setInterval(() => {
       fetchJson<ProvisionJobState>("/api/remote-node/provision/status")
         .then((next) => {
           if (!active) return;
+          persistedUpgradeBatch.activeJob = next;
           setInlineUpgradeJob(next);
           if (!next.running) {
             load();
             if (next.ok) {
               onChanged?.();
-              setUpgradeBatchDone((n) => n + 1);
-              const remaining = upgradeQueueRef.current;
-              if (remaining.length > 0) {
-                const [nextPeer, ...rest] = remaining;
-                setUpgradeQueue(rest);
-                if (nextPeer) {
-                  void launchPeerUpgrade(nextPeer);
-                  return;
-                }
-              }
               setNotice({
                 kind: "ok",
                 text: `远程设备「${next.device}」服务已成功更新${status?.localVersion ? `至 v${status.localVersion}` : ""}`,
               });
-              setUpgradeBatchTotal(0);
-              setUpgradeBatchDone(0);
-            } else {
-              setUpgradeQueue([]);
-              setUpgradeBatchTotal(0);
-              setUpgradeBatchDone(0);
             }
           }
         })
@@ -595,7 +722,7 @@ export function RemoteNodePanel({
       active = false;
       window.clearInterval(timer);
     };
-  }, [inlineUpgradeJob?.running, load, onChanged, launchPeerUpgrade, status?.localVersion]);
+  }, [inlineUpgradeJob?.running, upgradeBatchRunning, load, onChanged, status?.localVersion]);
 
   const loadSshConfigHosts = useCallback(async () => {
     setSshConfigLoading(true);
@@ -779,23 +906,28 @@ export function RemoteNodePanel({
     [onChanged, syncFromStatus],
   );
 
-  const handleUpgradePeer = async (peer: RemotePeerInfo) => {
-    if (isDeploying || isUpgrading || busy) return;
-    setUpgradeQueue([]);
-    setUpgradeBatchTotal(1);
-    setUpgradeBatchDone(0);
-    await launchPeerUpgrade(peer);
+  const handleUpgradePeer = (peer: RemotePeerInfo) => {
+    if (isDeploying || busy) return;
+    const target = peer.sshTarget ?? peer.tunnel;
+    if ((!target || !target.host.trim()) && !peer.wslUpgradeable) {
+      openManualUpgradeComposer(peer);
+      return;
+    }
+    setComposerOpen(false);
+    setShowUpgradeLogs(false);
+    enqueueRemoteUpgrades([peer]);
   };
 
-  const handleUpgradeAllOutdated = async (peersToUpgrade: RemotePeerInfo[]) => {
-    if (isDeploying || isUpgrading || busy || peersToUpgrade.length === 0) return;
-    const [first, ...rest] = peersToUpgrade;
-    setUpgradeQueue(rest);
-    setUpgradeBatchTotal(peersToUpgrade.length);
-    setUpgradeBatchDone(0);
-    if (first) {
-      await launchPeerUpgrade(first);
-    }
+  const handleUpgradeAllOutdated = (peersToUpgrade: RemotePeerInfo[]) => {
+    if (isDeploying || busy || peersToUpgrade.length === 0) return;
+    const autoUpgradable = peersToUpgrade.filter((p) => {
+      const t = p.sshTarget ?? p.tunnel;
+      return Boolean((t && t.host.trim()) || p.wslUpgradeable);
+    });
+    if (autoUpgradable.length === 0) return;
+    setComposerOpen(false);
+    setShowUpgradeLogs(false);
+    enqueueRemoteUpgrades(autoUpgradable);
   };
 
   const handleStartProvision = async () => {
@@ -1277,10 +1409,11 @@ export function RemoteNodePanel({
 
   const peers = status?.peers ?? [];
   const localVersion = status?.localVersion ?? "";
-  const outdatedPeers = peers.filter((p) => Boolean(p.updateAvailable));
-  const sshUpgradableOutdated = outdatedPeers.filter((p) =>
-    Boolean(p.sshTarget ?? p.tunnel ?? p.wslUpgradeable),
-  );
+  const outdatedPeers = peers.filter((p) => p.enabled !== false && Boolean(p.updateAvailable));
+  const sshUpgradableOutdated = outdatedPeers.filter((p) => {
+    const t = p.sshTarget ?? p.tunnel;
+    return Boolean((t && t.host.trim()) || p.wslUpgradeable);
+  });
   const normalizedPreview =
     peerUrl.trim() && !peerUrl.trim().startsWith("ssh-tunnel://")
       ? normalizePeerUrl(peerUrl)
@@ -1288,7 +1421,7 @@ export function RemoteNodePanel({
   const urlWasAutoPrefixed =
     Boolean(normalizedPreview) && normalizedPreview !== peerUrl.trim().replace(/\/+$/, "");
   const isDeploying = Boolean(provisionJob?.running);
-  const isUpgrading = Boolean(inlineUpgradeJob?.running);
+  const isUpgrading = upgradeBatchRunning || Boolean(inlineUpgradeJob?.running);
 
   // Map backend 5-step provision progress into concise 3-phase remote upgrade UX
   const summarizeUpgradeProgress = (job: ProvisionJobState) => {
@@ -2492,8 +2625,13 @@ export function RemoteNodePanel({
                     {!readOnly && isPeerEnabled ? (
                       <button
                         type="button"
-                        disabled={busy || isDeploying || isUpgrading}
-                        onClick={() => void handleUpgradePeer(p)}
+                        disabled={
+                          busy ||
+                          isDeploying ||
+                          (isThisUpgrading && Boolean(inlineUpgradeJob?.running)) ||
+                          isThisQueued
+                        }
+                        onClick={() => handleUpgradePeer(p)}
                         title={
                           p.wslUpgradeable
                             ? "经本地 WSL 管道免 SSH 直接热替换并重启服务端"
@@ -2658,6 +2796,7 @@ export function RemoteNodePanel({
                               onClick={() => {
                                 persistedUpgradeBatch.dismissedUpdatedAt =
                                   inlineUpgradeJob.updatedAt || null;
+                                persistedUpgradeBatch.activeJob = null;
                                 setInlineUpgradeJob(null);
                               }}
                               className="text-muted-foreground hover:text-foreground"

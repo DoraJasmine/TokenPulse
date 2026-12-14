@@ -43,6 +43,21 @@ use crate::usage_query::{LocalUsage, UsageQuery};
 pub const DATA_SOURCE: &str = "dora_bridge";
 pub const CCS_REMOTE_SOURCE: &str = "remote_sync";
 const LEDGER_FILE: &str = "cc-switch-bridge-state.db";
+/// Only treat `remote_sync` rows as an active plugin conflict when written within the last 10 minutes.
+/// Older rows are historical archives safely guarded by per-tool watermarks (`created_at <= wm`).
+const ACTIVE_REMOTE_SYNC_WINDOW_SECS: i64 = 600;
+
+fn is_active_remote_sync(watermarks: &BTreeMap<String, i64>, remote_sync_rows: i64) -> bool {
+    if remote_sync_rows <= 0 {
+        return false;
+    }
+    let latest = watermarks.values().copied().max().unwrap_or(0);
+    if latest <= 0 {
+        return false;
+    }
+    let now = now_unix_secs();
+    latest <= now + 300 && now.saturating_sub(latest) <= ACTIVE_REMOTE_SYNC_WINDOW_SECS
+}
 
 #[derive(Debug, Clone)]
 pub struct BridgeRowInput {
@@ -569,13 +584,14 @@ pub(crate) fn inspect_status(data_dir: &Path, custom_db: Option<&Path>) -> Bridg
     };
     let bridged_devices = read_bridged_devices(&conn, has_data_source);
     let watermarks = read_remote_watermarks(&conn, has_data_source);
+    let active_conflict = is_active_remote_sync(&watermarks, remote_sync_rows);
     BridgeStatus {
         db_path: db_path.display().to_string(),
         db_exists: true,
         dora_bridge_rows,
         remote_sync_rows,
         ledger_rows,
-        conflict_detected: remote_sync_rows > 0,
+        conflict_detected: active_conflict,
         connected_peers,
         last_sync_at,
         last_error,
@@ -642,7 +658,9 @@ pub(crate) fn run_bridge_rows(
     } else {
         0
     };
-    if remote_sync_rows > 0 && !allow_coexist {
+    let watermarks = read_remote_watermarks(&cc_conn, has_data_source);
+    let active_conflict = is_active_remote_sync(&watermarks, remote_sync_rows);
+    if active_conflict && !allow_coexist {
         return Ok(BridgeSyncReport {
             ok: true,
             paused: true,
@@ -652,7 +670,6 @@ pub(crate) fn run_bridge_rows(
             ..BridgeSyncReport::default()
         });
     }
-    let watermarks = read_remote_watermarks(&cc_conn, has_data_source);
     let cc_prices = load_cc_model_pricing(&cc_conn);
 
     let mut ledger = open_ledger(data_dir)?;
@@ -1513,7 +1530,8 @@ mod tests {
         // Keep only the codex row for watermark coexistence assertions
         rows.truncate(1);
 
-        // Insert a ccs-ssh-sync remote_sync row on codex -> conflict pauses when allow_coexist=false
+        // Insert a historical (old) remote_sync row on codex -> NOT an active conflict,
+        // so bridge proceeds automatically while skipping rows at/before the watermark.
         let wm_ts = day_to_unix_secs("2026-04-02");
         {
             let conn = Connection::open(&cc_db)?;
@@ -1524,10 +1542,28 @@ mod tests {
             )?;
         }
         let r5 = run_bridge_rows(&data_dir, &cc_db, &rows, false)?;
-        assert!(r5.paused);
-        assert_eq!(r5.pause_reason.as_deref(), Some("ccs_ssh_sync_conflict"));
+        assert!(!r5.paused);
+        assert_eq!(r5.skipped_watermark, 1);
+        assert_eq!(r5.inserted, 0);
 
-        // With allow_coexist=true, row on 2026-04-01 <= codex watermark 2026-04-02 is skipped!
+        // Insert a recent (active within last 10m) remote_sync row -> pauses when allow_coexist=false
+        let active_ts = now_unix_secs() - 30;
+        {
+            let conn = Connection::open(&cc_db)?;
+            conn.execute(
+                "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, total_cost_usd, latency_ms, status_code, created_at, data_source)
+                 VALUES ('ccs:active','p','claude','claude-4',1,1,0,0,'0.01',100,200,?1,'remote_sync')",
+                [active_ts],
+            )?;
+        }
+        let r5_active = run_bridge_rows(&data_dir, &cc_db, &rows, false)?;
+        assert!(r5_active.paused);
+        assert_eq!(
+            r5_active.pause_reason.as_deref(),
+            Some("ccs_ssh_sync_conflict")
+        );
+
+        // With allow_coexist=true, row on 2026-04-01 <= codex watermark 2026-04-02 is still skipped!
         let r6 = run_bridge_rows(&data_dir, &cc_db, &rows, true)?;
         assert!(!r6.paused);
         assert_eq!(r6.skipped_watermark, 1);
@@ -1541,7 +1577,7 @@ mod tests {
         // Reset deletes ONLY dora_bridge rows, leaving remote_sync untouched
         reset_bridge(&data_dir, &cc_db)?;
         let st = inspect_status(&data_dir, Some(&cc_db));
-        assert_eq!(st.remote_sync_rows, 1);
+        assert_eq!(st.remote_sync_rows, 2);
         assert_eq!(st.dora_bridge_rows, 0);
         assert_eq!(st.watermarks.get("codex"), Some(&wm_ts));
         assert_eq!(st.ledger_rows, 0);

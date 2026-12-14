@@ -479,7 +479,6 @@ export function InsightTables({
                         key={`${r.device ?? "local"}-${r.tool}-${r.time}-${r.nativeId ?? i}`}
                         onClick={() => setSelectedRecord(r)}
                         className={`cursor-pointer transition-colors hover:bg-secondary/45${isFresh ? " row-fresh-highlight" : ""}`}
-                        title="点击查看该条请求的完整拆解与元数据"
                       >
                         <td className={`whitespace-nowrap pl-4 pr-3 text-muted-foreground num ${cellPad}`}>
                           {fmtShortTime(r.time)}
@@ -506,7 +505,10 @@ export function InsightTables({
                         <td className={`max-w-[260px] px-3 ${cellPad}`}>
                           <span className="inline-flex max-w-full items-center gap-1.5">
                             <ModelMark model={r.model} label={r.modelDisplay} size={14} />
-                            <span className="truncate font-medium text-foreground" title={r.model}>
+                            <span
+                              className="truncate font-medium text-foreground"
+                              title={r.modelDisplay && r.model !== r.modelDisplay ? r.model : undefined}
+                            >
                               {r.modelDisplay || r.model}
                             </span>
                             {effort ? (
@@ -683,12 +685,13 @@ export function InsightTables({
                     key={m.model}
                     onClick={() => onSelectModel(m)}
                     className="cursor-pointer transition-colors hover:bg-secondary/45"
-                    title="点击查看模型详情与趋势"
                   >
                     <td className={`pl-4 pr-3 ${cellPad}`}>
                       <span className="inline-flex items-center gap-2 font-medium text-foreground">
                         <ModelMark model={m.model} label={m.modelDisplay} size={15} />
-                        <span title={m.model}>{m.modelDisplay || m.model}</span>
+                        <span title={m.modelDisplay && m.model !== m.modelDisplay ? m.model : undefined}>
+                          {m.modelDisplay || m.model}
+                        </span>
                       </span>
                     </td>
                     <td className={`px-3 ${cellPad}`}>

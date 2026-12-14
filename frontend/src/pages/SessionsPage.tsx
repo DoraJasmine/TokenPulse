@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   Currency,
   SessionListItem,
@@ -93,6 +93,17 @@ function formatRelativeTime(ts?: number | null): string {
   return fmtShortTime(ts);
 }
 
+// Module-level session store so route switches render instantaneously without blank spinners.
+const sessionsPageStore: {
+  remotePeers: string[];
+  lastSig: string | null;
+  data: SessionListResponse | null;
+} = {
+  remotePeers: [],
+  lastSig: null,
+  data: null,
+};
+
 export function SessionsPage({
   meta,
   currency,
@@ -106,7 +117,7 @@ export function SessionsPage({
   onSessionsMutated,
 }: SessionsPageProps) {
   const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
-  const [remotePeers, setRemotePeers] = useState<string[]>([]);
+  const [remotePeers, setRemotePeers] = useState<string[]>(() => sessionsPageStore.remotePeers);
   const [peerWarnings, setPeerWarnings] = useState<string[]>([]);
   const [selectedTools, setSelectedTools] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState<ArchiveFilter>("all");
@@ -132,11 +143,15 @@ export function SessionsPage({
     });
   };
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const forceRefreshRef = useRef(false);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [groupVisibleCounts, setGroupVisibleCounts] = useState<Record<string, number>>({});
 
-  const [data, setData] = useState<SessionListResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<SessionListResponse | null>(() =>
+    sessionsPageStore.lastSig === filterSig ? sessionsPageStore.data : null,
+  );
+  const [loading, setLoading] = useState(() => sessionsPageStore.data === null);
+  const [syncingCount, setSyncingCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const [pendingKimi, setPendingKimi] = useState<KimiPendingAction | null>(null);
@@ -145,12 +160,19 @@ export function SessionsPage({
 
   useEffect(() => {
     const controller = new AbortController();
-    fetchJson<{ peers?: { device: string }[] }>("/api/remote-node", {
+    fetchJson<{ peers?: { device: string; enabled?: boolean }[] }>("/api/remote-node", {
       signal: controller.signal,
     })
       .then((res) => {
         if (!controller.signal.aborted) {
-          setRemotePeers((res.peers ?? []).map((p) => p.device).filter(Boolean));
+          const next = (res.peers ?? [])
+            .filter((p) => p.enabled !== false)
+            .map((p) => p.device)
+            .filter(Boolean);
+          sessionsPageStore.remotePeers = next;
+          setRemotePeers((prev) =>
+            prev.length === next.length && prev.every((v, i) => v === next[i]) ? prev : next,
+          );
         }
       })
       .catch(() => {});
@@ -192,7 +214,12 @@ export function SessionsPage({
 
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
+    const forceRefresh = forceRefreshRef.current;
+    forceRefreshRef.current = false;
+    const hasWarmData = sessionsPageStore.data !== null && sessionsPageStore.lastSig === filterSig;
+    if (!hasWarmData) {
+      setLoading(true);
+    }
     setError(null);
     setPeerWarnings([]);
     const archived =
@@ -220,6 +247,7 @@ export function SessionsPage({
             limit: reqLimit,
             offset: reqOffset,
             peerDevice: peerName,
+            refresh: forceRefresh && Boolean(peerName) ? true : undefined,
           },
           controller.signal,
         );
@@ -281,64 +309,102 @@ export function SessionsPage({
       return { ...first, items };
     };
 
-    const mergeResults = (results: PromiseSettledResult<SessionListResponse>[]) => {
-      const mergedItems: SessionListItem[] = [];
-      const mergedToolCounts: Record<string, number> = {};
-      let mergedTotal = 0;
-      const failed: string[] = [];
+    const runProgressiveMerge = (maxPerDevice: number, sliceWindow: { start: number; size: number } | null) => {
+      const settledMap = new Map<string, SessionListResponse>();
+      const failedSet = new Set<string>();
+      let remaining = targets.length;
+      setSyncingCount(targets.length > 1 ? targets.length : 0);
 
-      results.forEach((r, idx) => {
-        const target = targets[idx]!;
-        if (r.status === "fulfilled") {
-          mergedItems.push(...(r.value.items ?? []));
-          mergedTotal += r.value.total ?? 0;
-          for (const [k, v] of Object.entries(r.value.toolCounts ?? {})) {
+      const flush = (isFinal: boolean) => {
+        if (controller.signal.aborted) return;
+        const mergedItems: SessionListItem[] = [];
+        const mergedToolCounts: Record<string, number> = {};
+        let mergedTotal = 0;
+
+        for (const t of targets) {
+          const res = settledMap.get(t);
+          if (!res) continue;
+          mergedItems.push(...(res.items ?? []));
+          mergedTotal += res.total ?? 0;
+          for (const [k, v] of Object.entries(res.toolCounts ?? {})) {
             mergedToolCounts[k] = (mergedToolCounts[k] ?? 0) + v;
           }
-        } else {
-          failed.push(target.startsWith("peer:") ? target.slice(5) : "本机");
         }
-      });
 
-      mergedItems.sort((a, b) => {
-        let cmp = 0;
-        if (sortBy === "tokens") {
-          cmp = a.totalTokens - b.totalTokens;
-        } else if (sortBy === "createdAt") {
-          cmp = (a.createdAt ?? a.updatedAt ?? 0) - (b.createdAt ?? b.updatedAt ?? 0);
-        } else {
-          cmp = (a.updatedAt ?? a.createdAt ?? 0) - (b.updatedAt ?? b.createdAt ?? 0);
+        mergedItems.sort((a, b) => {
+          let cmp = 0;
+          if (sortBy === "tokens") {
+            cmp = a.totalTokens - b.totalTokens;
+          } else if (sortBy === "createdAt") {
+            cmp = (a.createdAt ?? a.updatedAt ?? 0) - (b.createdAt ?? b.updatedAt ?? 0);
+          } else {
+            cmp = (a.updatedAt ?? a.createdAt ?? 0) - (b.updatedAt ?? b.createdAt ?? 0);
+          }
+          return order === "asc" ? cmp : -cmp;
+        });
+
+        const failed = [...failedSet];
+        setPeerWarnings(failed);
+
+        if (settledMap.size > 0) {
+          const nextData: SessionListResponse = sliceWindow
+            ? {
+                items: mergedItems.slice(sliceWindow.start, sliceWindow.start + sliceWindow.size),
+                total: mergedTotal,
+                toolCounts: mergedToolCounts,
+                limit: sliceWindow.size,
+                offset: sliceWindow.start,
+              }
+            : {
+                items: mergedItems,
+                total: mergedTotal,
+                toolCounts: mergedToolCounts,
+                limit: mergedItems.length,
+                offset: 0,
+              };
+          sessionsPageStore.lastSig = filterSig;
+          sessionsPageStore.data = nextData;
+          setData(nextData);
+          setLoading(false);
+        } else if (isFinal) {
+          setError("所有设备的会话列表均无法加载");
+          setData(null);
+          setLoading(false);
         }
-        return order === "asc" ? cmp : -cmp;
-      });
-      return { mergedItems, mergedToolCounts, mergedTotal, failed };
+        if (isFinal) {
+          setSyncingCount(0);
+        } else {
+          setSyncingCount(remaining);
+        }
+      };
+
+      for (const target of targets) {
+        fetchTargetUpTo(target, maxPerDevice)
+          .then((res) => {
+            if (controller.signal.aborted) return;
+            settledMap.set(target, res);
+            remaining -= 1;
+            flush(remaining === 0);
+          })
+          .catch(() => {
+            if (controller.signal.aborted) return;
+            failedSet.add(target.startsWith("peer:") ? target.slice(5) : "本机");
+            remaining -= 1;
+            flush(remaining === 0);
+          });
+      }
     };
 
     if (viewMode === "project") {
-      // Load full workspace coverage per device (up to 2000 sessions/device) so every
-      // local & remote workspace appears with accurate session counts & token totals.
-      Promise.allSettled(targets.map((t) => fetchTargetUpTo(t, 2000))).then((results) => {
-        if (controller.signal.aborted) return;
-        const { mergedItems, mergedToolCounts, mergedTotal, failed } = mergeResults(results);
-        setPeerWarnings(failed);
-        if (failed.length === targets.length) {
-          setError("所有设备的会话列表均无法加载");
-          setData(null);
-        } else {
-          setData({
-            items: mergedItems,
-            total: mergedTotal,
-            toolCounts: mergedToolCounts,
-            limit: mergedItems.length,
-            offset: 0,
-          });
-        }
-        setLoading(false);
-      });
+      // Load full workspace coverage per device (up to 2000 sessions/device) progressively.
+      runProgressiveMerge(2000, null);
     } else if (targets.length === 1) {
+      setSyncingCount(0);
       fetchTarget(targets[0]!, limit, pageIndex * limit)
         .then((res) => {
           if (!controller.signal.aborted) {
+            sessionsPageStore.lastSig = filterSig;
+            sessionsPageStore.data = res;
             setData(res);
             setLoading(false);
           }
@@ -351,25 +417,7 @@ export function SessionsPage({
         });
     } else {
       const mergeFetchLimit = Math.min(2000, Math.max(limit, (pageIndex + 1) * limit));
-      Promise.allSettled(targets.map((t) => fetchTargetUpTo(t, mergeFetchLimit))).then((results) => {
-        if (controller.signal.aborted) return;
-        const { mergedItems, mergedToolCounts, mergedTotal, failed } = mergeResults(results);
-        const start = pageIndex * limit;
-        setPeerWarnings(failed);
-        if (failed.length === targets.length) {
-          setError("所有设备的会话列表均无法加载");
-          setData(null);
-        } else {
-          setData({
-            items: mergedItems.slice(start, start + limit),
-            total: mergedTotal,
-            toolCounts: mergedToolCounts,
-            limit,
-            offset: start,
-          });
-        }
-        setLoading(false);
-      });
+      runProgressiveMerge(mergeFetchLimit, { start: pageIndex * limit, size: limit });
     }
 
     return () => controller.abort();
@@ -386,6 +434,7 @@ export function SessionsPage({
     pageIndex,
     revision,
     refreshNonce,
+    filterSig,
   ]);
 
   const items = useMemo(() => data?.items ?? [], [data]);
@@ -844,14 +893,23 @@ export function SessionsPage({
             </p>
           </div>
           <div className="flex items-center gap-2">
+            {syncingCount > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-secondary/50 px-2 py-0.5 text-[11px] text-muted-foreground">
+                <IconRefresh size={11} className="icon-spin text-primary" />
+                <span>同步远端中…</span>
+              </span>
+            ) : null}
             <span className="text-xs text-muted-foreground num">共 {fmtInt(total)} 个会话</span>
             <button
               type="button"
-              disabled={loading}
-              onClick={() => setRefreshNonce((n) => n + 1)}
+              disabled={loading || syncingCount > 0}
+              onClick={() => {
+                forceRefreshRef.current = true;
+                setRefreshNonce((n) => n + 1);
+              }}
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-card px-3 text-xs text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
             >
-              <IconRefresh size={13} className={loading ? "icon-spin text-primary" : ""} />
+              <IconRefresh size={13} className={loading || syncingCount > 0 ? "icon-spin text-primary" : ""} />
               <span>刷新</span>
             </button>
           </div>

@@ -144,6 +144,63 @@ interface SkillMatrixRow {
   byTool: Record<string, SkillEntry>;
 }
 
+const BUILTIN_AGENT_SKILL_NAMES = new Set([
+  "create-statusline",
+  "imagegen",
+  "match-settings-to-the-task",
+  "openai-docs",
+  "review-agent",
+  "skill-creator",
+  "skill-installer",
+  "create-skill",
+  "create-grok-skill",
+  "grok-skill-creator",
+  "ctx-doctor",
+  "ctx-stats",
+  "ctx-upgrade",
+]);
+
+/**
+ * Fallback filter for built-in / plugin-bundled agent skills (mirrors backend `skills.rs`)
+ * so un-upgraded remote peers also hide diagnostic/system stubs immediately.
+ */
+function isBuiltinAgentSkill(sk: SkillEntry): boolean {
+  if (sk.scope === "project" || sk.tool === "shared") return false;
+  const dirKey = (sk.dirName ?? "").trim().toLowerCase();
+  const nameKey = (sk.name ?? "").trim().toLowerCase();
+  const pathLower = (sk.path ?? "").replace(/\\/g, "/").toLowerCase();
+  if (pathLower.includes("/.agents/skills/") || pathLower.includes("/.cc-switch/skills/")) {
+    return false;
+  }
+  if (BUILTIN_AGENT_SKILL_NAMES.has(dirKey) || BUILTIN_AGENT_SKILL_NAMES.has(nameKey)) {
+    return true;
+  }
+  if (pathLower.includes("/.system/")) {
+    return true;
+  }
+  const descLower = (sk.description ?? "").trim().toLowerCase();
+  return (
+    descLower.startsWith("interactively create a new grok skill") ||
+    descLower.startsWith("create or update a codex skill") ||
+    descLower.startsWith("install codex skills into $codex_home/skills")
+  );
+}
+
+// Module-level store so switching back to MCP/Skills renders instantaneously without spinners.
+const extensionsPageStore: {
+  availableDevices: ExtensionDeviceOption[];
+  peerManifests: SavedPeerManifests | null;
+  devicesKey: string | null;
+  data: ExtensionsInventory | null;
+} = {
+  availableDevices: [
+    { id: "local", label: "本机", source: "local", device: "local", readOnly: false },
+  ],
+  peerManifests: null,
+  devicesKey: null,
+  data: null,
+};
+
 function isPluginOrCommandSkill(sk: SkillEntry): boolean {
   if (sk.kind === "plugin" || sk.kind === "command" || sk.kind === "nested") return true;
   if (sk.scope === "plugin") return true;
@@ -231,13 +288,18 @@ export function ExtensionsPage({
   const [expandedSkillProjects, setExpandedSkillProjects] = useState<Set<string>>(() => new Set());
   const [expandedSkillGroups, setExpandedSkillGroups] = useState<Set<string>>(() => new Set());
   const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
-  const [availableDevices, setAvailableDevices] = useState<ExtensionDeviceOption[]>([
-    { id: "local", label: "本机", source: "local", device: "local", readOnly: false },
-  ]);
+  const [availableDevices, setAvailableDevices] = useState<ExtensionDeviceOption[]>(
+    () => extensionsPageStore.availableDevices,
+  );
   const [deviceWarnings, setDeviceWarnings] = useState<string[]>([]);
-  const [data, setData] = useState<ExtensionsInventory | null>(null);
-  const [peerManifests, setPeerManifests] = useState<SavedPeerManifests | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<ExtensionsInventory | null>(() =>
+    extensionsPageStore.devicesKey === "" ? extensionsPageStore.data : null,
+  );
+  const [peerManifests, setPeerManifests] = useState<SavedPeerManifests | null>(
+    () => extensionsPageStore.peerManifests,
+  );
+  const [loading, setLoading] = useState(() => extensionsPageStore.data === null);
+  const [syncingPeers, setSyncingPeers] = useState(0);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
@@ -317,21 +379,33 @@ export function ExtensionsPage({
     onSectionChange?.(next);
   };
 
-  const load = (overrideSelection?: string[]) => {
+  const load = (overrideSelection?: string[], forceRefresh = false) => {
     const activeSelection = overrideSelection !== undefined ? overrideSelection : selectedDevices;
+    const activeKey = activeSelection.join(",");
     const seq = ++loadSeqRef.current;
-    setLoading(true);
+    const hasWarm =
+      !forceRefresh &&
+      extensionsPageStore.data !== null &&
+      extensionsPageStore.devicesKey === activeKey;
+    if (!hasWarm) {
+      setLoading(true);
+    }
     setError(null);
     setDeviceWarnings([]);
 
     Promise.all([
       fetchJson<{ devices?: ExtensionDeviceOption[] }>("/api/extensions/devices").catch(() => null),
-      fetchJson<{ peers?: { device: string }[] }>("/api/remote-node").catch(() => null),
+      fetchJson<{ peers?: { device: string; enabled?: boolean }[] }>("/api/remote-node").catch(
+        () => null,
+      ),
       fetchJson<SavedPeerManifests>("/api/sync/manifests").catch(() => null),
     ])
-      .then(async ([devRes, remoteRes, manifestRes]) => {
+      .then(([devRes, remoteRes, manifestRes]) => {
         if (loadSeqRef.current !== seq) return;
-        if (manifestRes) setPeerManifests(manifestRes);
+        if (manifestRes) {
+          extensionsPageStore.peerManifests = manifestRes;
+          setPeerManifests(manifestRes);
+        }
 
         let devicesList: ExtensionDeviceOption[] = [];
         if (devRes?.devices && devRes.devices.length > 0) {
@@ -342,6 +416,7 @@ export function ExtensionsPage({
           ];
           const seen = new Set<string>(["local"]);
           for (const p of remoteRes?.peers ?? []) {
+            if (p.enabled === false) continue;
             const name = p.device?.trim();
             if (name && !seen.has(name.toLowerCase())) {
               seen.add(name.toLowerCase());
@@ -368,6 +443,7 @@ export function ExtensionsPage({
             }
           }
         }
+        extensionsPageStore.availableDevices = devicesList;
         setAvailableDevices(devicesList);
 
         const targets =
@@ -380,12 +456,13 @@ export function ExtensionsPage({
           dev: ExtensionDeviceOption,
         ): Promise<{ dev: ExtensionDeviceOption; inv: ExtensionsInventory }> => {
           if (dev.source === "local") {
-            const inv = await fetchExtensions();
+            const inv = await fetchExtensions(undefined, forceRefresh);
             return { dev, inv };
           }
           if (dev.source === "remote-node") {
+            const qs = forceRefresh ? "?refresh=1" : "";
             const inv = await fetchJson<ExtensionsInventory>(
-              `/api/remote-node/peer/${encodeURIComponent(dev.device)}/extensions`,
+              `/api/remote-node/peer/${encodeURIComponent(dev.device)}/extensions${qs}`,
             );
             return { dev, inv };
           }
@@ -427,19 +504,22 @@ export function ExtensionsPage({
           return { dev, inv };
         };
 
-        const settled = await Promise.allSettled(effectiveTargets.map(fetchForDevice));
-        if (loadSeqRef.current !== seq) return;
-
-        const mergedMcp: McpServerEntry[] = [];
-        const mergedSkills: SkillEntry[] = [];
-        let mergedTools: ToolExtensionCapabilities[] = [];
-        const mergedProjects = new Set<string>();
+        // Progressive per-device merge so fast/cached devices render immediately.
+        const resolvedMap = new Map<string, ExtensionsInventory>();
         const failedLabels: string[] = [];
+        let remaining = effectiveTargets.length;
+        setSyncingPeers(effectiveTargets.length > 1 ? effectiveTargets.length : 0);
 
-        settled.forEach((res, idx) => {
-          const dev = effectiveTargets[idx]!;
-          if (res.status === "fulfilled") {
-            const { inv } = res.value;
+        const flush = (isFinal: boolean) => {
+          if (loadSeqRef.current !== seq) return;
+          const mergedMcp: McpServerEntry[] = [];
+          const mergedSkills: SkillEntry[] = [];
+          let mergedTools: ToolExtensionCapabilities[] = [];
+          const mergedProjects = new Set<string>();
+
+          for (const dev of effectiveTargets) {
+            const inv = resolvedMap.get(dev.id);
+            if (!inv) continue;
             if (inv.tools && inv.tools.length > 0) {
               if (mergedTools.length === 0) {
                 mergedTools = inv.tools.map((t) => ({ ...t }));
@@ -465,6 +545,7 @@ export function ExtensionsPage({
               });
             }
             for (const sk of inv.skills ?? []) {
+              if (isBuiltinAgentSkill(sk)) continue;
               mergedSkills.push({
                 ...sk,
                 device: dev.id,
@@ -472,29 +553,49 @@ export function ExtensionsPage({
                 readOnly: dev.source === "local" ? sk.readOnly : true,
               });
             }
-          } else {
-            failedLabels.push(dev.label);
           }
-        });
 
-        setDeviceWarnings(failedLabels);
-        if (failedLabels.length === effectiveTargets.length) {
-          setError(`读取设备扩展失败：${failedLabels.join("、")}`);
-          setData(null);
-        } else {
-          setData({
-            mcpServers: mergedMcp,
-            skills: mergedSkills,
-            tools: mergedTools,
-            authorizedProjects: [...mergedProjects],
-          });
+          setDeviceWarnings([...failedLabels]);
+          if (resolvedMap.size > 0) {
+            const nextInv: ExtensionsInventory = {
+              mcpServers: mergedMcp,
+              skills: mergedSkills,
+              tools: mergedTools,
+              authorizedProjects: [...mergedProjects],
+            };
+            extensionsPageStore.devicesKey = activeKey;
+            extensionsPageStore.data = nextInv;
+            setData(nextInv);
+            setLoading(false);
+          } else if (isFinal) {
+            setError(`读取设备扩展失败：${failedLabels.join("、")}`);
+            setData(null);
+            setLoading(false);
+          }
+          setSyncingPeers(isFinal ? 0 : remaining);
+        };
+
+        for (const dev of effectiveTargets) {
+          fetchForDevice(dev)
+            .then(({ inv }) => {
+              if (loadSeqRef.current !== seq) return;
+              resolvedMap.set(dev.id, inv);
+              remaining -= 1;
+              flush(remaining === 0);
+            })
+            .catch(() => {
+              if (loadSeqRef.current !== seq) return;
+              failedLabels.push(dev.label);
+              remaining -= 1;
+              flush(remaining === 0);
+            });
         }
-        setLoading(false);
       })
       .catch((err: unknown) => {
         if (loadSeqRef.current !== seq) return;
         setError(err instanceof Error ? err.message : "扫描扩展失败");
         setLoading(false);
+        setSyncingPeers(0);
       });
   };
 
@@ -1716,13 +1817,19 @@ export function ExtensionsPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {syncingPeers > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-secondary/50 px-2 py-0.5 text-[11px] text-muted-foreground">
+                <IconRefresh size={11} className="icon-spin text-primary" />
+                <span>同步远端中…</span>
+              </span>
+            ) : null}
             <button
               type="button"
-              disabled={loading}
-              onClick={() => load()}
+              disabled={loading || syncingPeers > 0}
+              onClick={() => load(undefined, true)}
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-card px-3 text-xs text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
             >
-              <IconRefresh size={13} className={loading ? "icon-spin text-primary" : ""} />
+              <IconRefresh size={13} className={loading || syncingPeers > 0 ? "icon-spin text-primary" : ""} />
               <span>刷新</span>
             </button>
             {!effectiveReadOnly && tab === "skills" ? (

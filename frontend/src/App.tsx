@@ -33,6 +33,7 @@ import {
 import { ShellHeader } from "./components/ShellHeader";
 import { DesktopShell } from "./components/DesktopShell";
 import { FilterDropdown } from "./components/FilterDropdown";
+import { GlobalTooltip } from "./components/GlobalTooltip";
 import { CommandPalette } from "./components/CommandPalette";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { UpdateModal } from "./components/UpdatePanel";
@@ -748,6 +749,7 @@ export function App() {
         </DesktopShell>
         {commandPalette}
         {updateModal}
+        <GlobalTooltip />
       </>
     );
   }
@@ -806,6 +808,7 @@ export function App() {
 
       {commandPalette}
       {updateModal}
+      <GlobalTooltip />
     </div>
   );
 }

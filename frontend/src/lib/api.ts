@@ -107,6 +107,7 @@ export function fetchSessions(
     limit?: number;
     offset?: number;
     peerDevice?: string;
+    refresh?: boolean;
   },
   signal?: AbortSignal,
 ): Promise<SessionListResponse> {
@@ -119,6 +120,7 @@ export function fetchSessions(
   if (params.order) sp.set("order", params.order);
   if (params.limit) sp.set("limit", String(params.limit));
   if (params.offset && params.offset > 0) sp.set("offset", String(params.offset));
+  if (params.refresh) sp.set("refresh", "1");
   const base = params.peerDevice
     ? `/api/remote-node/peer/${encodeURIComponent(params.peerDevice)}/sessions`
     : "/api/sessions";
@@ -288,8 +290,13 @@ export function deleteKimiWorkspace(payload: {
   });
 }
 
-export function fetchExtensions(signal?: AbortSignal): Promise<ExtensionsInventory> {
-  return fetchJson<ExtensionsInventory>("/api/extensions", { signal });
+export function fetchExtensions(
+  signal?: AbortSignal,
+  refresh = false,
+): Promise<ExtensionsInventory> {
+  return fetchJson<ExtensionsInventory>(refresh ? "/api/extensions?refresh=1" : "/api/extensions", {
+    signal,
+  });
 }
 
 export function upsertMcpServer(payload: {

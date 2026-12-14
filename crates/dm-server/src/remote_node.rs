@@ -708,20 +708,20 @@ async fn remote_session_preview(
     }
 }
 
-async fn remote_extensions(State(state): State<Arc<RemoteAppState>>) -> Response {
-    let data_dir = state.data_dir.clone();
-    let usage = state.usage.clone();
-    match tokio::task::spawn_blocking(move || {
-        let Some(home) = dirs::home_dir() else {
-            return Err("home_unavailable");
-        };
-        let authorized_projects = crate::extensions::collect_authorized_projects(&usage, &home);
-        let roots = ExtensionRoots {
-            home: home.clone(),
-            data_dir,
-            authorized_projects,
-        };
-        let mut inv = scan_with_roots(&roots);
+fn scan_remote_extensions_value(
+    data_dir: &std::path::Path,
+    usage: &UsageState,
+    force: bool,
+) -> Option<Value> {
+    let home = dirs::home_dir()?;
+    let authorized_projects = crate::extensions::collect_authorized_projects(usage, &home);
+    let roots = ExtensionRoots {
+        home: home.clone(),
+        data_dir: data_dir.to_path_buf(),
+        authorized_projects,
+    };
+    crate::extensions::cache::refresh_local_incremental(data_dir, &roots, true, force, |r| {
+        let mut inv = scan_with_roots(r);
         // Keep both global and project-level configs for read-only remote visibility,
         // normalizing `$HOME` prefixes to `~/` and stripping Windows verbatim prefixes.
         for srv in &mut inv.mcp_servers {
@@ -746,11 +746,42 @@ async fn remote_extensions(State(state): State<Arc<RemoteAppState>>) -> Response
             .into_iter()
             .map(|p| crate::extensions::sanitize_remote_display_path(&home, &p))
             .collect();
-        Ok(inv)
+        inv
+    })
+}
+
+async fn remote_extensions(
+    State(state): State<Arc<RemoteAppState>>,
+    Query(params): Query<RemoteQuotaQuery>,
+) -> Response {
+    let refresh = matches!(
+        params.refresh.as_deref(),
+        Some("1" | "true" | "TRUE" | "yes")
+    );
+    let data_dir = state.data_dir.clone();
+    let usage = state.usage.clone();
+    if !refresh
+        && let Some((cached, stale)) = crate::extensions::cache::read_local_cached(&data_dir, true)
+    {
+        if stale {
+            let bg_dir = data_dir.clone();
+            let bg_usage = usage.clone();
+            let key = format!("remote-ext:{}", bg_dir.display());
+            if let Some(guard) = crate::extensions::cache::try_begin_refresh(key) {
+                tokio::task::spawn_blocking(move || {
+                    let _guard = guard;
+                    let _ = scan_remote_extensions_value(&bg_dir, &bg_usage, false);
+                });
+            }
+        }
+        return Json(cached).into_response();
+    }
+    match tokio::task::spawn_blocking(move || {
+        scan_remote_extensions_value(&data_dir, &usage, refresh)
     })
     .await
     {
-        Ok(Ok(inv)) => Json(inv).into_response(),
+        Ok(Some(payload)) => Json(payload).into_response(),
         _ => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "remote_extensions_failed" })),
@@ -1160,16 +1191,109 @@ pub async fn peer_quota_config_post(
     proxy_peer_request(&state, &device, "/api/remote/quota/config", Some(body)).await
 }
 
+fn parse_refresh_and_strip_query(raw_query: Option<&str>) -> (bool, String) {
+    let Some(raw) = raw_query else {
+        return (false, String::new());
+    };
+    let mut refresh = false;
+    let mut kept: Vec<&str> = Vec::new();
+    for pair in raw.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = pair.split_once('=')
+            && k == "refresh"
+        {
+            if matches!(v, "1" | "true" | "TRUE" | "yes") {
+                refresh = true;
+            }
+            continue;
+        }
+        if pair == "refresh" {
+            refresh = true;
+            continue;
+        }
+        kept.push(pair);
+    }
+    if kept.is_empty() {
+        (refresh, String::new())
+    } else {
+        (refresh, format!("?{}", kept.join("&")))
+    }
+}
+
+fn resolve_enabled_peer(
+    state: &AppState,
+    device: &str,
+) -> Result<(std::path::PathBuf, Option<String>, String), Response> {
+    let data_dir = state.usage.snapshot().data_dir;
+    let app = AppSettings::load_from_dir(&data_dir).unwrap_or_default();
+    let Some(peer) = app
+        .sync
+        .session_peers
+        .iter()
+        .find(|p| p.device == device.trim())
+    else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "peer_not_configured" })),
+        )
+            .into_response());
+    };
+    if !peer.enabled {
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": "peer_disabled" })),
+        )
+            .into_response());
+    }
+    let base = state.remote_node.resolve_peer_base_url(peer);
+    Ok((data_dir, base, peer.token.clone()))
+}
+
 pub async fn peer_sessions_get(
     State(state): State<Arc<AppState>>,
     Path(device): Path<String>,
     request: Request,
 ) -> Response {
-    let qs = request
-        .uri()
-        .query()
-        .map_or_else(String::new, |q| format!("?{q}"));
-    proxy_peer_get(&state, &device, &format!("/api/remote/sessions{qs}")).await
+    let (refresh, clean_qs) = parse_refresh_and_strip_query(request.uri().query());
+    let (data_dir, base, token) = match resolve_enabled_peer(&state, &device) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let remote_path = format!("/api/remote/sessions{clean_qs}");
+    let cache_key = format!("{}|{clean_qs}", device.trim());
+    if !refresh
+        && let Some((cached, stale)) =
+            crate::extensions::cache::read_peer_sessions(&data_dir, &cache_key)
+    {
+        if stale && let Some(base_url) = base {
+            let bg_key = format!("peer-sess:{}:{}", data_dir.display(), cache_key);
+            if let Some(guard) = crate::extensions::cache::try_begin_refresh(bg_key) {
+                let bg_dir = data_dir.clone();
+                let bg_cache_key = cache_key.clone();
+                tokio::spawn(async move {
+                    let _guard = guard;
+                    if let Some(val) =
+                        fetch_peer_json_raw(&base_url, &token, &remote_path, PROXY_TIMEOUT).await
+                    {
+                        crate::extensions::cache::write_peer_sessions(&bg_dir, &bg_cache_key, val);
+                    }
+                });
+            }
+        }
+        return Json(cached).into_response();
+    }
+    if let Some(base_url) = base
+        && let Some(val) = fetch_peer_json_raw(&base_url, &token, &remote_path, PROXY_TIMEOUT).await
+    {
+        crate::extensions::cache::write_peer_sessions(&data_dir, &cache_key, val.clone());
+        return Json(val).into_response();
+    }
+    if let Some((cached, _)) = crate::extensions::cache::read_peer_sessions(&data_dir, &cache_key) {
+        return Json(cached).into_response();
+    }
+    proxy_peer_get(&state, &device, &remote_path).await
 }
 
 pub async fn peer_session_preview_get(
@@ -1192,8 +1316,55 @@ pub async fn peer_session_preview_get(
 pub async fn peer_extensions_get(
     State(state): State<Arc<AppState>>,
     Path(device): Path<String>,
+    request: Request,
 ) -> Response {
-    proxy_peer_get(&state, &device, "/api/remote/extensions").await
+    let (refresh, _) = parse_refresh_and_strip_query(request.uri().query());
+    let (data_dir, base, token) = match resolve_enabled_peer(&state, &device) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let dev_key = device.trim().to_owned();
+    let remote_path = if refresh {
+        "/api/remote/extensions?refresh=1"
+    } else {
+        "/api/remote/extensions"
+    };
+    if !refresh
+        && let Some((cached, stale)) =
+            crate::extensions::cache::read_peer_extensions(&data_dir, &dev_key)
+    {
+        if stale && let Some(base_url) = base {
+            let bg_key = format!("peer-ext:{}:{}", data_dir.display(), dev_key);
+            if let Some(guard) = crate::extensions::cache::try_begin_refresh(bg_key) {
+                let bg_dir = data_dir.clone();
+                let bg_dev = dev_key.clone();
+                tokio::spawn(async move {
+                    let _guard = guard;
+                    if let Some(val) = fetch_peer_json_raw(
+                        &base_url,
+                        &token,
+                        "/api/remote/extensions",
+                        PROXY_TIMEOUT,
+                    )
+                    .await
+                    {
+                        crate::extensions::cache::write_peer_extensions(&bg_dir, &bg_dev, val);
+                    }
+                });
+            }
+        }
+        return Json(cached).into_response();
+    }
+    if let Some(base_url) = base
+        && let Some(val) = fetch_peer_json_raw(&base_url, &token, remote_path, PROXY_TIMEOUT).await
+    {
+        crate::extensions::cache::write_peer_extensions(&data_dir, &dev_key, val.clone());
+        return Json(val).into_response();
+    }
+    if let Some((cached, _)) = crate::extensions::cache::read_peer_extensions(&data_dir, &dev_key) {
+        return Json(cached).into_response();
+    }
+    proxy_peer_get(&state, &device, remote_path).await
 }
 
 pub async fn peer_quota_get(
@@ -1733,6 +1904,108 @@ impl RemoteNodeService {
         any_changed
     }
 
+    async fn warm_extensions_and_sessions_caches(self: Arc<Self>) {
+        let data_dir = self.data_dir.clone();
+        let usage = self.usage.clone();
+        // 1. Warm local extensions cache incrementally (skips parsing if mtime fingerprint matches).
+        if let Some(guard) =
+            crate::extensions::cache::try_begin_refresh(format!("local-ext:{}", data_dir.display()))
+        {
+            let bg_dir = data_dir.clone();
+            let bg_usage = usage.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _guard = guard;
+                if let Some(home) = dirs::home_dir() {
+                    let authorized_projects =
+                        crate::extensions::collect_authorized_projects(&bg_usage, &home);
+                    let roots = ExtensionRoots {
+                        home,
+                        data_dir: bg_dir.clone(),
+                        authorized_projects,
+                    };
+                    let _ = crate::extensions::cache::refresh_local_incremental(
+                        &bg_dir,
+                        &roots,
+                        false,
+                        false,
+                        scan_with_roots,
+                    );
+                }
+            })
+            .await;
+        }
+        // 2. Warm enabled peers' extensions & default sessions caches in parallel.
+        let app = AppSettings::load_from_dir(&data_dir).unwrap_or_default();
+        let peers: Vec<_> = app
+            .sync
+            .session_peers
+            .into_iter()
+            .filter(|p| p.enabled)
+            .collect();
+        if peers.is_empty() {
+            return;
+        }
+        let default_sess_qs = "?sortBy=updatedAt&order=desc&limit=2000";
+        let default_sess_path = format!("/api/remote/sessions{default_sess_qs}");
+        let quota_warm_svc = Arc::clone(&self);
+        let quota_warm = async move {
+            let fetched = quota_warm_svc.fetch_peer_quotas(false).await;
+            if !fetched.is_empty() {
+                quota_warm_svc.quota.store_remote_peers(&fetched);
+            }
+        };
+        let peers_warm = futures_util::future::join_all(peers.into_iter().map(|peer| {
+            let svc = Arc::clone(&self);
+            let dir = data_dir.clone();
+            let sess_path = default_sess_path.clone();
+            async move {
+                let Some(base) = svc.resolve_peer_base_url(&peer) else {
+                    return;
+                };
+                let ext_fut = async {
+                    if let Some(guard) = crate::extensions::cache::try_begin_refresh(format!(
+                        "peer-ext:{}:{}",
+                        dir.display(),
+                        peer.device
+                    )) {
+                        let _guard = guard;
+                        if let Some(val) = fetch_peer_json_raw(
+                            &base,
+                            &peer.token,
+                            "/api/remote/extensions",
+                            PROXY_TIMEOUT,
+                        )
+                        .await
+                        {
+                            crate::extensions::cache::write_peer_extensions(
+                                &dir,
+                                &peer.device,
+                                val,
+                            );
+                        }
+                    }
+                };
+                let sess_fut = async {
+                    let cache_key = format!("{}|{default_sess_qs}", peer.device);
+                    if let Some(guard) = crate::extensions::cache::try_begin_refresh(format!(
+                        "peer-sess:{}:{}",
+                        dir.display(),
+                        cache_key
+                    )) {
+                        let _guard = guard;
+                        if let Some(val) =
+                            fetch_peer_json_raw(&base, &peer.token, &sess_path, PROXY_TIMEOUT).await
+                        {
+                            crate::extensions::cache::write_peer_sessions(&dir, &cache_key, val);
+                        }
+                    }
+                };
+                tokio::join!(ext_fut, sess_fut);
+            }
+        }));
+        tokio::join!(quota_warm, peers_warm);
+    }
+
     pub(crate) async fn run_summary_sync(self: Arc<Self>) {
         // Give SSH tunnels a brief moment to establish on startup.
         tokio::select! {
@@ -1741,6 +2014,8 @@ impl RemoteNodeService {
             () = self.summary_wake.notified() => {},
         }
         self.sync_all_peer_summaries().await;
+        // Kick off non-blocking startup warm-up for local & peer extensions/sessions caches.
+        tokio::spawn(Arc::clone(&self).warm_extensions_and_sessions_caches());
 
         // If any tunnel peer was still connecting on cold boot, retry once shortly after.
         let has_unreachable_tunnel = {

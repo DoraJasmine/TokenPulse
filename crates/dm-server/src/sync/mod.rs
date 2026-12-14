@@ -314,9 +314,8 @@ fn device_id(path: &Path) -> Result<String> {
 
 /// Build a full read-only usage summary for `RemoteNode` (`GET /api/remote/summary`).
 pub(crate) fn build_remote_summary(usage: &UsageState, data_dir: &Path) -> Result<Summary> {
-    let mut settings = AppSettings::load_from_dir(data_dir)
-        .unwrap_or_default()
-        .sync;
+    let app = AppSettings::load_from_dir(data_dir).unwrap_or_default();
+    let mut settings = app.sync;
     if settings.device_name.trim().is_empty() {
         let fallback = std::env::var("HOSTNAME")
             .or_else(|_| std::env::var("COMPUTERNAME"))
@@ -335,7 +334,10 @@ pub(crate) fn build_remote_summary(usage: &UsageState, data_dir: &Path) -> Resul
         "auto".clone_into(&mut settings.privacy.workspace_mode);
     }
     if settings.privacy.workspace_mode == "auto" {
-        settings.workspace_secret.clear();
+        let token = settings.session_node.token.trim();
+        if !token.is_empty() {
+            settings.workspace_secret = token.to_owned();
+        }
     }
     let id = device_id(data_dir)?;
     let salt = persistent_random(data_dir, SALT_FILE, false)?;
@@ -632,6 +634,7 @@ pub(super) struct PeerView {
     summaries: Arc<[Summary]>,
     device: Option<String>,
     secret: String,
+    peer_secrets: std::collections::HashMap<String, String>,
     hidden: Vec<String>,
     generation: u64,
 }
@@ -646,13 +649,28 @@ impl PeerView {
         let settings = AppSettings::load_from_dir(data_dir)
             .unwrap_or_default()
             .sync;
+        let peer_secrets = settings
+            .session_peers
+            .iter()
+            .filter(|p| !p.token.trim().is_empty())
+            .map(|p| (p.device.clone(), p.token.trim().to_owned()))
+            .collect();
         Self {
             summaries: cache.snapshot(&settings),
             device: device.map(str::to_owned),
             secret: settings.workspace_secret,
+            peer_secrets,
             hidden,
             generation: cache.generation(),
         }
+    }
+
+    fn secret_for(&self, peer: &Summary) -> &str {
+        self.peer_secrets
+            .get(&peer.device)
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.secret.as_str())
     }
 
     pub(super) fn devices(&self) -> Vec<Value> {
@@ -724,7 +742,7 @@ impl PeerView {
             if peer.has_uncovered_daily_in_window(&filter) {
                 complete = false;
             }
-            for row in peer.timed_rows(&filter, &self.secret) {
+            for row in peer.timed_rows(&filter, self.secret_for(peer)) {
                 if let Some(sid) = row.record.session.as_deref().filter(|s| !s.is_empty()) {
                     seen.entry(row.record.tool)
                         .or_default()
@@ -751,7 +769,7 @@ impl PeerView {
             if filter.empty {
                 continue;
             }
-            for mut row in peer.timed_rows(&filter, &self.secret) {
+            for mut row in peer.timed_rows(&filter, self.secret_for(peer)) {
                 row.record.metadata.device = Some(peer.device.clone());
                 let quote = quote(&mut pricer, &row);
                 let total_tokens = row.record.tokens.total();
@@ -788,7 +806,8 @@ impl PeerView {
             if want_timed && peer.has_uncovered_daily_in_window(&filter) {
                 uncovered_in_window = true;
             }
-            for row in peer.rows(&filter, &self.secret) {
+            let secret = self.secret_for(peer);
+            for row in peer.rows(&filter, secret) {
                 let tok = row.record.tokens.total();
                 peer_total_tokens = peer_total_tokens.saturating_add(tok);
                 if !row.from_detail {
@@ -802,7 +821,7 @@ impl PeerView {
                     row.speed,
                 );
             }
-            for mut row in peer.workspace_rows(&filter, &self.secret) {
+            for mut row in peer.workspace_rows(&filter, secret) {
                 has_unknown_cost |= row.unknown_cost;
                 if row.record.metadata.device.is_none() {
                     row.record.metadata.device = Some(peer.device.clone());
@@ -814,7 +833,7 @@ impl PeerView {
                 );
             }
             if let Some(points) = timed.as_deref_mut() {
-                for row in peer.timed_rows(&filter, &self.secret) {
+                for row in peer.timed_rows(&filter, secret) {
                     let tokens = row.record.tokens.total();
                     peer_timed_tokens = peer_timed_tokens.saturating_add(tokens);
                     let cost_cny = quote(&mut pricer, &row).cost_cny;
