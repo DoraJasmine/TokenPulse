@@ -123,6 +123,11 @@ pub(super) fn resume(
                 tokens,
             );
             identity::apply(&mut record, text(source, "provider"));
+            record.metadata.reasoning_effort = text(source, "effort")
+                .or_else(|| text(source, "reasoningEffort"))
+                .or_else(|| text(data, "effort"))
+                .or_else(|| text(data, "reasoningEffort"))
+                .and_then(dm_core::normalize_reasoning_effort);
             record.metadata.latency_ms = latency;
             record.metadata.latency_approx = latency.is_some();
             record.metadata.duration_ms = latency;

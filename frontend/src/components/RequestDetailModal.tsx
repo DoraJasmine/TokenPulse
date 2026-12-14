@@ -7,7 +7,10 @@ import {
   fmtLatency,
   fmtMoney,
   fmtPct,
+  fmtSpeed,
   fmtTokensCompact,
+  MAX_PLAUSIBLE_SPEED,
+  resolveReasoningEffort,
   TOKEN_TYPE_COLORS,
 } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
@@ -35,6 +38,7 @@ const STANDARD_RECORD_KEYS = new Set([
   "totalTokens",
   "device",
   "modelProvider",
+  "reasoningEffort",
   "latencyMs",
   "firstTokenMs",
   "durationMs",
@@ -78,6 +82,19 @@ export function RequestDetailModal({
   const cacheRate = computeCacheHitRate(record);
   const isLocalDevice = !record.device || record.device === "local";
   const resolvedDevice = deviceLabel || (isLocalDevice ? "本机" : record.device!);
+  const effort = resolveReasoningEffort(record.reasoningEffort, record.model);
+  const durSec =
+    record.durationMs != null && record.durationMs > 0
+      ? record.durationMs / 1000
+      : record.latencyMs != null && record.latencyMs > 0
+        ? (record.firstTokenMs != null &&
+          record.firstTokenMs > 0 &&
+          record.latencyMs > record.firstTokenMs
+            ? record.latencyMs - record.firstTokenMs
+            : record.latencyMs) / 1000
+        : null;
+  const rawSpeed = record.output > 0 && durSec != null && durSec > 0 ? record.output / durSec : null;
+  const speed = rawSpeed != null && rawSpeed <= MAX_PLAUSIBLE_SPEED ? rawSpeed : null;
 
   return (
     <div
@@ -108,11 +125,19 @@ export function RequestDetailModal({
               <span className="text-xs text-muted-foreground">·</span>
               <span className="text-xs text-muted-foreground num">{fmtFullTime(record.time)}</span>
             </div>
-            <div className="mt-1.5 flex items-center gap-2">
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
               <ModelMark model={record.model} label={record.modelDisplay} size={16} />
               <h3 className="truncate text-base font-semibold text-foreground">
                 {record.modelDisplay || record.model}
               </h3>
+              {effort ? (
+                <span
+                  title={`思考强度：${effort.label}`}
+                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] leading-none font-medium ${effort.badgeClass}`}
+                >
+                  {effort.shortLabel}
+                </span>
+              ) : null}
             </div>
             {record.modelResolved && record.modelResolved !== record.modelDisplay ? (
               <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
@@ -199,6 +224,19 @@ export function RequestDetailModal({
             </span>
           </dd>
 
+          {effort ? (
+            <>
+              <dt className="text-muted-foreground">思考强度</dt>
+              <dd className="text-foreground">
+                <span
+                  className={`inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium ${effort.badgeClass}`}
+                >
+                  {effort.label}
+                </span>
+              </dd>
+            </>
+          ) : null}
+
           <dt className="text-muted-foreground">响应延迟</dt>
           <dd className="num text-foreground">
             {fmtLatency(record.latencyMs, record.latencyApprox)}
@@ -209,9 +247,16 @@ export function RequestDetailModal({
             ) : null}
           </dd>
 
+          {speed != null ? (
+            <>
+              <dt className="text-muted-foreground">输出速度</dt>
+              <dd className="num text-foreground">{fmtSpeed(speed, { decimals: 1 })}</dd>
+            </>
+          ) : null}
+
           {record.durationMs ? (
             <>
-              <dt className="text-muted-foreground">总耗时</dt>
+              <dt className="text-muted-foreground">生成耗时</dt>
               <dd className="num text-foreground">{fmtLatency(record.durationMs)}</dd>
             </>
           ) : null}

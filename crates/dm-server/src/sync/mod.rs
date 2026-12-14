@@ -795,14 +795,23 @@ impl PeerView {
                     aggregate_only_tokens = aggregate_only_tokens.saturating_add(tok);
                 }
                 has_unknown_cost |= row.unknown_cost;
-                usage.add_record(&row.record, &quote(&mut pricer, &row), false);
+                usage.add_record_with_speed(
+                    &row.record,
+                    &quote(&mut pricer, &row),
+                    false,
+                    row.speed,
+                );
             }
             for mut row in peer.workspace_rows(&filter, &self.secret) {
                 has_unknown_cost |= row.unknown_cost;
                 if row.record.metadata.device.is_none() {
                     row.record.metadata.device = Some(peer.device.clone());
                 }
-                usage.add_workspace_record(&row.record, &quote(&mut pricer, &row));
+                usage.add_workspace_record_with_speed(
+                    &row.record,
+                    &quote(&mut pricer, &row),
+                    row.speed,
+                );
             }
             if let Some(points) = timed.as_deref_mut() {
                 for row in peer.timed_rows(&filter, &self.secret) {

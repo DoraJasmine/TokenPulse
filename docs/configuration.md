@@ -85,10 +85,8 @@ TokenPulse 的配置分为三类：**自身配置目录**（默认 `~/.tokenpuls
 | `PI_CODING_AGENT_DIR` / `DORAMONITOR_REWRITE_OMP_HOME` | Oh My Pi | `~/.omp/agent`（回退 `~/.pi/agent`） |
 | `CURSOR_HOME` / `GROK_HOME` | Grok Build (Cursor) | `%APPDATA%\Cursor` / `~/.grok` |
 
-## 4. Kimi Code `config.toml` 代管机制
+## 4. `models.dev` 参考价目目录
 
-在「设置 → Kimi 与 CC Switch」（`/settings?section=integrations`）可直接管理 `~/.kimi-code/config.toml`：
+在「设置 → 模型定价」（`/settings?section=prices`）内置 `models.dev` 价格目录检索：
 
-- **非破坏式编辑**：只更新 `[providers.*]`、`[models.*]`、`default_model`、`default_provider` 与 `[secondary_model]`，其余无关段原样保留；写入前自动备份并原子落盘。
-- **掩码与清零**：接口永远返回 `hasApiKey` 布尔而非明文 `api_key`；编辑 Provider 时留空密码框保留原 Key，勾选「清除已有 API Key」才会移除。
-- **三级回退目录**：支持在线 → 本地缓存 → 内置快照的 `models.dev` 目录一键导入服务商与模型列表，并可直接导入参考价目。
+- **三级回退目录**：支持在线刷新 → 本地缓存 → 内置快照的 `models.dev` 价目表，可按模型或提供商检索美元参考价并一键导入自定义价格覆盖表。

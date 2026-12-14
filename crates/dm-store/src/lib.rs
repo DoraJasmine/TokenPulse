@@ -160,6 +160,70 @@ GROUP BY
   CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END,
   CASE WHEN credits > 0 THEN 1 ELSE 0 END;";
 
+macro_rules! effective_gen_ms_sql {
+    () => {
+        "CASE \
+           WHEN duration_ms > 0 THEN duration_ms \
+           WHEN latency_ms > 0 AND first_token_ms > 0 AND latency_ms > first_token_ms THEN latency_ms - first_token_ms \
+           WHEN latency_ms > 0 THEN latency_ms \
+           ELSE NULL \
+         END"
+    };
+}
+
+macro_rules! speed_output_sum_sql {
+    () => {
+        concat!(
+            "COALESCE(SUM(CASE WHEN o > 0 AND (",
+            effective_gen_ms_sql!(),
+            ") > 0 AND o <= (",
+            effective_gen_ms_sql!(),
+            ") * 10 THEN o ELSE 0 END), 0)"
+        )
+    };
+}
+
+macro_rules! speed_duration_sum_sql {
+    () => {
+        concat!(
+            "COALESCE(SUM(CASE WHEN o > 0 AND (",
+            effective_gen_ms_sql!(),
+            ") > 0 AND o <= (",
+            effective_gen_ms_sql!(),
+            ") * 10 THEN (",
+            effective_gen_ms_sql!(),
+            ") ELSE 0 END), 0)"
+        )
+    };
+}
+
+const SPEED_AND_EFFORT_V9: &str = concat!(
+    "ALTER TABLE usage_records ADD COLUMN reasoning_effort TEXT;
+     ALTER TABLE usage_daily_rollups ADD COLUMN speed_output INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE usage_daily_rollups ADD COLUMN speed_duration_ms INTEGER NOT NULL DEFAULT 0;
+     DELETE FROM usage_daily_rollups;
+     INSERT INTO usage_daily_rollups (
+       device, day, tool, min_time, max_time, workspace_key, workspace_name,
+       model, model_display, model_resolved, rate_key, has_credits, anomaly_row_id,
+       req, i, o, cr, cc, cs, cl, credits, speed_output, speed_duration_ms
+     )
+     SELECT
+       COALESCE(device, 'local'), day, tool, MIN(time), MAX(time), workspace_key, workspace_name,
+       model, model_display, model_resolved, rate_key,
+       CASE WHEN credits > 0 THEN 1 ELSE 0 END,
+       COALESCE(CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END, 0),
+       SUM(req), SUM(i), SUM(o), SUM(cr), SUM(cc), SUM(cs), SUM(cl), COALESCE(SUM(credits), 0.0), ",
+    speed_output_sum_sql!(),
+    ", ",
+    speed_duration_sum_sql!(),
+    " FROM usage_records
+      GROUP BY
+        COALESCE(device, 'local'), tool, day, model, model_display, model_resolved,
+        workspace_key, workspace_name, rate_key,
+        CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END,
+        CASE WHEN credits > 0 THEN 1 ELSE 0 END;"
+);
+
 const MIGRATIONS: &[&str] = &[
     SCHEMA_V1,
     COLLECTOR_CACHE_V2,
@@ -169,6 +233,7 @@ const MIGRATIONS: &[&str] = &[
     USAGE_GROUP_V6,
     ROLLUPS_V7,
     delta::MIGRATION,
+    SPEED_AND_EFFORT_V9,
 ];
 
 const READER_POOL_CAPACITY: usize = 8;
@@ -181,11 +246,17 @@ pub struct Writer {
 
 /// A handle to a database backed by a small pool of read-only SQLite connections.
 #[derive(Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "cached read-only SQLite schema capability flags"
+)]
 pub struct Reader {
     path: PathBuf,
     has_credits: bool,
     has_device: bool,
     has_rollups: bool,
+    has_rollup_speed: bool,
+    has_timing: bool,
     pool: Arc<Mutex<Vec<Connection>>>,
 }
 
@@ -267,6 +338,8 @@ impl Writer {
             has_credits: true,
             has_device: true,
             has_rollups: true,
+            has_rollup_speed: true,
+            has_timing: true,
             pool: Arc::new(Mutex::new(Vec::new())),
         };
         let mut connection = Connection::open(&reader.path)?;
@@ -399,7 +472,7 @@ fn sync_usage(transaction: &Transaction<'_>, tool: &str, rows: &[UsageRow]) -> R
     static UPSERT: LazyLock<String> = LazyLock::new(|| {
         let fields = concat!(
             "time,day,workspace_key,workspace_name,model,model_display,model_resolved,rate_key,",
-            "i,o,cr,cc,cs,cl,req,session,native_id,device,model_provider,latency_ms,",
+            "i,o,cr,cc,cs,cl,req,session,native_id,device,model_provider,reasoning_effort,latency_ms,",
             "first_token_ms,duration_ms,ttft_approx,credits,est_req,cost_estimated,latency_approx",
             ",session_scope,session_id",
         );
@@ -457,6 +530,7 @@ fn sync_usage(transaction: &Transaction<'_>, tool: &str, rows: &[UsageRow]) -> R
             record.native_id,
             device,
             metadata.model_provider,
+            metadata.reasoning_effort,
             metadata.latency_ms,
             metadata.first_token_ms,
             metadata.duration_ms,
@@ -535,26 +609,29 @@ fn refresh_rollups(
     let mut delete = transaction.prepare_cached(
         "DELETE FROM usage_daily_rollups WHERE tool = ?1 AND device = ?2 AND day = ?3",
     )?;
-    let mut insert = transaction.prepare_cached(
+    let mut insert = transaction.prepare_cached(concat!(
         "INSERT INTO usage_daily_rollups (
            device, day, tool, min_time, max_time, workspace_key, workspace_name,
            model, model_display, model_resolved, rate_key, has_credits, anomaly_row_id,
-           req, i, o, cr, cc, cs, cl, credits
+           req, i, o, cr, cc, cs, cl, credits, speed_output, speed_duration_ms
          )
          SELECT
            COALESCE(device, 'local'), day, tool, MIN(time), MAX(time), workspace_key, workspace_name,
            model, model_display, model_resolved, rate_key,
            CASE WHEN credits > 0 THEN 1 ELSE 0 END,
            COALESCE(CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END, 0),
-           SUM(req), SUM(i), SUM(o), SUM(cr), SUM(cc), SUM(cs), SUM(cl), COALESCE(SUM(credits), 0.0)
-         FROM usage_records
-         WHERE tool = ?1 AND COALESCE(device, 'local') = ?2 AND day = ?3
-         GROUP BY
-           COALESCE(device, 'local'), tool, day, model, model_display, model_resolved,
-           workspace_key, workspace_name, rate_key,
-           CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END,
-           CASE WHEN credits > 0 THEN 1 ELSE 0 END",
-    )?;
+           SUM(req), SUM(i), SUM(o), SUM(cr), SUM(cc), SUM(cs), SUM(cl), COALESCE(SUM(credits), 0.0), ",
+        speed_output_sum_sql!(),
+        ", ",
+        speed_duration_sum_sql!(),
+        " FROM usage_records
+          WHERE tool = ?1 AND COALESCE(device, 'local') = ?2 AND day = ?3
+          GROUP BY
+            COALESCE(device, 'local'), tool, day, model, model_display, model_resolved,
+            workspace_key, workspace_name, rate_key,
+            CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END,
+            CASE WHEN credits > 0 THEN 1 ELSE 0 END"
+    ))?;
     for (device, day) in dirty_days {
         delete.execute(params![tool, device, day])?;
         insert.execute(params![tool, device, day])?;
@@ -632,6 +709,8 @@ impl Reader {
             has_credits: false,
             has_device: false,
             has_rollups: false,
+            has_rollup_speed: false,
+            has_timing: false,
             pool: Arc::new(Mutex::new(Vec::new())),
         };
         let connection = reader.connection()?;
@@ -649,6 +728,8 @@ impl Reader {
         reader.has_credits = has_credits(&connection)?;
         reader.has_device = has_device(&connection)?;
         reader.has_rollups = connection.table_exists(None, "usage_daily_rollups")?;
+        reader.has_rollup_speed = reader.has_rollups && has_rollup_speed(&connection)?;
+        reader.has_timing = has_timing(&connection)?;
         drop(connection);
         Ok(reader)
     }
@@ -664,12 +745,15 @@ impl Reader {
             has_credits: false,
             has_device: false,
             has_rollups: false,
+            has_rollup_speed: false,
+            has_timing: false,
             pool: Arc::new(Mutex::new(Vec::new())),
         };
         let connection = reader.connection()?;
         connection.prepare("SELECT tool, time, day, i, o, cr, cc FROM usage_records LIMIT 0")?;
         reader.has_credits = has_credits(&connection)?;
         reader.has_device = has_device(&connection)?;
+        reader.has_timing = has_timing(&connection)?;
         drop(connection);
         Ok(reader)
     }
@@ -740,11 +824,16 @@ impl Reader {
         usage: &mut Usage,
     ) -> Result<()> {
         let (day_clause, day_values) = filter.sql_without_time("model_resolved");
+        let speed_cols = if self.has_rollup_speed {
+            "speed_output, speed_duration_ms"
+        } else {
+            "0, 0"
+        };
         if filter.from.is_none() && filter.to.is_none() {
             let mut select = snapshot.prepare(&format!(
                 "SELECT tool, min_time, day, model, model_display, model_resolved, workspace_key,
                         workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, credits,
-                        device
+                        device, {speed_cols}
                  FROM usage_daily_rollups {day_clause}
                  ORDER BY tool, day, model, model_display, model_resolved, workspace_key,
                           workspace_name, rate_key, anomaly_row_id, has_credits"
@@ -754,7 +843,8 @@ impl Reader {
                 let mut record = record(row)?;
                 record.metadata.credits = row.get(18)?;
                 record.metadata.device = row.get(19)?;
-                usage.add_record(&record, &pricer.quote(&record), true);
+                let speed = read_speed_pair(row, 20, 21)?;
+                usage.add_record_with_speed(&record, &pricer.quote(&record), true, speed);
             }
             return Ok(());
         }
@@ -806,7 +896,7 @@ impl Reader {
             let mut select = snapshot.prepare(&format!(
                 "SELECT tool, min_time, day, model, model_display, model_resolved, workspace_key,
                         workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, credits,
-                        device
+                        device, {speed_cols}
                  FROM usage_daily_rollups {clause}
                  ORDER BY tool, day, model, model_display, model_resolved, workspace_key,
                           workspace_name, rate_key, anomaly_row_id, has_credits"
@@ -816,7 +906,8 @@ impl Reader {
                 let mut record = record(row)?;
                 record.metadata.credits = row.get(18)?;
                 record.metadata.device = row.get(19)?;
-                usage.add_record(&record, &pricer.quote(&record), true);
+                let speed = read_speed_pair(row, 20, 21)?;
+                usage.add_record_with_speed(&record, &pricer.quote(&record), true, speed);
             }
         }
         if !partial_days.is_empty() {
@@ -852,10 +943,16 @@ impl Reader {
         } else {
             ("'local'", base_group.to_owned())
         };
+        let (speed_out_expr, speed_dur_expr) = if self.has_timing {
+            (speed_output_sum_sql!(), speed_duration_sum_sql!())
+        } else {
+            ("0", "0")
+        };
         let mut select = snapshot.prepare(&format!(
             "SELECT tool, MIN(time), day, model, model_display, model_resolved, workspace_key,
                     workspace_name, NULL, NULL, SUM(i), SUM(o), SUM(cr), SUM(cc),
-                    SUM(cs), SUM(cl), SUM(req), rate_key, {credits}, {device_expr}
+                    SUM(cs), SUM(cl), SUM(req), rate_key, {credits}, {device_expr},
+                    {speed_out_expr}, {speed_dur_expr}
              FROM usage_records {clause}
              GROUP BY {group}
              ORDER BY {group}"
@@ -865,7 +962,8 @@ impl Reader {
             let mut record = record(row)?;
             record.metadata.credits = row.get(18)?;
             record.metadata.device = row.get(19)?;
-            usage.add_record(&record, &pricer.quote(&record), true);
+            let speed = read_speed_pair(row, 20, 21)?;
+            usage.add_record_with_speed(&record, &pricer.quote(&record), true, speed);
         }
         Ok(())
     }
@@ -1230,6 +1328,32 @@ fn has_device(connection: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
+fn has_rollup_speed(connection: &Connection) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_daily_rollups') WHERE name = 'speed_output')",
+        [],
+        |row| row.get(0),
+    )
+}
+
+fn has_timing(connection: &Connection) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_records') WHERE name = 'duration_ms')",
+        [],
+        |row| row.get(0),
+    )
+}
+
+fn read_speed_pair(
+    row: &Row<'_>,
+    out_idx: usize,
+    dur_idx: usize,
+) -> rusqlite::Result<Option<(i64, i64)>> {
+    let out: i64 = row.get(out_idx)?;
+    let dur: i64 = row.get(dur_idx)?;
+    Ok((out > 0 && dur > 0).then_some((out, dur)))
+}
+
 fn columns(connection: &Connection) -> Result<String> {
     let names: Vec<String> = connection
         .prepare("SELECT name FROM pragma_table_info('usage_records')")?
@@ -1272,6 +1396,8 @@ fn columns(connection: &Connection) -> Result<String> {
     });
     projection.push_str(", ");
     projection.push_str(optional("extra", "NULL"));
+    projection.push_str(", ");
+    projection.push_str(optional("reasoning_effort", "NULL"));
     Ok(projection)
 }
 
@@ -1284,6 +1410,7 @@ fn read_metadata(row: &Row<'_>) -> rusqlite::Result<RecordMetadata> {
     Ok(RecordMetadata {
         device: row.get(18)?,
         model_provider: row.get(19)?,
+        reasoning_effort: row.get(29)?,
         latency_ms: row.get(20)?,
         first_token_ms: row.get(21)?,
         duration_ms: row.get(22)?,
@@ -1478,9 +1605,27 @@ pub struct Totals {
     pub cost_cny: f64,
     pub cost: f64,
     pub cache_saved_cny: f64,
+    #[serde(skip)]
+    pub speed_output: i64,
+    #[serde(skip)]
+    pub speed_duration_ms: i64,
 }
 
 impl Totals {
+    /// Weighted average output speed (`tokens / sec`) over requests with valid generation timing.
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "token and duration totals fit comfortably in IEEE 754 precision for speed display"
+    )]
+    pub fn avg_speed_tok_s(&self) -> Option<f64> {
+        if self.speed_output <= 0 || self.speed_duration_ms <= 0 {
+            return None;
+        }
+        let speed = (self.speed_output as f64) / (self.speed_duration_ms as f64 / 1000.0);
+        (speed.is_finite() && speed > 0.0).then_some(speed)
+    }
+
     /// Fraction of prompt input served from cache (`cache_read / total_input`).
     #[must_use]
     #[expect(
@@ -1500,7 +1645,7 @@ impl Totals {
         }
     }
 
-    fn add(&mut self, record: &Record, quote: &Quote) {
+    fn add(&mut self, record: &Record, quote: &Quote, speed: Option<(i64, i64)>) {
         self.requests = self.requests.saturating_add(record.requests);
         self.total_tokens = self.total_tokens.saturating_add(record.tokens.total());
         self.credits += record.metadata.credits;
@@ -1520,6 +1665,13 @@ impl Totals {
         self.cost_cny += quote.cost_cny;
         self.cost = self.cost_cny;
         self.cache_saved_cny += quote.cache_saved_cny;
+        if let Some((out, dur_ms)) = speed
+            && out > 0
+            && dur_ms > 0
+        {
+            self.speed_output = self.speed_output.saturating_add(out);
+            self.speed_duration_ms = self.speed_duration_ms.saturating_add(dur_ms);
+        }
     }
 }
 
@@ -1538,21 +1690,38 @@ pub struct Usage {
 }
 
 impl Usage {
-    /// Fold a priced record, including a summary bucket represented as a record.
+    /// Fold a priced single record (deriving speed contribution from its own timing metadata).
     pub fn add_record(&mut self, record: &Record, quote: &Quote, include_workspace: bool) {
-        self.totals.add(record, quote);
+        let speed = dm_core::speed_contribution(
+            record.tokens.output,
+            record.metadata.duration_ms,
+            record.metadata.latency_ms,
+            record.metadata.first_token_ms,
+        );
+        self.add_record_with_speed(record, quote, include_workspace, speed);
+    }
+
+    /// Fold a priced record or pre-aggregated bucket with explicit `(speed_output, speed_duration_ms)`.
+    pub fn add_record_with_speed(
+        &mut self,
+        record: &Record,
+        quote: &Quote,
+        include_workspace: bool,
+        speed: Option<(i64, i64)>,
+    ) {
+        self.totals.add(record, quote, speed);
         self.daily
             .entry(record.day.clone())
             .or_default()
-            .add(record, quote);
+            .add(record, quote, speed);
         self.tools
             .entry(record.tool)
             .or_default()
-            .add(record, quote);
+            .add(record, quote, speed);
         self.models
             .entry(record.model_resolved.clone())
             .or_default()
-            .add(record, quote);
+            .add(record, quote, speed);
         let meta = self
             .model_meta
             .entry(record.model_resolved.clone())
@@ -1572,17 +1741,33 @@ impl Usage {
         model_cell.0 = model_cell.0.saturating_add(tokens_total);
         model_cell.1 += quote.cost_cny;
         if include_workspace {
-            self.add_workspace_record(record, quote);
+            self.add_workspace_record_with_speed(record, quote, speed);
         }
     }
 
     /// Fold a workspace-only bucket without duplicating the overall usage totals.
     pub fn add_workspace_record(&mut self, record: &Record, quote: &Quote) {
+        let speed = dm_core::speed_contribution(
+            record.tokens.output,
+            record.metadata.duration_ms,
+            record.metadata.latency_ms,
+            record.metadata.first_token_ms,
+        );
+        self.add_workspace_record_with_speed(record, quote, speed);
+    }
+
+    /// Fold a workspace-only bucket with explicit `(speed_output, speed_duration_ms)`.
+    pub fn add_workspace_record_with_speed(
+        &mut self,
+        record: &Record,
+        quote: &Quote,
+        speed: Option<(i64, i64)>,
+    ) {
         self.workspaces
             .entry(record.workspace_key.clone())
             .or_insert_with(|| (record.workspace_name.clone(), Totals::default()))
             .1
-            .add(record, quote);
+            .add(record, quote, speed);
         let device = record
             .metadata
             .device

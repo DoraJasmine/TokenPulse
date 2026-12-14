@@ -11,6 +11,7 @@ import {
   fmtInt,
   fmtMoney,
   fmtPct,
+  fmtSpeed,
   fmtTokensCompact,
 } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
@@ -113,7 +114,7 @@ export function ModelDetailModal({
           </button>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
           <MiniStat label="预估费用" value={fmtMoney(totals.costCny, currency, fxRate)} />
           <MiniStat
             label="缓存节省"
@@ -125,6 +126,7 @@ export function ModelDetailModal({
             label="请求 / 命中"
             value={`${fmtInt(totals.requests)} · ${fmtPct(computeCacheHitRate(totals))}`}
           />
+          <MiniStat label="平均速度" value={fmtSpeed(totals.avgSpeed ?? model.avgSpeed)} />
         </div>
 
         <div className="mt-4">

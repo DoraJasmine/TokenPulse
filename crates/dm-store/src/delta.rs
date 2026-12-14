@@ -562,7 +562,7 @@ fn update_owned_row_if_changed(
     static DIFF_UPDATE_SQL: LazyLock<String> = LazyLock::new(|| {
         let fields = concat!(
             "time,day,workspace_key,workspace_name,model,model_display,model_resolved,rate_key,",
-            "i,o,cr,cc,cs,cl,req,session,native_id,device,model_provider,latency_ms,",
+            "i,o,cr,cc,cs,cl,req,session,native_id,device,model_provider,reasoning_effort,latency_ms,",
             "first_token_ms,duration_ms,ttft_approx,credits,est_req,cost_estimated,latency_approx,",
             "session_scope,session_id,source_file_id,row_seq,extra",
         );
@@ -611,6 +611,7 @@ fn update_owned_row_if_changed(
         rec.native_id,
         device,
         metadata.model_provider,
+        metadata.reasoning_effort,
         metadata.latency_ms,
         metadata.first_token_ms,
         metadata.duration_ms,
@@ -955,7 +956,7 @@ fn insert_usage_row(
     static INSERT_SQL: LazyLock<String> = LazyLock::new(|| {
         let fields = concat!(
             "time,day,workspace_key,workspace_name,model,model_display,model_resolved,rate_key,",
-            "i,o,cr,cc,cs,cl,req,session,native_id,device,model_provider,latency_ms,",
+            "i,o,cr,cc,cs,cl,req,session,native_id,device,model_provider,reasoning_effort,latency_ms,",
             "first_token_ms,duration_ms,ttft_approx,credits,est_req,cost_estimated,latency_approx,",
             "session_scope,session_id,source_file_id,row_seq,extra",
         );
@@ -987,6 +988,7 @@ fn insert_usage_row(
         rec.native_id,
         device,
         metadata.model_provider,
+        metadata.reasoning_effort,
         metadata.latency_ms,
         metadata.first_token_ms,
         metadata.duration_ms,
@@ -1025,6 +1027,7 @@ static UPDATE_SQL: LazyLock<String> = LazyLock::new(|| {
         "native_id",
         "device",
         "model_provider",
+        "reasoning_effort",
         "latency_ms",
         "first_token_ms",
         "duration_ms",
@@ -1192,6 +1195,7 @@ fn update_usage_row_by_id(
         rec.native_id,
         device,
         metadata.model_provider,
+        metadata.reasoning_effort,
         metadata.latency_ms,
         metadata.first_token_ms,
         metadata.duration_ms,
@@ -1458,13 +1462,13 @@ fn reconcile_one_cursor_day(
         "INSERT INTO usage_records
            (tool, record_key, time, day, workspace_key, workspace_name, model, model_display,
             model_resolved, rate_key, i, o, cr, cc, cs, cl, req, session, native_id, device,
-            model_provider, latency_ms, first_token_ms, duration_ms, ttft_approx, credits,
+            model_provider, reasoning_effort, latency_ms, first_token_ms, duration_ms, ttft_approx, credits,
             est_req, cost_estimated, latency_approx, session_scope, session_id, source_file_id,
             row_seq, extra)
          VALUES
            ('cursor', ?1, ?2, ?3, '__unknown__', '未知工作区', ?4, ?5, ?6, ?7,
             ?8, ?9, ?10, ?11, NULL, NULL, 0, 'cursor', NULL, 'local',
-            NULL, NULL, NULL, NULL, 0, 0.0, 0, 1, 0, NULL, NULL, ?12, 0, NULL)",
+            NULL, NULL, NULL, NULL, NULL, 0, 0.0, 0, 1, 0, NULL, NULL, ?12, 0, NULL)",
     )?;
 
     for cell in cells {

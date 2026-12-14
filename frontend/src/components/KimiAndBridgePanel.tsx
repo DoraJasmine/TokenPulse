@@ -1,48 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchJson } from "../lib/api";
+import { fmtFullTime, fmtInt } from "../lib/format";
 import { SingleSelect } from "./FilterDropdown";
 import { Switch } from "./Switch";
-import { IconClose } from "./Icons";
-
-interface RedactedProvider {
-  id: string;
-  providerType: string;
-  baseUrl: string | null;
-  hasApiKey: boolean;
-  envKeys: string[];
-  defaultModel: string | null;
-}
-
-interface KimiModelView {
-  alias: string;
-  provider: string | null;
-  model: string | null;
-  maxContextSize: number | null;
-}
-
-interface KimiConfigView {
-  exists: boolean;
-  configPath: string;
-  defaultModel: string | null;
-  secondaryModel: string | null;
-  providers: RedactedProvider[];
-  models: KimiModelView[];
-  providerTypes: string[];
-}
-
-interface CatalogProvider {
-  id: string;
-  name: string;
-  api: string | null;
-  models: { id: string; name: string; contextLimit: number | null }[];
-}
-
-interface CatalogResp {
-  source: string;
-  fetchedAt: string | null;
-  providerCount: number;
-  providers: CatalogProvider[];
-}
+import { IconClose, IconRefresh } from "./Icons";
 
 interface CcSwitchSettings {
   enabled: boolean;
@@ -52,6 +13,13 @@ interface CcSwitchSettings {
   allowCoexist: boolean;
 }
 
+interface BridgedDeviceStat {
+  provider: string;
+  appType: string;
+  rows: number;
+  latestAt: number;
+}
+
 interface BridgeStatus {
   dbPath: string;
   dbExists: boolean;
@@ -59,63 +27,45 @@ interface BridgeStatus {
   remoteSyncRows: number;
   ledgerRows: number;
   conflictDetected: boolean;
+  connectedPeers?: number;
+  lastSyncAt?: number | null;
+  lastError?: string | null;
+  lastSummary?: string | null;
+  bridgedDevices?: BridgedDeviceStat[];
   watermarks?: Record<string, number>;
   settings?: CcSwitchSettings;
 }
 
+const INTERVAL_OPTIONS = [
+  { value: "60", label: "每 1 分钟" },
+  { value: "180", label: "每 3 分钟" },
+  { value: "300", label: "每 5 分钟（默认）" },
+  { value: "900", label: "每 15 分钟" },
+  { value: "1800", label: "每 30 分钟" },
+  { value: "3600", label: "每 1 小时" },
+];
+
 export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
-  const [kimi, setKimi] = useState<KimiConfigView | null>(null);
-  const [catalog, setCatalog] = useState<CatalogResp | null>(null);
   const [bridge, setBridge] = useState<BridgeStatus | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [showMaintenance, setShowMaintenance] = useState(false);
 
-  // Provider form
-  const [provId, setProvId] = useState("");
-  const [provType, setProvType] = useState("openai");
-  const [provUrl, setProvUrl] = useState("");
-  const [provKey, setProvKey] = useState("");
-  const [provClearKey, setProvClearKey] = useState(false);
-  const [modelAlias, setModelAlias] = useState("");
-  const [modelProvider, setModelProvider] = useState("");
-  const [modelName, setModelName] = useState("");
-  const [modelCtx, setModelCtx] = useState("");
-  const [defaultModel, setDefaultModel] = useState("");
-  const [secondaryModel, setSecondaryModel] = useState("");
-
-  // CC Switch bridge options (persisted)
+  // Persisted bridge settings
   const [bridgeEnabled, setBridgeEnabled] = useState(false);
   const [bridgeDbPath, setBridgeDbPath] = useState("");
   const [bridgeIntervalSec, setBridgeIntervalSec] = useState("300");
   const [includeLocal, setIncludeLocal] = useState(false);
   const [allowCoexist, setAllowCoexist] = useState(false);
 
-  // Confirmation modal for destructive actions
+  // Confirmation modal for destructive maintenance actions
   const [confirmAction, setConfirmAction] = useState<{
     title: string;
     desc: string;
     confirmLabel: string;
     run: () => Promise<void>;
   } | null>(null);
-
-  const loadKimi = useCallback((signal?: AbortSignal) => {
-    fetchJson<KimiConfigView>("/api/kimi-config", { signal })
-      .then((res) => {
-        if (signal?.aborted) return;
-        setKimi(res);
-        setDefaultModel(res.defaultModel ?? "");
-        setSecondaryModel(res.secondaryModel ?? "");
-      })
-      .catch(() => {});
-  }, []);
-
-  const loadCatalog = useCallback((signal?: AbortSignal) => {
-    fetchJson<CatalogResp>("/api/kimi-config/catalog", { signal })
-      .then((res) => {
-        if (!signal?.aborted) setCatalog(res);
-      })
-      .catch(() => {});
-  }, []);
 
   const loadBridge = useCallback((signal?: AbortSignal) => {
     fetchJson<BridgeStatus>("/api/ccswitch/status", { signal })
@@ -125,7 +75,8 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
         if (st.settings) {
           setBridgeEnabled(st.settings.enabled);
           setBridgeDbPath(st.settings.dbPath);
-          setBridgeIntervalSec(String(st.settings.intervalSec || 300));
+          const sec = st.settings.intervalSec || 300;
+          setBridgeIntervalSec(String(sec));
           setIncludeLocal(st.settings.includeLocal);
           setAllowCoexist(st.settings.allowCoexist);
         }
@@ -135,11 +86,9 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    loadKimi(controller.signal);
-    loadCatalog(controller.signal);
     loadBridge(controller.signal);
     return () => controller.abort();
-  }, [loadKimi, loadCatalog, loadBridge]);
+  }, [loadBridge]);
 
   useEffect(() => {
     if (!confirmAction) return undefined;
@@ -153,155 +102,10 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [confirmAction, busy]);
 
-  const handleSaveProvider = async () => {
-    if (!provId.trim()) return;
-    setBusy(true);
-    setNotice(null);
-    try {
-      const updated = await fetchJson<KimiConfigView>("/api/kimi-config/provider", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: provId.trim(),
-          providerType: provType,
-          baseUrl: provUrl.trim() || undefined,
-          apiKey: provClearKey ? undefined : provKey.trim() || undefined,
-          clearApiKey: provClearKey || undefined,
-        }),
-      });
-      setKimi(updated);
-      setProvId("");
-      setProvUrl("");
-      setProvKey("");
-      setProvClearKey(false);
-      setNotice({ kind: "ok", text: "已通过 toml_edit 保格式保存 Kimi Provider（已自动备份 config.toml）" });
-    } catch (err: unknown) {
-      setNotice({
-        kind: "error",
-        text: `保存 Provider 失败：${err instanceof Error ? err.message : "未知错误"}`,
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleDeleteProvider = async (id: string) => {
-    setBusy(true);
-    setNotice(null);
-    try {
-      const updated = await fetchJson<KimiConfigView>("/api/kimi-config/provider/delete", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id, confirm: true }),
-      });
-      setKimi(updated);
-      setNotice({ kind: "ok", text: `已删除 Kimi Provider「${id}」（已自动备份 config.toml）` });
-    } catch (err: unknown) {
-      setNotice({
-        kind: "error",
-        text: `删除 Provider 失败：${err instanceof Error ? err.message : "未知错误"}`,
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSaveModel = async () => {
-    if (!modelAlias.trim() || !modelProvider.trim() || !modelName.trim()) return;
-    setBusy(true);
-    setNotice(null);
-    try {
-      const updated = await fetchJson<KimiConfigView>("/api/kimi-config/model", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          alias: modelAlias.trim(),
-          provider: modelProvider.trim(),
-          model: modelName.trim(),
-          maxContextSize: Number(modelCtx) > 0 ? Number(modelCtx) : undefined,
-        }),
-      });
-      setKimi(updated);
-      setModelAlias("");
-      setModelName("");
-      setModelCtx("");
-      setNotice({ kind: "ok", text: "已保存 Kimi 模型别名配置（已自动备份 config.toml）" });
-    } catch (err: unknown) {
-      setNotice({
-        kind: "error",
-        text: `保存模型失败：${err instanceof Error ? err.message : "未知错误"}`,
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleDeleteModel = async (alias: string) => {
-    setBusy(true);
-    setNotice(null);
-    try {
-      const updated = await fetchJson<KimiConfigView>("/api/kimi-config/model/delete", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ alias, confirm: true }),
-      });
-      setKimi(updated);
-      setNotice({ kind: "ok", text: `已删除 Kimi 模型别名「${alias}」` });
-    } catch (err: unknown) {
-      setNotice({
-        kind: "error",
-        text: `删除模型失败：${err instanceof Error ? err.message : "未知错误"}`,
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSaveDefaults = async () => {
-    setBusy(true);
-    setNotice(null);
-    try {
-      const updated = await fetchJson<KimiConfigView>("/api/kimi-config/defaults", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          defaultModel: defaultModel.trim(),
-          secondaryModel: secondaryModel.trim(),
-        }),
-      });
-      setKimi(updated);
-      setNotice({ kind: "ok", text: "已更新 Kimi 默认 / 次选模型" });
-    } catch (err: unknown) {
-      setNotice({
-        kind: "error",
-        text: `保存失败：${err instanceof Error ? err.message : "未知错误"}`,
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRefreshCatalog = async () => {
-    setBusy(true);
-    setNotice(null);
-    try {
-      await fetchJson("/api/kimi-config/catalog/refresh", { method: "POST" });
-      loadCatalog();
-      setNotice({ kind: "ok", text: "已从 models.dev 刷新并白名单过滤模型目录" });
-    } catch (err: unknown) {
-      setNotice({
-        kind: "error",
-        text: `刷新目录失败：${err instanceof Error ? err.message : "网络不可达"}`,
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleSaveBridgeSettings = async () => {
     const interval = Math.round(Number(bridgeIntervalSec));
     if (!Number.isFinite(interval) || interval < 30 || interval > 86400) {
-      setNotice({ kind: "error", text: "后台定时间隔必须为 30 ~ 86400 秒之间的整数" });
+      setNotice({ kind: "error", text: "同步间隔需在 30 ~ 86400 秒之间" });
       return;
     }
     setBusy(true);
@@ -319,11 +123,11 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
         }),
       });
       loadBridge();
-      setNotice({ kind: "ok", text: "已保存 CC Switch 桥接设置（定时调度已生效）" });
+      setNotice({ kind: "ok", text: "已保存 CC Switch 桥接配置，后台调度策略已立即生效。" });
     } catch (err: unknown) {
       setNotice({
         kind: "error",
-        text: `保存桥接设置失败：${err instanceof Error ? err.message : "未知错误"}`,
+        text: `保存桥接配置失败：${err instanceof Error ? err.message : "未知错误"}`,
       });
     } finally {
       setBusy(false);
@@ -332,6 +136,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
 
   const handleBridgeSync = async () => {
     setBusy(true);
+    setSyncing(true);
     setNotice(null);
     try {
       const report = await fetchJson<{
@@ -357,21 +162,23 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
       if (report.paused) {
         setNotice({
           kind: "error",
-          text: `桥接已暂停（检测到 ${report.pauseReason}，为防重复计数已自动保护）`,
+          text: "桥接已自动暂停：检测到 CC Switch 中已有 remote_sync 历史行。如需继续，请开启下方「允许与 remote_sync 按水位线共存」。",
         });
       } else {
         setNotice({
           kind: "ok",
-          text: `桥接完成（对端 ${report.peerRows ?? 0} 行 / 本机 ${report.localRows ?? 0} 行）：新增 ${report.inserted}、更新 ${report.updated}、未变 ${report.skippedUnchanged}、归档防复活 ${report.skippedArchived}、水位线跳过 ${report.skippedWatermark ?? 0}`,
+          text: `同步完成（远程 ${fmtInt(report.peerRows ?? 0)} 条 / 本机 ${fmtInt(report.localRows ?? 0)} 条）：新增 ${fmtInt(report.inserted)}、更新 ${fmtInt(report.updated)}、未变 ${fmtInt(report.skippedUnchanged)}、归档跳过 ${fmtInt(report.skippedArchived)}、水位线跳过 ${fmtInt(report.skippedWatermark ?? 0)}`,
         });
       }
     } catch (err: unknown) {
+      loadBridge();
       setNotice({
         kind: "error",
-        text: `桥接失败：${err instanceof Error ? err.message : "未知错误"}`,
+        text: `桥接同步失败：${err instanceof Error ? err.message : "未知错误"}`,
       });
     } finally {
       setBusy(false);
+      setSyncing(false);
     }
   };
 
@@ -387,7 +194,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
       loadBridge();
       setNotice({
         kind: "ok",
-        text: `已清空 ${res.cleared} 条 sidecar 水位线账本（cc-switch.db 数据保持不变）`,
+        text: `已清空 ${fmtInt(res.cleared)} 条本地账本缓存（未修改 cc-switch.db 中的已有数据）。`,
       });
     } catch (err: unknown) {
       setNotice({
@@ -414,23 +221,30 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
       loadBridge();
       setNotice({
         kind: "ok",
-        text: `已清理 ${res.removed} 条 dora_bridge 记录并重置 sidecar 账本（未触及 CC Switch 原生与 remote_sync 数据）`,
+        text: `已清理 ${fmtInt(res.removed)} 条桥接记录并重置账本（CC Switch 原生数据与 remote_sync 保持完好）。`,
       });
     } catch (err: unknown) {
       setNotice({
         kind: "error",
-        text: `重置失败：${err instanceof Error ? err.message : "未知错误"}`,
+        text: `清理桥接数据失败：${err instanceof Error ? err.message : "未知错误"}`,
       });
     } finally {
       setBusy(false);
     }
   };
 
+  const intervalSelectOptions = INTERVAL_OPTIONS.some((o) => o.value === bridgeIntervalSec)
+    ? INTERVAL_OPTIONS
+    : [{ value: bridgeIntervalSec, label: `每 ${bridgeIntervalSec} 秒` }, ...INTERVAL_OPTIONS];
+
   const inputClass =
     "h-8 rounded-md border border-border/80 bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50";
 
+  const bridgedDevices = bridge?.bridgedDevices ?? [];
+  const watermarks = bridge?.watermarks ? Object.entries(bridge.watermarks) : [];
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {notice ? (
         <div
           role={notice.kind === "error" ? "alert" : "status"}
@@ -452,366 +266,181 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
         </div>
       ) : null}
 
-      {/* Kimi config.toml editor */}
+      {/* Status Overview Card */}
       <section className="space-y-4 rounded-lg border border-border bg-card p-5 text-xs shadow-card">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-semibold text-foreground">
-              Kimi Code <code className="font-mono text-sm">config.toml</code> 代管
-            </h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              通过 <code className="font-mono">toml_edit</code> 保留原文件注释、钩子与权限，仅编辑{" "}
-              <code className="font-mono">[providers.*]</code>、<code className="font-mono">[models.*]</code>、
-              <code className="font-mono">default_model</code> 与 <code className="font-mono">[secondary_model]</code>；密钥永不回显明文
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-foreground">数据库与同步状态</h2>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                  bridge?.dbExists
+                    ? "bg-success/15 text-success"
+                    : "bg-secondary text-muted-foreground"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    bridge?.dbExists ? "bg-success" : "bg-muted-foreground/60"
+                  }`}
+                />
+                {bridge?.dbExists ? "已检测到 cc-switch.db" : "未检测到 cc-switch.db"}
+              </span>
+              {bridgeEnabled ? (
+                <span className="rounded-full bg-primary/12 px-2 py-0.5 text-[11px] font-medium text-primary">
+                  自动桥接运行中
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground" title={bridge?.dbPath}>
+              {bridge?.dbPath ?? "~/.cc-switch/cc-switch.db"}
             </p>
           </div>
-          <span className="truncate font-mono text-[10px] text-muted-foreground">
-            {kimi?.configPath ?? "~/.kimi/config.toml"}
-          </span>
-        </div>
-
-        <div className="grid gap-2.5 sm:grid-cols-2">
-          <label className="flex flex-col gap-1">
-            <span className="text-muted-foreground">默认模型别名 (default_model)</span>
-            <input
-              type="text"
-              disabled={readOnly || busy}
-              value={defaultModel}
-              onChange={(e) => setDefaultModel(e.target.value)}
-              className={inputClass}
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-muted-foreground">次选模型 ([secondary_model].model)</span>
-            <input
-              type="text"
-              disabled={readOnly || busy}
-              value={secondaryModel}
-              onChange={(e) => setSecondaryModel(e.target.value)}
-              className={inputClass}
-            />
-          </label>
-        </div>
-        <button
-          type="button"
-          disabled={readOnly || busy}
-          onClick={handleSaveDefaults}
-          className="h-8 rounded-md border border-border bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
-        >
-          保存默认模型
-        </button>
-
-        <div className="border-t border-border/60 pt-3">
-          <div className="mb-2 font-medium text-foreground">
-            Providers（{kimi?.providers.length ?? 0}）
-          </div>
-          <div className="grid gap-2 sm:grid-cols-4">
-            <input
-              type="text"
-              aria-label="Provider ID"
-              disabled={readOnly || busy}
-              value={provId}
-              onChange={(e) => setProvId(e.target.value)}
-              placeholder="Provider ID (如 moon)"
-              className={inputClass}
-            />
-            <SingleSelect
-              ariaLabel="Provider 类型"
-              disabled={readOnly || busy}
-              value={provType}
-              onChange={setProvType}
-              className="h-8 w-full bg-background hover:bg-secondary/40"
-              menuClassName="w-full"
-              options={(
-                kimi?.providerTypes ?? [
-                  "kimi",
-                  "anthropic",
-                  "openai",
-                  "openai_responses",
-                  "google-genai",
-                  "vertexai",
-                ]
-              ).map((t) => ({ value: t, label: t }))}
-            />
-            <input
-              type="text"
-              aria-label="Base URL"
-              disabled={readOnly || busy}
-              value={provUrl}
-              onChange={(e) => setProvUrl(e.target.value)}
-              placeholder="Base URL"
-              className={inputClass}
-            />
-            <input
-              type="password"
-              aria-label="API Key"
-              disabled={readOnly || busy || provClearKey}
-              value={provKey}
-              onChange={(e) => setProvKey(e.target.value)}
-              placeholder="API Key（留空保留旧值）"
-              className={inputClass}
-            />
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-3">
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              disabled={readOnly || busy || !provId.trim()}
-              onClick={handleSaveProvider}
-              className="h-8 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+              disabled={busy}
+              onClick={() => loadBridge()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
+              title="刷新桥接状态"
             >
-              备份并保存 Provider
+              <IconRefresh size={13} className={syncing ? "icon-spin" : ""} />
+              <span>刷新状态</span>
             </button>
-            <label className="inline-flex items-center gap-2 text-[11px] text-muted-foreground">
-              <Switch
-                checked={provClearKey}
-                disabled={readOnly || busy}
-                onCheckedChange={(on) => {
-                  setProvClearKey(on);
-                  if (on) setProvKey("");
-                }}
-                aria-label="保存时清除 API Key"
-              />
-              <span>保存时清除该 Provider 的 API Key</span>
-            </label>
+            <button
+              type="button"
+              disabled={readOnly || busy || !bridge?.dbExists}
+              onClick={handleBridgeSync}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-45"
+            >
+              <IconRefresh size={13} className={syncing ? "icon-spin" : ""} />
+              <span>{syncing ? "正在同步..." : "立即同步"}</span>
+            </button>
           </div>
-
-          {(kimi?.providers.length ?? 0) > 0 ? (
-            <div className="mt-3 grid gap-2 sm:grid-cols-2">
-              {kimi?.providers.map((p) => (
-                <div
-                  key={p.id}
-                  className="rounded-md border border-border/60 bg-secondary/25 px-3 py-2"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-foreground">{p.id}</span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                        {p.providerType}
-                      </span>
-                      {!readOnly ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => {
-                              setProvId(p.id);
-                              setProvType(p.providerType);
-                              setProvUrl(p.baseUrl || "");
-                              setProvKey("");
-                              setProvClearKey(false);
-                            }}
-                            className="rounded border border-border px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary disabled:opacity-45"
-                          >
-                            编辑
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              setConfirmAction({
-                                title: `确认删除 Provider「${p.id}」？`,
-                                desc: "将从 config.toml 移除该 Provider 配置（写入前会自动备份原文件）。",
-                                confirmLabel: "确认删除",
-                                run: () => handleDeleteProvider(p.id),
-                              })
-                            }
-                            className="rounded border border-destructive/40 px-1.5 py-0.5 text-[10px] text-destructive hover:bg-destructive/15 disabled:opacity-45"
-                          >
-                            删除
-                          </button>
-                        </>
-                      ) : null}
-                    </div>
-                  </div>
-                  <div className="mt-1 truncate font-mono text-[10px] text-muted-foreground">
-                    {p.baseUrl || "默认端点"} · {p.hasApiKey ? "已存 api_key" : "未存 api_key"}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : null}
         </div>
 
-        {/* Kimi Models CRUD */}
-        <div className="border-t border-border/60 pt-3">
-          <div className="mb-2 font-medium text-foreground">
-            模型别名 <code className="font-mono">[models.*]</code>（{kimi?.models.length ?? 0}）
-          </div>
-          <datalist id="kimi-provider-ids">
-            {(kimi?.providers ?? []).map((p) => (
-              <option key={p.id} value={p.id} />
-            ))}
-          </datalist>
-          <div className="grid gap-2 sm:grid-cols-4">
-            <input
-              type="text"
-              aria-label="Kimi 模型别名"
-              disabled={readOnly || busy}
-              value={modelAlias}
-              onChange={(e) => setModelAlias(e.target.value)}
-              placeholder="别名 (如 kimi-k2)"
-              className={inputClass}
-            />
-            <input
-              type="text"
-              aria-label="关联 Provider ID"
-              list="kimi-provider-ids"
-              disabled={readOnly || busy}
-              value={modelProvider}
-              onChange={(e) => setModelProvider(e.target.value)}
-              placeholder="Provider ID"
-              className={inputClass}
-            />
-            <input
-              type="text"
-              aria-label="上游模型名"
-              disabled={readOnly || busy}
-              value={modelName}
-              onChange={(e) => setModelName(e.target.value)}
-              placeholder="上游模型名"
-              className={inputClass}
-            />
-            <input
-              type="number"
-              aria-label="最大上下文大小"
-              min={0}
-              disabled={readOnly || busy}
-              value={modelCtx}
-              onChange={(e) => setModelCtx(e.target.value)}
-              placeholder="最大上下文 (可选)"
-              className={inputClass}
-            />
-          </div>
-          <button
-            type="button"
-            disabled={readOnly || busy || !modelAlias.trim() || !modelProvider.trim() || !modelName.trim()}
-            onClick={() => void handleSaveModel()}
-            className="mt-2 h-8 rounded-md border border-border bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
-          >
-            保存模型别名
-          </button>
-          {(kimi?.models.length ?? 0) > 0 ? (
-            <div className="mt-3 grid gap-2 sm:grid-cols-2">
-              {kimi?.models.map((m) => (
-                <div
-                  key={m.alias}
-                  className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-secondary/25 px-3 py-2"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate font-medium text-foreground">{m.alias}</div>
-                    <div className="truncate font-mono text-[10px] text-muted-foreground">
-                      {m.provider || "—"} / {m.model || "—"}
-                      {m.maxContextSize ? ` · ${m.maxContextSize}` : ""}
-                    </div>
-                  </div>
-                  {!readOnly ? (
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          setModelAlias(m.alias);
-                          setModelProvider(m.provider || "");
-                          setModelName(m.model || "");
-                          setModelCtx(m.maxContextSize ? String(m.maxContextSize) : "");
-                        }}
-                        className="rounded border border-border px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary disabled:opacity-45"
-                      >
-                        编辑
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          setConfirmAction({
-                            title: `确认删除模型别名「${m.alias}」？`,
-                            desc: "将从 config.toml 中移除该模型条目（写入前会自动备份原文件）。",
-                            confirmLabel: "确认删除",
-                            run: () => handleDeleteModel(m.alias),
-                          })
-                        }
-                        className="rounded border border-destructive/40 px-1.5 py-0.5 text-[10px] text-destructive hover:bg-destructive/15 disabled:opacity-45"
-                      >
-                        删除
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              ))}
+        {/* 4-column KPI strip */}
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="rounded-md border border-border/60 bg-secondary/25 px-3 py-2.5">
+            <div className="text-[11px] text-muted-foreground">已桥接记录</div>
+            <div className="mt-1 text-base font-semibold text-foreground num">
+              {fmtInt(bridge?.doraBridgeRows ?? 0)}
             </div>
-          ) : null}
+            <div className="mt-0.5 text-[10px] text-muted-foreground">data_source = dora_bridge</div>
+          </div>
+          <div className="rounded-md border border-border/60 bg-secondary/25 px-3 py-2.5">
+            <div className="text-[11px] text-muted-foreground">已启用远程设备</div>
+            <div className="mt-1 text-base font-semibold text-foreground num">
+              {fmtInt(bridge?.connectedPeers ?? 0)}
+            </div>
+            <div className="mt-0.5 text-[10px] text-muted-foreground">逐笔同步近 7 天 + 历史按日</div>
+          </div>
+          <div className="rounded-md border border-border/60 bg-secondary/25 px-3 py-2.5">
+            <div className="text-[11px] text-muted-foreground">幂等账本缓存</div>
+            <div className="mt-1 text-base font-semibold text-foreground num">
+              {fmtInt(bridge?.ledgerRows ?? 0)}
+            </div>
+            <div className="mt-0.5 text-[10px] text-muted-foreground">防重复写入与归档复活</div>
+          </div>
+          <div className="rounded-md border border-border/60 bg-secondary/25 px-3 py-2.5">
+            <div className="text-[11px] text-muted-foreground">上次同步</div>
+            <div className="mt-1 truncate text-xs font-semibold text-foreground num">
+              {bridge?.lastSyncAt ? fmtFullTime(bridge.lastSyncAt * 1000) : "尚未执行"}
+            </div>
+            <div className="mt-0.5 truncate text-[10px] text-muted-foreground">
+              {bridge?.lastError
+                ? "上次执行出现错误"
+                : bridge?.lastSummary || "等待首次同步"}
+            </div>
+          </div>
         </div>
 
-        {/* models.dev catalog */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
-          <div>
-            <div className="font-medium text-foreground">
-              models.dev 目录（当前来源：{catalog?.source ?? "builtin"} · {catalog?.providerCount ?? 0} 个提供商）
-            </div>
-            <p className="t-caption">
-              独立于内置价目表；刷新时经过超时、大小上限与字段白名单过滤，损坏缓存自动回退
-            </p>
+        {/* Last error banner */}
+        {bridge?.lastError ? (
+          <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive">
+            <span className="font-medium">最近同步报错：</span>
+            <span className="font-mono break-all">{bridge.lastError}</span>
           </div>
-          <button
-            type="button"
-            disabled={readOnly || busy}
-            onClick={handleRefreshCatalog}
-            className="h-8 rounded-md border border-border bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
-          >
-            刷新 models.dev 目录
-          </button>
-        </div>
-      </section>
+        ) : null}
 
-      {/* CC Switch Bridge */}
-      <section className="space-y-4 rounded-lg border border-border bg-card p-5 text-xs shadow-card">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-semibold text-foreground">
-              CC Switch 幂等桥接（<code className="font-mono text-sm">dora_bridge</code>）
-            </h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              使用独立 sidecar 账本防重复写入与 30 天归档复活，与{" "}
-              <code className="font-mono">ccs-ssh-sync</code>（<code className="font-mono">remote_sync</code>）自动冲突保护
-            </p>
-          </div>
-          <span
-            className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-              bridge?.dbExists ? "bg-success/15 text-success" : "bg-secondary text-muted-foreground"
+        {/* Conflict protection banner */}
+        {bridge?.conflictDetected ? (
+          <div
+            className={`rounded-md border px-3 py-2 text-[11px] ${
+              allowCoexist
+                ? "border-border/70 bg-secondary/35 text-muted-foreground"
+                : "border-warning/40 bg-warning/10 text-warning"
             }`}
           >
-            {bridge?.dbExists ? "已检测到 cc-switch.db" : "未检测到 cc-switch.db"}
-          </span>
-        </div>
+            <div>
+              检测到 CC Switch 数据库中存在{" "}
+              <span className="font-semibold num">{fmtInt(bridge.remoteSyncRows)}</span> 条历史{" "}
+              <code className="font-mono">remote_sync</code> 记录。
+              {allowCoexist
+                ? "已开启水位线共存保护，早于各工具水位线的旧记录会自动跳过。"
+                : "为防止重复计数，默认已暂停写入；如需与历史数据共存，请开启下方「允许与 remote_sync 按水位线共存」并保存。"}
+            </div>
+            {watermarks.length > 0 ? (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] opacity-85">工具水位线：</span>
+                {watermarks.map(([tool, ts]) => (
+                  <span
+                    key={tool}
+                    className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-[10px] text-foreground num"
+                  >
+                    {tool}: {fmtFullTime(ts * 1000)}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
-        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground num">
-          <span>数据库：{bridge?.dbPath ?? "~/.cc-switch/cc-switch.db"}</span>
-          <span>dora_bridge 行：{bridge?.doraBridgeRows ?? 0}</span>
-          <span>remote_sync 行：{bridge?.remoteSyncRows ?? 0}</span>
-          <span>sidecar 账本：{bridge?.ledgerRows ?? 0}</span>
-        </div>
-
-        {bridge?.watermarks && Object.keys(bridge.watermarks).length > 0 ? (
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-            <span className="font-medium text-foreground">remote_sync 水位线：</span>
-            {Object.entries(bridge.watermarks).map(([tool, ts]) => (
-              <span key={tool} className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px]">
-                {tool}: {new Date(ts * 1000).toLocaleDateString()}
+        {/* Bridged device breakdown */}
+        {bridgedDevices.length > 0 ? (
+          <div className="space-y-2 border-t border-border/60 pt-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-foreground">
+                CC Switch 中已写入的桥接来源（{bridgedDevices.length}）
               </span>
-            ))}
+              <span className="text-[11px] text-muted-foreground">按最近记录时间排序</span>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {bridgedDevices.map((item) => (
+                <div
+                  key={`${item.provider}:${item.appType}`}
+                  className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-secondary/20 px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-foreground">{item.provider}</div>
+                    <div className="mt-0.5 text-[10px] text-muted-foreground num">
+                      最近：{item.latestAt > 0 ? fmtFullTime(item.latestAt * 1000) : "—"}
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-foreground num">
+                    {fmtInt(item.rows)} 条
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
         ) : null}
+      </section>
 
-        {bridge?.conflictDetected ? (
-          <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[11px] text-warning">
-            检测到 <code className="font-mono">ccs-ssh-sync</code> 的{" "}
-            <code className="font-mono">remote_sync</code> 数据行，默认暂停桥接以防重复计数；开启共存后仍会按工具水位线自动跳过旧记录。
-          </div>
-        ) : null}
+      {/* Bridge Configuration Card */}
+      <section className="space-y-4 rounded-lg border border-border bg-card p-5 text-xs shadow-card">
+        <div>
+          <h2 className="text-sm font-semibold text-foreground">桥接策略与配置</h2>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">
+            近 7 天远程设备用量按单次请求明细写入（保留完整时间戳、延迟、TTFT 与思考强度）；更早历史按日汇总补齐，均采用非缓存净输入语义与 CC Switch 原生记录保持一致。
+          </p>
+        </div>
 
-        <div className="grid gap-2.5 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1">
-            <span className="text-muted-foreground">cc-switch.db 路径（留空自动探测）</span>
+            <span className="text-[11px] text-muted-foreground">
+              cc-switch.db 路径（留空自动探测默认位置）
+            </span>
             <input
               type="text"
               disabled={readOnly || busy}
@@ -821,18 +450,18 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
               className={inputClass}
             />
           </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-muted-foreground">后台定时间隔（秒，最小 30）</span>
-            <input
-              type="number"
-              min={30}
-              max={86400}
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] text-muted-foreground">后台自动同步间隔</span>
+            <SingleSelect
+              ariaLabel="后台自动同步间隔"
               disabled={readOnly || busy}
               value={bridgeIntervalSec}
-              onChange={(e) => setBridgeIntervalSec(e.target.value)}
-              className={inputClass}
+              onChange={setBridgeIntervalSec}
+              options={intervalSelectOptions}
+              className="h-8 w-full bg-background hover:bg-secondary/40"
+              menuClassName="w-full"
             />
-          </label>
+          </div>
         </div>
 
         <div className="space-y-3 rounded-md border border-border/60 bg-secondary/20 p-3.5">
@@ -840,7 +469,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
             <div>
               <div className="text-xs font-medium text-foreground">启用后台定时桥接</div>
               <div className="text-[11px] text-muted-foreground">
-                按设定间隔自动将同步对端用量幂等写入 cc-switch.db
+                按上方间隔自动将远程设备的增量请求幂等写入 cc-switch.db
               </div>
             </div>
             <Switch
@@ -854,7 +483,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
             <div>
               <div className="text-xs font-medium text-foreground">同时桥接本机记录</div>
               <div className="text-[11px] text-muted-foreground">
-                默认仅桥接同步对端，避免与 CC Switch 本机代理重复统计
+                默认关闭：CC Switch 已原生扫描本机日志，仅需桥接远程 SSH / WSL 设备即可避免重复计数
               </div>
             </div>
             <Switch
@@ -866,68 +495,81 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
           </div>
           <div className="flex items-center justify-between gap-4 border-t border-border/50 pt-3">
             <div>
-              <div className="text-xs font-medium text-foreground">允许与 ccs-ssh-sync 按水位线共存</div>
+              <div className="text-xs font-medium text-foreground">
+                允许与 remote_sync 按水位线共存
+              </div>
               <div className="text-[11px] text-muted-foreground">
-                开启后仍会自动跳过早于各工具 remote_sync 水位线的旧记录
+                开启后仅写入晚于各工具 remote_sync 水位线的新记录，避免历史重复
               </div>
             </div>
             <Switch
               disabled={readOnly || busy}
               checked={allowCoexist}
               onCheckedChange={setAllowCoexist}
-              aria-label="允许与 ccs-ssh-sync 共存"
+              aria-label="允许与 remote_sync 按水位线共存"
             />
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <button
             type="button"
             disabled={readOnly || busy}
             onClick={handleSaveBridgeSettings}
-            className="h-8 rounded-md border border-border bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
+            className="h-8 rounded-md bg-primary px-4 font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-45"
           >
-            保存桥接设置
+            保存配置
           </button>
+
           <button
             type="button"
-            disabled={readOnly || busy || !bridge?.dbExists}
-            onClick={handleBridgeSync}
-            className="h-8 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+            onClick={() => setShowMaintenance((v) => !v)}
+            className="h-8 rounded-md px-2.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
-            立即执行桥接同步
-          </button>
-          <button
-            type="button"
-            disabled={readOnly || busy}
-            onClick={() =>
-              setConfirmAction({
-                title: "确认重置 sidecar 水位线账本？",
-                desc: "将清空本地 sidecar 水位线记录（不修改 cc-switch.db 中的已有数据），下次桥接将重新比对。",
-                confirmLabel: "确认重置",
-                run: handleWatermarkReset,
-              })
-            }
-            className="h-8 rounded-md border border-border bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
-          >
-            仅重置 sidecar 账本
-          </button>
-          <button
-            type="button"
-            disabled={readOnly || busy}
-            onClick={() =>
-              setConfirmAction({
-                title: "确认清理 dora_bridge 并重置账本？",
-                desc: "将从 cc-switch.db 中删除所有 data_source='dora_bridge' 桥接记录并清空 sidecar 账本（不会触及 CC Switch 原生与 remote_sync 数据）。",
-                confirmLabel: "确认清理",
-                run: handleBridgeReset,
-              })
-            }
-            className="h-8 rounded-md border border-destructive/40 bg-destructive/10 px-3 text-destructive hover:bg-destructive/20 disabled:opacity-45"
-          >
-            清理 dora_bridge 并重置账本
+            {showMaintenance ? "收起维护与重置" : "维护与重置选项"}
           </button>
         </div>
+
+        {showMaintenance ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border/70 bg-secondary/20 p-3.5">
+            <div className="text-[11px] text-muted-foreground">
+              若桥接后未看到预期数据或需重新全量比对，可重置本地账本；清理操作仅移除{" "}
+              <code className="font-mono">dora_bridge</code> 记录，绝不触碰 CC Switch 原生数据。
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={readOnly || busy}
+                onClick={() =>
+                  setConfirmAction({
+                    title: "确认重置本地账本缓存？",
+                    desc: "将清空 TokenPulse 本地幂等账本（不修改 cc-switch.db 中的已有数据），下次同步将重新比对并补写。",
+                    confirmLabel: "确认重置",
+                    run: handleWatermarkReset,
+                  })
+                }
+                className="h-8 rounded-md border border-border bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
+              >
+                仅重置本地账本
+              </button>
+              <button
+                type="button"
+                disabled={readOnly || busy}
+                onClick={() =>
+                  setConfirmAction({
+                    title: "确认清理桥接数据并重置账本？",
+                    desc: "将从 cc-switch.db 删除所有 data_source='dora_bridge' 记录并清空本地账本（不会触及 CC Switch 原生与 remote_sync 数据）。",
+                    confirmLabel: "确认清理",
+                    run: handleBridgeReset,
+                  })
+                }
+                className="h-8 rounded-md border border-destructive/40 bg-destructive/10 px-3 text-destructive hover:bg-destructive/20 disabled:opacity-45"
+              >
+                清理 dora_bridge 数据
+              </button>
+            </div>
+          </div>
+        ) : null}
       </section>
 
       {confirmAction ? (

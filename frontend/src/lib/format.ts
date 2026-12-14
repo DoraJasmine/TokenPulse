@@ -108,6 +108,117 @@ export function fmtLatency(ms: number | null | undefined, approx?: boolean): str
   return `${prefix}${Math.round(ms)}ms`;
 }
 
+export const MAX_PLAUSIBLE_SPEED = 10_000;
+
+export function fmtSpeed(
+  tokPerSec: number | null | undefined,
+  options?: { decimals?: number; approx?: boolean },
+): string {
+  if (
+    tokPerSec == null ||
+    !Number.isFinite(tokPerSec) ||
+    tokPerSec <= 0 ||
+    tokPerSec > MAX_PLAUSIBLE_SPEED
+  ) {
+    return "—";
+  }
+  const prefix = options?.approx ? "~" : "";
+  const decimals = options?.decimals ?? (tokPerSec >= 100 ? 0 : 1);
+  return `${prefix}${tokPerSec.toFixed(decimals)} tok/s`;
+}
+
+const TRAILING_EFFORT_RE = /(?:\s*\((xhigh|max|high|medium|low|minimal|thinking)\)|[-_](xhigh|max|high|medium|low|minimal|thinking))$/i;
+
+export interface ReasoningEffortView {
+  raw: string;
+  shortLabel: string;
+  label: string;
+  badgeClass: string;
+}
+
+export function resolveReasoningEffort(
+  explicit: string | null | undefined,
+  model?: string | null,
+): ReasoningEffortView | null {
+  let raw = (explicit ?? "").trim().toLowerCase();
+  if (!raw && model) {
+    const match = TRAILING_EFFORT_RE.exec(model.trim());
+    if (match) raw = (match[1] ?? match[2] ?? "").toLowerCase();
+  }
+  if (!raw || raw === "default" || raw === "auto") return null;
+  switch (raw) {
+    case "xhigh":
+    case "extra_high":
+    case "extra-high":
+      return {
+        raw: "xhigh",
+        shortLabel: "xhigh",
+        label: "极高 (xhigh)",
+        badgeClass: "bg-warning/15 text-warning border border-warning/30",
+      };
+    case "max":
+      return {
+        raw: "max",
+        shortLabel: "max",
+        label: "最高 (max)",
+        badgeClass: "bg-warning/15 text-warning border border-warning/30",
+      };
+    case "high":
+      return {
+        raw: "high",
+        shortLabel: "high",
+        label: "高 (high)",
+        badgeClass: "bg-primary/15 text-primary border border-primary/25",
+      };
+    case "medium":
+    case "med":
+      return {
+        raw: "medium",
+        shortLabel: "medium",
+        label: "中 (medium)",
+        badgeClass: "bg-accent text-accent-foreground border border-border/70",
+      };
+    case "low":
+      return {
+        raw: "low",
+        shortLabel: "low",
+        label: "低 (low)",
+        badgeClass: "bg-secondary text-muted-foreground border border-border/60",
+      };
+    case "minimal":
+    case "min":
+      return {
+        raw: "minimal",
+        shortLabel: "minimal",
+        label: "极低 (minimal)",
+        badgeClass: "bg-secondary text-muted-foreground border border-border/60",
+      };
+    case "thinking":
+    case "think":
+      return {
+        raw: "thinking",
+        shortLabel: "thinking",
+        label: "思考模式 (thinking)",
+        badgeClass: "bg-primary/12 text-primary border border-primary/20",
+      };
+    case "none":
+    case "off":
+      return {
+        raw: "none",
+        shortLabel: "none",
+        label: "关闭思考 (none)",
+        badgeClass: "bg-secondary/70 text-muted-foreground border border-border/50",
+      };
+    default:
+      return {
+        raw,
+        shortLabel: raw,
+        label: raw,
+        badgeClass: "bg-secondary text-muted-foreground border border-border/60",
+      };
+  }
+}
+
 export function fmtShortTime(epochMs: number): string {
   if (!epochMs || epochMs <= 0) return "—";
   return dateTimeFmt.format(epochMs);

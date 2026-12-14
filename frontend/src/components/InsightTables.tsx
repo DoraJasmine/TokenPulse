@@ -18,8 +18,11 @@ import {
   fmtMoney,
   fmtPct,
   fmtShortTime,
+  fmtSpeed,
   fmtTokensCompact,
   formatDeviceLabel,
+  MAX_PLAUSIBLE_SPEED,
+  resolveReasoningEffort,
 } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
 import { ModelMark } from "./ModelMark";
@@ -43,7 +46,7 @@ interface InsightTablesProps {
 }
 
 type TableTab = "logs" | "tools" | "models";
-type SortField = "name" | "requests" | "cost" | "tokens" | "cache";
+type SortField = "name" | "requests" | "cost" | "tokens" | "cache" | "speed";
 
 const PAGE_SIZE_OPTIONS = [
   { value: "20", label: "每页 20" },
@@ -275,6 +278,14 @@ export function InsightTables({
       if (toolSort.field === "requests") return mul * (a.requests - b.requests);
       if (toolSort.field === "cost") return mul * (a.costCny - b.costCny);
       if (toolSort.field === "cache") return mul * (computeCacheHitRate(a) - computeCacheHitRate(b));
+      if (toolSort.field === "speed") {
+        const av = typeof a.avgSpeed === "number" && a.avgSpeed > 0 ? a.avgSpeed : null;
+        const bv = typeof b.avgSpeed === "number" && b.avgSpeed > 0 ? b.avgSpeed : null;
+        if (av === null && bv === null) return b.totalTokens - a.totalTokens;
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        return mul * (av - bv);
+      }
       return mul * (a.totalTokens - b.totalTokens);
     });
     return list;
@@ -291,6 +302,14 @@ export function InsightTables({
       if (modelSort.field === "cost") return mul * (a.costCny - b.costCny);
       if (modelSort.field === "cache") {
         return mul * (computeCacheHitRate(a) - computeCacheHitRate(b));
+      }
+      if (modelSort.field === "speed") {
+        const av = typeof a.avgSpeed === "number" && a.avgSpeed > 0 ? a.avgSpeed : null;
+        const bv = typeof b.avgSpeed === "number" && b.avgSpeed > 0 ? b.avgSpeed : null;
+        if (av === null && bv === null) return b.totalTokens - a.totalTokens;
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        return mul * (av - bv);
       }
       return mul * (a.totalTokens - b.totalTokens);
     });
@@ -328,6 +347,7 @@ export function InsightTables({
       !r.device || r.device === "local" ? "本机" : formatDeviceLabel(r.device, deviceLabelMap),
       toolLabelMap.get(r.tool) ?? r.tool,
       r.modelDisplay || r.model,
+      resolveReasoningEffort(r.reasoningEffort, r.model)?.shortLabel ?? "",
       r.workspaceName || r.workspaceKey,
       r.inputOther,
       r.inputCacheRead,
@@ -341,7 +361,7 @@ export function InsightTables({
     ]);
     downloadCsv(
       `tokenpulse-logs-p${pageIndex + 1}.csv`,
-      ["时间", "设备", "工具", "模型", "工作区", "新增输入", "缓存读取", "缓存写入", "输出", "总Token", "延迟(ms)", "TTFT(ms)", "费用(CNY)", "定价规则"],
+      ["时间", "设备", "工具", "模型", "思考强度", "工作区", "新增输入", "缓存读取", "缓存写入", "输出", "总Token", "延迟(ms)", "TTFT(ms)", "费用(CNY)", "定价规则"],
       dataRows,
     );
   };
@@ -440,13 +460,18 @@ export function InsightTables({
                       ? "本机"
                       : formatDeviceLabel(r.device!, deviceLabelMap);
                     const durSec =
-                      r.durationMs != null
+                      r.durationMs != null && r.durationMs > 0
                         ? r.durationMs / 1000
-                        : r.latencyMs != null
-                          ? (r.firstTokenMs != null ? Math.max(0, r.latencyMs - r.firstTokenMs) : r.latencyMs) / 1000
+                        : r.latencyMs != null && r.latencyMs > 0
+                          ? (r.firstTokenMs != null && r.firstTokenMs > 0 && r.latencyMs > r.firstTokenMs
+                              ? r.latencyMs - r.firstTokenMs
+                              : r.latencyMs) / 1000
                           : null;
-                    const speed =
+                    const rawSpeed =
                       r.output > 0 && durSec != null && durSec > 0 ? r.output / durSec : null;
+                    const speed =
+                      rawSpeed != null && rawSpeed <= MAX_PLAUSIBLE_SPEED ? rawSpeed : null;
+                    const effort = resolveReasoningEffort(r.reasoningEffort, r.model);
                     const rowKey = recordRowKey(r);
                     const isFresh = freshRowKeys.has(rowKey);
                     return (
@@ -478,12 +503,20 @@ export function InsightTables({
                             <span>{toolLabel}</span>
                           </span>
                         </td>
-                        <td className={`max-w-[220px] px-3 ${cellPad}`}>
+                        <td className={`max-w-[260px] px-3 ${cellPad}`}>
                           <span className="inline-flex max-w-full items-center gap-1.5">
                             <ModelMark model={r.model} label={r.modelDisplay} size={14} />
                             <span className="truncate font-medium text-foreground" title={r.model}>
                               {r.modelDisplay || r.model}
                             </span>
+                            {effort ? (
+                              <span
+                                title={`思考强度：${effort.label}`}
+                                className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] leading-none font-medium ${effort.badgeClass}`}
+                              >
+                                {effort.shortLabel}
+                              </span>
+                            ) : null}
                           </span>
                         </td>
                         <td className={`whitespace-nowrap px-3 text-right font-medium text-foreground num ${cellPad}`}>
@@ -499,7 +532,7 @@ export function InsightTables({
                           {fmtPct(computeCacheHitRate(r))}
                         </td>
                         <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
-                          {speed != null && Number.isFinite(speed) ? `${speed.toFixed(0)} tok/s` : "—"}
+                          {fmtSpeed(speed, { decimals: 0 })}
                         </td>
                         <td className={`whitespace-nowrap pl-3 pr-4 text-right text-muted-foreground num ${cellPad}`}>
                           {fmtLatency(r.firstTokenMs, r.ttftApprox)}
@@ -564,13 +597,21 @@ export function InsightTables({
                 <SortTh label="费用" field="cost" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" />
                 <th className="py-2.5 px-3 text-right font-medium">占比</th>
                 <SortTh label="缓存命中" field="cache" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" />
+                <SortTh
+                  label="速度"
+                  field="speed"
+                  active={toolSort}
+                  onClick={(f) => toggleSort(setToolSort, f)}
+                  align="right"
+                  title="加权平均输出速度（有耗时记录的请求总输出 Token ÷ 总生成耗时，自动排除异常突刺）"
+                />
                 <SortTh label="Token" field="tokens" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" className="pl-3 pr-4" />
               </tr>
             </thead>
             <tbody className="divide-y divide-border/45">
               {sortedTools.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-xs text-muted-foreground">
+                  <td colSpan={7} className="py-10 text-center text-xs text-muted-foreground">
                     所选条件下暂无工具统计
                   </td>
                 </tr>
@@ -595,6 +636,9 @@ export function InsightTables({
                     <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
                       {fmtPct(computeCacheHitRate(row))}
                     </td>
+                    <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
+                      {fmtSpeed(row.avgSpeed)}
+                    </td>
                     <td className={`pl-3 pr-4 text-right font-medium text-foreground num ${cellPad}`}>
                       {fmtTokensCompact(row.totalTokens)}
                     </td>
@@ -615,13 +659,21 @@ export function InsightTables({
                 <SortTh label="费用" field="cost" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} align="right" />
                 <th className="py-2.5 px-3 text-right font-medium">占比</th>
                 <SortTh label="缓存命中" field="cache" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} align="right" />
+                <SortTh
+                  label="速度"
+                  field="speed"
+                  active={modelSort}
+                  onClick={(f) => toggleSort(setModelSort, f)}
+                  align="right"
+                  title="加权平均输出速度（有耗时记录的请求总输出 Token ÷ 总生成耗时，自动排除异常突刺）"
+                />
                 <SortTh label="Token" field="tokens" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} align="right" className="pl-3 pr-4" />
               </tr>
             </thead>
             <tbody className="divide-y divide-border/45">
               {sortedModels.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-xs text-muted-foreground">
+                  <td colSpan={8} className="py-10 text-center text-xs text-muted-foreground">
                     所选条件下暂无模型统计
                   </td>
                 </tr>
@@ -657,6 +709,9 @@ export function InsightTables({
                     </td>
                     <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
                       {fmtPct(computeCacheHitRate(m))}
+                    </td>
+                    <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
+                      {fmtSpeed(m.avgSpeed)}
                     </td>
                     <td className={`pl-3 pr-4 text-right font-medium text-foreground num ${cellPad}`}>
                       {fmtTokensCompact(m.totalTokens)}
@@ -694,6 +749,7 @@ function SortTh({
   onClick,
   align = "left",
   className = "px-3",
+  title,
 }: {
   label: string;
   field: SortField;
@@ -701,10 +757,14 @@ function SortTh({
   onClick: (f: SortField) => void;
   align?: "left" | "right";
   className?: string;
+  title?: string;
 }) {
   const isCurrent = active.field === field;
   return (
-    <th className={`py-2.5 font-medium ${align === "right" ? "text-right" : "text-left"} ${className}`}>
+    <th
+      title={title}
+      className={`py-2.5 font-medium ${align === "right" ? "text-right" : "text-left"} ${className}`}
+    >
       <button
         type="button"
         onClick={() => onClick(field)}

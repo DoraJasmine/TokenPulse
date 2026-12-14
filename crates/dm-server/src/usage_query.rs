@@ -1134,6 +1134,9 @@ fn summary_payload(
         .collect();
     let mut totals = json!(result.totals);
     totals["cacheHitRate"] = json!(result.totals.cache_hit_rate());
+    if let Some(speed) = result.totals.avg_speed_tok_s() {
+        totals["avgSpeed"] = json!((speed * 10.0).round() / 10.0);
+    }
     json!({
         "totals": totals,
         "daily": daily,
@@ -1150,6 +1153,9 @@ fn ranked(key: &str, value: impl Serialize, totals: &Totals) -> Value {
     let mut item = json!(totals);
     item[key] = json!(value);
     item["cacheHitRate"] = json!(totals.cache_hit_rate());
+    if let Some(speed) = totals.avg_speed_tok_s() {
+        item["avgSpeed"] = json!((speed * 10.0).round() / 10.0);
+    }
     item
 }
 

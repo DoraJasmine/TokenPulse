@@ -4,6 +4,23 @@
 
 ## [未发布]
 
+## [2.8.20] - 2026-12-14
+
+### 新增与优化
+
+- **工具与模型子页面新增「速度」列（可排序）**：在洞察页「工具」与「模型」子表新增可排序的加权平均输出速度（`tok/s`），同步展示于模型详情弹窗；仅统计具备有效生成耗时（优先 `duration_ms`，否则 `latency_ms - first_token_ms`）的请求并自动剔除 `> 10,000 tok/s` 缓冲突刺，无耗时记录不计入分子避免虚高；SQLite V9 迁移自动回填历史按日汇总，多设备摘要同步向后兼容透传速度统计。
+- **请求明细新增「思考强度」标注（同一模型自动归并）**：采集器自动提取 Antigravity、Codex（`turn_context.payload.effort`）、OMP/Pi（`thinking_level_change`）、Claude Code、Kimi Code 与 dsh 的思考/推理强度（`xhigh` / `max` / `high` / `medium` / `low` / `minimal` / `thinking`），在「请求日志」模型旁以语义徽标直观展示并同步写入请求详情弹窗与 CSV 导出；模型维度聚合严格剥离强度后缀，确保不同思考强度的同一模型始终合并为同一个模型。
+- **设置页重构为「CC Switch 桥接」**：移除「Kimi Code `config.toml` 代管」面板，将 `models.dev` 目录刷新按钮并入「模型定价」目录检索旁；重新设计 CC Switch 桥接页面，提供 4 项核心指标卡片、最近同步时间与报错诊断、按设备桥接明细、预设同步间隔下拉以及折叠式维护与重置区。
+
+### 修复
+
+- **修复 CC Switch 桥接多项写入与口径缺陷**：
+  - 修复 `proxy_request_logs.latency_ms` 在 `cc-switch.db` 中为 `NOT NULL` 无默认值导致无延迟记录（如 Kimi/ZCode）触发事务回滚的问题；
+  - 将 `total_cost_usd` 及 4 项分项费用统一写入非科学计数法十进制文本（`TEXT`），避免高精度小数解析失败；
+  - 显式写入 `input_token_semantics = 2`（非缓存净输入），与 CC Switch 原生记录统计口径完全一致；
+  - 近 7 天远程设备请求改按单笔明细（含真实时间戳、延迟、TTFT 与会话 ID）写入，更早历史按日补齐，`provider_id` 统一为 `设备 · 工具名`；开启「同时桥接本机」时严格隔离远端设备避免重复；
+  - 为全部桥接 SQLite 连接补齐 `busy_timeout(5s)`，并将后台定时同步结果与错误信息持久化至本地 sidecar 账本。
+
 ## [2.8.19] - 2026-12-14
 
 ### 新增与优化

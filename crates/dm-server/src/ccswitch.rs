@@ -49,7 +49,11 @@ pub struct BridgeRowInput {
     pub device: String,
     pub tool: String,
     pub model: String,
+    pub pricing_model: Option<String>,
     pub day: String,
+    pub created_at_sec: Option<i64>,
+    pub request_key: Option<String>,
+    pub session_id: Option<String>,
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
@@ -77,6 +81,15 @@ pub struct BridgeSyncReport {
     pub remote_sync_rows: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgedDeviceStat {
+    pub provider: String,
+    pub app_type: String,
+    pub rows: i64,
+    pub latest_at: i64,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeStatus {
@@ -86,6 +99,11 @@ pub struct BridgeStatus {
     pub remote_sync_rows: i64,
     pub ledger_rows: i64,
     pub conflict_detected: bool,
+    pub connected_peers: usize,
+    pub last_sync_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_summary: Option<String>,
+    pub bridged_devices: Vec<BridgedDeviceStat>,
     pub watermarks: BTreeMap<String, i64>,
     pub settings: CcSwitchSettings,
 }
@@ -123,22 +141,27 @@ struct CcModelPrice {
     cache_creation: f64,
 }
 
-#[derive(Default)]
-struct TimingAccum {
-    lat_sum: i64,
-    lat_cnt: i64,
-    ft_sum: i64,
-    ft_cnt: i64,
-    dur_sum: i64,
-    dur_cnt: i64,
+#[derive(Debug, Clone, Copy, Default)]
+struct CostBreakdown {
+    input: f64,
+    output: f64,
+    cache_read: f64,
+    cache_creation: f64,
+    total: f64,
 }
 
-struct BridgeGroup {
-    row: BridgeRowInput,
-    timing: TimingAccum,
+fn format_usd_decimal(usd: f64) -> String {
+    if !usd.is_finite() || usd <= 0.0 {
+        return "0".to_owned();
+    }
+    let formatted = format!("{usd:.8}");
+    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "-0" {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
-
-type BridgeKey = (String, String, String, String);
 
 fn default_cc_switch_db() -> PathBuf {
     dirs::home_dir()
@@ -184,6 +207,18 @@ fn sanitize_seg(raw: &str, max_len: usize) -> String {
 }
 
 pub(crate) fn deterministic_request_id(row: &BridgeRowInput) -> String {
+    if let Some(key) = row
+        .request_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return format!(
+            "{DATA_SOURCE}:r:{}:{}",
+            sanitize_seg(&row.device, 48),
+            sanitize_seg(key, 120),
+        );
+    }
     format!(
         "{DATA_SOURCE}:{}:{}:{}:{}",
         sanitize_seg(&row.device, 48),
@@ -196,7 +231,8 @@ pub(crate) fn deterministic_request_id(row: &BridgeRowInput) -> String {
 fn row_hash(row: &BridgeRowInput, resolved_cost_usd: f64) -> String {
     let mut h = Sha256::new();
     h.update(format!(
-        "{}|{}|{}|{}|{:.6}|{:?}|{:?}|{:?}",
+        "v2|{}|{}|{}|{}|{}|{:.8}|{:?}|{:?}|{:?}",
+        row.model,
         row.input_tokens,
         row.output_tokens,
         row.cache_read_tokens,
@@ -216,6 +252,16 @@ fn day_to_unix_secs(day: &str) -> i64 {
         .map_or(0, |dt| dt.and_utc().timestamp())
 }
 
+fn now_unix_secs() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+    )
+    .unwrap_or(0)
+}
+
 fn open_ledger(data_dir: &Path) -> Result<Connection> {
     std::fs::create_dir_all(data_dir)?;
     let conn = Connection::open(data_dir.join(LEDGER_FILE))?;
@@ -227,9 +273,55 @@ fn open_ledger(data_dir: &Path) -> Result<Connection> {
             row_hash TEXT NOT NULL,
             day TEXT NOT NULL,
             written_at INTEGER NOT NULL
+        );
+         CREATE TABLE IF NOT EXISTS bridge_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
         );",
     )?;
     Ok(conn)
+}
+
+fn read_ledger_meta(conn: &Connection) -> (Option<i64>, Option<String>, Option<String>) {
+    let get = |k: &str| -> Option<String> {
+        conn.query_row("SELECT value FROM bridge_meta WHERE key = ?1", [k], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok()
+        .filter(|s| !s.is_empty())
+    };
+    let last_sync_at = get("last_sync_at").and_then(|s| s.parse::<i64>().ok());
+    let last_error = get("last_error");
+    let last_summary = get("last_summary");
+    (last_sync_at, last_error, last_summary)
+}
+
+fn record_bridge_outcome(data_dir: &Path, summary: Option<&str>, error: Option<&str>) {
+    let Ok(conn) = open_ledger(data_dir) else {
+        return;
+    };
+    let now = now_unix_secs().to_string();
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO bridge_meta (key, value) VALUES ('last_sync_at', ?1)",
+        [&now],
+    );
+    if let Some(msg) = summary {
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO bridge_meta (key, value) VALUES ('last_summary', ?1)",
+            [msg],
+        );
+    }
+    match error {
+        Some(err) => {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO bridge_meta (key, value) VALUES ('last_error', ?1)",
+                [err],
+            );
+        }
+        None => {
+            let _ = conn.execute("DELETE FROM bridge_meta WHERE key = 'last_error'", []);
+        }
+    }
 }
 
 fn table_columns(conn: &Connection, table: &str) -> Result<BTreeSet<String>> {
@@ -312,45 +404,113 @@ fn load_cc_model_pricing(conn: &Connection) -> BTreeMap<String, CcModelPrice> {
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn resolve_cost_usd(row: &BridgeRowInput, cc_prices: &BTreeMap<String, CcModelPrice>) -> f64 {
-    let key = row.model.to_ascii_lowercase();
-    let matched = cc_prices.get(&key).or_else(|| {
-        key.rsplit_once('/')
-            .and_then(|(_, suffix)| cc_prices.get(suffix))
-    });
+fn resolve_cost_breakdown(
+    row: &BridgeRowInput,
+    cc_prices: &BTreeMap<String, CcModelPrice>,
+) -> CostBreakdown {
+    let lookup = |raw: &str| {
+        let key = raw.to_ascii_lowercase();
+        cc_prices.get(&key).or_else(|| {
+            key.rsplit_once('/')
+                .and_then(|(_, suffix)| cc_prices.get(suffix))
+        })
+    };
+    let matched = row
+        .pricing_model
+        .as_deref()
+        .and_then(lookup)
+        .or_else(|| lookup(&row.model));
     if let Some(p) = matched {
-        let usd = (row.input_tokens.max(0) as f64) * p.input / 1_000_000.0
-            + (row.output_tokens.max(0) as f64) * p.output / 1_000_000.0
-            + (row.cache_read_tokens.max(0) as f64) * p.cache_read / 1_000_000.0
-            + (row.cache_creation_tokens.max(0) as f64) * p.cache_creation / 1_000_000.0;
-        if usd.is_finite() && usd >= 0.0 {
-            return usd;
+        let input = (row.input_tokens.max(0) as f64) * p.input / 1_000_000.0;
+        let output = (row.output_tokens.max(0) as f64) * p.output / 1_000_000.0;
+        let cache_read = (row.cache_read_tokens.max(0) as f64) * p.cache_read / 1_000_000.0;
+        let cache_creation =
+            (row.cache_creation_tokens.max(0) as f64) * p.cache_creation / 1_000_000.0;
+        let total = input + output + cache_read + cache_creation;
+        if total.is_finite() && total >= 0.0 {
+            return CostBreakdown {
+                input: input.max(0.0),
+                output: output.max(0.0),
+                cache_read: cache_read.max(0.0),
+                cache_creation: cache_creation.max(0.0),
+                total,
+            };
         }
     }
-    if row.total_cost_usd.is_finite() && row.total_cost_usd >= 0.0 {
+    let fallback = if row.total_cost_usd.is_finite() && row.total_cost_usd >= 0.0 {
         row.total_cost_usd
     } else {
         0.0
+    };
+    CostBreakdown {
+        total: fallback,
+        ..CostBreakdown::default()
     }
 }
 
+fn read_bridged_devices(conn: &Connection, has_data_source: bool) -> Vec<BridgedDeviceStat> {
+    let mut bridged_devices = Vec::new();
+    let dev_sql = if has_data_source {
+        "SELECT provider_id, app_type, COUNT(*), MAX(created_at)
+         FROM proxy_request_logs
+         WHERE data_source = ?1
+         GROUP BY provider_id, app_type
+         ORDER BY MAX(created_at) DESC
+         LIMIT 24"
+    } else {
+        "SELECT provider_id, app_type, COUNT(*), MAX(created_at)
+         FROM proxy_request_logs
+         WHERE request_id LIKE 'dora_bridge:%'
+         GROUP BY provider_id, app_type
+         ORDER BY MAX(created_at) DESC
+         LIMIT 24"
+    };
+    if let Ok(mut stmt) = conn.prepare(dev_sql) {
+        let map_row = |r: &rusqlite::Row<'_>| {
+            Ok(BridgedDeviceStat {
+                provider: r.get::<_, String>(0)?,
+                app_type: r.get::<_, String>(1)?,
+                rows: r.get::<_, i64>(2)?,
+                latest_at: r.get::<_, i64>(3)?,
+            })
+        };
+        let iter = if has_data_source {
+            stmt.query_map([DATA_SOURCE], map_row)
+        } else {
+            stmt.query_map([], map_row)
+        };
+        if let Ok(rows) = iter {
+            bridged_devices.extend(rows.flatten());
+        }
+    }
+    bridged_devices
+}
+
 pub(crate) fn inspect_status(data_dir: &Path, custom_db: Option<&Path>) -> BridgeStatus {
-    let settings = AppSettings::load_from_dir(data_dir)
-        .map(|s| s.ccswitch)
-        .unwrap_or_default();
+    let app = AppSettings::load_from_dir(data_dir).unwrap_or_default();
+    let settings = app.ccswitch;
+    let connected_peers = app
+        .sync
+        .session_peers
+        .iter()
+        .filter(|p| p.enabled && !p.device.trim().is_empty())
+        .count();
     let db_path = custom_db.map_or_else(
         || resolve_db_path(None, &settings.db_path),
         Path::to_path_buf,
     );
-    let ledger_rows = open_ledger(data_dir)
-        .ok()
-        .and_then(|c| {
-            c.query_row("SELECT COUNT(*) FROM bridged_rows", [], |r| {
-                r.get::<_, i64>(0)
-            })
+    let (ledger_rows, last_sync_at, last_error, last_summary) =
+        open_ledger(data_dir)
             .ok()
-        })
-        .unwrap_or(0);
+            .map_or((0, None, None, None), |c| {
+                let count = c
+                    .query_row("SELECT COUNT(*) FROM bridged_rows", [], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .unwrap_or(0);
+                let (ts, err, summary) = read_ledger_meta(&c);
+                (count, ts, err, summary)
+            });
     if !db_path.is_file() {
         return BridgeStatus {
             db_path: db_path.display().to_string(),
@@ -359,6 +519,11 @@ pub(crate) fn inspect_status(data_dir: &Path, custom_db: Option<&Path>) -> Bridg
             remote_sync_rows: 0,
             ledger_rows,
             conflict_detected: false,
+            connected_peers,
+            last_sync_at,
+            last_error,
+            last_summary,
+            bridged_devices: Vec::new(),
             watermarks: BTreeMap::new(),
             settings,
         };
@@ -371,10 +536,16 @@ pub(crate) fn inspect_status(data_dir: &Path, custom_db: Option<&Path>) -> Bridg
             remote_sync_rows: 0,
             ledger_rows,
             conflict_detected: false,
+            connected_peers,
+            last_sync_at,
+            last_error,
+            last_summary,
+            bridged_devices: Vec::new(),
             watermarks: BTreeMap::new(),
             settings,
         };
     };
+    let _ = conn.busy_timeout(Duration::from_secs(5));
     let cols = table_columns(&conn, "proxy_request_logs").unwrap_or_default();
     let has_data_source = cols.contains("data_source");
     let (dora_bridge_rows, remote_sync_rows) = if has_data_source {
@@ -396,6 +567,7 @@ pub(crate) fn inspect_status(data_dir: &Path, custom_db: Option<&Path>) -> Bridg
     } else {
         (0, 0)
     };
+    let bridged_devices = read_bridged_devices(&conn, has_data_source);
     let watermarks = read_remote_watermarks(&conn, has_data_source);
     BridgeStatus {
         db_path: db_path.display().to_string(),
@@ -404,6 +576,11 @@ pub(crate) fn inspect_status(data_dir: &Path, custom_db: Option<&Path>) -> Bridg
         remote_sync_rows,
         ledger_rows,
         conflict_detected: remote_sync_rows > 0,
+        connected_peers,
+        last_sync_at,
+        last_error,
+        last_summary,
+        bridged_devices,
         watermarks,
         settings,
     }
@@ -444,6 +621,16 @@ pub(crate) fn run_bridge_rows(
     let has_latency = cols.contains("latency_ms");
     let has_first_token = cols.contains("first_token_ms");
     let has_duration = cols.contains("duration_ms");
+    let has_request_model = cols.contains("request_model");
+    let has_pricing_model = cols.contains("pricing_model");
+    let has_session_id = cols.contains("session_id");
+    let has_input_semantics = cols.contains("input_token_semantics");
+    let has_cost_breakdown = cols.contains("input_cost_usd")
+        && cols.contains("output_cost_usd")
+        && cols.contains("cache_read_cost_usd")
+        && cols.contains("cache_creation_cost_usd");
+    let has_is_streaming = cols.contains("is_streaming");
+    let has_cost_multiplier = cols.contains("cost_multiplier");
     let remote_sync_rows = if has_data_source {
         cc_conn
             .query_row(
@@ -513,7 +700,10 @@ pub(crate) fn run_bridge_rows(
         let Some(app_type) = map_app_type(&row.tool) else {
             continue;
         };
-        let created_at = day_to_unix_secs(&row.day);
+        let created_at = row
+            .created_at_sec
+            .filter(|&ts| ts > 0)
+            .unwrap_or_else(|| day_to_unix_secs(&row.day));
         if let Some(&wm) = watermarks.get(app_type) {
             if created_at <= wm {
                 skipped_watermark += 1;
@@ -521,8 +711,9 @@ pub(crate) fn run_bridge_rows(
             }
         }
         let req_id = deterministic_request_id(row);
-        let cost_usd = resolve_cost_usd(row, &cc_prices);
-        let hash = row_hash(row, cost_usd);
+        let cost = resolve_cost_breakdown(row, &cc_prices);
+        let total_cost_str = format_usd_decimal(cost.total);
+        let hash = row_hash(row, cost.total);
 
         if let Some(prev_hash) = known_hashes.get(&req_id) {
             if !existing_ids.contains(&req_id) {
@@ -547,16 +738,33 @@ pub(crate) fn run_bridge_rows(
                 row.output_tokens.into(),
                 row.cache_read_tokens.into(),
                 row.cache_creation_tokens.into(),
-                cost_usd.into(),
+                total_cost_str.into(),
             ];
             let mut idx = 6usize;
             let mut extra_sets: Vec<String> = Vec::new();
+            if has_cost_breakdown {
+                extra_sets.push(format!("input_cost_usd = ?{idx}"));
+                params.push(format_usd_decimal(cost.input).into());
+                idx += 1;
+                extra_sets.push(format!("output_cost_usd = ?{idx}"));
+                params.push(format_usd_decimal(cost.output).into());
+                idx += 1;
+                extra_sets.push(format!("cache_read_cost_usd = ?{idx}"));
+                params.push(format_usd_decimal(cost.cache_read).into());
+                idx += 1;
+                extra_sets.push(format!("cache_creation_cost_usd = ?{idx}"));
+                params.push(format_usd_decimal(cost.cache_creation).into());
+                idx += 1;
+            }
+            if has_input_semantics {
+                extra_sets.push(format!("input_token_semantics = ?{idx}"));
+                params.push(2_i64.into());
+                idx += 1;
+            }
             if has_latency {
-                if let Some(v) = row.latency_ms {
-                    extra_sets.push(format!("latency_ms = ?{idx}"));
-                    params.push(v.into());
-                    idx += 1;
-                }
+                extra_sets.push(format!("latency_ms = ?{idx}"));
+                params.push(row.latency_ms.unwrap_or(0).into());
+                idx += 1;
             }
             if has_first_token {
                 if let Some(v) = row.first_token_ms {
@@ -612,7 +820,8 @@ pub(crate) fn run_bridge_rows(
             "status_code",
             "created_at",
         ];
-        let provider_id = format!("{} · {}", row.device, row.tool);
+        let tool_label = Tool::from_id(&row.tool).map_or(row.tool.as_str(), |t| t.label());
+        let provider_id = format!("{} · {tool_label}", row.device);
         let mut values: Vec<rusqlite::types::Value> = vec![
             req_id.clone().into(),
             provider_id.into(),
@@ -622,19 +831,61 @@ pub(crate) fn run_bridge_rows(
             row.output_tokens.into(),
             row.cache_read_tokens.into(),
             row.cache_creation_tokens.into(),
-            cost_usd.into(),
+            total_cost_str.into(),
             200_i64.into(),
             created_at.into(),
         ];
+        if has_cost_breakdown {
+            col_names.push("input_cost_usd");
+            values.push(format_usd_decimal(cost.input).into());
+            col_names.push("output_cost_usd");
+            values.push(format_usd_decimal(cost.output).into());
+            col_names.push("cache_read_cost_usd");
+            values.push(format_usd_decimal(cost.cache_read).into());
+            col_names.push("cache_creation_cost_usd");
+            values.push(format_usd_decimal(cost.cache_creation).into());
+        }
+        if has_request_model {
+            col_names.push("request_model");
+            values.push(row.model.clone().into());
+        }
+        if has_pricing_model {
+            col_names.push("pricing_model");
+            values.push(
+                row.pricing_model
+                    .as_deref()
+                    .unwrap_or(&row.model)
+                    .to_owned()
+                    .into(),
+            );
+        }
+        if has_session_id {
+            if let Some(sid) = row.session_id.as_deref().filter(|s| !s.is_empty()) {
+                col_names.push("session_id");
+                values.push(sid.to_owned().into());
+            }
+        }
+        if has_input_semantics {
+            // TokenPulse stores non-cached fresh input in `input_tokens` (CC Switch semantics = 2).
+            col_names.push("input_token_semantics");
+            values.push(2_i64.into());
+        }
+        if has_is_streaming {
+            col_names.push("is_streaming");
+            values.push(0_i64.into());
+        }
+        if has_cost_multiplier {
+            col_names.push("cost_multiplier");
+            values.push("1.0".to_owned().into());
+        }
         if has_data_source {
             col_names.push("data_source");
             values.push(DATA_SOURCE.to_owned().into());
         }
         if has_latency {
-            if let Some(v) = row.latency_ms {
-                col_names.push("latency_ms");
-                values.push(v.into());
-            }
+            // CC Switch defines `latency_ms INTEGER NOT NULL` with no default; never omit it.
+            col_names.push("latency_ms");
+            values.push(row.latency_ms.unwrap_or(0).into());
         }
         if has_first_token {
             if let Some(v) = row.first_token_ms {
@@ -666,13 +917,7 @@ pub(crate) fn run_bridge_rows(
     tx.commit()?;
 
     // Follow with sidecar ledger commit
-    let now = i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-    )
-    .unwrap_or(0);
+    let now = now_unix_secs();
     let ltx = ledger.transaction()?;
     for (req_id, hash, day) in ledger_updates {
         ltx.execute(
@@ -682,6 +927,11 @@ pub(crate) fn run_bridge_rows(
         )?;
     }
     ltx.commit()?;
+
+    let summary_text = format!(
+        "新增 {inserted}、更新 {updated}、未变 {skipped_unchanged}、归档跳过 {skipped_archived}、水位线跳过 {skipped_watermark}"
+    );
+    record_bridge_outcome(data_dir, Some(&summary_text), None);
 
     Ok(BridgeSyncReport {
         ok: true,
@@ -703,6 +953,7 @@ pub(crate) fn reset_bridge(data_dir: &Path, db_path: &Path) -> Result<usize> {
     let mut removed = 0usize;
     if db_path.is_file() {
         let conn = Connection::open(db_path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
         let cols = table_columns(&conn, "proxy_request_logs")?;
         removed = if cols.contains("data_source") {
             conn.execute(
@@ -718,6 +969,7 @@ pub(crate) fn reset_bridge(data_dir: &Path, db_path: &Path) -> Result<usize> {
     }
     let ledger = open_ledger(data_dir)?;
     ledger.execute("DELETE FROM bridged_rows", [])?;
+    let _ = ledger.execute("DELETE FROM bridge_meta", []);
     Ok(removed)
 }
 
@@ -737,12 +989,23 @@ pub(crate) fn collect_usage_rows_for_bridge(
     let pricing = query.current_pricing()?;
     let fx = pricing.effective_fx_rate().max(0.01);
 
+    let disabled_peers: BTreeSet<&str> = app
+        .sync
+        .session_peers
+        .iter()
+        .filter(|p| !p.enabled)
+        .map(|p| p.device.trim())
+        .collect();
+
     let mut rows = Vec::new();
     let peers = query.peer_cache().map_or_else(
         || PeerCache::open(data_dir).snapshot(&app.sync),
         |cache| cache.snapshot(&app.sync),
     );
     for peer in &*peers {
+        if disabled_peers.contains(peer.device.trim()) {
+            continue;
+        }
         for r in peer.ccswitch_daily_rows(fx) {
             if map_app_type(&r.tool).is_some() {
                 rows.push(r);
@@ -753,11 +1016,11 @@ pub(crate) fn collect_usage_rows_for_bridge(
 
     let mut local_rows = 0usize;
     if include_local {
-        let mut grouped: BTreeMap<BridgeKey, BridgeGroup> = BTreeMap::new();
         let mut cursor: Option<String> = None;
-        for _ in 0..200 {
+        for page_idx in 0..200 {
             let page = query.records(&UsageQuery {
                 range: Some("30d".into()),
+                device: Some("local".into()),
                 limit: Some(500),
                 after: cursor.clone(),
                 ..UsageQuery::default()
@@ -768,18 +1031,9 @@ pub(crate) fn collect_usage_rows_for_bridge(
             if arr.is_empty() {
                 break;
             }
-            for r in arr {
+            for (row_idx, r) in arr.iter().enumerate() {
                 let tool = r.get("tool").and_then(Value::as_str).unwrap_or("");
                 if Tool::from_id(tool).is_none() || map_app_type(tool).is_none() {
-                    continue;
-                }
-                let model = r
-                    .get("modelResolved")
-                    .or_else(|| r.get("model"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                let day = r.get("day").and_then(Value::as_str).unwrap_or("");
-                if day.is_empty() {
                     continue;
                 }
                 let device = r
@@ -787,63 +1041,59 @@ pub(crate) fn collect_usage_rows_for_bridge(
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("local");
-                let key = (
-                    device.to_owned(),
-                    tool.to_owned(),
-                    model.to_owned(),
-                    day.to_owned(),
-                );
-                let slot = grouped.entry(key).or_insert_with(|| BridgeGroup {
-                    row: BridgeRowInput {
-                        device: device.to_owned(),
-                        tool: tool.to_owned(),
-                        model: model.to_owned(),
-                        day: day.to_owned(),
-                        input_tokens: 0,
-                        output_tokens: 0,
-                        cache_read_tokens: 0,
-                        cache_creation_tokens: 0,
-                        total_cost_usd: 0.0,
-                        latency_ms: None,
-                        first_token_ms: None,
-                        duration_ms: None,
-                    },
-                    timing: TimingAccum::default(),
+                if device != "local" && !device.starts_with("wsl:") {
+                    continue;
+                }
+                let day = r.get("day").and_then(Value::as_str).unwrap_or("");
+                if day.is_empty() {
+                    continue;
+                }
+                let resolved = r
+                    .get("modelResolved")
+                    .or_else(|| r.get("model"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let time_ms = r.get("time").and_then(Value::as_i64).unwrap_or(0);
+                let output = r.get("output").and_then(Value::as_i64).unwrap_or(0);
+                let req_key = r
+                    .get("nativeId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map_or_else(
+                        || format!("{tool}:{time_ms}:{output}:{page_idx}:{row_idx}"),
+                        str::to_owned,
+                    );
+                rows.push(BridgeRowInput {
+                    device: device.to_owned(),
+                    tool: tool.to_owned(),
+                    model: resolved.to_owned(),
+                    pricing_model: Some(resolved.to_owned()),
+                    day: day.to_owned(),
+                    created_at_sec: (time_ms > 0).then_some(time_ms / 1000),
+                    request_key: Some(req_key),
+                    session_id: r.get("session").and_then(Value::as_str).map(str::to_owned),
+                    input_tokens: r.get("inputOther").and_then(Value::as_i64).unwrap_or(0),
+                    output_tokens: output,
+                    cache_read_tokens: r.get("inputCacheRead").and_then(Value::as_i64).unwrap_or(0),
+                    cache_creation_tokens: r
+                        .get("inputCacheCreation")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0),
+                    total_cost_usd: r.get("costCny").and_then(Value::as_f64).unwrap_or(0.0) / fx,
+                    latency_ms: r
+                        .get("latencyMs")
+                        .and_then(Value::as_i64)
+                        .filter(|v| *v > 0),
+                    first_token_ms: r
+                        .get("firstTokenMs")
+                        .and_then(Value::as_i64)
+                        .filter(|v| *v > 0),
+                    duration_ms: r
+                        .get("durationMs")
+                        .and_then(Value::as_i64)
+                        .filter(|v| *v > 0),
                 });
-                slot.row.input_tokens += r.get("inputOther").and_then(Value::as_i64).unwrap_or(0);
-                slot.row.output_tokens += r.get("output").and_then(Value::as_i64).unwrap_or(0);
-                slot.row.cache_read_tokens +=
-                    r.get("inputCacheRead").and_then(Value::as_i64).unwrap_or(0);
-                slot.row.cache_creation_tokens += r
-                    .get("inputCacheCreation")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0);
-                slot.row.total_cost_usd +=
-                    r.get("costCny").and_then(Value::as_f64).unwrap_or(0.0) / fx;
-                if let Some(lat) = r
-                    .get("latencyMs")
-                    .and_then(Value::as_i64)
-                    .filter(|v| *v > 0)
-                {
-                    slot.timing.lat_sum = slot.timing.lat_sum.saturating_add(lat);
-                    slot.timing.lat_cnt += 1;
-                }
-                if let Some(ft) = r
-                    .get("firstTokenMs")
-                    .and_then(Value::as_i64)
-                    .filter(|v| *v > 0)
-                {
-                    slot.timing.ft_sum = slot.timing.ft_sum.saturating_add(ft);
-                    slot.timing.ft_cnt += 1;
-                }
-                if let Some(dur) = r
-                    .get("durationMs")
-                    .and_then(Value::as_i64)
-                    .filter(|v| *v > 0)
-                {
-                    slot.timing.dur_sum = slot.timing.dur_sum.saturating_add(dur);
-                    slot.timing.dur_cnt += 1;
-                }
+                local_rows += 1;
             }
             let next = page
                 .get("nextCursor")
@@ -853,19 +1103,6 @@ pub(crate) fn collect_usage_rows_for_bridge(
                 break;
             }
             cursor = next;
-        }
-        for mut group in grouped.into_values() {
-            if group.timing.lat_cnt > 0 {
-                group.row.latency_ms = Some(group.timing.lat_sum / group.timing.lat_cnt);
-            }
-            if group.timing.ft_cnt > 0 {
-                group.row.first_token_ms = Some(group.timing.ft_sum / group.timing.ft_cnt);
-            }
-            if group.timing.dur_cnt > 0 {
-                group.row.duration_ms = Some(group.timing.dur_sum / group.timing.dur_cnt);
-            }
-            rows.push(group.row);
-            local_rows += 1;
         }
     }
 
@@ -896,12 +1133,24 @@ pub(crate) async fn run_scheduler(usage: UsageState, shutdown: CancellationToken
         let _ = tokio::task::spawn_blocking(move || {
             let db_path = resolve_db_path(None, &cfg.db_path);
             if !db_path.is_file() {
+                record_bridge_outcome(&data_dir, None, Some("未找到 cc-switch.db"));
                 return;
             }
-            if let Ok((rows, _, _)) =
-                collect_usage_rows_for_bridge(&data_dir, &query, cfg.include_local)
-            {
-                let _ = run_bridge_rows(&data_dir, &db_path, &rows, cfg.allow_coexist);
+            match collect_usage_rows_for_bridge(&data_dir, &query, cfg.include_local).and_then(
+                |(rows, _, _)| run_bridge_rows(&data_dir, &db_path, &rows, cfg.allow_coexist),
+            ) {
+                Ok(report) if report.paused => {
+                    record_bridge_outcome(
+                        &data_dir,
+                        Some("检测到 remote_sync 冲突，已自动暂停"),
+                        None,
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    eprintln!("ccswitch scheduled bridge sync failed: {err}");
+                    record_bridge_outcome(&data_dir, None, Some(&err.to_string()));
+                }
             }
         })
         .await;
@@ -919,6 +1168,11 @@ pub(crate) async fn status_get(State(state): State<Arc<AppState>>) -> impl IntoR
             remote_sync_rows: 0,
             ledger_rows: 0,
             conflict_detected: false,
+            connected_peers: 0,
+            last_sync_at: None,
+            last_error: None,
+            last_summary: None,
+            bridged_devices: Vec::new(),
             watermarks: BTreeMap::new(),
             settings: CcSwitchSettings::default(),
         });
@@ -989,12 +1243,18 @@ pub(crate) async fn sync_post(
         let db_path = resolve_db_path(payload.db_path.as_deref(), &saved.db_path);
         let allow_coexist = payload.allow_coexist.unwrap_or(saved.allow_coexist);
         let include_local = payload.include_local.unwrap_or(saved.include_local);
-        let (rows, peer_rows, local_rows) =
-            collect_usage_rows_for_bridge(&data_dir, &query, include_local)?;
-        let mut report = run_bridge_rows(&data_dir, &db_path, &rows, allow_coexist)?;
-        report.peer_rows = peer_rows;
-        report.local_rows = local_rows;
-        Ok::<_, anyhow::Error>(report)
+        let result = collect_usage_rows_for_bridge(&data_dir, &query, include_local).and_then(
+            |(rows, peer_rows, local_rows)| {
+                let mut report = run_bridge_rows(&data_dir, &db_path, &rows, allow_coexist)?;
+                report.peer_rows = peer_rows;
+                report.local_rows = local_rows;
+                Ok(report)
+            },
+        );
+        if let Err(ref err) = result {
+            record_bridge_outcome(&data_dir, None, Some(&err.to_string()));
+        }
+        result
     })
     .await;
     match result {
@@ -1003,7 +1263,7 @@ pub(crate) async fn sync_post(
             eprintln!("ccswitch bridge sync failed: {err}");
             (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "bridge_sync_failed" })),
+                Json(json!({ "error": "bridge_sync_failed", "message": err.to_string() })),
             )
                 .into_response()
         }
@@ -1101,17 +1361,27 @@ mod tests {
                 provider_id TEXT NOT NULL,
                 app_type TEXT NOT NULL,
                 model TEXT NOT NULL,
-                input_tokens INTEGER NOT NULL,
-                output_tokens INTEGER NOT NULL,
-                cache_read_tokens INTEGER NOT NULL,
-                cache_creation_tokens INTEGER NOT NULL,
-                total_cost_usd REAL NOT NULL,
+                request_model TEXT,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                input_cost_usd TEXT NOT NULL DEFAULT '0',
+                output_cost_usd TEXT NOT NULL DEFAULT '0',
+                cache_read_cost_usd TEXT NOT NULL DEFAULT '0',
+                cache_creation_cost_usd TEXT NOT NULL DEFAULT '0',
+                total_cost_usd TEXT NOT NULL DEFAULT '0',
+                latency_ms INTEGER NOT NULL,
+                first_token_ms INTEGER,
+                duration_ms INTEGER,
                 status_code INTEGER NOT NULL,
+                session_id TEXT,
+                is_streaming INTEGER NOT NULL DEFAULT 0,
+                cost_multiplier TEXT NOT NULL DEFAULT '1.0',
                 created_at INTEGER NOT NULL,
                 data_source TEXT NOT NULL DEFAULT 'proxy',
-                latency_ms INTEGER,
-                first_token_ms INTEGER,
-                duration_ms INTEGER
+                pricing_model TEXT,
+                input_token_semantics INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE model_pricing (
                 model_id TEXT PRIMARY KEY,
@@ -1125,6 +1395,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "end-to-end idempotency, archive, watermark, and reset scenario"
+    )]
     fn bridge_is_idempotent_prevents_30d_resurrection_and_respects_ccs_coexistence() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let data_dir = dir.path().join("data");
@@ -1140,72 +1414,112 @@ mod tests {
             )?;
         }
 
-        let mut rows = vec![BridgeRowInput {
-            device: "laptop".into(),
-            tool: "codex".into(),
-            model: "gpt-5".into(),
-            day: "2026-04-01".into(),
-            input_tokens: 1_000_000,
-            output_tokens: 500_000,
-            cache_read_tokens: 200_000,
-            cache_creation_tokens: 0,
-            total_cost_usd: 0.05,
-            latency_ms: Some(1200),
-            first_token_ms: Some(450),
-            duration_ms: Some(3200),
-        }];
+        let mut rows = vec![
+            BridgeRowInput {
+                device: "laptop".into(),
+                tool: "codex".into(),
+                model: "gpt-5".into(),
+                pricing_model: Some("gpt-5".into()),
+                day: "2026-04-01".into(),
+                created_at_sec: None,
+                request_key: None,
+                session_id: None,
+                input_tokens: 1_000_000,
+                output_tokens: 500_000,
+                cache_read_tokens: 200_000,
+                cache_creation_tokens: 0,
+                total_cost_usd: 0.05,
+                latency_ms: Some(1200),
+                first_token_ms: Some(450),
+                duration_ms: Some(3200),
+            },
+            // Untimed row (latency_ms = None) MUST succeed even with `latency_ms INTEGER NOT NULL`!
+            BridgeRowInput {
+                device: "laptop".into(),
+                tool: "kimi-code".into(),
+                model: "kimi-k2".into(),
+                pricing_model: Some("kimi-k2".into()),
+                day: "2026-04-01".into(),
+                created_at_sec: Some(day_to_unix_secs("2026-04-01") + 60),
+                request_key: Some("req-untimed-1".into()),
+                session_id: Some("sess-1".into()),
+                input_tokens: 1000,
+                output_tokens: 200,
+                cache_read_tokens: 0,
+                cache_creation_tokens: 0,
+                total_cost_usd: 0.002,
+                latency_ms: None,
+                first_token_ms: None,
+                duration_ms: None,
+            },
+        ];
 
-        // First run inserts 1 row with CC Switch pricing ($2 + $5 + $0.1 = $7.1) and timing cols
+        // First run inserts both rows with CC Switch TEXT pricing ($2 + $5 + $0.1 = $7.1) and semantics=2
         let r1 = run_bridge_rows(&data_dir, &cc_db, &rows, false)?;
-        assert_eq!(r1.inserted, 1);
+        assert_eq!(r1.inserted, 2);
         assert_eq!(r1.updated, 0);
         {
             let conn = Connection::open(&cc_db)?;
-            let (cost, lat, ft, dur): (f64, Option<i64>, Option<i64>, Option<i64>) = conn.query_row(
-                "SELECT total_cost_usd, latency_ms, first_token_ms, duration_ms FROM proxy_request_logs",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )?;
-            assert!((cost - 7.1).abs() < 1e-6);
-            assert_eq!(lat, Some(1200));
+            let (provider, cost, lat, ft, dur, sem): (String, String, i64, Option<i64>, Option<i64>, i64) =
+                conn.query_row(
+                    "SELECT provider_id, total_cost_usd, latency_ms, first_token_ms, duration_ms, input_token_semantics
+                     FROM proxy_request_logs WHERE app_type = 'codex'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                )?;
+            assert_eq!(provider, "laptop · Codex");
+            assert_eq!(cost, "7.1");
+            assert_eq!(lat, 1200);
             assert_eq!(ft, Some(450));
             assert_eq!(dur, Some(3200));
+            assert_eq!(sem, 2);
+
+            let (kimi_lat, kimi_cost): (i64, String) = conn.query_row(
+                "SELECT latency_ms, total_cost_usd FROM proxy_request_logs WHERE app_type = 'kimi'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(kimi_lat, 0);
+            assert_eq!(kimi_cost, "0.002");
         }
 
         // Repeat with identical data -> skipped_unchanged, zero duplicate rows
         let r2 = run_bridge_rows(&data_dir, &cc_db, &rows, false)?;
         assert_eq!(r2.inserted, 0);
         assert_eq!(r2.updated, 0);
-        assert_eq!(r2.skipped_unchanged, 1);
+        assert_eq!(r2.skipped_unchanged, 2);
 
         // Update token counts -> updates existing row in place
         rows[0].output_tokens = 600_000;
         let r3 = run_bridge_rows(&data_dir, &cc_db, &rows, false)?;
         assert_eq!(r3.updated, 1);
 
-        // Simulate CC Switch 30-day rollup_and_prune deleting the bridged row
+        // Simulate CC Switch 30-day rollup_and_prune deleting the bridged rows
         {
             let conn = Connection::open(&cc_db)?;
             conn.execute("DELETE FROM proxy_request_logs", [])?;
         }
-        // Re-running bridge MUST NOT resurrect the archived row!
+        // Re-running bridge MUST NOT resurrect the archived rows!
         let r4 = run_bridge_rows(&data_dir, &cc_db, &rows, false)?;
         assert_eq!(r4.inserted, 0);
         assert_eq!(r4.updated, 0);
-        assert_eq!(r4.skipped_archived, 1);
+        assert_eq!(r4.skipped_archived, 2);
         assert_eq!(inspect_status(&data_dir, Some(&cc_db)).dora_bridge_rows, 0);
 
         // Watermark reset clears ledger without touching cc-switch.db
-        assert_eq!(reset_watermark_ledger(&data_dir)?, 1);
+        assert_eq!(reset_watermark_ledger(&data_dir)?, 2);
         assert_eq!(inspect_status(&data_dir, Some(&cc_db)).ledger_rows, 0);
+
+        // Keep only the codex row for watermark coexistence assertions
+        rows.truncate(1);
 
         // Insert a ccs-ssh-sync remote_sync row on codex -> conflict pauses when allow_coexist=false
         let wm_ts = day_to_unix_secs("2026-04-02");
         {
             let conn = Connection::open(&cc_db)?;
             conn.execute(
-                "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, total_cost_usd, status_code, created_at, data_source)
-                 VALUES ('ccs:1','p','codex','gpt-5',1,1,0,0,0.01,200,?1,'remote_sync')",
+                "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, total_cost_usd, latency_ms, status_code, created_at, data_source)
+                 VALUES ('ccs:1','p','codex','gpt-5',1,1,0,0,'0.01',100,200,?1,'remote_sync')",
                 [wm_ts],
             )?;
         }

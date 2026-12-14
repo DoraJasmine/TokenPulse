@@ -290,7 +290,20 @@ fn usage(
             cache_creation_short: usage.get("inputCacheCreationShort").map(super::integer),
             cache_creation_long: usage.get("inputCacheCreationLong").map(super::integer),
             requests: 1,
-            metadata: RecordMetadata::default(),
+            metadata: RecordMetadata {
+                reasoning_effort: text(event, "thinkingEffort")
+                    .or_else(|| text(event, "reasoningEffort"))
+                    .or_else(|| text(event, "effort"))
+                    .and_then(dm_core::normalize_reasoning_effort)
+                    .or_else(|| {
+                        event
+                            .get("thinking")
+                            .and_then(Value::as_bool)
+                            .filter(|&enabled| enabled)
+                            .map(|_| "thinking".to_owned())
+                    }),
+                ..RecordMetadata::default()
+            },
             rate_key: None,
         },
     )

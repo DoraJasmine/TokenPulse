@@ -719,7 +719,7 @@ export function App() {
                   prices: "模型定价",
                   tools: "工具与数据源",
                   sync: "多设备与远程",
-                  integrations: "Kimi 与 CC Switch",
+                  integrations: "CC Switch 桥接",
                   about: "关于",
                 }[route.settingsSection ?? "general"] ?? null)
               : route.sessionDetail?.item?.title || route.sessionDetail?.sessionId || null

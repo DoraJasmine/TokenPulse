@@ -133,6 +133,8 @@ pub struct Record {
 pub struct RecordMetadata {
     pub device: Option<String>,
     pub model_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     pub latency_ms: Option<i64>,
     pub first_token_ms: Option<i64>,
     pub duration_ms: Option<i64>,
@@ -144,6 +146,76 @@ pub struct RecordMetadata {
     pub cost_estimated: bool,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// Maximum plausible streaming output speed (tokens/sec). Requests exceeding this
+/// threshold usually indicate buffered proxy/relay bursts and are excluded from speed averages.
+pub const MAX_PLAUSIBLE_SPEED_TOK_PER_SEC: i64 = 10_000;
+
+/// Compute the effective token-generation duration in milliseconds for a single request.
+///
+/// Prefers explicit streaming `duration_ms`; otherwise uses `latency_ms - first_token_ms`
+/// when both are positive and `latency_ms > first_token_ms`, falling back to `latency_ms`.
+#[must_use]
+pub fn effective_generation_ms(
+    duration_ms: Option<i64>,
+    latency_ms: Option<i64>,
+    first_token_ms: Option<i64>,
+) -> Option<i64> {
+    if let Some(dur) = duration_ms.filter(|&v| v > 0) {
+        return Some(dur);
+    }
+    let lat = latency_ms.filter(|&v| v > 0)?;
+    match first_token_ms.filter(|&ft| ft > 0 && ft < lat) {
+        Some(ft) => Some(lat - ft),
+        None => Some(lat),
+    }
+}
+
+/// Return `(output_tokens, generation_ms)` if this request qualifies for weighted speed aggregation.
+///
+/// Excludes untimed requests, zero-output requests, and relay-burst outliers (`> 10,000 tok/s`).
+#[must_use]
+pub fn speed_contribution(
+    output: i64,
+    duration_ms: Option<i64>,
+    latency_ms: Option<i64>,
+    first_token_ms: Option<i64>,
+) -> Option<(i64, i64)> {
+    if output <= 0 {
+        return None;
+    }
+    let gen_ms = effective_generation_ms(duration_ms, latency_ms, first_token_ms)?;
+    // `output / (gen_ms / 1000) <= MAX_PLAUSIBLE_SPEED_TOK_PER_SEC`
+    // <=> `output * 1000 <= gen_ms * MAX_PLAUSIBLE_SPEED_TOK_PER_SEC`
+    let lhs = i128::from(output) * 1000;
+    let rhs = i128::from(gen_ms) * i128::from(MAX_PLAUSIBLE_SPEED_TOK_PER_SEC);
+    (lhs <= rhs).then_some((output, gen_ms))
+}
+
+/// Normalize a raw thinking / reasoning effort label into a canonical lowercase token.
+#[must_use]
+pub fn normalize_reasoning_effort(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 32 {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "xhigh" | "extra_high" | "extra-high" | "very_high" | "very-high" => Some("xhigh".into()),
+        "max" => Some("max".into()),
+        "high" => Some("high".into()),
+        "medium" | "med" => Some("medium".into()),
+        "low" => Some("low".into()),
+        "minimal" | "min" => Some("minimal".into()),
+        "none" | "off" | "disabled" => Some("none".into()),
+        "thinking" | "think" => Some("thinking".into()),
+        "default" | "auto" | "orchestrator" | "worker" => None,
+        _ => lower
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            .then_some(lower),
+    }
 }
 
 /// A normalized usage row with its internal, tool-scoped ledger identity.
@@ -348,4 +420,56 @@ pub fn local_day(time: i64) -> String {
         .single()
         .or_else(|| Local.timestamp_millis_opt(0).single())
         .map_or_else(String::new, |date| date.format("%Y-%m-%d").to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{effective_generation_ms, normalize_reasoning_effort, speed_contribution};
+
+    #[test]
+    fn speed_contribution_prefers_duration_subtracts_ttft_and_filters_bursts() {
+        // Explicit streaming duration takes precedence over latency/TTFT.
+        assert_eq!(
+            effective_generation_ms(Some(2000), Some(9000), Some(7000)),
+            Some(2000)
+        );
+        // Without duration_ms, subtract first_token_ms from latency_ms.
+        assert_eq!(
+            effective_generation_ms(None, Some(5000), Some(1500)),
+            Some(3500)
+        );
+        // Fall back to latency_ms when first_token_ms is absent or invalid.
+        assert_eq!(effective_generation_ms(None, Some(5000), None), Some(5000));
+        assert_eq!(
+            effective_generation_ms(None, Some(5000), Some(6000)),
+            Some(5000)
+        );
+
+        // Normal streaming speed: 500 tok / 5s = 100 tok/s -> included.
+        assert_eq!(
+            speed_contribution(500, None, Some(6000), Some(1000)),
+            Some((500, 5000))
+        );
+        // Relay burst > 10,000 tok/s: 5000 tok / 10ms = 500,000 tok/s -> excluded.
+        assert_eq!(speed_contribution(5000, Some(10), None, None), None);
+        // Untimed or zero output -> excluded.
+        assert_eq!(speed_contribution(500, None, None, None), None);
+        assert_eq!(speed_contribution(0, Some(2000), None, None), None);
+    }
+
+    #[test]
+    fn normalize_reasoning_effort_canonicalizes_levels() {
+        assert_eq!(normalize_reasoning_effort("High"), Some("high".into()));
+        assert_eq!(
+            normalize_reasoning_effort("extra-high"),
+            Some("xhigh".into())
+        );
+        assert_eq!(normalize_reasoning_effort("MEDIUM"), Some("medium".into()));
+        assert_eq!(
+            normalize_reasoning_effort("Thinking"),
+            Some("thinking".into())
+        );
+        assert_eq!(normalize_reasoning_effort("orchestrator"), None);
+        assert_eq!(normalize_reasoning_effort("default"), None);
+    }
 }

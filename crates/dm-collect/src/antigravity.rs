@@ -214,6 +214,9 @@ fn parse_conversation(db: &mut Connection, session: Option<&str>) -> Result<Pars
         if let Some(price) = name.and_then(|name| name.price.as_ref()) {
             record.model_resolved.clone_from(price);
         }
+        if let Some(effort) = name.and_then(|name| name.effort.as_ref()) {
+            record.metadata.reasoning_effort = Some(effort.clone());
+        }
         if row.get::<_, Option<i64>>(2)? == Some(15) && row.get_ref(1)?.as_i64().is_ok() {
             let timing = data(metadata, 20)
                 .and_then(|reference| number(reference, 3))
@@ -400,15 +403,16 @@ impl Generations {
 struct ModelName {
     display: String,
     price: Option<String>,
+    effort: Option<String>,
 }
 
 fn model_name(response: &str, display: &str) -> Option<ModelName> {
     static EFFORT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\s*\((?:xhigh|high|medium|low|minimal|thinking|orchestrator|worker)\)$")
+        Regex::new(r"(?i)\s*\((xhigh|max|high|medium|low|minimal|thinking|orchestrator|worker)\)$")
             .expect("valid display effort regex")
     });
     static RESPONSE_TIER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)[-_](?:xhigh|high|medium|low|minimal|thinking)$")
+        Regex::new(r"(?i)[-_](xhigh|max|high|medium|low|minimal|thinking)$")
             .expect("valid response effort regex")
     });
     static WRAPPED: LazyLock<Regex> = LazyLock::new(|| {
@@ -425,14 +429,33 @@ fn model_name(response: &str, display: &str) -> Option<ModelName> {
         .expect("valid known model regex")
     });
 
-    let cleaned = EFFORT.replace(response.trim(), "");
+    let raw = display.trim();
+    let response_trimmed = response.trim();
+    let effort = EFFORT
+        .captures(raw)
+        .and_then(|caps| caps.get(1))
+        .and_then(|m| dm_core::normalize_reasoning_effort(m.as_str()))
+        .or_else(|| {
+            RESPONSE_TIER
+                .captures(response_trimmed)
+                .and_then(|caps| caps.get(1))
+                .and_then(|m| dm_core::normalize_reasoning_effort(m.as_str()))
+        })
+        .or_else(|| {
+            EFFORT
+                .captures(response_trimmed)
+                .and_then(|caps| caps.get(1))
+                .and_then(|m| dm_core::normalize_reasoning_effort(m.as_str()))
+        });
+
+    let cleaned = EFFORT.replace(response_trimmed, "");
     let tierless = RESPONSE_TIER.replace(&cleaned, "");
     let response = tierless.trim();
-    let raw = display.trim();
     if raw.is_empty() {
         return (!response.is_empty()).then(|| ModelName {
             display: response.to_owned(),
             price: None,
+            effort,
         });
     }
     let cleaned = EFFORT.replace(raw, "");
@@ -479,6 +502,7 @@ fn model_name(response: &str, display: &str) -> Option<ModelName> {
     Some(ModelName {
         display: display.to_owned(),
         price,
+        effort,
     })
 }
 
@@ -714,5 +738,17 @@ mod tests {
         db.execute("DROP TABLE conversation_summaries", [])?;
         assert!(parse(&path).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn different_thinking_efforts_resolve_to_one_model_and_preserve_effort() {
+        let high = model_name("gemini-4-neon-high", "Gemini 4 Neon (High)").expect("high model");
+        let low = model_name("gemini-4-neon-low", "Gemini 4 Neon (Low)").expect("low model");
+        assert_eq!(high.display, "Gemini 4 Neon");
+        assert_eq!(low.display, "Gemini 4 Neon");
+        assert_eq!(high.price.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(low.price.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(high.effort.as_deref(), Some("high"));
+        assert_eq!(low.effort.as_deref(), Some("low"));
     }
 }

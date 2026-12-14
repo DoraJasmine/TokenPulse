@@ -110,7 +110,7 @@ struct DayRange {
 #[serde(untagged)]
 enum WorkspaceBuckets {
     BySlot(BTreeMap<String, Cell>),
-    Flat(Cell),
+    Flat(Box<Cell>),
 }
 
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize)]
@@ -178,6 +178,10 @@ struct Cell {
     ft: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dur: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    so: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sd: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mr: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -205,12 +209,21 @@ impl Cell {
         };
         add_count(&mut self.req, Some(record.requests));
         self.credits += record.metadata.credits;
+        if let Some((speed_out, speed_dur)) = dm_core::speed_contribution(
+            record.tokens.output,
+            record.metadata.duration_ms,
+            record.metadata.latency_ms,
+            record.metadata.first_token_ms,
+        ) {
+            add_count(&mut self.so, Some(speed_out));
+            add_count(&mut self.sd, Some(speed_dur));
+        }
     }
 
     fn valid(&self) -> bool {
         self.amounts.valid(self.i)
             && valid_value(self.credits)
-            && [self.req, self.lat, self.ft, self.dur]
+            && [self.req, self.lat, self.ft, self.dur, self.so, self.sd]
                 .into_iter()
                 .flatten()
                 .all(valid_count)
@@ -242,6 +255,8 @@ struct Request {
     ft: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     du: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    re: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     e: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -263,6 +278,7 @@ impl Request {
             && valid_text(&self.m, MAX_MODEL)
             && optional_text(self.i.as_deref(), 200)
             && optional_text(self.mr.as_deref(), MAX_MODEL)
+            && optional_text(self.re.as_deref(), 32)
             && optional_text(self.s.as_deref(), 300)
             && self.w.as_deref().is_none_or(valid_slot)
             && self.d.as_deref().is_none_or(|day| {
@@ -292,6 +308,7 @@ pub(super) struct PeerRow {
     pub(super) cost_cny: Option<f64>,
     pub(super) from_detail: bool,
     pub(super) unknown_cost: bool,
+    pub(super) speed: Option<(i64, i64)>,
 }
 
 pub(super) fn build(
@@ -589,6 +606,7 @@ impl PublishRows<'_> {
             la: lat,
             ft,
             du: dur,
+            re: record.metadata.reasoning_effort.clone(),
             e: record.metadata.credits,
             s: None,
         };
@@ -877,70 +895,78 @@ impl Summary {
     /// Export daily per-tool, per-model aggregates for CC Switch bridging (`dora_bridge`).
     #[must_use]
     pub(crate) fn ccswitch_daily_rows(&self, fx_rate: f64) -> Vec<crate::ccswitch::BridgeRowInput> {
-        #[derive(Default)]
-        struct ReqTiming {
-            lat_sum: i64,
-            lat_cnt: i64,
-            ft_sum: i64,
-            ft_cnt: i64,
-            dur_sum: i64,
-            dur_cnt: i64,
-        }
         let fx = fx_rate.max(0.01);
         let device = if self.device.trim().is_empty() {
             "peer".to_owned()
         } else {
             self.device.clone()
         };
-        let mut req_timing: HashMap<(String, String, String), ReqTiming> = HashMap::new();
-        for req in &self.requests {
-            let Some(ts) = instant(req.t) else {
+        let mut rows = Vec::new();
+        let covered_days: BTreeSet<&str> = self.requests_days.iter().map(String::as_str).collect();
+
+        // 1. Prefer authentic per-request rows for all days covered by `self.requests`
+        //    so CC Switch preserves exact hourly distribution, request count, and speed.
+        for (idx, req) in self.requests.iter().enumerate() {
+            if Tool::from_id(&req.l).is_none() {
+                continue;
+            }
+            let Some(day_date) = req.day() else {
                 continue;
             };
-            let day = ts.with_timezone(&Local).format("%Y-%m-%d").to_string();
-            let model = req.mr.as_deref().unwrap_or(&req.m).to_owned();
-            let entry = req_timing.entry((day, req.l.clone(), model)).or_default();
-            if let Some(lat) = req.la.filter(|v| *v > 0) {
-                entry.lat_sum = entry.lat_sum.saturating_add(lat);
-                entry.lat_cnt += 1;
-            }
-            if let Some(ft) = req.ft.filter(|v| *v > 0) {
-                entry.ft_sum = entry.ft_sum.saturating_add(ft);
-                entry.ft_cnt += 1;
-            }
-            if let Some(dur) = req.du.filter(|v| *v > 0) {
-                entry.dur_sum = entry.dur_sum.saturating_add(dur);
-                entry.dur_cnt += 1;
-            }
+            let day = day_date.to_string();
+            let resolved = req.mr.as_deref().unwrap_or(&req.m);
+            let req_key = req
+                .i
+                .as_deref()
+                .filter(|id| !id.trim().is_empty())
+                .map_or_else(
+                    || format!("{}:{}:{}:{idx}", req.l, req.t, req.amounts.o),
+                    str::to_owned,
+                );
+            rows.push(crate::ccswitch::BridgeRowInput {
+                device: device.clone(),
+                tool: req.l.clone(),
+                model: resolved.to_owned(),
+                pricing_model: Some(resolved.to_owned()),
+                day,
+                created_at_sec: Some(req.t / 1000),
+                request_key: Some(req_key),
+                session_id: req.s.clone(),
+                input_tokens: req.iv,
+                output_tokens: req.amounts.o,
+                cache_read_tokens: req.amounts.cr,
+                cache_creation_tokens: req.amounts.cc,
+                total_cost_usd: req.amounts.c.unwrap_or(0.0) / fx,
+                latency_ms: req.la.filter(|v| *v > 0),
+                first_token_ms: req.ft.filter(|v| *v > 0),
+                duration_ms: req.du.filter(|v| *v > 0),
+            });
         }
-        let mut rows = Vec::new();
+
+        // 2. Fallback to daily aggregate cells for older days outside `requests_days`.
         for (day, tools) in &self.days {
+            if covered_days.contains(day.as_str()) {
+                continue;
+            }
             for (tool, models) in tools {
                 if Tool::from_id(tool).is_none() {
                     continue;
                 }
                 for (model_key, cell) in models {
                     let model = cell.mr.as_deref().unwrap_or(model_key).to_owned();
-                    let timing = req_timing.get(&(day.clone(), tool.clone(), model.clone()));
-                    let latency_ms = cell.lat.filter(|v| *v > 0).or_else(|| {
-                        timing
-                            .filter(|t| t.lat_cnt > 0)
-                            .map(|t| t.lat_sum / t.lat_cnt)
-                    });
-                    let first_token_ms = cell
-                        .ft
-                        .filter(|v| *v > 0)
-                        .or_else(|| timing.filter(|t| t.ft_cnt > 0).map(|t| t.ft_sum / t.ft_cnt));
-                    let duration_ms = cell.dur.filter(|v| *v > 0).or_else(|| {
-                        timing
-                            .filter(|t| t.dur_cnt > 0)
-                            .map(|t| t.dur_sum / t.dur_cnt)
-                    });
+                    let req_count = cell.req.unwrap_or(1).max(1);
+                    let latency_ms = cell.lat.filter(|v| *v > 0).map(|sum| sum / req_count);
+                    let first_token_ms = cell.ft.filter(|v| *v > 0).map(|sum| sum / req_count);
+                    let duration_ms = cell.dur.filter(|v| *v > 0).map(|sum| sum / req_count);
                     rows.push(crate::ccswitch::BridgeRowInput {
                         device: device.clone(),
                         tool: tool.clone(),
-                        model,
+                        model: model.clone(),
+                        pricing_model: Some(model),
                         day: day.clone(),
+                        created_at_sec: None,
+                        request_key: None,
+                        session_id: None,
                         input_tokens: cell.i,
                         output_tokens: cell.amounts.o,
                         cache_read_tokens: cell.amounts.cr,
@@ -1289,6 +1315,7 @@ impl<'a> Workspaces<'a> {
                     requests: 1,
                     metadata: RecordMetadata {
                         device: Some(summary.device.clone()),
+                        reasoning_effort: request.re.clone(),
                         latency_ms: request.la,
                         first_token_ms: request.ft,
                         duration_ms: request.du,
@@ -1300,6 +1327,12 @@ impl<'a> Workspaces<'a> {
                 cost_cny: peer_cost(request.amounts.c, request.e),
                 from_detail: true,
                 unknown_cost: false,
+                speed: dm_core::speed_contribution(
+                    request.amounts.o,
+                    request.du,
+                    request.la,
+                    request.ft,
+                ),
             });
         }
     }
@@ -1361,6 +1394,7 @@ impl<'a> Workspaces<'a> {
             cost_cny,
             from_detail: false,
             unknown_cost,
+            speed: cell.so.zip(cell.sd).filter(|&(o, d)| o > 0 && d > 0),
         }
     }
 }

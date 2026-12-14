@@ -21,6 +21,8 @@ pub(super) struct State {
     #[serde(default)]
     title_slot_read: bool,
     pending_title: Option<String>,
+    #[serde(default)]
+    thinking_level: Option<String>,
 }
 
 pub(super) fn resume(
@@ -48,6 +50,12 @@ pub(super) fn resume(
                 state.project = Some(cwd.to_owned());
             }
             state.observe_header(event, parsed);
+            return;
+        }
+        if kind == Some("thinking_level_change") {
+            state.thinking_level = text(event, "thinkingLevel")
+                .or_else(|| text(event, "level"))
+                .and_then(dm_core::normalize_reasoning_effort);
             return;
         }
         if !state.is_session {
@@ -103,6 +111,8 @@ pub(super) fn resume(
             tokens,
         );
         identity::apply(&mut record, text(carrier, "provider"));
+        record.metadata.reasoning_effort =
+            omp_effort(carrier, event, state.thinking_level.as_deref());
         let duration = duration(&carrier["duration"]);
         record.metadata.latency_ms = duration;
         record.metadata.duration_ms = duration;
@@ -115,9 +125,24 @@ pub(super) fn resume(
     }
     for_each_event(
         reader,
-        &["\"session\"", "\"usage\"", "\"message\"", "\"model_usage\""],
+        &[
+            "\"session\"",
+            "\"usage\"",
+            "\"message\"",
+            "\"model_usage\"",
+            "\"thinking_level_change\"",
+        ],
         observe,
     )
+}
+
+fn omp_effort(carrier: &Value, event: &Value, fallback: Option<&str>) -> Option<String> {
+    text(carrier, "thinkingLevel")
+        .or_else(|| text(carrier, "reasoningEffort"))
+        .or_else(|| text(carrier, "effort"))
+        .or_else(|| text(event, "thinkingLevel"))
+        .and_then(dm_core::normalize_reasoning_effort)
+        .or_else(|| fallback.map(str::to_owned))
 }
 
 impl State {

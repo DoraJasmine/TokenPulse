@@ -91,8 +91,9 @@ TokenPulse 提供两条互补、缓存完全隔离的多设备协同通道：
 
 ## 4. CC Switch 桥接（多设备用量写入 `cc-switch.db`）
 
-在「设置 → Kimi 与 CC Switch」（`/settings?section=integrations`）或通过 CLI `tokenpulse ccswitch` 可将多设备用量幂等写入 CC Switch 的 `proxy_request_logs` 表：
+在「设置 → CC Switch 桥接」（`/settings?section=integrations`）或通过 CLI `tokenpulse ccswitch` 可将多设备用量幂等写入 CC Switch 的 `proxy_request_logs` 表：
 
+- **逐笔明细与净输入语义**：近 7 天远程设备请求按单笔原始时间戳、延迟、TTFT 与模型逐条写入（更早历史按日汇总补齐），统一写入非缓存净输入语义（`input_token_semantics = 2`）与十进制文本格式费用，避免与 CC Switch 原生记录统计口径冲突。
 - **独立命名空间与幂等性**：所有桥接行使用 `data_source = 'dora_bridge'` 与确定性 `request_id`，与 `ccs-ssh-sync` 的 `remote_sync` 互不干扰。
-- **时间水位线共存**：按工具维度维护单调递增的时间水位线（持久化于 `~/.tokenpulse/cc-switch-bridge-state.db`），自动跳过已由 `ccs-ssh-sync` 写入的区间；若检测到对方进程活跃则自动避让。
-- **安全重置与周期**：默认同步周期 `300` 秒（支持 `30..=86400` 秒）；设置页重置操作配备二次确认弹窗，CLI 需显式传入 `--confirm`。
+- **时间水位线共存**：按工具维度维护单调递增的时间水位线（持久化于 `~/.tokenpulse/cc-switch-bridge-state.db`），自动跳过已由 `ccs-ssh-sync` 写入的区间，并避免 CC Switch 30 天归档清理后的历史记录被复活。
+- **安全重置与周期**：默认同步周期 `300` 秒（支持 `30..=86400` 秒）；设置页维护与重置操作配备二次确认弹窗，CLI 需显式传入 `--confirm`。

@@ -1329,3 +1329,83 @@ fn session_and_session_scope_filter_drills_down_precisely() -> Result<()> {
     assert_eq!(reader.usage(&both, &pricing)?.totals.total_tokens, 140);
     Ok(())
 }
+
+#[test]
+fn weighted_avg_speed_excludes_untimed_and_merges_efforts_into_one_model() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+
+    let mut high = request(10_000, 100);
+    high.model = "Gemini 4 Neon".into();
+    high.model_display = "Gemini 4 Neon".into();
+    high.model_resolved = "gemini-4-neon".into();
+    high.tokens.output = 400;
+    high.metadata.duration_ms = Some(2_000); // 200 tok/s
+    high.metadata.reasoning_effort = Some("high".into());
+
+    let mut low = request(20_000, 100);
+    low.model = "Gemini 4 Neon".into();
+    low.model_display = "Gemini 4 Neon".into();
+    low.model_resolved = "gemini-4-neon".into();
+    low.tokens.output = 600;
+    low.metadata.latency_ms = Some(9_000);
+    low.metadata.first_token_ms = Some(1_000); // gen_ms = 8000 -> 75 tok/s
+    low.metadata.reasoning_effort = Some("low".into());
+
+    // Untimed request with huge output must NOT inflate the weighted speed numerator!
+    let mut untimed = request(30_000, 100);
+    untimed.model = "Gemini 4 Neon".into();
+    untimed.model_display = "Gemini 4 Neon".into();
+    untimed.model_resolved = "gemini-4-neon".into();
+    untimed.tokens.output = 99_999;
+
+    // Burst outlier (> 10,000 tok/s) must be excluded too.
+    let mut burst = request(40_000, 100);
+    burst.model = "Gemini 4 Neon".into();
+    burst.model_display = "Gemini 4 Neon".into();
+    burst.model_resolved = "gemini-4-neon".into();
+    burst.tokens.output = 50_000;
+    burst.metadata.duration_ms = Some(10);
+
+    writer.sync(
+        Tool::Antigravity,
+        &[
+            usage_row(b"r-high", high),
+            usage_row(b"r-low", low),
+            usage_row(b"r-untimed", untimed),
+            usage_row(b"r-burst", burst),
+        ],
+        &[],
+        &[],
+        &CheckpointUpdate {
+            identity: Vec::new(),
+            reset: false,
+            changed: BTreeMap::new(),
+            removed: Vec::new(),
+        },
+    )?;
+
+    let pricing = PriceSettings::default();
+    let usage = reader.usage(&Filter::default(), &pricing)?;
+    // All 4 requests (including high & low efforts) MUST aggregate into ONE single model entry.
+    assert_eq!(usage.models.len(), 1);
+    let model_totals = &usage.models["gemini-4-neon"];
+    assert_eq!(model_totals.requests, 4);
+    // Weighted speed = (400 + 600) / ((2000 + 8000) / 1000) = 1000 / 10 = 100.0 tok/s.
+    let speed = model_totals.avg_speed_tok_s().expect("model avg speed");
+    assert!((speed - 100.0).abs() < 1e-6, "got {speed}");
+    let tool_speed = usage.tools[&Tool::Antigravity]
+        .avg_speed_tok_s()
+        .expect("tool avg speed");
+    assert!((tool_speed - 100.0).abs() < 1e-6, "got {tool_speed}");
+
+    // Records page preserves individual reasoningEffort metadata per request.
+    let page = reader.records(&Filter::default(), 10, RecordPage::Offset(0), &pricing)?;
+    let efforts: Vec<Option<&str>> = page
+        .rows
+        .iter()
+        .map(|r| r.record.metadata.reasoning_effort.as_deref())
+        .collect();
+    assert_eq!(efforts, vec![None, None, Some("low"), Some("high")]);
+    Ok(())
+}

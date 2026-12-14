@@ -43,7 +43,7 @@ const SETTINGS_SUB_ITEMS: {
   { id: "prices", labelZh: "模型定价", labelEn: "Pricing", icon: IconMonitor },
   { id: "tools", labelZh: "工具与数据源", labelEn: "Tools & Sources", icon: IconBlocks },
   { id: "sync", labelZh: "多设备与远程", labelEn: "Devices & Remote", icon: IconRefresh },
-  { id: "integrations", labelZh: "Kimi 与 CC Switch", labelEn: "Kimi & CC Switch", icon: IconCheck },
+  { id: "integrations", labelZh: "CC Switch 桥接", labelEn: "CC Switch Bridge", icon: IconCheck },
   { id: "about", labelZh: "关于", labelEn: "About", icon: IconInfo },
 ];
 

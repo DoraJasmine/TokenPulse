@@ -104,7 +104,7 @@ const SECTION_NAV: {
   { id: "prices", label: "模型定价", icon: IconMonitor },
   { id: "tools", label: "工具与数据源", icon: IconBlocks },
   { id: "sync", label: "多设备与远程", icon: IconRefresh },
-  { id: "integrations", label: "Kimi 与 CC Switch", icon: IconCheck },
+  { id: "integrations", label: "CC Switch 桥接", icon: IconCheck },
   { id: "about", label: "关于", icon: IconInfo },
 ];
 
@@ -1003,23 +1003,49 @@ export function SettingsPage({
                     从本地缓存的 models.dev 目录检索美元参考价，一键导入自定义价格表
                   </p>
                 </div>
-                <div className="relative">
-                  <IconSearch
-                    size={13}
-                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-                  />
-                  <input
-                    type="text"
-                    value={modelsDevQuery}
-                    onChange={(e) => setModelsDevQuery(e.target.value)}
-                    placeholder="搜索模型或提供商..."
-                    className="h-8 w-56 rounded-md border border-border bg-background pl-8 pr-2.5 text-xs text-foreground outline-none focus:border-primary"
-                  />
+                <div className="flex items-center gap-2">
+                  <div className="relative">
+                    <IconSearch
+                      size={13}
+                      className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+                    />
+                    <input
+                      type="text"
+                      value={modelsDevQuery}
+                      onChange={(e) => setModelsDevQuery(e.target.value)}
+                      placeholder="搜索模型或提供商..."
+                      className="h-8 w-56 rounded-md border border-border bg-background pl-8 pr-2.5 text-xs text-foreground outline-none focus:border-primary"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(settings?.readOnly)}
+                    onClick={async () => {
+                      try {
+                        await fetchJson("/api/kimi-config/catalog/refresh", { method: "POST" });
+                        const sp = new URLSearchParams({ limit: "30" });
+                        if (modelsDevQuery.trim()) sp.set("q", modelsDevQuery.trim());
+                        const res = await fetchJson<{ items?: ModelsDevPriceItem[] }>(
+                          `/api/kimi-config/catalog/prices?${sp.toString()}`,
+                        );
+                        setModelsDevPrices(res.items ?? []);
+                        setSaveFeedback({ kind: "ok", text: "已刷新 models.dev 模型价格目录" });
+                      } catch (err: unknown) {
+                        setSaveFeedback({
+                          kind: "err",
+                          text: `刷新目录失败：${err instanceof Error ? err.message : "网络不可达"}`,
+                        });
+                      }
+                    }}
+                    className="h-8 shrink-0 rounded-md border border-border bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
+                  >
+                    刷新目录
+                  </button>
                 </div>
               </div>
               {modelsDevPrices.length === 0 ? (
                 <div className="py-4 text-center text-xs text-muted-foreground">
-                  暂无匹配条目（可在「Kimi 与 CC Switch」页刷新 models.dev 目录）
+                  暂无匹配条目，可点击右上角「刷新目录」同步最新 models.dev 价目
                 </div>
               ) : (
                 <div className="max-h-56 overflow-auto rounded-md border border-border/70">
@@ -1514,15 +1540,15 @@ export function SettingsPage({
           </div>
         ) : null}
 
-        {/* Section 5: Kimi & CC Switch */}
+        {/* Section 5: CC Switch Bridge */}
         {section === "integrations" ? (
           <div className="space-y-5">
             <div>
               <h1 className="text-lg font-semibold tracking-tight text-foreground">
-                Kimi 与 CC Switch
+                CC Switch 桥接
               </h1>
               <p className="mt-1 text-sm text-muted-foreground">
-                管理 Kimi Code 的 config.toml 供应商/模型配置，以及多设备用量到 CC Switch 的幂等桥接
+                将已连接的远程设备（及可选本机）用量逐笔幂等桥接至 CC Switch 本地数据库
               </p>
             </div>
             <KimiAndBridgePanel readOnly={Boolean(settings?.readOnly)} />

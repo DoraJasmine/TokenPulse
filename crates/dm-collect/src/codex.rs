@@ -20,6 +20,8 @@ const MAX_TIMING_TURNS: usize = 128;
 struct Turn {
     model: Option<String>,
     project: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 #[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -103,6 +105,18 @@ fn process_rollout_event(
         Some("turn_context") => {
             if let Some(model) = text(payload, "model") {
                 latest.model = Some(model.to_owned());
+            }
+            if let Some(effort) = text(payload, "effort")
+                .or_else(|| text(payload, "reasoning_effort"))
+                .or_else(|| {
+                    payload
+                        .get("collaboration_mode")
+                        .and_then(|mode| mode.get("settings"))
+                        .and_then(|settings| text(settings, "reasoning_effort"))
+                })
+                .and_then(dm_core::normalize_reasoning_effort)
+            {
+                latest.effort = Some(effort);
             }
             if let Some(cwd) = text(payload, "cwd") {
                 latest.project = Some(cwd.to_owned());
@@ -502,6 +516,10 @@ fn usage(
     let project = turn
         .and_then(|turn| turn.project.as_ref())
         .or(latest.project.as_ref());
+    let effort = turn
+        .and_then(|turn| turn.effort.as_ref())
+        .or(latest.effort.as_ref())
+        .cloned();
     let (workspace_key, workspace_name) = workspace(project.map(String::as_str));
     let native_id = text(payload, "response_id").map(str::to_owned);
     let signature = native_id.clone().map(Signature::Codex);
@@ -525,7 +543,10 @@ fn usage(
             cache_creation_short: None,
             cache_creation_long: None,
             requests: 1,
-            metadata: RecordMetadata::default(),
+            metadata: RecordMetadata {
+                reasoning_effort: effort,
+                ..RecordMetadata::default()
+            },
             rate_key: None,
         },
     ))

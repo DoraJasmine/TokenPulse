@@ -54,6 +54,7 @@ export interface Totals {
   cost: number;
   cacheSavedCny?: number;
   cacheHitRate?: number;
+  avgSpeed?: number | null;
 }
 
 export interface DailyRow extends Totals {
@@ -165,6 +166,7 @@ export interface PricedRequestRecord {
   totalTokens: number;
   device?: string | null;
   modelProvider?: string | null;
+  reasoningEffort?: string | null;
   latencyMs?: number | null;
   firstTokenMs?: number | null;
   durationMs?: number | null;

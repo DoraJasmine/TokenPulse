@@ -69,6 +69,10 @@ struct Window {
     first_output: Option<i64>,
     end: Option<i64>,
     records: Vec<(usize, Vec<u8>)>,
+    #[serde(default)]
+    has_thinking: bool,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 impl Window {
@@ -84,7 +88,21 @@ impl Window {
                 .flatten(),
             end: time,
             records: Vec::new(),
+            has_thinking: has_thinking_signal(event, message),
+            effort: extract_effort(event, message),
         }
+    }
+
+    fn observe(&mut self, event: &Value, message: &Value, known_time: Option<i64>) -> bool {
+        self.has_thinking |= has_thinking_signal(event, message);
+        if self.effort.is_none() {
+            self.effort = extract_effort(event, message);
+        }
+        if known_time > self.end {
+            self.end = known_time;
+            return !self.records.is_empty();
+        }
+        false
     }
 
     fn timing(
@@ -165,11 +183,8 @@ pub(super) fn resume(
         let message_id = text(message, "id");
         if let Some(id) = message_id {
             if let Some(window) = state.windows.get_mut(id) {
-                if known_time > window.end {
-                    window.end = known_time;
-                    if !window.records.is_empty() {
-                        dirty_windows.insert(id.to_owned());
-                    }
+                if window.observe(event, message, known_time) {
+                    dirty_windows.insert(id.to_owned());
                 }
             } else {
                 state.window_order.push_back(id.to_owned());
@@ -198,6 +213,11 @@ pub(super) fn resume(
         );
         record.cache_creation_short = short;
         record.cache_creation_long = long;
+        record.metadata.reasoning_effort = resolve_effort(
+            event,
+            message,
+            message_id.and_then(|id| state.windows.get(id)),
+        );
         let global_seq = parsed.next_record_seq();
         if let Some(id) = message_id.filter(|_| text(message, "stop_reason").is_some()) {
             let key = usage_key(
@@ -530,6 +550,39 @@ fn number(value: &Value) -> Option<f64> {
     value
         .as_f64()
         .or_else(|| value.as_str()?.trim().parse().ok())
+}
+
+fn resolve_effort(event: &Value, message: &Value, window: Option<&Window>) -> Option<String> {
+    extract_effort(event, message)
+        .or_else(|| window.and_then(|w| w.effort.clone()))
+        .or_else(|| {
+            (has_thinking_signal(event, message) || window.is_some_and(|w| w.has_thinking))
+                .then(|| "thinking".to_owned())
+        })
+}
+
+fn has_thinking_signal(event: &Value, message: &Value) -> bool {
+    if number(&event["thinkingDurationMs"]).is_some_and(|v| v.is_finite() && v > 0.0) {
+        return true;
+    }
+    message["content"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| text(item, "type") == Some("thinking"))
+    })
+}
+
+fn extract_effort(event: &Value, message: &Value) -> Option<String> {
+    text(event, "effort")
+        .or_else(|| text(event, "thinkingEffort"))
+        .or_else(|| text(event, "reasoningEffort"))
+        .or_else(|| text(message, "effort"))
+        .or_else(|| {
+            message
+                .get("output_config")
+                .and_then(|cfg| text(cfg, "effort"))
+        })
+        .and_then(dm_core::normalize_reasoning_effort)
 }
 
 #[expect(
