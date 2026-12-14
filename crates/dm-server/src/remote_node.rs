@@ -37,7 +37,7 @@ use crate::app_settings::{
 use crate::extensions::{ExtensionRoots, scan_with_roots};
 use crate::quota::estimator::QuotaSample;
 use crate::quota::{ProviderQuota, QuotaService, SamplesQuery};
-use crate::remote_provision::{ProvisionTracker, TunnelManager};
+use crate::remote_provision::{MAX_PEER_AUTO_RETRIES, ProvisionTracker, TunnelManager};
 use crate::routes::AppState;
 use crate::usage::UsageState;
 use crate::usage_query::{SessionPreviewQuery, SessionQuery};
@@ -48,7 +48,8 @@ const PROXY_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_PROXY_BYTES: usize = 8 * 1024 * 1024;
 const SUMMARY_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_SUMMARY_BYTES: usize = 32 * 1024 * 1024;
-const SUMMARY_POLL_INTERVAL: Duration = Duration::from_secs(15);
+const MIN_REMOTE_POLL_INTERVAL_SEC: u64 = 5;
+const MAX_REMOTE_POLL_INTERVAL_SEC: u64 = 3600;
 
 #[derive(Clone, Debug)]
 struct PeerSummarySyncState {
@@ -57,6 +58,8 @@ struct PeerSummarySyncState {
     error: Option<String>,
     remote_version: Option<String>,
     health_checked: bool,
+    consecutive_failures: u32,
+    paused_unreachable: bool,
 }
 
 impl Default for PeerSummarySyncState {
@@ -67,6 +70,8 @@ impl Default for PeerSummarySyncState {
             error: None,
             remote_version: None,
             health_checked: false,
+            consecutive_failures: 0,
+            paused_unreachable: false,
         }
     }
 }
@@ -127,6 +132,7 @@ pub struct RemoteNodeConfigPatch {
     pub bind_host: Option<String>,
     pub port: Option<u16>,
     pub advertise_url: Option<String>,
+    pub remote_poll_interval_sec: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -136,6 +142,8 @@ pub struct PeerEntryPatch {
     pub base_url: String,
     #[serde(default)]
     pub token: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
     #[serde(default)]
     pub ssh_tunnel: Option<SshTunnelConfig>,
     #[serde(default)]
@@ -194,7 +202,13 @@ impl RemoteNodeService {
     }
 
     pub(crate) fn resolve_peer_base_url(&self, peer: &SessionPeerEntry) -> Option<String> {
+        if !peer.enabled {
+            return None;
+        }
         if peer.ssh_tunnel.is_some() {
+            if self.tunnels.is_paused_unreachable(&peer.device) {
+                return None;
+            }
             if let Some(local_url) = self.tunnels.local_url_for(&peer.device) {
                 return Some(local_url);
             }
@@ -365,10 +379,18 @@ impl RemoteNodeService {
                     .as_ref()
                     .map(|cfg| self.tunnels.status_for(&p.device, cfg));
                 let summary_state = summary_states.get(&p.device).cloned().unwrap_or_default();
-                let update_available = summary_state.update_available(local_version);
+                let update_available = p.enabled && summary_state.update_available(local_version);
                 if update_available {
                     outdated_peer_count += 1;
                 }
+                let tunnel_paused = tunnel.as_ref().is_some_and(|t| t.paused_unreachable);
+                let tunnel_failures = tunnel.as_ref().map_or(0, |t| t.consecutive_failures);
+                let unreachable = p.enabled && (tunnel_paused || summary_state.paused_unreachable);
+                let retry_count = if p.enabled {
+                    tunnel_failures.max(summary_state.consecutive_failures)
+                } else {
+                    0
+                };
                 let ssh_target = p.effective_ssh_target();
                 let wsl_distro =
                     if ssh_target.is_none() && tunnel.is_none() && !wsl_distros.is_empty() {
@@ -379,6 +401,10 @@ impl RemoteNodeService {
                 json!({
                     "device": p.device,
                     "baseUrl": p.base_url,
+                    "enabled": p.enabled,
+                    "unreachable": unreachable,
+                    "retryCount": retry_count,
+                    "maxRetries": MAX_PEER_AUTO_RETRIES,
                     "hasToken": !p.token.trim().is_empty(),
                     "mode": if p.ssh_tunnel.is_some() { "tunnel" } else { "direct" },
                     "tunnel": tunnel,
@@ -388,9 +414,9 @@ impl RemoteNodeService {
                     "remoteVersion": summary_state.remote_version,
                     "updateAvailable": update_available,
                     "summary": {
-                        "status": summary_state.status,
+                        "status": if p.enabled { summary_state.status } else { "disabled" },
                         "syncedAt": summary_state.synced_at,
-                        "error": summary_state.error,
+                        "error": if p.enabled { summary_state.error } else { None },
                     },
                 })
             })
@@ -408,6 +434,10 @@ impl RemoteNodeService {
             "error": guard.last_error,
             "localVersion": local_version,
             "outdatedPeerCount": outdated_peer_count,
+            "remotePollIntervalSec": app
+                .sync
+                .remote_poll_interval_sec
+                .clamp(MIN_REMOTE_POLL_INTERVAL_SEC, MAX_REMOTE_POLL_INTERVAL_SEC),
             "peers": peers,
         })
     }
@@ -816,6 +846,10 @@ pub async fn config_post(
             url.trim()
                 .clone_into(&mut app.sync.session_node.advertise_url);
         }
+        if let Some(sec) = patch.remote_poll_interval_sec {
+            app.sync.remote_poll_interval_sec =
+                sec.clamp(MIN_REMOTE_POLL_INTERVAL_SEC, MAX_REMOTE_POLL_INTERVAL_SEC);
+        }
         if app.sync.session_node.enabled
             && app.sync.session_node.allow_remote_read
             && app.sync.session_node.token.trim().is_empty()
@@ -924,10 +958,14 @@ pub async fn peers_put(
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .map_or(existing_token, ToOwned::to_owned);
+            let enabled = item
+                .enabled
+                .unwrap_or_else(|| existing.is_none_or(|p| p.enabled));
             next_peers.push(SessionPeerEntry {
                 device: device.to_owned(),
                 base_url: base_url.to_owned(),
                 token,
+                enabled,
                 ssh_tunnel,
                 ssh_target,
             });
@@ -942,10 +980,30 @@ pub async fn peers_put(
         )
             .into_response();
     }
+    state.remote_node.reset_reenabled_peers(&existing_peers);
     state.remote_node.sync_tunnels();
     state.remote_node.prune_removed_remote_summaries();
     state.remote_node.wake_summary_sync();
     Json(state.remote_node.status_json()).into_response()
+}
+
+pub async fn peer_retry_post(
+    State(state): State<Arc<AppState>>,
+    Path(device): Path<String>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
+    }
+    let dev = device.trim();
+    match state.remote_node.retry_peer_connection(dev).await {
+        Ok(status) => Json(status).into_response(),
+        Err("peer_not_configured") => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "peer_not_configured" })),
+        )
+            .into_response(),
+        Err(code) => (StatusCode::BAD_REQUEST, Json(json!({ "error": code }))).into_response(),
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -997,6 +1055,13 @@ async fn proxy_peer_request(
         )
             .into_response();
     };
+    if !peer.enabled {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": "peer_disabled" })),
+        )
+            .into_response();
+    }
     let Some(base) = state.remote_node.resolve_peer_base_url(peer) else {
         return (
             StatusCode::BAD_GATEWAY,
@@ -1212,6 +1277,7 @@ impl RemoteNodeService {
         };
         let resolved: Vec<(String, String, String)> = peers
             .into_iter()
+            .filter(|peer| peer.enabled && !self.is_peer_paused_unreachable(&peer.device))
             .filter_map(|peer| {
                 let base = self.resolve_peer_base_url(&peer)?;
                 Some((peer.device, base, peer.token))
@@ -1265,8 +1331,98 @@ impl RemoteNodeService {
         app.sync
             .session_peers
             .into_iter()
+            .filter(|p| p.enabled)
             .map(|p| p.device)
             .collect()
+    }
+
+    pub(crate) fn is_peer_paused_unreachable(&self, device: &str) -> bool {
+        if self.tunnels.is_paused_unreachable(device) {
+            return true;
+        }
+        self.summary_states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(device)
+            .is_some_and(|s| s.paused_unreachable)
+    }
+
+    pub(crate) fn reset_reenabled_peers(&self, prev_peers: &[SessionPeerEntry]) {
+        let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+        let mut states = self
+            .summary_states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for peer in &app.sync.session_peers {
+            let was_disabled = prev_peers
+                .iter()
+                .find(|p| p.device == peer.device)
+                .is_some_and(|p| !p.enabled);
+            let prev_state = states.get(&peer.device).cloned().unwrap_or_default();
+            if !peer.enabled {
+                states.insert(
+                    peer.device.clone(),
+                    PeerSummarySyncState {
+                        status: "disabled",
+                        error: None,
+                        consecutive_failures: 0,
+                        paused_unreachable: false,
+                        ..prev_state
+                    },
+                );
+            } else if was_disabled {
+                states.insert(
+                    peer.device.clone(),
+                    PeerSummarySyncState {
+                        status: "idle",
+                        error: None,
+                        consecutive_failures: 0,
+                        paused_unreachable: false,
+                        ..prev_state
+                    },
+                );
+            }
+        }
+    }
+
+    pub(crate) async fn retry_peer_connection(&self, device: &str) -> Result<Value, &'static str> {
+        let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
+        let peer = app
+            .sync
+            .session_peers
+            .iter()
+            .find(|p| p.device == device)
+            .cloned()
+            .ok_or("peer_not_configured")?;
+        if !peer.enabled {
+            return Err("peer_disabled");
+        }
+        {
+            let mut states = self
+                .summary_states
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let prev = states.get(device).cloned().unwrap_or_default();
+            states.insert(
+                device.to_owned(),
+                PeerSummarySyncState {
+                    status: "idle",
+                    error: None,
+                    consecutive_failures: 0,
+                    paused_unreachable: false,
+                    ..prev
+                },
+            );
+        }
+        if peer.ssh_tunnel.is_some() {
+            self.tunnels.retry_peer(device, &app.sync.session_peers);
+            let _ = self.wait_tunnel_ready(device, Duration::from_secs(6)).await;
+        }
+        let changed = self.pull_peer_summary(&peer, true).await;
+        if changed {
+            self.usage.sync_updated();
+        }
+        Ok(self.status_json())
     }
 
     fn set_summary_state(&self, device: &str, state: PeerSummarySyncState) {
@@ -1405,12 +1561,38 @@ impl RemoteNodeService {
             .get(device)
             .cloned()
             .unwrap_or_default();
+        if !peer.enabled {
+            self.set_summary_state(
+                device,
+                PeerSummarySyncState {
+                    status: "disabled",
+                    error: None,
+                    consecutive_failures: 0,
+                    paused_unreachable: false,
+                    ..prev
+                },
+            );
+            return false;
+        }
+        if !force_refresh && (prev.paused_unreachable || self.tunnels.is_paused_unreachable(device))
+        {
+            return false;
+        }
         let Some(base) = self.resolve_peer_base_url(peer) else {
+            let failures = prev.consecutive_failures.saturating_add(1);
+            let paused =
+                self.tunnels.is_paused_unreachable(device) || failures >= MAX_PEER_AUTO_RETRIES;
             self.set_summary_state(
                 device,
                 PeerSummarySyncState {
                     status: "unreachable",
-                    error: Some("SSH 隧道尚未就绪".to_owned()),
+                    error: Some(if paused {
+                        "多次重连失败，已停止自动重试".to_owned()
+                    } else {
+                        "SSH 隧道尚未就绪".to_owned()
+                    }),
+                    consecutive_failures: failures,
+                    paused_unreachable: paused,
                     ..prev
                 },
             );
@@ -1432,11 +1614,19 @@ impl RemoteNodeService {
         let bytes = match summary_res {
             Ok(bytes) => bytes,
             Err((status, msg)) => {
+                let failures = if status == "unreachable" {
+                    base_state.consecutive_failures.saturating_add(1)
+                } else {
+                    0
+                };
+                let paused = status == "unreachable" && failures >= MAX_PEER_AUTO_RETRIES;
                 self.set_summary_state(
                     device,
                     PeerSummarySyncState {
                         status,
                         error: Some(msg),
+                        consecutive_failures: failures,
+                        paused_unreachable: paused,
                         ..base_state
                     },
                 );
@@ -1465,6 +1655,8 @@ impl RemoteNodeService {
                         status: "ok",
                         synced_at: Some(Utc::now().to_rfc3339()),
                         error: None,
+                        consecutive_failures: 0,
+                        paused_unreachable: false,
                         ..base_state
                     },
                 );
@@ -1530,6 +1722,7 @@ impl RemoteNodeService {
         let results = futures_util::future::join_all(
             peers
                 .iter()
+                .filter(|peer| peer.enabled)
                 .map(|peer| self.pull_peer_summary(peer, force_refresh)),
         )
         .await;
@@ -1557,7 +1750,8 @@ impl RemoteNodeService {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             app.sync.session_peers.iter().any(|p| {
-                p.ssh_tunnel.is_some()
+                p.enabled
+                    && p.ssh_tunnel.is_some()
                     && states
                         .get(&p.device)
                         .is_none_or(|s| s.status == "unreachable")
@@ -1572,13 +1766,13 @@ impl RemoteNodeService {
             self.sync_all_peer_summaries().await;
         }
 
-        let mut clock = tokio::time::interval(SUMMARY_POLL_INTERVAL);
-        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        clock.tick().await;
         loop {
+            let poll_sec = AppSettings::load_from_dir(&self.data_dir)
+                .map_or(15, |a| a.sync.remote_poll_interval_sec)
+                .clamp(MIN_REMOTE_POLL_INTERVAL_SEC, MAX_REMOTE_POLL_INTERVAL_SEC);
             tokio::select! {
                 () = self.shutdown.cancelled() => break,
-                _ = clock.tick() => {
+                () = tokio::time::sleep(Duration::from_secs(poll_sec)) => {
                     self.sync_all_peer_summaries().await;
                 }
                 () = self.summary_wake.notified() => {
@@ -1785,6 +1979,7 @@ mod tests {
                 device: "xiaoxin".into(),
                 base_url: remote_url,
                 token,
+                enabled: true,
                 ssh_tunnel: None,
                 ssh_target: None,
             }];
@@ -1808,6 +2003,7 @@ mod tests {
             error: None,
             remote_version: Some("2.8.0".to_owned()),
             health_checked: true,
+            ..PeerSummarySyncState::default()
         };
         assert!(older.update_available("2.8.9"));
         assert!(!older.update_available("2.8.0"));
@@ -1817,6 +2013,7 @@ mod tests {
             error: None,
             remote_version: None,
             health_checked: true,
+            ..PeerSummarySyncState::default()
         };
         assert!(legacy_no_ver.update_available("2.8.9"));
 

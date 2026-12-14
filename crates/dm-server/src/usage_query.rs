@@ -1742,6 +1742,7 @@ mod tests {
                 device: "xiaoxin".into(),
                 base_url: "ssh-tunnel://192.168.3.175:3849".into(),
                 token: "tok".into(),
+                enabled: true,
                 ssh_tunnel: None,
                 ssh_target: None,
             }];

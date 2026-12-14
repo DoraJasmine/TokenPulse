@@ -458,6 +458,7 @@ mod tests {
                 device: "xiaoxin".to_owned(),
                 base_url: "ssh-tunnel://192.168.3.175:22".to_owned(),
                 token: "tok".to_owned(),
+                enabled: true,
                 ssh_tunnel: None,
                 ssh_target: None,
             });

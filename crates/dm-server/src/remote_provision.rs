@@ -48,6 +48,7 @@ const SSH_CMD_TIMEOUT: Duration = Duration::from_secs(60);
 const SSH_UPLOAD_TIMEOUT: Duration = Duration::from_secs(180);
 const REPO_SLUG: &str = "DoraJasmine/TokenPulse";
 const RELEASE_DOWNLOAD_BASE: &str = "https://github.com/DoraJasmine/TokenPulse/releases/download";
+pub(crate) const MAX_PEER_AUTO_RETRIES: u32 = 5;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +59,9 @@ pub struct TunnelStatusSnapshot {
     pub identity_file: String,
     pub remote_port: u16,
     pub running: bool,
+    pub paused_unreachable: bool,
+    pub consecutive_failures: u32,
+    pub max_retries: u32,
     pub local_url: Option<String>,
     pub error: Option<String>,
 }
@@ -72,6 +76,8 @@ struct ActiveTunnel {
 
 struct TunnelLiveState {
     running: bool,
+    paused_unreachable: bool,
+    consecutive_failures: u32,
     error: Option<String>,
 }
 
@@ -102,15 +108,16 @@ impl TunnelManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Reconcile running SSH tunnels against the current `session_peers` list.
+    /// Reconcile running SSH tunnels against the current enabled `session_peers` list.
     pub(crate) fn sync_peers(&self, peers: &[SessionPeerEntry]) {
         let mut map = self.lock();
         let desired: HashMap<String, SshTunnelConfig> = peers
             .iter()
+            .filter(|p| p.enabled)
             .filter_map(|p| p.ssh_tunnel.clone().map(|cfg| (p.device.clone(), cfg)))
             .collect();
 
-        // Remove tunnels for removed peers or peers whose tunnel config changed.
+        // Remove tunnels for removed/disabled peers or peers whose tunnel config changed.
         map.retain(|device, active| desired.get(device) == Some(&active.config));
 
         for (device, cfg) in desired {
@@ -127,6 +134,39 @@ impl TunnelManager {
                 map.insert(device, active);
             }
         }
+    }
+
+    /// Force-restart a specific peer's SSH tunnel and clear any max-retry circuit breaker.
+    pub(crate) fn retry_peer(&self, device: &str, peers: &[SessionPeerEntry]) {
+        let mut map = self.lock();
+        map.remove(device);
+        let Some(cfg) = peers
+            .iter()
+            .find(|p| p.device == device && p.enabled)
+            .and_then(|p| p.ssh_tunnel.clone())
+        else {
+            return;
+        };
+        if validate_ssh_target(&cfg.host, &cfg.user, &cfg.identity_file).is_err()
+            || cfg.port == 0
+            || cfg.remote_port == 0
+        {
+            return;
+        }
+        if let Some(active) = spawn_tunnel(cfg, self.shutdown.child_token()) {
+            map.insert(device.to_owned(), active);
+        }
+    }
+
+    pub(crate) fn is_paused_unreachable(&self, device: &str) -> bool {
+        let map = self.lock();
+        map.get(device).is_some_and(|active| {
+            active
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .paused_unreachable
+        })
     }
 
     /// Return the local loopback URL for a tunnel peer (if active).
@@ -172,7 +212,14 @@ impl TunnelManager {
                 identity_file: cfg.identity_file.clone(),
                 remote_port: cfg.remote_port,
                 running: live.running,
-                local_url: Some(format!("http://127.0.0.1:{}", active.local_port)),
+                paused_unreachable: live.paused_unreachable,
+                consecutive_failures: live.consecutive_failures,
+                max_retries: MAX_PEER_AUTO_RETRIES,
+                local_url: if live.paused_unreachable {
+                    None
+                } else {
+                    Some(format!("http://127.0.0.1:{}", active.local_port))
+                },
                 error: live.error.clone(),
             }
         } else {
@@ -183,6 +230,9 @@ impl TunnelManager {
                 identity_file: cfg.identity_file.clone(),
                 remote_port: cfg.remote_port,
                 running: false,
+                paused_unreachable: false,
+                consecutive_failures: 0,
+                max_retries: MAX_PEER_AUTO_RETRIES,
                 local_url: None,
                 error: None,
             }
@@ -202,6 +252,8 @@ fn spawn_tunnel(config: SshTunnelConfig, cancel: CancellationToken) -> Option<Ac
     let local_port = pick_ephemeral_port()?;
     let state = Arc::new(Mutex::new(TunnelLiveState {
         running: false,
+        paused_unreachable: false,
+        consecutive_failures: 0,
         error: None,
     }));
     let task_state = Arc::clone(&state);
@@ -210,6 +262,7 @@ fn spawn_tunnel(config: SshTunnelConfig, cancel: CancellationToken) -> Option<Ac
 
     let task = tokio::spawn(async move {
         let mut backoff = Duration::from_secs(2);
+        let mut failures = 0_u32;
         while !task_cancel.is_cancelled() {
             let mut cmd = Command::new("ssh");
             cmd.args([
@@ -267,10 +320,15 @@ fn spawn_tunnel(config: SshTunnelConfig, cancel: CancellationToken) -> Option<Ac
                         }
                         tokio::time::sleep(Duration::from_millis(200)).await;
                     }
+                    let mut established_at: Option<std::time::Instant> = None;
                     if established {
+                        established_at = Some(std::time::Instant::now());
                         backoff = Duration::from_secs(2);
+                        failures = 0;
                         if let Ok(mut guard) = task_state.lock() {
                             guard.running = true;
+                            guard.paused_unreachable = false;
+                            guard.consecutive_failures = 0;
                             guard.error = None;
                         }
                     }
@@ -288,7 +346,7 @@ fn spawn_tunnel(config: SshTunnelConfig, cancel: CancellationToken) -> Option<Ac
                             }
                             match res {
                                 Ok(status) => {
-                                    let stderr = String::from_utf8_lossy(&err_buf).trim().to_owned();
+                                    let stderr = strip_ansi(&String::from_utf8_lossy(&err_buf)).trim().to_owned();
                                     Some(if stderr.is_empty() {
                                         format!("SSH 隧道已断开（exit {status}）")
                                     } else {
@@ -299,17 +357,40 @@ fn spawn_tunnel(config: SshTunnelConfig, cancel: CancellationToken) -> Option<Ac
                             }
                         }
                     };
+                    if task_cancel.is_cancelled() {
+                        break;
+                    }
+                    // If the tunnel stayed healthy for >= 15s before dropping, count this as failure #1.
+                    if established_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(15)) {
+                        failures = 1;
+                        backoff = Duration::from_secs(2);
+                    } else {
+                        failures = failures.saturating_add(1);
+                    }
+                    let exhausted = failures >= MAX_PEER_AUTO_RETRIES;
                     if let Ok(mut guard) = task_state.lock() {
                         guard.running = false;
+                        guard.consecutive_failures = failures;
+                        guard.paused_unreachable = exhausted;
                         if let Some(msg) = exit_err {
                             guard.error = Some(msg);
                         }
                     }
+                    if exhausted {
+                        break;
+                    }
                 }
                 Err(err) => {
+                    failures = failures.saturating_add(1);
+                    let exhausted = failures >= MAX_PEER_AUTO_RETRIES;
                     if let Ok(mut guard) = task_state.lock() {
                         guard.running = false;
+                        guard.consecutive_failures = failures;
+                        guard.paused_unreachable = exhausted;
                         guard.error = Some(format!("无法启动本机 ssh 命令: {err}"));
+                    }
+                    if exhausted {
+                        break;
                     }
                 }
             }
@@ -864,6 +945,103 @@ async fn run_ssh_powershell(
     run_ssh_raw(conn, &wrapped_cmd, stdin_bytes, timeout).await
 }
 
+/// Upload a local file to the remote user's home directory via native OpenSSH `scp` (SFTP binary
+/// stream), avoiding PowerShell's broken raw-stdin handling on Windows OpenSSH servers.
+async fn run_scp_upload(
+    conn: &SshConnParams<'_>,
+    local_path: &Path,
+    remote_filename: &str,
+    timeout: Duration,
+) -> Result<SshExecResult> {
+    let mut cmd = Command::new("scp");
+    cmd.args([
+        "-q",
+        "-o",
+        "ConnectTimeout=15",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "NumberOfPasswordPrompts=1",
+        "-P",
+        &conn.port.to_string(),
+    ]);
+    if let Some(askpass) = conn.askpass {
+        match askpass.mode {
+            AskPassMode::Password => {
+                cmd.args([
+                    "-o",
+                    "BatchMode=no",
+                    "-o",
+                    "PubkeyAuthentication=no",
+                    "-o",
+                    "PreferredAuthentications=password,keyboard-interactive",
+                ]);
+            }
+            AskPassMode::KeyPassphrase => {
+                cmd.args([
+                    "-o",
+                    "BatchMode=no",
+                    "-o",
+                    "PubkeyAuthentication=yes",
+                    "-o",
+                    "PasswordAuthentication=no",
+                    "-o",
+                    "KbdInteractiveAuthentication=no",
+                    "-o",
+                    "PreferredAuthentications=publickey",
+                ]);
+            }
+        }
+        cmd.env("SSH_ASKPASS", &askpass.script_path);
+        cmd.env("SSH_ASKPASS_REQUIRE", "force");
+        cmd.env("DISPLAY", "tokenpulse:0");
+        cmd.env("TOKENPULSE_ASKPASS_SECRET", &askpass.secret);
+    } else {
+        cmd.args(["-o", "BatchMode=yes"]);
+    }
+    let use_identity = conn
+        .askpass
+        .is_none_or(|a| a.mode == AskPassMode::KeyPassphrase);
+    if use_identity && !conn.identity_file.trim().is_empty() {
+        let normalized = normalize_identity_file(conn.identity_file);
+        cmd.args(["-o", "IdentitiesOnly=yes", "-i", &normalized]);
+    }
+    let raw_host = conn.host.trim();
+    let host_part = if raw_host.contains(':') && !raw_host.starts_with('[') {
+        format!("[{raw_host}]")
+    } else {
+        raw_host.to_owned()
+    };
+    let target = if conn.user.trim().is_empty() {
+        format!("{host_part}:{remote_filename}")
+    } else {
+        format!("{}@{host_part}:{remote_filename}", conn.user.trim())
+    };
+    cmd.arg("--")
+        .arg(local_path)
+        .arg(&target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+
+    let child = cmd
+        .spawn()
+        .context("无法执行本机 scp 命令，请确认系统已安装 OpenSSH 客户端")?;
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .map_err(|_| anyhow!("SCP 上传安装包超时（超过 {} 秒）", timeout.as_secs()))?
+        .context("等待 SCP 进程退出失败")?;
+
+    Ok(SshExecResult {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        success: output.status.success(),
+    })
+}
+
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
 struct RemoteProbeInfo {
@@ -1389,7 +1567,7 @@ async fn load_or_download_package(
 }
 
 struct WindowsSetupPayload {
-    bytes: Vec<u8>,
+    path: PathBuf,
     sha256_hex: String,
     label: String,
 }
@@ -1415,7 +1593,7 @@ async fn load_or_download_windows_setup(
             .unwrap_or("local-setup.exe")
             .to_owned();
         return Ok(WindowsSetupPayload {
-            bytes,
+            path,
             sha256_hex,
             label,
         });
@@ -1435,7 +1613,7 @@ async fn load_or_download_windows_setup(
             cached_exe.display()
         ));
         return Ok(WindowsSetupPayload {
-            bytes,
+            path: cached_exe,
             sha256_hex,
             label: format!("TokenPulse-{version}-x64-setup.exe（本机缓存）"),
         });
@@ -1521,9 +1699,12 @@ async fn load_or_download_windows_setup(
         bail!("下载的文件不是有效的 Windows setup.exe 安装包");
     }
     let target_cache = cache_dir.join(format!("TokenPulse-{target_ver}-x64-setup.exe"));
-    let _ = std::fs::rename(&tmp_cache, &target_cache);
+    if std::fs::rename(&tmp_cache, &target_cache).is_err() {
+        std::fs::copy(&tmp_cache, &target_cache).context("保存 Windows 安装包缓存失败")?;
+        let _ = std::fs::remove_file(&tmp_cache);
+    }
     Ok(WindowsSetupPayload {
-        bytes,
+        path: target_cache,
         sha256_hex: summary.sha256_hex,
         label: asset_name,
     })
@@ -1821,13 +2002,45 @@ Write-Output "RUNNING_URL=$runningUrl"
                 return;
             }
         };
+        let remote_tmp_name = format!(
+            ".tokenpulse-remote-setup-{}.exe",
+            Utc::now().timestamp_millis()
+        );
         tracker.set_step(
             "install_binary",
             "running",
-            format!(
-                "正在经 SSH 管道推送 {} 并执行远端 Windows 无窗口静默{action_label}…",
-                setup_pkg.label
-            ),
+            format!("正在经 SCP 上传 {} 到远端 Windows…", setup_pkg.label),
+        );
+        match run_scp_upload(
+            &active_conn,
+            &setup_pkg.path,
+            &remote_tmp_name,
+            Duration::from_secs(300),
+        )
+        .await
+        {
+            Ok(res) if res.success => {
+                tracker.push_log(format!("SCP 上传完成：{remote_tmp_name}"));
+            }
+            Ok(res) => {
+                let clean = strip_ansi(&res.stderr);
+                tracker.push_log(clean.clone());
+                tracker.finish_err(
+                    "install_binary",
+                    format!("经 SCP 上传 Windows 安装包失败：{}", clean.trim()),
+                );
+                return;
+            }
+            Err(err) => {
+                tracker.finish_err("install_binary", format!("{err}"));
+                return;
+            }
+        }
+
+        tracker.set_step(
+            "install_binary",
+            "running",
+            format!("正在校验安装包并在远端执行无窗口静默{action_label}…"),
         );
         let escaped_cli_hint = cli_bin.replace('\'', "''");
         let expected_sha = setup_pkg.sha256_hex.to_ascii_lowercase();
@@ -1837,6 +2050,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $cliHint = '{escaped_cli_hint}'
 $expectedSha = '{expected_sha}'
+$remoteName = '{remote_tmp_name}'
 $installRoot = ''
 if ($cliHint) {{
   $p1 = Split-Path -Parent $cliHint
@@ -1849,18 +2063,14 @@ if ($cliHint) {{
 if (-not $installRoot) {{
   $installRoot = Join-Path $env:LOCALAPPDATA 'TokenPulse'
 }}
-$tmpExe = Join-Path $env:TEMP ("tokenpulse-remote-setup-" + $PID + ".exe")
+$tmpExe = Join-Path $HOME $remoteName
 try {{
-  $stdin = [Console]::OpenStandardInput()
-  $fs = [System.IO.File]::Create($tmpExe)
-  try {{
-    $stdin.CopyTo($fs)
-  }} finally {{
-    $fs.Close()
+  if (-not (Test-Path -LiteralPath $tmpExe -PathType Leaf)) {{
+    throw "远端未找到已上传的安装包：$tmpExe"
   }}
   $actualSha = (Get-FileHash -LiteralPath $tmpExe -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($actualSha -ne $expectedSha) {{
-    throw "SSH 传输校验失败（预期 $($expectedSha.Substring(0, 12))，实际 $($actualSha.Substring(0, 12))）"
+    throw "SCP 传输校验失败（预期 $($expectedSha.Substring(0, 12))，实际 $($actualSha.Substring(0, 12))）"
   }}
   $env:TOKENPULSE_UPDATER_RELAUNCH = '1'
   # NSIS requires /D= to be the final unquoted parameter even when path contains spaces.
@@ -1880,14 +2090,7 @@ try {{
 }}
 "#
         );
-        match run_ssh_powershell(
-            &active_conn,
-            &win_install_ps,
-            Some(&setup_pkg.bytes),
-            SSH_UPLOAD_TIMEOUT,
-        )
-        .await
-        {
+        match run_ssh_powershell(&active_conn, &win_install_ps, None, SSH_UPLOAD_TIMEOUT).await {
             Ok(res) if res.success => {
                 for line in res.stdout.lines() {
                     if let Some(v) = line.strip_prefix("NEW_CLI=")
@@ -2211,6 +2414,7 @@ exit 1
             direct_base_url.clone()
         },
         token: effective_token,
+        enabled: true,
         ssh_tunnel: is_tunnel.then(|| ssh_target_cfg.clone()),
         ssh_target: Some(ssh_target_cfg),
     };
@@ -2990,6 +3194,7 @@ printf 'STARTED=%s\n' "$MODE"
             direct_base_url.clone()
         },
         token: token.clone(),
+        enabled: true,
         ssh_tunnel: is_tunnel.then(|| ssh_target_cfg.clone()),
         ssh_target: Some(ssh_target_cfg),
     };
@@ -4099,6 +4304,7 @@ mod tests {
             device: "cloud".to_owned(),
             base_url: "ssh-tunnel://10.0.0.5:3849".to_owned(),
             token: "tok".to_owned(),
+            enabled: true,
             ssh_tunnel: Some(SshTunnelConfig {
                 host: "10.0.0.5".to_owned(),
                 port: 2222,

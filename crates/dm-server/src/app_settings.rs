@@ -125,17 +125,32 @@ impl Default for SshTunnelConfig {
     }
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SessionPeerEntry {
     pub device: String,
     pub base_url: String,
     pub token: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_tunnel: Option<SshTunnelConfig>,
     /// Saved SSH connection metadata for one-click remote service upgrades (both tunnel and direct modes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_target: Option<SshTunnelConfig>,
+}
+
+impl Default for SessionPeerEntry {
+    fn default() -> Self {
+        Self {
+            device: String::new(),
+            base_url: String::new(),
+            token: String::new(),
+            enabled: true,
+            ssh_tunnel: None,
+            ssh_target: None,
+        }
+    }
 }
 
 impl SessionPeerEntry {
@@ -145,6 +160,10 @@ impl SessionPeerEntry {
     }
 }
 
+fn default_remote_poll_interval_sec() -> u64 {
+    15
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SyncSettings {
@@ -152,6 +171,8 @@ pub struct SyncSettings {
     pub backend: String,
     pub device_name: String,
     pub sync_interval_sec: u64,
+    #[serde(default = "default_remote_poll_interval_sec")]
+    pub remote_poll_interval_sec: u64,
     pub workspace_secret: String,
     pub privacy: SyncPrivacySettings,
     pub local: LocalSyncBackend,
@@ -168,6 +189,7 @@ impl Default for SyncSettings {
             backend: "local".to_owned(),
             device_name: default_device_name(),
             sync_interval_sec: 300,
+            remote_poll_interval_sec: default_remote_poll_interval_sec(),
             workspace_secret: String::new(),
             privacy: SyncPrivacySettings::default(),
             local: LocalSyncBackend::default(),

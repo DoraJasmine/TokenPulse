@@ -22,6 +22,8 @@ const REMOTE_ERROR_LABELS: Record<string, string> = {
   invalid_peer_url: "远程地址无效，请填写有效的 http:// 或 https:// 地址",
   invalid_device_name: "设备名称不能为空",
   provision_already_running: "当前已有正在执行的远程部署任务，请等待完成",
+  peer_disabled: "该远程设备已关闭连接，请先打开右侧开关",
+  peer_not_configured: "未找到该远程设备配置",
 };
 
 function formatRemoteError(code: string | null | undefined): string {
@@ -93,12 +95,15 @@ interface SshTargetConfig {
 
 interface TunnelStatusSnapshot extends SshTargetConfig {
   running: boolean;
+  pausedUnreachable?: boolean;
+  consecutiveFailures?: number;
+  maxRetries?: number;
   localUrl: string | null;
   error: string | null;
 }
 
 interface PeerSummarySyncStatus {
-  status: "idle" | "ok" | "upgrade_required" | "unreachable" | "error";
+  status: "idle" | "ok" | "upgrade_required" | "unreachable" | "error" | "disabled";
   syncedAt: string | null;
   error: string | null;
 }
@@ -106,6 +111,10 @@ interface PeerSummarySyncStatus {
 interface RemotePeerInfo {
   device: string;
   baseUrl: string;
+  enabled?: boolean;
+  unreachable?: boolean;
+  retryCount?: number;
+  maxRetries?: number;
   hasToken: boolean;
   mode?: "direct" | "tunnel";
   tunnel?: TunnelStatusSnapshot | null;
@@ -143,8 +152,19 @@ interface RemoteNodeStatus {
   error: string | null;
   localVersion?: string;
   outdatedPeerCount?: number;
+  remotePollIntervalSec?: number;
   peers: RemotePeerInfo[];
 }
+
+const REMOTE_POLL_INTERVAL_OPTIONS = [
+  { value: "10", label: "每 10 秒" },
+  { value: "15", label: "每 15 秒（默认）" },
+  { value: "30", label: "每 30 秒" },
+  { value: "60", label: "每 1 分钟" },
+  { value: "180", label: "每 3 分钟" },
+  { value: "300", label: "每 5 分钟" },
+  { value: "600", label: "每 10 分钟" },
+];
 
 interface ProvisionStep {
   id: string;
@@ -201,6 +221,7 @@ function serializePeerKeep(p: RemotePeerInfo) {
   return {
     device: p.device,
     baseUrl: p.baseUrl,
+    enabled: p.enabled !== false,
     ...(p.tunnel
       ? {
           sshTunnel: {
@@ -313,8 +334,11 @@ export function RemoteNodePanel({
   const [upgradeBatchTotal, setUpgradeBatchTotal] = useState(() => persistedUpgradeBatch.total);
   const [upgradeBatchDone, setUpgradeBatchDone] = useState(() => persistedUpgradeBatch.done);
 
-  // Per-peer probe, batch upgrade queue & delete confirm
+  // Per-peer probe, retry, batch upgrade queue & delete confirm
   const [peerProbes, setPeerProbes] = useState<Record<string, ProbeState>>({});
+  const [retryingPeers, setRetryingPeers] = useState<Record<string, boolean>>({});
+  const [togglingPeers, setTogglingPeers] = useState<Record<string, boolean>>({});
+  const [pollIntervalSaving, setPollIntervalSaving] = useState(false);
   const [confirmRemoveDevice, setConfirmRemoveDevice] = useState<string | null>(null);
   const [upgradeQueue, setUpgradeQueue] = useState<RemotePeerInfo[]>(
     () => persistedUpgradeBatch.queue,
@@ -1039,6 +1063,112 @@ export function RemoteNodePanel({
     }
   };
 
+  const handleTogglePeerEnabled = async (peer: RemotePeerInfo, nextEnabled: boolean) => {
+    if (!status) return;
+    setTogglingPeers((prev) => ({ ...prev, [peer.device]: true }));
+    setNotice(null);
+    try {
+      const nextList = status.peers.map((item) => ({
+        ...serializePeerKeep(item),
+        enabled: item.device === peer.device ? nextEnabled : item.enabled !== false,
+      }));
+      const next = await fetchJson<RemoteNodeStatus>("/api/remote-node/peers", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ peers: nextList }),
+      });
+      syncFromStatus(next);
+      onChanged?.();
+      if (!nextEnabled) {
+        setPeerProbes((prev) => {
+          const copy = { ...prev };
+          delete copy[peer.device];
+          return copy;
+        });
+      }
+      setNotice({
+        kind: "ok",
+        text: nextEnabled
+          ? `已开启远程设备「${peer.device}」连接，正在建立同步…`
+          : `已关闭远程设备「${peer.device}」连接并停止后台隧道/轮询`,
+      });
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `切换「${peer.device}」状态失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
+      });
+    } finally {
+      setTogglingPeers((prev) => {
+        const copy = { ...prev };
+        delete copy[peer.device];
+        return copy;
+      });
+    }
+  };
+
+  const handleRetryPeer = async (device: string) => {
+    setRetryingPeers((prev) => ({ ...prev, [device]: true }));
+    setPeerProbes((prev) => ({ ...prev, [device]: { state: "testing" } }));
+    setNotice(null);
+    try {
+      const next = await fetchJson<RemoteNodeStatus>(
+        `/api/remote-node/peer/${encodeURIComponent(device)}/retry`,
+        { method: "POST" },
+      );
+      syncFromStatus(next);
+      onChanged?.();
+      const updated = next.peers.find((p) => p.device === device);
+      if (updated && !updated.unreachable && updated.summary?.status === "ok") {
+        setPeerProbes((prev) => ({
+          ...prev,
+          [device]: { state: "ok", text: "已重新连通" },
+        }));
+        setNotice({ kind: "ok", text: `远程设备「${device}」已重新连通并同步摘要` });
+      } else {
+        const reason = updated?.summary?.error || updated?.tunnel?.error || "仍无法连接远端节点";
+        setPeerProbes((prev) => ({
+          ...prev,
+          [device]: { state: "error", text: reason },
+        }));
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? formatRemoteError(err.message) : "重试连接失败";
+      setPeerProbes((prev) => ({ ...prev, [device]: { state: "error", text: msg } }));
+    } finally {
+      setRetryingPeers((prev) => {
+        const copy = { ...prev };
+        delete copy[device];
+        return copy;
+      });
+    }
+  };
+
+  const handleSaveRemotePollInterval = async (nextSecStr: string) => {
+    const sec = Number(nextSecStr);
+    if (!Number.isFinite(sec) || sec < 5 || sec > 3600) return;
+    setPollIntervalSaving(true);
+    setNotice(null);
+    try {
+      const next = await fetchJson<RemoteNodeStatus>("/api/remote-node/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ remotePollIntervalSec: Math.round(sec) }),
+      });
+      syncFromStatus(next);
+      const label =
+        REMOTE_POLL_INTERVAL_OPTIONS.find((o) => o.value === String(Math.round(sec)))?.label ??
+        `每 ${Math.round(sec)} 秒`;
+      setNotice({ kind: "ok", text: `远程同步间隔已更新为「${label}」（立即生效）` });
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: `保存远程同步间隔失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
+      });
+    } finally {
+      setPollIntervalSaving(false);
+    }
+  };
+
   const handleSaveNode = async (overrideShare?: boolean) => {
     const nextShare = overrideShare ?? shareEnabled;
     const parsedPort = Number(portInput);
@@ -1234,16 +1364,45 @@ export function RemoteNodePanel({
               <span className="font-medium text-foreground"> MCP / Skills</span>。
             </p>
           </div>
-          {!readOnly && !composerOpen ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => openAddComposer("ssh")}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground shadow-sm hover:opacity-90 disabled:opacity-45"
-            >
-              <IconPlus size={13} />
-              <span>添加远程设备</span>
-            </button>
+          {!readOnly ? (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-muted-foreground">远程同步间隔</span>
+                <SingleSelect
+                  ariaLabel="远程同步间隔"
+                  disabled={busy || pollIntervalSaving}
+                  value={String(status?.remotePollIntervalSec ?? 15)}
+                  onChange={(val) => void handleSaveRemotePollInterval(val)}
+                  className="h-8 min-w-[132px] bg-background hover:bg-secondary/40"
+                  menuClassName="min-w-[150px]"
+                  align="right"
+                  options={
+                    REMOTE_POLL_INTERVAL_OPTIONS.some(
+                      (o) => o.value === String(status?.remotePollIntervalSec ?? 15),
+                    )
+                      ? REMOTE_POLL_INTERVAL_OPTIONS
+                      : [
+                          {
+                            value: String(status?.remotePollIntervalSec ?? 15),
+                            label: `每 ${status?.remotePollIntervalSec ?? 15} 秒`,
+                          },
+                          ...REMOTE_POLL_INTERVAL_OPTIONS,
+                        ]
+                  }
+                />
+              </div>
+              {!composerOpen ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => openAddComposer("ssh")}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground shadow-sm hover:opacity-90 disabled:opacity-45"
+                >
+                  <IconPlus size={13} />
+                  <span>添加远程设备</span>
+                </button>
+              ) : null}
+            </div>
           ) : null}
         </div>
 
@@ -2177,6 +2336,10 @@ export function RemoteNodePanel({
             {peers.map((p) => {
               const probe = peerProbes[p.device];
               const isConfirmingRemove = confirmRemoveDevice === p.device;
+              const isPeerEnabled = p.enabled !== false;
+              const isPeerUnreachable = Boolean(isPeerEnabled && p.unreachable);
+              const isRetrying = Boolean(retryingPeers[p.device]);
+              const isToggling = Boolean(togglingPeers[p.device]);
               const tunnel = p.tunnel;
               const isThisUpgrading = inlineUpgradeJob?.device === p.device;
               const isThisQueued = upgradeQueue.some((q) => q.device === p.device);
@@ -2184,24 +2347,39 @@ export function RemoteNodePanel({
                 isThisUpgrading && inlineUpgradeJob
                   ? summarizeUpgradeProgress(inlineUpgradeJob)
                   : null;
+              const endpointText = tunnel
+                ? `${tunnel.user ? `${tunnel.user}@` : ""}${tunnel.host}:${tunnel.port} → 127.0.0.1:${tunnel.remotePort}${tunnel.localUrl ? ` (本机转发 ${tunnel.localUrl})` : ""}`
+                : p.baseUrl;
               return (
                 <div
                   key={p.device}
                   className={`rounded-lg border px-4 py-3 transition-colors ${
-                    isThisUpgrading && inlineUpgradeJob?.running
-                      ? "border-primary/45 bg-primary/[0.04]"
-                      : "border-border/75 bg-background/60 hover:border-border"
+                    !isPeerEnabled
+                      ? "border-border/60 bg-secondary/25 opacity-80"
+                      : isPeerUnreachable
+                        ? "border-destructive/40 bg-destructive/[0.04]"
+                        : isThisUpgrading && inlineUpgradeJob?.running
+                          ? "border-primary/45 bg-primary/[0.04]"
+                          : "border-border/75 bg-background/60 hover:border-border"
                   }`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex min-w-0 items-start gap-3">
+                  <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
                     <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border/70 bg-secondary/50 text-foreground">
                       <IconMonitor size={15} />
                     </div>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-sm font-semibold text-foreground">{p.device}</span>
-                        {tunnel ? (
+                        {!isPeerEnabled ? (
+                          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            已关闭连接
+                          </span>
+                        ) : isPeerUnreachable ? (
+                          <span className="rounded bg-destructive/15 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
+                            暂时无法连接（已停止重试）
+                          </span>
+                        ) : tunnel ? (
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                               tunnel.running
@@ -2209,7 +2387,11 @@ export function RemoteNodePanel({
                                 : "bg-warning/15 text-warning"
                             }`}
                           >
-                            {tunnel.running ? "SSH 隧道 · 运行中" : "SSH 隧道 · 连接中"}
+                            {tunnel.running
+                              ? "SSH 隧道 · 运行中"
+                              : (p.retryCount ?? 0) > 0
+                                ? `SSH 隧道 · 重连中 (${p.retryCount}/${p.maxRetries ?? 5})`
+                                : "SSH 隧道 · 连接中"}
                           </span>
                         ) : (
                           <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
@@ -2225,7 +2407,7 @@ export function RemoteNodePanel({
                             未配置令牌
                           </span>
                         )}
-                        {p.updateAvailable ? (
+                        {isPeerEnabled && p.updateAvailable ? (
                           <span className="rounded bg-warning/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-warning">
                             {p.remoteVersion
                               ? `v${p.remoteVersion}${localVersion ? ` → v${localVersion}` : " 可更新"}`
@@ -2236,7 +2418,7 @@ export function RemoteNodePanel({
                             v{p.remoteVersion}
                           </span>
                         ) : null}
-                        {p.summary?.status === "ok" ? (
+                        {isPeerEnabled && p.summary?.status === "ok" ? (
                           <span
                             title={
                               p.summary.syncedAt
@@ -2247,12 +2429,12 @@ export function RemoteNodePanel({
                           >
                             总览用量已汇总
                           </span>
-                        ) : p.summary?.status === "upgrade_required" ? (
+                        ) : isPeerEnabled && p.summary?.status === "upgrade_required" ? (
                           <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
                             需更新远端以同步总览
                           </span>
                         ) : null}
-                        {probe ? (
+                        {isPeerEnabled && probe ? (
                           <span
                             className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
                               probe.state === "ok"
@@ -2270,30 +2452,44 @@ export function RemoteNodePanel({
                           </span>
                         ) : null}
                       </div>
-                      <div className="mt-1 truncate font-mono text-[11px] text-muted-foreground">
-                        {tunnel
-                          ? `${tunnel.user ? `${tunnel.user}@` : ""}${tunnel.host}:${tunnel.port} → 127.0.0.1:${tunnel.remotePort}${tunnel.localUrl ? ` (本机转发 ${tunnel.localUrl})` : ""}`
-                          : p.baseUrl}
+                      <div
+                        title={endpointText}
+                        className="mt-1 truncate font-mono text-[11px] text-muted-foreground"
+                      >
+                        {endpointText}
                       </div>
-                      {tunnel?.error && !tunnel.running ? (
-                        <div className="mt-0.5 text-[11px] text-destructive">
+                      {isPeerEnabled && tunnel?.error && !tunnel.running ? (
+                        <div className="mt-0.5 truncate text-[11px] text-destructive" title={tunnel.error}>
                           隧道提示：{tunnel.error}
                         </div>
                       ) : null}
-                      {p.summary?.status === "upgrade_required" && p.summary.error ? (
+                      {isPeerEnabled && p.summary?.status === "upgrade_required" && p.summary.error ? (
                         <div className="mt-0.5 text-[11px] text-warning">
                           {p.summary.error}
                         </div>
-                      ) : p.summary?.status === "error" && p.summary.error ? (
-                        <div className="mt-0.5 text-[11px] text-destructive">
-                          用量同步提示：{p.summary.error}
+                      ) : isPeerEnabled &&
+                        (p.summary?.status === "error" || p.summary?.status === "unreachable") &&
+                        p.summary.error ? (
+                        <div className="mt-0.5 truncate text-[11px] text-destructive" title={p.summary.error}>
+                          连接提示：{p.summary.error}
                         </div>
                       ) : null}
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {!readOnly ? (
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {!readOnly && isPeerEnabled && isPeerUnreachable ? (
+                      <button
+                        type="button"
+                        disabled={busy || isRetrying}
+                        onClick={() => void handleRetryPeer(p.device)}
+                        className="inline-flex h-7 items-center gap-1 rounded-md bg-primary px-2.5 text-[11px] font-medium text-primary-foreground shadow-sm hover:opacity-90 disabled:opacity-45"
+                      >
+                        <IconRefresh size={11} className={isRetrying ? "icon-spin" : ""} />
+                        <span>{isRetrying ? "正在重试…" : "重试连接"}</span>
+                      </button>
+                    ) : null}
+                    {!readOnly && isPeerEnabled ? (
                       <button
                         type="button"
                         disabled={busy || isDeploying || isUpgrading}
@@ -2331,15 +2527,17 @@ export function RemoteNodePanel({
                         </span>
                       </button>
                     ) : null}
-                    <button
-                      type="button"
-                      disabled={busy || probe?.state === "testing"}
-                      onClick={() => void handleProbePeer(p.device)}
-                      className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-secondary disabled:opacity-45"
-                    >
-                      <IconRefresh size={11} />
-                      <span>测试连接</span>
-                    </button>
+                    {isPeerEnabled && !isPeerUnreachable ? (
+                      <button
+                        type="button"
+                        disabled={busy || probe?.state === "testing"}
+                        onClick={() => void handleProbePeer(p.device)}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-secondary disabled:opacity-45"
+                      >
+                        <IconRefresh size={11} />
+                        <span>测试连接</span>
+                      </button>
+                    ) : null}
                     {!readOnly ? (
                       <>
                         <button
@@ -2381,6 +2579,14 @@ export function RemoteNodePanel({
                             <span>移除</span>
                           </button>
                         )}
+                        <div className="ml-1 flex items-center pl-1.5 border-l border-border/60">
+                          <Switch
+                            aria-label={`${isPeerEnabled ? "关闭" : "开启"} ${p.device} 连接`}
+                            disabled={busy || isToggling || isDeploying || (isThisUpgrading && Boolean(inlineUpgradeJob?.running))}
+                            checked={isPeerEnabled}
+                            onCheckedChange={(checked) => void handleTogglePeerEnabled(p, checked)}
+                          />
+                        </div>
                       </>
                     ) : null}
                   </div>

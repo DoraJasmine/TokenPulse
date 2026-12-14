@@ -219,6 +219,10 @@ pub(super) fn router(
             get(remote_provision::ssh_config_hosts_get),
         )
         .route(
+            "/api/remote-node/peer/{device}/retry",
+            post(remote_node::peer_retry_post),
+        )
+        .route(
             "/api/remote-node/peer/{device}/sessions",
             get(remote_node::peer_sessions_get),
         )
