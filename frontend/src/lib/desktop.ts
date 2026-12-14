@@ -11,6 +11,8 @@ interface TauriInternals {
   invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
 
+declare const __APP_VERSION__: string | undefined;
+
 declare global {
   interface Window {
     __DM_DESKTOP__?: DmDesktopInjected;
@@ -41,7 +43,7 @@ export function getDesktopVersion(): string {
   if (typeof window !== "undefined" && window.__DM_DESKTOP__?.version) {
     return window.__DM_DESKTOP__.version;
   }
-  return "2.8.14";
+  return typeof __APP_VERSION__ === "string" && __APP_VERSION__ ? __APP_VERSION__ : "0.0.0";
 }
 
 export function loadLayoutPreference(): LayoutPreference {

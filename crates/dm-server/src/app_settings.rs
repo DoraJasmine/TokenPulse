@@ -233,7 +233,7 @@ pub struct QuotaEstimationSourceConfig {
     pub tools: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
     pub currency: String,
@@ -276,7 +276,25 @@ impl Default for AppSettings {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+impl std::fmt::Debug for AppSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppSettings")
+            .field("currency", &self.currency)
+            .field("scan_interval_sec", &self.scan_interval_sec)
+            .field("include_wsl", &self.include_wsl)
+            .field("skip_synced_distros", &self.skip_synced_distros)
+            .field("has_kimi_api_key", &!self.kimi_api_key.is_empty())
+            .field("kimi_quota_account_count", &self.kimi_quota_accounts.len())
+            .field("codex_quota_oauth", &self.codex_quota_oauth)
+            .field("enable_agy_cli_quota", &self.enable_agy_cli_quota)
+            .field("sync_enabled", &self.sync.enabled)
+            .field("session_node_enabled", &self.sync.session_node.enabled)
+            .field("session_peer_count", &self.sync.session_peers.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettingsPatch {
     pub currency: Option<String>,
@@ -293,6 +311,24 @@ pub struct AppSettingsPatch {
     pub remove_kimi_quota_account: Option<String>,
     pub codex_quota_oauth: Option<bool>,
     pub enable_agy_cli_quota: Option<bool>,
+}
+
+impl std::fmt::Debug for AppSettingsPatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppSettingsPatch")
+            .field("currency", &self.currency)
+            .field("scan_interval_sec", &self.scan_interval_sec)
+            .field("include_wsl", &self.include_wsl)
+            .field("skip_synced_distros", &self.skip_synced_distros)
+            .field(
+                "kimi_api_key",
+                &self.kimi_api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("clear_kimi_api_key", &self.clear_kimi_api_key)
+            .field("codex_quota_oauth", &self.codex_quota_oauth)
+            .field("enable_agy_cli_quota", &self.enable_agy_cli_quota)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AppSettingsPatch {

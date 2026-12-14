@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchJson } from "../lib/api";
+import { SingleSelect } from "./FilterDropdown";
 import { Switch } from "./Switch";
 import { IconClose } from "./Icons";
 
@@ -514,21 +515,24 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
               placeholder="Provider ID (如 moon)"
               className={inputClass}
             />
-            <select
-              aria-label="Provider 类型"
+            <SingleSelect
+              ariaLabel="Provider 类型"
               disabled={readOnly || busy}
               value={provType}
-              onChange={(e) => setProvType(e.target.value)}
-              className={inputClass}
-            >
-              {(kimi?.providerTypes ?? ["kimi", "anthropic", "openai", "openai_responses", "google-genai", "vertexai"]).map(
-                (t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ),
-              )}
-            </select>
+              onChange={setProvType}
+              className="h-8 w-full bg-background hover:bg-secondary/40"
+              menuClassName="w-full"
+              options={(
+                kimi?.providerTypes ?? [
+                  "kimi",
+                  "anthropic",
+                  "openai",
+                  "openai_responses",
+                  "google-genai",
+                  "vertexai",
+                ]
+              ).map((t) => ({ value: t, label: t }))}
+            />
             <input
               type="text"
               aria-label="Base URL"

@@ -21,6 +21,7 @@ TokenPulse 是本地优先、隐私优先的 AI 编程工具全链路观测与�
 | [部署与运行](./deployment.md) | Windows `setup.exe`、Linux `.AppImage`/`.rpm`/`.deb`/`.tar.gz`、软件内自动更新与 SSH 远程部署 | 部署和维护服务的人 |
 | [构建与发布](./release.md) | 本地门禁、全平台打包脚本、GitHub Actions 自动发布与 `SHA256SUMS.txt` | 发布维护者 |
 | [开发指南](./development.md) | Rust + Vite 本地开发、质量门禁、新增工具采集器与 API 规范 | 贡献者 |
+| [项目工程与设计规范](./engineering-spec.md) | 架构分层、Rust 并发安全、前端设计系统、采集/远程/发布红线与全项目审查整改清单 | 核心维护者与 AI 协作者 |
 | [隐私与安全](./privacy.md) | 数据边界、凭据脱敏、回环/Origin 防护、SSH 隧道与出站请求清单 | 所有人 |
 | [已知限制与注意事项](./limitations.md) | 部署、统计、计价、额度、同步与跨端互访的真实边界 | 上线、对账或排障前阅读 |
 

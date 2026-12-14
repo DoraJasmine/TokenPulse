@@ -219,8 +219,10 @@ fn day_to_unix_secs(day: &str) -> i64 {
 fn open_ledger(data_dir: &Path) -> Result<Connection> {
     std::fs::create_dir_all(data_dir)?;
     let conn = Connection::open(data_dir.join(LEDGER_FILE))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS bridged_rows (
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE IF NOT EXISTS bridged_rows (
             request_id TEXT PRIMARY KEY,
             row_hash TEXT NOT NULL,
             day TEXT NOT NULL,
@@ -419,6 +421,7 @@ pub(crate) fn run_bridge_rows(
         anyhow::bail!("cc_switch_db_not_found");
     }
     let mut cc_conn = Connection::open(db_path).context("open cc-switch.db")?;
+    cc_conn.busy_timeout(Duration::from_secs(5))?;
     let cols = table_columns(&cc_conn, "proxy_request_logs")?;
     for req in [
         "request_id",

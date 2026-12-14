@@ -5,7 +5,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "2.8.14"
+  !error "APP_VERSION must be passed via /DAPP_VERSION=<version> (use scripts/build-setup-windows.ps1)"
 !endif
 !ifndef STAGE_DIR
   !define STAGE_DIR "..\target\installer-stage"

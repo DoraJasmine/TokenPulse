@@ -50,12 +50,12 @@ TokenPulse solves this from the ground up with a native, single-binary Rust arch
 | :--- | :--- |
 | **Pure Native Rust 2024 + Tauri v2** | Zero Node.js runtime dependency, instant cold start, tiny memory footprint, native system tray integration, and a SQLite WAL incremental ledger. |
 | **Query-Time Live Repricing** | Read-only incremental collectors ingest request-level usage from 8+ tools; queries dynamically apply custom pricing, FX rates, cache read/write discounts, and model aliases so historical costs stay accurate forever. |
-| **One-Click Sudo-Free SSH Deploy & Built-In Tunnel** | Never SSH into servers to install packages or open firewall ports manually. Provide an SSH host to auto-detect architecture, install sudo-free to `~/.local/bin/tokenpulse`, mint a random Bearer token, and maintain an auto-reconnecting encrypted SSH tunnel — even when remote hosts have no GitHub access. |
-| **True Multi-Device Aggregation** | Paired remote nodes automatically pull read-only summaries every 60 seconds directly into Overview trends, 90-day heatmaps, workspaces, live quotas, and **multi-device Request Logs (with a dedicated Device column & CSV export)**, plus automatic remote version detection and **1-click remote service upgrades**. |
-| **Live Official Quotas & Custom Capacity Estimation** | Track official 5h / 7d windows for Codex, Kimi Code, and Antigravity with minute-level history and reset markers. Invert full-window equivalent token/cost capacity across `85% / 90% / 95% / 98%` cache-hit tiers, with **customizable estimation sources (any combination of devices × tools)**. |
+| **One-Click SSH Deploy & Cross-OS Pairing** | Auto-detects `~/.ssh/config` hosts and passphrase-protected keys (auto-authorizing a dedicated passwordless `tokenpulse_ed25519` without touching your personal key). Installs sudo-free to `~/.local/bin/tokenpulse` on Linux with an auto-reconnecting encrypted SSH tunnel, or runs lightweight ~20 MB headless `tokenpulse-cli` on remote Windows machines (no heavy GUI required). |
+| **True Multi-Device Aggregation** | Paired remote nodes automatically pull read-only summaries every 15 seconds directly into Overview trends, 90-day heatmaps, workspaces, live quotas, and **multi-device Request Logs (with a dedicated Device column & CSV export)**, plus automatic remote version detection and **1-click remote service upgrades**. |
+| **Live Official Quotas & Custom Capacity Estimation** | Track official 5h / 7d windows for Codex, Kimi Code, and Antigravity with color-coded membership tier badges and cross-device same-account merging. Invert full-window equivalent token/cost capacity across `85% / 90% / 95% / 98%` cache-hit tiers, with **customizable estimation sources (any combination of devices × tools)**. |
 | **Unified Session Reader & 9-Tool MCP / Skills Matrix** | Browse local and remote sessions with sanitized full-width previews and one-click resume commands; manage global and project-level MCP servers (with JSON-RPC / HTTP health probes) and cross-tool Skills distribution with automatic pre-write backups. |
 | **Full Cross-Platform Packaging & In-App Auto-Updater** | Official GitHub Releases ship Windows NSIS `setup.exe`, Linux `.AppImage`, `.rpm`, `.deb` (desktop & headless), `.tar.gz`, and automated `SHA256SUMS.txt` verification, paired with resumable in-app updates and smooth auto-restart. |
-| **Privacy & Security by Design** | Main server binds strictly to `127.0.0.1` with `Host` and write-`Origin` enforcement, zero plaintext secret responses on GET, zero full-prompt persistence, and physically isolated Bearer-authenticated remote read-only ports. |
+| **Privacy & Security by Design** | Main server binds strictly to `127.0.0.1` with `Host` and write-`Origin` enforcement, zero plaintext secret responses on GET, zero full-prompt persistence, and physically isolated `X-Dora-Session-Token` HMAC-authenticated remote ports. |
 
 ---
 
@@ -132,7 +132,7 @@ Download prebuilt binaries and installers from [GitHub Releases](https://github.
 | **Linux Universal Desktop (x64)** | `TokenPulse-<ver>-x86_64.AppImage` | Portable desktop bundle across Arch, Fedora, Ubuntu, Debian, openSUSE, and more |
 | **Fedora / RHEL / openSUSE** | `tokenpulse-<ver>-1.x86_64.rpm` | Native RPM desktop package |
 | **Debian / Ubuntu Desktop** | `tokenpulse_<ver>_amd64.deb` | Native DEB desktop package |
-| **Linux Headless / WSL** | `tokenpulse-headless_<ver>_amd64.deb` or `.tar.gz` | Headless servers / WSL (or let the desktop app deploy sudo-free over SSH automatically) |
+| **Linux Headless / WSL** | `tokenpulse_<ver>_amd64-headless.deb` or `tokenpulse-<ver>-linux-x86_64.tar.gz` | Headless servers / WSL (or let the desktop app deploy sudo-free over SSH automatically) |
 
 ### Quick Commands
 
@@ -148,13 +148,13 @@ sudo apt install ./tokenpulse_*_amd64.deb
 sudo dnf install ./tokenpulse-*-1.x86_64.rpm
 
 # Headless Linux Binary
-tar -xzf tokenpulse-headless-*-linux-x86_64.tar.gz
-./tokenpulse serve --port 3847
+tar -xzf tokenpulse-*-linux-x86_64.tar.gz
+./tokenpulse web -p 3847 --no-open
 ```
 
 ### Build from Source
 
-Prerequisites: Rust 1.85+ (Edition 2024), Node.js 20+ (build-time only; zero runtime Node dependency).
+Prerequisites: Rust 1.85+ (Edition 2024), Node.js 22.13+ (build/test only; zero runtime Node dependency).
 
 ```bash
 git clone https://github.com/DoraJasmine/TokenPulse.git
@@ -165,10 +165,10 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 
 # 2. Run headless server (Web UI at http://127.0.0.1:3847)
-cargo run --release -p dm-cli -- serve --open
+cargo run --release --locked -p dm-cli -- web -p 3847
 
 # 3. Or build the native Tauri v2 desktop app
-cargo tauri build
+cargo build --release --locked -p dm-desktop --bin TokenPulse
 ```
 
 ### Desktop Shortcuts
@@ -178,13 +178,14 @@ cargo tauri build
 | `Ctrl+K` | Open global Command Palette |
 | `Ctrl+1` – `Ctrl+6` | Switch between Overview / Insights / Quota / Sessions / MCP & Skills / Settings |
 | `Ctrl+,` | Open Settings |
-| `R` | Refresh data and trigger incremental scan |
+| `Ctrl+R` / `F5` | Refresh data and trigger incremental scan |
+| `Ctrl+B` / `Alt+←` / `Alt+→` | Toggle sidebar / navigate history back & forward |
 
 ---
 
 ## Architecture
 
-TokenPulse is organized as a modular Cargo workspace where desktop and headless deployments share the same Rust engine and embedded frontend bundle:
+TokenPulse is organized as a modular Cargo workspace where desktop and headless deployments share the same Rust engine and embedded React 19 + Tailwind CSS v3 + native SVG UI bundle:
 
 ```mermaid
 flowchart LR
@@ -195,24 +196,23 @@ flowchart LR
   end
 
   subgraph Core["Rust 2024 Core Engine"]
+    CoreLib["dm-core\nDomain Types, Pricing & Model Aliases"]
     Collect["dm-collect\nIncremental Scanners & Session Parsers"]
-    Pricing["dm-pricing\nLive Repricing & Model Aliases"]
     Store["dm-store\nSQLite WAL Ledger & Cursors"]
-    Sync["dm-sync\nSummary Sync & Privacy Filters"]
-    Server["dm-server\nAxum Loopback API / SSE\nSSH Deployer / Tunnels / Updater"]
+    Server["dm-server\nAxum Loopback API / SSE\nSync / Quotas / SSH Tunnels / Updater"]
   end
 
   subgraph Surface["Client & Remote Fleet"]
     Desktop["Tauri v2 Desktop App\nTray / Window State / React 19 UI"]
-    Remote["Remote Read-Only Nodes\nBearer Token / Auto-Aggregation / 1-Click Upgrade"]
+    Remote["Remote Read-Only Nodes\nHMAC Token / Auto-Aggregation / 1-Click Upgrade"]
   end
 
   Logs --> Collect --> Store
-  Pricing --> Store
+  CoreLib --> Collect
+  CoreLib --> Store
   Store --> Server
   Ext --> Server
   Official --> Server
-  Sync <--> Server
   Server <--> Desktop
   Server <-->|"SSH Tunnel / Direct"| Remote
 ```
@@ -222,13 +222,13 @@ flowchart LR
 ## CLI Quick Reference
 
 ```bash
-tokenpulse serve --port 3847 --open         # Launch local workbench and open browser
-tokenpulse scan                             # Run incremental collection into SQLite WAL
-tokenpulse stats --range 7d --by model      # Inspect 7-day usage grouped by model
-tokenpulse sync status                      # Check multi-device summary sync state
-tokenpulse remote enable --bind 127.0.0.1   # Enable remote read-only node with token
-tokenpulse export --format csv              # Export request ledger (JSON / CSV)
-tokenpulse doctor                           # Diagnose data sources, paths, and permissions
+tokenpulse web -p 3847                      # Launch local workbench and open browser
+tokenpulse web -p 3847 -d --no-open         # Run headless daemon (~20 MB RAM)
+tokenpulse status --style json              # Inspect daemon status & today's usage (json/plain/tmux)
+tokenpulse stop                             # Gracefully stop the running background daemon
+tokenpulse tools                            # Inspect local tool roots & MCP/Skills capabilities
+tokenpulse sync status                      # Inspect multi-device summary sync (or `sync run`)
+tokenpulse usage summary --range 7d         # Query 7-day usage summary offline (or `usage records`)
 ```
 
 ---

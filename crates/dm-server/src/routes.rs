@@ -215,6 +215,10 @@ pub(super) fn router(
             post(remote_provision::install_ssh_key_post),
         )
         .route(
+            "/api/ssh/config-hosts",
+            get(remote_provision::ssh_config_hosts_get),
+        )
+        .route(
             "/api/remote-node/peer/{device}/sessions",
             get(remote_node::peer_sessions_get),
         )

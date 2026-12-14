@@ -212,14 +212,15 @@ pub(crate) fn ensure_not_symlink(path: &Path) -> Result<(), ExtError> {
 pub(crate) fn ensure_within_root(root_canon: &Path, target: &Path) -> Result<(), ExtError> {
     let probe = if target.exists() {
         target.canonicalize().map_err(|_| ExtError::IoFailed)?
-    } else if let Some(parent) = target.parent() {
-        if parent.exists() {
-            parent.canonicalize().map_err(|_| ExtError::IoFailed)?
-        } else {
-            return Ok(());
-        }
     } else {
-        return Err(ExtError::PathEscape);
+        let existing_ancestor = target
+            .ancestors()
+            .skip(1)
+            .find(|anc| anc.exists())
+            .ok_or(ExtError::PathEscape)?;
+        existing_ancestor
+            .canonicalize()
+            .map_err(|_| ExtError::IoFailed)?
     };
     if probe == root_canon || probe.starts_with(root_canon) {
         Ok(())
@@ -665,6 +666,9 @@ pub async fn mcp_health_post(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<health::McpHealthPayload>,
 ) -> Response {
+    if state.usage.is_legacy() {
+        return into_response::<Value>(Err(ExtError::ReadOnly));
+    }
     let roots = match tokio::task::spawn_blocking(move || ExtensionRoots::from_state(&state))
         .await
         .unwrap_or(Err(ExtError::IoFailed))

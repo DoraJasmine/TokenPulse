@@ -109,6 +109,7 @@ async fn kill_process_tree(child: &mut tokio::process::Child) {
     if let Some(pid) = child.id() {
         let _ = Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
+            .creation_flags(0x0800_0000)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()

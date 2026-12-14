@@ -124,7 +124,8 @@ type KimiMeCache = BTreeMap<String, (Instant, KimiMeInfo)>;
 pub struct QuotaService {
     usage: UsageState,
     http: reqwest::Client,
-    cache: AsyncMutex<CachedSnapshot>,
+    fetch_gate: AsyncMutex<()>,
+    cache: Mutex<CachedSnapshot>,
     storage: Mutex<()>,
     sample_status: Mutex<SampleStatus>,
     capacity_cache: Mutex<CapacityCache>,
@@ -144,7 +145,8 @@ impl QuotaService {
         Arc::new(Self {
             usage,
             http,
-            cache: AsyncMutex::new(CachedSnapshot::default()),
+            fetch_gate: AsyncMutex::new(()),
+            cache: Mutex::new(CachedSnapshot::default()),
             storage: Mutex::new(()),
             sample_status: Mutex::new(SampleStatus::default()),
             capacity_cache: Mutex::new(CapacityCache::default()),
@@ -153,8 +155,11 @@ impl QuotaService {
         })
     }
 
-    pub async fn invalidate_cache(&self) {
-        let mut cache = self.cache.lock().await;
+    pub fn invalidate_cache(&self) {
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         cache.fetched_at = None;
     }
 
@@ -197,7 +202,10 @@ impl QuotaService {
     /// Read the most recent cached provider snapshots without triggering network requests or writes.
     pub async fn read_cached_providers(&self) -> Vec<ProviderQuota> {
         {
-            let cache = self.cache.lock().await;
+            let cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !cache.providers.is_empty() {
                 return cache.providers.clone();
             }
@@ -235,13 +243,18 @@ impl QuotaService {
     }
 
     pub async fn current_providers(&self, force: bool) -> Vec<ProviderQuota> {
-        let mut cache = self.cache.lock().await;
-        if !force
-            && cache
+        let _gate = self.fetch_gate.lock().await;
+        if !force {
+            let cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache
                 .fetched_at
                 .is_some_and(|t| t.elapsed() < FETCH_CACHE_TTL)
-        {
-            return cache.providers.clone();
+            {
+                return cache.providers.clone();
+            }
         }
 
         let snap = self.usage.snapshot();
@@ -296,8 +309,14 @@ impl QuotaService {
         let mut providers = vec![codex, kimi];
         providers.extend(antigravity);
         providers.extend(extra_kimi);
-        cache.fetched_at = Some(Instant::now());
-        cache.providers.clone_from(&providers);
+        {
+            let mut cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.fetched_at = Some(Instant::now());
+            cache.providers.clone_from(&providers);
+        }
         providers
     }
 
@@ -825,7 +844,9 @@ fn private_account_key(provider: &str, identifier: &[u8]) -> String {
 }
 
 fn is_named_kimi(quota: &ProviderQuota) -> bool {
-    quota.provider == "kimi" && !quota.account_key.starts_with("kimi:default:")
+    quota.provider == "kimi"
+        && quota.account_key != "kimi:default"
+        && !quota.account_key.starts_with("kimi:default:")
 }
 
 fn unavailable_kimi(
@@ -2127,10 +2148,18 @@ pub async fn quota_consumption_get(
     let svc = Arc::clone(&state.quota);
     let data_dir = state.usage.snapshot().data_dir;
     match tokio::task::spawn_blocking(move || {
-        let samples = load_samples(&data_dir);
+        let mut samples = load_samples(&data_dir);
         let peer_summaries = svc.synced_peer_summaries(&data_dir);
+        for peer in peer_summaries.iter() {
+            samples.extend(peer.peer_quota_samples());
+        }
+        dedupe_samples(&mut samples);
         let pricing = svc.usage.query().current_pricing().unwrap_or_default();
-        let records = svc.load_usage_entries(from_ms, to_ms, &pricing);
+        let mut records = svc.load_usage_entries(from_ms, to_ms, &pricing);
+        for peer in peer_summaries.iter() {
+            records.extend(peer.peer_quota_usage_entries(from_ms, to_ms));
+        }
+        records.sort_unstable_by_key(|r| r.time);
         let items = build_consumption_items(
             &cached_providers,
             &remote_peers,
@@ -2227,30 +2256,31 @@ pub(crate) fn query_local_samples(
 }
 
 fn samples_query_string(params: &SamplesQuery) -> String {
-    let mut pairs = Vec::new();
-    if let Some(p) = params.provider.as_deref() {
-        pairs.push(format!("provider={p}"));
+    let Ok(mut url) = reqwest::Url::parse("http://localhost/") else {
+        return String::new();
+    };
+    {
+        let mut pairs = url.query_pairs_mut();
+        if let Some(p) = params.provider.as_deref() {
+            pairs.append_pair("provider", p);
+        }
+        if let Some(w) = params.window.as_deref() {
+            pairs.append_pair("window", w);
+        }
+        if let Some(h) = params.hours {
+            pairs.append_pair("hours", &h.to_string());
+        }
+        if let Some(r) = params.range.as_deref() {
+            pairs.append_pair("range", r);
+        }
+        if let Some(a) = params.account_key.as_deref() {
+            pairs.append_pair("accountKey", a);
+        }
+        if let Some(c) = params.changes_only.as_deref() {
+            pairs.append_pair("changesOnly", c);
+        }
     }
-    if let Some(w) = params.window.as_deref() {
-        pairs.push(format!("window={w}"));
-    }
-    if let Some(h) = params.hours {
-        pairs.push(format!("hours={h}"));
-    }
-    if let Some(r) = params.range.as_deref() {
-        pairs.push(format!("range={r}"));
-    }
-    if let Some(a) = params.account_key.as_deref() {
-        pairs.push(format!("accountKey={a}"));
-    }
-    if let Some(c) = params.changes_only.as_deref() {
-        pairs.push(format!("changesOnly={c}"));
-    }
-    if pairs.is_empty() {
-        String::new()
-    } else {
-        format!("?{}", pairs.join("&"))
-    }
+    url.query().map_or_else(String::new, |q| format!("?{q}"))
 }
 
 pub async fn quota_samples_get(

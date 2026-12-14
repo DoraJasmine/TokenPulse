@@ -224,6 +224,21 @@ fn main() -> Result<()> {
         return Ok(());
     };
 
+    // If a lightweight headless `tokenpulse-cli web` daemon is currently holding `usage.lock`
+    // (for example, started remotely via SSH while the desktop GUI was closed), ask it to stop
+    // gracefully so the desktop app smoothly takes over the ledger and RemoteNode listener.
+    let stopped_headless = async_runtime::block_on(async {
+        if let Ok(dir) = ops::data_dir()
+            && ops::read_runtime_state(&dir).is_some()
+        {
+            return ops::stop_running().await.is_ok();
+        }
+        false
+    });
+    if stopped_headless {
+        std::thread::sleep(Duration::from_millis(180));
+    }
+
     let server = async_runtime::block_on(LocalServer::start(0))
         .context("could not start the desktop HTTP server")?;
     let server_url = server.url();

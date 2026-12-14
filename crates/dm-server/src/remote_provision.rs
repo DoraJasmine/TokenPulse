@@ -12,7 +12,7 @@
 //! 5. Save the paired peer locally (direct HTTP or auto-managed local SSH tunnel) and probe live
 //!    connectivity immediately.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener as StdTcpListener};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -354,7 +354,7 @@ fn default_mode() -> String {
 }
 
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvisionRequest {
     pub device: String,
@@ -367,6 +367,8 @@ pub struct ProvisionRequest {
     pub identity_file: String,
     #[serde(default)]
     pub ssh_password: Option<String>,
+    #[serde(default)]
+    pub ssh_key_passphrase: Option<String>,
     #[serde(default = "default_true")]
     pub install_ssh_key: bool,
     #[serde(default = "default_mode")]
@@ -381,6 +383,31 @@ pub struct ProvisionRequest {
     pub local_package_path: String,
     #[serde(default)]
     pub force_reinstall: bool,
+}
+
+impl std::fmt::Debug for ProvisionRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProvisionRequest")
+            .field("device", &self.device)
+            .field("ssh_host", &self.ssh_host)
+            .field("ssh_port", &self.ssh_port)
+            .field("ssh_user", &self.ssh_user)
+            .field("identity_file", &self.identity_file)
+            .field(
+                "ssh_password",
+                &self.ssh_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "ssh_key_passphrase",
+                &self.ssh_key_passphrase.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("install_ssh_key", &self.install_ssh_key)
+            .field("mode", &self.mode)
+            .field("remote_port", &self.remote_port)
+            .field("web_port", &self.web_port)
+            .field("force_reinstall", &self.force_reinstall)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -606,15 +633,61 @@ fn wrap_posix_sh(script: &str) -> String {
     format!("sh -c 'eval \"$(printf %s {encoded} | base64 -d)\"'")
 }
 
+/// Encode a PowerShell script as UTF-16LE Base64 for `powershell -EncodedCommand`, which works
+/// identically regardless of whether remote Windows OpenSSH uses `powershell.exe`, `pwsh.exe`, or `cmd.exe`.
+fn wrap_windows_powershell(script: &str) -> String {
+    let utf16le: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&utf16le);
+    format!(
+        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}"
+    )
+}
+
+/// Strip ANSI CSI/OSC escape sequences so raw terminal color codes never leak into UI error banners.
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Detect stderr indicating a Windows OpenSSH target whose default login shell is PowerShell or cmd.exe.
+fn looks_like_windows_ssh_shell(stderr: &str) -> bool {
+    let clean = strip_ansi(stderr).to_ascii_lowercase();
+    clean.contains("is not recognized")
+        || clean.contains("commandnotfoundexception")
+        || clean.contains("name of a cmdlet")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AskPassMode {
+    Password,
+    KeyPassphrase,
+}
+
 /// Ephemeral `SSH_ASKPASS` helper that reads the secret from an inherited env var (never written to disk).
 struct AskPassGuard {
     _dir: tempfile::TempDir,
     script_path: PathBuf,
     secret: String,
+    mode: AskPassMode,
 }
 
 impl AskPassGuard {
-    fn create(password: &str) -> Result<Self> {
+    fn create(secret: &str, mode: AskPassMode) -> Result<Self> {
         let dir = tempfile::tempdir().context("创建临时 SSH_ASKPASS 目录失败")?;
         #[cfg(windows)]
         let script_path = {
@@ -648,7 +721,8 @@ impl AskPassGuard {
         Ok(Self {
             _dir: dir,
             script_path,
-            secret: password.to_owned(),
+            secret: secret.to_owned(),
+            mode,
         })
     }
 }
@@ -667,9 +741,9 @@ struct SshExecResult {
     success: bool,
 }
 
-async fn run_ssh_command(
+async fn run_ssh_raw(
     conn: &SshConnParams<'_>,
-    remote_cmd: &str,
+    raw_remote_cmd: &str,
     stdin_bytes: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<SshExecResult> {
@@ -686,14 +760,32 @@ async fn run_ssh_command(
         &conn.port.to_string(),
     ]);
     if let Some(askpass) = conn.askpass {
-        cmd.args([
-            "-o",
-            "BatchMode=no",
-            "-o",
-            "PubkeyAuthentication=no",
-            "-o",
-            "PreferredAuthentications=password,keyboard-interactive",
-        ]);
+        match askpass.mode {
+            AskPassMode::Password => {
+                cmd.args([
+                    "-o",
+                    "BatchMode=no",
+                    "-o",
+                    "PubkeyAuthentication=no",
+                    "-o",
+                    "PreferredAuthentications=password,keyboard-interactive",
+                ]);
+            }
+            AskPassMode::KeyPassphrase => {
+                cmd.args([
+                    "-o",
+                    "BatchMode=no",
+                    "-o",
+                    "PubkeyAuthentication=yes",
+                    "-o",
+                    "PasswordAuthentication=no",
+                    "-o",
+                    "KbdInteractiveAuthentication=no",
+                    "-o",
+                    "PreferredAuthentications=publickey",
+                ]);
+            }
+        }
         cmd.env("SSH_ASKPASS", &askpass.script_path);
         cmd.env("SSH_ASKPASS_REQUIRE", "force");
         cmd.env("DISPLAY", "tokenpulse:0");
@@ -704,12 +796,14 @@ async fn run_ssh_command(
     if !conn.user.trim().is_empty() {
         cmd.args(["-l", conn.user.trim()]);
     }
-    if conn.askpass.is_none() && !conn.identity_file.trim().is_empty() {
+    let use_identity = conn
+        .askpass
+        .is_none_or(|a| a.mode == AskPassMode::KeyPassphrase);
+    if use_identity && !conn.identity_file.trim().is_empty() {
         let normalized = normalize_identity_file(conn.identity_file);
         cmd.args(["-o", "IdentitiesOnly=yes", "-i", &normalized]);
     }
-    let wrapped_cmd = wrap_posix_sh(remote_cmd);
-    cmd.args(["--", conn.host.trim(), &wrapped_cmd])
+    cmd.args(["--", conn.host.trim(), raw_remote_cmd])
         .stdin(if stdin_bytes.is_some() {
             Stdio::piped()
         } else {
@@ -747,6 +841,26 @@ async fn run_ssh_command(
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         success: output.status.success(),
     })
+}
+
+async fn run_ssh_command(
+    conn: &SshConnParams<'_>,
+    remote_cmd: &str,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<SshExecResult> {
+    let wrapped_cmd = wrap_posix_sh(remote_cmd);
+    run_ssh_raw(conn, &wrapped_cmd, stdin_bytes, timeout).await
+}
+
+async fn run_ssh_powershell(
+    conn: &SshConnParams<'_>,
+    ps_script: &str,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<SshExecResult> {
+    let wrapped_cmd = wrap_windows_powershell(ps_script);
+    run_ssh_raw(conn, &wrapped_cmd, stdin_bytes, timeout).await
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -873,7 +987,10 @@ async fn ensure_local_ssh_pubkey(preferred_identity: Option<&str>) -> Result<Loc
     // 3. No unencrypted key exists (or existing personal keys are passphrase-protected):
     //    generate a dedicated passwordless `~/.ssh/tokenpulse_ed25519` keypair cleanly.
     std::fs::create_dir_all(&ssh_dir).context("创建本机 ~/.ssh 目录失败")?;
-    let has_personal_key = ssh_dir.join("id_ed25519").is_file() || ssh_dir.join("id_rsa").is_file();
+    let has_personal_key = preferred_identity.is_some_and(|s| !s.trim().is_empty())
+        || ssh_dir.join("id_ed25519").is_file()
+        || ssh_dir.join("id_rsa").is_file()
+        || ssh_dir.join("id_ecdsa").is_file();
     let key_name = if has_personal_key {
         "tokenpulse_ed25519"
     } else {
@@ -908,15 +1025,20 @@ async fn ensure_local_ssh_pubkey(preferred_identity: Option<&str>) -> Result<Loc
 }
 
 async fn has_passphrase_key_hint(identity_file: &str) -> bool {
-    let candidate = if identity_file.trim().is_empty() {
-        dirs::home_dir().map(|h| h.join(".ssh").join("id_ed25519"))
-    } else {
-        Some(PathBuf::from(normalize_identity_file(identity_file)))
-    };
-    let Some(path) = candidate.filter(|p| p.is_file()) else {
+    if !identity_file.trim().is_empty() {
+        let path = PathBuf::from(normalize_identity_file(identity_file));
+        return path.is_file() && try_derive_unencrypted_pubkey(&path).await.is_none();
+    }
+    let Some(ssh_dir) = dirs::home_dir().map(|h| h.join(".ssh")) else {
         return false;
     };
-    try_derive_unencrypted_pubkey(&path).await.is_none()
+    for name in ["id_ed25519", "id_rsa", "id_ecdsa"] {
+        let path = ssh_dir.join(name);
+        if path.is_file() && try_derive_unencrypted_pubkey(&path).await.is_none() {
+            return true;
+        }
+    }
+    false
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -938,11 +1060,16 @@ async fn install_local_pubkey_remote(
     let key_info = ensure_local_ssh_pubkey(preferred_identity).await?;
     let key_path = key_info.private_key_path.display().to_string();
 
+    let auth_identity = if askpass.mode == AskPassMode::KeyPassphrase {
+        preferred_identity.unwrap_or("")
+    } else {
+        ""
+    };
     let pw_conn = SshConnParams {
         host,
         port,
         user,
-        identity_file: "",
+        identity_file: auth_identity,
         askpass: Some(askpass),
     };
     let auth_script = r#"set -e
@@ -959,15 +1086,41 @@ else
 fi
 "#;
 
-    let res = run_ssh_command(
+    let mut res = run_ssh_command(
         &pw_conn,
         auth_script,
         Some(format!("{}\n", key_info.pubkey).as_bytes()),
         SSH_CMD_TIMEOUT,
     )
     .await?;
+    let mut is_windows_remote = false;
+    if !res.success && looks_like_windows_ssh_shell(&res.stderr) {
+        is_windows_remote = true;
+        let win_auth_ps = r"
+$ErrorActionPreference = 'Stop'
+$key = [Console]::In.ReadToEnd().Trim()
+if (-not $key) { throw 'Empty public key' }
+$sshDir = Join-Path $HOME '.ssh'
+New-Item -ItemType Directory -Force -Path $sshDir | Out-Null
+$authFile = Join-Path $sshDir 'authorized_keys'
+$existing = if (Test-Path $authFile) { Get-Content $authFile -ErrorAction SilentlyContinue } else { @() }
+if ($existing -contains $key) {
+  Write-Output 'TOKENPULSE_KEY_STATUS=EXISTS'
+} else {
+  Add-Content -Path $authFile -Value $key -Encoding UTF8
+  Write-Output 'TOKENPULSE_KEY_STATUS=ADDED'
+}
+";
+        res = run_ssh_powershell(
+            &pw_conn,
+            win_auth_ps,
+            Some(format!("{}\n", key_info.pubkey).as_bytes()),
+            SSH_CMD_TIMEOUT,
+        )
+        .await?;
+    }
     if !res.success {
-        bail!("{}", friendly_ssh_error(&res.stderr, true));
+        bail!("{}", friendly_ssh_error(&res.stderr, Some(askpass.mode)));
     }
 
     let already_present = res.stdout.contains("TOKENPULSE_KEY_STATUS=EXISTS");
@@ -980,12 +1133,16 @@ fi
         identity_file: &key_path,
         askpass: None,
     };
-    let (verified_passwordless, verify_error) =
-        match run_ssh_command(&key_conn, "true", None, Duration::from_secs(12)).await {
-            Ok(test_r) if test_r.success => (true, None),
-            Ok(test_r) => (false, Some(friendly_ssh_error(&test_r.stderr, false))),
-            Err(err) => (false, Some(err.to_string())),
-        };
+    let verify_res = if is_windows_remote {
+        run_ssh_powershell(&key_conn, "Write-Output OK", None, Duration::from_secs(12)).await
+    } else {
+        run_ssh_command(&key_conn, "true", None, Duration::from_secs(12)).await
+    };
+    let (verified_passwordless, verify_error) = match verify_res {
+        Ok(test_r) if test_r.success => (true, None),
+        Ok(test_r) => (false, Some(friendly_ssh_error(&test_r.stderr, None))),
+        Err(err) => (false, Some(err.to_string())),
+    };
 
     Ok(InstallKeyOutcome {
         key_path,
@@ -1226,19 +1383,30 @@ async fn load_or_download_package(
     }
 }
 
-fn friendly_ssh_error(stderr: &str, used_password: bool) -> String {
-    let lower = stderr.to_ascii_lowercase();
+fn friendly_ssh_error(stderr: &str, askpass_mode: Option<AskPassMode>) -> String {
+    let cleaned = strip_ansi(stderr);
+    let lower = cleaned.to_ascii_lowercase();
     if lower.contains("load key") && lower.contains("invalid format") {
         if lower.contains(".pub") {
             return "私钥路径配置错误：检测到加载了 .pub 公钥文件（invalid format）。SSH 认证需要填写不带 .pub 后缀的私钥文件（如 id_ed25519），或点击下方改用「密码登录并自动配置密钥」。".to_owned();
         }
         return "本机 SSH 私钥格式无效（invalid format）。请检查私钥路径或 ~/.ssh/config 中的 IdentityFile，或改用「密码登录并自动配置密钥」。".to_owned();
     }
-    if lower.contains("permission denied") {
-        if used_password {
-            return "SSH 认证被拒绝（密码不正确，或目标服务器禁用了密码登录）。".to_owned();
-        }
-        return "SSH 免密认证失败（Permission denied）。可切换「密码登录并自动配置密钥」，输入一次密码由软件自动完成免密配置。".to_owned();
+    if lower.contains("permission denied")
+        || lower.contains("bad passphrase")
+        || lower.contains("incorrect passphrase")
+    {
+        return match askpass_mode {
+            Some(AskPassMode::Password) => {
+                "SSH 认证被拒绝（密码不正确，或目标服务器禁用了密码登录；若服务器仅允许密钥登录，请切回「SSH 密钥登录」并填写私钥口令）。".to_owned()
+            }
+            Some(AskPassMode::KeyPassphrase) => {
+                "SSH 密钥认证被拒绝（私钥口令不正确、所选私钥与服务器不匹配，或该公钥尚未写入远端 authorized_keys）。".to_owned()
+            }
+            None => {
+                "SSH 免密认证失败（Permission denied）。若你的私钥设有口令，可直接填写「私钥口令」；或切换「密码登录并自动配置密钥」。".to_owned()
+            }
+        };
     }
     if lower.contains("could not resolve hostname") {
         return "无法解析 SSH 主机名，请检查主机地址或网络。".to_owned();
@@ -1250,12 +1418,554 @@ fn friendly_ssh_error(stderr: &str, used_password: bool) -> String {
     if lower.contains("timed out") || lower.contains("timeout") {
         return "SSH 连接超时，请检查目标主机 IP、端口与防火墙设置。".to_owned();
     }
-    let first = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let first = cleaned.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     if first.is_empty() {
         "SSH 连接失败，请检查主机地址、端口与凭据。".to_owned()
     } else {
         format!("SSH 连接失败：{first}")
     }
+}
+
+#[allow(clippy::too_many_lines)]
+async fn execute_windows_ssh_provision(
+    req: &ProvisionRequest,
+    data_dir: &Path,
+    remote_node: &Arc<RemoteNodeService>,
+    tracker: &Arc<ProvisionTracker>,
+    askpass: Option<&AskPassGuard>,
+    mut identity_file: String,
+) {
+    let device = req.device.trim().to_owned();
+    let host = req.ssh_host.trim().to_owned();
+    let user = req.ssh_user.trim().to_owned();
+    let is_tunnel = req.mode.eq_ignore_ascii_case("tunnel");
+    let remote_port = if req.remote_port == 0 {
+        3849
+    } else {
+        req.remote_port
+    };
+    let web_port = if req.web_port == 0 {
+        3848
+    } else {
+        req.web_port
+    };
+
+    let probe_conn = SshConnParams {
+        host: &host,
+        port: req.ssh_port,
+        user: &user,
+        identity_file: &identity_file,
+        askpass,
+    };
+
+    tracker.set_step(
+        "ssh_probe",
+        "running",
+        format!("检测到远端为 Windows OpenSSH，正在经 PowerShell 探测 {host}…"),
+    );
+
+    let win_probe_ps = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$arch = if ($env:PROCESSOR_ARCHITECTURE) { $env:PROCESSOR_ARCHITECTURE } else { 'AMD64' }
+$comp = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { 'windows' }
+$candidates = New-Object System.Collections.Generic.List[string]
+foreach ($rk in @(
+  'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+)) {
+  Get-ItemProperty $rk -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*TokenPulse*' -and $_.InstallLocation } | ForEach-Object {
+    $candidates.Add((Join-Path $_.InstallLocation 'bin\tokenpulse-cli.exe'))
+    $candidates.Add((Join-Path $_.InstallLocation 'tokenpulse-cli.exe'))
+  }
+}
+Get-Process -Name 'TokenPulse','tokenpulse-cli' -ErrorAction SilentlyContinue | ForEach-Object {
+  if ($_.Path) {
+    $dir = Split-Path -Parent $_.Path
+    $candidates.Add((Join-Path $dir 'tokenpulse-cli.exe'))
+  }
+}
+foreach ($p in @(
+  'D:\TokenPulse\bin\tokenpulse-cli.exe',
+  'C:\Program Files\TokenPulse\bin\tokenpulse-cli.exe',
+  (Join-Path $env:LOCALAPPDATA 'Programs\TokenPulse\bin\tokenpulse-cli.exe'),
+  (Join-Path $env:LOCALAPPDATA 'TokenPulse\bin\tokenpulse-cli.exe'),
+  (Join-Path $HOME 'TokenPulse\bin\tokenpulse-cli.exe')
+)) {
+  if ($p) { $candidates.Add($p) }
+}
+$cmd = Get-Command 'tokenpulse-cli.exe','tokenpulse-cli' -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($cmd -and $cmd.Source) { $candidates.Add($cmd.Source) }
+$cliBin = ''
+foreach ($c in $candidates) {
+  if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { $cliBin = $c; break }
+}
+$ver = ''
+if ($cliBin) {
+  $ver = (& $cliBin --version 2>$null | Select-Object -First 1)
+}
+$tpDir = Join-Path $HOME '.tokenpulse'
+$legacyDir = Join-Path $HOME '.doramonitor-rewrite'
+$dataDir = if (Test-Path $tpDir) { $tpDir } elseif (Test-Path $legacyDir) { $legacyDir } else { $tpDir }
+$runningUrl = ''
+$serverJson = Join-Path $dataDir 'server.json'
+if (Test-Path $serverJson) {
+  try {
+    $st = Get-Content -LiteralPath $serverJson -Raw | ConvertFrom-Json
+    if ($st.url) {
+      $h = Invoke-RestMethod -Uri ($st.url.TrimEnd('/') + '/api/health') -TimeoutSec 2
+      if ($h -and ($h.pid -eq $st.pid)) { $runningUrl = $st.url.TrimEnd('/') }
+    }
+  } catch {}
+}
+Write-Output "OS=Windows"
+Write-Output "ARCH=$arch"
+Write-Output "HOSTNAME=$comp"
+Write-Output "CLI_BIN=$cliBin"
+Write-Output "EXISTING_VER=$ver"
+Write-Output "DATA_DIR=$dataDir"
+Write-Output "RUNNING_URL=$runningUrl"
+"#;
+
+    let probe_res = match run_ssh_powershell(&probe_conn, win_probe_ps, None, SSH_CMD_TIMEOUT).await
+    {
+        Ok(res) if res.success => res,
+        Ok(res) => {
+            let clean_err = strip_ansi(&res.stderr);
+            tracker.push_log(clean_err.clone());
+            tracker.finish_err(
+                "ssh_probe",
+                friendly_ssh_error(&clean_err, askpass.map(|a| a.mode)),
+            );
+            return;
+        }
+        Err(err) => {
+            tracker.finish_err("ssh_probe", format!("{err}"));
+            return;
+        }
+    };
+
+    let mut arch = "AMD64".to_owned();
+    let mut hostname = host.clone();
+    let mut cli_bin = String::new();
+    let mut existing_ver = String::new();
+    let mut remote_data_dir = String::new();
+    let mut running_url = String::new();
+    for line in probe_res.stdout.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            let v = v.trim();
+            match k.trim() {
+                "ARCH" if !v.is_empty() => v.clone_into(&mut arch),
+                "HOSTNAME" if !v.is_empty() => v.clone_into(&mut hostname),
+                "CLI_BIN" => v.clone_into(&mut cli_bin),
+                "EXISTING_VER" => v.clone_into(&mut existing_ver),
+                "DATA_DIR" => v.clone_into(&mut remote_data_dir),
+                "RUNNING_URL" => v.clone_into(&mut running_url),
+                _ => {}
+            }
+        }
+    }
+
+    let mut installed_pubkey_note = String::new();
+    let mut use_key_after_install = false;
+    if let Some(askpass_guard) = askpass
+        && (req.install_ssh_key || is_tunnel)
+    {
+        tracker.set_step(
+            "ssh_probe",
+            "running",
+            "Windows SSH 验证通过，正在自动写入免密公钥并验证…",
+        );
+        match install_local_pubkey_remote(
+            &host,
+            req.ssh_port,
+            &user,
+            (!identity_file.is_empty()).then_some(identity_file.as_str()),
+            askpass_guard,
+        )
+        .await
+        {
+            Ok(outcome) if outcome.verified_passwordless => {
+                identity_file = outcome.key_path;
+                use_key_after_install = true;
+                " · 已验证免密密钥可用".clone_into(&mut installed_pubkey_note);
+            }
+            Ok(outcome) => {
+                let detail = outcome
+                    .verify_error
+                    .unwrap_or_else(|| "免密验证未通过".to_owned());
+                tracker.push_log(format!("Windows 公钥已写入但免密验证未通过：{detail}"));
+                if is_tunnel {
+                    tracker.finish_err(
+                        "ssh_probe",
+                        format!(
+                            "已写入公钥到远端 authorized_keys，但免密验证未通过（{detail}）。若目标 Windows 账号属于 Administrators 组，Windows OpenSSH 默认读取 C:\\ProgramData\\ssh\\administrators_authorized_keys。"
+                        ),
+                    );
+                    return;
+                }
+            }
+            Err(err) => {
+                tracker.push_log(format!("自动配置免密密钥失败：{err}"));
+                if is_tunnel {
+                    tracker.finish_err(
+                        "ssh_probe",
+                        format!("隧道模式需要免密密钥，自动配置失败：{err}"),
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
+    let active_conn = SshConnParams {
+        host: &host,
+        port: req.ssh_port,
+        user: &user,
+        identity_file: &identity_file,
+        askpass: if use_key_after_install { None } else { askpass },
+    };
+
+    tracker.set_step(
+        "ssh_probe",
+        "done",
+        format!("Windows {arch} ({hostname}) · OpenSSH/PowerShell{installed_pubkey_note}"),
+    );
+
+    // Step 2: Verify TokenPulse headless CLI is installed on the remote Windows machine
+    if cli_bin.is_empty() {
+        tracker.finish_err(
+            "install_binary",
+            "远端 Windows 未检测到已安装的 tokenpulse-cli.exe。请先在目标 Windows 运行一次 TokenPulse 安装包，再重新一键连接（连接后无需打开重型桌面端，后台仅运行约 20MB 内存的无头服务）。",
+        );
+        return;
+    }
+    tracker.set_step(
+        "install_binary",
+        "done",
+        format!(
+            "已检测到远端轻量无头服务程序（{} · 无需启动 WebView2 桌面端）",
+            if existing_ver.is_empty() {
+                "tokenpulse-cli.exe"
+            } else {
+                existing_ver.as_str()
+            }
+        ),
+    );
+
+    // Step 3: Configure RemoteNode (hot-reload if already running, else atomic app-settings.json merge)
+    tracker.set_step(
+        "configure_remote",
+        "running",
+        "正在配置远端 Windows 只读节点与访问令牌…",
+    );
+    let mut raw_token = [0_u8; 32];
+    if SystemRandom::new().fill(&mut raw_token).is_err() {
+        tracker.finish_err(
+            "configure_remote",
+            "系统随机数生成器不可用，无法生成访问令牌",
+        );
+        return;
+    }
+    let fallback_token = hex::encode(raw_token);
+    let remote_bind_host = if is_tunnel { "127.0.0.1" } else { "0.0.0.0" };
+    let direct_base_url = if is_tunnel {
+        String::new()
+    } else if !req.direct_url.trim().is_empty() {
+        normalize_http_url(&req.direct_url)
+    } else {
+        format!("http://{host}:{remote_port}")
+    };
+
+    let cfg_payload = json!({
+        "dataDir": remote_data_dir,
+        "runningUrl": running_url,
+        "deviceName": device,
+        "bindHost": remote_bind_host,
+        "port": remote_port,
+        "advertiseUrl": direct_base_url,
+        "fallbackToken": fallback_token,
+    });
+    let win_cfg_ps = r#"
+$ErrorActionPreference = 'Stop'
+$cfg = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$dataDir = $cfg.dataDir
+if (-not $dataDir) { $dataDir = Join-Path $HOME '.tokenpulse' }
+New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+$settingsPath = Join-Path $dataDir 'app-settings.json'
+
+if ($cfg.runningUrl) {
+  $body = @{
+    enabled = $true
+    allowRemoteRead = $true
+    bindHost = $cfg.bindHost
+    port = [int]$cfg.port
+    advertiseUrl = $cfg.advertiseUrl
+  } | ConvertTo-Json -Compress
+  $headers = @{ Origin = $cfg.runningUrl }
+  $null = Invoke-RestMethod -Method Post -Uri ($cfg.runningUrl + '/api/remote-node/config') -ContentType 'application/json' -Headers $headers -Body $body -TimeoutSec 5
+  $saved = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
+  $tok = ''
+  if ($saved.sync -and $saved.sync.sessionNode -and $saved.sync.sessionNode.token) {
+    $tok = [string]$saved.sync.sessionNode.token
+  }
+  if (-not $tok) { throw 'Remote instance enabled RemoteNode but token is missing' }
+  Write-Output "MODE=HOT_RELOAD"
+  Write-Output "EFFECTIVE_TOKEN=$tok"
+  exit 0
+}
+
+$obj = @{}
+if (Test-Path -LiteralPath $settingsPath) {
+  $raw = Get-Content -LiteralPath $settingsPath -Raw
+  if ($raw -and $raw.Trim().Length -gt 0) {
+    $parsed = $raw | ConvertFrom-Json
+    if ($parsed -is [System.Management.Automation.PSCustomObject]) {
+      foreach ($p in $parsed.PSObject.Properties) { $obj[$p.Name] = $p.Value }
+    }
+  }
+}
+$syncObj = @{}
+if ($obj.ContainsKey('sync') -and $obj['sync'] -is [System.Management.Automation.PSCustomObject]) {
+  foreach ($p in $obj['sync'].PSObject.Properties) { $syncObj[$p.Name] = $p.Value }
+}
+$snObj = @{}
+if ($syncObj.ContainsKey('sessionNode') -and $syncObj['sessionNode'] -is [System.Management.Automation.PSCustomObject]) {
+  foreach ($p in $syncObj['sessionNode'].PSObject.Properties) { $snObj[$p.Name] = $p.Value }
+}
+$tok = if ($snObj.ContainsKey('token') -and [string]$snObj['token']) { [string]$snObj['token'] } else { [string]$cfg.fallbackToken }
+$snObj['enabled'] = $true
+$snObj['allowRemoteRead'] = $true
+$snObj['bindHost'] = [string]$cfg.bindHost
+$snObj['port'] = [int]$cfg.port
+$snObj['token'] = $tok
+$snObj['advertiseUrl'] = [string]$cfg.advertiseUrl
+$syncObj['sessionNode'] = $snObj
+if (-not $syncObj.ContainsKey('deviceName') -or -not [string]$syncObj['deviceName']) {
+  $syncObj['deviceName'] = [string]$cfg.deviceName
+}
+$obj['sync'] = $syncObj
+$tmp = "$settingsPath.tmp.$PID"
+$jsonOut = $obj | ConvertTo-Json -Depth 16
+[System.IO.File]::WriteAllText($tmp, $jsonOut, [System.Text.UTF8Encoding]::new($false))
+Move-Item -LiteralPath $tmp -Destination $settingsPath -Force
+Write-Output "MODE=FILE_WRITE"
+Write-Output "EFFECTIVE_TOKEN=$tok"
+"#;
+
+    let cfg_bytes = serde_json::to_vec(&cfg_payload).unwrap_or_default();
+    let cfg_res =
+        match run_ssh_powershell(&active_conn, win_cfg_ps, Some(&cfg_bytes), SSH_CMD_TIMEOUT).await
+        {
+            Ok(res) if res.success => res,
+            Ok(res) => {
+                let clean = strip_ansi(&res.stderr);
+                tracker.push_log(clean.clone());
+                tracker.finish_err(
+                    "configure_remote",
+                    format!("写入远端 Windows 配置失败：{}", clean.trim()),
+                );
+                return;
+            }
+            Err(err) => {
+                tracker.finish_err("configure_remote", format!("{err}"));
+                return;
+            }
+        };
+
+    let mut effective_token = fallback_token;
+    let mut hot_reloaded = false;
+    for line in cfg_res.stdout.lines() {
+        if let Some(v) = line.strip_prefix("EFFECTIVE_TOKEN=") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                trimmed.clone_into(&mut effective_token);
+            }
+        } else if line.trim() == "MODE=HOT_RELOAD" {
+            hot_reloaded = true;
+        }
+    }
+    tracker.set_step(
+        "configure_remote",
+        "done",
+        if hot_reloaded {
+            format!("已热启用远端只读节点（{remote_bind_host}:{remote_port}，零重启）")
+        } else {
+            format!("已写入远端只读节点配置与随机令牌（{remote_bind_host}:{remote_port}）")
+        },
+    );
+
+    // Step 4: Start lightweight headless tokenpulse-cli.exe if no instance was running
+    if hot_reloaded {
+        tracker.set_step(
+            "start_service",
+            "done",
+            format!("远端已有运行中实例并完成热生效（RemoteNode :{remote_port}）"),
+        );
+    } else {
+        tracker.set_step(
+            "start_service",
+            "running",
+            "正在后台启动远端轻量无头服务 tokenpulse-cli（约 20 MB 内存，不启动桌面端）…",
+        );
+        let start_payload = json!({
+            "cliBin": cli_bin,
+            "webPort": web_port,
+            "remotePort": remote_port,
+        });
+        let win_start_ps = r#"
+$ErrorActionPreference = 'Stop'
+$p = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$cli = [string]$p.cliBin
+$webPort = [int]$p.webPort
+$remotePort = [int]$p.remotePort
+$launched = 'headless'
+# Prefer a one-shot scheduled task so tokenpulse-cli breaks out of OpenSSH's session Job Object cleanly.
+$taskName = 'TokenPulseHeadlessLaunch'
+$tr = "`"$cli`" web -p $webPort --no-open"
+$schOk = $false
+try {
+  & schtasks.exe /Create /TN $taskName /TR $tr /SC ONCE /ST 00:00 /F 2>$null | Out-Null
+  if ($LASTEXITCODE -eq 0) {
+    & schtasks.exe /Run /TN $taskName 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+      $schOk = $true
+      $launched = 'schtasks-headless'
+    }
+    Start-Sleep -Milliseconds 400
+    & schtasks.exe /Delete /TN $taskName /F 2>$null | Out-Null
+  }
+} catch {}
+if (-not $schOk) {
+  Start-Process -FilePath $cli -ArgumentList @('web', '-p', "$webPort", '-d', '--no-open') -WindowStyle Hidden
+}
+for ($i = 0; $i -lt 14; $i++) {
+  try {
+    $h = Invoke-RestMethod -Uri "http://127.0.0.1:$remotePort/api/remote/health" -TimeoutSec 2
+    if ($h -and $h.ok) {
+      Write-Output "STARTED=$launched"
+      exit 0
+    }
+  } catch {}
+  Start-Sleep -Milliseconds 500
+}
+Write-Output "STARTED=$launched"
+"#;
+        let start_bytes = serde_json::to_vec(&start_payload).unwrap_or_default();
+        match run_ssh_powershell(
+            &active_conn,
+            win_start_ps,
+            Some(&start_bytes),
+            SSH_CMD_TIMEOUT,
+        )
+        .await
+        {
+            Ok(res) if res.success => {
+                tracker.set_step(
+                    "start_service",
+                    "done",
+                    format!(
+                        "已启动远端轻量无头服务 tokenpulse-cli（无 WebView2，约 20 MB 内存 · RemoteNode :{remote_port}）"
+                    ),
+                );
+            }
+            Ok(res) => {
+                let clean = strip_ansi(&res.stderr);
+                tracker.push_log(clean.clone());
+                tracker.finish_err(
+                    "start_service",
+                    format!("启动远端轻量服务失败：{}", clean.trim()),
+                );
+                return;
+            }
+            Err(err) => {
+                tracker.finish_err("start_service", format!("{err}"));
+                return;
+            }
+        }
+    }
+
+    // Step 5: Save paired peer locally, spin up tunnel if needed, and verify connectivity
+    tracker.set_step(
+        "pair_and_verify",
+        "running",
+        "正在保存本机对端配置并测试连通性…",
+    );
+    let ssh_target_cfg = SshTunnelConfig {
+        host: host.clone(),
+        port: req.ssh_port,
+        user: user.clone(),
+        identity_file,
+        remote_port,
+    };
+    let peer_entry = SessionPeerEntry {
+        device: device.clone(),
+        base_url: if is_tunnel {
+            format!("ssh-tunnel://{host}:{remote_port}")
+        } else {
+            direct_base_url.clone()
+        },
+        token: effective_token,
+        ssh_tunnel: is_tunnel.then(|| ssh_target_cfg.clone()),
+        ssh_target: Some(ssh_target_cfg),
+    };
+    let save_res = AppSettings::update_in_dir(data_dir, |app| {
+        app.sync.session_peers.retain(|p| p.device != device);
+        app.sync.session_peers.push(peer_entry.clone());
+        Ok(())
+    });
+    if let Err(err) = save_res {
+        tracker.finish_err("pair_and_verify", format!("保存本机对端配置失败：{err}"));
+        return;
+    }
+
+    remote_node.sync_tunnels();
+    if is_tunnel {
+        tracker.set_step("pair_and_verify", "running", "正在建立本机 SSH 加密隧道…");
+        if !remote_node
+            .wait_tunnel_ready(&device, Duration::from_secs(10))
+            .await
+        {
+            tracker.finish_err(
+                "pair_and_verify",
+                "远端轻量服务已启动，但本机建立 SSH 隧道超时。请确认本机可直接免密执行 `ssh -o BatchMode=yes` 连接目标 Windows。",
+            );
+            return;
+        }
+    }
+
+    let mut last_probe_err = String::new();
+    for attempt in 0..5 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        }
+        match remote_node.probe_peer_sessions(&device).await {
+            Ok(total) => {
+                let _ = remote_node.sync_peer_summary_by_name(&device).await;
+                tracker.set_step(
+                    "pair_and_verify",
+                    "done",
+                    format!(
+                        "Windows 远端配对成功（{} · 远端共 {total} 个会话，已汇入总览与洞察）",
+                        if is_tunnel {
+                            "内置 SSH 隧道"
+                        } else {
+                            "直连模式"
+                        }
+                    ),
+                );
+                tracker.finish_ok();
+                return;
+            }
+            Err(err) => last_probe_err = err,
+        }
+    }
+    tracker.finish_err(
+        "pair_and_verify",
+        format!(
+            "远端 Windows 服务已启动，但连通探测失败（{last_probe_err}）。请在下方列表点击「测试连接」重试。"
+        ),
+    );
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1286,15 +1996,23 @@ async fn execute_provision_job(
         .as_deref()
         .map(str::trim)
         .filter(|p| !p.is_empty());
-    let askpass = match password_opt {
-        Some(pw) => match AskPassGuard::create(pw) {
+    let passphrase_opt = req.ssh_key_passphrase.as_deref().filter(|p| !p.is_empty());
+    let askpass = match (password_opt, passphrase_opt) {
+        (Some(pw), _) => match AskPassGuard::create(pw, AskPassMode::Password) {
             Ok(guard) => Some(guard),
             Err(err) => {
                 tracker.finish_err("ssh_probe", format!("{err}"));
                 return;
             }
         },
-        None => None,
+        (None, Some(pp)) => match AskPassGuard::create(pp, AskPassMode::KeyPassphrase) {
+            Ok(guard) => Some(guard),
+            Err(err) => {
+                tracker.finish_err("ssh_probe", format!("{err}"));
+                return;
+            }
+        },
+        (None, None) => None,
     };
 
     let probe_conn = SshConnParams {
@@ -1338,9 +2056,21 @@ command -v python3 >/dev/null 2>&1 && printf 'HAS_PYTHON3=1\n' || printf 'HAS_PY
 
     let probe_res = match run_ssh_command(&probe_conn, probe_script, None, SSH_CMD_TIMEOUT).await {
         Ok(res) if res.success => res,
+        Ok(res) if looks_like_windows_ssh_shell(&res.stderr) => {
+            execute_windows_ssh_provision(
+                &req,
+                &data_dir,
+                &remote_node,
+                &tracker,
+                askpass.as_ref(),
+                identity_file,
+            )
+            .await;
+            return;
+        }
         Ok(res) => {
-            tracker.push_log(res.stderr.clone());
-            let mut msg = friendly_ssh_error(&res.stderr, askpass.is_some());
+            tracker.push_log(strip_ansi(&res.stderr));
+            let mut msg = friendly_ssh_error(&res.stderr, askpass.as_ref().map(|a| a.mode));
             if askpass.is_none()
                 && res
                     .stderr
@@ -1348,7 +2078,7 @@ command -v python3 >/dev/null 2>&1 && printf 'HAS_PYTHON3=1\n' || printf 'HAS_PY
                     .contains("permission denied")
                 && has_passphrase_key_hint(&identity_file).await
             {
-                "检测到你的本机 SSH 私钥设有口令（passphrase），非交互免密模式无法弹窗输入口令。请点击下方「改用密码登录并自动配置免密密钥」，软件将自动生成专用无口令密钥（tokenpulse_ed25519）并完成配置，不会改动你的原有私钥。".clone_into(&mut msg);
+                "检测到你的本机 SSH 私钥设有口令（passphrase），免密模式无法弹窗输入口令。你可以直接在上方「私钥口令」中填入该私钥的口令（适用于禁止密码登录的服务器），软件会自动生成专用无口令密钥（tokenpulse_ed25519）完成配置，不会改动你的原有私钥。".clone_into(&mut msg);
             }
             tracker.finish_err("ssh_probe", msg);
             return;
@@ -1371,11 +2101,12 @@ command -v python3 >/dev/null 2>&1 && printf 'HAS_PYTHON3=1\n' || printf 'HAS_PY
     let mut use_key_after_install = false;
     if let Some(askpass_guard) = askpass.as_ref() {
         if req.install_ssh_key || is_tunnel {
-            tracker.set_step(
-                "ssh_probe",
-                "running",
-                "SSH 密码验证通过，正在自动生成/写入本机公钥并测试免密…",
-            );
+            let step_msg = if askpass_guard.mode == AskPassMode::KeyPassphrase {
+                "SSH 带口令私钥验证通过，正在自动生成/写入专用无口令密钥（tokenpulse_ed25519）并测试免密…"
+            } else {
+                "SSH 密码验证通过，正在自动生成/写入本机公钥并测试免密…"
+            };
+            tracker.set_step("ssh_probe", "running", step_msg);
             match install_local_pubkey_remote(
                 &host,
                 req.ssh_port,
@@ -1386,8 +2117,8 @@ command -v python3 >/dev/null 2>&1 && printf 'HAS_PYTHON3=1\n' || printf 'HAS_PY
             .await
             {
                 Ok(outcome) => {
-                    identity_file = outcome.key_path;
                     if outcome.verified_passwordless {
+                        identity_file = outcome.key_path;
                         use_key_after_install = true;
                         installed_pubkey_note = if outcome.created_new_key {
                             " · 已自动生成本机密钥并开启免密".to_owned()
@@ -1410,8 +2141,12 @@ command -v python3 >/dev/null 2>&1 && printf 'HAS_PYTHON3=1\n' || printf 'HAS_PY
                             );
                             return;
                         }
-                        " · 已写入公钥（本次仍沿用密码完成部署）"
-                            .clone_into(&mut installed_pubkey_note);
+                        if askpass_guard.mode == AskPassMode::KeyPassphrase {
+                            " · 已写入公钥（本次仍沿用原加密私钥完成部署）"
+                        } else {
+                            " · 已写入公钥（本次仍沿用密码完成部署）"
+                        }
+                        .clone_into(&mut installed_pubkey_note);
                     }
                 }
                 Err(err) => {
@@ -2368,15 +3103,16 @@ async fn execute_wsl_upgrade_job(
     // Step 3: Preserve existing remote config & pairing token
     tracker.set_step("configure_remote", "skipped", "保留现有 WSL 节点配置与令牌");
 
-    // Step 4: Restart WSL service
+    // Step 4: Restart WSL service (base64-wrapped + pkill -x so sh -c never self-terminates)
     tracker.set_step("start_service", "running", "正在重启 WSL 后台服务…");
     let restart_script = if has_systemd {
-        "if systemctl --user list-unit-files tokenpulse-web.service 2>/dev/null | grep -q tokenpulse-web; then systemctl --user stop tokenpulse-web.service >/dev/null 2>&1 || true; \"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; pkill -f 'tokenpulse web' >/dev/null 2>&1 || true; sleep 0.5; systemctl --user restart tokenpulse-web.service; else \"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; pkill -f 'tokenpulse web' >/dev/null 2>&1 || true; sleep 0.4; nohup \"$HOME/.local/bin/tokenpulse\" web -d --no-open >/dev/null 2>&1 </dev/null & fi"
+        "if systemctl --user list-unit-files tokenpulse-web.service 2>/dev/null | grep -q tokenpulse-web; then systemctl --user stop tokenpulse-web.service >/dev/null 2>&1 || true; \"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; pkill -x tokenpulse >/dev/null 2>&1 || true; sleep 0.5; systemctl --user restart tokenpulse-web.service; else \"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; pkill -x tokenpulse >/dev/null 2>&1 || true; sleep 0.4; nohup \"$HOME/.local/bin/tokenpulse\" web -d --no-open >/dev/null 2>&1 </dev/null & fi"
     } else {
-        "\"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; pkill -f 'tokenpulse web' >/dev/null 2>&1 || true; sleep 0.4; nohup \"$HOME/.local/bin/tokenpulse\" web -d --no-open >/dev/null 2>&1 </dev/null &"
+        "\"$HOME/.local/bin/tokenpulse\" stop >/dev/null 2>&1 || true; pkill -x tokenpulse >/dev/null 2>&1 || true; sleep 0.4; nohup \"$HOME/.local/bin/tokenpulse\" web -d --no-open >/dev/null 2>&1 </dev/null &"
     };
+    let wrapped_restart = wrap_posix_sh(restart_script);
     let (code, _out, stderr) =
-        match run_wsl_sh(&distro, restart_script, None, SSH_CMD_TIMEOUT).await {
+        match run_wsl_sh(&distro, &wrapped_restart, None, SSH_CMD_TIMEOUT).await {
             Ok(res) => res,
             Err(err) => {
                 tracker.finish_err("start_service", format!("重启 WSL 服务失败：{err}"));
@@ -2425,7 +3161,445 @@ async fn execute_wsl_upgrade_job(
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigHost {
+    pub alias: String,
+    pub host_name: String,
+    pub user: String,
+    pub port: u16,
+    pub identity_file: String,
+    pub identity_encrypted: bool,
+    pub has_proxy: bool,
+    pub source: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigHostsResponse {
+    pub config_path: String,
+    pub exists: bool,
+    pub hosts: Vec<SshConfigHost>,
+}
+
+#[derive(Debug, Default)]
+struct ParsedSshBlock {
+    patterns: Vec<String>,
+    host_name: Option<String>,
+    user: Option<String>,
+    port: Option<u16>,
+    identity_files: Vec<String>,
+    has_proxy: bool,
+    source: String,
+}
+
+fn ssh_wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn ssh_patterns_match_alias(patterns: &[String], alias: &str) -> bool {
+    let mut matched = false;
+    for pat in patterns {
+        if let Some(neg) = pat.strip_prefix('!') {
+            if ssh_wildcard_match(neg, alias) {
+                return false;
+            }
+        } else if ssh_wildcard_match(pat, alias) {
+            matched = true;
+        }
+    }
+    matched
+}
+
+fn split_ssh_config_tokens(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    for ch in raw.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '#' if !in_quotes => break,
+            c if c.is_whitespace() && !in_quotes => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    tokens
+}
+
+fn parse_ssh_config_line(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    // Strip trailing unquoted comment
+    let mut in_quotes = false;
+    let mut end = trimmed.len();
+    for (idx, ch) in trimmed.char_indices() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '#' if !in_quotes => {
+                end = idx;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let clean = trimmed[..end].trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let split_idx = clean.find(|c: char| c.is_whitespace() || c == '=')?;
+    let key = clean[..split_idx].trim();
+    let rest = clean[split_idx..].trim_start();
+    let val = rest.strip_prefix('=').unwrap_or(rest).trim();
+    if key.is_empty() || val.is_empty() {
+        return None;
+    }
+    Some((key.to_ascii_lowercase(), val.to_owned()))
+}
+
+fn unquote_ssh_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed[1..trimmed.len() - 1].to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn expand_ssh_include_paths(pattern: &str, ssh_dir: &Path) -> Vec<PathBuf> {
+    let expanded = if let Some(rest) = pattern
+        .strip_prefix("~/")
+        .or_else(|| pattern.strip_prefix("~\\"))
+    {
+        dirs::home_dir().map_or_else(|| PathBuf::from(pattern), |h| h.join(rest))
+    } else {
+        let p = PathBuf::from(pattern);
+        if p.is_absolute() { p } else { ssh_dir.join(p) }
+    };
+    let Some(file_name) = expanded.file_name().and_then(|s| s.to_str()) else {
+        return Vec::new();
+    };
+    if !file_name.contains('*') && !file_name.contains('?') {
+        return if expanded.is_file() {
+            vec![expanded]
+        } else {
+            Vec::new()
+        };
+    }
+    let Some(parent) = expanded.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut matched: Vec<PathBuf> = entries
+        .filter_map(std::result::Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| ssh_wildcard_match(file_name, n))
+        })
+        .collect();
+    matched.sort();
+    matched
+}
+
+fn collect_ssh_config_blocks(
+    path: &Path,
+    ssh_dir: &Path,
+    depth: u8,
+    visited: &mut HashSet<PathBuf>,
+    blocks: &mut Vec<ParsedSshBlock>,
+) {
+    if depth > 4 {
+        return;
+    }
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !visited.insert(canonical) {
+        return;
+    }
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let source = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("config")
+        .to_owned();
+    let mut current: Option<ParsedSshBlock> = None;
+
+    for line in content.lines() {
+        let Some((key, val)) = parse_ssh_config_line(line) else {
+            continue;
+        };
+        match key.as_str() {
+            "include" => {
+                if let Some(blk) = current.take() {
+                    blocks.push(blk);
+                }
+                for tok in split_ssh_config_tokens(&val) {
+                    for inc_path in expand_ssh_include_paths(&tok, ssh_dir) {
+                        collect_ssh_config_blocks(&inc_path, ssh_dir, depth + 1, visited, blocks);
+                    }
+                }
+            }
+            "host" => {
+                if let Some(blk) = current.take() {
+                    blocks.push(blk);
+                }
+                let patterns = split_ssh_config_tokens(&val);
+                if !patterns.is_empty() {
+                    current = Some(ParsedSshBlock {
+                        patterns,
+                        source: source.clone(),
+                        ..ParsedSshBlock::default()
+                    });
+                }
+            }
+            "match" => {
+                // Stop accumulating into the previous Host block when entering a Match block.
+                if let Some(blk) = current.take() {
+                    blocks.push(blk);
+                }
+            }
+            "hostname" => {
+                if let Some(blk) = current.as_mut()
+                    && blk.host_name.is_none()
+                {
+                    blk.host_name = Some(unquote_ssh_value(&val));
+                }
+            }
+            "user" => {
+                if let Some(blk) = current.as_mut()
+                    && blk.user.is_none()
+                {
+                    blk.user = Some(unquote_ssh_value(&val));
+                }
+            }
+            "port" => {
+                if let Some(blk) = current.as_mut()
+                    && blk.port.is_none()
+                    && let Ok(p) = unquote_ssh_value(&val).parse::<u16>()
+                    && p > 0
+                {
+                    blk.port = Some(p);
+                }
+            }
+            "identityfile" => {
+                if let Some(blk) = current.as_mut() {
+                    blk.identity_files.push(unquote_ssh_value(&val));
+                }
+            }
+            "proxyjump" | "proxycommand" => {
+                if let Some(blk) = current.as_mut()
+                    && !unquote_ssh_value(&val).eq_ignore_ascii_case("none")
+                {
+                    blk.has_proxy = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(blk) = current.take() {
+        blocks.push(blk);
+    }
+}
+
+/// Fast pure-Rust detection of passphrase-encrypted OpenSSH / PEM private keys (zero subprocesses).
+fn is_private_key_encrypted(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if text.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+        || text.contains("Proc-Type: 4,ENCRYPTED")
+    {
+        return true;
+    }
+    if text.contains("-----BEGIN OPENSSH PRIVATE KEY-----") {
+        let b64: String = text
+            .lines()
+            .skip_while(|l| !l.contains("-----BEGIN OPENSSH PRIVATE KEY-----"))
+            .skip(1)
+            .take_while(|l| !l.contains("-----END OPENSSH PRIVATE KEY-----"))
+            .map(str::trim)
+            .collect();
+        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes())
+            && decoded.starts_with(b"openssh-key-v1\0")
+            && decoded.len() >= 19
+        {
+            let cipher_len =
+                u32::from_be_bytes([decoded[15], decoded[16], decoded[17], decoded[18]]) as usize;
+            if let Some(cipher) = decoded.get(19..19 + cipher_len) {
+                return cipher != b"none";
+            }
+        }
+    }
+    false
+}
+
+fn parse_ssh_config_hosts(config_path: &Path) -> Vec<SshConfigHost> {
+    let ssh_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut visited = HashSet::new();
+    let mut blocks = Vec::new();
+    collect_ssh_config_blocks(config_path, ssh_dir, 0, &mut visited, &mut blocks);
+
+    let mut seen_aliases = HashSet::new();
+    let mut concrete_aliases: Vec<(String, String)> = Vec::new();
+    for blk in &blocks {
+        for pat in &blk.patterns {
+            if pat.starts_with('!') || pat.contains('*') || pat.contains('?') {
+                continue;
+            }
+            if seen_aliases.insert(pat.clone()) {
+                concrete_aliases.push((pat.clone(), blk.source.clone()));
+            }
+        }
+    }
+
+    let mut enc_cache: HashMap<String, bool> = HashMap::new();
+    let mut hosts = Vec::with_capacity(concrete_aliases.len());
+    for (alias, source) in concrete_aliases {
+        let mut host_name: Option<String> = None;
+        let mut user: Option<String> = None;
+        let mut port: Option<u16> = None;
+        let mut identity_candidates: Vec<String> = Vec::new();
+        let mut has_proxy = false;
+
+        for blk in &blocks {
+            if !ssh_patterns_match_alias(&blk.patterns, &alias) {
+                continue;
+            }
+            if host_name.is_none() {
+                host_name.clone_from(&blk.host_name);
+            }
+            if user.is_none() {
+                user.clone_from(&blk.user);
+            }
+            if port.is_none() {
+                port = blk.port;
+            }
+            if blk.has_proxy {
+                has_proxy = true;
+            }
+            identity_candidates.extend(blk.identity_files.iter().cloned());
+        }
+
+        let resolved_host_name = host_name
+            .map(|h| h.replace("%h", &alias))
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| alias.clone());
+        let resolved_user = user.unwrap_or_default();
+        let resolved_port = port.unwrap_or(22);
+
+        let expanded_identities: Vec<String> = identity_candidates
+            .into_iter()
+            .map(|raw| {
+                let subst = raw
+                    .replace("%h", &resolved_host_name)
+                    .replace("%r", &resolved_user)
+                    .replace("%p", &resolved_port.to_string());
+                normalize_identity_file(&subst)
+            })
+            .filter(|p| !p.is_empty())
+            .collect();
+        let identity_file = expanded_identities
+            .iter()
+            .find(|p| Path::new(p).is_file())
+            .or_else(|| expanded_identities.first())
+            .cloned()
+            .unwrap_or_default();
+
+        let identity_encrypted = if identity_file.is_empty() {
+            false
+        } else if let Some(&cached) = enc_cache.get(&identity_file) {
+            cached
+        } else {
+            let encrypted = is_private_key_encrypted(Path::new(&identity_file));
+            enc_cache.insert(identity_file.clone(), encrypted);
+            encrypted
+        };
+
+        hosts.push(SshConfigHost {
+            alias,
+            host_name: resolved_host_name,
+            user: resolved_user,
+            port: resolved_port,
+            identity_file,
+            identity_encrypted,
+            has_proxy,
+            source,
+        });
+    }
+    hosts
+}
+
+/// Read local `~/.ssh/config` (and included files) and return selectable SSH host entries.
+pub async fn ssh_config_hosts_get() -> Response {
+    let resp = tokio::task::spawn_blocking(|| {
+        let Some(home) = dirs::home_dir() else {
+            return SshConfigHostsResponse {
+                config_path: String::new(),
+                exists: false,
+                hosts: Vec::new(),
+            };
+        };
+        let config_path = home.join(".ssh").join("config");
+        let exists = config_path.is_file();
+        let hosts = if exists {
+            parse_ssh_config_hosts(&config_path)
+        } else {
+            Vec::new()
+        };
+        SshConfigHostsResponse {
+            config_path: config_path.display().to_string(),
+            exists,
+            hosts,
+        }
+    })
+    .await
+    .unwrap_or(SshConfigHostsResponse {
+        config_path: String::new(),
+        exists: false,
+        hosts: Vec::new(),
+    });
+    Json(resp).into_response()
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallSshKeyRequest {
     pub host: String,
@@ -2433,9 +3607,35 @@ pub struct InstallSshKeyRequest {
     pub port: u16,
     #[serde(default)]
     pub user: String,
+    #[serde(default)]
     pub password: String,
     #[serde(default)]
+    pub key_passphrase: Option<String>,
+    #[serde(default)]
     pub identity_file: String,
+}
+
+impl std::fmt::Debug for InstallSshKeyRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstallSshKeyRequest")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field(
+                "password",
+                &if self.password.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field(
+                "key_passphrase",
+                &self.key_passphrase.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("identity_file", &self.identity_file)
+            .finish()
+    }
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -2476,15 +3676,20 @@ pub async fn install_ssh_key_post(
         )
             .into_response();
     }
-    if req.password.trim().is_empty() {
+    let key_passphrase = req.key_passphrase.as_deref().filter(|s| !s.is_empty());
+    let askpass_res = if !req.password.trim().is_empty() {
+        AskPassGuard::create(&req.password, AskPassMode::Password)
+    } else if let Some(pp) = key_passphrase {
+        AskPassGuard::create(pp, AskPassMode::KeyPassphrase)
+    } else {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "请输入 SSH 临时密码（仅本次配置公钥使用，不会保存）" })),
+            Json(json!({ "error": "请输入 SSH 临时密码或加密私钥口令（仅本次配置公钥使用，不会保存）" })),
         )
             .into_response();
-    }
+    };
 
-    let askpass = match AskPassGuard::create(&req.password) {
+    let askpass = match askpass_res {
         Ok(g) => g,
         Err(err) => {
             return (
@@ -2606,9 +3811,151 @@ mod tests {
     #[test]
     fn friendly_error_explains_pub_key_format_mistake() {
         let stderr = "Load key \"C:\\\\Users\\\\dora/.ssh/id_ed25519.pub\": invalid format\ndora@192.168.3.175: Permission denied (publickey,password).";
-        let msg = friendly_ssh_error(stderr, false);
+        let msg = friendly_ssh_error(stderr, None);
         assert!(msg.contains(".pub"));
         assert!(msg.contains("私钥"));
+    }
+
+    #[test]
+    fn friendly_error_distinguishes_key_passphrase_and_password_modes() {
+        let stderr = "Load key \"id_ed25519\": incorrect passphrase supplied to decrypt private key\nPermission denied (publickey).";
+        let passphrase_msg = friendly_ssh_error(stderr, Some(AskPassMode::KeyPassphrase));
+        assert!(passphrase_msg.contains("私钥口令"));
+        let password_msg = friendly_ssh_error(stderr, Some(AskPassMode::Password));
+        assert!(password_msg.contains("密码"));
+        let key_only_msg = friendly_ssh_error(stderr, None);
+        assert!(key_only_msg.contains("私钥口令"));
+    }
+
+    #[test]
+    fn install_ssh_key_request_accepts_key_passphrase_without_password() {
+        let raw = r#"{"host":"10.0.0.9","port":22,"user":"ubuntu","keyPassphrase":"secret","identityFile":"~/.ssh/id_ed25519"}"#;
+        let parsed: InstallSshKeyRequest = serde_json::from_str(raw).expect("parse request");
+        assert_eq!(parsed.host, "10.0.0.9");
+        assert_eq!(parsed.password, "");
+        assert_eq!(parsed.key_passphrase.as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn parses_ssh_config_with_includes_wildcards_and_proxy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ssh_dir = dir.path();
+        let sub_dir = ssh_dir.join("conf.d");
+        std::fs::create_dir_all(&sub_dir).expect("mkdir conf.d");
+        std::fs::write(
+            sub_dir.join("extra.conf"),
+            "
+Host gpu-box
+  HostName 10.20.0.8
+  User=dora
+  Port 2222
+  ProxyJump bastion
+",
+        )
+        .expect("write extra.conf");
+        let cfg_path = ssh_dir.join("config");
+        std::fs::write(
+            &cfg_path,
+            "
+Include conf.d/*.conf
+
+Host prod-web prod-api
+  HostName %h.internal.local
+  User deploy
+
+Host *
+  User fallback
+  Port 2200
+  IdentityFile ~/.ssh/id_ed25519
+",
+        )
+        .expect("write config");
+
+        let hosts = parse_ssh_config_hosts(&cfg_path);
+        assert_eq!(hosts.len(), 3);
+
+        assert_eq!(hosts[0].alias, "gpu-box");
+        assert_eq!(hosts[0].host_name, "10.20.0.8");
+        assert_eq!(hosts[0].user, "dora");
+        assert_eq!(hosts[0].port, 2222);
+        assert!(hosts[0].has_proxy);
+        assert_eq!(hosts[0].source, "extra.conf");
+
+        assert_eq!(hosts[1].alias, "prod-web");
+        assert_eq!(hosts[1].host_name, "prod-web.internal.local");
+        assert_eq!(hosts[1].user, "deploy");
+        assert_eq!(hosts[1].port, 2200);
+        assert!(!hosts[1].has_proxy);
+
+        assert_eq!(hosts[2].alias, "prod-api");
+        assert_eq!(hosts[2].host_name, "prod-api.internal.local");
+        assert_eq!(hosts[2].user, "deploy");
+        assert_eq!(hosts[2].port, 2200);
+    }
+
+    #[test]
+    fn detects_encrypted_and_unencrypted_openssh_keys() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Plaintext ciphername = "none"
+        let mut plain_blob = b"openssh-key-v1\0".to_vec();
+        plain_blob.extend_from_slice(&4u32.to_be_bytes());
+        plain_blob.extend_from_slice(b"none");
+        let plain_path = dir.path().join("id_plain");
+        std::fs::write(
+            &plain_path,
+            format!(
+                "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+                base64::engine::general_purpose::STANDARD.encode(&plain_blob)
+            ),
+        )
+        .expect("write plain");
+        assert!(!is_private_key_encrypted(&plain_path));
+
+        // Encrypted ciphername = "aes256-ctr"
+        let mut enc_blob = b"openssh-key-v1\0".to_vec();
+        enc_blob.extend_from_slice(&10u32.to_be_bytes());
+        enc_blob.extend_from_slice(b"aes256-ctr");
+        let enc_path = dir.path().join("id_enc");
+        std::fs::write(
+            &enc_path,
+            format!(
+                "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+                base64::engine::general_purpose::STANDARD.encode(&enc_blob)
+            ),
+        )
+        .expect("write enc");
+        assert!(is_private_key_encrypted(&enc_path));
+    }
+
+    #[test]
+    fn strips_ansi_and_detects_windows_ssh_shell() {
+        let raw =
+            "\x1b[31;1msh: \x1b[31;1mThe term 'sh' is not recognized as a name of a cmdlet.\x1b[0m";
+        let clean = strip_ansi(raw);
+        assert_eq!(
+            clean,
+            "sh: The term 'sh' is not recognized as a name of a cmdlet."
+        );
+        assert!(looks_like_windows_ssh_shell(raw));
+        assert!(!looks_like_windows_ssh_shell(
+            "Permission denied (publickey)."
+        ));
+    }
+
+    #[test]
+    fn redacts_secrets_in_ssh_request_debug_output() {
+        let req = InstallSshKeyRequest {
+            host: "10.0.0.1".to_owned(),
+            port: 22,
+            user: "dora".to_owned(),
+            password: "super-secret-password".to_owned(),
+            key_passphrase: Some("super-secret-passphrase".to_owned()),
+            identity_file: String::new(),
+        };
+        let dbg = format!("{req:?}");
+        assert!(!dbg.contains("super-secret-password"));
+        assert!(!dbg.contains("super-secret-passphrase"));
+        assert!(dbg.contains("[REDACTED]"));
     }
 
     #[test]

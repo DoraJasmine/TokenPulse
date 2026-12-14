@@ -403,17 +403,30 @@ export function UpdateModal({
   const { job, starting, startError, cmdCopied, runUpdate, copyManualCommand } =
     useUpdateController(info);
 
-  if (!open || !info || !info.latestVersion) return null;
   const isUpdating = Boolean(starting || job?.running || job?.stage === "restarting");
+
+  useEffect(() => {
+    if (!open || isUpdating) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, isUpdating, onClose]);
+
+  if (!open || !info || !info.latestVersion) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`发现新版本 v${info.latestVersion}`}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !isUpdating) onClose();
       }}
     >
-      <div className="w-full max-w-lg rounded-xl border border-border bg-card p-5 shadow-2xl">
+      <div className="w-full max-w-lg rounded-xl border border-border bg-card p-5 shadow-panel">
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">

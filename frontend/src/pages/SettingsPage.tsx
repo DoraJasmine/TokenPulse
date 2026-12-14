@@ -17,6 +17,7 @@ import {
   saveWslSettings,
 } from "../lib/api";
 import type { LayoutPreference } from "../lib/desktop";
+import { SingleSelect } from "../components/FilterDropdown";
 import { ProviderMark } from "../components/ProviderMark";
 import { Switch } from "../components/Switch";
 import {
@@ -647,7 +648,7 @@ export function SettingsPage({
         {saveFeedback ? (
           <div
             role={saveFeedback.kind === "ok" ? "status" : "alert"}
-            className={`sticky top-2 z-20 flex items-center justify-between gap-2 rounded-lg px-4 py-2.5 text-xs shadow-sm backdrop-blur-sm ${
+            className={`sticky top-14 z-20 flex items-center justify-between gap-2 rounded-lg px-4 py-2.5 text-xs shadow-sm backdrop-blur-sm [.shell-sidebar_&]:top-2 ${
               saveFeedback.kind === "ok"
                 ? "border border-success/40 bg-success/15 text-success"
                 : "border border-destructive/40 bg-destructive/15 text-destructive"
@@ -873,20 +874,22 @@ export function SettingsPage({
                               />
                             </td>
                             <td className="py-1.5 px-1.5">
-                              <select
-                                aria-label="币种"
+                              <SingleSelect
+                                ariaLabel="币种"
                                 disabled={Boolean(settings?.readOnly)}
                                 value={row.currency}
-                                onChange={(e) =>
+                                onChange={(next) =>
                                   updateRow(idx, {
-                                    currency: e.target.value === "CNY" ? "CNY" : "USD",
+                                    currency: next === "CNY" ? "CNY" : "USD",
                                   })
                                 }
-                                className="h-8 w-full rounded border border-border bg-background px-1.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
-                              >
-                                <option value="USD">USD</option>
-                                <option value="CNY">CNY</option>
-                              </select>
+                                className="h-8 w-full min-w-[72px] bg-background hover:bg-secondary/40"
+                                menuClassName="w-full min-w-[80px]"
+                                options={[
+                                  { value: "USD", label: "USD" },
+                                  { value: "CNY", label: "CNY" },
+                                ]}
+                              />
                             </td>
                             {(
                               ["input", "output", "cacheHit", "cacheWrite", "cacheWriteLong"] as const

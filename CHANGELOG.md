@@ -4,6 +4,22 @@
 
 ## [未发布]
 
+## [2.8.17] - 2026-12-14
+
+### 新增与优化
+
+- **支持带口令（Passphrase）的加密 SSH 私钥登录与专用免密密钥自动授权**：适配禁用密码登录的远程服务器，在「SSH 密钥登录」中新增可选私钥口令输入，通过临时 `SSH_ASKPASS` 环境变量单次解锁认证（绝不落盘、绝不保存），并可自动生成/写入独立的无口令专用密钥 `~/.ssh/tokenpulse_ed25519` 到远端 `authorized_keys`（绝不改动原有加密私钥），支持「仅配置专用免密密钥」与后续隧道/一键升级全自动免密。
+- **自动识别本机 `~/.ssh/config` 主机并一键填充**：新增 `GET /api/ssh/config-hosts`，解析 `~/.ssh/config` 及 `Include` 子配置（支持通配符、`Host *` 合并、`%h`/`%r`/`%p`/`~/` 展开、`ProxyJump`/`ProxyCommand` 识别与纯 Rust 私钥加密检测），在「添加远程设备 → SSH 一键部署」中以统一自定义下拉菜单直接选择回填。
+- **支持 SSH 连接远程 Windows 设备与轻量无头 `tokenpulse-cli` 托管**：探测到远端为 Windows OpenSSH（PowerShell / cmd）时自动切换 PowerShell `-EncodedCommand` 分支；远端已有运行中实例时直接热启用只读节点（零重启），未运行时仅在后台启动纯 Rust 无 WebView2 的轻量无头 `tokenpulse-cli.exe`（约 15–25 MB 内存，自动脱离 SSH Job Object），并支持直连与内置 SSH 隧道配对；桌面端 `TokenPulse.exe` 启动时自动平滑接管后台无头进程，零锁冲突。
+- **全站清除原生 OS 表单控件并沉淀工程规范**：将剩余全部 5 处原生 `<select>` 与 3 处原生复选框统一替换为 `SingleSelect` 与 `Switch`；新增全项目深度审查规范文档 [docs/engineering-spec.md](docs/engineering-spec.md) 与根目录 `AGENTS.md`，并同步修正中英文 `README` 与文档内容。
+
+### 修复
+
+- **修复深色模式下会员等级徽章样式失效**：主题切换器同步维护 `.dark` 与 `.light` 类名，修复额度页 16 处深色会员徽章文字对比度问题。
+- **修复启动期侧边栏远端更新角标恒为 0**：修正 `App.tsx` 读取后端 `outdatedPeerCount` / `updateAvailable` 字段，并改为仅在打开更新弹窗时挂载状态轮询且补齐无障碍属性与 `Escape` 关闭。
+- **修复洞察页「官方额度消耗」漏算远端设备样本**：合并已同步远端设备的额度样本与用量记录，与额度页等效容量测算口径保持一致。
+- **修复并发阻塞、安全与跨平台细节**：拆分 `QuotaService` 网络拉取锁与只读缓存锁；为含密码/口令/API Key 的结构体改用手写脱敏 `Debug`；对转发远端额度查询参数做 percent-encode；为 `POST /api/extensions/mcp/health` 补齐只读模式守卫；修复 `ensure_within_root` 祖先回溯；为 `extensions/health.rs` `taskkill` 补 `CREATE_NO_WINDOW`；为 CC Switch SQLite 连接补 `busy_timeout(5s)` 与 WAL；消除 WSL 重启 `pkill -f` 自杀风险、生产 `.unwrap()`、不安全切片与外部报错 ANSI 转义码透传；前端与打包脚本统一改由 `Cargo.toml` / Vite 单一版本源注入，消除过时硬编码版本漂移。
+
 ## [2.8.16] - 2026-12-14
 
 ### 新增与优化

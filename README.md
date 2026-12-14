@@ -50,12 +50,12 @@ TokenPulse 从底层原生架构出发，把「本地观测、多机协同、额
 | :--- | :--- |
 | **极速纯原生架构** | Rust 2024 后端 + Tauri v2 桌面外壳 + SQLite WAL 增量账本，**零 Node.js 运行时依赖**，单二进制秒级启动，静默低占用驻留系统托盘。 |
 | **实时重算精准账本** | 只读增量解析 8+ 工具原生日志，按请求级元数据入库；查询时动态套用最新单价、汇率、缓存读写折算与模型别名，**历史账本永不因改价失真**。 |
-| **SSH 一键免 sudo 远程部署** | 无需手工登录服务器装包或放行防火墙端口：填写 SSH 主机信息后自动探测架构、免 sudo 部署至 `~/.local/bin/tokenpulse`、配置随机令牌并建立**内置自动保活加密隧道**；远端无外网也可经本机缓存包推送。 |
-| **真·多设备自动汇总** | 已连接的远程设备默认每 60 秒自动拉取只读摘要，直接汇入总览趋势、90 天热力图、工作区排行、实时额度与**带「设备」来源列的请求日志**；支持版本比对与**一键升级远端服务**。 |
-| **官方额度 + 容量反推** | 原生追踪 Codex / Kimi Code / Antigravity 5h 与 7d 窗口，按 `85% / 90% / 95% / 98%` 四档缓存命中率反推 100% 满窗等效容量，支持**自定义测算来源（任意设备 × 工具组合）**。 |
+| **SSH 一键远程部署与多端配对** | 支持自动读取本机 `~/.ssh/config` 主机与带口令加密私钥（自动授权专用无口令密钥 `tokenpulse_ed25519`，不改原私钥）；对 Linux 自动探测架构、免 sudo 部署至 `~/.local/bin/tokenpulse` 并建立**内置加密隧道**，对 Windows 仅启动约 20 MB 内存的轻量无头 `tokenpulse-cli`（无需常驻重型桌面端）。 |
+| **真·多设备自动汇总** | 已连接的远程设备默认每 15 秒自动拉取只读摘要，直接汇入总览趋势、90 天热力图、工作区排行、实时额度与**带「设备」来源列的请求日志**；支持版本比对与**一键升级远端服务**。 |
+| **官方额度 + 容量反推** | 原生追踪 Codex / Kimi Code / Antigravity 5h 与 7d 窗口，自动识别会员等级徽章（Ultra 5x/20x、Pro 5x/20x、Kimi 等级）并合并跨设备同账号；按 `85% / 90% / 95% / 98%` 四档缓存命中率反推满窗等效容量，支持**自定义测算来源（任意设备 × 工具组合）**。 |
 | **统一会话与 9 工具扩展矩阵** | 跨设备浏览会话记录、脱敏全文阅读与一键复制恢复命令；矩阵化管理全局 / 项目级 MCP（含 JSON-RPC / HTTP 连通性探测）与跨工具 Skills 分发，写入前自动备份。 |
 | **全平台打包与软件内自更新** | 覆盖 Windows NSIS 安装包、Linux `.AppImage` / `.rpm` / `.deb`（桌面版 + 无头版）与 `.tar.gz`，全量校验 `SHA256SUMS.txt`；内置断点续传更新器与平滑自动重启。 |
-| **默认零泄露安全边界** | 主服务仅绑定 `127.0.0.1`、强制 `Host` 与写接口 `Origin` 校验、绝不向前端明文回显 API Key / 密码、不落盘完整提示词，远端只读端口物理隔离且强制 Bearer Token 鉴权。 |
+| **默认零泄露安全边界** | 主服务仅绑定 `127.0.0.1`、强制 `Host` 与写接口 `Origin` 校验、绝不向前端明文回显 API Key / 密码、不落盘完整提示词，远端只读端口物理隔离且强制 `X-Dora-Session-Token` HMAC 鉴权。 |
 
 ---
 
@@ -132,7 +132,7 @@ TokenPulse 从底层原生架构出发，把「本地观测、多机协同、额
 | **Linux 通用桌面 (x64)** | `TokenPulse-<ver>-x86_64.AppImage` | 免安装跨发行版运行（Arch / Fedora / Ubuntu / Debian / openSUSE 通用） |
 | **Fedora / RHEL / openSUSE** | `tokenpulse-<ver>-1.x86_64.rpm` | RPM 系原生桌面安装包 |
 | **Debian / Ubuntu 桌面** | `tokenpulse_<ver>_amd64.deb` | DEB 系原生桌面安装包 |
-| **Linux 无头服务器 / WSL** | `tokenpulse-headless_<ver>_amd64.deb` 或 `.tar.gz` | 无 GUI 的远程服务器 / WSL 节点（或直接由本机桌面端 SSH 一键免 sudo 自动部署） |
+| **Linux 无头服务器 / WSL** | `tokenpulse_<ver>_amd64-headless.deb` 或 `tokenpulse-<ver>-linux-x86_64.tar.gz` | 无 GUI 的远程服务器 / WSL 节点（或直接由本机桌面端 SSH 一键免 sudo 自动部署） |
 
 ### 常用启动方式
 
@@ -148,13 +148,13 @@ sudo apt install ./tokenpulse_*_amd64.deb
 sudo dnf install ./tokenpulse-*-1.x86_64.rpm
 
 # 无头服务端（单二进制 tar.gz）
-tar -xzf tokenpulse-headless-*-linux-x86_64.tar.gz
-./tokenpulse serve --port 3847
+tar -xzf tokenpulse-*-linux-x86_64.tar.gz
+./tokenpulse web -p 3847 --no-open
 ```
 
 ### 从源码构建
 
-前置依赖：Rust 1.85+（Edition 2024）、Node.js 20+（构建前端；运行时无需 Node）。
+前置依赖：Rust 1.85+（Edition 2024）、Node.js 22.13+（构建前端与运行前端测试；运行时无需 Node）。
 
 ```bash
 git clone https://github.com/DoraJasmine/TokenPulse.git
@@ -165,10 +165,10 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 
 # 2. 构建并运行无头单二进制服务端（Web UI 位于 http://127.0.0.1:3847）
-cargo run --release -p dm-cli -- serve --open
+cargo run --release --locked -p dm-cli -- web -p 3847
 
 # 3. 或构建原生 Tauri v2 桌面客户端
-cargo tauri build
+cargo build --release --locked -p dm-desktop --bin TokenPulse
 ```
 
 ### 桌面端快捷键
@@ -178,7 +178,8 @@ cargo tauri build
 | `Ctrl+K` | 打开全局命令面板（跳转页面、切换工具、触发操作） |
 | `Ctrl+1` ~ `Ctrl+6` | 快速切换 总览 / 洞察 / 额度 / 会话 / MCP & Skills / 设置 |
 | `Ctrl+,` | 快速打开设置 |
-| `R` | 立即刷新当前视图并触发增量采集 |
+| `Ctrl+R` / `F5` | 立即刷新当前视图并触发增量采集 |
+| `Ctrl+B` / `Alt+←` / `Alt+→` | 折叠侧边栏 / 历史记录后退与前进 |
 
 ---
 
@@ -195,52 +196,49 @@ flowchart LR
   end
 
   subgraph Core["Rust 2024 核心引擎"]
+    CoreLib["dm-core\n领域模型、计价目录与模型别名"]
     Collect["dm-collect\n增量扫描与会话解析"]
-    Pricing["dm-pricing\n实时重算与模型别名"]
     Store["dm-store\nSQLite WAL 账本与游标"]
-    Sync["dm-sync\n多机摘要同步与隐私过滤"]
-    Server["dm-server\nAxum Loopback API / SSE\nSSH 部署 / 隧道 / 自更新"]
+    Server["dm-server\nAxum Loopback API / SSE\n同步 / 额度 / 扩展 / SSH 隧道 / 自更新"]
   end
 
   subgraph Surface["交互与远程协同"]
     Desktop["Tauri v2 桌面客户端\n托盘 / 窗口记忆 / React 19 UI"]
-    Remote["远程只读节点\nBearer Token / 自动聚合 / 一键升级"]
+    Remote["远程只读节点\nHMAC Token / 自动聚合 / 一键升级"]
   end
 
   Logs --> Collect --> Store
-  Pricing --> Store
+  CoreLib --> Collect
+  CoreLib --> Store
   Store --> Server
   Ext --> Server
   Official --> Server
-  Sync <--> Server
   Server <--> Desktop
   Server <-->|"SSH 加密隧道 / 直连"| Remote
 ```
 
 | Crate / 目录 | 职责 |
 | :--- | :--- |
-| `crates/dm-core` | 领域模型、数据目录与路径解析（`~/.tokenpulse/`）、脱敏与格式化工具 |
-| `crates/dm-pricing` | 模型价格目录、汇率换算、模型别名解析、自定义单价与查询期实时重算 |
-| `crates/dm-collect` | 8+ 工具增量扫描器、WSL 发现、会话全文解析、官方额度与容量测算、9 工具 MCP / Skills 读写 |
-| `crates/dm-store` | SQLite WAL 全量账本、增量游标、分页聚合查询与自动迁移 |
-| `crates/dm-sync` | Local / WebDAV / SSH 摘要同步、隐私预设过滤与双源 `PeerCache` |
-| `crates/dm-server` | Loopback Axum HTTP/SSE 服务、远程只读节点、SSH 一键免 sudo 部署器、内置隧道保活与跨平台自更新器 |
-| `crates/dm-cli` | `tokenpulse` 单二进制 CLI（服务端、统计、同步、远程管理、诊断与导出） |
-| `src-tauri/` | Tauri v2 桌面入口、系统托盘、单实例锁、原生标题栏与窗口记忆 |
-| `frontend/` | React 19 + TypeScript + Tailwind CSS v4 + ECharts 现代化桌面界面 |
+| `crates/dm-core` | 领域模型、内置官方价目表、峰谷价与长上下文计价、模型别名与路径规范化 |
+| `crates/dm-collect` | 8+ 工具只读增量采集器、动态子目录发现与会话解析 |
+| `crates/dm-store` | SQLite WAL 全量账本、增量游标、分页聚合查询、会话索引与自动迁移 |
+| `crates/dm-server` | Loopback Axum HTTP/SSE 服务、官方额度与容量测算、9 工具 MCP/Skills 管理、多设备摘要同步、RemoteNode、SSH 部署/隧道与跨平台自更新器 |
+| `crates/dm-cli` | `tokenpulse-cli` 无头单二进制 CLI（Web 服务、后台守护、状态栏、同步、CC Switch 桥接与用量查询） |
+| `src-tauri/` | Tauri v2 桌面入口、系统托盘、单实例锁、原生标题栏、窗口记忆与无头守护自动接管 |
+| `frontend/` | React 19 + TypeScript + Tailwind CSS v3 + 零重依赖原生 SVG 图表桌面界面 |
 
 ---
 
 ## CLI 速查
 
 ```bash
-tokenpulse serve --port 3847 --open         # 启动本地工作台并打开浏览器
-tokenpulse scan                             # 执行增量采集并写入本地 SQLite 账本
-tokenpulse stats --range 7d --by model      # 终端查看最近 7 天按模型聚合统计
-tokenpulse sync status                      # 查看多设备摘要同步状态
-tokenpulse remote enable --bind 127.0.0.1   # 启用远程只读节点并生成配对令牌
-tokenpulse export --format csv              # 导出请求级账本（JSON / CSV）
-tokenpulse doctor                           # 检查本地数据源、权限与环境健康度
+tokenpulse web -p 3847                      # 启动本地工作台并打开浏览器
+tokenpulse web -p 3847 -d --no-open         # 后台无头模式运行（约 20 MB 内存）
+tokenpulse status --style json              # 查看运行状态与今日统计（支持 json / plain / tmux）
+tokenpulse stop                             # 优雅停止后台运行中的 TokenPulse 服务
+tokenpulse tools                            # 离线检查本地 AI 工具数据源与 MCP/Skills 能力
+tokenpulse sync status                      # 查看多设备摘要同步状态（支持 sync run 立即同步）
+tokenpulse usage summary --range 7d         # 离线查询最近 7 天聚合统计（支持 usage records）
 ```
 
 完整参数与环境变量清单见 [CLI 参考](docs/cli.md) 与 [配置指南](docs/configuration.md)。

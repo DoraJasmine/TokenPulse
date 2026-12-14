@@ -587,7 +587,7 @@ async fn remote_quota_config_post(
     .await;
     match updated {
         Ok(Ok(app)) => {
-            state.quota.invalidate_cache().await;
+            state.quota.invalidate_cache();
             Json(redacted_remote_quota_config(&app)).into_response()
         }
         _ => (

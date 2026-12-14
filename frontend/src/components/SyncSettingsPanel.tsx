@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef } from "react";
 import { fetchJson } from "../lib/api";
+import { SingleSelect } from "./FilterDropdown";
 import { RemoteNodePanel } from "./RemoteNodePanel";
 import { Switch } from "./Switch";
 
@@ -500,14 +501,22 @@ export function SyncSettingsPanel({
           <fieldset disabled={locked} className="space-y-3">
             <SyncCheckbox label="启用多设备同步" checked={draft.enabled} onChange={(e) => change({ enabled: e.target.checked })} />
             <div className="grid gap-3 sm:grid-cols-3">
-              <label className="flex flex-col gap-1 text-xs">
-                存储后端
-                <select className={inputClass} value={draft.backend} onChange={(e) => change({ backend: e.target.value })}>
-                  <option value="local">本地或挂载目录</option>
-                  <option value="webdav">WebDAV</option>
-                  <option value="ssh">SSH / SCP</option>
-                </select>
-              </label>
+              <div className="flex flex-col gap-1 text-xs">
+                <span>存储后端</span>
+                <SingleSelect
+                  ariaLabel="存储后端"
+                  disabled={locked}
+                  value={draft.backend}
+                  onChange={(next) => change({ backend: next })}
+                  className="h-8 w-full bg-background hover:bg-secondary/40"
+                  menuClassName="w-full"
+                  options={[
+                    { value: "local", label: "本地或挂载目录" },
+                    { value: "webdav", label: "WebDAV" },
+                    { value: "ssh", label: "SSH / SCP" },
+                  ]}
+                />
+              </div>
               <SyncInput label="设备名称" value={draft.deviceName} onChange={(e) => change({ deviceName: e.target.value })} />
               <SyncInput label="自动同步间隔（秒）" type="number" min={60} step={1} required value={draft.syncIntervalSec} onChange={(e) => change({ syncIntervalSec: e.target.value })} />
             </div>
@@ -615,26 +624,44 @@ export function SyncSettingsPanel({
             <div className="space-y-3 border-t border-border/60 pt-3">
               <h3 className="t-label">同步隐私</h3>
               <div className="grid gap-3 sm:grid-cols-2">
-                <label className="flex flex-col gap-1 text-xs">
-                  隐私预设
-                  <select className={inputClass} value={draft.privacy.preset} onChange={(e) => {
-                    const preset = e.target.value;
-                    if (preset === "standard" || preset === "strict") change({ privacy: privacyPreset(preset) });
-                    else changePrivacy({});
-                  }}>
-                    <option value="standard">标准同步</option>
-                    <option value="strict">严格隐私</option>
-                    <option value="custom">自定义</option>
-                  </select>
-                </label>
-                <label className="flex flex-col gap-1 text-xs">
-                  工作区共享方式
-                  <select className={inputClass} value={draft.privacy.workspaceMode} onChange={(e) => changePrivacy({ workspaceMode: e.target.value })}>
-                    <option value="auto">设置口令时加密，否则仅共享目录名</option>
-                    <option value="hashed">仅共享不可逆哈希</option>
-                    <option value="none">不共享工作区</option>
-                  </select>
-                </label>
+                <div className="flex flex-col gap-1 text-xs">
+                  <span>隐私预设</span>
+                  <SingleSelect
+                    ariaLabel="隐私预设"
+                    disabled={locked}
+                    value={draft.privacy.preset}
+                    onChange={(preset) => {
+                      if (preset === "standard" || preset === "strict") {
+                        change({ privacy: privacyPreset(preset) });
+                      } else {
+                        changePrivacy({});
+                      }
+                    }}
+                    className="h-8 w-full bg-background hover:bg-secondary/40"
+                    menuClassName="w-full"
+                    options={[
+                      { value: "standard", label: "标准同步" },
+                      { value: "strict", label: "严格隐私" },
+                      { value: "custom", label: "自定义" },
+                    ]}
+                  />
+                </div>
+                <div className="flex flex-col gap-1 text-xs">
+                  <span>工作区共享方式</span>
+                  <SingleSelect
+                    ariaLabel="工作区共享方式"
+                    disabled={locked}
+                    value={draft.privacy.workspaceMode}
+                    onChange={(next) => changePrivacy({ workspaceMode: next })}
+                    className="h-8 w-full bg-background hover:bg-secondary/40"
+                    menuClassName="w-full"
+                    options={[
+                      { value: "auto", label: "设置口令时加密，否则仅共享目录名" },
+                      { value: "hashed", label: "仅共享不可逆哈希" },
+                      { value: "none", label: "不共享工作区" },
+                    ]}
+                  />
+                </div>
                 {PRIVACY_SWITCHES.map(([key, label]) => (
                   <SyncCheckbox key={key} label={label} checked={draft.privacy[key]} onChange={(e) => changePrivacy({ [key]: e.target.checked })} />
                 ))}

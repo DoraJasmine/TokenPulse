@@ -561,7 +561,9 @@ export function useTheme(): { theme: ThemeMode; cycleTheme: () => void } {
 
   const apply = useCallback((mode: ThemeMode) => {
     if (typeof document !== "undefined") {
-      document.documentElement.classList.toggle("light", isLightMode(mode));
+      const light = isLightMode(mode);
+      document.documentElement.classList.toggle("light", light);
+      document.documentElement.classList.toggle("dark", !light);
     }
   }, []);
 

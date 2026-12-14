@@ -51,30 +51,3 @@ export function ToolDot({ toolId, label, size = 8 }: { toolId: string; label?: s
     />
   );
 }
-
-export function NativeSelect({
-  ariaLabel,
-  value,
-  onChange,
-  options,
-}: {
-  ariaLabel: string;
-  value: string;
-  onChange: (next: string) => void;
-  options: { value: string; label: string }[];
-}) {
-  return (
-    <select
-      aria-label={ariaLabel}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      className="h-8 max-w-[200px] rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground outline-none transition-colors hover:border-primary/50 focus:border-primary"
-    >
-      {options.map((opt) => (
-        <option key={opt.value} value={opt.value}>
-          {opt.label}
-        </option>
-      ))}
-    </select>
-  );
-}

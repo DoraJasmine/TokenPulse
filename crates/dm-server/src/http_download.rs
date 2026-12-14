@@ -679,7 +679,7 @@ where
             last_err = Some(anyhow!("下载安装包失败（HTTP {code}）"));
             if code == 404 {
                 let _ = std::fs::remove_file(tmp_path);
-                return Err(last_err.unwrap());
+                return Err(anyhow!("下载安装包失败（HTTP {code}）"));
             }
             if attempt < total_attempts {
                 on_progress(DownloadProgress {

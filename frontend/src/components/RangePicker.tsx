@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { RangePreset } from "../types";
 import { RANGE_OPTIONS } from "./SegmentedControl";
+import { Switch } from "./Switch";
 import {
   IconCalendar,
   IconChevronDown,
@@ -411,12 +412,13 @@ function RangeForm({
               onTime={(val) => patch({ toTime: val })}
             />
 
-            <label className="flex cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground">
-              <input
-                type="checkbox"
+            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>结束时间跟随当前时刻</span>
+              <Switch
+                aria-label="结束时间跟随当前时刻"
                 checked={draft.liveEnd}
-                onChange={(e) => {
-                  if (e.target.checked) {
+                onCheckedChange={(checked) => {
+                  if (checked) {
                     const now = Date.now();
                     patch({ liveEnd: true, toDate: fmtDateStr(now), toTime: fmtTimeStr(now) });
                     setActiveField("from");
@@ -424,10 +426,8 @@ function RangeForm({
                     patch({ liveEnd: false });
                   }
                 }}
-                className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
               />
-              结束时间跟随当前时刻
-            </label>
+            </div>
 
             {errorText ? (
               <p role="alert" className="text-xs text-destructive">

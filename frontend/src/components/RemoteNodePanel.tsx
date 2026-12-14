@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchJson } from "../lib/api";
+import { SingleSelect } from "./FilterDropdown";
 import { Switch } from "./Switch";
 import {
   IconCheck,
@@ -171,6 +172,23 @@ type ProbeState =
 type ListenMode = "loopback" | "lan" | "custom";
 type ComposerMode = "ssh" | "pair" | "manual";
 
+interface SshConfigHostEntry {
+  alias: string;
+  hostName: string;
+  user: string;
+  port: number;
+  identityFile: string;
+  identityEncrypted: boolean;
+  hasProxy: boolean;
+  source: string;
+}
+
+interface SshConfigHostsResponse {
+  configPath: string;
+  exists: boolean;
+  hosts: SshConfigHostEntry[];
+}
+
 function inferListenMode(host: string): ListenMode {
   const h = host.trim();
   if (!h || h === "127.0.0.1") return "loopback";
@@ -268,6 +286,8 @@ export function RemoteNodePanel({
   const [sshIdentityFile, setSshIdentityFile] = useState("");
   const [sshPassword, setSshPassword] = useState("");
   const [showSshPassword, setShowSshPassword] = useState(false);
+  const [sshKeyPassphrase, setSshKeyPassphrase] = useState("");
+  const [showSshKeyPassphrase, setShowSshKeyPassphrase] = useState(false);
   const [sshInstallKey, setSshInstallKey] = useState(true);
   const [sshNetworkMode, setSshNetworkMode] = useState<"direct" | "tunnel">("direct");
   const [showSshAdvanced, setShowSshAdvanced] = useState(false);
@@ -281,6 +301,11 @@ export function RemoteNodePanel({
   const [keySetupBusy, setKeySetupBusy] = useState(false);
   const [keySetupFeedback, setKeySetupFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const sshPasswordInputRef = useRef<HTMLInputElement | null>(null);
+  const sshKeyPassphraseInputRef = useRef<HTMLInputElement | null>(null);
+  const [sshConfigHosts, setSshConfigHosts] = useState<SshConfigHostEntry[]>([]);
+  const [sshConfigPath, setSshConfigPath] = useState("");
+  const [sshConfigLoading, setSshConfigLoading] = useState(false);
+  const [selectedSshConfigAlias, setSelectedSshConfigAlias] = useState("");
 
   // Inline upgrade state for already-connected peers (never reopens the "Add device" composer)
   const [inlineUpgradeJob, setInlineUpgradeJob] = useState<ProvisionJobState | null>(null);
@@ -548,6 +573,59 @@ export function RemoteNodePanel({
     };
   }, [inlineUpgradeJob?.running, load, onChanged, launchPeerUpgrade, status?.localVersion]);
 
+  const loadSshConfigHosts = useCallback(async () => {
+    setSshConfigLoading(true);
+    try {
+      const res = await fetchJson<SshConfigHostsResponse>("/api/ssh/config-hosts");
+      setSshConfigHosts(res.hosts);
+      setSshConfigPath(res.configPath);
+    } catch {
+      setSshConfigHosts([]);
+    } finally {
+      setSshConfigLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (composerOpen && composerMode === "ssh" && !editingDevice) {
+      void loadSshConfigHosts();
+    }
+  }, [composerOpen, composerMode, editingDevice, loadSshConfigHosts]);
+
+  const applySshConfigHost = (alias: string) => {
+    setSelectedSshConfigAlias(alias);
+    if (!alias) return;
+    const entry = sshConfigHosts.find((h) => h.alias === alias);
+    if (!entry) return;
+    setSshHost(entry.alias);
+    setSshUser(entry.user);
+    setSshPort(String(entry.port || 22));
+    setSshDevice(entry.alias);
+    setSshIdentityFile(entry.identityFile);
+    setSshAuthType("key");
+    setSshPassword("");
+    setSshKeyPassphrase("");
+    setFormError(null);
+    setKeySetupFeedback(null);
+    if (entry.hasProxy) {
+      setSshNetworkMode("tunnel");
+      setSshDirectUrl("");
+    } else if (entry.hostName && entry.hostName !== entry.alias) {
+      const hostForUrl =
+        entry.hostName.includes(":") && !entry.hostName.startsWith("[")
+          ? `[${entry.hostName}]`
+          : entry.hostName;
+      setSshDirectUrl(`http://${hostForUrl}:${sshRemotePort || "3849"}`);
+    } else {
+      setSshDirectUrl("");
+    }
+    if (entry.identityEncrypted) {
+      window.setTimeout(() => {
+        sshKeyPassphraseInputRef.current?.focus();
+      }, 60);
+    }
+  };
+
   const resetComposer = () => {
     if (provisionJob?.running) return;
     setComposerOpen(false);
@@ -561,6 +639,9 @@ export function RemoteNodePanel({
     setShowPeerToken(false);
     setSshPassword("");
     setShowSshPassword(false);
+    setSshKeyPassphrase("");
+    setShowSshKeyPassphrase(false);
+    setSelectedSshConfigAlias("");
     setFormError(null);
     setProvisionJob(null);
     setShowProvisionLogs(false);
@@ -576,6 +657,11 @@ export function RemoteNodePanel({
     setPeerUrl("");
     setPeerToken("");
     setShowPeerToken(false);
+    setSshPassword("");
+    setShowSshPassword(false);
+    setSshKeyPassphrase("");
+    setShowSshKeyPassphrase(false);
+    setSelectedSshConfigAlias("");
     setFormError(null);
     setProvisionJob(null);
     setShowProvisionLogs(false);
@@ -593,6 +679,10 @@ export function RemoteNodePanel({
     setPeerUrl(peer.baseUrl);
     setPeerToken("");
     setShowPeerToken(false);
+    setSshPassword("");
+    setShowSshPassword(false);
+    setSshKeyPassphrase("");
+    setShowSshKeyPassphrase(false);
     setFormError(null);
     setProvisionJob(null);
     setConfirmRemoveDevice(null);
@@ -728,7 +818,12 @@ export function RemoteNodePanel({
           sshUser: sshUser.trim(),
           identityFile: sshAuthType === "key" ? sshIdentityFile.trim() : "",
           sshPassword: sshAuthType === "password" ? sshPassword : null,
-          installSshKey: sshAuthType === "password" ? sshInstallKey || sshNetworkMode === "tunnel" : false,
+          sshKeyPassphrase:
+            sshAuthType === "key" && sshKeyPassphrase.length > 0 ? sshKeyPassphrase : null,
+          installSshKey:
+            sshAuthType === "password" || (sshAuthType === "key" && sshKeyPassphrase.length > 0)
+              ? sshInstallKey || sshNetworkMode === "tunnel"
+              : false,
           mode: sshNetworkMode,
           remotePort: parsedRemotePort,
           webPort: parsedWebPort,
@@ -739,6 +834,7 @@ export function RemoteNodePanel({
       });
       setProvisionJob(initial);
       setSshPassword("");
+      setSshKeyPassphrase("");
     } catch (err: unknown) {
       setFormError(
         `启动部署失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
@@ -748,7 +844,7 @@ export function RemoteNodePanel({
     }
   };
 
-  const handleInstallSshKeyOnly = async () => {
+  const handleInstallSshKeyOnly = async (mode: "password" | "passphrase" = "password") => {
     setFormError(null);
     setKeySetupFeedback(null);
     const host = sshHost.trim();
@@ -761,8 +857,12 @@ export function RemoteNodePanel({
       setFormError("SSH 端口必须为 1 ~ 65535 的整数。");
       return;
     }
-    if (!sshPassword.trim()) {
+    if (mode === "password" && !sshPassword.trim()) {
       setFormError("请输入 SSH 密码（仅本次配置免密密钥使用，绝不保存）。");
+      return;
+    }
+    if (mode === "passphrase" && !sshKeyPassphrase) {
+      setFormError("请输入加密私钥的口令（仅本次验证并授权专用免密密钥，绝不保存）。");
       return;
     }
     setKeySetupBusy(true);
@@ -779,11 +879,13 @@ export function RemoteNodePanel({
           host,
           port: parsedSshPort,
           user: sshUser.trim(),
-          password: sshPassword,
+          password: mode === "password" ? sshPassword : "",
+          keyPassphrase: mode === "passphrase" ? sshKeyPassphrase : null,
           identityFile: sshIdentityFile.trim(),
         }),
       });
       setSshPassword("");
+      setSshKeyPassphrase("");
       if (res.keyPath) {
         setSshIdentityFile(res.keyPath);
       }
@@ -1254,6 +1356,80 @@ export function RemoteNodePanel({
                   <code className="font-mono">~/.local/bin/tokenpulse</code>，自动生成随机令牌、启动后台服务并完成配对——<strong>远端服务器无需能访问 GitHub</strong>。
                 </div>
 
+                {sshConfigHosts.length > 0 || sshConfigLoading ? (
+                  <div className="space-y-1.5 rounded-md border border-border/70 bg-background/60 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-foreground">
+                        从本机 SSH 配置快速填充{" "}
+                        <span className="font-normal text-muted-foreground">
+                          （{sshConfigPath ? "~/.ssh/config" : "本机配置"} · 共 {sshConfigHosts.length} 个主机）
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy || isDeploying || sshConfigLoading}
+                        onClick={() => void loadSshConfigHosts()}
+                        className="text-[11px] font-medium text-primary hover:underline disabled:opacity-45"
+                      >
+                        {sshConfigLoading ? "读取中…" : "重新读取"}
+                      </button>
+                    </div>
+                    <SingleSelect
+                      ariaLabel="选择本机 SSH 配置中的主机"
+                      disabled={busy || isDeploying || keySetupBusy || sshConfigLoading}
+                      value={selectedSshConfigAlias}
+                      onChange={applySshConfigHost}
+                      placeholder="选择 ~/.ssh/config 中的主机自动填入（可留空手动填写）"
+                      className="h-9 w-full bg-background hover:bg-secondary/40"
+                      menuClassName="w-full"
+                      searchable
+                      options={[
+                        ...(selectedSshConfigAlias
+                          ? [{ value: "", label: "不从配置填充（清除选择）" }]
+                          : []),
+                        ...sshConfigHosts.map((h) => {
+                          const target = `${h.user ? `${h.user}@` : ""}${h.hostName}${h.port && h.port !== 22 ? `:${h.port}` : ""}`;
+                          const badge = [
+                            h.hasProxy ? "跳板机" : "",
+                            h.identityEncrypted ? "加密私钥" : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ");
+                          return {
+                            value: h.alias,
+                            label: h.alias,
+                            meta: target,
+                            badge: badge || undefined,
+                          };
+                        }),
+                      ]}
+                    />
+                    {selectedSshConfigAlias ? (() => {
+                      const picked = sshConfigHosts.find((h) => h.alias === selectedSshConfigAlias);
+                      if (!picked) return null;
+                      return (
+                        <div className="space-y-1 text-[11px] text-muted-foreground">
+                          <div>
+                            已载入 <code className="font-mono text-foreground">{picked.alias}</code>
+                            {picked.hostName !== picked.alias ? (
+                              <>
+                                {" → "}
+                                <code className="font-mono">{picked.hostName}</code>
+                              </>
+                            ) : null}
+                            {picked.hasProxy ? "（检测到 ProxyJump/ProxyCommand，已自动切换为内置 SSH 隧道模式）" : ""}
+                          </div>
+                          {picked.identityEncrypted ? (
+                            <div className="text-warning">
+                              检测到所关联私钥已设置口令，请在下方「私钥口令」中填入解锁口令（登录一次后将自动授权专用免密密钥，不改动原私钥）。
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })() : null}
+                  </div>
+                ) : null}
+
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <label className="flex flex-col gap-1.5 sm:col-span-2">
                     <span className="text-xs font-medium text-foreground">
@@ -1322,7 +1498,7 @@ export function RemoteNodePanel({
                             : "border-border/80 bg-background text-muted-foreground hover:text-foreground"
                         }`}
                       >
-                        SSH 密钥免密
+                        SSH 密钥登录
                       </button>
                       <button
                         type="button"
@@ -1354,33 +1530,88 @@ export function RemoteNodePanel({
                 ) : null}
 
                 {sshAuthType === "key" ? (
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-foreground">
-                        私钥文件路径 <span className="font-normal text-muted-foreground">（可选，留空自动使用 ~/.ssh/id_ed25519，请勿填 .pub 公钥）</span>
-                      </span>
-                      <button
-                        type="button"
+                  <div className="space-y-2.5">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-foreground">
+                          私钥文件路径 <span className="font-normal text-muted-foreground">（可选，留空自动使用 ~/.ssh/id_ed25519，请勿填 .pub 公钥）</span>
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busy || isDeploying || keySetupBusy}
+                          onClick={switchToPasswordAutoKey}
+                          className="text-[11px] font-medium text-primary hover:underline disabled:opacity-45"
+                        >
+                          还没配免密？用密码一键配置密钥
+                        </button>
+                      </div>
+                      <input
+                        type="text"
                         disabled={busy || isDeploying || keySetupBusy}
-                        onClick={switchToPasswordAutoKey}
-                        className="text-[11px] font-medium text-primary hover:underline disabled:opacity-45"
-                      >
-                        还没配免密？用密码一键配置密钥
-                      </button>
+                        value={sshIdentityFile}
+                        onChange={(e) => setSshIdentityFile(e.target.value)}
+                        placeholder="例如：C:\Users\你\.ssh\id_ed25519（留空自动查找默认私钥）"
+                        className={`${inputClass} font-mono`}
+                      />
+                      {/\.pub$/i.test(sshIdentityFile.trim()) ? (
+                        <p className="text-[11px] text-warning">
+                          检测到填写了 <code className="font-mono">.pub</code> 公钥后缀；SSH 认证需要不带 <code className="font-mono">.pub</code> 的私钥文件，连接时将自动尝试使用同名私钥。
+                        </p>
+                      ) : null}
                     </div>
-                    <input
-                      type="text"
-                      disabled={busy || isDeploying || keySetupBusy}
-                      value={sshIdentityFile}
-                      onChange={(e) => setSshIdentityFile(e.target.value)}
-                      placeholder="例如：C:\Users\你\.ssh\id_ed25519（留空自动查找默认私钥）"
-                      className={`${inputClass} font-mono`}
-                    />
-                    {/\.pub$/i.test(sshIdentityFile.trim()) ? (
-                      <p className="text-[11px] text-warning">
-                        检测到填写了 <code className="font-mono">.pub</code> 公钥后缀；SSH 认证需要不带 <code className="font-mono">.pub</code> 的私钥文件，连接时将自动尝试使用同名私钥。
-                      </p>
-                    ) : null}
+                    <div className="space-y-2 rounded-md border border-border/70 bg-background/60 p-3">
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-xs font-medium text-foreground">
+                          私钥口令（Passphrase）{" "}
+                          <span className="font-normal text-muted-foreground">（可选，仅加密私钥需要；适用于禁止密码登录的服务器）</span>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            ref={sshKeyPassphraseInputRef}
+                            type={showSshKeyPassphrase ? "text" : "password"}
+                            disabled={busy || isDeploying || keySetupBusy}
+                            autoComplete="new-password"
+                            value={sshKeyPassphrase}
+                            onChange={(e) => {
+                              setSshKeyPassphrase(e.target.value);
+                              setFormError(null);
+                            }}
+                            placeholder="私钥未设口令请留空；若设了口令仅本次经 SSH_ASKPASS 解锁，绝不保存"
+                            className={`${inputClass} min-w-[200px] flex-1`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowSshKeyPassphrase((v) => !v)}
+                            className="h-9 shrink-0 rounded-md border border-border/80 bg-card px-3 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                          >
+                            {showSshKeyPassphrase ? "隐藏" : "显示"}
+                          </button>
+                          {sshKeyPassphrase.length > 0 ? (
+                            <button
+                              type="button"
+                              disabled={busy || isDeploying || keySetupBusy || !sshHost.trim()}
+                              onClick={() => void handleInstallSshKeyOnly("passphrase")}
+                              className="h-9 shrink-0 rounded-md border border-primary/40 bg-primary/10 px-3 text-xs font-medium text-primary hover:bg-primary/15 disabled:opacity-45"
+                            >
+                              {keySetupBusy ? "正在授权专用密钥…" : "仅配置专用免密密钥"}
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                      {sshKeyPassphrase.length > 0 ? (
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-[11px] text-muted-foreground">
+                            登录后自动生成/写入专用无口令密钥 <code className="font-mono">~/.ssh/tokenpulse_ed25519</code> 到远端 <code className="font-mono">authorized_keys</code>（供隧道断线重连与后续更新免密使用，不改动你的原加密私钥）
+                          </span>
+                          <Switch
+                            disabled={busy || isDeploying || keySetupBusy || sshNetworkMode === "tunnel"}
+                            checked={sshInstallKey || sshNetworkMode === "tunnel"}
+                            onCheckedChange={setSshInstallKey}
+                            aria-label="自动配置专用免密密钥"
+                          />
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
                 ) : (
                   <div className="space-y-2.5 rounded-md border border-border/75 bg-background/70 p-3">

@@ -263,23 +263,31 @@ export function SingleSelect({
   value,
   onChange,
   options,
+  placeholder,
   className = "min-w-[100px]",
+  menuClassName = "min-w-full max-w-[280px]",
   align = "left",
   disabled = false,
+  searchable = false,
 }: {
   ariaLabel: string;
   value: string;
   onChange: (next: string) => void;
-  options: { value: string; label: string; icon?: ReactNode; badge?: string }[];
+  options: { value: string; label: string; meta?: string; icon?: ReactNode; badge?: string }[];
+  placeholder?: string;
   className?: string;
+  menuClassName?: string;
   align?: "left" | "right";
   disabled?: boolean;
+  searchable?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return undefined;
+    setQuery("");
     const onDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
@@ -294,7 +302,19 @@ export function SingleSelect({
     };
   }, [open]);
 
-  const active = options.find((o) => o.value === value) ?? options[0];
+  const active = options.find((o) => o.value === value) ?? (placeholder ? undefined : options[0]);
+  const showSearch = searchable && options.length > SEARCH_THRESHOLD;
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter(
+      (o) =>
+        o.label.toLowerCase().includes(q) ||
+        (o.meta ?? "").toLowerCase().includes(q) ||
+        (o.badge ?? "").toLowerCase().includes(q) ||
+        o.value.toLowerCase().includes(q),
+    );
+  }, [options, query]);
 
   return (
     <div ref={ref} className="relative">
@@ -307,11 +327,18 @@ export function SingleSelect({
         onClick={() => {
           if (!disabled) setOpen((p) => !p);
         }}
-        className={`inline-flex h-8 items-center justify-between gap-2 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground transition-colors hover:bg-secondary/60 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-card ${className}`}
+        className={`inline-flex h-8 items-center justify-between gap-2 rounded-md border border-border/80 bg-card px-2.5 text-xs transition-colors hover:bg-secondary/60 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-card ${
+          active ? "text-foreground" : "text-muted-foreground"
+        } ${className}`}
       >
         <span className="flex min-w-0 items-center gap-1.5 truncate">
           {active?.icon ? <span className="shrink-0">{active.icon}</span> : null}
-          <span className="truncate">{active?.label ?? value}</span>
+          <span className="truncate">{active ? active.label : (placeholder ?? value)}</span>
+          {active?.meta ? (
+            <span className="truncate font-mono text-[11px] font-normal text-muted-foreground">
+              {active.meta}
+            </span>
+          ) : null}
           {active?.badge ? (
             <span className="shrink-0 rounded bg-secondary px-1 py-0.5 text-[10px] font-medium text-muted-foreground">
               {active.badge}
@@ -327,39 +354,70 @@ export function SingleSelect({
       {open && !disabled ? (
         <div
           role="listbox"
-          className={`absolute top-9 z-50 max-h-64 min-w-full max-w-[280px] overflow-y-auto rounded-lg border border-border bg-card py-1 shadow-panel ${
+          className={`absolute top-full z-50 mt-1 overflow-hidden rounded-lg border border-border bg-card shadow-panel ${menuClassName} ${
             align === "right" ? "right-0" : "left-0"
           }`}
         >
-          {options.map((opt) => {
-            const selected = opt.value === value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                onClick={() => {
-                  onChange(opt.value);
-                  setOpen(false);
-                }}
-                className={`flex w-full items-center justify-between gap-2 whitespace-nowrap px-3 py-1.5 text-left text-xs transition-colors hover:bg-secondary/60 ${
-                  selected ? "bg-accent/55 font-medium text-accent-foreground" : "text-foreground"
-                }`}
-              >
-                <span className="flex min-w-0 items-center gap-1.5 truncate">
-                  {opt.icon ? <span className="shrink-0">{opt.icon}</span> : null}
-                  <span className="truncate">{opt.label}</span>
-                  {opt.badge ? (
-                    <span className="shrink-0 rounded bg-secondary/90 px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
-                      {opt.badge}
+          {showSearch ? (
+            <div className="border-b border-border/60 p-2">
+              <div className="relative">
+                <IconSearch
+                  size={12}
+                  className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground"
+                />
+                <input
+                  type="text"
+                  autoFocus
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="搜索..."
+                  className="h-7 w-full rounded-md border border-border/80 bg-background pl-7 pr-2 text-xs text-foreground outline-none focus:border-primary"
+                />
+              </div>
+            </div>
+          ) : null}
+          <div className="max-h-64 overflow-y-auto py-1">
+            {filtered.length === 0 ? (
+              <div className="px-3 py-3 text-center text-xs text-muted-foreground">无匹配项</div>
+            ) : (
+              filtered.map((opt) => {
+                const selected = opt.value === value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    onClick={() => {
+                      onChange(opt.value);
+                      setOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-xs transition-colors hover:bg-secondary/60 ${
+                      selected ? "bg-accent/55 font-medium text-accent-foreground" : "text-foreground"
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5 truncate">
+                      {opt.icon ? <span className="shrink-0">{opt.icon}</span> : null}
+                      <span className="truncate">{opt.label}</span>
+                      {opt.badge ? (
+                        <span className="shrink-0 rounded bg-secondary/90 px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
+                          {opt.badge}
+                        </span>
+                      ) : null}
                     </span>
-                  ) : null}
-                </span>
-                {selected ? <span className="text-[11px] text-primary">✓</span> : null}
-              </button>
-            );
-          })}
+                    <span className="flex shrink-0 items-center gap-2">
+                      {opt.meta ? (
+                        <span className="font-mono text-[11px] font-normal text-muted-foreground">
+                          {opt.meta}
+                        </span>
+                      ) : null}
+                      {selected ? <span className="text-[11px] text-primary">✓</span> : null}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
         </div>
       ) : null}
     </div>

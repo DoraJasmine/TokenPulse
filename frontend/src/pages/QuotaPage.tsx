@@ -11,6 +11,7 @@ import {
 import { SingleSelect } from "../components/FilterDropdown";
 import { ProviderMark } from "../components/ProviderMark";
 import { SegmentedTabs } from "../components/SegmentedControl";
+import { Switch } from "../components/Switch";
 import { fetchSettings, saveAppSettings } from "../lib/api";
 import { fmtFullTime, fmtMoney, fmtShortTime, fmtTokensCompact } from "../lib/format";
 import {
@@ -2486,29 +2487,31 @@ function QuotaConfiguration({
       {activeConfig && (
         <>
           <div className="space-y-1">
-            <label className="inline-flex items-center gap-2 text-xs font-medium">
-              <input
-                type="checkbox"
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-medium text-foreground">
+                允许使用 Codex OAuth 查询官方额度
+              </span>
+              <Switch
+                aria-label="允许使用 Codex OAuth 查询官方额度"
                 checked={activeConfig.codexQuotaOauth}
                 disabled={effectiveDisabled}
-                onChange={(event) => void saveForTarget({ codexQuotaOauth: event.target.checked })}
-                className="accent-primary disabled:opacity-45"
+                onCheckedChange={(checked) => void saveForTarget({ codexQuotaOauth: checked })}
               />
-              允许使用 Codex OAuth 查询官方额度
-            </label>
+            </div>
             <p className="t-caption">未开启时仅从 {activeDeviceLabel} 本地 Codex 会话记录读取。</p>
           </div>
           <div className="space-y-1 border-t border-border/60 pt-3">
-            <label className="inline-flex items-center gap-2 text-xs font-medium">
-              <input
-                type="checkbox"
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-medium text-foreground">
+                允许通过 agy CLI 兜底查询 Antigravity 额度（实验性）
+              </span>
+              <Switch
+                aria-label="允许通过 agy CLI 兜底查询 Antigravity 额度"
                 checked={Boolean(activeConfig.enableAgyCliQuota)}
                 disabled={effectiveDisabled}
-                onChange={(event) => void saveForTarget({ enableAgyCliQuota: event.target.checked })}
-                className="accent-primary disabled:opacity-45"
+                onCheckedChange={(checked) => void saveForTarget({ enableAgyCliQuota: checked })}
               />
-              允许通过 agy CLI 兜底查询 Antigravity 额度（实验性）
-            </label>
+            </div>
             <p className="t-caption">
               仅在 {activeDeviceLabel} 未发现运行中的 Antigravity IDE / CLI 守护进程时启用；单次调用较慢（约 10 秒）且会发起远端请求，已内置 15 分钟冷却与串行互斥，默认关闭以降低风控风险。
             </p>

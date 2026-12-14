@@ -281,18 +281,17 @@ Cursor 已统一更名为 **Grok Build**，采集器保留工具 ID `cursor` 以
 
 Google Antigravity（App / IDE / CLI 合并为**一个**工具）。
 
-**扫描的数据根**（聚合全部，对齐 BrimDeck 的单 `ProviderId.Antigravity` 设计）：
+**扫描的数据根**（统一聚合为单个 `antigravity` 工具）：
 
 - `~/.gemini/antigravity/conversations`（Windows App / IDE / hub）
 - `~/.gemini/antigravity-cli/conversations`（Windows CLI，`agy`）
+- `~/.orca/agy-sessions/<hash>/conversations`（运行期动态发现新建子目录）
 - `\\wsl.localhost\<发行版>\<home>\.gemini\antigravity(-cli)\conversations`
   （每一个 WSL 发行版的 root 与 `/home` 下所有用户；发行版列表读注册表，
   不启动任何发行版）
 
 每个会话一个 SQLite。直接读库覆盖 CLI 会话、客户端关闭时也能工作、不依赖
-运行中 App 已加载哪些会话。字段号来自语言服务器内嵌的 protobuf 描述符
-（该方案最早由 [BrimDeck](https://github.com/MoFeng2223/BrimDeck) 的
-AntigravityUsage 公开）：
+运行中 App 已加载哪些会话。字段号来自语言服务器内嵌的 protobuf 描述符：
 
 - `steps.metadata`（CortexStepMetadata）：field 1 = created_at（Timestamp 子消息）、
   field 9 = model_usage（ModelUsageStats）。
@@ -333,11 +332,10 @@ AntigravityUsage 公开）：
 - **WSL 对端自动去重**：若 Windows 已启用同步且某 WSL 发行版自身的 TokenPulse 对端（`remote-cache/<设备名>.json`）已上报 `antigravity` 用量，Windows 采集器会自动跳过该 WSL 发行版的 `\\wsl.localhost` 扫描，避免「合并」视图双算或把 WSL 用量归到「本机」；设置 `ANTIGRAVITY_INCLUDE_WSL=1` 可强制保留。
 - **增量探测**：同时监听/探测 `conversations/*.db`、活动中的 `*-wal` 与 `conversation_summaries.db`（含 `-wal`），确保运行中会话的新增量即时失效重扫。
 - **工作区与模型归并**：统一规范化 Windows 盘符路径（`d:/proj` → `D:\proj`），使 Antigravity 解码出的 `file://` URI 与其他工具的 cwd 工作区自动合并；模型统计按基础模型归并，不分思考或编排档位（`(XHigh)` / `(High)` / `(Medium)` / `(Low)` / `(Thinking)` / `(Orchestrator)` 统一并入同一基础模型）。
-- **本机 hub 配额（BrimDeck 同构）**：读取
+- **本机 hub 配额**：读取
   `~/.gemini/antigravity/daemon/hub_*.json`，对仍存活的 language server / `agy --hub`
   进程在 `127.0.0.1` 上调用 Connect-RPC `GetUserStatus` /
-  `RetrieveUserQuotaSummary`（CSRF：`x-codeium-csrf-token`）。**不**跑 `agy -p`，
-  **不**复用 Antigravity OAuth 打远端内部接口。
+  `RetrieveUserQuotaSummary`（CSRF：`x-codeium-csrf-token`）。默认**不**调用外部命令行，仅在用户显式开启实验性开关 `enableAgyCliQuota` 且未检测到运行中守护进程时，以 15 分钟冷却与串行互斥方式兜底调用 `agy usage --json`。
   - 额度模块注册 `antigravity`（`quotaProvider: antigravity`，`estimation: true`）。
   - UI 展示全部 bucket（Gemini / Claude / Argon …）；仅 **Gemini 5h → session**、
     **Gemini weekly → weekly** 写入采样并参与等效额度估算（用量只计

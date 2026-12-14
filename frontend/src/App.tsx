@@ -245,12 +245,18 @@ export function App() {
       return;
     }
     const controller = new AbortController();
-    fetchJson<{ peers?: Array<{ versionStatus?: string }> }>("/api/remote-node", {
+    fetchJson<{
+      outdatedPeerCount?: number;
+      peers?: Array<{ updateAvailable?: boolean }>;
+    }>("/api/remote-node", {
       signal: controller.signal,
     })
       .then((res) => {
         if (controller.signal.aborted) return;
-        const outdated = (res.peers ?? []).filter((p) => p.versionStatus === "outdated").length;
+        const outdated =
+          typeof res.outdatedPeerCount === "number"
+            ? res.outdatedPeerCount
+            : (res.peers ?? []).filter((p) => Boolean(p.updateAvailable)).length;
         setOutdatedRemoteCount(outdated);
       })
       .catch(() => {});
@@ -690,13 +696,13 @@ export function App() {
       ? updateInfo.latestVersion
       : null;
 
-  const updateModal = (
+  const updateModal = updateModalOpen ? (
     <UpdateModal
       open={updateModalOpen}
       info={updateInfo}
       onClose={() => setUpdateModalOpen(false)}
     />
-  );
+  ) : null;
 
   if (shellMode === "sidebar") {
     return (

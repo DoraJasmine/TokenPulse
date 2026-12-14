@@ -715,8 +715,8 @@ async fn run_update_job(
             let _ = std::fs::remove_file(&tmp_path);
             updater.fail(format!(
                 "SHA-256 校验失败（预期 {}…，实际 {}…），已删除损坏文件。",
-                &expected_sha256[..12],
-                &summary.sha256_hex[..12]
+                expected_sha256.get(..12).unwrap_or(&expected_sha256),
+                summary.sha256_hex.get(..12).unwrap_or(&summary.sha256_hex)
             ));
             return;
         }
