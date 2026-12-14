@@ -29,6 +29,7 @@ use chrono::Utc;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::process::Command;
@@ -1371,16 +1372,161 @@ async fn load_or_download_package(
             let _ = std::fs::remove_file(&tmp_cache);
             bail!("下载的文件不是有效的 .tar.gz 压缩包");
         }
-        let _ = std::fs::rename(&tmp_cache, &cached_tar);
+        let target_cache =
+            cache_dir.join(format!("tokenpulse-{target_ver}-linux-{tar_arch}.tar.gz"));
+        let _ = std::fs::rename(&tmp_cache, &target_cache);
         Ok(PackagePayload::TarGz(bytes, asset_name))
     } else {
         if !bytes.starts_with(b"!<arch>\n") || bytes.len() < 100_000 {
             let _ = std::fs::remove_file(&tmp_cache);
             bail!("下载的文件不是有效的 Debian .deb 归档");
         }
-        let _ = std::fs::rename(&tmp_cache, &cached_deb);
+        let target_cache =
+            cache_dir.join(format!("tokenpulse_{target_ver}_{deb_arch}-headless.deb"));
+        let _ = std::fs::rename(&tmp_cache, &target_cache);
         Ok(PackagePayload::Deb(bytes, asset_name))
     }
+}
+
+struct WindowsSetupPayload {
+    bytes: Vec<u8>,
+    sha256_hex: String,
+    label: String,
+}
+
+#[allow(clippy::too_many_lines)]
+async fn load_or_download_windows_setup(
+    data_dir: &Path,
+    local_override: &str,
+    tracker: &ProvisionTracker,
+) -> Result<WindowsSetupPayload> {
+    let override_path = local_override.trim();
+    if !override_path.is_empty() {
+        let path = PathBuf::from(override_path);
+        let bytes = std::fs::read(&path)
+            .with_context(|| format!("无法读取指定的本地 Windows 安装包：{}", path.display()))?;
+        if bytes.len() < 1_000_000 || !bytes.starts_with(b"MZ") {
+            bail!("指定的本地文件不是有效的 Windows setup.exe 安装包");
+        }
+        let sha256_hex = hex::encode(Sha256::digest(&bytes));
+        let label = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("local-setup.exe")
+            .to_owned();
+        return Ok(WindowsSetupPayload {
+            bytes,
+            sha256_hex,
+            label,
+        });
+    }
+
+    let version = env!("CARGO_PKG_VERSION");
+    let cache_dir = data_dir.join("remote-dist");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let cached_exe = cache_dir.join(format!("TokenPulse-{version}-x64-setup.exe"));
+    if let Ok(bytes) = std::fs::read(&cached_exe)
+        && bytes.len() > 1_000_000
+        && bytes.starts_with(b"MZ")
+    {
+        let sha256_hex = hex::encode(Sha256::digest(&bytes));
+        tracker.push_log(format!(
+            "命中本机 Windows 安装包缓存：{}",
+            cached_exe.display()
+        ));
+        return Ok(WindowsSetupPayload {
+            bytes,
+            sha256_hex,
+            label: format!("TokenPulse-{version}-x64-setup.exe（本机缓存）"),
+        });
+    }
+
+    let user_agent = format!("TokenPulse/{version}");
+    let mut target_ver = version.to_owned();
+    let mut asset_name = format!("TokenPulse-{target_ver}-x64-setup.exe");
+    let mut download_url = format!(
+        "https://github.com/DoraJasmine/TokenPulse/releases/download/v{target_ver}/{asset_name}"
+    );
+    let tmp_cache = cache_dir.join(format!(".tmp-win-{}.exe", std::process::id()));
+    let _ = std::fs::remove_file(&tmp_cache);
+
+    tracker.set_step(
+        "install_binary",
+        "running",
+        format!("正在本机下载 Windows 安装包 {asset_name}…"),
+    );
+    let summary = match download_deb_with_progress(
+        &download_url,
+        &asset_name,
+        &user_agent,
+        &tmp_cache,
+        tracker,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(err) => {
+            let msg = format!("{err:#}");
+            if msg.contains("HTTP 404") {
+                tracker.push_log(format!(
+                    "v{version} 的 Windows 安装包尚未发布，正在自动查找 GitHub 最新已发布版本…"
+                ));
+                let latest_tag = resolve_latest_tag_via_redirect(
+                    "DoraJasmine/TokenPulse",
+                    &user_agent,
+                    Duration::from_secs(15),
+                )
+                .await?;
+                target_ver = latest_tag
+                    .strip_prefix('v')
+                    .unwrap_or(&latest_tag)
+                    .to_owned();
+                asset_name = format!("TokenPulse-{target_ver}-x64-setup.exe");
+                download_url = format!(
+                    "https://github.com/DoraJasmine/TokenPulse/releases/download/{latest_tag}/{asset_name}"
+                );
+                let _ = std::fs::remove_file(&tmp_cache);
+                download_deb_with_progress(
+                    &download_url,
+                    &asset_name,
+                    &user_agent,
+                    &tmp_cache,
+                    tracker,
+                )
+                .await?
+            } else {
+                return Err(err);
+            }
+        }
+    };
+
+    // Mandatory SHA-256 verification against SHA256SUMS.txt
+    let sums_url = format!(
+        "https://github.com/DoraJasmine/TokenPulse/releases/download/v{target_ver}/SHA256SUMS.txt"
+    );
+    let sums_text = fetch_text_with_retry(&sums_url, &user_agent, Duration::from_secs(15))
+        .await
+        .context("无法拉取 SHA256SUMS.txt 校验清单，已中止远端 Windows 安装包下载")?;
+    let expected = parse_sha256sums(&sums_text, &asset_name)
+        .ok_or_else(|| anyhow!("SHA256SUMS.txt 中未包含 {asset_name} 的校验值"))?;
+    if !summary.sha256_hex.eq_ignore_ascii_case(&expected) {
+        let _ = std::fs::remove_file(&tmp_cache);
+        bail!("下载的 Windows 安装包 SHA-256 校验失败，已删除损坏文件");
+    }
+    tracker.push_log(format!("Windows 安装包 SHA-256 校验通过：{asset_name}"));
+
+    let bytes = std::fs::read(&tmp_cache).context("读取下载的 Windows 安装包失败")?;
+    if bytes.len() < 1_000_000 || !bytes.starts_with(b"MZ") {
+        let _ = std::fs::remove_file(&tmp_cache);
+        bail!("下载的文件不是有效的 Windows setup.exe 安装包");
+    }
+    let target_cache = cache_dir.join(format!("TokenPulse-{target_ver}-x64-setup.exe"));
+    let _ = std::fs::rename(&tmp_cache, &target_cache);
+    Ok(WindowsSetupPayload {
+        bytes,
+        sha256_hex: summary.sha256_hex,
+        label: asset_name,
+    })
 }
 
 fn friendly_ssh_error(stderr: &str, askpass_mode: Option<AskPassMode>) -> String {
@@ -1466,6 +1612,7 @@ async fn execute_windows_ssh_provision(
 
     let win_probe_ps = r#"
 $ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
 $arch = if ($env:PROCESSOR_ARCHITECTURE) { $env:PROCESSOR_ARCHITECTURE } else { 'AMD64' }
 $comp = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { 'windows' }
 $candidates = New-Object System.Collections.Generic.List[string]
@@ -1632,26 +1779,157 @@ Write-Output "RUNNING_URL=$runningUrl"
         format!("Windows {arch} ({hostname}) · OpenSSH/PowerShell{installed_pubkey_note}"),
     );
 
-    // Step 2: Verify TokenPulse headless CLI is installed on the remote Windows machine
-    if cli_bin.is_empty() {
-        tracker.finish_err(
+    // Step 2: Install or silently upgrade TokenPulse on the remote Windows machine when missing or outdated
+    let local_ver = env!("CARGO_PKG_VERSION");
+    let win_up_to_date =
+        !cli_bin.is_empty() && !req.force_reinstall && existing_ver.contains(local_ver);
+
+    if win_up_to_date {
+        tracker.set_step(
             "install_binary",
-            "远端 Windows 未检测到已安装的 tokenpulse-cli.exe。请先在目标 Windows 运行一次 TokenPulse 安装包，再重新一键连接（连接后无需打开重型桌面端，后台仅运行约 20MB 内存的无头服务）。",
+            "done",
+            format!(
+                "已检测到远端轻量无头服务程序（{} · 版本一致，跳过升级）",
+                if existing_ver.is_empty() {
+                    "tokenpulse-cli.exe"
+                } else {
+                    existing_ver.as_str()
+                }
+            ),
         );
-        return;
-    }
-    tracker.set_step(
-        "install_binary",
-        "done",
-        format!(
-            "已检测到远端轻量无头服务程序（{} · 无需启动 WebView2 桌面端）",
-            if existing_ver.is_empty() {
-                "tokenpulse-cli.exe"
-            } else {
-                existing_ver.as_str()
+    } else {
+        let action_label = if cli_bin.is_empty() {
+            "安装"
+        } else {
+            "静默升级"
+        };
+        tracker.set_step(
+            "install_binary",
+            "running",
+            format!("正在准备 Windows v{local_ver} 安装包以{action_label}远端服务…"),
+        );
+        let setup_pkg = match load_or_download_windows_setup(
+            data_dir,
+            &req.local_package_path,
+            tracker,
+        )
+        .await
+        {
+            Ok(pkg) => pkg,
+            Err(err) => {
+                tracker.finish_err("install_binary", format!("{err}"));
+                return;
             }
-        ),
-    );
+        };
+        tracker.set_step(
+            "install_binary",
+            "running",
+            format!(
+                "正在经 SSH 管道推送 {} 并执行远端 Windows 无窗口静默{action_label}…",
+                setup_pkg.label
+            ),
+        );
+        let escaped_cli_hint = cli_bin.replace('\'', "''");
+        let expected_sha = setup_pkg.sha256_hex.to_ascii_lowercase();
+        let win_install_ps = format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$cliHint = '{escaped_cli_hint}'
+$expectedSha = '{expected_sha}'
+$installRoot = ''
+if ($cliHint) {{
+  $p1 = Split-Path -Parent $cliHint
+  if ((Split-Path -Leaf $p1) -ieq 'bin') {{
+    $installRoot = Split-Path -Parent $p1
+  }} else {{
+    $installRoot = $p1
+  }}
+}}
+if (-not $installRoot) {{
+  $installRoot = Join-Path $env:LOCALAPPDATA 'TokenPulse'
+}}
+$tmpExe = Join-Path $env:TEMP ("tokenpulse-remote-setup-" + $PID + ".exe")
+try {{
+  $stdin = [Console]::OpenStandardInput()
+  $fs = [System.IO.File]::Create($tmpExe)
+  try {{
+    $stdin.CopyTo($fs)
+  }} finally {{
+    $fs.Close()
+  }}
+  $actualSha = (Get-FileHash -LiteralPath $tmpExe -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($actualSha -ne $expectedSha) {{
+    throw "SSH 传输校验失败（预期 $($expectedSha.Substring(0, 12))，实际 $($actualSha.Substring(0, 12))）"
+  }}
+  $env:TOKENPULSE_UPDATER_RELAUNCH = '1'
+  # NSIS requires /D= to be the final unquoted parameter even when path contains spaces.
+  $proc = Start-Process -FilePath $tmpExe -ArgumentList "/S /D=$installRoot" -Wait -PassThru
+  if ($proc.ExitCode -ne 0) {{
+    throw "Windows 静默安装程序返回退出码 $($proc.ExitCode)"
+  }}
+  $newCli = Join-Path $installRoot 'bin\tokenpulse-cli.exe'
+  if (-not (Test-Path -LiteralPath $newCli -PathType Leaf)) {{
+    throw "静默安装完成但未在 $newCli 找到 tokenpulse-cli.exe"
+  }}
+  $newVer = (& $newCli --version 2>$null | Select-Object -First 1)
+  Write-Output "NEW_CLI=$newCli"
+  Write-Output "NEW_VER=$newVer"
+}} finally {{
+  Remove-Item -LiteralPath $tmpExe -Force -ErrorAction SilentlyContinue
+}}
+"#
+        );
+        match run_ssh_powershell(
+            &active_conn,
+            &win_install_ps,
+            Some(&setup_pkg.bytes),
+            SSH_UPLOAD_TIMEOUT,
+        )
+        .await
+        {
+            Ok(res) if res.success => {
+                for line in res.stdout.lines() {
+                    if let Some(v) = line.strip_prefix("NEW_CLI=")
+                        && !v.trim().is_empty()
+                    {
+                        v.trim().clone_into(&mut cli_bin);
+                    } else if let Some(v) = line.strip_prefix("NEW_VER=")
+                        && !v.trim().is_empty()
+                    {
+                        v.trim().clone_into(&mut existing_ver);
+                    }
+                }
+                // NSIS stopped any previously running instance during upgrade, so Step 4 will launch fresh headless CLI.
+                running_url.clear();
+                tracker.set_step(
+                    "install_binary",
+                    "done",
+                    format!(
+                        "已完成远端 Windows 静默{action_label}（{} · 未启动 WebView2 桌面端）",
+                        if existing_ver.is_empty() {
+                            setup_pkg.label.as_str()
+                        } else {
+                            existing_ver.as_str()
+                        }
+                    ),
+                );
+            }
+            Ok(res) => {
+                let clean = strip_ansi(&res.stderr);
+                tracker.push_log(clean.clone());
+                tracker.finish_err(
+                    "install_binary",
+                    format!("远端 Windows 静默{action_label}失败：{}", clean.trim()),
+                );
+                return;
+            }
+            Err(err) => {
+                tracker.finish_err("install_binary", format!("{err}"));
+                return;
+            }
+        }
+    }
 
     // Step 3: Configure RemoteNode (hot-reload if already running, else atomic app-settings.json merge)
     tracker.set_step(
@@ -1688,6 +1966,7 @@ Write-Output "RUNNING_URL=$runningUrl"
     });
     let win_cfg_ps = r#"
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $cfg = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $dataDir = $cfg.dataDir
 if (-not $dataDir) { $dataDir = Join-Path $HOME '.tokenpulse' }
@@ -1812,44 +2091,70 @@ Write-Output "EFFECTIVE_TOKEN=$tok"
             "cliBin": cli_bin,
             "webPort": web_port,
             "remotePort": remote_port,
+            "token": effective_token,
         });
         let win_start_ps = r#"
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $p = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $cli = [string]$p.cliBin
 $webPort = [int]$p.webPort
 $remotePort = [int]$p.remotePort
-$launched = 'headless'
-# Prefer a one-shot scheduled task so tokenpulse-cli breaks out of OpenSSH's session Job Object cleanly.
-$taskName = 'TokenPulseHeadlessLaunch'
-$tr = "`"$cli`" web -p $webPort --no-open"
-$schOk = $false
+$token = [string]$p.token
+$headers = if ($token) { @{ 'X-Dora-Session-Token' = $token } } else { @{} }
+
+function Test-RemoteReady {
+  try {
+    $h = Invoke-RestMethod -Uri "http://127.0.0.1:$remotePort/api/remote/health" -Headers $headers -TimeoutSec 2
+    return [bool]($h -and $h.ok)
+  } catch {
+    return $false
+  }
+}
+
+$launched = ''
+# 1. Prefer Win32_Process.Create (WMI): spawns under WmiPrvSE outside OpenSSH's Job Object so the
+#    headless daemon survives SSH disconnect, handles spaces in paths, and works on laptop battery.
 try {
-  & schtasks.exe /Create /TN $taskName /TR $tr /SC ONCE /ST 00:00 /F 2>$null | Out-Null
-  if ($LASTEXITCODE -eq 0) {
-    & schtasks.exe /Run /TN $taskName 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-      $schOk = $true
-      $launched = 'schtasks-headless'
-    }
-    Start-Sleep -Milliseconds 400
-    & schtasks.exe /Delete /TN $taskName /F 2>$null | Out-Null
+  $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
+  $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+    CommandLine = "`"$cli`" web -p $webPort --no-open"
+    ProcessStartupInformation = $startup
+  }
+  if ($r -and $r.ReturnValue -eq 0) {
+    $launched = 'wmi-headless'
   }
 } catch {}
-if (-not $schOk) {
-  Start-Process -FilePath $cli -ArgumentList @('web', '-p', "$webPort", '-d', '--no-open') -WindowStyle Hidden
-}
-for ($i = 0; $i -lt 14; $i++) {
+
+# 2. Fallback: Register-ScheduledTask with battery-safe flags (unlike schtasks.exe, no quote loss).
+if (-not $launched) {
+  $taskName = 'TokenPulseHeadlessLaunch'
   try {
-    $h = Invoke-RestMethod -Uri "http://127.0.0.1:$remotePort/api/remote/health" -TimeoutSec 2
-    if ($h -and $h.ok) {
-      Write-Output "STARTED=$launched"
-      exit 0
-    }
+    $action = New-ScheduledTaskAction -Execute $cli -Argument "web -p $webPort --no-open"
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+    Register-ScheduledTask -TaskName $taskName -Action $action -Settings $settings -Force | Out-Null
+    Start-ScheduledTask -TaskName $taskName
+    $launched = 'task-headless'
+    Start-Sleep -Milliseconds 400
+    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
   } catch {}
+}
+
+# 3. Last resort fallback.
+if (-not $launched) {
+  Start-Process -FilePath $cli -ArgumentList @('web', '-p', "$webPort", '-d', '--no-open') -WindowStyle Hidden
+  $launched = 'start-process'
+}
+
+for ($i = 0; $i -lt 16; $i++) {
+  if (Test-RemoteReady) {
+    Write-Output "STARTED=$launched"
+    exit 0
+  }
   Start-Sleep -Milliseconds 500
 }
-Write-Output "STARTED=$launched"
+[Console]::Error.WriteLine("RemoteNode 127.0.0.1:$remotePort 未在 8 秒内就绪（launcher=$launched）")
+exit 1
 "#;
         let start_bytes = serde_json::to_vec(&start_payload).unwrap_or_default();
         match run_ssh_powershell(

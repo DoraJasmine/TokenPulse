@@ -1322,6 +1322,20 @@ interface ChangeEventRow {
   device?: string;
 }
 
+function isSameResetWindow(a: QuotaSample, b: QuotaSample): boolean {
+  if (a.resetsAt && b.resetsAt) {
+    const ta = Date.parse(a.resetsAt);
+    const tb = Date.parse(b.resetsAt);
+    if (Number.isFinite(ta) && Number.isFinite(tb)) {
+      return Math.abs(tb - ta) <= 120_000;
+    }
+    return a.resetsAt === b.resetsAt;
+  }
+  const ua = clampQuotaPercent(a.usedPercent);
+  const ub = clampQuotaPercent(b.usedPercent);
+  return ub + 1 >= ua;
+}
+
 function deriveChangeEvents(samples: readonly QuotaSample[]): ChangeEventRow[] {
   const rows: ChangeEventRow[] = [];
   let prev: QuotaSample | null = null;
@@ -1330,8 +1344,8 @@ function deriveChangeEvents(samples: readonly QuotaSample[]): ChangeEventRow[] {
     const prevUsed = prev ? clampQuotaPercent(prev.usedPercent) : null;
     const isReset = Boolean(
       prev &&
-        ((prev.resetsAt && s.resetsAt && prev.resetsAt !== s.resetsAt) ||
-          (prevUsed !== null && used + 1 < prevUsed)),
+        (!isSameResetWindow(prev, s) &&
+          !(prevUsed !== null && prevUsed <= 0.05 && used <= 0.05)),
     );
     const changed = !prev || isReset || (prevUsed !== null && Math.abs(used - prevUsed) >= 0.05);
     if (changed) {
@@ -1411,10 +1425,27 @@ function QuotaSamples({
     let totalConsumed = 0;
     let resets = 0;
     let changes = 0;
+    let segStart = clampQuotaPercent(samples[0]!.usedPercent);
+    let segEnd = segStart;
+    for (let i = 1; i < samples.length; i += 1) {
+      const prev = samples[i - 1]!;
+      const curr = samples[i]!;
+      const prevUsed = clampQuotaPercent(prev.usedPercent);
+      const currUsed = clampQuotaPercent(curr.usedPercent);
+      const isReset =
+        !isSameResetWindow(prev, curr) && !(prevUsed <= 0.05 && currUsed <= 0.05);
+      if (isReset) {
+        totalConsumed += Math.max(0, segEnd - segStart);
+        resets += 1;
+        segStart = 0;
+        segEnd = currUsed;
+      } else {
+        segEnd = currUsed;
+      }
+    }
+    totalConsumed += Math.max(0, segEnd - segStart);
     for (const ev of changeEvents) {
-      if (ev.isReset) resets += 1;
       if (ev.delta != null && ev.delta > 0) {
-        totalConsumed += ev.delta;
         changes += 1;
       }
     }

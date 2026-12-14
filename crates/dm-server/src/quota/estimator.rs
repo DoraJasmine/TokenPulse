@@ -330,6 +330,8 @@ pub fn compute_quota_consumption(
     let mut reset_count = 0_u32;
     let mut max_gap_ms = 0_i64;
     let cycle_ms = window_cycle_ms(query.window);
+    let mut seg_start_used = obs[0].1.used_percent;
+    let mut seg_end_used = seg_start_used;
     for pair in obs.windows(2) {
         let (t0, prev) = pair[0];
         let (t1, curr) = pair[1];
@@ -337,12 +339,15 @@ pub fn compute_quota_consumption(
         max_gap_ms = max_gap_ms.max(gap);
         let exceeded_cycle = prev.used_percent > 0.05 && cycle_ms.is_some_and(|c| gap >= c);
         if !exceeded_cycle && same_reset_chain(prev, curr) {
-            delta += (curr.used_percent - prev.used_percent).max(0.0);
+            seg_end_used = curr.used_percent;
         } else {
+            delta += (seg_end_used - seg_start_used).max(0.0);
             reset_count += 1;
-            delta += curr.used_percent.max(0.0);
+            seg_start_used = 0.0;
+            seg_end_used = curr.used_percent;
         }
     }
+    delta += (seg_end_used - seg_start_used).max(0.0);
 
     let crossed_reset = reset_count > 0;
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -1542,5 +1547,48 @@ mod tests {
         assert_eq!(offline.sample_coverage, "partial");
         assert_eq!(offline.reset_count, 1);
         assert_eq!(offline.delta_percent, Some(18.0));
+    }
+
+    #[test]
+    fn quota_consumption_ignores_transient_spikes_and_rollbacks_within_same_cycle() {
+        let reset = Some("2026-12-18T12:19:26Z".to_owned());
+        let mk = |at: &str, used: f64| QuotaSample {
+            provider: "antigravity".into(),
+            window: "weekly".into(),
+            sampled_at: at.into(),
+            used_percent: used,
+            resets_at: reset.clone(),
+            account_key: "antigravity:2b4f892c984933f1".into(),
+            source: "hub".into(),
+            device: Some("local".into()),
+        };
+        let samples = vec![
+            mk("2026-12-14T00:05:00Z", 29.0),
+            mk("2026-12-14T01:00:00Z", 31.3),
+            mk("2026-12-14T01:04:00Z", 32.0), // transient reservation spike (+0.7)
+            mk("2026-12-14T01:08:00Z", 31.3), // reconciled back (-0.7)
+            mk("2026-12-14T02:00:00Z", 32.9),
+            mk("2026-12-14T02:04:00Z", 33.6), // transient spike (+0.7)
+            mk("2026-12-14T02:08:00Z", 32.9), // reconciled back (-0.7)
+            mk("2026-12-14T09:00:00Z", 44.5),
+            mk("2026-12-14T09:04:00Z", 44.3), // slight rollback (-0.2)
+        ];
+        let res = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: "antigravity",
+                tool: "antigravity",
+                label: "Antigravity",
+                account_key: "antigravity:2b4f892c984933f1",
+                window: "weekly",
+                from_ms: parse_iso_ms("2026-12-14T00:00:00Z"),
+                to_ms: parse_iso_ms("2026-12-14T10:00:00Z"),
+                attribution_supported: false,
+            },
+            &samples,
+            &[],
+        );
+        assert_eq!(res.reset_count, 0);
+        // Exact net delta = 44.3 - 29.0 = 15.3% (NOT inflated 16.9% from summing positive jitters)
+        assert_eq!(res.delta_percent, Some(15.3));
     }
 }

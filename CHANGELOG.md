@@ -4,6 +4,18 @@
 
 ## [未发布]
 
+## [2.8.18] - 2026-12-14
+
+### 新增与优化
+
+- **支持远端 Windows 设备经 SSH 一键静默安装与一键升级**：在「设置 → 多设备连接」中点击 Windows 设备的「更新远端」或首次连接未安装/旧版本 Windows 主机时，本机自动下载并强制校验 `SHA256SUMS.txt` 后，经 SSH 原始二进制管道直传 `TokenPulse-<ver>-x64-setup.exe`，远端二次核验 SHA-256 并以 `/S /D=<原安装目录>` 免管理员权限静默替换 `TokenPulse.exe` 与 `tokenpulse-cli.exe`（不弹出 WebView2 桌面窗口），随后保留原配对令牌并仅在后台拉起约 20 MB 内存的轻量无头 `tokenpulse-cli.exe`。
+
+### 修复
+
+- **修复洞察页与额度趋势页「累计消耗」因服务端预扣回退抖动被重复累加**：将同重置周期内的逐点正增量累加改为「按重置周期分段取净增量 `max(seg_end - seg_start, 0)`」，彻底消除 Antigravity 等服务端短暂预扣又回退（如 `31.3% → 32.0% → 31.3%`）造成的虚高统计；同步优化前端趋势曲线的重置判定逻辑。
+- **修复远程 Windows SSH 断开后轻量无头服务被 OpenSSH Job Object 终止导致探活超时**：改用 WMI `Win32_Process.Create`（`ShowWindow = 0` 隐藏窗口，由 `WmiPrvSE` 拉起彻底脱离 SSH Job Object、兼容含空格路径且不受笔记本电池模式限制）作为首选启动方式，并以带电池允许标志的 `Register-ScheduledTask` 作为次选兜底；同时补齐 `/api/remote/health` 轮询所需的 `X-Dora-Session-Token` 鉴权头、超时明确报错返回以及 `$ProgressPreference = 'SilentlyContinue'` 屏蔽 CLIXML 噪音。
+- **修复 Linux 远端包 404 回退至最新已发布版本时的本机缓存文件名错配**：下载回退版本时严格按实际目标版本号 `target_ver` 落盘缓存，避免污染当前版本缓存。
+
 ## [2.8.17] - 2026-12-14
 
 ### 新增与优化
