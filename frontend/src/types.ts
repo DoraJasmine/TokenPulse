@@ -296,6 +296,7 @@ export interface AppSettingsRedacted {
   hasKimiApiKey: boolean;
   kimiQuotaAccounts: { accountKey: string; label: string; hasApiKey: boolean }[];
   codexQuotaOauth: boolean;
+  enableAgyCliQuota?: boolean;
 }
 
 export interface AppSettingsPatchPayload {
@@ -312,6 +313,7 @@ export interface AppSettingsPatchPayload {
   kimiQuotaAccount?: { accountKey: string; label: string; apiKey?: string };
   removeKimiQuotaAccount?: string;
   codexQuotaOauth?: boolean;
+  enableAgyCliQuota?: boolean;
 }
 
 export interface SettingsResponse {

@@ -2232,6 +2232,7 @@ async fn run_wsl_sh(
 }
 
 #[cfg(not(target_os = "windows"))]
+#[allow(clippy::unused_async)]
 async fn run_wsl_sh(
     _distro: &str,
     _script: &str,

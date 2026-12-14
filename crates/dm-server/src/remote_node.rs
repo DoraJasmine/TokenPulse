@@ -31,7 +31,9 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::app_settings::{AppSettings, SessionPeerEntry, SshTunnelConfig};
+use crate::app_settings::{
+    AppSettings, AppSettingsPatch, KimiQuotaAccountPatch, SessionPeerEntry, SshTunnelConfig,
+};
 use crate::extensions::{ExtensionRoots, scan_with_roots};
 use crate::quota::estimator::QuotaSample;
 use crate::quota::{ProviderQuota, QuotaService, SamplesQuery};
@@ -466,6 +468,10 @@ fn remote_router(state: Arc<RemoteAppState>) -> Router {
         .route("/api/remote/extensions", get(remote_extensions))
         .route("/api/remote/quota", get(remote_quota))
         .route("/api/remote/quota/samples", get(remote_quota_samples))
+        .route(
+            "/api/remote/quota/config",
+            get(remote_quota_config_get).post(remote_quota_config_post),
+        )
         .with_state(Arc::clone(&state))
         .layer(middleware::from_fn_with_state(state, remote_auth_guard))
 }
@@ -475,8 +481,10 @@ async fn remote_auth_guard(
     request: Request,
     next: Next,
 ) -> Response {
-    // Strictly read-only: reject every non-GET HTTP method.
-    if *request.method() != Method::GET {
+    // Strictly read-only on all routes except the explicitly whitelisted remote quota config endpoint.
+    let allowed_write =
+        *request.method() == Method::POST && request.uri().path() == "/api/remote/quota/config";
+    if *request.method() != Method::GET && !allowed_write {
         return (
             StatusCode::METHOD_NOT_ALLOWED,
             Json(json!({ "error": "remote_read_only" })),
@@ -511,6 +519,83 @@ async fn remote_auth_guard(
             .into_response();
     }
     next.run(request).await
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RemoteQuotaConfigPatch {
+    kimi_api_key: Option<String>,
+    clear_kimi_api_key: Option<bool>,
+    kimi_quota_account: Option<KimiQuotaAccountPatch>,
+    remove_kimi_quota_account: Option<String>,
+    codex_quota_oauth: Option<bool>,
+    enable_agy_cli_quota: Option<bool>,
+}
+
+fn redacted_remote_quota_config(app: &AppSettings) -> Value {
+    json!({
+        "codexQuotaOauth": app.codex_quota_oauth,
+        "enableAgyCliQuota": app.enable_agy_cli_quota,
+        "hasKimiApiKey": !app.kimi_api_key.is_empty(),
+        "kimiQuotaAccounts": app.kimi_quota_accounts.iter().map(|(key, account)| json!({
+            "accountKey": key,
+            "label": account.label,
+            "hasApiKey": !account.api_key.is_empty(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+async fn remote_quota_config_get(State(state): State<Arc<RemoteAppState>>) -> Response {
+    let data_dir = state.data_dir.clone();
+    match tokio::task::spawn_blocking(move || AppSettings::load_from_dir(&data_dir)).await {
+        Ok(Ok(app)) => Json(redacted_remote_quota_config(&app)).into_response(),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "remote_quota_config_unavailable" })),
+        )
+            .into_response(),
+    }
+}
+
+async fn remote_quota_config_post(
+    State(state): State<Arc<RemoteAppState>>,
+    Json(patch): Json<RemoteQuotaConfigPatch>,
+) -> Response {
+    let app_patch = AppSettingsPatch {
+        kimi_api_key: patch.kimi_api_key,
+        clear_kimi_api_key: patch.clear_kimi_api_key,
+        kimi_quota_account: patch.kimi_quota_account,
+        remove_kimi_quota_account: patch.remove_kimi_quota_account,
+        codex_quota_oauth: patch.codex_quota_oauth,
+        enable_agy_cli_quota: patch.enable_agy_cli_quota,
+        ..AppSettingsPatch::default()
+    };
+    if !app_patch.has_valid_quota_account() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_quota_account" })),
+        )
+            .into_response();
+    }
+    let data_dir = state.data_dir.clone();
+    let updated = tokio::task::spawn_blocking(move || {
+        AppSettings::update_in_dir(&data_dir, |app| {
+            app.apply_patch(app_patch);
+            Ok(())
+        })
+    })
+    .await;
+    match updated {
+        Ok(Ok(app)) => {
+            state.quota.invalidate_cache().await;
+            Json(redacted_remote_quota_config(&app)).into_response()
+        }
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "remote_quota_config_save_failed" })),
+        )
+            .into_response(),
+    }
 }
 
 async fn remote_health() -> impl IntoResponse {
@@ -870,7 +955,12 @@ pub async fn sync_summaries_post(
     Json(state.remote_node.status_json()).into_response()
 }
 
-async fn proxy_peer_get(state: &AppState, device: &str, path_and_query: &str) -> Response {
+async fn proxy_peer_request(
+    state: &AppState,
+    device: &str,
+    path_and_query: &str,
+    post_body: Option<Value>,
+) -> Response {
     let data_dir = state.usage.snapshot().data_dir;
     let app = AppSettings::load_from_dir(&data_dir).unwrap_or_default();
     let Some(peer) = app
@@ -912,7 +1002,12 @@ async fn proxy_peer_get(state: &AppState, device: &str, path_and_query: &str) ->
     if let Ok(val) = reqwest::header::HeaderValue::from_str(peer.token.trim()) {
         headers.insert(TOKEN_HEADER, val);
     }
-    let resp = match client.get(&target).headers(headers).send().await {
+    let req = if let Some(body) = post_body {
+        client.post(&target).headers(headers).json(&body)
+    } else {
+        client.get(&target).headers(headers)
+    };
+    let resp = match req.send().await {
         Ok(r) => r,
         Err(err) => {
             let code = if err.is_timeout() {
@@ -954,6 +1049,28 @@ async fn proxy_peer_get(state: &AppState, device: &str, path_and_query: &str) ->
         )
             .into_response(),
     }
+}
+
+async fn proxy_peer_get(state: &AppState, device: &str, path_and_query: &str) -> Response {
+    proxy_peer_request(state, device, path_and_query, None).await
+}
+
+pub async fn peer_quota_config_get(
+    State(state): State<Arc<AppState>>,
+    Path(device): Path<String>,
+) -> Response {
+    proxy_peer_get(&state, &device, "/api/remote/quota/config").await
+}
+
+pub async fn peer_quota_config_post(
+    State(state): State<Arc<AppState>>,
+    Path(device): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
+    }
+    proxy_peer_request(&state, &device, "/api/remote/quota/config", Some(body)).await
 }
 
 pub async fn peer_sessions_get(
@@ -1465,6 +1582,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn remote_node_is_default_off_enforces_token_readonly_and_revocation()
     -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1545,6 +1663,27 @@ mod tests {
             .send()
             .await?;
         assert_eq!(r_samples.status(), reqwest::StatusCode::OK);
+
+        // Remote quota config GET & POST work with valid token
+        let r_cfg_get = client
+            .get(format!("{base}/api/remote/quota/config"))
+            .header(TOKEN_HEADER, &token)
+            .send()
+            .await?;
+        assert_eq!(r_cfg_get.status(), reqwest::StatusCode::OK);
+        let cfg_before: Value = r_cfg_get.json().await?;
+        assert_eq!(cfg_before["enableAgyCliQuota"], json!(false));
+
+        let r_cfg_post = client
+            .post(format!("{base}/api/remote/quota/config"))
+            .header(TOKEN_HEADER, &token)
+            .json(&json!({ "enableAgyCliQuota": true, "codexQuotaOauth": true }))
+            .send()
+            .await?;
+        assert_eq!(r_cfg_post.status(), reqwest::StatusCode::OK);
+        let cfg_after: Value = r_cfg_post.json().await?;
+        assert_eq!(cfg_after["enableAgyCliQuota"], json!(true));
+        assert_eq!(cfg_after["codexQuotaOauth"], json!(true));
 
         // Rotate token -> old token immediately rejected with 401
         let token2 = node.rotate_token().await.unwrap();

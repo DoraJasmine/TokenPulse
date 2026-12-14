@@ -4,6 +4,29 @@
 
 ## [未发布]
 
+## [2.8.15] - 2026-12-14
+
+### 新增与优化
+
+- **额度卡片账户会员等级识别与分体系彩色徽章**：
+  - **Antigravity**：基于 `GetUserStatus` 的 `userTier.id` 与 `userTier.name` 精准区分 **`Google AI Ultra 5x`**（`g1-ultra-lite-tier`）、**`Google AI Ultra 20x`**（`g1-ultra-tier`）、**`Google AI Pro · Trial`**、**`Google AI Pro`** 与基础档；
+  - **Codex (OpenAI)**：同时兼容 OAuth 与离线会话记录，并从 `~/.codex/auth.json` 的 `id_token` 中解析并区分 **`Pro 5x`**（`prolite`）、**`Pro 20x`**（`pro` / `pro_20x`）、**`Plus`**、**`Go`**、**`Team`**、**`Edu`**、**`Enterprise`** 与 **`Free`**；
+  - **Kimi Code**：并行请求 `/coding/v1/me`（带 6 小时缓存）获取官方会员等级名称（如 **`Allegretto`**、**`Moderato`**、**`Allegro`**、**`Vivace`** 等），按各工具自身会员体系渲染不同配色徽章。
+- **Kimi API 密钥与 OAuth 跨方式同账号合并**：通过 `/coding/v1/me` 统一提取账号 `user_id`，本机使用 API 密钥而 WSL / 远端使用 OAuth 登录同一账号时，自动生成一致的脱敏 `accountKey` 并完成跨端同账号合并与折叠。
+- **支持远程配置已配对设备的额度选项**：
+  - 远端节点新增严格白名单化、受常量时间 HMAC 令牌校验的 `GET/POST /api/remote/quota/config`（其余接口仍严格只读 `405`），并在本机提供 `/api/remote-node/peer/{device}/quota/config` 代理；
+  - 额度页「额度配置」新增设备切换栏（`本机` / `wsl` / 其他远端设备），可直接远程修改各设备的 **Codex OAuth**、**agy CLI 兜底开关** 与 **Kimi 默认/命名 API 密钥**。
+- **Antigravity IDE / CLI 多账号区分与实验性 `agy CLI` 兜底开关**：
+  - 同时探测 `~/.gemini/antigravity/daemon` 与 `~/.gemini/antigravity-cli/daemon` 下所有存活守护进程：同账号自动合并，不同账号自动拆分为 **`Antigravity`** 与 **`Antigravity CLI`** 独立卡片与独立缓存；
+  - 新增默认关闭的「允许通过 agy CLI 兜底查询 Antigravity 额度（实验性）」开关，仅在本机无存活守护进程时启用，内置串行互斥、15 分钟冷却与独立 `antigravity:cli` 缓存键。
+- **洞察页官方额度消耗增加设备来源与同账号标识**：聚合本机与已配对远端设备，卡片右上角直接标注 **`本机`**、**`wsl`** 或 **`同账号 · 本机 / wsl`**。
+
+### 修复
+
+- **修复洞察页重复显示 Antigravity（及潜在 Codex / Kimi）额度卡片**：在洞察消耗聚合中规范映射历史 `antigravity:default`、`openai:default` 与 `kimi:default*` 采样键，彻底消除重复卡片并防止多账号场景串号。
+- **补充旧版 Kimi CLI 凭据目录兜底**：在 `.kimi-code` 未找到凭据时自动检查同级 `.kimi/credentials/kimi-code.json`。
+- **修复 Linux / macOS GitHub CI 的 Clippy 严格告警**：为 `watcher.rs`（非 Windows 零大小 `DirWatch`）与 `remote_provision.rs`（非 Windows `run_wsl_sh` 桩函数）补齐精确 `#[allow(...)]` 注解。
+
 ## [2.8.14] - 2026-12-14
 
 ### 新增与优化

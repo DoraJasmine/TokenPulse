@@ -234,6 +234,10 @@ pub(super) fn router(
             "/api/remote-node/peer/{device}/quota/samples",
             get(remote_node::peer_quota_samples_get),
         )
+        .route(
+            "/api/remote-node/peer/{device}/quota/config",
+            get(remote_node::peer_quota_config_get).post(remote_node::peer_quota_config_post),
+        )
         .route("/api/kimi-config", get(kimi_config::config_get))
         .route(
             "/api/kimi-config/provider",

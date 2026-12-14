@@ -112,6 +112,7 @@ export interface QuotaConsumptionItem {
   sampleCoverage: "full" | "partial" | "none";
   usageTokens: number | null;
   usageCostCny: number | null;
+  devices?: string[];
 }
 
 export interface QuotaConsumptionResponse {
@@ -174,6 +175,37 @@ export function fetchQuotaConsumption(
   return fetchJson<QuotaConsumptionResponse>(`/api/quota/consumption${qs ? `?${qs}` : ""}`, {
     signal,
   });
+}
+
+export interface RemoteQuotaConfig {
+  codexQuotaOauth: boolean;
+  enableAgyCliQuota?: boolean;
+  hasKimiApiKey: boolean;
+  kimiQuotaAccounts: { accountKey: string; label: string; hasApiKey: boolean }[];
+}
+
+export function fetchRemoteQuotaConfig(
+  device: string,
+  signal?: AbortSignal,
+): Promise<RemoteQuotaConfig> {
+  return fetchJson<RemoteQuotaConfig>(
+    `/api/remote-node/peer/${encodeURIComponent(device)}/quota/config`,
+    { signal },
+  );
+}
+
+export function saveRemoteQuotaConfig(
+  device: string,
+  patch: Record<string, unknown>,
+): Promise<RemoteQuotaConfig> {
+  return fetchJson<RemoteQuotaConfig>(
+    `/api/remote-node/peer/${encodeURIComponent(device)}/quota/config`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    },
+  );
 }
 
 export async function fetchQuotaSamples(
@@ -298,6 +330,7 @@ export function quotaWindowLabel(kind: string, label?: string): string {
 }
 
 const MESSAGES: Record<string, string> = {
+  agy_cli_unavailable: "未找到 agy CLI 或查询超时，请确认本机已安装并登录 agy。",
   calibration_failed: "提交测算失败。",
   calibration_already_active: "此窗口已有正在进行的测算。",
   calibration_delta_too_low: "额度至少增加 1 个百分点后才能完成测算。起点已保留。",

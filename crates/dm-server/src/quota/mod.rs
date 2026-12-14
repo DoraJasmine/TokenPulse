@@ -16,6 +16,8 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Utc};
 use dm_core::Tool;
 use dm_store::{Filter, RecordPage};
@@ -40,6 +42,13 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
 const RETENTION_MS: i64 = 90 * 86_400_000;
 const CODEX_WHAM_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 const KIMI_USAGES_URL: &str = "https://api.kimi.com/coding/v1/usages";
+const KIMI_ME_CACHE_TTL: Duration = Duration::from_secs(6 * 3600);
+
+#[derive(Debug, Clone, Default)]
+struct KimiMeInfo {
+    user_id: Option<String>,
+    user_level_name: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,6 +118,9 @@ struct CapacityCache {
     capacities: BTreeMap<String, CapacitySnapshot>,
 }
 
+type RemotePeersSnapshot = (Instant, Vec<(String, Vec<ProviderQuota>)>);
+type KimiMeCache = BTreeMap<String, (Instant, KimiMeInfo)>;
+
 pub struct QuotaService {
     usage: UsageState,
     http: reqwest::Client,
@@ -116,6 +128,8 @@ pub struct QuotaService {
     storage: Mutex<()>,
     sample_status: Mutex<SampleStatus>,
     capacity_cache: Mutex<CapacityCache>,
+    remote_peers_cache: Mutex<Option<RemotePeersSnapshot>>,
+    kimi_me_cache: Mutex<KimiMeCache>,
 }
 
 impl QuotaService {
@@ -134,7 +148,33 @@ impl QuotaService {
             storage: Mutex::new(()),
             sample_status: Mutex::new(SampleStatus::default()),
             capacity_cache: Mutex::new(CapacityCache::default()),
+            remote_peers_cache: Mutex::new(None),
+            kimi_me_cache: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    pub async fn invalidate_cache(&self) {
+        let mut cache = self.cache.lock().await;
+        cache.fetched_at = None;
+    }
+
+    pub(crate) fn store_remote_peers(&self, peers: &[(String, Vec<ProviderQuota>)]) {
+        let mut guard = self
+            .remote_peers_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some((Instant::now(), peers.to_vec()));
+    }
+
+    pub(crate) fn cached_remote_peers(&self) -> Option<Vec<(String, Vec<ProviderQuota>)>> {
+        let guard = self
+            .remote_peers_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .as_ref()
+            .filter(|(ts, _)| ts.elapsed() < Duration::from_secs(60))
+            .map(|(_, peers)| peers.clone())
     }
 
     pub async fn run_sampler(self: Arc<Self>, shutdown: CancellationToken) {
@@ -246,9 +286,15 @@ impl QuotaService {
                         )
                     })
             ),
-            antigravity::fetch(&snap.data_dir, antigravity_roots),
+            antigravity::fetch_all(
+                &snap.data_dir,
+                antigravity_roots,
+                app.enable_agy_cli_quota,
+                force,
+            ),
         );
-        let mut providers = vec![codex, kimi, antigravity];
+        let mut providers = vec![codex, kimi];
+        providers.extend(antigravity);
         providers.extend(extra_kimi);
         cache.fetched_at = Some(Instant::now());
         cache.providers.clone_from(&providers);
@@ -353,39 +399,91 @@ impl QuotaService {
         Some(quota)
     }
 
+    async fn fetch_kimi_me(&self, usage_url: &str, bearer: &str) -> KimiMeInfo {
+        let me_url = kimi_me_url(usage_url);
+        let cache_key = hex::encode(Sha256::digest(format!("{me_url}\n{bearer}").as_bytes()));
+        if let Some(hit) = self
+            .kimi_me_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&cache_key)
+            .filter(|(ts, _)| ts.elapsed() < KIMI_ME_CACHE_TTL)
+            .map(|(_, info)| info.clone())
+        {
+            return hit;
+        }
+        let info = match self.http.get(&me_url).bearer_auth(bearer).send().await {
+            Ok(resp) if resp.status().is_success() => resp
+                .json::<Value>()
+                .await
+                .ok()
+                .map(|val| parse_kimi_me_body(&val))
+                .unwrap_or_default(),
+            _ => KimiMeInfo::default(),
+        };
+        if info.user_id.is_some() || info.user_level_name.is_some() {
+            let mut guard = self
+                .kimi_me_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.len() >= 32 {
+                guard.clear();
+            }
+            guard.insert(cache_key, (Instant::now(), info.clone()));
+        }
+        info
+    }
+
     async fn fetch_kimi(&self, data_dir: &Path, roots: &[PathBuf], api_key: &str) -> ProviderQuota {
         let cache = data_dir.join("kimi-quota.json");
         let label = "Kimi Code".to_owned();
         let quota = if api_key.is_empty() {
             match kimi_auth::access_token(&self.http, roots, false).await {
                 Ok(auth) => {
-                    let key = match kimi_auth::extract_jwt_user_id(&auth.bearer) {
+                    let jwt_uid = kimi_auth::extract_jwt_user_id(&auth.bearer);
+                    let fallback_key = match jwt_uid.as_deref() {
                         Some(uid) => private_account_key("kimi", uid.as_bytes()),
                         None => private_account_key("kimi", auth.root.to_string_lossy().as_bytes()),
                     };
-                    let first = self
-                        .fetch_kimi_account_at(
+                    let (mut first, me) = tokio::join!(
+                        self.fetch_kimi_account_at(
                             &auth.usage_url,
                             &auth.bearer,
-                            key.clone(),
+                            fallback_key.clone(),
                             label.clone(),
                             "oauth",
-                        )
-                        .await;
+                        ),
+                        self.fetch_kimi_me(&auth.usage_url, &auth.bearer),
+                    );
+                    if let Some(uid) = me.user_id.as_deref() {
+                        first.account_key = private_account_key("kimi", uid.as_bytes());
+                    }
+                    if me.user_level_name.is_some() {
+                        first.plan_type.clone_from(&me.user_level_name);
+                    }
                     // If the 15-minute access token was rejected with 401 before local `expires_at`,
                     // force one serialized OAuth refresh and retry once.
                     if !first.available && first.reason.as_deref() == Some("http_401") {
                         if let Ok(refreshed) =
                             kimi_auth::access_token(&self.http, roots, true).await
                         {
-                            self.fetch_kimi_account_at(
-                                &refreshed.usage_url,
-                                &refreshed.bearer,
-                                key,
-                                label,
-                                "oauth",
-                            )
-                            .await
+                            let (mut retried, retry_me) = tokio::join!(
+                                self.fetch_kimi_account_at(
+                                    &refreshed.usage_url,
+                                    &refreshed.bearer,
+                                    first.account_key,
+                                    label,
+                                    "oauth",
+                                ),
+                                self.fetch_kimi_me(&refreshed.usage_url, &refreshed.bearer),
+                            );
+                            if let Some(uid) = retry_me.user_id.as_deref() {
+                                retried.account_key = private_account_key("kimi", uid.as_bytes());
+                            }
+                            if retry_me.user_level_name.is_some() {
+                                retried.plan_type = retry_me.user_level_name;
+                            }
+                            retried
                         } else {
                             first
                         }
@@ -402,9 +500,26 @@ impl QuotaService {
                 }
             }
         } else {
-            let key = private_account_key("kimi", api_key.as_bytes());
-            self.fetch_kimi_account_at(KIMI_USAGES_URL, api_key, key, label, "api-key")
-                .await
+            let fallback_key = private_account_key("kimi", api_key.as_bytes());
+            let (mut quota, me) = tokio::join!(
+                self.fetch_kimi_account_at(
+                    KIMI_USAGES_URL,
+                    api_key,
+                    fallback_key,
+                    label,
+                    "api-key",
+                ),
+                self.fetch_kimi_me(KIMI_USAGES_URL, api_key),
+            );
+            // Resolve canonical user_id from `/me` so API-key and OAuth devices on the same Kimi
+            // account share the exact same `account_key` and merge seamlessly across devices.
+            if let Some(uid) = me.user_id.as_deref() {
+                quota.account_key = private_account_key("kimi", uid.as_bytes());
+            }
+            if me.user_level_name.is_some() {
+                quota.plan_type = me.user_level_name;
+            }
+            quota
         };
         if quota.available {
             write_cached_provider(&cache, &quota);
@@ -422,15 +537,19 @@ impl QuotaService {
         label: String,
     ) -> ProviderQuota {
         let cache = named_kimi_cache_path(data_dir, &account_key);
-        let quota = self
-            .fetch_kimi_account_at(
+        let (mut quota, me) = tokio::join!(
+            self.fetch_kimi_account_at(
                 KIMI_USAGES_URL,
                 api_key,
                 account_key.clone(),
                 label,
                 "api-key",
-            )
-            .await;
+            ),
+            self.fetch_kimi_me(KIMI_USAGES_URL, api_key),
+        );
+        if me.user_level_name.is_some() {
+            quota.plan_type = me.user_level_name;
+        }
         if quota.available {
             write_cached_provider(&cache, &quota);
             quota
@@ -769,6 +888,91 @@ fn codex_account_key(roots: &[PathBuf]) -> String {
     "openai:default".to_owned()
 }
 
+fn normalize_codex_plan(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 40 {
+        return None;
+    }
+    let normalized = match trimmed.to_ascii_lowercase().as_str() {
+        "free" => "Free".to_owned(),
+        "go" => "Go".to_owned(),
+        "plus" => "Plus".to_owned(),
+        "prolite" | "pro_lite" | "pro-lite" | "pro_5x" | "pro-5x" | "pro100" | "pro_100" => {
+            "Pro 5x".to_owned()
+        }
+        "pro" | "pro_20x" | "pro-20x" | "pro200" | "pro_200" => "Pro 20x".to_owned(),
+        "team" => "Team".to_owned(),
+        "edu" => "Edu".to_owned(),
+        "enterprise" => "Enterprise".to_owned(),
+        _ => {
+            let mut chars = trimmed.chars();
+            let first = chars.next()?;
+            format!("{}{}", first.to_uppercase(), chars.as_str())
+        }
+    };
+    Some(normalized)
+}
+
+fn extract_codex_plan_from_id_token(id_token: &str) -> Option<String> {
+    let payload_b64 = id_token.split('.').nth(1)?;
+    let decoded = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
+    let claims: Value = serde_json::from_slice(&decoded).ok()?;
+    claims
+        .get("https://api.openai.com/auth")
+        .and_then(|auth| auth.get("chatgpt_plan_type"))
+        .and_then(Value::as_str)
+        .and_then(normalize_codex_plan)
+}
+
+fn extract_codex_auth_plan(roots: &[PathBuf]) -> Option<String> {
+    for root in roots {
+        let Ok(text) = fs::read_to_string(root.join("auth.json")) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if let Some(plan) = val
+            .pointer("/tokens/id_token")
+            .and_then(Value::as_str)
+            .and_then(extract_codex_plan_from_id_token)
+        {
+            return Some(plan);
+        }
+    }
+    None
+}
+
+fn kimi_me_url(usage_url: &str) -> String {
+    let base = usage_url.trim_end_matches('/');
+    if let Some(prefix) = base.strip_suffix("/usages") {
+        format!("{prefix}/me")
+    } else {
+        format!("{base}/me")
+    }
+}
+
+fn parse_kimi_me_body(body: &Value) -> KimiMeInfo {
+    let data = body.get("data").filter(|v| v.is_object()).unwrap_or(body);
+    let user_id = ["user_id", "userId", "id"]
+        .iter()
+        .find_map(|key| data.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .map(str::to_owned);
+    let user_level_name = data
+        .get("user_level_name")
+        .or_else(|| data.get("userLevelName"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 40)
+        .map(str::to_owned);
+    KimiMeInfo {
+        user_id,
+        user_level_name,
+    }
+}
+
 fn parse_epoch_iso(val: Option<&Value>) -> Option<String> {
     let val = val?;
     if let Some(s) = val.as_str() {
@@ -834,7 +1038,7 @@ fn parse_codex_wham(body: &Value, account_key: &str) -> Option<ProviderQuota> {
     let plan_type = body
         .get("plan_type")
         .and_then(Value::as_str)
-        .map(str::to_owned);
+        .and_then(normalize_codex_plan);
     Some(ProviderQuota {
         provider: "openai".to_owned(),
         tool: "codex".to_owned(),
@@ -853,6 +1057,7 @@ fn parse_codex_wham(body: &Value, account_key: &str) -> Option<ProviderQuota> {
 }
 
 fn scan_codex_rollout_quota(roots: &[PathBuf], account_key: &str) -> Option<ProviderQuota> {
+    let auth_plan = extract_codex_auth_plan(roots);
     let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     for root in roots {
         let sessions = root.join("sessions");
@@ -861,7 +1066,7 @@ fn scan_codex_rollout_quota(roots: &[PathBuf], account_key: &str) -> Option<Prov
     candidates.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
 
     for (_, path) in candidates.into_iter().take(10) {
-        if let Some((windows, fetched_at)) = extract_latest_codex_rate_limits(&path) {
+        if let Some((windows, fetched_at, rollout_plan)) = extract_latest_codex_rate_limits(&path) {
             return Some(ProviderQuota {
                 provider: "openai".to_owned(),
                 tool: "codex".to_owned(),
@@ -869,7 +1074,7 @@ fn scan_codex_rollout_quota(roots: &[PathBuf], account_key: &str) -> Option<Prov
                 available: true,
                 reason: None,
                 source: Some("rollout".to_owned()),
-                plan_type: None,
+                plan_type: rollout_plan.or(auth_plan),
                 credits_balance: None,
                 account_key: account_key.to_owned(),
                 fetched_at: Some(fetched_at),
@@ -908,7 +1113,9 @@ fn collect_jsonl_files(dir: &Path, depth: u8, out: &mut Vec<(std::time::SystemTi
     }
 }
 
-fn extract_latest_codex_rate_limits(path: &Path) -> Option<(Vec<QuotaWindow>, String)> {
+fn extract_latest_codex_rate_limits(
+    path: &Path,
+) -> Option<(Vec<QuotaWindow>, String, Option<String>)> {
     const TAIL_BYTES: u64 = 256 * 1024;
     let mut file = File::open(path).ok()?;
     let start = file.metadata().ok()?.len().saturating_sub(TAIL_BYTES);
@@ -939,7 +1146,11 @@ fn extract_latest_codex_rate_limits(path: &Path) -> Option<(Vec<QuotaWindow>, St
             windows.push(w);
         }
         if let Some(ts) = parse_epoch_iso(val.get("timestamp")).filter(|_| !windows.is_empty()) {
-            return Some((windows, ts));
+            let plan = rl
+                .get("plan_type")
+                .and_then(Value::as_str)
+                .and_then(normalize_codex_plan);
+            return Some((windows, ts, plan));
         }
     }
     None
@@ -1199,28 +1410,57 @@ fn named_kimi_cache_path(data_dir: &Path, account_key: &str) -> PathBuf {
 }
 
 fn load_disk_cached_providers(data_dir: &Path) -> Vec<ProviderQuota> {
+    let app = AppSettings::load_from_dir(data_dir).unwrap_or_default();
     let mut out = Vec::new();
-    for filename in [
-        "codex-quota.json",
-        "kimi-quota.json",
-        "antigravity-quota.json",
-    ] {
-        let path = data_dir.join(filename);
-        if let Ok(text) = fs::read_to_string(&path) {
+    let mut seen = BTreeSet::new();
+    let mut push_file = |path: &Path| {
+        if let Ok(text) = fs::read_to_string(path) {
             if let Ok(mut quota) = serde_json::from_str::<ProviderQuota>(&text) {
-                if quota.available && !quota.windows.is_empty() {
+                if quota.available
+                    && !quota.windows.is_empty()
+                    && seen.insert((quota.provider.clone(), quota.account_key.clone()))
+                {
                     quota.reason = Some("stale".to_owned());
                     out.push(quota);
                 }
             }
         }
+    };
+    for filename in [
+        "codex-quota.json",
+        "kimi-quota.json",
+        "antigravity-quota.json",
+    ] {
+        push_file(&data_dir.join(filename));
     }
-    let app = AppSettings::load_from_dir(data_dir).unwrap_or_default();
+    if let Ok(entries) = fs::read_dir(data_dir) {
+        let mut extra: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+                    name.starts_with("antigravity-quota-")
+                        && Path::new(name)
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                })
+            })
+            .collect();
+        extra.sort();
+        for path in extra {
+            push_file(&path);
+        }
+    }
+    if app.enable_agy_cli_quota {
+        push_file(&data_dir.join("antigravity-cli-quota.json"));
+    }
     for key in app.kimi_quota_accounts.keys() {
         let account_key = format!("kimi:{key}");
         let path = named_kimi_cache_path(data_dir, &account_key);
         if let Some(quota) = read_cached_provider(&path, &account_key) {
-            out.push(quota);
+            if seen.insert((quota.provider.clone(), quota.account_key.clone())) {
+                out.push(quota);
+            }
         }
     }
     out
@@ -1429,6 +1669,7 @@ async fn build_quota_response(
     refresh: bool,
 ) -> Response {
     let remote_peers = state.remote_node.fetch_peer_quotas(refresh).await;
+    state.quota.store_remote_peers(&remote_peers);
     let configured_remote_names = state.remote_node.configured_peer_names();
     let svc = Arc::clone(&state.quota);
     let data_dir = state.usage.snapshot().data_dir;
@@ -1639,6 +1880,228 @@ fn provider_tool_and_label(provider: &str, account_key: &str) -> (&'static str, 
     }
 }
 
+fn push_device_label(
+    map: &mut BTreeMap<(String, String), Vec<String>>,
+    provider: &str,
+    account_key: &str,
+    label: &str,
+) {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let list = map
+        .entry((provider.to_owned(), account_key.to_owned()))
+        .or_default();
+    if !list.iter().any(|existing| existing == trimmed) {
+        if trimmed == "本机" {
+            list.insert(0, trimmed.to_owned());
+        } else {
+            list.push(trimmed.to_owned());
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn build_consumption_items(
+    cached_providers: &[ProviderQuota],
+    remote_peers: &[(String, Vec<ProviderQuota>)],
+    peer_summaries: &[crate::sync::Summary],
+    mut samples: Vec<QuotaSample>,
+    records: &[UsageEntry],
+    from_ms: i64,
+    to_ms: i64,
+    filter_provider: Option<&str>,
+    filter_account_key: Option<&str>,
+) -> Vec<QuotaConsumptionItem> {
+    let primary_openai = cached_providers
+        .iter()
+        .find(|p| p.provider == "openai" && p.account_key != "openai:default")
+        .map(|p| p.account_key.clone())
+        .or_else(|| {
+            remote_peers
+                .iter()
+                .flat_map(|(_, list)| list.iter())
+                .find(|p| p.provider == "openai" && p.account_key != "openai:default")
+                .map(|p| p.account_key.clone())
+        })
+        .or_else(|| {
+            samples
+                .iter()
+                .rev()
+                .find(|s| s.provider == "openai" && s.account_key != "openai:default")
+                .map(|s| s.account_key.clone())
+        });
+    let primary_antigravity = cached_providers
+        .iter()
+        .find(|p| {
+            p.provider == "antigravity"
+                && p.account_key != "antigravity:default"
+                && p.account_key != "antigravity:cli"
+        })
+        .map(|p| p.account_key.clone())
+        .or_else(|| {
+            remote_peers
+                .iter()
+                .flat_map(|(_, list)| list.iter())
+                .find(|p| {
+                    p.provider == "antigravity"
+                        && p.account_key != "antigravity:default"
+                        && p.account_key != "antigravity:cli"
+                })
+                .map(|p| p.account_key.clone())
+        })
+        .or_else(|| {
+            samples
+                .iter()
+                .rev()
+                .find(|s| {
+                    s.provider == "antigravity"
+                        && s.account_key != "antigravity:default"
+                        && s.account_key != "antigravity:cli"
+                })
+                .map(|s| s.account_key.clone())
+        });
+    let primary_kimi = cached_providers
+        .iter()
+        .find(|p| p.provider == "kimi" && p.account_key.starts_with("kimi:default:"))
+        .map(|p| p.account_key.clone())
+        .or_else(|| {
+            remote_peers
+                .iter()
+                .flat_map(|(_, list)| list.iter())
+                .find(|p| p.provider == "kimi" && p.account_key.starts_with("kimi:default:"))
+                .map(|p| p.account_key.clone())
+        })
+        .or_else(|| {
+            samples
+                .iter()
+                .rev()
+                .find(|s| s.provider == "kimi" && s.account_key.starts_with("kimi:default:"))
+                .map(|s| s.account_key.clone())
+        });
+
+    let canonical_key = |provider: &str, raw_key: &str| -> String {
+        if provider == "openai" && raw_key == "openai:default" {
+            if let Some(primary) = primary_openai.as_deref() {
+                return primary.to_owned();
+            }
+        }
+        if provider == "antigravity" && raw_key == "antigravity:default" {
+            if let Some(primary) = primary_antigravity.as_deref() {
+                return primary.to_owned();
+            }
+        }
+        if provider == "kimi" && (raw_key == "kimi:default" || raw_key.starts_with("kimi:default:"))
+        {
+            if let Some(primary) = primary_kimi.as_deref() {
+                return primary.to_owned();
+            }
+        }
+        raw_key.to_owned()
+    };
+
+    // Normalize legacy sample keys onto the primary canonical account key so historical
+    // `antigravity:default` / `kimi:default*` samples never duplicate or cross-contaminate
+    // secondary accounts (e.g. a separate Antigravity CLI account).
+    for sample in &mut samples {
+        let normalized = canonical_key(&sample.provider, &sample.account_key);
+        if normalized != sample.account_key {
+            sample.account_key = normalized;
+        }
+    }
+
+    let mut devices_by_account: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut identities: BTreeMap<(String, String, String), (String, String, bool)> =
+        BTreeMap::new();
+
+    for p in cached_providers {
+        let key = canonical_key(&p.provider, &p.account_key);
+        if p.available && !p.windows.is_empty() {
+            push_device_label(&mut devices_by_account, &p.provider, &key, "本机");
+        }
+        let attribution =
+            matches!(p.provider.as_str(), "openai" | "kimi" | "antigravity") && !is_named_kimi(p);
+        for w in &p.windows {
+            identities
+                .entry((p.provider.clone(), key.clone(), w.kind.clone()))
+                .or_insert_with(|| (p.tool.clone(), p.label.clone(), attribution));
+        }
+    }
+
+    for (dev, list) in remote_peers {
+        for p in list {
+            if p.available && !p.windows.is_empty() {
+                let key = canonical_key(&p.provider, &p.account_key);
+                push_device_label(&mut devices_by_account, &p.provider, &key, dev);
+            }
+        }
+    }
+    for summary in peer_summaries {
+        for p in summary.peer_provider_quotas() {
+            if p.available && !p.windows.is_empty() {
+                let key = canonical_key(&p.provider, &p.account_key);
+                push_device_label(&mut devices_by_account, &p.provider, &key, &summary.device);
+            }
+        }
+    }
+
+    for s in &samples {
+        let dev_label = match s.device.as_deref().map(str::trim) {
+            None | Some("" | "local") => "本机",
+            Some(other) => other,
+        };
+        push_device_label(
+            &mut devices_by_account,
+            &s.provider,
+            &s.account_key,
+            dev_label,
+        );
+        identities
+            .entry((s.provider.clone(), s.account_key.clone(), s.window.clone()))
+            .or_insert_with(|| {
+                let (tool, label) = provider_tool_and_label(&s.provider, &s.account_key);
+                let is_named = s.provider == "kimi"
+                    && s.account_key
+                        .strip_prefix("kimi:")
+                        .is_some_and(|rest| rest != "default" && !rest.starts_with("default:"));
+                let attribution =
+                    matches!(s.provider.as_str(), "openai" | "kimi" | "antigravity") && !is_named;
+                (tool.to_owned(), label, attribution)
+            });
+    }
+
+    let mut items: Vec<QuotaConsumptionItem> = Vec::new();
+    for ((provider, account_key, window), (tool, label, attribution_supported)) in identities {
+        if !filter_provider.is_none_or(|p| quota_path_matches(&provider, p)) {
+            continue;
+        }
+        if filter_account_key.is_some_and(|k| k != account_key) {
+            continue;
+        }
+        let mut item = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: &provider,
+                tool: &tool,
+                label: &label,
+                account_key: &account_key,
+                window: &window,
+                from_ms,
+                to_ms,
+                attribution_supported,
+            },
+            &samples,
+            records,
+        );
+        item.devices = devices_by_account
+            .get(&(provider, account_key))
+            .cloned()
+            .unwrap_or_default();
+        items.push(item);
+    }
+    items
+}
+
 /// Pure read-only interval quota consumption endpoint for Insights and Quota drilldowns.
 pub async fn quota_consumption_get(
     State(state): State<Arc<AppState>>,
@@ -1652,73 +2115,33 @@ pub async fn quota_consumption_get(
             .into_response();
     };
     let cached_providers = state.quota.read_cached_providers().await;
+    let remote_peers = if let Some(cached) = state.quota.cached_remote_peers() {
+        cached
+    } else if !state.remote_node.configured_peer_names().is_empty() {
+        let fetched = state.remote_node.fetch_peer_quotas(false).await;
+        state.quota.store_remote_peers(&fetched);
+        fetched
+    } else {
+        Vec::new()
+    };
     let svc = Arc::clone(&state.quota);
     let data_dir = state.usage.snapshot().data_dir;
     match tokio::task::spawn_blocking(move || {
         let samples = load_samples(&data_dir);
+        let peer_summaries = svc.synced_peer_summaries(&data_dir);
         let pricing = svc.usage.query().current_pricing().unwrap_or_default();
         let records = svc.load_usage_entries(from_ms, to_ms, &pricing);
-
-        let mut identities: BTreeMap<(String, String, String), (String, String, bool)> =
-            BTreeMap::new();
-        for p in &cached_providers {
-            let attribution = matches!(p.provider.as_str(), "openai" | "kimi" | "antigravity")
-                && !is_named_kimi(p);
-            for w in &p.windows {
-                identities.insert(
-                    (p.provider.clone(), p.account_key.clone(), w.kind.clone()),
-                    (p.tool.clone(), p.label.clone(), attribution),
-                );
-            }
-        }
-        for s in &samples {
-            identities
-                .entry((s.provider.clone(), s.account_key.clone(), s.window.clone()))
-                .or_insert_with(|| {
-                    let (tool, label) = provider_tool_and_label(&s.provider, &s.account_key);
-                    let is_named = s.provider == "kimi"
-                        && s.account_key
-                            .strip_prefix("kimi:")
-                            .is_some_and(|rest| rest != "default" && !rest.starts_with("default:"));
-                    let attribution =
-                        matches!(s.provider.as_str(), "openai" | "kimi" | "antigravity")
-                            && !is_named;
-                    (tool.to_owned(), label, attribution)
-                });
-        }
-
-        let mut items: Vec<QuotaConsumptionItem> = Vec::new();
-        for ((provider, account_key, window), (tool, label, attribution_supported)) in identities {
-            if !params
-                .provider
-                .as_deref()
-                .is_none_or(|p| quota_path_matches(&provider, p))
-            {
-                continue;
-            }
-            if params
-                .account_key
-                .as_deref()
-                .is_some_and(|k| k != account_key)
-            {
-                continue;
-            }
-            items.push(compute_quota_consumption(
-                &QuotaConsumptionQuery {
-                    provider: &provider,
-                    tool: &tool,
-                    label: &label,
-                    account_key: &account_key,
-                    window: &window,
-                    from_ms,
-                    to_ms,
-                    attribution_supported,
-                },
-                &samples,
-                &records,
-            ));
-        }
-
+        let items = build_consumption_items(
+            &cached_providers,
+            &remote_peers,
+            &peer_summaries,
+            samples,
+            &records,
+            from_ms,
+            to_ms,
+            params.provider.as_deref(),
+            params.account_key.as_deref(),
+        );
         json!({
             "from": from_ms,
             "to": to_ms,
@@ -2412,5 +2835,124 @@ mod tests {
             .is_none()
         );
         Ok(())
+    }
+
+    #[test]
+    fn consumption_deduplicates_legacy_antigravity_default_and_merges_peer_devices() {
+        let make_ag = |account_key: &str, label: &str, device: &str| ProviderQuota {
+            provider: "antigravity".into(),
+            tool: "antigravity".into(),
+            label: label.into(),
+            available: true,
+            reason: None,
+            source: Some("hub-rpc".into()),
+            plan_type: None,
+            credits_balance: None,
+            account_key: account_key.into(),
+            fetched_at: Some("2026-12-14T02:00:00Z".into()),
+            windows: vec![QuotaWindow {
+                kind: "session".into(),
+                label: "Gemini · 5 小时".into(),
+                used_percent: 20.0,
+                resets_at: Some("2026-12-14T06:00:00Z".into()),
+            }],
+            device: device.into(),
+            device_label: device.into(),
+        };
+
+        let local_ide = make_ag("antigravity:1111222233334444", "Antigravity", "local");
+        let local_cli = make_ag("antigravity:9999888877776666", "Antigravity CLI", "local");
+        let wsl_same = make_ag("antigravity:1111222233334444", "Antigravity", "wsl");
+
+        let from_ms = chrono::DateTime::parse_from_rfc3339("2026-12-14T00:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let to_ms = chrono::DateTime::parse_from_rfc3339("2026-12-14T03:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+
+        let samples = vec![
+            QuotaSample {
+                sampled_at: "2026-12-14T00:30:00Z".into(),
+                provider: "antigravity".into(),
+                account_key: "antigravity:default".into(),
+                window: "session".into(),
+                used_percent: 5.0,
+                resets_at: Some("2026-12-14T06:00:00Z".into()),
+                source: "auto".into(),
+                device: None,
+            },
+            QuotaSample {
+                sampled_at: "2026-12-14T01:30:00Z".into(),
+                provider: "antigravity".into(),
+                account_key: "antigravity:1111222233334444".into(),
+                window: "session".into(),
+                used_percent: 20.0,
+                resets_at: Some("2026-12-14T06:00:00Z".into()),
+                source: "auto".into(),
+                device: None,
+            },
+        ];
+
+        let items = build_consumption_items(
+            &[local_ide, local_cli],
+            &[("wsl".into(), vec![wsl_same])],
+            &[],
+            samples,
+            &[],
+            from_ms,
+            to_ms,
+            None,
+            None,
+        );
+
+        // Must have exactly 2 items (IDE + CLI), NEVER a 3rd duplicate `antigravity:default`.
+        assert_eq!(items.len(), 2);
+        let ide_item = items
+            .iter()
+            .find(|i| i.account_key == "antigravity:1111222233334444")
+            .expect("ide item");
+        assert_eq!(ide_item.delta_percent, Some(15.0));
+        assert_eq!(ide_item.devices, vec!["本机".to_owned(), "wsl".to_owned()]);
+
+        // Secondary CLI account must NOT inherit legacy `antigravity:default` samples.
+        let cli_item = items
+            .iter()
+            .find(|i| i.account_key == "antigravity:9999888877776666")
+            .expect("cli item");
+        assert_eq!(cli_item.status, "no_samples");
+        assert_eq!(cli_item.devices, vec!["本机".to_owned()]);
+    }
+
+    #[test]
+    fn extracts_codex_and_kimi_membership_tiers_and_unified_kimi_uid() {
+        assert_eq!(normalize_codex_plan("plus").as_deref(), Some("Plus"));
+        assert_eq!(normalize_codex_plan("prolite").as_deref(), Some("Pro 5x"));
+        assert_eq!(normalize_codex_plan("pro").as_deref(), Some("Pro 20x"));
+        assert_eq!(normalize_codex_plan("pro_20x").as_deref(), Some("Pro 20x"));
+        assert_eq!(
+            normalize_codex_plan("enterprise").as_deref(),
+            Some("Enterprise")
+        );
+
+        let payload = URL_SAFE_NO_PAD
+            .encode(r#"{"https://api.openai.com/auth":{"chatgpt_plan_type":"plus"}}"#);
+        let fake_jwt = format!("hdr.{payload}.sig");
+        assert_eq!(
+            extract_codex_plan_from_id_token(&fake_jwt).as_deref(),
+            Some("Plus")
+        );
+
+        assert_eq!(
+            kimi_me_url("https://api.kimi.com/coding/v1/usages"),
+            "https://api.kimi.com/coding/v1/me"
+        );
+        let me = parse_kimi_me_body(&json!({
+            "user_id": "cq8ge8mcp7f486k60lpg",
+            "user_level": 25,
+            "user_level_name": "Allegretto"
+        }));
+        assert_eq!(me.user_id.as_deref(), Some("cq8ge8mcp7f486k60lpg"));
+        assert_eq!(me.user_level_name.as_deref(), Some("Allegretto"));
     }
 }

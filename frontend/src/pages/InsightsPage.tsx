@@ -1054,6 +1054,7 @@ export function InsightsPage({
                 tool: string;
                 label: string;
                 accountKey: string;
+                devices: string[];
                 windows: QuotaConsumptionItem[];
                 maxDelta: number;
                 hasActivity: boolean;
@@ -1068,11 +1069,18 @@ export function InsightsPage({
                   tool: item.tool,
                   label: item.label,
                   accountKey: item.accountKey,
+                  devices: [],
                   windows: [],
                   maxDelta: -1,
                   hasActivity: false,
                 };
                 groupMap.set(gKey, grp);
+              }
+              for (const dev of item.devices ?? []) {
+                if (dev && !grp.devices.includes(dev)) {
+                  if (dev === "本机") grp.devices.unshift(dev);
+                  else grp.devices.push(dev);
+                }
               }
               grp.windows.push(item);
               const d = item.deltaPercent ?? -1;
@@ -1142,9 +1150,22 @@ export function InsightsPage({
                             {grp.label}
                           </span>
                         </span>
-                        <span className="shrink-0 text-[10px] text-muted-foreground">
-                          {grp.windows.length} 个窗口
-                        </span>
+                        {grp.devices.length > 1 ? (
+                          <span
+                            title={`已识别为同一官方账号，共享于：${grp.devices.join("、")}`}
+                            className="shrink-0 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary"
+                          >
+                            同账号 · {grp.devices.join(" / ")}
+                          </span>
+                        ) : grp.devices.length === 1 ? (
+                          <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            {grp.devices[0]}
+                          </span>
+                        ) : (
+                          <span className="shrink-0 text-[10px] text-muted-foreground">
+                            {grp.windows.length} 个窗口
+                          </span>
+                        )}
                       </div>
 
                       <div className="space-y-2.5">

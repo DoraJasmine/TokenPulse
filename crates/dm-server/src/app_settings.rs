@@ -249,6 +249,7 @@ pub struct AppSettings {
     pub kimi_api_key: String,
     pub kimi_quota_accounts: BTreeMap<String, KimiQuotaAccount>,
     pub codex_quota_oauth: bool,
+    pub enable_agy_cli_quota: bool,
     pub sync: SyncSettings,
     pub ccswitch: CcSwitchSettings,
 }
@@ -268,6 +269,7 @@ impl Default for AppSettings {
             kimi_api_key: String::new(),
             kimi_quota_accounts: BTreeMap::new(),
             codex_quota_oauth: false,
+            enable_agy_cli_quota: false,
             sync: SyncSettings::default(),
             ccswitch: CcSwitchSettings::default(),
         }
@@ -290,6 +292,7 @@ pub struct AppSettingsPatch {
     pub kimi_quota_account: Option<KimiQuotaAccountPatch>,
     pub remove_kimi_quota_account: Option<String>,
     pub codex_quota_oauth: Option<bool>,
+    pub enable_agy_cli_quota: Option<bool>,
 }
 
 impl AppSettingsPatch {
@@ -403,6 +406,9 @@ impl AppSettings {
         if let Some(oauth) = patch.codex_quota_oauth {
             self.codex_quota_oauth = oauth;
         }
+        if let Some(agy_cli) = patch.enable_agy_cli_quota {
+            self.enable_agy_cli_quota = agy_cli;
+        }
         *self = self.sanitized();
     }
 
@@ -500,6 +506,7 @@ impl AppSettings {
                 })
                 .collect(),
             codex_quota_oauth: self.codex_quota_oauth,
+            enable_agy_cli_quota: self.enable_agy_cli_quota,
             sync,
             ccswitch: CcSwitchSettings {
                 enabled: self.ccswitch.enabled,
@@ -531,6 +538,7 @@ impl AppSettings {
                 "hasApiKey": !account.api_key.is_empty(),
             })).collect::<Vec<_>>(),
             "codexQuotaOauth": self.codex_quota_oauth,
+            "enableAgyCliQuota": self.enable_agy_cli_quota,
             "sync": {
                 "enabled": self.sync.enabled,
                 "backend": self.sync.backend,

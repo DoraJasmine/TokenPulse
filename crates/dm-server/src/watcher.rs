@@ -155,6 +155,7 @@ fn run_watcher_loop(
     shutdown: &CancellationToken,
 ) {
     let (raw_tx, raw_rx) = mpsc::channel::<RawEvent>();
+    #[allow(clippy::zero_sized_map_values)]
     let mut active = BTreeMap::<(Tool, PathBuf), platform::DirWatch>::new();
     let mut invalidated = BTreeSet::<(Tool, PathBuf)>::new();
     let mut pending_paths = BTreeMap::<Tool, BTreeSet<PathBuf>>::new();

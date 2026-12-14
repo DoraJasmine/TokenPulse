@@ -1,12 +1,14 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::{
     ProviderQuota, QuotaWindow, parse_epoch_iso, pick_f64, read_cached_provider,
@@ -14,6 +16,12 @@ use super::{
 };
 
 const SERVICE: &str = "exa.language_server_pb.LanguageServerService";
+const AGY_CLI_COOLDOWN: Duration = Duration::from_secs(15 * 60);
+const AGY_CLI_FORCE_COOLDOWN: Duration = Duration::from_secs(60);
+const AGY_CLI_FRESH_TTL_SECS: i64 = 20 * 60;
+const AGY_CLI_TIMEOUT: Duration = Duration::from_secs(18);
+const AGY_CLI_ACCOUNT_KEY: &str = "antigravity:cli";
+const AGY_CLI_CACHE_FILE: &str = "antigravity-cli-quota.json";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,7 +40,16 @@ struct HubCandidate {
     https_port: u16,
     csrf_token: String,
     alive: bool,
+    is_cli: bool,
     modified: SystemTime,
+}
+
+#[derive(Debug, Clone)]
+struct HubProbeResult {
+    windows: Vec<QuotaWindow>,
+    plan: Option<String>,
+    account_key: Option<String>,
+    is_cli: bool,
 }
 
 #[cfg(windows)]
@@ -124,6 +141,11 @@ fn hubs(roots: &[PathBuf]) -> Vec<HubCandidate> {
 
     let mut result = Vec::new();
     for folder in folders {
+        let is_cli = folder.components().any(|c| {
+            c.as_os_str()
+                .to_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("antigravity-cli"))
+        });
         let Ok(files) = fs::read_dir(folder) else {
             continue;
         };
@@ -171,12 +193,13 @@ fn hubs(roots: &[PathBuf]) -> Vec<HubCandidate> {
                 https_port: hub.https_port,
                 csrf_token: hub.csrf_token,
                 alive: is_pid_alive(pid),
+                is_cli,
                 modified,
             });
         }
     }
 
-    // Prefer live hub processes first, newest modified first.
+    // Prefer live hub processes first, IDE hubs before CLI hubs, newest modified first.
     // On Windows, dead ports incur a ~2s TCP SYN retry delay, so never waste time probing
     // stale dead hub files once we know whether any hub PID is alive.
     let any_alive = result.iter().any(|h| h.alive);
@@ -186,10 +209,11 @@ fn hubs(roots: &[PathBuf]) -> Vec<HubCandidate> {
     result.sort_by(|a, b| {
         b.alive
             .cmp(&a.alive)
+            .then_with(|| a.is_cli.cmp(&b.is_cli))
             .then_with(|| b.modified.cmp(&a.modified))
     });
     if any_alive {
-        result.truncate(8);
+        result.truncate(10);
     } else {
         result.truncate(2);
     }
@@ -217,109 +241,418 @@ async fn local_call(
         .ok()
 }
 
-pub(super) async fn fetch(data_dir: &Path, roots: Vec<PathBuf>) -> ProviderQuota {
-    let cache_path = data_dir.join("antigravity-quota.json");
-    let mut quota = ProviderQuota {
+fn agy_cli_gate() -> &'static AsyncMutex<Option<Instant>> {
+    static GATE: OnceLock<AsyncMutex<Option<Instant>>> = OnceLock::new();
+    GATE.get_or_init(|| AsyncMutex::new(None))
+}
+
+fn default_unavailable_quota(reason: &str, source: &str, account_key: &str) -> ProviderQuota {
+    ProviderQuota {
         provider: "antigravity".to_owned(),
         tool: "antigravity".to_owned(),
         label: "Antigravity".to_owned(),
         available: false,
-        reason: Some("hub_not_running".to_owned()),
-        source: Some("hub-rpc".to_owned()),
+        reason: Some(reason.to_owned()),
+        source: Some(source.to_owned()),
         plan_type: None,
         credits_balance: None,
-        account_key: "antigravity:default".to_owned(),
+        account_key: account_key.to_owned(),
         fetched_at: None,
         windows: Vec::new(),
         device: "local".to_owned(),
         device_label: "本机".to_owned(),
-    };
-    let hubs = tokio::task::spawn_blocking(move || hubs(&roots))
-        .await
-        .unwrap_or_default();
-    if hubs.is_empty() {
-        return read_cached_provider(&cache_path, &quota.account_key).unwrap_or(quota);
-    }
-    // The hub uses a local self-signed certificate. Never use this client for external URLs.
-    let Ok(client) = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .danger_accept_invalid_certs(true)
-        .connect_timeout(Duration::from_millis(800))
-        .timeout(Duration::from_secs(3))
-        .build()
-    else {
-        return read_cached_provider(&cache_path, &quota.account_key).unwrap_or(quota);
-    };
-    let result = tokio::time::timeout(Duration::from_secs(6), async {
-        for hub in hubs {
-            for (scheme, port) in [("http", hub.http_port), ("https", hub.https_port)] {
-                if port == 0 {
-                    continue;
-                }
-                let address = format!("{scheme}://127.0.0.1:{port}");
-                let (summary, status) = tokio::join!(
-                    local_call(
-                        &client,
-                        &address,
-                        &hub.csrf_token,
-                        "RetrieveUserQuotaSummary"
-                    ),
-                    local_call(&client, &address, &hub.csrf_token, "GetUserStatus"),
-                );
-                let windows = summary
-                    .iter()
-                    .chain(status.iter())
-                    .map(parse_windows)
-                    .find(|w| !w.is_empty());
-                if let Some(windows) = windows {
-                    let plan = status
-                        .as_ref()
-                        .and_then(|value| {
-                            value.pointer("/userStatus/userTier/name").or_else(|| {
-                                value.pointer("/userStatus/planStatus/planInfo/planName")
-                            })
-                        })
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    let account_key = status
-                        .as_ref()
-                        .and_then(|value| value.pointer("/userStatus/email"))
-                        .and_then(Value::as_str)
-                        .map(|s| s.trim().to_ascii_lowercase())
-                        .filter(|s| !s.is_empty())
-                        .map(|email| {
-                            let digest = hex::encode(Sha256::digest(email.as_bytes()));
-                            format!("antigravity:{}", &digest[..16])
-                        });
-                    return Some((windows, plan, account_key));
-                }
-            }
-        }
-        None
-    })
-    .await
-    .ok()
-    .flatten();
-    if let Some((windows, plan, account_key)) = result {
-        if let Some(key) = account_key {
-            quota.account_key = key;
-        }
-        quota.windows = windows;
-        quota.available = true;
-        quota.reason = None;
-        quota.plan_type = plan;
-        quota.fetched_at = Some(Utc::now().to_rfc3339());
-        write_cached_provider(&cache_path, &quota);
-        quota
-    } else {
-        quota.reason = Some("hub_quota_unavailable".to_owned());
-        read_cached_provider(&cache_path, &quota.account_key).unwrap_or(quota)
     }
 }
 
+async fn probe_single_hub(client: &reqwest::Client, hub: &HubCandidate) -> Option<HubProbeResult> {
+    for (scheme, port) in [("http", hub.http_port), ("https", hub.https_port)] {
+        if port == 0 {
+            continue;
+        }
+        let address = format!("{scheme}://127.0.0.1:{port}");
+        let (summary, status) = tokio::join!(
+            local_call(
+                client,
+                &address,
+                &hub.csrf_token,
+                "RetrieveUserQuotaSummary"
+            ),
+            local_call(client, &address, &hub.csrf_token, "GetUserStatus"),
+        );
+        let windows = summary
+            .iter()
+            .chain(status.iter())
+            .map(parse_windows)
+            .find(|w| !w.is_empty());
+        if let Some(windows) = windows {
+            let plan = status.as_ref().and_then(extract_antigravity_plan);
+            let account_key = status
+                .as_ref()
+                .and_then(|value| value.pointer("/userStatus/email"))
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .map(|email| {
+                    let digest = hex::encode(Sha256::digest(email.as_bytes()));
+                    format!("antigravity:{}", &digest[..16])
+                });
+            return Some(HubProbeResult {
+                windows,
+                plan,
+                account_key,
+                is_cli: hub.is_cli,
+            });
+        }
+    }
+    None
+}
+
+/// Deduplicate probed hubs by account identity.
+///
+/// - If IDE and `agy` CLI hubs share the same email hash, keep only the IDE hub.
+/// - If IDE and `agy` CLI hubs are logged into different accounts, return both independently.
+fn dedup_hub_probes(probes: Vec<HubProbeResult>) -> Vec<HubProbeResult> {
+    let has_identified = probes.iter().any(|p| p.account_key.is_some());
+    let mut by_key: BTreeMap<String, HubProbeResult> = BTreeMap::new();
+    for probe in probes {
+        if has_identified && probe.account_key.is_none() {
+            continue;
+        }
+        let key = probe
+            .account_key
+            .clone()
+            .unwrap_or_else(|| "antigravity:default".to_owned());
+        match by_key.get(&key) {
+            Some(existing) if !existing.is_cli || probe.is_cli => {}
+            _ => {
+                by_key.insert(key, probe);
+            }
+        }
+    }
+    let mut out: Vec<HubProbeResult> = by_key.into_values().collect();
+    out.sort_by(|a, b| {
+        a.is_cli
+            .cmp(&b.is_cli)
+            .then_with(|| a.account_key.cmp(&b.account_key))
+    });
+    out
+}
+
+fn build_provider_from_probe(
+    probe: HubProbeResult,
+    ide_index: usize,
+    cli_index: usize,
+) -> (ProviderQuota, String) {
+    let account_key = probe
+        .account_key
+        .unwrap_or_else(|| "antigravity:default".to_owned());
+    let suffix: String = account_key
+        .strip_prefix("antigravity:")
+        .unwrap_or("default")
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(24)
+        .collect();
+    let (label, source, cache_file) = if probe.is_cli {
+        let label = if cli_index == 0 {
+            "Antigravity CLI".to_owned()
+        } else {
+            format!("Antigravity CLI · 账号 {}", cli_index + 1)
+        };
+        (
+            label,
+            "cli-hub-rpc",
+            format!("antigravity-quota-cli-{suffix}.json"),
+        )
+    } else if ide_index == 0 {
+        (
+            "Antigravity".to_owned(),
+            "hub-rpc",
+            "antigravity-quota.json".to_owned(),
+        )
+    } else {
+        (
+            format!("Antigravity · 账号 {}", ide_index + 1),
+            "hub-rpc",
+            format!("antigravity-quota-{suffix}.json"),
+        )
+    };
+    let quota = ProviderQuota {
+        provider: "antigravity".to_owned(),
+        tool: "antigravity".to_owned(),
+        label,
+        available: true,
+        reason: None,
+        source: Some(source.to_owned()),
+        plan_type: probe.plan,
+        credits_balance: None,
+        account_key,
+        fetched_at: Some(Utc::now().to_rfc3339()),
+        windows: probe.windows,
+        device: "local".to_owned(),
+        device_label: "本机".to_owned(),
+    };
+    (quota, cache_file)
+}
+
+fn read_recent_agy_cli_cache(cache_path: &Path) -> Option<ProviderQuota> {
+    let text = fs::read_to_string(cache_path).ok()?;
+    let mut quota: ProviderQuota = serde_json::from_str(&text).ok()?;
+    if !quota.available || quota.windows.is_empty() {
+        return None;
+    }
+    let is_fresh = quota
+        .fetched_at
+        .as_deref()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .is_some_and(|dt| {
+            Utc::now()
+                .signed_duration_since(dt.with_timezone(&Utc))
+                .num_seconds()
+                < AGY_CLI_FRESH_TTL_SECS
+        });
+    quota.reason = if is_fresh {
+        None
+    } else {
+        Some("stale".to_owned())
+    };
+    Some(quota)
+}
+
+fn agy_binary_candidates() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        vec![
+            PathBuf::from("agy.cmd"),
+            PathBuf::from("agy.exe"),
+            PathBuf::from("agy"),
+        ]
+    }
+    #[cfg(not(windows))]
+    {
+        let mut out = vec![PathBuf::from("agy")];
+        if let Some(home) = dirs::home_dir() {
+            let local_bin = home.join(".local").join("bin").join("agy");
+            if local_bin.is_file() {
+                out.push(local_bin);
+            }
+        }
+        let usr_local = PathBuf::from("/usr/local/bin/agy");
+        if usr_local.is_file() {
+            out.push(usr_local);
+        }
+        out
+    }
+}
+
+async fn run_agy_usage_command() -> Option<String> {
+    for bin in agy_binary_candidates() {
+        let mut cmd = tokio::process::Command::new(&bin);
+        cmd.args(["usage", "--json"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let Ok(output_result) = tokio::time::timeout(AGY_CLI_TIMEOUT, cmd.output()).await else {
+            return None;
+        };
+        match output_result {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                if !text.trim().is_empty() {
+                    return Some(text);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) | Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn parse_agy_cli_usage_json(stdout: &str) -> Vec<QuotaWindow> {
+    let trimmed = stdout.trim();
+    let json_slice = trimmed.find('{').map_or(trimmed, |idx| &trimmed[idx..]);
+    let Ok(root) = serde_json::from_str::<Value>(json_slice) else {
+        return Vec::new();
+    };
+    if let Some(status) = root.get("status").and_then(Value::as_str) {
+        if !status.eq_ignore_ascii_case("SUCCESS") {
+            return Vec::new();
+        }
+    }
+    parse_windows(&root)
+}
+
+async fn fetch_via_agy_cli(data_dir: &Path, force: bool) -> Option<ProviderQuota> {
+    let cache_path = data_dir.join(AGY_CLI_CACHE_FILE);
+    let mut gate = agy_cli_gate().lock().await;
+    let min_interval = if force {
+        AGY_CLI_FORCE_COOLDOWN
+    } else {
+        AGY_CLI_COOLDOWN
+    };
+    if gate.is_some_and(|last| last.elapsed() < min_interval) {
+        return read_recent_agy_cli_cache(&cache_path);
+    }
+    *gate = Some(Instant::now());
+    let stdout = run_agy_usage_command().await;
+    drop(gate);
+
+    if let Some(raw) = stdout {
+        let windows = parse_agy_cli_usage_json(&raw);
+        if !windows.is_empty() {
+            let quota = ProviderQuota {
+                provider: "antigravity".to_owned(),
+                tool: "antigravity".to_owned(),
+                label: "Antigravity (agy CLI)".to_owned(),
+                available: true,
+                reason: None,
+                source: Some("agy-cli".to_owned()),
+                plan_type: None,
+                credits_balance: None,
+                account_key: AGY_CLI_ACCOUNT_KEY.to_owned(),
+                fetched_at: Some(Utc::now().to_rfc3339()),
+                windows,
+                device: "local".to_owned(),
+                device_label: "本机".to_owned(),
+            };
+            write_cached_provider(&cache_path, &quota);
+            return Some(quota);
+        }
+    }
+    read_cached_provider(&cache_path, AGY_CLI_ACCOUNT_KEY)
+}
+
+pub(super) async fn fetch_all(
+    data_dir: &Path,
+    roots: Vec<PathBuf>,
+    enable_agy_cli: bool,
+    force: bool,
+) -> Vec<ProviderQuota> {
+    let primary_cache_path = data_dir.join("antigravity-quota.json");
+    let hubs = tokio::task::spawn_blocking(move || hubs(&roots))
+        .await
+        .unwrap_or_default();
+
+    let mut probed = Vec::new();
+    if !hubs.is_empty() {
+        // The hub uses a local self-signed certificate. Never use this client for external URLs.
+        if let Ok(client) = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .danger_accept_invalid_certs(true)
+            .connect_timeout(Duration::from_millis(800))
+            .timeout(Duration::from_secs(3))
+            .build()
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(8), async {
+                let mut seen_ports = BTreeSet::new();
+                for hub in &hubs {
+                    if !seen_ports.insert((hub.http_port, hub.https_port)) {
+                        continue;
+                    }
+                    if let Some(res) = probe_single_hub(&client, hub).await {
+                        probed.push(res);
+                    }
+                }
+            })
+            .await;
+        }
+    }
+
+    let deduped = dedup_hub_probes(probed);
+    if !deduped.is_empty() {
+        let mut ide_index = 0_usize;
+        let mut cli_index = 0_usize;
+        let mut out = Vec::with_capacity(deduped.len());
+        for probe in deduped {
+            let is_cli = probe.is_cli;
+            let (quota, cache_file) = build_provider_from_probe(probe, ide_index, cli_index);
+            if is_cli {
+                cli_index += 1;
+            } else {
+                ide_index += 1;
+            }
+            write_cached_provider(&data_dir.join(cache_file), &quota);
+            out.push(quota);
+        }
+        return out;
+    }
+
+    if enable_agy_cli {
+        if let Some(cli_quota) = fetch_via_agy_cli(data_dir, force).await {
+            return vec![cli_quota];
+        }
+    }
+
+    if let Some(cached) = read_cached_provider(&primary_cache_path, "antigravity:default") {
+        return vec![cached];
+    }
+
+    let (reason, source) = if enable_agy_cli {
+        ("agy_cli_unavailable", "agy-cli")
+    } else if hubs.is_empty() {
+        ("hub_not_running", "hub-rpc")
+    } else {
+        ("hub_quota_unavailable", "hub-rpc")
+    };
+    vec![default_unavailable_quota(
+        reason,
+        source,
+        "antigravity:default",
+    )]
+}
+
+fn extract_antigravity_plan(status: &Value) -> Option<String> {
+    let tier_id = status
+        .pointer("/userStatus/userTier/id")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let name = status
+        .pointer("/userStatus/userTier/name")
+        .or_else(|| status.pointer("/userStatus/planStatus/planInfo/planName"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let lower_name = name.as_deref().unwrap_or_default().to_ascii_lowercase();
+    if tier_id == "g1-ultra-lite-tier"
+        || tier_id.contains("ultra-lite")
+        || tier_id.contains("ultra_lite")
+        || tier_id.contains("ultra-5x")
+        || tier_id.contains("ultra_5x")
+    {
+        return Some(if lower_name.contains("5x") {
+            name.unwrap_or_else(|| "Google AI Ultra 5x".to_owned())
+        } else {
+            "Google AI Ultra 5x".to_owned()
+        });
+    }
+    if tier_id == "g1-ultra-tier" || tier_id.contains("ultra-20x") || tier_id.contains("ultra_20x")
+    {
+        return Some(if lower_name.contains("20x") || lower_name.contains("5x") {
+            name.unwrap_or_else(|| "Google AI Ultra 20x".to_owned())
+        } else {
+            "Google AI Ultra 20x".to_owned()
+        });
+    }
+    name
+}
+
 fn classify_bucket(bucket: &Value, group_name: &str) -> (String, String) {
-    let id = bucket["bucketId"].as_str().unwrap_or_default().trim();
+    let id = bucket["bucketId"]
+        .as_str()
+        .or_else(|| bucket["id"].as_str())
+        .unwrap_or_default()
+        .trim();
     let lower_id = id.to_ascii_lowercase();
     let mut window = bucket["window"]
         .as_str()
@@ -391,6 +724,8 @@ fn parse_windows(root: &Value) -> Vec<QuotaWindow> {
     let mut windows = Vec::new();
     if let Some(groups) = root
         .pointer("/response/groups")
+        .or_else(|| root.pointer("/command/data/groups"))
+        .or_else(|| root.pointer("/data/groups"))
         .or_else(|| root.get("groups"))
         .and_then(Value::as_array)
     {
@@ -436,12 +771,12 @@ fn parse_windows(root: &Value) -> Vec<QuotaWindow> {
 }
 
 fn parse_window(value: &Value, kind: String, label: String) -> Option<QuotaWindow> {
-    let remaining = pick_f64(value, &["remainingFraction"])?;
+    let remaining = pick_f64(value, &["remainingFraction", "remaining_fraction"])?;
     Some(QuotaWindow {
         kind,
         label,
         used_percent: (1.0 - remaining.clamp(0.0, 1.0)) * 100.0,
-        resets_at: parse_epoch_iso(value.get("resetTime")),
+        resets_at: parse_epoch_iso(value.get("resetTime").or_else(|| value.get("reset_time"))),
     })
 }
 
@@ -482,5 +817,138 @@ mod tests {
         assert_eq!(windows[2].label, "Claude · 5 小时");
         assert_eq!(windows[3].kind, "bucket:argon-weekly");
         assert_eq!(windows[3].label, "Argon · 每周");
+    }
+
+    #[test]
+    fn parses_agy_cli_usage_json_buckets() {
+        let raw = r#"{
+            "status": "SUCCESS",
+            "command": {
+                "data": {
+                    "groups": [
+                        {
+                            "buckets": [
+                                { "id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.6697, "reset_time": "2026-12-18T12:19:26Z" },
+                                { "id": "gemini-5h", "window": "5h", "remaining_fraction": 0.9315, "reset_time": "2026-12-14T06:07:53Z" }
+                            ]
+                        },
+                        {
+                            "buckets": [
+                                { "id": "3p-weekly", "window": "weekly", "remaining_fraction": 1 },
+                                { "id": "3p-5h", "window": "5h", "remaining_fraction": 0.5 }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+        let windows = parse_agy_cli_usage_json(raw);
+        assert_eq!(windows.len(), 4);
+        assert_eq!(windows[0].kind, "weekly");
+        assert!((windows[0].used_percent - 33.03).abs() < 0.05);
+        assert_eq!(windows[1].kind, "session");
+        assert!((windows[1].used_percent - 6.85).abs() < 0.05);
+        assert_eq!(windows[2].kind, "bucket:3p-weekly");
+        assert_eq!(windows[3].kind, "bucket:3p-5h");
+        assert!((windows[3].used_percent - 50.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn dedup_hub_probes_merges_same_account_and_splits_different_accounts() {
+        let win = |pct: f64| {
+            vec![QuotaWindow {
+                kind: "session".into(),
+                label: "Gemini · 5 小时".into(),
+                used_percent: pct,
+                resets_at: None,
+            }]
+        };
+        // Same email hash across IDE + CLI -> collapses to IDE only.
+        let same = dedup_hub_probes(vec![
+            HubProbeResult {
+                windows: win(12.0),
+                plan: Some("Pro".into()),
+                account_key: Some("antigravity:aaaa1111aaaa1111".into()),
+                is_cli: true,
+            },
+            HubProbeResult {
+                windows: win(12.5),
+                plan: Some("Pro".into()),
+                account_key: Some("antigravity:aaaa1111aaaa1111".into()),
+                is_cli: false,
+            },
+        ]);
+        assert_eq!(same.len(), 1);
+        assert!(!same[0].is_cli);
+        assert!((same[0].windows[0].used_percent - 12.5).abs() < 0.01);
+
+        // Different email hashes across IDE + CLI -> keeps both cards independently.
+        let diff = dedup_hub_probes(vec![
+            HubProbeResult {
+                windows: win(40.0),
+                plan: None,
+                account_key: Some("antigravity:bbbb2222bbbb2222".into()),
+                is_cli: true,
+            },
+            HubProbeResult {
+                windows: win(10.0),
+                plan: Some("Pro".into()),
+                account_key: Some("antigravity:aaaa1111aaaa1111".into()),
+                is_cli: false,
+            },
+        ]);
+        assert_eq!(diff.len(), 2);
+        assert!(!diff[0].is_cli);
+        assert_eq!(
+            diff[0].account_key.as_deref(),
+            Some("antigravity:aaaa1111aaaa1111")
+        );
+        assert!(diff[1].is_cli);
+        assert_eq!(
+            diff[1].account_key.as_deref(),
+            Some("antigravity:bbbb2222bbbb2222")
+        );
+    }
+
+    #[test]
+    fn distinguishes_antigravity_ultra_5x_and_20x_by_user_tier_id() {
+        let ultra_5x = json!({
+            "userStatus": {
+                "userTier": {
+                    "id": "g1-ultra-lite-tier",
+                    "name": "Google AI Ultra"
+                }
+            }
+        });
+        assert_eq!(
+            extract_antigravity_plan(&ultra_5x).as_deref(),
+            Some("Google AI Ultra 5x")
+        );
+
+        let ultra_20x = json!({
+            "userStatus": {
+                "userTier": {
+                    "id": "g1-ultra-tier",
+                    "name": "Google AI Ultra"
+                }
+            }
+        });
+        assert_eq!(
+            extract_antigravity_plan(&ultra_20x).as_deref(),
+            Some("Google AI Ultra 20x")
+        );
+
+        let pro_trial = json!({
+            "userStatus": {
+                "userTier": {
+                    "id": "g1-pro-tier",
+                    "name": "Google AI Pro · Trial"
+                }
+            }
+        });
+        assert_eq!(
+            extract_antigravity_plan(&pro_trial).as_deref(),
+            Some("Google AI Pro · Trial")
+        );
     }
 }

@@ -59,10 +59,29 @@ fn extract_jwt_exp(token: &str) -> Option<f64> {
     seconds(&claims["exp"]).filter(|v| *v > 0.0)
 }
 
+fn expanded_kimi_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = roots.to_vec();
+    for root in roots {
+        if root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(".kimi-code"))
+        {
+            if let Some(parent) = root.parent() {
+                let sibling = parent.join(".kimi");
+                if !out.iter().any(|existing| existing == &sibling) {
+                    out.push(sibling);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Best-effort read of `user_id`/`sub` from any existing `kimi-code.json` (even if expired)
 /// so cached quota snapshots and cross-device same-account matching keep a stable identity.
 pub(super) fn peek_jwt_user_id(roots: &[PathBuf]) -> Option<String> {
-    for root in roots {
+    for root in expanded_kimi_roots(roots) {
         let path = root.join("credentials").join("kimi-code.json");
         let Ok(bytes) = fs::read(&path) else {
             continue;
@@ -118,7 +137,7 @@ pub(super) async fn access_token(
     let _guard = refresh_lock().lock().await;
     let roots = roots.to_vec();
     let (root, path, credential, oauth_host, usage_url) = tokio::task::spawn_blocking(move || {
-        let (root, path, credential) = find_credentials(roots, force_refresh)?;
+        let (root, path, credential) = find_credentials(&roots, force_refresh)?;
         let (oauth_host, usage_url) = read_kimi_endpoints(&root);
         Ok::<_, &'static str>((root, path, credential, oauth_host, usage_url))
     })
@@ -150,11 +169,11 @@ enum Credential {
 }
 
 fn find_credentials(
-    roots: Vec<PathBuf>,
+    roots: &[PathBuf],
     force_refresh: bool,
 ) -> Result<(PathBuf, PathBuf, Credential), &'static str> {
     let mut reason = "no_credentials";
-    for root in roots {
+    for root in expanded_kimi_roots(roots) {
         let path = root.join("credentials").join("kimi-code.json");
         let Ok(bytes) = fs::read(&path) else {
             continue;

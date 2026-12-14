@@ -175,6 +175,8 @@ pub struct QuotaConsumptionItem {
     pub sample_coverage: &'static str,
     pub usage_tokens: Option<i64>,
     pub usage_cost_cny: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
 }
 
 /// Match sample/history `account_key` against a query `account_key`, seamlessly preserving
@@ -185,7 +187,12 @@ pub(crate) fn account_key_matches(provider: &str, sample_key: &str, query_key: &
     if sample_key == query_key {
         return true;
     }
+    if provider == "openai" && (sample_key == "openai:default" || query_key == "openai:default") {
+        return true;
+    }
     if provider == "antigravity"
+        && sample_key != "antigravity:cli"
+        && query_key != "antigravity:cli"
         && (sample_key == "antigravity:default" || query_key == "antigravity:default")
     {
         return true;
@@ -279,6 +286,7 @@ fn empty_consumption_item(
         sample_coverage,
         usage_tokens: usage.0,
         usage_cost_cny: usage.1,
+        devices: Vec::new(),
     }
 }
 
@@ -385,6 +393,7 @@ pub fn compute_quota_consumption(
         sample_coverage: if partial { "partial" } else { "full" },
         usage_tokens: usage.0,
         usage_cost_cny: usage.1,
+        devices: Vec::new(),
     }
 }
 
