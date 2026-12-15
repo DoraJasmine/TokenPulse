@@ -237,6 +237,13 @@ export interface SessionListItem {
   cacheHitRate: number;
   costCny: number;
   primaryModel: string | null;
+  parentSessionId?: string | null;
+  sessionOrigin?: string | null;
+  threadSource?: string | null;
+  hostLinked?: boolean;
+  hostOnly?: boolean;
+  hostSessionId?: string | null;
+  takeoverLinked?: boolean;
 }
 
 export interface SessionListResponse {
@@ -361,6 +368,7 @@ export interface SessionPreviewResponse {
   tool: string;
   sessionId: string;
   sourcePath: string | null;
+  sourceKind?: "native" | "desktop_host" | string | null;
   totalMessages?: number;
   startIndex?: number;
   hasMoreBefore?: boolean;

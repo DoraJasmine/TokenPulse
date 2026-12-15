@@ -97,6 +97,45 @@ function formatRelativeTime(ts?: number | null): string {
 }
 
 // Module-level session store so route switches render instantaneously without blank spinners.
+function sessionOriginLabel(origin?: string | null, threadSource?: string | null): string | null {
+  const src = (threadSource ?? "").toLowerCase();
+  if (src.includes("guardian")) return "复核子线程";
+  const org = (origin ?? "").toLowerCase();
+  if (org === "subagent") return "子代理";
+  if (org === "fork") return "分支会话";
+  if (org === "routine") return "定时任务";
+  return null;
+}
+
+interface ThreadedSessionEntry {
+  row: SessionListItem;
+  children: SessionListItem[];
+}
+
+function buildThreadedSessionEntries(list: SessionListItem[]): ThreadedSessionEntry[] {
+  const keyOf = (item: SessionListItem) => `${item.peerDevice ?? "local"}:${item.sessionId}`;
+  const present = new Set(list.map(keyOf));
+  const childrenByParent = new Map<string, SessionListItem[]>();
+  const roots: SessionListItem[] = [];
+
+  for (const row of list) {
+    const parentKey = row.parentSessionId
+      ? `${row.peerDevice ?? "local"}:${row.parentSessionId}`
+      : null;
+    if (parentKey && parentKey !== keyOf(row) && present.has(parentKey)) {
+      const bucket = childrenByParent.get(parentKey);
+      if (bucket) bucket.push(row);
+      else childrenByParent.set(parentKey, [row]);
+    } else {
+      roots.push(row);
+    }
+  }
+  return roots.map((row) => ({
+    row,
+    children: childrenByParent.get(keyOf(row)) ?? [],
+  }));
+}
+
 const sessionsPageStore: {
   remotePeers: string[];
   lastSig: string | null;
@@ -157,6 +196,7 @@ export function SessionsPage({
   const [refreshNonce, setRefreshNonce] = useState(0);
   const forceRefreshRef = useRef(false);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
+  const [expandedParents, setExpandedParents] = useState<Set<string>>(() => new Set());
   const [groupVisibleCounts, setGroupVisibleCounts] = useState<Record<string, number>>({});
 
   const cacheKey = `${filterSig}:${pageIndex}`;
@@ -678,7 +718,20 @@ export function SessionsPage({
     );
   }
 
-  const renderSessionListItem = (row: SessionListItem, indented = false) => {
+  const toggleParent = (key: string) => {
+    setExpandedParents((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const renderSessionListItem = (
+    row: SessionListItem,
+    indented = false,
+    opts?: { childSessions?: SessionListItem[]; isSubthread?: boolean },
+  ) => {
     const stamp = row.updatedAt ?? row.createdAt ?? 0;
     const isKimiWritable =
       !readOnly && !row.peerDevice && row.tool === "kimi-code" && (row.isLocal ?? true);
@@ -726,6 +779,34 @@ export function SessionsPage({
           ) : null}
           <dt className="text-muted-foreground">会话 ID</dt>
           <dd className="break-all font-mono text-[10px] text-foreground">{row.sessionId}</dd>
+          {row.parentSessionId ? (
+            <>
+              <dt className="text-muted-foreground">父会话 ID</dt>
+              <dd className="break-all font-mono text-[10px] text-foreground">
+                {row.parentSessionId}
+              </dd>
+            </>
+          ) : null}
+          {row.hostLinked || row.hostOnly || row.takeoverLinked ? (
+            <>
+              <dt className="text-muted-foreground">会话关联</dt>
+              <dd className="text-foreground">
+                {row.hostOnly
+                  ? "桌面宿主会话（暂无可关联用量）"
+                  : row.takeoverLinked
+                    ? "已关联桌面宿主 · 含跨工具接管"
+                    : "已关联桌面宿主元数据与正文"}
+              </dd>
+            </>
+          ) : null}
+          {row.hostSessionId && row.hostSessionId !== row.sessionId ? (
+            <>
+              <dt className="text-muted-foreground">宿主线程 ID</dt>
+              <dd className="break-all font-mono text-[10px] text-foreground">
+                {row.hostSessionId}
+              </dd>
+            </>
+          ) : null}
           {row.createdAt ? (
             <>
               <dt className="text-muted-foreground">创建时间</dt>
@@ -740,112 +821,160 @@ export function SessionsPage({
           ) : null}
           <dt className="text-muted-foreground">请求 / 费用</dt>
           <dd className="num text-foreground">
-            {fmtInt(row.requests)} 次请求 · {fmtMoney(row.costCny, currency, fxRate)}
+            {row.hostOnly
+              ? "暂无可关联用量"
+              : `${fmtInt(row.requests)} 次请求 · ${fmtMoney(row.costCny, currency, fxRate)}`}
           </dd>
-          <dt className="text-muted-foreground">Token 明细</dt>
-          <dd className="num text-foreground">
-            总计 {fmtTokensCompact(row.totalTokens)}（输入 {fmtTokensCompact(row.inputOther)} · 缓存读{" "}
-            {fmtTokensCompact(row.inputCacheRead)} · 输出 {fmtTokensCompact(row.output)} · 命中率{" "}
-            {cachePct}）
-          </dd>
+          {!row.hostOnly ? (
+            <>
+              <dt className="text-muted-foreground">Token 明细</dt>
+              <dd className="num text-foreground">
+                总计 {fmtTokensCompact(row.totalTokens)}（输入 {fmtTokensCompact(row.inputOther)} · 缓存读{" "}
+                {fmtTokensCompact(row.inputCacheRead)} · 输出 {fmtTokensCompact(row.output)} · 命中率{" "}
+                {cachePct}）
+              </dd>
+            </>
+          ) : null}
         </dl>
       </div>
     );
 
+    const rowKey = `${row.peerDevice ?? "local"}:${row.tool}:${row.sessionScope ?? ""}:${row.sessionId}`;
+    const childSessions = opts?.childSessions ?? [];
+    const isSubthread = opts?.isSubthread ?? false;
+    const parentExpanded =
+      childSessions.length > 0 && (debouncedSearch.trim().length > 0 || expandedParents.has(rowKey));
+    const originBadge = sessionOriginLabel(row.sessionOrigin, row.threadSource);
+
     return (
-      <li
-        key={`${row.peerDevice ?? "local"}:${row.tool}:${row.sessionScope ?? ""}:${row.sessionId}`}
-        className={`flex items-center justify-between gap-3 py-3 transition-colors hover:bg-secondary/45 ${
-          indented ? "pl-10 pr-4" : "px-4"
-        }`}
-      >
-        <HoverCard
-          className="min-w-0 flex-1"
-          widthClassName="w-[380px] max-w-[92vw]"
-          content={hoverDetail}
-          trigger={
-            <button
-              type="button"
-              onClick={() => openFullDetail(row)}
-              className="flex w-full min-w-0 flex-col gap-1 text-left"
-            >
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="inline-flex min-w-0 items-center gap-2">
-                  <ProviderMark tool={row.tool} label={row.toolLabel} size={15} />
-                  <span className="truncate text-sm font-medium text-foreground">
-                    {row.title || row.sessionId}
+      <li key={rowKey} className="list-none">
+        <div
+          className={`flex items-center justify-between gap-3 py-3 transition-colors hover:bg-secondary/45 ${
+            isSubthread
+              ? indented
+                ? "pl-16 pr-4"
+                : "pl-10 pr-4"
+              : indented
+                ? "pl-10 pr-4"
+                : "px-4"
+          }`}
+        >
+          <HoverCard
+            className="min-w-0 flex-1"
+            widthClassName="w-[380px] max-w-[92vw]"
+            content={hoverDetail}
+            trigger={
+              <button
+                type="button"
+                onClick={() => openFullDetail(row)}
+                className="flex w-full min-w-0 flex-col gap-1 text-left"
+              >
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <ProviderMark tool={row.tool} label={row.toolLabel} size={15} />
+                    <span className="truncate text-sm font-medium text-foreground">
+                      {row.title || row.sessionId}
+                    </span>
+                    {originBadge ? (
+                      <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                        {originBadge}
+                      </span>
+                    ) : null}
+                    {!indented ? (
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                          devLabel === "本机"
+                            ? "bg-secondary/80 text-muted-foreground"
+                            : devLabel.startsWith("WSL")
+                              ? "bg-primary/15 text-primary"
+                              : "bg-accent text-accent-foreground"
+                        }`}
+                      >
+                        {devLabel}
+                      </span>
+                    ) : null}
+                    {row.archived ? (
+                      <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                        已归档
+                      </span>
+                    ) : null}
                   </span>
-                  {!indented ? (
-                    <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                        devLabel === "本机"
-                          ? "bg-secondary/80 text-muted-foreground"
-                          : devLabel.startsWith("WSL")
-                            ? "bg-primary/15 text-primary"
-                            : "bg-accent text-accent-foreground"
-                      }`}
-                    >
-                      {devLabel}
+                  <div className="flex shrink-0 items-center gap-2.5 num">
+                    {row.hostOnly ? (
+                      <span className="rounded bg-secondary/60 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        暂无可关联用量
+                      </span>
+                    ) : row.totalTokens > 0 ? (
+                      <span className="rounded bg-secondary/80 px-1.5 py-0.5 text-[11px] text-foreground/85">
+                        {fmtTokensCompact(row.totalTokens)} tok
+                      </span>
+                    ) : null}
+                    <span className="text-[11px] text-muted-foreground">
+                      {stamp ? fmtShortTime(stamp) : "—"}
                     </span>
-                  ) : null}
-                  {row.archived ? (
-                    <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                      已归档
-                    </span>
-                  ) : null}
-                </span>
-                <div className="flex shrink-0 items-center gap-2.5 num">
-                  {row.totalTokens > 0 ? (
-                    <span className="rounded bg-secondary/80 px-1.5 py-0.5 text-[11px] text-foreground/85">
-                      {fmtTokensCompact(row.totalTokens)} tok
-                    </span>
-                  ) : null}
-                  <span className="text-[11px] text-muted-foreground">
-                    {stamp ? fmtShortTime(stamp) : "—"}
-                  </span>
+                  </div>
                 </div>
-              </div>
 
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-[23px] text-[11px] text-muted-foreground">
-                <span>{row.toolLabel}</span>
-                {!indented && row.workspaceName ? (
-                  <span className="truncate font-mono opacity-85">{row.workspaceName}</span>
-                ) : null}
-                {row.primaryModel ? (
-                  <span className="truncate opacity-75">· {row.primaryModel}</span>
-                ) : null}
-                {row.costCny > 0 ? (
-                  <span className="num opacity-75">· {fmtMoney(row.costCny, currency, fxRate)}</span>
-                ) : null}
-              </div>
-            </button>
-          }
-        />
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-[23px] text-[11px] text-muted-foreground">
+                  <span>{row.toolLabel}</span>
+                  {!indented && row.workspaceName ? (
+                    <span className="truncate font-mono opacity-85">{row.workspaceName}</span>
+                  ) : null}
+                  {row.primaryModel ? (
+                    <span className="truncate opacity-75">· {row.primaryModel}</span>
+                  ) : null}
+                  {row.costCny > 0 ? (
+                    <span className="num opacity-75">· {fmtMoney(row.costCny, currency, fxRate)}</span>
+                  ) : null}
+                </div>
+              </button>
+            }
+          />
 
-        {isKimiWritable ? (
-          <div className="flex shrink-0 items-center gap-1">
+          {childSessions.length > 0 ? (
             <button
               type="button"
-              disabled={kimiBusy}
-              onClick={() =>
-                setPendingKimi({ action: row.archived ? "unarchive" : "archive", item: row })
-              }
-              title={row.archived ? "取消归档" : "归档"}
-              className="rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
+              aria-expanded={parentExpanded}
+              onClick={() => toggleParent(rowKey)}
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             >
-              {row.archived ? "恢复" : "归档"}
+              {parentExpanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+              <span className="num">{fmtInt(childSessions.length)} 个子线程</span>
             </button>
-            <button
-              type="button"
-              disabled={kimiBusy}
-              onClick={() => setPendingKimi({ action: "delete", item: row })}
-              title="删除会话"
-              aria-label="删除会话"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-destructive/80 transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-45"
-            >
-              <IconTrash size={13} />
-            </button>
-          </div>
+          ) : null}
+
+          {isKimiWritable ? (
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                disabled={kimiBusy}
+                onClick={() =>
+                  setPendingKimi({ action: row.archived ? "unarchive" : "archive", item: row })
+                }
+                title={row.archived ? "取消归档" : "归档"}
+                className="rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
+              >
+                {row.archived ? "恢复" : "归档"}
+              </button>
+              <button
+                type="button"
+                disabled={kimiBusy}
+                onClick={() => setPendingKimi({ action: "delete", item: row })}
+                title="删除会话"
+                aria-label="删除会话"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-destructive/80 transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-45"
+              >
+                <IconTrash size={13} />
+              </button>
+            </div>
+          ) : null}
+        </div>
+        {parentExpanded ? (
+          <ul className="divide-y divide-border/40 border-t border-border/40 bg-secondary/10">
+            {childSessions.map((child) =>
+              renderSessionListItem(child, indented, { isSubthread: true }),
+            )}
+          </ul>
         ) : null}
       </li>
     );
@@ -1098,9 +1227,13 @@ export function SessionsPage({
 
                       {isOpen ? (
                         <ul className="divide-y divide-border/50 bg-secondary/15 pl-3">
-                          {group.sessions
+                          {buildThreadedSessionEntries(group.sessions)
                             .slice(0, groupVisibleCounts[group.key] ?? 50)
-                            .map((row) => renderSessionListItem(row, true))}
+                            .map((entry) =>
+                              renderSessionListItem(entry.row, true, {
+                                childSessions: entry.children,
+                              }),
+                            )}
                           {group.sessions.length > (groupVisibleCounts[group.key] ?? 50) ? (
                             <li className="px-4 py-2.5 text-center">
                               <button
@@ -1129,7 +1262,9 @@ export function SessionsPage({
               </ul>
             ) : (
               <ul className="divide-y divide-border/60">
-                {items.map((row) => renderSessionListItem(row, false))}
+                {buildThreadedSessionEntries(items).map((entry) =>
+                  renderSessionListItem(entry.row, false, { childSessions: entry.children }),
+                )}
               </ul>
             )}
           </div>

@@ -15,6 +15,7 @@ import {
   fmtTokensCompact,
 } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
+import { SegmentedTabs } from "./SegmentedControl";
 import { SafeMarkdown } from "./SafeMarkdown";
 import { IconChevronLeft, IconClose, IconSearch } from "./Icons";
 
@@ -233,6 +234,7 @@ export function SessionDetailView({
 
   const item = target.item;
   const totalCount = preview?.totalMessages ?? preview?.messageCount ?? messages.length;
+  const hasTranscript = Boolean(preview?.available && messages.length > 0);
   const canManageKimi =
     !readOnly && target.tool === "kimi-code" && Boolean(item) && (item?.isLocal ?? true) && Boolean(onKimiAction);
 
@@ -293,21 +295,38 @@ export function SessionDetailView({
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground num">
             <span className="font-mono">ID: {target.sessionId}</span>
             {item ? (
+              item.hostOnly ? (
+                <>
+                  <span>·</span>
+                  <span>暂无可关联用量</span>
+                </>
+              ) : (
+                <>
+                  <span>·</span>
+                  <span>{fmtTokensCompact(item.totalTokens)} Token</span>
+                  <span>·</span>
+                  <span>{fmtMoney(item.costCny, currency, fxRate)}</span>
+                  <span>·</span>
+                  <span>{fmtInt(item.requests)} 请求</span>
+                  <span>·</span>
+                  <span>缓存 {fmtPct(item.cacheHitRate)}</span>
+                </>
+              )
+            ) : null}
+            {preview?.sourceKind === "desktop_host" ? (
               <>
                 <span>·</span>
-                <span>{fmtTokensCompact(item.totalTokens)} Token</span>
-                <span>·</span>
-                <span>{fmtMoney(item.costCny, currency, fxRate)}</span>
-                <span>·</span>
-                <span>{fmtInt(item.requests)} 请求</span>
-                <span>·</span>
-                <span>缓存 {fmtPct(item.cacheHitRate)}</span>
+                <span>正文来源：桌面宿主</span>
               </>
             ) : null}
-            <span>·</span>
-            <span>
-              已加载 {fmtInt(messages.length)} / {fmtInt(totalCount)} 条消息
-            </span>
+            {hasTranscript ? (
+              <>
+                <span>·</span>
+                <span>
+                  已加载 {fmtInt(messages.length)} / {fmtInt(totalCount)} 条消息
+                </span>
+              </>
+            ) : null}
           </div>
         </div>
 
@@ -360,133 +379,105 @@ export function SessionDetailView({
         </div>
       </div>
 
-      {/* Sticky Controls: stays pinned at top while scrolling through long transcripts */}
-      <div className="sticky top-14 z-20 -mx-5 flex flex-wrap items-center justify-between gap-2.5 border-y border-border/70 bg-background/95 px-5 py-2.5 shadow-sm backdrop-blur-md [.shell-sidebar_&]:top-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <IconSearch
-              size={13}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && matchedIndices.length > 0) {
-                  e.preventDefault();
-                  jumpMatch(e.shiftKey ? -1 : 1);
-                }
-              }}
-              placeholder="在已加载正文中搜索（Enter 跳转）..."
-              className="h-8 w-64 rounded-md border border-border/80 bg-card pl-8 pr-7 text-xs text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary"
-            />
-            {searchQuery ? (
-              <button
-                type="button"
-                aria-label="清除页内搜索"
-                onClick={() => setSearchQuery("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-              >
-                <IconClose size={12} />
-              </button>
+      {/* Sticky Controls: only shown when readable transcript messages exist */}
+      {hasTranscript ? (
+        <div className="sticky top-14 z-20 -mx-5 flex flex-wrap items-center justify-between gap-2.5 border-y border-border/70 bg-background/95 px-5 py-2.5 shadow-sm backdrop-blur-md [.shell-sidebar_&]:top-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <IconSearch
+                size={13}
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && matchedIndices.length > 0) {
+                    e.preventDefault();
+                    jumpMatch(e.shiftKey ? -1 : 1);
+                  }
+                }}
+                placeholder="在已加载正文中搜索（Enter 跳转）..."
+                className="h-8 w-64 rounded-md border border-border/80 bg-card pl-8 pr-7 text-xs text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary"
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  aria-label="清除页内搜索"
+                  onClick={() => setSearchQuery("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                >
+                  <IconClose size={12} />
+                </button>
+              ) : null}
+            </div>
+
+            {normalizedQuery ? (
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground num">
+                <span>
+                  {matchedIndices.length > 0
+                    ? `${activeMatchPos + 1} / ${matchedIndices.length} 条命中`
+                    : "0 条命中"}
+                </span>
+                <button
+                  type="button"
+                  disabled={matchedIndices.length === 0}
+                  onClick={() => jumpMatch(-1)}
+                  className="h-7 rounded border border-border/80 bg-card px-2 text-xs text-foreground hover:bg-secondary disabled:opacity-40"
+                >
+                  上一处
+                </button>
+                <button
+                  type="button"
+                  disabled={matchedIndices.length === 0}
+                  onClick={() => jumpMatch(1)}
+                  className="h-7 rounded border border-border/80 bg-card px-2 text-xs text-foreground hover:bg-secondary disabled:opacity-40"
+                >
+                  下一处
+                </button>
+              </div>
             ) : null}
           </div>
 
-          {normalizedQuery ? (
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground num">
-              <span>
-                {matchedIndices.length > 0
-                  ? `${activeMatchPos + 1} / ${matchedIndices.length} 条命中`
-                  : "0 条命中"}
-              </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedTabs<"all" | "user">
+              ariaLabel="消息角色筛选"
+              value={roleFilter}
+              onChange={setRoleFilter}
+              options={[
+                { value: "all", label: "全部消息" },
+                { value: "user", label: "仅提问" },
+              ]}
+            />
+            <SegmentedTabs<"markdown" | "plain">
+              ariaLabel="正文显示模式"
+              value={viewMode}
+              onChange={setViewMode}
+              options={[
+                { value: "markdown", label: "安全 Markdown" },
+                { value: "plain", label: "纯文本" },
+              ]}
+            />
+            {messages.length > 6 ? (
               <button
                 type="button"
-                disabled={matchedIndices.length === 0}
-                onClick={() => jumpMatch(-1)}
-                className="h-7 rounded border border-border/80 bg-card px-2 text-xs text-foreground hover:bg-secondary disabled:opacity-40"
+                onClick={() => bottomRef.current?.scrollIntoView({ behavior: "smooth" })}
+                className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               >
-                上一处
+                滚到最新 ↓
               </button>
-              <button
-                type="button"
-                disabled={matchedIndices.length === 0}
-                onClick={() => jumpMatch(1)}
-                className="h-7 rounded border border-border/80 bg-card px-2 text-xs text-foreground hover:bg-secondary disabled:opacity-40"
-              >
-                下一处
-              </button>
-            </div>
-          ) : null}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 rounded-md border border-border/70 bg-secondary/35 p-0.5 text-xs">
+            ) : null}
             <button
               type="button"
-              onClick={() => setRoleFilter("all")}
-              className={`rounded px-2 py-1 transition-colors ${
-                roleFilter === "all"
-                  ? "bg-card font-medium text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
+              onClick={() => setShowToc((v) => !v)}
+              className="hidden h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground lg:inline-flex lg:items-center"
             >
-              全部消息
-            </button>
-            <button
-              type="button"
-              onClick={() => setRoleFilter("user")}
-              className={`rounded px-2 py-1 transition-colors ${
-                roleFilter === "user"
-                  ? "bg-card font-medium text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              仅提问
+              {showToc ? "隐藏大纲" : "显示大纲"}
             </button>
           </div>
-          <div className="flex items-center gap-1 rounded-md border border-border/70 bg-secondary/35 p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setViewMode("markdown")}
-              className={`rounded px-2.5 py-1 transition-colors ${
-                viewMode === "markdown"
-                  ? "bg-card font-medium text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              安全 Markdown
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("plain")}
-              className={`rounded px-2.5 py-1 transition-colors ${
-                viewMode === "plain"
-                  ? "bg-card font-medium text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              纯文本
-            </button>
-          </div>
-          {messages.length > 6 ? (
-            <button
-              type="button"
-              onClick={() => bottomRef.current?.scrollIntoView({ behavior: "smooth" })}
-              className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-            >
-              滚到最新 ↓
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => setShowToc((v) => !v)}
-            className="hidden h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground lg:inline-flex lg:items-center"
-          >
-            {showToc ? "隐藏大纲" : "显示大纲"}
-          </button>
         </div>
-      </div>
+      ) : null}
 
       {error ? (
         <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
@@ -495,7 +486,7 @@ export function SessionDetailView({
       ) : null}
 
       {/* Main transcript + outline */}
-      <div className={`grid gap-4 ${showToc ? "lg:grid-cols-[minmax(0,1fr)_240px]" : ""}`}>
+      <div className={`grid gap-4 ${hasTranscript && showToc ? "lg:grid-cols-[minmax(0,1fr)_240px]" : ""}`}>
         <div className="min-w-0 space-y-3">
           {loading ? (
             <div className="space-y-3">
@@ -507,9 +498,13 @@ export function SessionDetailView({
             <div className="rounded-lg border border-dashed border-border/70 bg-card/60 p-8 text-center text-xs text-muted-foreground">
               <p className="font-medium text-foreground">当前会话暂不支持正文文本预览</p>
               <p className="mt-1">
-                {preview?.reason === "binary_or_unsupported_format"
-                  ? "未找到可读的明文 transcript，TokenPulse 仅索引元数据与用量。"
-                  : "未找到对应的本地原始日志文件。"}
+                {preview?.reason === "summary_only_no_transcript"
+                  ? "仅检测到会话摘要记录，未找到可读的明文对话日志或关联桌面宿主正文。"
+                  : preview?.reason === "host_only_no_messages"
+                    ? "该会话仅存在桌面宿主元数据，暂无可展示的消息正文。"
+                    : preview?.reason === "binary_or_unsupported_format"
+                      ? "未找到可读的明文 transcript，TokenPulse 仅索引元数据与用量。"
+                      : "未找到对应的本地原始日志文件。"}
               </p>
               {preview?.sourcePath ? (
                 <p className="mt-2 break-all font-mono text-[10px] opacity-80">
@@ -564,7 +559,13 @@ export function SessionDetailView({
                           #{msgKey + 1}
                         </span>
                         <span className="font-semibold uppercase tracking-wide text-foreground">
-                          {isUser ? "User" : "Assistant"}
+                          {isUser
+                            ? "User"
+                            : msg.role === "tool"
+                              ? "Tool"
+                              : msg.role === "system"
+                                ? "System"
+                                : "Assistant"}
                         </span>
                       </div>
                       {msg.time > 0 ? <span className="num">{fmtFullTime(msg.time)}</span> : null}
@@ -585,7 +586,7 @@ export function SessionDetailView({
         </div>
 
         {/* Right sticky message outline */}
-        {showToc ? (
+        {hasTranscript && showToc ? (
           <aside className="hidden lg:block">
             <div className="tp-well sticky top-4 p-3">
               <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
