@@ -2114,6 +2114,13 @@ fn provider_tool_and_label(provider: &str, account_key: &str) -> (&'static str, 
     }
 }
 
+fn sample_device_label(sample: &QuotaSample) -> &str {
+    match sample.device.as_deref().map(str::trim) {
+        None | Some("" | "local") => "本机",
+        Some(other) => other,
+    }
+}
+
 fn push_device_label(
     map: &mut BTreeMap<(String, String), Vec<String>>,
     provider: &str,
@@ -2280,15 +2287,21 @@ fn build_consumption_items(
         }
     }
 
-    // Anonymous cards alone cannot contradict a device's legacy history.
     let is_fallback = |key: &str| key.contains(":default@") || key.starts_with("antigravity:cli");
+    // Sourced samples can identify an account before the provider cache is populated.
+    for s in &samples {
+        if s.capture_source.is_some() && !is_fallback(&s.account_key) {
+            active_accounts_by_device_provider
+                .entry((sample_device_label(s).to_owned(), s.provider.clone()))
+                .or_default()
+                .insert(s.account_key.clone());
+        }
+    }
+    // Anonymous cards alone cannot contradict a device's legacy history.
     active_accounts_by_device_provider.retain(|_, keys| keys.iter().any(|key| !is_fallback(key)));
 
     for s in &samples {
-        let dev_label = match s.device.as_deref().map(str::trim) {
-            None | Some("" | "local") => "本机",
-            Some(other) => other,
-        };
+        let dev_label = sample_device_label(s);
         let legacy_contradicts_active = s.capture_source.is_none()
             && active_accounts_by_device_provider
                 .get(&(dev_label.to_owned(), s.provider.clone()))
@@ -3244,6 +3257,26 @@ mod tests {
             None,
             None,
         );
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].account_key, active);
+        assert_eq!(items[0].devices, ["本机"]);
+    }
+
+    #[test]
+    fn consumption_uses_sourced_antigravity_identity_before_cache_warms() {
+        let active = "antigravity:a4c8ac0a5f1979d6";
+        let samples = vec![
+            legacy_antigravity_sample("antigravity:default"),
+            legacy_antigravity_sample("antigravity:2b4f892c984933f1"),
+            QuotaSample {
+                device: Some("local".into()),
+                capture_source: Some("hub-rpc".into()),
+                identity_kind: Some("verified-account".into()),
+                ..legacy_antigravity_sample(active)
+            },
+        ];
+        let items = build_consumption_items(&[], &[], &[], samples, &[], 0, i64::MAX, None, None);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].account_key, active);
