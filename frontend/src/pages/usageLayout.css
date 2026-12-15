@@ -57,7 +57,8 @@
   }
 }
 
-@container usage (width < 920px) {
+/* Reserve room for five filters plus clear, sync, copy and export. */
+@container usage (width < 980px) {
   .tp-usage-actions .tp-tool-btn {
     width: 28px;
     justify-content: center;

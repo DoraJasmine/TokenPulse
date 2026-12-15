@@ -2714,7 +2714,7 @@ export function RemoteNodePanel({
                             <span>移除</span>
                           </button>
                         )}
-                        <div className="ml-1 grid gap-1 border-l border-border/60 pl-3 text-xs">
+                        <div className="ml-1 grid gap-2 border-l border-border/60 pl-3 text-xs [&_button]:before:inset-y-[-4px]">
                           <div className="flex items-center justify-between gap-2">
                             连接与同步
                             <Switch

@@ -669,3 +669,41 @@ async fn device_visibility_hides_offline_wsl_and_directory_peers_atomically() ->
     bob.stop().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn hidden_quota_samples_stay_hidden_for_peer_ids_and_mixed_selections() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (alice, bob, client, peer_id) = setup_alice_with_wsl_and_bob(root.path()).await?;
+    let dir = alice.data_dir().join("quota-estimator");
+    fs::create_dir_all(&dir)?;
+    let sample = |device: &str| {
+        json!({
+            "provider": "antigravity", "accountKey": "antigravity:cli",
+            "window": "session", "usedPercent": 15.0, "source": "auto",
+            "sampledAt": chrono::Utc::now().to_rfc3339(), "device": device
+        })
+    };
+    fs::write(
+        dir.join("samples.jsonl"),
+        format!("{}\n{}\n", sample("local"), sample("bob")),
+    )?;
+    let query = |device: &str| format!("/api/quota/samples?provider=antigravity&device={device}");
+    let before = get(&client, &alice, &query(&peer_id)).await?;
+    assert_eq!(before["samples"][0]["device"], "bob");
+    patch_device(
+        &client,
+        &alice,
+        json!({"device":"peer:bob","visible":false}),
+    )
+    .await?;
+    for selection in ["bob", "peer:bob", &peer_id] {
+        let response = get(&client, &alice, &query(selection)).await?;
+        assert_eq!(response["total"], 0);
+    }
+    let mixed = get(&client, &alice, &query(&format!("local,{peer_id}"))).await?;
+    assert_eq!(mixed["samples"][0]["device"], "local");
+    assert_eq!(mixed["total"], 1);
+    alice.stop().await?;
+    bob.stop().await?;
+    Ok(())
+}

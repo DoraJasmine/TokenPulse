@@ -211,7 +211,11 @@ impl DeviceVisibility {
     pub fn matches(&self, device: &str, selection: Option<&str>) -> bool {
         let id = if device.is_empty() || device == "local" {
             "local".to_owned()
-        } else if device.starts_with("wsl:") {
+        } else if device.starts_with("wsl:")
+            || device.starts_with("peer:")
+            || device.starts_with("manifest:")
+            || device.starts_with("id:")
+        {
             self.resolve_canonical_id(device)
         } else {
             self.resolve_canonical_id(&format!("peer:{device}"))
@@ -231,8 +235,13 @@ impl DeviceVisibility {
             .iter()
             .map(|p| self.resolve_canonical_id(&format!("peer:{}", p.device)))
             .collect();
-        self.choices.iter().filter(|(device,_)| seen.insert(self.resolve_canonical_id(device)))
-            .map(|(device,label)| json!({"device":device, "label":label, "visible":self.is_visible(device)})).collect()
+        self.choices
+            .iter()
+            .filter(|(device, _)| seen.insert(self.resolve_canonical_id(device)))
+            .map(|(device, label)| {
+                json!({"device": device, "label": label, "visible": self.is_visible(device)})
+            })
+            .collect()
     }
 
     pub fn set_visible(&self, app: &mut AppSettings, device: &str, visible: bool) -> bool {
