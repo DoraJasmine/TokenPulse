@@ -1,4 +1,5 @@
-﻿import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import { hasQuotaIdentity } from "../lib/quotaIdentity";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import {
   IconCheck,
@@ -310,6 +311,7 @@ const QUOTA_SOURCES: Record<string, string> = {
   oauth: "本地 OAuth",
   "api-key": "API 密钥",
   "hub-rpc": "Antigravity Hub",
+  "wsl-ide-hub-rpc": "WSL 本地 Antigravity IDE",
   "cli-hub-rpc": "Antigravity CLI 服务",
   "agy-cli": "agy CLI",
   "remote-node": "跨端实时",
@@ -647,11 +649,7 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
     const groups = new Map<string, ProviderQuota[]>();
     const order: string[] = [];
     for (const p of configured) {
-      const hasIdentity =
-        Boolean(p.accountKey) &&
-        p.accountKey !== "kimi:default" &&
-        p.accountKey !== "antigravity:default" &&
-        p.accountKey !== "openai:default";
+      const hasIdentity = hasQuotaIdentity(p.accountKey);
       const gKey = hasIdentity ? `${p.provider}::${p.accountKey}` : providerCardId(p);
       let bucket = groups.get(gKey);
       if (!bucket) {
@@ -700,11 +698,7 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
     // as an already-available card, fold it into that same-account group instead of showing noise.
     const visibleUnconfigured: ProviderQuota[] = [];
     for (const u of unconfigured) {
-      const hasIdentity =
-        Boolean(u.accountKey) &&
-        u.accountKey !== "kimi:default" &&
-        u.accountKey !== "antigravity:default" &&
-        u.accountKey !== "openai:default";
+      const hasIdentity = hasQuotaIdentity(u.accountKey);
       const match = hasIdentity ? primaryByIdentity.get(`${u.provider}::${u.accountKey}`) : undefined;
       if (match) {
         const devLabel = u.deviceLabel || (u.device === "local" ? "本机" : u.device || "远端");
@@ -2533,7 +2527,7 @@ function QuotaConfiguration({
               />
             </div>
             <p className="t-caption">
-              仅在 {activeDeviceLabel} 未发现运行中的 Antigravity IDE / CLI 守护进程时启用；单次调用较慢（约 10 秒）且会发起远端请求，已内置 15 分钟冷却与串行互斥，默认关闭以降低风控风险。
+              仅在 {activeDeviceLabel} 没有可用的本地 IDE 或 CLI 额度时查询。WSL 中由宿主 IDE 启动的远程语言服务不代表 WSL 登录。单次调用较慢（约 10 秒）且会发起远端请求，已内置 15 分钟冷却与串行互斥，默认关闭以降低风控风险。
             </p>
           </div>
           <form className="space-y-2 border-t border-border/60 pt-3" onSubmit={saveDefault}>

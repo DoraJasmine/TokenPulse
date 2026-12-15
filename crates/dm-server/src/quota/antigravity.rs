@@ -121,6 +121,29 @@ fn push_daemon_folders(folders: &mut BTreeSet<PathBuf>, root: &Path) {
     }
 }
 
+fn running_in_wsl() -> bool {
+    static WSL: OnceLock<bool> = OnceLock::new();
+    *WSL.get_or_init(|| {
+        cfg!(target_os = "linux")
+            && (std::env::var_os("WSL_DISTRO_NAME").is_some()
+                || fs::read_to_string("/proc/sys/kernel/osrelease")
+                    .is_ok_and(|v| v.to_ascii_lowercase().contains("microsoft")))
+    })
+}
+
+// A host-backed language server uses the desktop IDE login. Its PID and port
+// really are local to WSL, so a process liveness check cannot distinguish it.
+fn host_language_server(wsl: bool, name: &str, is_cli: bool, has_host: bool) -> bool {
+    wsl && !is_cli && name.starts_with("ls_") && has_host
+}
+
+pub(super) fn trusted_cache(quota: &ProviderQuota) -> bool {
+    // WSL snapshots from older versions do not distinguish a forwarded IDE.
+    quota.provider != "antigravity"
+        || quota.source.as_deref() != Some("hub-rpc")
+        || !running_in_wsl()
+}
+
 fn hubs(roots: &[PathBuf]) -> Vec<HubCandidate> {
     let mut folders = BTreeSet::new();
     for root in roots {
@@ -150,7 +173,7 @@ fn hubs(roots: &[PathBuf]) -> Vec<HubCandidate> {
                 .to_str()
                 .is_some_and(|s| s.eq_ignore_ascii_case("antigravity-cli"))
         });
-        let Ok(files) = fs::read_dir(folder) else {
+        let Ok(files) = fs::read_dir(&folder) else {
             continue;
         };
         for entry in files.flatten() {
@@ -175,6 +198,15 @@ fn hubs(roots: &[PathBuf]) -> Vec<HubCandidate> {
             } else {
                 continue;
             };
+            let wsl = running_in_wsl();
+            if host_language_server(
+                wsl,
+                name_str,
+                is_cli,
+                wsl && folder.join(format!("{name_str}.host")).is_file(),
+            ) {
+                continue;
+            }
             let modified = entry
                 .metadata()
                 .and_then(|m| m.modified())
@@ -380,6 +412,11 @@ fn build_provider_from_probe(
             "hub-rpc",
             format!("antigravity-quota-{suffix}.json"),
         )
+    };
+    let source = if !probe.is_cli && running_in_wsl() {
+        "wsl-ide-hub-rpc"
+    } else {
+        source
     };
     let quota = ProviderQuota {
         provider: "antigravity".to_owned(),
@@ -595,7 +632,9 @@ pub(super) async fn fetch_all(
         }
     }
 
-    if let Some(cached) = read_cached_provider(&primary_cache_path, "antigravity:default") {
+    if let Some(cached) = read_cached_provider(&primary_cache_path, "antigravity:default")
+        .filter(trusted_cache)
+    {
         return vec![cached];
     }
 
@@ -787,6 +826,15 @@ fn parse_window(value: &Value, kind: String, label: String) -> Option<QuotaWindo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wsl_host_language_server_cannot_preempt_local_cli() {
+        assert!(host_language_server(true, "ls_123.json", false, true));
+        assert!(!host_language_server(false, "ls_123.json", false, true));
+        assert!(!host_language_server(true, "ls_123.json", false, false));
+        assert!(!host_language_server(true, "hub_123.json", false, true));
+        assert!(!host_language_server(true, "ls_123.json", true, true));
+    }
 
     #[test]
     fn maps_primary_gemini_buckets_to_session_and_weekly() {

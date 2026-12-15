@@ -1523,6 +1523,7 @@ fn load_disk_cached_providers(data_dir: &Path) -> Vec<ProviderQuota> {
             if let Ok(mut quota) = serde_json::from_str::<ProviderQuota>(&text) {
                 if quota.available
                     && !quota.windows.is_empty()
+                    && antigravity::trusted_cache(&quota)
                     && seen.insert((quota.provider.clone(), quota.account_key.clone()))
                 {
                     quota.reason = Some("stale".to_owned());
