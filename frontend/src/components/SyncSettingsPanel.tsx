@@ -566,6 +566,7 @@ export function SyncSettingsPanel({
                       后台定时同步使用免密密钥（支持下方用密码一键自动配置）
                     </span>
                     <Button
+                      variant="surface"
                       disabled={locked}
                       aria-expanded={sshKeyPanelOpen}
                       onClick={() => {
@@ -623,14 +624,13 @@ export function SyncSettingsPanel({
                       >
                         {showSshKeyPassword ? "隐藏" : "显示"}
                       </Button>
-                      <button
+                      <Button variant="primary" size="lg"
                         type="button"
                         disabled={locked || !draft.ssh.host.trim() || !sshKeyPassword.trim()}
                         onClick={() => void installSyncSshKey()}
-                        className="h-8 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
                       >
                         {sshKeyBusy ? "正在配置并验证…" : "自动配置免密密钥"}
-                      </button>
+                      </Button>
                     </div>
                     {sshKeyMsg ? (
                       <div
@@ -697,9 +697,9 @@ export function SyncSettingsPanel({
               </div>
               <p className="t-caption">使用自动模式时，在各设备设置相同口令才能解密对端工作区。</p>
             </div>
-            <button type="submit" disabled={!edited} className="h-8 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45">
+            <Button variant="primary" size="lg" type="submit" disabled={!edited}>
               {busy === "save" ? "正在保存…" : "保存同步设置"}
-            </button>
+            </Button>
           </fieldset>
         </form>
       )}
@@ -708,8 +708,8 @@ export function SyncSettingsPanel({
         <div className="space-y-2 border-t border-border/60 pt-3">
           <h3 className="t-label">同步状态</h3>
           <div className="flex flex-wrap gap-2">
-            <Button disabled={locked || !saved || Boolean(status.running)} onClick={() => void runAction("test")}>{busy === "test" ? "正在测试…" : "测试已保存的连接"}</Button>
-            <Button disabled={locked || !saved?.enabled || Boolean(status.running)} onClick={() => void runAction("run")}>立即同步</Button>
+            <Button variant="surface" disabled={locked || !saved || Boolean(status.running)} onClick={() => void runAction("test")}>{busy === "test" ? "正在测试…" : "测试已保存的连接"}</Button>
+            <Button variant="surface" disabled={locked || !saved?.enabled || Boolean(status.running)} onClick={() => void runAction("run")}>立即同步</Button>
             <Button disabled={locked || !status.running} onClick={() => void runAction("cancel")}>取消同步</Button>
           </div>
           {edited && <p className="t-caption">测试与立即同步均使用已保存的设置。</p>}

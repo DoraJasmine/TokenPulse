@@ -8,11 +8,13 @@ const sizes = {
 };
 
 type ButtonProps = ComponentPropsWithRef<"button"> & {
+  variant?: "ghost" | "surface" | "primary";
   size?: keyof typeof sizes;
   active?: boolean;
 };
 
 export function Button({
+  variant = "ghost",
   size = "md",
   active = false,
   className = "",
@@ -23,8 +25,9 @@ export function Button({
     <button
       {...props}
       type={type}
+      data-variant={variant}
       data-active={active || undefined}
-      className={`tp-tool-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg text-xs disabled:cursor-not-allowed disabled:opacity-50 ${sizes[size]} ${className}`}
+      className={`tp-tool-btn inline-flex items-center gap-1.5 whitespace-nowrap text-xs disabled:cursor-not-allowed disabled:opacity-50 ${sizes[size]} ${className}`}
     />
   );
 }
@@ -37,6 +40,7 @@ type FilterTriggerProps = ButtonProps & {
 export function FilterTrigger({ open, suffix, children, className = "", ...props }: FilterTriggerProps) {
   return (
     <Button
+      variant="surface"
       aria-haspopup="listbox"
       aria-expanded={open}
       className={`justify-between ${className}`}

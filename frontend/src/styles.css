@@ -1,4 +1,4 @@
-@tailwind base;
+﻿@tailwind base;
 @tailwind components;
 @tailwind utilities;
 
@@ -47,27 +47,36 @@
   }
   .tp-tray {
     background-color: hsl(var(--segment-track));
-    box-shadow: inset 0 0 0 0.5px hsl(var(--border) / 0.55);
-    border-radius: 0.5rem;
+    border-radius: var(--control-radius);
     padding: 2px;
+  }
+  .tp-tray > button {
+    border-radius: var(--control-inner-radius);
   }
   .tp-tray-thumb {
     background-color: hsl(var(--segment-thumb));
-    box-shadow: var(--segment-thumb-shadow);
   }
   .tp-tool-btn {
-    background-color: hsl(var(--card));
-    box-shadow: 0 0 0 1px hsl(var(--border) / 0.72), 0 1px 1.5px rgb(0 0 0 / 0.03);
-    transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
+    border-radius: var(--control-radius);
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+  .tp-tool-btn[data-variant="surface"], .tp-tool-btn-surface {
+    background-color: hsl(var(--well-sub));
   }
   .tp-tool-btn:hover:not(:disabled) {
-    background-color: hsl(var(--well-strong));
-    box-shadow: 0 0 0 1px hsl(var(--border)), 0 1px 2px rgb(0 0 0 / 0.05);
+    background-color: hsl(var(--foreground) / 0.09);
   }
   .tp-tool-btn[data-active="true"] {
     background-color: hsl(var(--accent));
     color: hsl(var(--accent-foreground));
-    box-shadow: 0 0 0 1px hsl(var(--primary) / 0.45);
+  }
+  .tp-tool-btn[data-variant="primary"] {
+    background-color: hsl(var(--primary));
+    color: hsl(var(--primary-foreground));
+    font-weight: 500;
+  }
+  .tp-tool-btn[data-variant="primary"]:hover:not(:disabled) {
+    background-color: hsl(var(--primary) / 0.9);
   }
 }
 
@@ -107,12 +116,11 @@
     --radius: 0.75rem;
 
     /* 凹槽分段滑块 & 图表辅助语义 */
+    --control-radius: 8px;
+    --control-inner-radius: 6px;
+    --control-checkbox-radius: 3px;
     --segment-track: 220 20% 6% / 0.72;
     --segment-thumb: 222 14% 18%;
-    --segment-thumb-shadow:
-      inset 0 0 0 1px hsl(220 12% 28%),
-      inset 0 1px 0 rgb(255 255 255 / 0.08),
-      0 1px 3px rgb(0 0 0 / 0.45);
     --well-ring: 0 0 0 1px hsl(var(--border) / 0.55);
     --card-ring: 0 0 0 1px hsl(var(--border) / 0.65), 0 1px 2px rgb(0 0 0 / 0.35);
     --chart-ghost: hsl(220 13% 23%);
@@ -191,12 +199,11 @@
     --switch-off-border: 215 14% 78%;
     --ring: 222 77% 56%;
 
+    --control-radius: 8px;
+    --control-inner-radius: 6px;
+    --control-checkbox-radius: 3px;
     --segment-track: 220 16% 93.5%;
     --segment-thumb: 0 0% 100%;
-    --segment-thumb-shadow:
-      inset 0 0 0 0.5px hsl(220 13% 86%),
-      0 1px 2px rgb(15 23 42 / 0.06),
-      0 1px 1px rgb(15 23 42 / 0.03);
     --well-ring: 0 0 0 1px hsl(220 15% 89% / 0.85);
     --card-ring: 0 0 0 0.5px hsl(var(--border) / 0.85), 0 1px 2px rgb(15 23 42 / 0.04);
     --chart-ghost: hsl(220 14% 90.5%);

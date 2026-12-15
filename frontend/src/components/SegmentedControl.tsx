@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+﻿import type { ReactNode } from "react";
 import type { RangePreset } from "../types";
 import { toolColor } from "../lib/format";
 
@@ -34,8 +34,8 @@ export function SegmentedTabs<T extends string>({
             onClick={() => onChange(opt.value)}
             className={
               active
-                ? "tp-tray-thumb inline-flex h-6 max-w-full items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs font-medium text-foreground transition-colors"
-                : "inline-flex h-6 max-w-full items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                ? "tp-tray-thumb inline-flex h-6 max-w-full items-center gap-1.5 whitespace-nowrap px-2.5 text-xs font-medium text-foreground transition-colors"
+                : "inline-flex h-6 max-w-full items-center gap-1.5 whitespace-nowrap px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
             }
           >
             {opt.label}

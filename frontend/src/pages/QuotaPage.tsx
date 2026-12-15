@@ -64,7 +64,7 @@ type SaveSettings = (patch: AppSettingsPatchPayload, refresh?: boolean) => Promi
 
 const PANEL = "tp-well p-5";
 const BUTTON =
-  "tp-tool-btn inline-flex min-h-7 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-45";
+  "tp-tool-btn tp-tool-btn-surface inline-flex min-h-7 items-center justify-center gap-1.5 px-2.5 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-45";
 const PRIMARY_BUTTON =
   "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-45";
 const INPUT =

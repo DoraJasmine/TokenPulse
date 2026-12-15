@@ -720,15 +720,14 @@ export function SettingsPage({
                     onChange={(e) => setScanIntervalInput(e.target.value)}
                     className="h-8 w-24 rounded-lg border border-border bg-input px-3 text-xs text-foreground outline-none focus:border-primary num"
                   />
-                  <button
+                  <Button variant="primary" size="lg"
                     type="button"
                     disabled={saving || locked}
                     onClick={() => void handleSaveGeneral()}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
                   >
                     <IconCheck size={13} />
                     <span>{saving ? "保存中..." : "保存"}</span>
-                  </button>
+                  </Button>
                 </div>
               </div>
 
@@ -774,15 +773,14 @@ export function SettingsPage({
                   费用在查询时实时按账本重算，修改汇率或自定义单价后立即生效（单位：每百万 Token）
                 </p>
               </div>
-              <button
+              <Button variant="primary" size="lg"
                 type="button"
                 disabled={saving || locked}
                 onClick={() => void handleSavePricing()}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
               >
                 <IconCheck size={14} />
                 <span>{saving ? "保存中..." : "保存定价"}</span>
-              </button>
+              </Button>
             </div>
 
             <section className="tp-well p-4 space-y-4">
@@ -818,6 +816,7 @@ export function SettingsPage({
                     </p>
                   </div>
                   <Button
+                    variant="surface"
                     disabled={locked}
                     onClick={addEmptyRow}
                   >
@@ -942,6 +941,7 @@ export function SettingsPage({
                   className="h-8 rounded-lg border border-border bg-input px-3 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
                 />
                 <Button
+                  variant="surface"
                   disabled={locked || !newAliasKey.trim() || !newAliasTarget.trim()}
                   onClick={addModelAliasDraft}
                   size="lg"
@@ -1002,6 +1002,7 @@ export function SettingsPage({
                     />
                   </div>
                   <Button
+                    variant="surface"
                     disabled={locked}
                     onClick={async () => {
                       try {
@@ -1236,6 +1237,7 @@ export function SettingsPage({
                   </p>
                 </div>
                 <Button
+                  variant="surface"
                   disabled={wslProbing}
                   onClick={() => void probeWsl()}
                 >
@@ -1331,6 +1333,7 @@ export function SettingsPage({
                             const active = selectedDistros.includes(d.name);
                             return (
                               <Button
+                                variant="surface"
                                 key={d.name}
                                 disabled={wslSaving || locked}
                                 onClick={() => {
@@ -1401,14 +1404,13 @@ export function SettingsPage({
                   placeholder="显示别名（如 TokenPulse）"
                   className="h-8 rounded-lg border border-border bg-input px-3 text-xs text-foreground outline-none focus:border-primary"
                 />
-                <button
+                <Button variant="primary" size="lg"
                   type="button"
                   disabled={locked || !newWsKey.trim() || !newWsAlias.trim()}
                   onClick={() => void addWorkspaceAlias()}
-                  className="h-8 rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
                 >
                   添加别名
-                </button>
+                </Button>
               </div>
               {Object.keys(workspaceAliases).length > 0 ? (
                 <ul className="divide-y divide-border/50 border-t border-border/60">

@@ -650,6 +650,7 @@ export function InsightsPage({
           ) : null}
           {(meta?.devices?.length ?? 0) > 1 && !meta?.readOnly ? (
             <Button
+              variant="surface"
               title={syncingNow ? "同步中..." : "立即同步"}
               aria-label={syncingNow ? "同步中..." : "立即同步"}
               disabled={syncingNow}
@@ -683,6 +684,7 @@ export function InsightsPage({
           ) : null}
           <CopyFilterButton copied={linkCopied} onCopy={onCopyFilterLink} />
           <Button
+            variant="surface"
             onClick={exportCsv}
             disabled={activeTableModels.length === 0}
             title="导出 CSV"

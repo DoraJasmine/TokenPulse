@@ -2,6 +2,7 @@
 import type { AppTab, Currency, EventConnectionState, ThemeMode, UsageMeta } from "../types";
 import { fmtRelativeIso } from "../lib/format";
 import { useI18n } from "../lib/i18n";
+import { Button } from "./Button";
 import { ProviderMark } from "./ProviderMark";
 import {
   BrandMark,
@@ -131,8 +132,8 @@ export function ShellHeader({
                   onClick={() => onTabChange(id)}
                   className={
                     active
-                      ? "tp-tray-thumb inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-xs font-medium text-foreground transition-colors"
-                      : "inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-xs font-normal text-muted-foreground transition-colors hover:text-foreground"
+                      ? "tp-tray-thumb inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-foreground transition-colors"
+                      : "inline-flex items-center gap-1.5 px-3 py-1 text-xs font-normal text-muted-foreground transition-colors hover:text-foreground"
                   }
                 >
                   <Icon size={14} />
@@ -145,30 +146,29 @@ export function ShellHeader({
 
         <div className="flex items-center gap-1.5">
           {/* Command Palette trigger (Ctrl+K / Cmd+K) */}
-          <button
-            type="button"
+          <Button
+            variant="surface"
             onClick={onOpenCommandPalette}
             title={`${t("command_palette")} (Ctrl+K)`}
-            className="tp-tool-btn inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
           >
             <IconSearch size={13} />
             <span className="hidden md:inline">{t("command_palette")}</span>
             <kbd className="hidden rounded border border-border/80 bg-secondary/70 px-1 py-0.5 font-mono text-[10px] md:inline">
               ⌘K
             </kbd>
-          </button>
+          </Button>
 
           {/* Live service & per-device tool status pill + popover */}
           <div ref={popoverRef} className="relative">
-            <button
-              type="button"
+            <Button
+              variant="surface"
+              active={statusOpen}
               aria-expanded={statusOpen}
               onClick={() => setStatusOpen((prev) => !prev)}
-              className="tp-tool-btn inline-flex h-7 items-center gap-2 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
               title={t("devices_and_sources")}
             >
               <span className={`h-2 w-2 rounded-full ${liveDotClass}`} />
-              <span className="hidden sm:inline">
+              <span className="num hidden sm:inline">
                 {errorTools.length > 0
                   ? `${errorTools.length} ${t("sources_error_suffix")}`
                   : eventState === "connected"
@@ -177,7 +177,7 @@ export function ShellHeader({
                       ? t("reconnecting")
                       : t("connecting")}
               </span>
-            </button>
+            </Button>
 
             {statusOpen ? (
               <div className="absolute right-0 top-10 z-50 w-[22rem] max-w-[92vw] rounded-lg border border-border bg-card p-3.5 text-xs shadow-panel">
@@ -187,15 +187,15 @@ export function ShellHeader({
                     <span className="num text-[11px] text-muted-foreground">
                       {health.status === "ready" ? `PID ${health.pid}` : health.status}
                     </span>
-                    <button
-                      type="button"
+                    <Button
+                      variant="surface"
                       disabled={refreshing || Boolean(meta?.readOnly)}
                       onClick={onRefresh}
-                      className="inline-flex items-center gap-1 rounded border border-border/80 bg-secondary/50 px-2 py-0.5 text-[11px] text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
+                      size="sm"
                     >
                       <IconRefresh size={11} className={refreshing ? "icon-spin text-primary" : ""} />
                       <span>{refreshing ? t("rescanning") : t("rescan_now")}</span>
-                    </button>
+                    </Button>
                   </div>
                 </div>
 
@@ -302,39 +302,35 @@ export function ShellHeader({
             ) : null}
           </div>
 
-          <button
-            type="button"
+          <Button
+            variant="surface"
             onClick={onRefresh}
             disabled={refreshing || Boolean(meta?.readOnly)}
             title={t("rescan_now")}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border/80 bg-card/80 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
           >
             <IconRefresh size={14} className={refreshing ? "icon-spin text-primary" : ""} />
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="surface"
             onClick={onToggleCurrency}
             title={t("switch_currency")}
-            className="inline-flex h-8 items-center rounded-md border border-border/80 bg-card/80 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             {currency === "CNY" ? "¥ CNY" : "$ USD"}
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="surface"
             onClick={toggleLang}
             title={t("switch_lang")}
-            className="inline-flex h-8 items-center rounded-md border border-border/80 bg-card/80 px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             {lang === "zh-CN" ? "中" : "EN"}
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="surface"
             onClick={onCycleTheme}
             title={themeTitle}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border/80 bg-card/80 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             {theme === "light" ? (
               <IconSun size={14} />
@@ -343,7 +339,7 @@ export function ShellHeader({
             ) : (
               <IconMonitor size={14} />
             )}
-          </button>
+          </Button>
         </div>
       </div>
     </header>
