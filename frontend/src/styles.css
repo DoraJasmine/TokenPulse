@@ -444,44 +444,43 @@
   }
 }
 
-/* Newly arrived request log row highlight: holds a warm amber tint briefly,
-   then smoothly fades back to the normal table row background. */
-@keyframes row-fresh-highlight-dark {
-  0% {
-    background-color: hsl(28 92% 54% / 0.18);
-    box-shadow: inset 2px 0 0 hsl(28 92% 58% / 0.65);
-  }
-  35% {
-    background-color: hsl(28 92% 54% / 0.12);
-    box-shadow: inset 2px 0 0 hsl(28 92% 58% / 0.4);
-  }
-  100% {
-    background-color: transparent;
-    box-shadow: inset 2px 0 0 transparent;
-  }
+/* Paint individual cells so collapsed table borders cannot clip the accent. */
+@keyframes request-fresh-cell {
+  0%, 25% { background-color: hsl(var(--request-fresh-accent) / 0.18); }
+  100% { background-color: transparent; }
 }
 
-@keyframes row-fresh-highlight-light {
-  0% {
-    background-color: hsl(25 95% 58% / 0.16);
-    box-shadow: inset 2px 0 0 hsl(25 90% 54% / 0.6);
-  }
-  35% {
-    background-color: hsl(25 95% 58% / 0.11);
-    box-shadow: inset 2px 0 0 hsl(25 90% 54% / 0.35);
-  }
-  100% {
-    background-color: transparent;
-    box-shadow: inset 2px 0 0 transparent;
-  }
+@keyframes request-fresh-bar {
+  0%, 25% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
-.row-fresh-highlight {
-  animation: row-fresh-highlight-dark 4.5s ease-out forwards;
+.row-fresh-highlight > td {
+  animation: request-fresh-cell 4.5s ease-out forwards;
 }
 
-:root.light .row-fresh-highlight {
-  animation: row-fresh-highlight-light 4.5s ease-out forwards;
+.row-fresh-highlight > td:first-child {
+  position: relative;
+}
+
+.row-fresh-highlight > td:first-child::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  background-color: hsl(var(--request-fresh-accent));
+  animation: request-fresh-bar 4.5s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row-fresh-highlight > td {
+    animation: none;
+    background-color: hsl(var(--request-fresh-accent) / 0.16);
+  }
+
+  .row-fresh-highlight > td:first-child::before {
+    animation: none;
+  }
 }
 
 /* Semantic plan-tier badge tones (shared by QuotaPage & InsightsPage) */

@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
+import { FilterTrigger } from "./Button";
+import { useDropdownMenu } from "./useDropdownMenu";
 import type { RangePreset } from "../types";
 import { RANGE_OPTIONS } from "./SegmentedControl";
 import { Switch } from "./Switch";
 import {
   IconCalendar,
-  IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
   IconClock,
@@ -165,23 +166,7 @@ export function RangePicker({
   onApplyCustom,
 }: RangePickerProps) {
   const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const onDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  const { containerRef, menuRef } = useDropdownMenu(open, setOpen);
 
   const isCustom = range === "custom" && customFrom != null;
   const label = isCustom
@@ -189,28 +174,26 @@ export function RangePicker({
     : RANGE_OPTIONS.find((r) => r.value === range)?.label ?? "近 30 天";
 
   return (
-    <div ref={containerRef} className="relative">
-      <button
-        type="button"
-        aria-label="时间范围"
-        aria-expanded={open}
+    <div ref={containerRef} className="relative min-w-[104px] max-w-[168px] flex-1">
+      <FilterTrigger
+        aria-label={`时间范围，${label}`}
+        aria-haspopup="dialog"
+        open={open}
+        active={isCustom}
         onClick={() => setOpen((p) => !p)}
-        className={`inline-flex h-7 max-w-[260px] items-center justify-between gap-1.5 rounded-lg px-2.5 text-xs transition-colors ${
-          isCustom
-            ? "bg-accent font-medium text-accent-foreground ring-1 ring-primary/45 hover:bg-accent/80"
-            : "tp-tool-btn text-foreground"
-        }`}
+        className="w-full"
       >
         <IconCalendar size={13} className="shrink-0 opacity-70" />
         <span className="num min-w-0 truncate">{label}</span>
-        <IconChevronDown
-          size={13}
-          className={`shrink-0 opacity-60 transition-transform duration-150 ${open ? "rotate-180" : ""}`}
-        />
-      </button>
+      </FilterTrigger>
 
       {open ? (
-        <div className="absolute left-0 top-9 z-50 w-[min(580px,calc(100vw-2rem))] rounded-lg border border-border bg-card p-4 shadow-panel">
+        <div
+          role="dialog"
+          aria-label="时间范围"
+          ref={menuRef}
+          className="absolute left-0 top-full z-50 mt-1 max-h-[75vh] w-[580px] overflow-auto rounded-lg border border-border bg-card p-4 shadow-panel"
+        >
           <RangeForm
             range={range}
             customFrom={customFrom}
@@ -367,7 +350,7 @@ function RangeForm({
             key={p.value}
             type="button"
             onClick={() => onPreset(p.value)}
-            className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
+            className={`num h-7 rounded-lg border px-2.5 text-xs transition-colors ${
               range === p.value
                 ? "border-primary/60 bg-accent font-medium text-accent-foreground"
                 : "border-border text-foreground hover:bg-secondary"
@@ -378,8 +361,8 @@ function RangeForm({
         ))}
       </div>
 
-      <div className="flex flex-col gap-4 sm:flex-row">
-        <div className="flex w-full shrink-0 flex-col justify-between gap-3 sm:w-[235px]">
+      <div className="flex flex-wrap gap-4">
+        <div className="flex flex-1 basis-[235px] flex-col justify-between gap-3">
           <div className="flex flex-col gap-2.5">
             <p className="t-caption">支持精确到分钟的自定义时间区间</p>
 
@@ -463,7 +446,7 @@ function RangeForm({
         </div>
 
         {/* Month calendar */}
-        <div className="min-w-0 flex-1 select-none rounded-lg border border-border/60 bg-secondary/35 p-3">
+        <div className="min-w-0 flex-1 basis-[244px] select-none rounded-lg bg-secondary/35 p-3">
           <div className="mb-2 flex items-center justify-between px-1">
             <button
               type="button"

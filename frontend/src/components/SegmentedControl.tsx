@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { RangePreset } from "../types";
 import { toolColor } from "../lib/format";
 
@@ -14,24 +15,27 @@ export function SegmentedTabs<T extends string>({
   value,
   onChange,
   options,
+  ariaLabel,
 }: {
+  ariaLabel?: string;
   value: T | null;
   onChange: (next: T) => void;
-  options: readonly { value: T; label: string }[];
+  options: readonly { value: T; label: ReactNode }[];
 }) {
   return (
-    <div className="tp-tray inline-flex flex-wrap items-center gap-0.5">
+    <div role="group" aria-label={ariaLabel} className="tp-tray num inline-flex min-h-7 max-w-full flex-wrap items-center gap-0.5">
       {options.map((opt) => {
         const active = value === opt.value;
         return (
           <button
             key={opt.value}
             type="button"
+            aria-pressed={active}
             onClick={() => onChange(opt.value)}
             className={
               active
-                ? "tp-tray-thumb rounded-[7px] px-2.5 py-1 text-xs font-medium text-foreground transition-colors"
-                : "rounded-[7px] px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                ? "tp-tray-thumb inline-flex h-6 max-w-full items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs font-medium text-foreground transition-colors"
+                : "inline-flex h-6 max-w-full items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
             }
           >
             {opt.label}

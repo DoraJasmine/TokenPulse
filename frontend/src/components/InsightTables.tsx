@@ -1,4 +1,4 @@
-﻿import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Currency,
   ModelRow,
@@ -8,7 +8,8 @@ import type {
   UsageFilterParams,
   UsageMeta,
 } from "../types";
-import { fetchUsageRecords } from "../lib/api";
+import { Button } from "./Button";
+import { fetchUsageRecords, requestActivity } from "../lib/api";
 import {
   computeCacheHitRate,
   downloadCsv,
@@ -60,16 +61,91 @@ const PAGE_SIZE_OPTIONS = [
 
 const FRESH_ROW_HIGHLIGHT_MS = 4600;
 
-// Persist per-scope seen baselines across page switches (e.g. Overview/Quota -> Insights)
-// so requests arriving while away from the Insights page still highlight once the user returns.
-const seenLogsByScope = new Map<string, { keys: Set<string>; minTime: number }>();
-
-function recordRowKey(r: PricedRequestRecord): string {
-  return `${r.device ?? "local"}|${r.tool}|${r.time}|${r.nativeId ?? ""}|${r.totalTokens}`;
+interface LogPage {
+  scope: string;
+  page: RecordsPageResponse;
+  keys: string[];
+  pending: Set<string>;
 }
 
-function isWindowForeground(): boolean {
-  return typeof document !== "undefined" && !document.hidden && document.hasFocus();
+function useLogHighlights(
+  scope: string,
+  records: LogPage | null,
+  setRecords: React.Dispatch<React.SetStateAction<LogPage | null>>,
+) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [freshKeys, setFreshKeys] = useState<Set<string>>(() => new Set());
+  const timersRef = useRef(new Set<number>());
+  const showingLogs = Boolean(records);
+
+  useEffect(() => {
+    setFreshKeys(new Set());
+    const timers = timersRef.current;
+    return () => {
+      for (const timer of timers) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, [scope, showingLogs]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !records?.pending.size) return;
+
+    let disposed = false;
+    const visible = new Set<Element>();
+    const flush = () => {
+      if (disposed || document.hidden || !document.hasFocus() || !visible.has(container)) return;
+      const started = new Set<string>();
+      for (const row of visible) {
+        const index = row.getAttribute("data-pending");
+        if (index === null) continue;
+        const key = records.keys[Number(index)];
+        if (!records.pending.has(key)) continue;
+        visible.delete(row);
+        requestActivity.markHighlighted(key);
+        started.add(key);
+      }
+      if (!started.size) return;
+      setRecords((current) => {
+        if (current?.scope !== scope) return current;
+        const pending = new Set(current.pending);
+        for (const key of started) pending.delete(key);
+        return { ...current, pending };
+      });
+      setFreshKeys((current) => new Set([...current, ...started]));
+      const timer = window.setTimeout(() => {
+        timersRef.current.delete(timer);
+        setFreshKeys((current) => {
+          const next = new Set(current);
+          for (const key of started) next.delete(key);
+          return next;
+        });
+      }, FRESH_ROW_HIGHLIGHT_MS);
+      timersRef.current.add(timer);
+    };
+
+    // A null root also accounts for the page viewport when the log itself can scroll.
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting && entry.intersectionRatio > 0) visible.add(entry.target);
+        else visible.delete(entry.target);
+      }
+      flush();
+    }, { threshold: [0, 0.01] });
+    observer.observe(container);
+    for (const row of container.querySelectorAll("[data-pending]")) observer.observe(row);
+    window.addEventListener("focus", flush);
+    document.addEventListener("visibilitychange", flush);
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      visible.clear();
+      window.removeEventListener("focus", flush);
+      document.removeEventListener("visibilitychange", flush);
+    };
+  }, [records, scope, setRecords]);
+
+  return { containerRef, freshKeys };
 }
 
 export function InsightTables({
@@ -94,73 +170,10 @@ export function InsightTables({
     key: string;
     stack: (string | undefined)[];
   }>({ key: queryKey, stack: [undefined] });
-  const [records, setRecords] = useState<{ scope: string; page: RecordsPageResponse } | null>(null);
+  const [records, setRecords] = useState<LogPage | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
   const [selectedRecord, setSelectedRecord] = useState<PricedRequestRecord | null>(null);
-  const [freshRowKeys, setFreshRowKeys] = useState<Set<string>>(() => new Set());
-  const pendingFreshKeysRef = useRef<Set<string>>(new Set());
-  const freshTimersRef = useRef<Map<string, number>>(new Map());
-  const visibleRowsKeySetRef = useRef<Set<string>>(new Set());
-  const tabRef = useRef<TableTab>(tab);
-  tabRef.current = tab;
-
-  const triggerHighlightForKeys = useCallback((keys: Iterable<string>) => {
-    const toPlay: string[] = [];
-    for (const key of keys) {
-      if (visibleRowsKeySetRef.current.has(key)) {
-        toPlay.push(key);
-      }
-    }
-    if (toPlay.length === 0) return;
-    setFreshRowKeys((current) => {
-      const next = new Set(current);
-      for (const key of toPlay) next.add(key);
-      return next;
-    });
-    for (const key of toPlay) {
-      const existingTimer = freshTimersRef.current.get(key);
-      if (existingTimer != null) window.clearTimeout(existingTimer);
-      const timer = window.setTimeout(() => {
-        freshTimersRef.current.delete(key);
-        setFreshRowKeys((current) => {
-          if (!current.has(key)) return current;
-          const next = new Set(current);
-          next.delete(key);
-          return next;
-        });
-      }, FRESH_ROW_HIGHLIGHT_MS);
-      freshTimersRef.current.set(key, timer);
-    }
-  }, []);
-
-  const flushPendingHighlights = useCallback(() => {
-    if (tab !== "logs" || !isWindowForeground()) return;
-    if (pendingFreshKeysRef.current.size === 0) return;
-    const queued = [...pendingFreshKeysRef.current];
-    pendingFreshKeysRef.current.clear();
-    triggerHighlightForKeys(queued);
-  }, [tab, triggerHighlightForKeys]);
-
-  useEffect(() => {
-    const timers = freshTimersRef.current;
-    return () => {
-      for (const timer of timers.values()) window.clearTimeout(timer);
-      timers.clear();
-    };
-  }, []);
-
-  // Only start fade-out animations when the window becomes visible & focused on the Insights logs tab.
-  useEffect(() => {
-    flushPendingHighlights();
-    const onWake = () => flushPendingHighlights();
-    window.addEventListener("focus", onWake);
-    document.addEventListener("visibilitychange", onWake);
-    return () => {
-      window.removeEventListener("focus", onWake);
-      document.removeEventListener("visibilitychange", onWake);
-    };
-  }, [flushPendingHighlights]);
 
   useEffect(() => {
     if (focusLogsSignal > 0) setTab("logs");
@@ -179,7 +192,13 @@ export function InsightTables({
   const currentAfter = activeStack[activeStack.length - 1];
   const pageIndex = activeStack.length - 1;
   const scope = `${queryKey}|${currentAfter ?? ""}`;
-  const recordsPage = records?.scope === scope ? records.page : null;
+  const visiblePage = records?.scope === scope ? records : null;
+  const recordsPage = visiblePage?.page;
+  const { containerRef, freshKeys } = useLogHighlights(
+    scope,
+    tab === "logs" && !logsError ? visiblePage : null,
+    setRecords,
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -188,65 +207,13 @@ export function InsightTables({
     fetchUsageRecords(filter, { limit, after: currentAfter, signal: controller.signal })
       .then((res) => {
         if (controller.signal.aborted) return;
-        const incoming = res.rows ?? [];
-        const incomingKeys = incoming.map(recordRowKey);
-        visibleRowsKeySetRef.current = new Set(incomingKeys);
-        for (const key of pendingFreshKeysRef.current) {
-          if (!visibleRowsKeySetRef.current.has(key)) pendingFreshKeysRef.current.delete(key);
-        }
-        const minIncomingTime = incoming.reduce(
-          (min, item) => (item.time < min ? item.time : min),
-          Number.POSITIVE_INFINITY,
+        const { keys, pending } = requestActivity.observePage(
+          scope,
+          res.rows ?? [],
+          !currentAfter,
+          Date.now(),
         );
-        const prev = seenLogsByScope.get(scope);
-        if (!prev) {
-          // First load for this filter/page in this app session: record baseline without flashing.
-          for (const timer of freshTimersRef.current.values()) window.clearTimeout(timer);
-          freshTimersRef.current.clear();
-          pendingFreshKeysRef.current.clear();
-          setFreshRowKeys(new Set());
-          if (seenLogsByScope.size >= 24) {
-            const oldestKey = seenLogsByScope.keys().next().value;
-            if (oldestKey !== undefined) seenLogsByScope.delete(oldestKey);
-          }
-          seenLogsByScope.set(scope, {
-            keys: new Set(incomingKeys),
-            minTime: Number.isFinite(minIncomingTime) ? minIncomingTime : 0,
-          });
-        } else if (!currentAfter && incoming.length > 0) {
-          // Live update or return to Insights page 1: detect newly arrived requests.
-          const newlyAdded: string[] = [];
-          for (let idx = 0; idx < incoming.length; idx++) {
-            const key = incomingKeys[idx];
-            if (!prev.keys.has(key) && (prev.keys.size === 0 || incoming[idx].time >= prev.minTime)) {
-              newlyAdded.push(key);
-            }
-          }
-          const nextSeen = new Set(prev.keys);
-          for (const key of incomingKeys) nextSeen.add(key);
-          if (nextSeen.size > 400) {
-            seenLogsByScope.set(scope, {
-              keys: new Set(incomingKeys),
-              minTime: Number.isFinite(minIncomingTime) ? minIncomingTime : prev.minTime,
-            });
-          } else {
-            seenLogsByScope.set(scope, {
-              keys: nextSeen,
-              minTime: Number.isFinite(minIncomingTime)
-                ? Math.min(prev.minTime, minIncomingTime)
-                : prev.minTime,
-            });
-          }
-          if (newlyAdded.length > 0) {
-            if (tabRef.current === "logs" && isWindowForeground()) {
-              triggerHighlightForKeys(newlyAdded);
-            } else {
-              // Hold until the user focuses TokenPulse and views Insights -> 请求日志.
-              for (const key of newlyAdded) pendingFreshKeysRef.current.add(key);
-            }
-          }
-        }
-        setRecords({ scope, page: res });
+        setRecords({ scope, page: res, keys, pending });
         setLogsLoading(false);
       })
       .catch((err: unknown) => {
@@ -256,7 +223,7 @@ export function InsightTables({
         }
       });
     return () => controller.abort();
-  }, [filterKey, limit, currentAfter, revision, triggerHighlightForKeys]);
+  }, [filterKey, limit, currentAfter, revision, scope]);
 
   const toolLabelMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -335,7 +302,7 @@ export function InsightTables({
   const logTotal = recordsPage?.total ?? 0;
   const startIdx = logTotal === 0 ? 0 : pageIndex * limit + 1;
   const endIdx = Math.min(logTotal, pageIndex * limit + rows.length);
-  const cellPad = compact ? "py-2" : "py-3";
+  const cellPad = compact ? "h-8" : "h-10";
 
   const tabOptions: { value: TableTab; label: string }[] = [
     { value: "logs", label: `请求日志 (${fmtInt(logTotal)})` },
@@ -371,7 +338,24 @@ export function InsightTables({
   return (
     <section className="tp-well overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-        <SegmentedTabs value={tab} onChange={setTab} options={tabOptions} />
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedTabs ariaLabel="明细类型" value={tab} onChange={setTab} options={tabOptions} />
+          {visiblePage?.pending.size ? (
+            <Button
+              size="sm"
+              active
+              onClick={() => {
+                setTab("logs");
+                requestAnimationFrame(() => {
+                  containerRef.current?.querySelector("[data-pending]")?.scrollIntoView({ block: "center" });
+                });
+              }}
+              className="num"
+            >
+              新增 {fmtInt(visiblePage.pending.size)} 条请求
+            </Button>
+          ) : null}
+        </div>
 
         <div className="flex items-center gap-2">
           {tab === "logs" ? (
@@ -381,23 +365,21 @@ export function InsightTables({
                 value={String(limit)}
                 onChange={(v) => setLimit(Number(v) || 20)}
                 options={PAGE_SIZE_OPTIONS}
-                className="w-[96px]"
+                className="num w-[96px]"
                 align="right"
               />
-              <button
-                type="button"
+              <Button
                 disabled={rows.length === 0}
                 onClick={exportLogsCsv}
-                className="tp-tool-btn inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-40"
+                className="text-muted-foreground hover:text-foreground"
                 title="导出当前页请求日志为 CSV"
               >
                 <IconDownload size={12} />
                 <span>导出本页</span>
-              </button>
+              </Button>
             </>
           ) : null}
-          <button
-            type="button"
+          <Button
             onClick={() =>
               setCompact((v) => {
                 const next = !v;
@@ -409,19 +391,19 @@ export function InsightTables({
                 return next;
               })
             }
-            className="tp-tool-btn h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
+            className="text-muted-foreground hover:text-foreground"
             title="切换表格行距密度"
           >
             {compact ? "紧凑" : "舒适"}
-          </button>
+          </Button>
         </div>
       </div>
 
       {tab === "logs" ? (
         <>
-          <div className="max-h-[480px] overflow-auto border-y border-border/60">
+          <div ref={containerRef} className="max-h-[480px] overflow-auto border-y border-border/60">
             <table className="w-full border-collapse text-xs">
-              <thead className="sticky top-0 z-10 bg-card/95 backdrop-blur-sm">
+              <thead className="sticky top-0 z-10 border-b border-border/70 bg-[hsl(var(--table-head))]">
                 <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                   <th className="py-2.5 pl-4 pr-3 font-medium">时间</th>
                   {hasMultiDevice ? <th className="py-2.5 px-3 font-medium">设备</th> : null}
@@ -438,7 +420,7 @@ export function InsightTables({
               <tbody className="divide-y divide-border/45">
                 {logsError ? (
                   <tr>
-                    <td colSpan={logColCount} className="py-10 text-center text-xs text-destructive">
+                    <td role="alert" colSpan={logColCount} className="py-10 text-center text-xs text-destructive">
                       {logsError}
                     </td>
                   </tr>
@@ -474,11 +456,12 @@ export function InsightTables({
                     const speed =
                       rawSpeed != null && rawSpeed <= MAX_PLAUSIBLE_SPEED ? rawSpeed : null;
                     const effort = resolveReasoningEffort(r.reasoningEffort, r.model);
-                    const rowKey = recordRowKey(r);
-                    const isFresh = freshRowKeys.has(rowKey);
+                    const rowKey = visiblePage!.keys[i];
+                    const isFresh = freshKeys.has(rowKey);
                     return (
                       <tr
-                        key={`${r.device ?? "local"}-${r.tool}-${r.time}-${r.nativeId ?? i}`}
+                        key={rowKey}
+                        data-pending={visiblePage?.pending.has(rowKey) ? i : undefined}
                         onClick={() => setSelectedRecord(r)}
                         className={`cursor-pointer transition-colors hover:bg-secondary/45${isFresh ? " row-fresh-highlight" : ""}`}
                       >
@@ -556,8 +539,7 @@ export function InsightTables({
                 : "共 0 条记录"}
             </span>
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
+              <Button
                 disabled={pageIndex === 0 || logsLoading}
                 onClick={() =>
                   setCursorState((prev) => {
@@ -565,14 +547,12 @@ export function InsightTables({
                     return { key: queryKey, stack: base.length > 1 ? base.slice(0, -1) : base };
                   })
                 }
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground hover:bg-secondary disabled:opacity-40"
               >
                 <IconChevronLeft size={13} />
                 <span>上一页</span>
-              </button>
+              </Button>
               <span className="px-2 text-muted-foreground num">第 {pageIndex + 1} 页</span>
-              <button
-                type="button"
+              <Button
                 disabled={!recordsPage?.nextCursor || logsLoading}
                 onClick={() => {
                   if (recordsPage?.nextCursor) {
@@ -583,18 +563,17 @@ export function InsightTables({
                     });
                   }
                 }}
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground hover:bg-secondary disabled:opacity-40"
               >
                 <span>下一页</span>
                 <IconChevronRight size={13} />
-              </button>
+              </Button>
             </div>
           </div>
         </>
       ) : tab === "tools" ? (
         <div className="max-h-[480px] overflow-auto border-t border-border/60">
           <table className="w-full border-collapse text-xs">
-            <thead className="sticky top-0 z-10 bg-card/95 backdrop-blur-sm">
+            <thead className="sticky top-0 z-10 border-b border-border/70 bg-[hsl(var(--table-head))]">
               <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                 <SortTh label="应用" field="name" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} className="pl-4 pr-3" />
                 <SortTh label="请求数" field="requests" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" />
@@ -655,7 +634,7 @@ export function InsightTables({
       ) : (
         <div className="max-h-[480px] overflow-auto border-t border-border/60">
           <table className="w-full border-collapse text-xs">
-            <thead className="sticky top-0 z-10 bg-card/95 backdrop-blur-sm">
+            <thead className="sticky top-0 z-10 border-b border-border/70 bg-[hsl(var(--table-head))]">
               <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                 <SortTh label="模型" field="name" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} className="pl-4 pr-3" />
                 <th className="py-2.5 px-3 font-medium">使用工具</th>

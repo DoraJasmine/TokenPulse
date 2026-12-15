@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { fmtTokensCompact } from "../lib/format";
-import { IconChevronDown, IconSearch } from "./Icons";
+import { IconSearch } from "./Icons";
+import { FilterTrigger } from "./Button";
+import { useDropdownMenu } from "./useDropdownMenu";
 
 export interface FilterOption {
   value: string;
@@ -36,31 +38,13 @@ export function FilterDropdown({
   ariaLabel,
   searchable = false,
   searchPlaceholder = "搜索...",
-  triggerClassName = "min-w-[140px] max-w-[200px]",
+  triggerClassName = "min-w-[104px] max-w-[168px] flex-1",
   triggerIcon,
 }: FilterDropdownProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    setQuery("");
-    const onPointerDown = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
+  const { containerRef, menuRef } = useDropdownMenu(open, setOpen);
+  useEffect(() => { if (!open) setQuery(""); }, [open]);
 
   const optionIds = useMemo(() => options.map((o) => o.value), [options]);
   const selected = useMemo(() => new Set(value), [value]);
@@ -89,91 +73,55 @@ export function FilterDropdown({
     }
   };
 
-  const summary = useMemo(() => {
-    if (allSelected) return allLabel;
-    if (value.length === 1) {
-      return options.find((o) => o.value === value[0])?.label ?? value[0]!;
-    }
-    const first = options.find((o) => o.value === value[0])?.label ?? value[0]!;
-    return `${first} +${value.length - 1}`;
-  }, [allSelected, allLabel, value, options]);
-
+  const summary = allSelected ? allLabel : options.find((o) => o.value === value[0])?.label ?? value[0];
   const activeSingleIcon =
     !allSelected && value.length === 1
       ? options.find((o) => o.value === value[0])?.icon
       : undefined;
 
   return (
-    <div ref={containerRef} className="relative">
-      <button
-        type="button"
+    <div ref={containerRef} className={`relative ${triggerClassName}`}>
+      <FilterTrigger
         aria-label={ariaLabel ?? allLabel}
-        aria-haspopup="listbox"
-        aria-expanded={open}
+        open={open}
+        active={!allSelected}
         onClick={() => setOpen((prev) => !prev)}
-        className={`inline-flex h-8 items-center justify-between gap-2 rounded-md border px-2.5 text-xs transition-colors ${triggerClassName} ${
-          !allSelected
-            ? "border-primary/60 bg-accent font-medium text-accent-foreground hover:bg-accent/80"
-            : "border-border/80 bg-card text-foreground hover:bg-secondary/60"
-        }`}
+        className="w-full"
+        suffix={
+          !allSelected ? (
+            <span className="num ml-auto rounded bg-primary/10 px-1 text-[11px]">{value.length}</span>
+          ) : allRightText ? (
+            <span className="num ml-auto text-[11px] text-muted-foreground">{allRightText}</span>
+          ) : null
+        }
       >
-        <span className="flex min-w-0 items-center gap-1.5 truncate">
-          {activeSingleIcon ? (
-            <span className="shrink-0">{activeSingleIcon}</span>
-          ) : triggerIcon ? (
-            <span className="shrink-0">{triggerIcon}</span>
-          ) : null}
-          <span className="truncate">{summary}</span>
-        </span>
-        <span className="flex shrink-0 items-center gap-1.5">
-          {allSelected && allRightText ? (
-            <span className="num text-[11px] font-normal text-muted-foreground">
-              {allRightText}
-            </span>
-          ) : null}
-          <IconChevronDown
-            size={13}
-            className={`shrink-0 opacity-60 transition-transform duration-150 ${open ? "rotate-180" : ""}`}
-          />
-        </span>
-      </button>
+        {activeSingleIcon || triggerIcon ? (
+          <span className="shrink-0">{activeSingleIcon ?? triggerIcon}</span>
+        ) : null}
+        <span className="truncate">{summary}</span>
+      </FilterTrigger>
 
       {open ? (
         <div
+          ref={menuRef}
           role="listbox"
+          aria-label={ariaLabel ?? allLabel}
           aria-multiselectable="true"
-          className="absolute left-0 top-9 z-50 w-[min(310px,90vw)] overflow-hidden rounded-lg border border-border bg-card shadow-panel"
+          className="absolute left-0 top-full z-50 mt-1 w-[min(310px,90vw)] overflow-hidden rounded-lg border border-border bg-card py-1 shadow-panel"
         >
-          <div className="flex items-center justify-between gap-2 border-b border-border/60 px-2 py-1.5">
-            <button
-              type="button"
-              onClick={() => onChange([])}
-              className={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-xs transition-colors ${
-                allSelected
-                  ? "bg-accent font-medium text-accent-foreground"
-                  : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
-              }`}
-            >
-              <span>
-                {allLabel}
-                {allSelected ? " ✓" : ""}
-              </span>
-            </button>
-            <div className="flex items-center gap-2 pr-1">
-              {allRightText ? (
-                <span className="num text-[11px] text-muted-foreground">{allRightText}</span>
-              ) : null}
-              {!allSelected ? (
-                <button
-                  type="button"
-                  onClick={() => onChange([])}
-                  className="px-1 text-[11px] text-muted-foreground hover:text-foreground hover:underline"
-                >
-                  清除
-                </button>
-              ) : null}
-            </div>
-          </div>
+          <button
+            type="button"
+            role="option"
+            aria-selected={allSelected}
+            onClick={() => onChange([])}
+            className={`flex h-7 w-full items-center gap-2 border-b border-border/60 px-2.5 text-left text-xs hover:bg-secondary/60 ${
+              allSelected ? "font-medium text-accent-foreground" : "text-foreground"
+            }`}
+          >
+            <span className="flex-1 truncate">{allLabel}</span>
+            {allRightText ? <span className="num text-[11px] text-muted-foreground">{allRightText}</span> : null}
+            <span aria-hidden className="w-3.5 text-center text-primary">{allSelected ? "✓" : ""}</span>
+          </button>
 
           {showSearch ? (
             <div className="border-b border-border/60 p-2">
@@ -188,7 +136,7 @@ export function FilterDropdown({
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={searchPlaceholder}
-                  className="h-7 w-full rounded-md border border-border/80 bg-background pl-7 pr-2 text-xs text-foreground outline-none focus:border-primary"
+                  className="h-7 w-full rounded-md border border-border/80 bg-input pl-7 pr-2 text-xs text-foreground outline-none focus:border-primary"
                 />
               </div>
             </div>
@@ -207,7 +155,7 @@ export function FilterDropdown({
                     role="option"
                     aria-selected={checked}
                     onClick={() => toggle(opt.value)}
-                    className={`flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-secondary/60 ${
+                    className={`flex h-[30px] w-full items-center gap-2 px-2.5 text-left text-xs transition-colors hover:bg-secondary/60 ${
                       checked ? "bg-accent/45" : ""
                     }`}
                   >
@@ -215,15 +163,15 @@ export function FilterDropdown({
                       className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border text-[10px] leading-none ${
                         checked
                           ? "border-primary bg-primary text-primary-foreground"
-                          : "border-border/90 bg-background/40"
+                          : "border-muted-foreground/60 bg-input"
                       }`}
                       aria-hidden
                     >
                       {checked ? "✓" : ""}
                     </span>
                     {opt.icon ? <span className="shrink-0">{opt.icon}</span> : null}
-                    <span className="min-w-0 flex-1 truncate">
-                      <span className="flex items-center gap-1.5 truncate">
+                    <span className="flex min-w-0 flex-1 items-center gap-2 truncate">
+                      <span className="flex min-w-0 shrink-0 max-w-full items-center gap-1.5 truncate">
                         <span className="truncate text-foreground">{opt.label}</span>
                         {opt.badge ? (
                           <span className="shrink-0 rounded bg-secondary px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
@@ -232,7 +180,7 @@ export function FilterDropdown({
                         ) : null}
                       </span>
                       {opt.meta ? (
-                        <span className="mt-0.5 block truncate font-mono text-[10px] text-muted-foreground">
+                        <span className="truncate font-mono text-[10px] text-muted-foreground">
                           {opt.meta}
                         </span>
                       ) : null}
@@ -283,24 +231,8 @@ export function SingleSelect({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    setQuery("");
-    const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  const { containerRef, menuRef } = useDropdownMenu(open && !disabled, setOpen);
+  useEffect(() => { if (!open) setQuery(""); }, [open]);
 
   const active = options.find((o) => o.value === value) ?? (placeholder ? undefined : options[0]);
   const showSearch = searchable && options.length > SEARCH_THRESHOLD;
@@ -317,43 +249,33 @@ export function SingleSelect({
   }, [options, query]);
 
   return (
-    <div ref={ref} className="relative">
-      <button
-        type="button"
+    <div ref={containerRef} className="relative min-w-0">
+      <FilterTrigger
         disabled={disabled}
         aria-label={ariaLabel}
-        aria-haspopup="listbox"
-        aria-expanded={open && !disabled}
-        onClick={() => {
-          if (!disabled) setOpen((p) => !p);
-        }}
-        className={`tp-tool-btn inline-flex h-7 items-center justify-between gap-2 rounded-lg px-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-60 ${
-          active ? "text-foreground" : "text-muted-foreground"
-        } ${className}`}
+        open={open && !disabled}
+        onClick={() => setOpen((p) => !p)}
+        className={`${active ? "text-foreground" : "text-muted-foreground"} ${className}`}
       >
-        <span className="flex min-w-0 items-center gap-1.5 truncate">
-          {active?.icon ? <span className="shrink-0">{active.icon}</span> : null}
-          <span className="truncate">{active ? active.label : (placeholder ?? value)}</span>
-          {active?.meta ? (
-            <span className="truncate font-mono text-[11px] font-normal text-muted-foreground">
-              {active.meta}
-            </span>
-          ) : null}
-          {active?.badge ? (
-            <span className="shrink-0 rounded bg-secondary px-1 py-0.5 text-[10px] font-medium text-muted-foreground">
-              {active.badge}
-            </span>
-          ) : null}
-        </span>
-        <IconChevronDown
-          size={13}
-          className={`shrink-0 opacity-60 transition-transform duration-150 ${open && !disabled ? "rotate-180" : ""}`}
-        />
-      </button>
+        {active?.icon ? <span className="shrink-0">{active.icon}</span> : null}
+        <span className="truncate">{active ? active.label : (placeholder ?? value)}</span>
+        {active?.meta ? (
+          <span className="truncate font-mono text-[11px] font-normal text-muted-foreground">
+            {active.meta}
+          </span>
+        ) : null}
+        {active?.badge ? (
+          <span className="shrink-0 rounded bg-secondary px-1 py-0.5 text-[10px] font-medium text-muted-foreground">
+            {active.badge}
+          </span>
+        ) : null}
+      </FilterTrigger>
 
       {open && !disabled ? (
         <div
+          ref={menuRef}
           role="listbox"
+          aria-label={ariaLabel}
           className={`absolute top-full z-50 mt-1 overflow-hidden rounded-lg border border-border bg-card shadow-panel ${menuClassName} ${
             align === "right" ? "right-0" : "left-0"
           }`}
@@ -371,7 +293,7 @@ export function SingleSelect({
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="搜索..."
-                  className="h-7 w-full rounded-md border border-border/80 bg-background pl-7 pr-2 text-xs text-foreground outline-none focus:border-primary"
+                  className="h-7 w-full rounded-md border border-border/80 bg-input pl-7 pr-2 text-xs text-foreground outline-none focus:border-primary"
                 />
               </div>
             </div>
@@ -392,7 +314,7 @@ export function SingleSelect({
                       onChange(opt.value);
                       setOpen(false);
                     }}
-                    className={`flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-xs transition-colors hover:bg-secondary/60 ${
+                    className={`flex h-7 w-full items-center justify-between gap-3 px-3 text-left text-xs transition-colors hover:bg-secondary/60 ${
                       selected ? "bg-accent/55 font-medium text-accent-foreground" : "text-foreground"
                     }`}
                   >
@@ -407,7 +329,7 @@ export function SingleSelect({
                     </span>
                     <span className="flex shrink-0 items-center gap-2">
                       {opt.meta ? (
-                        <span className="font-mono text-[11px] font-normal text-muted-foreground">
+                        <span className="num font-mono text-[11px] font-normal text-muted-foreground">
                           {opt.meta}
                         </span>
                       ) : null}
