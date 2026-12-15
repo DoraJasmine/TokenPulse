@@ -1,5 +1,6 @@
-import { SegmentedTabs } from "./SegmentedControl";
-import { useEffect, useMemo, useRef, useState } from "react";
+﻿import { SegmentedTabs } from "./SegmentedControl";
+import { SingleSelect } from "./FilterDropdown";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Currency, MetricMode, SeriesItem } from "../types";
 import { fmtMoney, fmtTokensCompact, seriesColor, toolColor } from "../lib/format";
 import {
@@ -12,6 +13,9 @@ import { IconBarChart, IconTrendUp } from "./Icons";
 import { TrendBarPlot } from "./TrendBarPlot";
 
 interface TrendAreaChartProps {
+  title: string;
+  subtitle?: string;
+  headerActions?: ReactNode;
   labels: string[];
   rawDates?: string[];
   granularity?: "1h" | "2h" | "3h" | "1d";
@@ -127,6 +131,9 @@ function monotoneBand(top: Point[], bottom: Point[]): string {
 }
 
 export function TrendAreaChart({
+  title,
+  subtitle,
+  headerActions,
   labels,
   rawDates,
   granularity = "1d",
@@ -399,7 +406,35 @@ export function TrendAreaChart({
 
   return (
     <div ref={containerRef} className="w-full select-none">
-      <div ref={legendRef} className="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <div ref={legendRef} className="mb-2 space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="min-w-0">
+            <h3 className="t-label">{title}</h3>
+            {subtitle ? <p className="t-caption num">{subtitle}</p> : null}
+          </div>
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+            {headerActions}
+            <SegmentedTabs<ChartType>
+              ariaLabel="图表形态"
+              value={chartType}
+              onChange={changeChartType}
+              options={[
+                { value: "bar", label: <span className="flex items-center gap-1"><IconBarChart size={11} />柱状</span> },
+                { value: "area", label: <span className="flex items-center gap-1"><IconTrendUp size={11} />曲线</span> },
+              ]}
+            />
+            {chartType === "area" ? (
+              <SingleSelect
+                ariaLabel="曲线模式"
+                className="w-[84px]"
+                align="right"
+                value={mode}
+                onChange={(next) => changeMode(next === "stack" ? "stack" : "overlay")}
+                options={[{ value: "stack", label: "堆叠" }, { value: "overlay", label: "非堆叠" }]}
+              />
+            ) : null}
+          </div>
+        </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           {enrichedSeries.map((s) => {
             const isHidden = hidden.has(s.key);
@@ -445,26 +480,6 @@ export function TrendAreaChart({
               <span>日均</span>
             </span>
           ) : null}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {chartType === "area" && (
-            <SegmentedTabs<ChartMode>
-              ariaLabel="曲线模式"
-              value={mode}
-              onChange={changeMode}
-              options={[{ value: "stack", label: "堆叠" }, { value: "overlay", label: "非堆叠" }]}
-            />
-          )}
-          <SegmentedTabs<ChartType>
-            ariaLabel="图表形态"
-            value={chartType}
-            onChange={changeChartType}
-            options={[
-              { value: "bar", label: <span className="flex items-center gap-1"><IconBarChart size={11} />柱状</span> },
-              { value: "area", label: <span className="flex items-center gap-1"><IconTrendUp size={11} />曲线</span> },
-            ]}
-          />
         </div>
       </div>
 

@@ -302,7 +302,7 @@ export function OverviewPage({
         {devicePicker}
         {range !== "custom" ? (
           <div className="tp-usage-presets">
-            <SegmentedTabs value={range} onChange={setRange} options={RANGE_OPTIONS} />
+            <SegmentedTabs ariaLabel="时间预设" value={range} onChange={setRange} options={RANGE_OPTIONS} />
           </div>
         ) : null}
         <div className={range === "custom" ? "contents" : "tp-usage-range-compact contents"}>
@@ -463,42 +463,36 @@ export function OverviewPage({
           )}
         </section>
 
-        <section className="tp-well flex h-full min-w-0 flex-col justify-between overflow-hidden p-4">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <div>
-              <h3 className="t-label">
-                {chartBundle.granularity === "1h" && chartBundle.begunHours != null
-                  ? "每小时用量"
-                  : chartBundle.granularity === "1d"
-                    ? "每日用量"
-                    : "时段用量"}
-              </h3>
-              <p className="t-caption">{trendGranularityLabel}</p>
-            </div>
-          </div>
-          <div className="mt-auto">
-            <TrendAreaChart
-              labels={chartBundle.labels}
-              rawDates={chartBundle.rawDates}
-              granularity={chartBundle.granularity}
-              begunHours={chartBundle.begunHours}
-              hourAverage={chartBundle.hourAverage}
-              hourAverageCost={chartBundle.hourAverageCost}
-              series={chartBundle.series}
-              metric={metric}
-              currency={currency}
-              fxRate={fxRate}
-              height={215}
-              loading={loading && !data}
-              onPointClick={
-                chartBundle.clickable
-                  ? (_idx, rawDate) => {
-                      if (rawDate) onOpenInsightsDay(rawDate);
-                    }
-                  : undefined
-              }
-            />
-          </div>
+        <section className="tp-well min-w-0 p-4">
+          <TrendAreaChart
+            title={
+              chartBundle.granularity === "1h" && chartBundle.begunHours != null
+                ? "每小时用量"
+                : chartBundle.granularity === "1d"
+                  ? "每日用量"
+                  : "时段用量"
+            }
+            subtitle={trendGranularityLabel}
+            labels={chartBundle.labels}
+            rawDates={chartBundle.rawDates}
+            granularity={chartBundle.granularity}
+            begunHours={chartBundle.begunHours}
+            hourAverage={chartBundle.hourAverage}
+            hourAverageCost={chartBundle.hourAverageCost}
+            series={chartBundle.series}
+            metric={metric}
+            currency={currency}
+            fxRate={fxRate}
+            height={215}
+            loading={loading && !data}
+            onPointClick={
+              chartBundle.clickable
+                ? (_idx, rawDate) => {
+                    if (rawDate) onOpenInsightsDay(rawDate);
+                  }
+                : undefined
+            }
+          />
         </section>
       </div>
 
@@ -513,8 +507,9 @@ export function OverviewPage({
                 : `${sortedDaily.length} 个活跃日`}
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
+              size="sm"
               onClick={() => {
                 setDense((prev) => {
                   const next = !prev;

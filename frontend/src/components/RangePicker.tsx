@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
-import { FilterTrigger } from "./Button";
+﻿import { useMemo, useState } from "react";
+import { Button, FilterTrigger } from "./Button";
 import { useDropdownMenu } from "./useDropdownMenu";
 import type { RangePreset } from "../types";
-import { RANGE_OPTIONS } from "./SegmentedControl";
+import { RANGE_OPTIONS, SegmentedTabs } from "./SegmentedControl";
 import { Switch } from "./Switch";
 import {
   IconCalendar,
@@ -344,21 +344,13 @@ function RangeForm({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap gap-1.5">
-        {RANGE_OPTIONS.map((p) => (
-          <button
-            key={p.value}
-            type="button"
-            onClick={() => onPreset(p.value)}
-            className={`num h-7 rounded-lg border px-2.5 text-xs transition-colors ${
-              range === p.value
-                ? "border-primary/60 bg-accent font-medium text-accent-foreground"
-                : "border-border text-foreground hover:bg-secondary"
-            }`}
-          >
-            {p.label}
-          </button>
-        ))}
+      <div className="self-start max-w-full">
+        <SegmentedTabs
+          ariaLabel="时间预设"
+          value={range === "custom" ? null : range}
+          options={RANGE_OPTIONS}
+          onChange={onPreset}
+        />
       </div>
 
       <div className="flex flex-wrap gap-4">
@@ -420,15 +412,10 @@ function RangeForm({
           </div>
 
           <div className="flex items-center justify-between gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onCancel}
-              className="h-8 rounded-md px-3 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
-            >
-              取消
-            </button>
-            <button
-              type="button"
+            <Button size="lg" onClick={onCancel}>取消</Button>
+            <Button
+              variant="primary"
+              size="lg"
               disabled={!resolved.ok}
               onClick={() =>
                 resolved.ok &&
@@ -438,10 +425,9 @@ function RangeForm({
                   liveEnd: draft.liveEnd,
                 })
               }
-              className="h-8 min-w-[92px] rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
             >
               确定
-            </button>
+            </Button>
           </div>
         </div>
 

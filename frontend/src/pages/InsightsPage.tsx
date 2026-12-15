@@ -965,15 +965,12 @@ export function InsightsPage({
       ) : null}
 
       <section className="tp-well p-4">
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-baseline gap-2">
-            <h3 className="text-sm font-medium tracking-tight text-foreground">趋势图</h3>
-            <span className="t-caption">{trendSubtitle}</span>
-          </div>
-          <SegmentedTabs value={trendDim} onChange={changeTrendDim} options={TREND_DIM_OPTIONS} />
-        </div>
-
         <TrendAreaChart
+          title="趋势图"
+          subtitle={trendSubtitle}
+          headerActions={
+            <SegmentedTabs ariaLabel="趋势维度" value={trendDim} onChange={changeTrendDim} options={TREND_DIM_OPTIONS} />
+          }
           labels={trendBundle.labels}
           rawDates={trendBundle.rawDates}
           granularity={trendBundle.granularity}

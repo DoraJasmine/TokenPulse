@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+﻿import { useEffect, useMemo, useState } from "react";
 import type {
   Currency,
   ModelRow,
@@ -18,6 +18,7 @@ import { ProviderMark } from "./ProviderMark";
 import { ModelMark } from "./ModelMark";
 import { TokenShareBar } from "./TokenShareBar";
 import { TrendAreaChart } from "./TrendAreaChart";
+import { Button } from "./Button";
 import { IconClose } from "./Icons";
 
 interface ModelDetailModalProps {
@@ -129,13 +130,13 @@ export function ModelDetailModal({
           <MiniStat label="平均速度" value={fmtSpeed(totals.avgSpeed ?? model.avgSpeed)} />
         </div>
 
-        <div className="mt-4">
+        <div className="mt-4 border-t border-border/60 pt-4">
           <TokenShareBar totals={totals} />
         </div>
 
-        <div className="mt-4 rounded-lg border border-border/60 bg-background/40 p-3.5">
-          <div className="mb-1.5 text-xs font-medium text-foreground">每日消耗趋势</div>
+        <div className="mt-4 border-t border-border/60 pt-4">
           <TrendAreaChart
+            title="每日消耗趋势"
             labels={chart.labels}
             rawDates={chart.rawDates}
             series={chart.series}
@@ -148,23 +149,17 @@ export function ModelDetailModal({
         </div>
 
         <div className="mt-4 flex items-center justify-end gap-2 border-t border-border/60 pt-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 rounded-md border border-border/80 bg-card px-3 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
-          >
-            关闭
-          </button>
-          <button
-            type="button"
+          <Button size="lg" onClick={onClose}>关闭</Button>
+          <Button
+            size="lg"
+            variant="primary"
             onClick={() => {
               onClose();
               onInspectRequests();
             }}
-            className="h-8 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
           >
             查看该模型全部请求明细 →
-          </button>
+          </Button>
         </div>
       </div>
     </div>
@@ -181,7 +176,7 @@ function MiniStat({
   accent?: string;
 }) {
   return (
-    <div className="rounded-md bg-secondary/45 px-3 py-2">
+    <div className="min-w-0 break-words">
       <div className="text-[11px] text-muted-foreground">{label}</div>
       <div className={`mt-0.5 text-sm font-semibold num ${accent ?? "text-foreground"}`}>
         {value}

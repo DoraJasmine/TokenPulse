@@ -1,4 +1,4 @@
-import type { Totals } from "../types";
+﻿import type { Totals } from "../types";
 import { fmtPct, fmtTokensCompact, TOKEN_TYPE_COLORS } from "../lib/format";
 
 interface TokenShareBarProps {
@@ -15,12 +15,12 @@ export function TokenShareBar({ totals }: TokenShareBarProps) {
   const total = segments.reduce((sum, seg) => sum + seg.value, 0);
 
   return (
-    <div className="tp-well px-4 py-3.5">
+    <div>
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="t-label">Token 类型构成</span>
         <span className="t-caption num">{fmtTokensCompact(total)} 总计</span>
       </div>
-      <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-secondary/80">
+      <div className="flex h-2.5 w-full overflow-hidden rounded-full tp-well-sub">
         {segments.map((seg) => {
           const ratio = total > 0 ? seg.value / total : 0;
           if (ratio <= 0) return null;
