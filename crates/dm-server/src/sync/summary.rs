@@ -2039,6 +2039,7 @@ impl Summary {
                 }
                 let tool = Tool::from_id(&bin.tool)?;
                 Some(crate::quota::estimator::UsageEntry {
+                    device: Some(self.device.clone()),
                     time,
                     tool,
                     model_resolved: bin

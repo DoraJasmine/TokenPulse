@@ -773,8 +773,13 @@ impl QuotaService {
         providers: &[ProviderQuota],
         device_scope: &str,
     ) -> BTreeMap<String, CapacitySnapshot> {
+        let snap = self.usage.snapshot();
+        let app_settings = AppSettings::load_from_dir(&snap.data_dir).unwrap_or_default();
+        let enabled = |device: &str| session_peer_enabled(&app_settings, device) != Some(false);
         let eligible = |p: &&ProviderQuota| {
-            matches!(p.provider.as_str(), "openai" | "kimi" | "antigravity") && !is_named_kimi(p)
+            matches!(p.provider.as_str(), "openai" | "kimi" | "antigravity")
+                && !is_named_kimi(p)
+                && enabled(&p.device)
         };
         let keys: Vec<String> = providers
             .iter()
@@ -791,8 +796,6 @@ impl QuotaService {
             .query()
             .peer_cache()
             .map_or(0, crate::sync::PeerCache::generation);
-        let snap = self.usage.snapshot();
-        let app_settings = AppSettings::load_from_dir(&snap.data_dir).unwrap_or_default();
         let visibility = self.usage.query().visibility_for(&app_settings);
         let visibility_version = visibility.visibility_version();
         let sources_key =
@@ -814,15 +817,22 @@ impl QuotaService {
                 return guard.capacities.clone();
             }
         }
-        let mut local_samples = load_samples(&snap.data_dir);
-        local_samples.retain(|s| visibility.matches(s.device.as_deref().unwrap_or("local"), None));
-        let peer_summaries = visibility.visible_summaries();
+        let mut all_samples = load_samples(&snap.data_dir);
+        all_samples.retain(|s| {
+            let device = s.device.as_deref().unwrap_or("local");
+            enabled(device) && visibility.matches(device, None)
+        });
+        let peer_summaries: Vec<_> = visibility
+            .summaries
+            .iter()
+            .filter(|peer| enabled(&peer.device) && visibility.is_peer_visible(&peer.device))
+            .collect();
         let now_ms = Utc::now().timestamp_millis();
 
-        let mut all_samples = local_samples.clone();
-        for peer in peer_summaries.iter() {
+        for peer in &peer_summaries {
             all_samples.extend(peer.peer_quota_samples());
         }
+        dedupe_samples(&mut all_samples);
         let (min_ms, max_ms) = all_samples
             .iter()
             .filter(|sample| {
@@ -870,43 +880,38 @@ impl QuotaService {
                 })
                 .filter(|v| !v.is_empty());
 
-            let mut samples: Vec<_> = local_samples
+            let account_devices: Vec<_> = providers
                 .iter()
-                .filter(|sample| {
-                    selected_devices.as_deref().is_none_or(|devices| {
-                        let device = sample.device.as_deref().unwrap_or("local");
+                .filter(eligible)
+                .filter(|card| card.provider == p.provider && card.account_key == p.account_key)
+                .map(|card| card.device.clone())
+                .collect();
+            let selected = |device: &str| {
+                matches_account_device(Some(device), &account_devices)
+                    && selected_devices.as_deref().is_none_or(|devices| {
                         devices.iter().any(|d| visibility.matches(device, Some(d)))
                     })
-                })
+            };
+            let samples: Vec<_> = all_samples
+                .iter()
+                .filter(|sample| selected(sample.device.as_deref().unwrap_or("local")))
                 .cloned()
                 .collect();
-            for peer in peer_summaries.iter() {
-                if selected_devices.as_deref().is_some_and(|devs| {
-                    !devs
-                        .iter()
-                        .any(|d| visibility.matches(&peer.device, Some(d)))
-                }) {
-                    continue;
-                }
-                samples.extend(peer.peer_quota_samples());
-            }
-            dedupe_samples(&mut samples);
 
             let mut records: Vec<UsageEntry> = local_tagged_records
                 .iter()
-                .filter(|(dev_id, _)| {
-                    matches_selected_local_device(dev_id, selected_devices.as_deref())
+                .filter(|entry| {
+                    matches_account_device(entry.device.as_deref(), &account_devices)
+                        && entry.device.as_deref().is_none_or(|dev| {
+                            matches_selected_local_device(dev, selected_devices.as_deref())
+                        })
                 })
-                .map(|(_, entry)| entry.clone())
+                .cloned()
                 .collect();
 
             if min_ms < max_ms {
-                for peer in peer_summaries.iter() {
-                    if selected_devices.as_deref().is_some_and(|devs| {
-                        !devs
-                            .iter()
-                            .any(|d| visibility.matches(&peer.device, Some(d)))
-                    }) {
+                for peer in &peer_summaries {
+                    if !selected(&peer.device) {
                         continue;
                     }
                     records.extend(peer.peer_quota_usage_entries(min_ms, max_ms.saturating_add(1)));
@@ -940,7 +945,7 @@ impl QuotaService {
         from: i64,
         to: i64,
         pricing: &dm_core::PriceSettings,
-    ) -> Vec<(String, UsageEntry)> {
+    ) -> Vec<UsageEntry> {
         let allowed = self.usage.query().device_visibility().visible_sql_devices();
         let filter = Filter {
             empty: allowed.as_ref().is_some_and(Vec::is_empty),
@@ -961,8 +966,14 @@ impl QuotaService {
                 return Vec::new();
             };
             records.extend(page.rows.into_iter().map(|row| {
-                let dev_id = row.record.metadata.device.unwrap_or_default();
-                let entry = UsageEntry {
+                UsageEntry {
+                    device: Some(
+                        row.record
+                            .metadata
+                            .device
+                            .filter(|id| !id.is_empty())
+                            .unwrap_or_else(default_local_device),
+                    ),
                     time: row.record.time,
                     tool: row.record.tool,
                     model_resolved: row.record.model_resolved,
@@ -971,8 +982,7 @@ impl QuotaService {
                     input_cache_creation: row.record.tokens.input_cache_creation as f64,
                     output: row.record.tokens.output as f64,
                     cost_cny: row.quote.cost_cny,
-                };
-                (dev_id, entry)
+                }
             }));
             let Some(cursor) = page.next_cursor else {
                 break;
@@ -1859,9 +1869,8 @@ fn dedupe_samples(samples: &mut Vec<QuotaSample>) {
             s.provider.clone(),
             s.account_key.clone(),
             s.window.clone(),
-            s.sampled_at.clone(),
-            (s.account_key.ends_with(":default") || s.account_key == "antigravity:cli")
-                .then(|| s.device.clone().unwrap_or_else(|| "local".to_owned())),
+            sample_time(&s.sampled_at),
+            sample_device_label(s).to_owned(),
         ))
     });
 }
@@ -2172,11 +2181,29 @@ fn provider_tool_and_label(provider: &str, account_key: &str) -> (&'static str, 
     }
 }
 
-fn sample_device_label(sample: &QuotaSample) -> &str {
-    match sample.device.as_deref().map(str::trim) {
-        None | Some("" | "local") => "本机",
-        Some(other) => other,
+fn device_label(device: &str) -> &str {
+    match device.trim() {
+        "" | "local" => "本机",
+        other => other,
     }
+}
+
+fn sample_device_label(sample: &QuotaSample) -> &str {
+    device_label(sample.device.as_deref().unwrap_or("local"))
+}
+
+fn matches_account_device(device: Option<&str>, devices: &[String]) -> bool {
+    devices.is_empty()
+        || device.is_none_or(|id| devices.iter().any(|d| device_label(d) == device_label(id)))
+}
+
+// Directory-sync devices need not have a configured session peer.
+fn session_peer_enabled(app: &AppSettings, device: &str) -> Option<bool> {
+    app.sync
+        .session_peers
+        .iter()
+        .find(|p| p.device == device)
+        .map(|p| p.enabled)
 }
 
 fn push_device_label(
@@ -2358,15 +2385,15 @@ fn build_consumption_items(
     // Anonymous cards alone cannot contradict a device's legacy history.
     active_accounts_by_device_provider.retain(|_, keys| keys.iter().any(|key| !is_fallback(key)));
 
-    for s in &samples {
+    let mut filtered_samples = samples;
+    filtered_samples.retain(|s| {
+        s.capture_source.is_some()
+            || active_accounts_by_device_provider
+                .get(&(sample_device_label(s).to_owned(), s.provider.clone()))
+                .is_none_or(|keys| keys.contains(&s.account_key))
+    });
+    for s in &filtered_samples {
         let dev_label = sample_device_label(s);
-        let legacy_contradicts_active = s.capture_source.is_none()
-            && active_accounts_by_device_provider
-                .get(&(dev_label.to_owned(), s.provider.clone()))
-                .is_some_and(|keys| !keys.contains(&s.account_key));
-        if legacy_contradicts_active {
-            continue;
-        }
         let ts = sample_time(&s.sampled_at);
         if ts >= from_ms && ts <= to_ms {
             push_device_label(
@@ -2410,6 +2437,7 @@ fn build_consumption_items(
         {
             continue;
         }
+        let devices = devices.map(Vec::as_slice).unwrap_or_default();
         let mut item = compute_quota_consumption(
             &QuotaConsumptionQuery {
                 provider,
@@ -2421,10 +2449,12 @@ fn build_consumption_items(
                 to_ms,
                 attribution_supported,
             },
-            &samples,
-            records,
+            &filtered_samples,
+            records
+                .iter()
+                .filter(|entry| matches_account_device(entry.device.as_deref(), devices)),
         );
-        item.devices = devices.cloned().unwrap_or_default();
+        item.devices = devices.to_vec();
         item.plan_type = plan_type_by_account.get(&acct_pair).cloned();
         items.push(item);
     }
@@ -2453,11 +2483,13 @@ pub async fn quota_consumption_get(
     match tokio::task::spawn_blocking(move || {
         let app = AppSettings::load_from_dir(&data_dir).unwrap_or_default();
         let visibility = svc.usage.query().visibility_for(&app);
-        let selected = |device: &str| visibility.matches(device, params.device.as_deref());
+        let selected = |device: &str| {
+            visibility.matches(device, params.device.as_deref())
+                && session_peer_enabled(&app, device) != Some(false)
+        };
         cached_providers.retain(|p| selected(&p.device));
-        remote_peers.retain(|(dev, _)| {
-            selected(dev) && app.sync.session_peers.iter().any(|p| p.device == *dev)
-        });
+        remote_peers
+            .retain(|(dev, _)| selected(dev) && session_peer_enabled(&app, dev) == Some(true));
         let mut samples = load_samples(&data_dir);
         samples.retain(|s| selected(s.device.as_deref().unwrap_or("local")));
         let peer_summaries: Vec<_> = visibility
@@ -2474,8 +2506,7 @@ pub async fn quota_consumption_get(
         let mut records: Vec<_> = svc
             .load_usage_entries_tagged(from_ms, to_ms.saturating_add(1), &pricing)
             .into_iter()
-            .filter(|(device, _)| selected(device))
-            .map(|(_, entry)| entry)
+            .filter(|entry| entry.device.as_deref().is_none_or(selected))
             .collect();
         for peer in &peer_summaries {
             records.extend(peer.peer_quota_usage_entries(from_ms, to_ms.saturating_add(1)));
@@ -3017,12 +3048,15 @@ fn finish_calibration(
         })
         .filter(|v| !v.is_empty());
 
-    let mut entries: Vec<UsageEntry> = svc
-        .load_usage_entries_tagged(start, end.saturating_add(1), &pricing)
-        .into_iter()
-        .filter(|(dev_id, _)| matches_selected_local_device(dev_id, selected_devices.as_deref()))
-        .map(|(_, entry)| entry)
-        .collect();
+    let mut entries: Vec<UsageEntry> =
+        svc.load_usage_entries_tagged(start, end.saturating_add(1), &pricing)
+            .into_iter()
+            .filter(|entry| {
+                entry.device.as_deref().is_none_or(|dev| {
+                    matches_selected_local_device(dev, selected_devices.as_deref())
+                })
+            })
+            .collect();
     for peer in svc
         .usage
         .query()
@@ -3046,6 +3080,7 @@ fn finish_calibration(
                 && estimator::belongs_to_provider_with_tools(
                     entry,
                     &sample.provider,
+                    &sample.window,
                     allowed_tools.as_deref(),
                 )
         })
@@ -3426,6 +3461,194 @@ mod tests {
             capture_source: None,
             identity_kind: None,
         }
+    }
+
+    #[test]
+    fn dedupe_samples_normalizes_instants_and_preserves_device_provenance() {
+        let sample = legacy_antigravity_sample("antigravity:ultra");
+        let mut samples = vec![
+            QuotaSample {
+                sampled_at: "2026-12-14T00:30:00+00:00".into(),
+                ..sample.clone()
+            },
+            QuotaSample {
+                sampled_at: "2026-12-14T00:30:00.000Z".into(),
+                device: Some("local".into()),
+                ..sample.clone()
+            },
+            QuotaSample {
+                sampled_at: "2026-12-14T00:30:00+00:00".into(),
+                device: Some("wsl".into()),
+                used_percent: 15.0,
+                ..sample
+            },
+        ];
+        dedupe_samples(&mut samples);
+        assert_eq!(samples.len(), 2);
+        assert_eq!(sample_device_label(&samples[0]), "本机");
+        assert_eq!(sample_device_label(&samples[1]), "wsl");
+        assert!((samples[1].used_percent - 15.0).abs() < f64::EPSILON);
+    }
+
+    fn gemini_usage(device: Option<&str>, tokens: f64, cost_cny: f64) -> UsageEntry {
+        UsageEntry {
+            device: device.map(str::to_owned),
+            time: sample_time("2026-12-14T01:00:00Z"),
+            tool: Tool::Antigravity,
+            model_resolved: "gemini".into(),
+            input_other: tokens,
+            input_cache_read: 0.0,
+            input_cache_creation: 0.0,
+            output: 0.0,
+            cost_cny,
+        }
+    }
+
+    #[test]
+    fn consumption_isolates_legacy_samples_and_usage_by_account_device() {
+        let pro = "antigravity:pro";
+        let ultra = "antigravity:ultra";
+        let wsl = QuotaSample {
+            device: Some("wsl".into()),
+            ..legacy_antigravity_sample(ultra)
+        };
+        let samples = vec![
+            legacy_antigravity_sample(pro),
+            wsl.clone(),
+            QuotaSample {
+                sampled_at: "2026-12-14T01:30:00Z".into(),
+                used_percent: 12.0,
+                ..wsl
+            },
+            // A stale local Ultra observation would inflate the WSL delta to 85.
+            QuotaSample {
+                sampled_at: "2026-12-14T02:00:00Z".into(),
+                used_percent: 90.0,
+                ..legacy_antigravity_sample(ultra)
+            },
+        ];
+        let records = [
+            gemini_usage(Some("local"), 100.0, 1.25),
+            gemini_usage(Some("wsl"), 200.0, 2.5),
+        ];
+        let items = build_consumption_items(
+            &[antigravity_card(pro, "Pro", "local")],
+            &[("wsl".into(), vec![antigravity_card(ultra, "Ultra", "wsl")])],
+            &[],
+            samples,
+            &records,
+            0,
+            i64::MAX,
+            None,
+            None,
+        );
+        assert_eq!(items.len(), 2);
+        let local = items.iter().find(|i| i.account_key == pro).expect("Pro");
+        assert_eq!(local.devices, ["本机"]);
+        assert_eq!(local.usage_tokens, Some(100));
+        assert_eq!(local.usage_cost_cny, Some(1.25));
+        let peer = items
+            .iter()
+            .find(|i| i.account_key == ultra)
+            .expect("Ultra");
+        assert_eq!(peer.devices, ["wsl"]);
+        assert_eq!(peer.sample_count, 2);
+        assert_eq!(peer.delta_percent, Some(7.0));
+        assert_eq!(peer.usage_tokens, Some(200));
+        assert_eq!(peer.usage_cost_cny, Some(2.5));
+    }
+
+    #[test]
+    fn capacity_isolates_cached_peer_usage_and_respects_disabled_peers() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let dir = data.path();
+        let svc = quota_service(dir)?;
+        let pro = antigravity_card("antigravity:pro", "Pro", "local");
+        let ultra = antigravity_card("antigravity:ultra", "Ultra", "wsl");
+        let now = Utc::now();
+        let samples = |key: &str| {
+            [(60, 5.0), (0, 15.0)].map(|(minutes, used_percent)| QuotaSample {
+                sampled_at: (now - chrono::Duration::minutes(minutes)).to_rfc3339(),
+                resets_at: None,
+                used_percent,
+                capture_source: Some("cli-hub-rpc".into()),
+                ..legacy_antigravity_sample(key)
+            })
+        };
+        for sample in samples(&pro.account_key) {
+            append_sample(dir, &sample)?;
+        }
+        let wire = json!({
+            "version": 7, "device": "wsl", "days": {},
+            "quotaSamples": samples(&ultra.account_key),
+            "quotaUsage": [{
+                "start": (now - chrono::Duration::minutes(30)).to_rfc3339(),
+                "tool": Tool::Antigravity.id(), "model": "gemini", "i": 100, "c": 2.0
+            }]
+        });
+        let summary = crate::sync::decode_summary(&serde_json::to_vec(&wire)?)?;
+        assert_eq!(
+            summary.peer_quota_usage_entries(0, i64::MAX)[0]
+                .device
+                .as_deref(),
+            Some("wsl")
+        );
+        svc.usage
+            .query()
+            .peer_cache()
+            .expect("peer cache")
+            .upsert_remote_peer(dir, "wsl", summary)?;
+        let configure = |enabled| {
+            AppSettings::update_in_dir(dir, |app| {
+                app.sync.session_peers = vec![crate::app_settings::SessionPeerEntry {
+                    device: "wsl".into(),
+                    enabled,
+                    ..Default::default()
+                }];
+                Ok(())
+            })
+        };
+        let cards = [pro, ultra];
+        configure(true)?;
+        let capacity = svc.compute_capacities(&cards, "all");
+        assert_eq!(
+            capacity["antigravity:pro"].targets[0].full_window_cost_cny,
+            None
+        );
+        let cost = capacity["antigravity:ultra"].targets[0]
+            .full_window_cost_cny
+            .expect("WSL cost");
+        assert!((cost - 20.0).abs() < 1e-9);
+        configure(false)?;
+        let capacity = svc.compute_capacities(&cards, "all");
+        assert!(!capacity.contains_key("antigravity:ultra"));
+        Ok(())
+    }
+
+    #[test]
+    fn consumption_combines_shared_devices_and_untagged_usage_only() {
+        let key = "antigravity:shared";
+        let records = [
+            gemini_usage(Some("本机"), 100.0, 1.0),
+            gemini_usage(Some("wsl"), 200.0, 2.0),
+            gemini_usage(None, 50.0, 0.5),
+            gemini_usage(Some("other"), 900.0, 9.0),
+        ];
+        let items = build_consumption_items(
+            &[antigravity_card(key, "Pro", "local")],
+            &[("wsl".into(), vec![antigravity_card(key, "Pro", "wsl")])],
+            &[],
+            vec![],
+            &records,
+            0,
+            i64::MAX,
+            None,
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].devices, ["本机", "wsl"]);
+        assert_eq!(items[0].usage_tokens, Some(350));
+        assert_eq!(items[0].usage_cost_cny, Some(3.5));
     }
 
     #[test]

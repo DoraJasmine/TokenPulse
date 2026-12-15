@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use dm_core::{PriceSettings, Pricer, Record, RecordMetadata, Tokens, Tool};
 use serde::{Deserialize, Serialize};
 
-pub const ALGORITHM_VERSION: u32 = 11;
+pub const ALGORITHM_VERSION: u32 = 12;
 pub const CACHE_TARGETS: [f64; 4] = [0.85, 0.90, 0.95, 0.98];
 const DAY_MS: f64 = 86_400_000.0;
 
@@ -45,6 +45,7 @@ fn default_sample_source() -> String {
 
 #[derive(Debug, Clone)]
 pub struct UsageEntry {
+    pub device: Option<String>,
     pub time: i64,
     pub tool: Tool,
     pub model_resolved: String,
@@ -295,10 +296,10 @@ fn empty_consumption_item(
 
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
-pub fn compute_quota_consumption(
+pub fn compute_quota_consumption<'a>(
     query: &QuotaConsumptionQuery<'_>,
     samples: &[QuotaSample],
-    records: &[UsageEntry],
+    records: impl IntoIterator<Item = &'a UsageEntry>,
 ) -> QuotaConsumptionItem {
     let usage = if query.attribution_supported {
         let mut tok = 0.0;
@@ -306,7 +307,7 @@ pub fn compute_quota_consumption(
         for entry in records {
             if entry.time >= query.from_ms
                 && entry.time <= query.to_ms
-                && belongs_to_provider(entry, query.provider)
+                && belongs_to_provider_with_tools(entry, query.provider, query.window, None)
             {
                 tok += entry.total_tokens();
                 cost += entry.cost_cny;
@@ -335,18 +336,27 @@ pub fn compute_quota_consumption(
     let cycle_ms = window_cycle_ms(query.window);
     let mut seg_start_used = obs[0].1.used_percent;
     let mut seg_end_used = seg_start_used;
+    let mut confirmed_used = seg_start_used;
     for pair in obs.windows(2) {
         let (t0, prev) = pair[0];
         let (t1, curr) = pair[1];
         let gap = t1.saturating_sub(t0);
         max_gap_ms = max_gap_ms.max(gap);
-        let exceeded_cycle = prev.used_percent > 0.05 && cycle_ms.is_some_and(|c| gap >= c);
+        let exceeded_cycle = prev.used_percent > 0.05
+            && (prev.resets_at.is_none() || curr.resets_at.is_none())
+            && cycle_ms.is_some_and(|c| gap >= c);
         if !exceeded_cycle && same_reset_chain(prev, curr) {
-            seg_end_used = curr.used_percent;
+            // Net out small reservation jitter. A larger correction must not
+            // erase usage already observed or count its recovery twice.
+            if prev.used_percent - curr.used_percent > 1.0 {
+                confirmed_used = confirmed_used.max(prev.used_percent);
+            }
+            seg_end_used = confirmed_used.max(curr.used_percent);
         } else {
             delta += (seg_end_used - seg_start_used).max(0.0);
             reset_count += 1;
             seg_start_used = 0.0;
+            confirmed_used = 0.0;
             seg_end_used = curr.used_percent;
         }
     }
@@ -458,10 +468,10 @@ fn same_reset_chain(prev: &QuotaSample, curr: &QuotaSample) -> bool {
     if prev.used_percent <= 0.05 {
         return true;
     }
-    if resets_differ(prev.resets_at.as_deref(), curr.resets_at.as_deref()) {
-        return false;
+    if prev.resets_at.is_none() && curr.resets_at.is_none() {
+        return !(prev.used_percent - curr.used_percent >= 20.0 && curr.used_percent <= 10.0);
     }
-    curr.used_percent + 1.0 >= prev.used_percent
+    !resets_differ(prev.resets_at.as_deref(), curr.resets_at.as_deref())
 }
 
 fn parse_iso_ms(raw: &str) -> i64 {
@@ -471,17 +481,20 @@ fn parse_iso_ms(raw: &str) -> i64 {
 pub(super) fn belongs_to_provider_with_tools(
     entry: &UsageEntry,
     provider: &str,
+    window: &str,
     allowed_tools: Option<&[Tool]>,
 ) -> bool {
-    if let Some(tools) = allowed_tools {
-        if !tools.is_empty() {
-            return tools.contains(&entry.tool);
-        }
+    let selected = allowed_tools
+        .filter(|tools| !tools.is_empty())
+        .map(|tools| tools.contains(&entry.tool));
+    if provider == "antigravity" {
+        return selected.unwrap_or(entry.tool == Tool::Antigravity)
+            && entry.model_resolved.to_ascii_lowercase().contains("gemini")
+                != window.starts_with("bucket:3p-");
     }
-    belongs_to_provider(entry, provider)
-}
-
-pub(super) fn belongs_to_provider(entry: &UsageEntry, provider: &str) -> bool {
+    if let Some(matches) = selected {
+        return matches;
+    }
     let model = entry.model_resolved.to_ascii_lowercase();
     match provider {
         "openai" => {
@@ -490,7 +503,6 @@ pub(super) fn belongs_to_provider(entry: &UsageEntry, provider: &str) -> bool {
                     && (model.contains("gpt") || model.starts_with('o') || model.contains("codex")))
         }
         "kimi" => entry.tool == Tool::KimiCode || model.contains("kimi"),
-        "antigravity" => entry.tool == Tool::Antigravity && model.contains("gemini"),
         _ => false,
     }
 }
@@ -562,49 +574,44 @@ pub fn build_intervals_with_tools(
     account_key: Option<&str>,
     allowed_tools: Option<&[Tool]>,
 ) -> Vec<QuotaInterval> {
-    let mut filtered: Vec<(i64, f64, Option<&str>)> = samples
+    let mut filtered: Vec<_> = samples
         .iter()
         .filter(|s| {
             s.provider == provider
                 && s.window == window
                 && account_key.is_none_or(|k| account_key_matches(provider, &s.account_key, k))
         })
-        .map(|s| {
-            (
-                parse_iso_ms(&s.sampled_at),
-                s.used_percent,
-                s.resets_at.as_deref(),
-            )
-        })
-        .filter(|(t, pct, _)| *t > 0 && pct.is_finite() && (0.0..=100.0).contains(pct))
+        .map(|s| (parse_iso_ms(&s.sampled_at), s))
+        .filter(|(t, s)| *t > 0 && (0.0..=100.0).contains(&s.used_percent))
         .collect();
-    filtered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    filtered.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.used_percent.total_cmp(&b.1.used_percent))
+    });
 
     let mut eligible: Vec<&UsageEntry> = records
         .iter()
-        .filter(|r| r.time > 0 && belongs_to_provider_with_tools(r, provider, allowed_tools))
+        .filter(|r| {
+            r.time > 0 && belongs_to_provider_with_tools(r, provider, window, allowed_tools)
+        })
         .collect();
     eligible.sort_unstable_by_key(|r| r.time);
 
     let mut intervals = Vec::new();
-    let mut anchor: Option<(i64, f64, Option<&str>)> = None;
+    let mut anchor: Option<(i64, &QuotaSample)> = None;
 
     for sample in filtered {
         let Some(prev) = anchor else {
             anchor = Some(sample);
             continue;
         };
-        if sample.0 <= prev.0 {
+        let dp = sample.1.used_percent - prev.1.used_percent;
+        // Re-anchor after a downward reconciliation without emitting a negative interval.
+        if sample.0 <= prev.0 || !same_reset_chain(prev.1, sample.1) || dp < 0.0 {
             anchor = Some(sample);
             continue;
         }
-        let reset_changed = prev.1 > 0.05 && resets_differ(prev.2, sample.2);
-        if reset_changed || sample.1 < prev.1 {
-            anchor = Some(sample);
-            continue;
-        }
-        let dp = sample.1 - prev.1;
-        if dp <= 0.0 {
+        if dp == 0.0 {
             continue;
         }
         let left = eligible.partition_point(|r| r.time <= prev.0);
@@ -1181,6 +1188,7 @@ mod tests {
 
     fn mk_usage(ts: &str, input: f64, cache_read: f64, output: f64, cost: f64) -> UsageEntry {
         UsageEntry {
+            device: None,
             time: parse_iso_ms(ts),
             tool: Tool::Codex,
             model_resolved: "gpt-5".into(),
@@ -1382,6 +1390,7 @@ mod tests {
         ];
         let records = vec![
             UsageEntry {
+                device: None,
                 time: parse_iso_ms("2026-06-01T10:15:00Z"),
                 tool: Tool::KimiCode,
                 model_resolved: "kimi-k2".into(),
@@ -1392,6 +1401,7 @@ mod tests {
                 cost_cny: 1.0,
             },
             UsageEntry {
+                device: None,
                 time: parse_iso_ms("2026-06-01T10:30:00Z"),
                 tool: Tool::Omp,
                 model_resolved: "custom-model".into(),
@@ -1402,6 +1412,7 @@ mod tests {
                 cost_cny: 1.0,
             },
             UsageEntry {
+                device: None,
                 time: parse_iso_ms("2026-06-01T10:45:00Z"),
                 tool: Tool::Codex,
                 model_resolved: "gpt-5".into(),
@@ -1588,6 +1599,112 @@ mod tests {
         assert_eq!(offline.sample_coverage, "partial");
         assert_eq!(offline.reset_count, 1);
         assert_eq!(offline.delta_percent, Some(18.0));
+    }
+
+    #[test]
+    fn quota_ultra_weekly_reconciliation_preserves_observed_usage() {
+        let reset = "2026-12-18T12:19:26Z";
+        let samples = [54.969, 62.755, 60.755, 60.755]
+            .into_iter()
+            .enumerate()
+            .map(|(hour, used)| QuotaSample {
+                provider: "antigravity".into(),
+                account_key: "antigravity:ultra".into(),
+                window: "weekly".into(),
+                ..mk_sample(&format!("2026-12-14T0{hour}:00:00Z"), used, reset)
+            })
+            .collect::<Vec<_>>();
+        let query = QuotaConsumptionQuery {
+            provider: "antigravity",
+            tool: "antigravity",
+            label: "Ultra",
+            account_key: "antigravity:ultra",
+            window: "weekly",
+            from_ms: parse_iso_ms(&samples[0].sampled_at),
+            to_ms: parse_iso_ms(&samples[3].sampled_at),
+            attribution_supported: true,
+        };
+        let item = compute_quota_consumption(&query, &samples, &[]);
+        assert_eq!(item.reset_count, 0);
+        assert_eq!(item.delta_percent, Some(7.79));
+        assert_eq!(item.end_used_percent, Some(60.755));
+        assert_eq!(item.status, "available");
+        assert!(!item.crossed_reset && !item.has_offline_gap);
+        assert_eq!(item.sample_coverage, "full");
+        let drop_only = compute_quota_consumption(&query, &samples[1..], &[]);
+        assert_eq!(drop_only.delta_percent, Some(0.0));
+    }
+
+    #[test]
+    fn quota_reset_requires_a_new_cycle_or_a_large_drop_without_timestamps() {
+        let mut prev = mk_sample("2026-12-14T00:00:00Z", 30.0, "2026-12-14T05:00:00Z");
+        let mut curr = mk_sample("2026-12-14T00:10:00Z", 10.0, "2026-12-14T05:02:00Z");
+        assert!(same_reset_chain(&prev, &curr));
+        curr.resets_at = Some("2026-12-14T10:00:00Z".into());
+        assert!(!same_reset_chain(&prev, &curr));
+        curr.resets_at = None;
+        assert!(same_reset_chain(&prev, &curr));
+        prev.resets_at = None;
+        assert!(!same_reset_chain(&prev, &curr));
+        curr.used_percent = 28.0;
+        assert!(same_reset_chain(&prev, &curr));
+        prev.used_percent = 60.0;
+        assert!(same_reset_chain(&prev, &curr));
+    }
+
+    #[test]
+    fn quota_antigravity_reanchors_after_dips_and_separates_third_party_models() {
+        let reset = "2026-12-14T05:00:00Z";
+        let samples = [12.250, 11.068, 13.068]
+            .into_iter()
+            .enumerate()
+            .map(|(hour, used)| QuotaSample {
+                provider: "antigravity".into(),
+                account_key: "antigravity:ultra".into(),
+                window: "bucket:3p-5h".into(),
+                ..mk_sample(&format!("2026-12-14T0{hour}:00:00Z"), used, reset)
+            })
+            .collect::<Vec<_>>();
+        let usage = |model: &str, tokens| UsageEntry {
+            tool: Tool::Antigravity,
+            model_resolved: model.into(),
+            ..mk_usage("2026-12-14T01:30:00Z", tokens, 0.0, 0.0, 1.0)
+        };
+        let records = [usage("claude", 123.0), usage("gemini", 456.0)];
+        let query = QuotaConsumptionQuery {
+            provider: "antigravity",
+            tool: "antigravity",
+            label: "Ultra",
+            account_key: "antigravity:ultra",
+            window: "bucket:3p-5h",
+            from_ms: parse_iso_ms(&samples[0].sampled_at),
+            to_ms: parse_iso_ms(&samples[2].sampled_at),
+            attribution_supported: true,
+        };
+        let item = compute_quota_consumption(&query, &samples, &records);
+        assert_eq!(item.reset_count, 0);
+        assert_eq!(item.usage_tokens, Some(123));
+        let gemini = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                window: "session",
+                ..query
+            },
+            &samples,
+            &records,
+        );
+        assert_eq!(gemini.usage_tokens, Some(456));
+        let intervals = build_intervals_with_tools(
+            &samples,
+            &records,
+            "antigravity",
+            "bucket:3p-5h",
+            None,
+            Some(&[Tool::Antigravity]),
+        );
+        assert_eq!(intervals.len(), 1);
+        assert_eq!(intervals[0].start, parse_iso_ms(&samples[1].sampled_at));
+        assert!((intervals[0].dp - 2.0).abs() < 1e-9);
+        assert!((intervals[0].total_tokens - 123.0).abs() < 1e-9);
     }
 
     #[test]
