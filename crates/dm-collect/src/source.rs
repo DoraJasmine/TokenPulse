@@ -605,7 +605,7 @@ impl Source {
                 Prepared {
                     identity,
                     parser: PreparedParser::Transcript {
-                        parse: Box::new(move |reader, path, parsed, _| {
+                        parse: Box::new(move |reader, path, parsed, state| {
                             let (root, metadata) = roots
                                 .iter()
                                 .zip(metadata.iter())
@@ -613,7 +613,7 @@ impl Source {
                                 .ok_or_else(|| {
                                     anyhow::anyhow!("Kimi input outside configured sources")
                                 })?;
-                            kimi::resume(reader, root, path, metadata, parsed)
+                            kimi::resume(reader, root, path, metadata, parsed, state)
                         }),
                         compressed: Format::Jsonl,
                     },

@@ -64,8 +64,14 @@ TokenPulse 支持 8 个 AI 编码工具（采集器实现位于 `crates/dm-colle
 
 | 事件 | 处理 |
 | --- | --- |
-| `type === "usage.record"` | 唯一计费来源。**仅统计 `usageScope === "turn"`**（wire 里同时存在 session 级汇总，直接跳过防双算）。字段：`usage.inputOther / output / inputCacheRead / inputCacheCreation` |
+| `profile.bind` | 替换当前 `agentId` 的配置。未指定 `thinkingEffort` 时清除原等级。 |
+| `config.update` | 仅更新明确给出的字段。只改 `modelAlias` 会保留原等级。关闭思考或将等级设为 `null`、空串、`default`、`auto`、`none`、`off` 时清除原等级。 |
+| `usage.record` | 唯一计费来源。仅统计 `usageScope` 为 `turn` 或缺失的记录，跳过 `session` 汇总。读取 `usage.inputOther / output / inputCacheRead / inputCacheCreation`。 |
 | `context.append_loop_event` + `event.type === "tool.call"` | 产生 `kind:"event"` 记录（不参与请求数/费用），`modelDisplay = 事件名`（WebSearch、FetchURL…）。时间缺失时回退**文件 mtime** |
+
+**思考等级**按每个 `wire.jsonl` 中的 `agentId` 独立追踪。缺少 ID 的事件只共享该文件内的默认配置。请求自身的 `thinkingEffort` 优先，显式 `thinking=false` 时不继承配置。没有可用等级且请求明确标记 `thinking=true` 时显示 `thinking`。单次请求的覆盖不影响后续请求。
+
+配置随文件游标保存，即使只追加配置事件，重启后也能恢复最新等级。解析版本升至 10 后，各工具首次成功扫描时会从可用的原始日志重建历史记录。思考等级不参与去重或计费。
 
 **fork 会话去重**（这是本 provider 最重要的正确性设计）：
 

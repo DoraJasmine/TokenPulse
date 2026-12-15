@@ -1059,6 +1059,57 @@ fn delta_timing_patch_and_extra_metadata_preserve_row_id() -> Result<()> {
 }
 
 #[test]
+fn kimi_touch_stamp_persists_cursor_without_changing_usage() -> Result<()> {
+    use dm_core::{FileAction, FileContribution, SourceDelta};
+
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let mut record = request(3_000, 50);
+    record.tool = Tool::KimiCode;
+    record.metadata.reasoning_effort = Some("high".into());
+    let mut cp = file_cp(b"wire.jsonl", 0, 100, 1);
+    cp.cursor_blob = Some(b"cursor-high".to_vec());
+    let mut delta = SourceDelta {
+        tool: Tool::KimiCode,
+        parser_version: 10,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: true,
+        reset: true,
+        actions: vec![FileAction::Replace(FileContribution {
+            checkpoint: cp.clone(),
+            rows: vec![usage_row(b"kimi-1", record)],
+            events: Vec::new(),
+            observations: Vec::new(),
+            timing_patches: Vec::new(),
+            is_account_cache: false,
+        })],
+    };
+    writer.apply_delta(&delta)?;
+    let before = reader.usage(&Filter::default(), &PriceSettings::default())?;
+
+    cp.size += 50;
+    cp.cursor_blob = Some(b"cursor-max".to_vec());
+    delta.reset = false;
+    delta.actions = vec![FileAction::TouchStamp(cp)];
+    assert!(!writer.apply_delta(&delta)?.changed);
+    drop(writer);
+    drop(reader);
+
+    let (writer, reader) = Writer::open(temp.path())?;
+    let restored = writer.load_checkpoint(Tool::KimiCode)?.expect("checkpoint");
+    let [file] = restored.files.as_slice() else {
+        panic!("expected a single wire checkpoint");
+    };
+    assert_eq!(file.cursor_blob.as_deref(), Some(b"cursor-max".as_slice()));
+    assert_eq!(file.record_count, 1);
+    let after = reader.usage(&Filter::default(), &PriceSettings::default())?;
+    assert_eq!(after.totals.requests, before.totals.requests);
+    assert_eq!(after.totals.total_tokens, before.totals.total_tokens);
+    assert!((after.totals.cost_cny - before.totals.cost_cny).abs() < f64::EPSILON);
+    Ok(())
+}
+
+#[test]
 fn delta_backfills_kimi_workspace() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let (mut writer, reader) = Writer::open(temp.path())?;

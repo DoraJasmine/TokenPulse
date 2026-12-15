@@ -10,7 +10,8 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::{
-    ParsedFile, SessionObservation, Signature, count, for_each_event, local_day, text, timestamp,
+    ParsedFile, ParserState, SessionObservation, Signature, count, for_each_event, local_day, text,
+    timestamp,
 };
 
 static SESSION_PATH: LazyLock<Regex> = LazyLock::new(|| {
@@ -20,6 +21,50 @@ static WORKSPACE_PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:wd_[A-Za-z0-9._-]+|wm_[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$")
         .expect("workspace path pattern is valid")
 });
+
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct State {
+    agents: BTreeMap<String, AgentConfig>,
+}
+
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct AgentConfig {
+    effort: Option<String>,
+}
+
+fn effort(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .and_then(dm_core::normalize_reasoning_effort)
+        .filter(|level| level != "none")
+}
+
+impl AgentConfig {
+    fn update(&mut self, event: &Value) {
+        if event["thinking"] == false {
+            self.effort = None;
+        } else if let Some(value) = event.get("thinkingEffort") {
+            // An explicit null/default clears the level. An omitted field preserves it.
+            self.effort = effort(value);
+        }
+    }
+}
+
+impl State {
+    fn usage_effort(&self, agent: &str, event: &Value) -> Option<String> {
+        if let Some(value) = event.get("thinkingEffort") {
+            return effort(value);
+        }
+        if event["thinking"] == false {
+            return None;
+        }
+        text(event, "reasoningEffort")
+            .or_else(|| text(event, "effort"))
+            .and_then(dm_core::normalize_reasoning_effort)
+            .or_else(|| self.agents.get(agent)?.effort.clone())
+            .or_else(|| (event["thinking"] == true).then(|| "thinking".to_owned()))
+    }
+}
 
 #[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
 struct Alias {
@@ -188,6 +233,7 @@ pub(super) fn resume(
     path: &Path,
     metadata: &Metadata,
     parsed: &mut ParsedFile,
+    parser_state: &mut ParserState,
 ) -> Result<()> {
     let Some(parts) = path_parts(root, path) else {
         return Ok(());
@@ -233,25 +279,56 @@ pub(super) fn resume(
     if snapshot {
         return Ok(());
     }
-    for_each_event(reader, &["\"usage.record\"", "\"tool.call\""], |event| {
-        if text(event, "type") == Some("usage.record") {
-            if text(event, "usageScope").is_none_or(|scope| scope == "turn") {
-                parsed
-                    .records
-                    .push(usage(event, Some(parts.id), &workspace, metadata));
+    if matches!(parser_state, ParserState::Stateless) {
+        *parser_state = ParserState::Kimi(State::default());
+    }
+    let ParserState::Kimi(state) = parser_state else {
+        unreachable!("incompatible Kimi parser state");
+    };
+    let kinds = [
+        "\"profile.bind\"",
+        "\"config.update\"",
+        "\"usage.record\"",
+        "\"tool.call\"",
+    ];
+    for_each_event(reader, &kinds, |event| {
+        let agent = text(event, "agentId").unwrap_or_default();
+        match text(event, "type") {
+            Some("profile.bind") => {
+                let mut config = AgentConfig::default();
+                config.update(event);
+                state.agents.insert(agent.to_owned(), config);
             }
-        } else if text(event, "type") == Some("context.append_loop_event") {
-            let call = &event["event"];
-            if let Some(name) =
-                text(call, "name").filter(|_| text(call, "type") == Some("tool.call"))
-            {
-                let time = count(event, "time");
-                let time = if time == 0 { count(call, "time") } else { time };
-                parsed.events.push(ToolEvent {
-                    day: local_day(time),
-                    name: name.to_owned(),
-                });
+            Some("config.update") => {
+                state
+                    .agents
+                    .entry(agent.to_owned())
+                    .or_default()
+                    .update(event);
             }
+            Some("usage.record") if event.get("usageScope").is_none_or(|scope| scope == "turn") => {
+                parsed.records.push(usage(
+                    event,
+                    Some(parts.id),
+                    &workspace,
+                    metadata,
+                    state.usage_effort(agent, event),
+                ));
+            }
+            Some("context.append_loop_event") => {
+                let call = &event["event"];
+                if let Some(name) =
+                    text(call, "name").filter(|_| text(call, "type") == Some("tool.call"))
+                {
+                    let time = count(event, "time");
+                    let time = if time == 0 { count(call, "time") } else { time };
+                    parsed.events.push(ToolEvent {
+                        day: local_day(time),
+                        name: name.to_owned(),
+                    });
+                }
+            }
+            _ => {}
         }
     })
 }
@@ -261,6 +338,7 @@ fn usage(
     session: Option<&str>,
     workspace: &Workspace,
     metadata: &Metadata,
+    reasoning_effort: Option<String>,
 ) -> (Option<Signature>, Record) {
     let usage = &event["usage"];
     let tokens = Tokens {
@@ -291,20 +369,90 @@ fn usage(
             cache_creation_long: usage.get("inputCacheCreationLong").map(super::integer),
             requests: 1,
             metadata: RecordMetadata {
-                reasoning_effort: text(event, "thinkingEffort")
-                    .or_else(|| text(event, "reasoningEffort"))
-                    .or_else(|| text(event, "effort"))
-                    .and_then(dm_core::normalize_reasoning_effort)
-                    .or_else(|| {
-                        event
-                            .get("thinking")
-                            .and_then(Value::as_bool)
-                            .filter(|&enabled| enabled)
-                            .map(|_| "thinking".to_owned())
-                    }),
+                reasoning_effort,
                 ..RecordMetadata::default()
             },
             rate_key: None,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn partial_updates_preserve_effort_and_explicit_resets_clear_it() {
+        let mut config = AgentConfig::default();
+        let high = json!({"thinkingEffort": "HIGH"});
+        config.update(&high);
+        config.update(&json!({"modelAlias": "other"}));
+        assert_eq!(config.effort.as_deref(), Some("high"));
+
+        for reset in [
+            None,
+            Some(""),
+            Some("default"),
+            Some("auto"),
+            Some("none"),
+            Some("off"),
+            Some("disabled"),
+        ] {
+            config.update(&high);
+            config.update(&json!({"thinkingEffort": reset}));
+            assert_eq!(config.effort, None, "reset with {reset:?}");
+        }
+        config.update(&high);
+        config.update(&json!({"thinking": false}));
+        assert_eq!(config.effort, None);
+    }
+
+    #[test]
+    fn agent_effort_is_isolated_and_usage_overrides_are_per_turn() -> Result<()> {
+        let mut wire = &br#"{"type":"profile.bind","agentId":"A","thinkingEffort":"high"}
+{"type":"profile.bind","agentId":"B","thinkingEffort":"low"}
+{"type":"usage.record","agentId":"A","thinking":true}
+{"type":"usage.record","agentId":"B"}
+{"type":"usage.record"}
+{"type":"usage.record","agentId":"A","thinking":false}
+{"type":"usage.record","agentId":"B","thinkingEffort":"extra-high","thinking":false}
+{"type":"usage.record","agentId":"A"}
+{"type":"usage.record","agentId":"B"}
+{"type":"profile.bind","agentId":"A","modelAlias":"new"}
+{"type":"usage.record","agentId":"A"}
+{"type":"usage.record","agentId":"A","thinking":true}
+{"type":"usage.record","agentId":"B"}
+"#[..];
+        let mut parsed = ParsedFile::default();
+        resume(
+            &mut wire,
+            Path::new("sessions"),
+            Path::new("sessions/wd_demo/session_01234567/wire.jsonl"),
+            &Metadata::default(),
+            &mut parsed,
+            &mut ParserState::default(),
+        )?;
+        let efforts: Vec<_> = parsed
+            .records
+            .iter()
+            .map(|(_, record)| record.metadata.reasoning_effort.as_deref())
+            .collect();
+        assert_eq!(
+            efforts,
+            [
+                Some("high"),
+                Some("low"),
+                None,
+                None,
+                Some("xhigh"),
+                Some("high"),
+                Some("low"),
+                None,
+                Some("thinking"),
+                Some("low"),
+            ]
+        );
+        Ok(())
+    }
 }

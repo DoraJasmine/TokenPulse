@@ -81,6 +81,7 @@ TokenPulse solves this from the ground up with a native, single-binary Rust arch
 
 ### 1. Deep Insights, 90-Day Activity Heatmap & Multi-Device Request Logs
 Drill down by tool, device, workspace, model, or custom date range with a 90-day activity heatmap, official quota consumption attribution, stacked / unstacked model trends, and multi-device request logs with CSV export.
+When a Kimi Code request omits its reasoning effort, the log uses the agent’s setting at the time of the request. The collector retains that setting across incremental scans and restarts.
 
 <img src="assets/screenshot-insights.png" alt="TokenPulse Insights and 90-Day Heatmap" width="100%" />
 

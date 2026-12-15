@@ -37,7 +37,7 @@ pub use source::{Locations, SOURCES, Source, SourceUnavailable};
 use transcript::{Format, Log};
 
 // Bump when a parser or checkpoint format changes stored contributions.
-const PARSER_VERSION: u32 = 9;
+const PARSER_VERSION: u32 = 10;
 const RACY_WINDOW: Duration = Duration::from_secs(2);
 const DISCOVERY_SHARDS: u64 = 32;
 
@@ -89,6 +89,7 @@ enum ParserState {
     Codex(codex::State),
     Claude(claude::State),
     Dsh(dsh::State),
+    Kimi(kimi::State),
     Omp(omp::State),
 }
 
@@ -1279,6 +1280,121 @@ mod tests {
         assert_eq!(contrib.rows.len(), 2);
         collector.commit();
         assert!(collector.scan_delta()?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn kimi_effort_survives_append_restart_and_config_only_checkpoint() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let session = temp
+            .path()
+            .join("sessions/wd_demo/session_01234567/agents/main");
+        fs::create_dir_all(&session)?;
+        let wire = session.join("wire.jsonl");
+        let turn = |time| {
+            json!({
+                "type": "usage.record", "agentId": "A", "usageScope": "turn", "time": time,
+                "model": "kimi-k3", "usage": { "inputOther": 100, "output": 5 }
+            })
+        };
+        let bind = json!({"type":"profile.bind", "agentId":"A", "thinkingEffort":"High"});
+        fs::write(&wire, format!("{bind}\n{}\n", turn(1)))?;
+        let mut scanner = collector(Tool::KimiCode, temp.path());
+        let first = scanner.scan_delta()?.expect("initial scan");
+        let [FileAction::Replace(c)] = first.actions.as_slice() else {
+            panic!("expected initial contribution");
+        };
+        assert_eq!(c.rows.len(), 1);
+        assert_eq!(
+            c.rows[0].record.metadata.reasoning_effort.as_deref(),
+            Some("high")
+        );
+        scanner.commit();
+
+        let append_turn =
+            |scanner: &mut Collector, time, expected: &str| -> Result<ToolCheckpoint> {
+                writeln!(
+                    OpenOptions::new().append(true).open(&wire)?,
+                    "{}",
+                    turn(time)
+                )?;
+                let delta = scanner.scan_delta()?.expect("usage append");
+                let [FileAction::Append(c)] = delta.actions.as_slice() else {
+                    panic!("expected incremental usage without rebuilding the log");
+                };
+                let [row] = c.rows.as_slice() else {
+                    panic!("expected only the new turn");
+                };
+                assert_eq!(row.record.time, time);
+                assert_eq!(
+                    row.record.metadata.reasoning_effort.as_deref(),
+                    Some(expected)
+                );
+                scanner.commit();
+                Ok(checkpoint_from(&delta))
+            };
+        let checkpoint = append_turn(&mut scanner, 2, "high")?;
+        let mut restarted = collector(Tool::KimiCode, temp.path());
+        restarted.restore_checkpoint(checkpoint)?;
+        append_turn(&mut restarted, 3, "high")?;
+
+        let update = json!({"type":"config.update", "agentId":"A", "thinkingEffort":"max"});
+        writeln!(OpenOptions::new().append(true).open(&wire)?, "{update}")?;
+        let delta = restarted.scan_delta()?.expect("config-only append");
+        let [FileAction::TouchStamp(cp)] = delta.actions.as_slice() else {
+            panic!("config-only update should only advance the checkpoint");
+        };
+        assert_eq!(cp.record_count, 3);
+        restarted.commit();
+
+        let mut restored = collector(Tool::KimiCode, temp.path());
+        restored.restore_checkpoint(checkpoint_from(&delta))?;
+        append_turn(&mut restored, 4, "max")?;
+        Ok(())
+    }
+
+    #[test]
+    fn kimi_old_checkpoint_waits_for_source_before_rebuilding() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut scanner = collector(Tool::KimiCode, temp.path());
+        let old = ToolCheckpoint {
+            parser_version: 9,
+            ..ToolCheckpoint::default()
+        };
+        assert!(scanner.restore_checkpoint(old).is_err());
+        let error = scanner
+            .scan_delta()
+            .expect_err("missing sessions directory");
+        assert!(error.is::<super::SourceUnavailable>());
+
+        let session = temp.path().join("sessions/wd_demo/session_01234567");
+        fs::create_dir_all(&session)?;
+        fs::write(
+            session.join("wire.jsonl"),
+            r#"{"type":"profile.bind","thinkingEffort":"high"}
+{"type":"usage.record","time":1,"model":"kimi-k3","usage":{"inputOther":100}}
+{"type":"usage.record","time":1,"model":"kimi-k3","usage":{"inputOther":100},"thinkingEffort":"low"}
+{"type":"usage.record","usageScope":"session","time":2,"usage":{"inputOther":100}}
+{"type":"context.append_loop_event","time":3,"event":{"type":"tool.call","name":"Read"}}
+"#,
+        )?;
+        let delta = scanner.scan_delta()?.expect("full rebuild");
+        assert!(delta.reset);
+        assert_eq!(delta.parser_version, super::PARSER_VERSION);
+        let [FileAction::Replace(c)] = delta.actions.as_slice() else {
+            panic!("expected rebuilt contribution");
+        };
+        let [row] = c.rows.as_slice() else {
+            panic!("duplicate signatures and session totals must not add requests");
+        };
+        assert_eq!(
+            row.record.metadata.reasoning_effort.as_deref(),
+            Some("high")
+        );
+        assert_eq!(row.record.requests, 1);
+        assert_eq!(row.record.tokens.input_other, 100);
+        assert_eq!(c.events.len(), 1);
+        assert_eq!(c.events[0].name, "Read");
         Ok(())
     }
 
