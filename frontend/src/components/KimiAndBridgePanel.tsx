@@ -267,7 +267,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
       ) : null}
 
       {/* Status Overview Card */}
-      <section className="space-y-4 rounded-lg border border-border bg-card p-5 text-xs shadow-card">
+      <section className="tp-well space-y-4 p-5 text-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -448,7 +448,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
       </section>
 
       {/* Bridge Configuration Card */}
-      <section className="space-y-4 rounded-lg border border-border bg-card p-5 text-xs shadow-card">
+      <section className="tp-well space-y-4 p-5 text-xs">
         <div>
           <h2 className="text-sm font-semibold text-foreground">桥接策略与配置</h2>
           <p className="mt-0.5 text-[11px] text-muted-foreground">

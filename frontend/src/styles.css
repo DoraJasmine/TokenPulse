@@ -18,38 +18,97 @@
   .t-body    { @apply text-xs leading-[1.45] text-foreground/85; }
   .t-label   { @apply text-xs font-medium text-foreground; }
   .t-strong  { @apply text-sm font-semibold text-foreground; }
+  .t-display  { @apply text-[24px] leading-[1.15] font-semibold tracking-[-0.02em] text-foreground num; }
   /* 骨架屏：两种主题下都要看得见，所以用前景色低透明度而不是 secondary */
   .skeleton  { @apply animate-pulse rounded-md bg-muted-foreground/15; }
+
+  /* 全局表面体系（Clean Canvas -> Borderless Well -> Elevated Control） */
+  .tp-well {
+    background-color: hsl(var(--well));
+    border-radius: var(--radius);
+    box-shadow: var(--well-ring);
+  }
+  .tp-well-interactive {
+    background-color: hsl(var(--well));
+    border-radius: var(--radius);
+    box-shadow: var(--well-ring);
+    transition: background-color 140ms ease, box-shadow 140ms ease;
+  }
+  .tp-well-interactive:hover {
+    background-color: hsl(var(--well-strong));
+  }
+  .tp-panel-card {
+    background-color: hsl(var(--card));
+    border-radius: var(--radius);
+    box-shadow: var(--card-ring);
+  }
+  .tp-tray {
+    background-color: hsl(var(--segment-track));
+    box-shadow: inset 0 0 0 0.5px hsl(var(--border) / 0.55);
+    border-radius: calc(var(--radius) - 3px);
+    padding: 2px;
+  }
+  .tp-tray-thumb {
+    background-color: hsl(var(--segment-thumb));
+    box-shadow: var(--segment-thumb-shadow);
+  }
+  .tp-tool-btn {
+    background-color: hsl(var(--card));
+    box-shadow: 0 0 0 1px hsl(var(--border) / 0.72), 0 1px 1.5px rgb(0 0 0 / 0.03);
+    transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
+  }
+  .tp-tool-btn:hover:not(:disabled) {
+    background-color: hsl(var(--well-strong));
+    box-shadow: 0 0 0 1px hsl(var(--border)), 0 1px 2px rgb(0 0 0 / 0.05);
+  }
 }
 
 @layer base {
   :root {
-    /* Cornflower（Better Design）暗色基底 — 冷蓝灰画布 + 矢车菊蓝主色 */
-    --background: 220 18% 9%;
+    /* Cornflower（Better Design）暗色基底 — 净色冷灰画布 + 柔和凹槽井面 + 矢车菊蓝主色 */
+    --background: 220 16% 8.5%;
+    --sidebar: 220 18% 7.2%;
     --foreground: 215 13% 95%;
-    --card: 220 13% 13%;
+    --well: 220 14% 12%;
+    --well-strong: 220 14% 15.2%;
+    --card: 220 14% 14.5%;
     --card-foreground: 215 13% 95%;
     --primary: 222 91% 63%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 220 11% 16%;
+    --secondary: 220 13% 16.5%;
     --secondary-foreground: 215 7% 87%;
-    --muted: 220 11% 16%;
-    --muted-foreground: 216 5% 60%;
+    --muted: 220 12% 16%;
+    --muted-foreground: 217 8% 61%;
     --accent: 220 30% 20%;
     --accent-foreground: 216 100% 78%;
     --destructive: 359 72% 55%;
     --destructive-foreground: 0 0% 98%;
     --warning: 39 78% 50%;
     --success: 148 84% 34%;
-    --popover: 220 13% 13%;
+    --popover: 220 14% 14.5%;
     --popover-foreground: 215 13% 95%;
-    --border: 220 10% 19%;
-    --input: 220 11% 16%;
+    --border: 220 11% 20%;
+    --input: 220 12% 16%;
     --switch-off: 220 12% 26%;
     --switch-off-hover: 220 12% 32%;
     --switch-off-border: 220 12% 34%;
     --ring: 222 91% 63%;
     --radius: 0.75rem;
+
+    /* 凹槽分段滑块 & 图表辅助语义 */
+    --segment-track: 220 22% 5.5%;
+    --segment-thumb: 220 14% 18%;
+    --segment-thumb-shadow:
+      inset 0 0 0 1px hsl(220 12% 28%),
+      inset 0 1px 0 rgb(255 255 255 / 0.08),
+      0 1px 3px rgb(0 0 0 / 0.45);
+    --well-ring: 0 0 0 1px hsl(var(--border) / 0.48);
+    --card-ring: 0 0 0 1px hsl(var(--border) / 0.65), 0 1px 2px rgb(0 0 0 / 0.35);
+    --chart-ghost: hsl(220 13% 23%);
+    --chart-weekend: rgb(255 255 255 / 0.025);
+    --chart-hover: rgb(255 255 255 / 0.048);
+    --ring-tint: 0.16;
+    --ring-passed: 0.32;
 
     /* Heatmap levels（暗色：灰蓝底 → 亮蓝递进） */
     --heat-0: 220 11% 17%;
@@ -88,18 +147,21 @@
       0 0 0 1px oklch(1 0 0 / 0.05), 0 12px 40px oklch(0 0 0 / 0.45);
   }
 
-  /* Cornflower 亮色主题：近白冷灰画布、纯白卡片、矢车菊蓝主色 */
+  /* Cornflower 亮色主题：纯白净色画布、无边框柔灰井面、悬浮白控件 */
   :root.light {
-    --background: 215 21% 97%;
+    --background: 0 0% 100%;
+    --sidebar: 220 20% 97.5%;
     --foreground: 220 14% 12%;
+    --well: 220 20% 96.8%;
+    --well-strong: 220 18% 93.8%;
     --card: 0 0% 100%;
     --card-foreground: 220 14% 12%;
     --primary: 222 77% 56%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 215 20% 96%;
+    --secondary: 220 15% 92.5%;
     --secondary-foreground: 220 10% 19%;
-    --muted: 215 20% 96%;
-    --muted-foreground: 217 5% 45%;
+    --muted: 220 18% 95%;
+    --muted-foreground: 220 8% 46%;
     --accent: 220 80% 95%;
     --accent-foreground: 223 64% 48%;
     --destructive: 359 67% 52%;
@@ -108,21 +170,35 @@
     --success: 148 84% 34%;
     --popover: 0 0% 100%;
     --popover-foreground: 220 14% 12%;
-    --border: 215 9% 90%;
+    --border: 220 13% 89%;
     --input: 215 37% 99%;
     --switch-off: 215 16% 85%;
     --switch-off-hover: 215 16% 79%;
     --switch-off-border: 215 14% 78%;
     --ring: 222 77% 56%;
 
+    --segment-track: 220 15% 93.5%;
+    --segment-thumb: 0 0% 100%;
+    --segment-thumb-shadow:
+      inset 0 0 0 0.5px hsl(220 13% 86%),
+      0 1px 2px rgb(15 23 42 / 0.06),
+      0 1px 1px rgb(15 23 42 / 0.03);
+    --well-ring: none;
+    --card-ring: 0 0 0 0.5px hsl(var(--border) / 0.85), 0 1px 2px rgb(15 23 42 / 0.04);
+    --chart-ghost: hsl(220 14% 90.5%);
+    --chart-weekend: rgb(15 23 42 / 0.025);
+    --chart-hover: rgb(15 23 42 / 0.045);
+    --ring-tint: 0.14;
+    --ring-passed: 0.28;
+
     /* Heatmap levels（亮色：浅灰底 → 深蓝递进） */
-    --heat-0: 215 20% 96%;
+    --heat-0: 215 20% 94%;
     --heat-1: 213 100% 86%;
     --heat-2: 220 100% 75%;
     --heat-3: 222 68% 53%;
     --heat-4: 224 83% 41%;
 
-    /* 亮色下压暗这几色，才能在白卡上达到 3:1 图形对比度 */
+    /* 亮色下压暗这几色，才能在白卡与柔灰底上达到 3:1 图形对比度 */
     --tool-kimi-code: #0095da;
     --tool-fallback: #64748b;
     --token-cache-write: #ba8016;
@@ -170,17 +246,15 @@
     font-feature-settings: "cv11", "ss01";
     /* Always keep vertical scrollbar track so width never jumps. */
     overflow-y: scroll !important;
-    background-image:
-      radial-gradient(900px 420px at 8% -8%, hsla(222, 91%, 63%, 0.1), transparent 55%),
-      radial-gradient(700px 360px at 100% 0%, hsla(220, 40%, 45%, 0.08), transparent 50%);
-    background-attachment: fixed;
   }
 
-  /* Light theme: faint cornflower wash instead of the dark glow. */
-  html.light body {
-    background-image:
-      radial-gradient(900px 420px at 8% -8%, hsla(222, 77%, 56%, 0.07), transparent 55%),
-      radial-gradient(700px 360px at 100% 0%, hsla(220, 60%, 60%, 0.05), transparent 50%);
+  input[type="date"]::-webkit-calendar-picker-indicator {
+    opacity: 0.65;
+    cursor: pointer;
+  }
+
+  html:not(.light) input[type="date"]::-webkit-calendar-picker-indicator {
+    filter: invert(0.85);
   }
 
   /*

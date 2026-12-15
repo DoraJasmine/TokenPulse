@@ -255,7 +255,7 @@ export function DesktopShell({
       <header
         data-tauri-drag-region
         onMouseDown={handleTitlebarMouseDown}
-        className="flex h-[38px] shrink-0 items-center justify-between border-b border-border/70 bg-card/75 backdrop-blur-md"
+        className="flex h-[38px] shrink-0 items-center justify-between border-b border-border/55 bg-sidebar/90 backdrop-blur-md"
       >
         <div
           className={`flex min-w-0 items-center gap-1.5 ${isMacDesktop ? "pl-[76px]" : "pl-2.5"}`}
@@ -441,7 +441,7 @@ export function DesktopShell({
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Zone 2: Collapsible Grouped Sidebar */}
         <aside
-          className={`flex shrink-0 flex-col border-r border-border/70 bg-card/45 transition-[width] duration-150 ${
+          className={`flex shrink-0 flex-col border-r border-border/55 bg-sidebar transition-[width] duration-150 ${
             sidebarCollapsed ? "w-[56px]" : "w-[216px]"
           }`}
         >
@@ -638,7 +638,7 @@ export function DesktopShell({
       </div>
 
       {/* Zone 4: Compact Bottom Status Bar (26px) */}
-      <footer className="flex h-[26px] shrink-0 items-center justify-between border-t border-border/70 bg-card/70 px-3 text-[11px] text-muted-foreground">
+      <footer className="flex h-[26px] shrink-0 items-center justify-between border-t border-border/55 bg-sidebar/80 px-3 text-[11px] text-muted-foreground">
         <div className="flex min-w-0 items-center gap-3">
           {/* Upward Service & Device Diagnostics Popover */}
           <div ref={popoverRef} className="relative">

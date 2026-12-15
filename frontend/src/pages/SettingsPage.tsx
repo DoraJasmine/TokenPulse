@@ -691,7 +691,7 @@ export function SettingsPage({
               </p>
             </div>
 
-            <section className="divide-y divide-border/60 rounded-lg border border-border bg-card shadow-card">
+            <section className="tp-well divide-y divide-border/50">
               {onLayoutPreferenceChange ? (
                 <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
                   <div className="space-y-1">
@@ -813,7 +813,7 @@ export function SettingsPage({
               </button>
             </div>
 
-            <section className="rounded-lg border border-border bg-card p-5 shadow-card space-y-5">
+            <section className="tp-well p-5 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-4">
                 <div>
                   <label className="text-sm font-medium text-foreground" htmlFor="dm-fx-rate">
@@ -943,7 +943,7 @@ export function SettingsPage({
             </section>
 
             {/* Model Display Aliases */}
-            <section className="space-y-4 rounded-lg border border-border bg-card p-5 shadow-card">
+            <section className="tp-well space-y-4 p-5">
               <div>
                 <h2 className="text-sm font-medium text-foreground">
                   模型显示别名（<span className="num">{Object.keys(modelAliases).length}</span> 条）
@@ -1010,7 +1010,7 @@ export function SettingsPage({
             </section>
 
             {/* models.dev Price Catalog */}
-            <section className="rounded-lg border border-border bg-card p-5 shadow-card">
+            <section className="tp-well p-5">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-medium text-foreground">models.dev 价格目录检索</h2>
@@ -1099,7 +1099,7 @@ export function SettingsPage({
             </section>
 
             {/* Built-in Reference Catalog */}
-            <section className="rounded-lg border border-border bg-card p-5 shadow-card">
+            <section className="tp-well p-5">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-medium text-foreground">内置参考价目表</h2>
@@ -1204,7 +1204,7 @@ export function SettingsPage({
             ) : null}
 
             {/* Tool visibility card with Switches (legacy ToolsSettingsPage layout) */}
-            <section className="overflow-hidden rounded-lg border border-border bg-card shadow-card">
+            <section className="tp-well overflow-hidden">
               <div className="border-b border-border/60 px-5 py-4">
                 <h2 className="text-base font-semibold text-foreground">已接入工具列表</h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">
@@ -1267,7 +1267,7 @@ export function SettingsPage({
             </section>
 
             {/* WSL Scanning Card */}
-            <section className="rounded-lg border border-border bg-card p-5 shadow-card space-y-4">
+            <section className="tp-well p-5 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-foreground">
@@ -1425,7 +1425,7 @@ export function SettingsPage({
             </section>
 
             {/* Workspace Aliases Card */}
-            <section className="rounded-lg border border-border bg-card p-5 shadow-card space-y-4">
+            <section className="tp-well p-5 space-y-4">
               <div>
                 <h2 className="text-base font-semibold text-foreground">工作区显示别名</h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">
@@ -1508,7 +1508,7 @@ export function SettingsPage({
               onOutdatedCountChange={setOutdatedRemoteCount}
             />
 
-            <section className="rounded-lg border border-border bg-card p-5 shadow-card">
+            <section className="tp-well p-5">
               <h2 className="text-base font-semibold text-foreground">本机安全边界</h2>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 以下安全策略由 Rust 后端强制执行，保障本地日志与凭据安全

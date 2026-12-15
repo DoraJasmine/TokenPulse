@@ -513,7 +513,7 @@ export function SyncSettingsPanel({
       ) : null}
 
       {activeTab === "sync" ? (
-    <section className="space-y-4 rounded-lg border border-border bg-card p-5 shadow-card">
+    <section className="tp-well space-y-4 p-5">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 className="text-base font-semibold text-foreground">多设备同步</h2>

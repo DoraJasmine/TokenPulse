@@ -120,7 +120,7 @@ export function ShellHeader({
 
           <nav
             aria-label="Main navigation"
-            className="flex flex-wrap items-center gap-1 rounded-lg bg-secondary/70 p-0.5"
+            className="tp-tray flex flex-wrap items-center gap-0.5"
           >
             {navItems.map(({ id, label, icon: Icon }) => {
               const active = activeTab === id;
@@ -131,8 +131,8 @@ export function ShellHeader({
                   onClick={() => onTabChange(id)}
                   className={
                     active
-                      ? "inline-flex items-center gap-1.5 rounded-md border border-primary/35 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-foreground shadow-sm transition-colors"
-                      : "inline-flex items-center gap-1.5 rounded-md border border-transparent px-3 py-1.5 text-xs font-normal text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground"
+                      ? "tp-tray-thumb inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-xs font-medium text-foreground transition-colors"
+                      : "inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-xs font-normal text-muted-foreground transition-colors hover:text-foreground"
                   }
                 >
                   <Icon size={14} />
@@ -149,7 +149,7 @@ export function ShellHeader({
             type="button"
             onClick={onOpenCommandPalette}
             title={`${t("command_palette")} (Ctrl+K)`}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-card/80 px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="tp-tool-btn inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
           >
             <IconSearch size={13} />
             <span className="hidden md:inline">{t("command_palette")}</span>
@@ -164,7 +164,7 @@ export function ShellHeader({
               type="button"
               aria-expanded={statusOpen}
               onClick={() => setStatusOpen((prev) => !prev)}
-              className="inline-flex h-8 items-center gap-2 rounded-md border border-border/80 bg-card/80 px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              className="tp-tool-btn inline-flex h-7 items-center gap-2 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
               title={t("devices_and_sources")}
             >
               <span className={`h-2 w-2 rounded-full ${liveDotClass}`} />

@@ -864,7 +864,7 @@ export function InsightsPage({
             </span>
           </summary>
 
-          <div className="mt-2 rounded-lg border border-border/70 bg-card/85 p-4 shadow-card">
+          <div className="tp-well mt-2 p-4">
             <div className="grid gap-2 sm:grid-cols-2">
               {visibleWorkspaces.map((ws, idx) => {
                 const share = ws.totalTokens / wsTotalTokens;
@@ -1031,7 +1031,7 @@ export function InsightsPage({
           <span className="t-caption num">{rangeDisplayLabel}</span>
         </div>
 
-        <section className="space-y-5 rounded-lg border border-border/70 bg-card/85 p-5 shadow-card">
+        <section className="tp-well space-y-5 p-5">
           {/* Row 1: InsightSummary (left) + ActivityHeatmap (right) */}
           <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(340px,380px)] lg:gap-6">
             {/* Left: InsightSummary */}
@@ -1369,7 +1369,7 @@ export function InsightsPage({
 
       {/* Tool Call Events Distribution */}
       {data?.toolEvents && data.toolEvents.byName.length > 0 ? (
-        <section className="rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
+        <section className="tp-well p-4">
           <div className="mb-3 flex items-center justify-between gap-2">
             <div>
               <h2 className="t-label">高频工具调用分布</h2>

@@ -15,7 +15,7 @@ export function TokenShareBar({ totals }: TokenShareBarProps) {
   const total = segments.reduce((sum, seg) => sum + seg.value, 0);
 
   return (
-    <div className="rounded-lg border border-border/60 bg-card/60 px-4 py-3.5">
+    <div className="tp-well px-4 py-3.5">
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="t-label">Token 类型构成</span>
         <span className="t-caption num">{fmtTokensCompact(total)} 总计</span>

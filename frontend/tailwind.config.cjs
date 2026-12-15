@@ -9,6 +9,11 @@ module.exports = {
         input: "hsl(var(--input))",
         ring: "hsl(var(--ring))",
         background: "hsl(var(--background))",
+        sidebar: "hsl(var(--sidebar))",
+        well: {
+          DEFAULT: "hsl(var(--well))",
+          strong: "hsl(var(--well-strong))",
+        },
         foreground: "hsl(var(--foreground))",
         primary: {
           DEFAULT: "hsl(var(--primary))",
@@ -74,7 +79,7 @@ module.exports = {
       },
       boxShadow: {
         panel: "var(--shadow-panel)",
-        card: "0 1px 2px 0 rgb(0 0 0 / 0.06), 0 1px 3px 0 rgb(0 0 0 / 0.04)",
+        card: "var(--card-ring)",
       },
     },
   },

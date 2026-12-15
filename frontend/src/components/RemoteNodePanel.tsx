@@ -1480,7 +1480,7 @@ export function RemoteNodePanel({
       ) : null}
 
       {/* Card 1: Remote devices this machine connects TO */}
-      <section className="rounded-lg border border-border bg-card p-5 shadow-card">
+      <section className="tp-well p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
@@ -2879,7 +2879,7 @@ export function RemoteNodePanel({
       </section>
 
       {/* Card 2: Expose THIS machine as a read-only node */}
-      <section className="rounded-lg border border-border bg-card p-5 shadow-card">
+      <section className="tp-well p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">

@@ -327,7 +327,7 @@ export function SingleSelect({
         onClick={() => {
           if (!disabled) setOpen((p) => !p);
         }}
-        className={`inline-flex h-8 items-center justify-between gap-2 rounded-md border border-border/80 bg-card px-2.5 text-xs transition-colors hover:bg-secondary/60 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-card ${
+        className={`tp-tool-btn inline-flex h-7 items-center justify-between gap-2 rounded-lg px-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-60 ${
           active ? "text-foreground" : "text-muted-foreground"
         } ${className}`}
       >

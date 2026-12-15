@@ -333,7 +333,7 @@ export function OverviewPage({
           <button
             type="button"
             onClick={onCopyFilterLink}
-            className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="tp-tool-btn h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
           >
             {linkCopied ? "已复制链接" : "复制筛选链接"}
           </button>
@@ -401,7 +401,7 @@ export function OverviewPage({
 
       {/* Balanced two-column overview: Summary + Tool Ranking (left) & Trend Chart (right), equal height */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(280px,37%)_minmax(0,1fr)] lg:items-stretch">
-        <section className="flex h-full flex-col justify-between rounded-lg border border-border/70 bg-card/85 p-4 shadow-card">
+        <section className="tp-well flex h-full flex-col justify-between p-4">
           <div>
             <div className="flex items-center justify-between gap-2">
               <span className="t-label">
@@ -534,7 +534,7 @@ export function OverviewPage({
           </div>
         </section>
 
-        <section className="flex h-full min-w-0 flex-col justify-between overflow-hidden rounded-lg border border-border/70 bg-card/85 p-4 shadow-card">
+        <section className="tp-well flex h-full min-w-0 flex-col justify-between overflow-hidden p-4">
           <div className="mb-2 flex items-center justify-between gap-2">
             <div>
               <h2 className="t-label">趋势图</h2>
@@ -605,7 +605,7 @@ export function OverviewPage({
       <TokenShareBar totals={totals} />
 
       {/* Bottom breakdown table */}
-      <section className="rounded-lg border border-border/70 bg-card/80 p-4 shadow-card">
+      <section className="tp-well p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <h2 className="t-label">明细排行</h2>
@@ -821,7 +821,7 @@ function KpiCard({
   loading?: boolean;
 }) {
   return (
-    <div className="rounded-lg border border-border/65 bg-card/75 px-3.5 py-3 shadow-card">
+    <div className="tp-well px-3.5 py-3">
       <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
         {accent ? (
           <span className="h-2 w-2 rounded-full" style={{ backgroundColor: accent }} />

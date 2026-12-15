@@ -1822,7 +1822,7 @@ export function ExtensionsPage({
 
   return (
     <div className="flex flex-col gap-4 pb-6">
-      <section className="overflow-hidden rounded-lg border border-border/75 bg-card/85 shadow-card">
+      <section className="tp-well overflow-hidden">
         {/* Hub Card Header (exact legacy header pattern) */}
         <div className="flex flex-col gap-3 border-b border-border/60 px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
@@ -2456,7 +2456,7 @@ export function ExtensionsPage({
 
       {/* Synced Peer Redacted Manifests (read-only discovery -> Diff preview -> local confirmed draft) */}
       {(peerManifests?.manifests.length ?? 0) > 0 ? (
-        <section className="rounded-lg border border-border/75 bg-card/85 p-4 shadow-card">
+        <section className="tp-well p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-medium text-foreground">

@@ -32,7 +32,7 @@ export class PageErrorBoundary extends Component<
   render() {
     if (this.state.error) {
       return (
-        <div className="mx-auto my-8 max-w-lg rounded-lg border border-destructive/40 bg-card p-6 text-xs shadow-card">
+        <div className="tp-well mx-auto my-8 max-w-lg border border-destructive/40 p-6 text-xs">
           <div className="text-sm font-semibold text-destructive">页面渲染发生异常</div>
           <p className="mt-2 break-words font-mono text-[11px] text-muted-foreground">
             {this.state.error.message || "未知渲染错误"}

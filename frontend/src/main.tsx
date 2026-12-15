@@ -3,7 +3,6 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { I18nProvider } from "./lib/i18n";
 import "./styles.css";
-import "./style.css";
 
 const root = document.getElementById("root");
 if (!root) {

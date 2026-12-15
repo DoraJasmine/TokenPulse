@@ -58,7 +58,7 @@ type MoneyDisplay = { currency: Currency; fxRate: number };
 type QuotaProps = MoneyDisplay & { readOnly: boolean };
 type SaveSettings = (patch: AppSettingsPatchPayload, refresh?: boolean) => Promise<boolean>;
 
-const PANEL = "rounded-xl border border-border bg-card p-5 shadow-card";
+const PANEL = "tp-well p-5";
 const BUTTON =
   "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-border/80 bg-card px-2.5 py-1 text-xs transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45";
 const PRIMARY_BUTTON =
@@ -845,8 +845,8 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                 <article
                   key={cardId}
                   onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
-                  className={`flex min-w-0 cursor-pointer flex-col gap-3 rounded-xl border bg-card p-4 shadow-card transition-all ${
-                    active ? "border-primary ring-1 ring-primary/30" : "border-border hover:border-border/80 hover:bg-secondary/20"
+                  className={`flex min-w-0 cursor-pointer flex-col gap-3 p-4 transition-all ${
+                    active ? "tp-panel-card ring-2 ring-primary/45" : "tp-well-interactive"
                   }`}
                 >
                   <header className="flex items-start justify-between gap-2.5">

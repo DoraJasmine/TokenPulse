@@ -239,7 +239,7 @@ export function SessionDetailView({
   return (
     <div className="space-y-4">
       {/* Header & breadcrumbs */}
-      <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border/70 bg-card/90 px-4 py-3.5 shadow-card">
+      <div className="tp-well flex flex-wrap items-start justify-between gap-3 px-4 py-3.5">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             {!embedded ? (
@@ -587,7 +587,7 @@ export function SessionDetailView({
         {/* Right sticky message outline */}
         {showToc ? (
           <aside className="hidden lg:block">
-            <div className="sticky top-4 rounded-lg border border-border/70 bg-card/85 p-3 shadow-card">
+            <div className="tp-well sticky top-4 p-3">
               <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
                 <span>消息大纲</span>
                 <span className="num">{fmtInt(allEntries.length)} 条</span>

@@ -195,10 +195,10 @@ export function RangePicker({
         aria-label="时间范围"
         aria-expanded={open}
         onClick={() => setOpen((p) => !p)}
-        className={`inline-flex h-8 max-w-[260px] items-center justify-between gap-1.5 rounded-md border px-2.5 text-xs transition-colors ${
+        className={`inline-flex h-7 max-w-[260px] items-center justify-between gap-1.5 rounded-lg px-2.5 text-xs transition-colors ${
           isCustom
-            ? "border-primary/60 bg-accent font-medium text-accent-foreground hover:bg-accent/80"
-            : "border-border/80 bg-card text-foreground hover:bg-secondary/60"
+            ? "bg-accent font-medium text-accent-foreground ring-1 ring-primary/45 hover:bg-accent/80"
+            : "tp-tool-btn text-foreground"
         }`}
       >
         <IconCalendar size={13} className="shrink-0 opacity-70" />

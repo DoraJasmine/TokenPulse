@@ -20,7 +20,7 @@ export function SegmentedTabs<T extends string>({
   options: readonly { value: T; label: string }[];
 }) {
   return (
-    <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-secondary/75 p-0.5">
+    <div className="tp-tray inline-flex flex-wrap items-center gap-0.5">
       {options.map((opt) => {
         const active = value === opt.value;
         return (
@@ -30,8 +30,8 @@ export function SegmentedTabs<T extends string>({
             onClick={() => onChange(opt.value)}
             className={
               active
-                ? "rounded-md bg-card px-2.5 py-1 text-xs font-medium text-foreground shadow-sm transition-colors"
-                : "rounded-md px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                ? "tp-tray-thumb rounded-[7px] px-2.5 py-1 text-xs font-medium text-foreground transition-colors"
+                : "rounded-[7px] px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
             }
           >
             {opt.label}

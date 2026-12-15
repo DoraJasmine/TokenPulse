@@ -52,7 +52,7 @@ export function AboutPanel({
       </div>
 
       {/* Compact Brand Header */}
-      <section className="overflow-hidden rounded-xl border border-border bg-card shadow-card">
+      <section className="tp-well overflow-hidden">
         <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3.5">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-border/70 bg-secondary/40">
@@ -128,12 +128,12 @@ export function AboutPanel({
       </section>
 
       {/* Software Update */}
-      <section className="overflow-hidden rounded-xl border border-border bg-card shadow-card">
+      <section className="tp-well overflow-hidden">
         <UpdatePanel readOnly={readOnly} />
       </section>
 
       {/* Essential Info */}
-      <section className="rounded-xl border border-border bg-card px-5 py-1 shadow-card">
+      <section className="tp-well px-5 py-1">
         <dl className="divide-y divide-border/50 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 py-3">
             <dt className="text-muted-foreground">当前版本</dt>

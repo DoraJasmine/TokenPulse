@@ -369,7 +369,7 @@ export function InsightTables({
   };
 
   return (
-    <section className="overflow-hidden rounded-lg border border-border/70 bg-card/85 shadow-card">
+    <section className="tp-well overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
         <SegmentedTabs value={tab} onChange={setTab} options={tabOptions} />
 
@@ -388,7 +388,7 @@ export function InsightTables({
                 type="button"
                 disabled={rows.length === 0}
                 onClick={exportLogsCsv}
-                className="inline-flex h-8 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-40"
+                className="tp-tool-btn inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-40"
                 title="导出当前页请求日志为 CSV"
               >
                 <IconDownload size={12} />
@@ -409,7 +409,7 @@ export function InsightTables({
                 return next;
               })
             }
-            className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="tp-tool-btn h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
             title="切换表格行距密度"
           >
             {compact ? "紧凑" : "舒适"}

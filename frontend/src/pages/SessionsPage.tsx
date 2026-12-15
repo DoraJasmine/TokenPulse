@@ -851,7 +851,7 @@ export function SessionsPage({
 
   return (
     <div className="flex flex-col gap-4 pb-6">
-      <section className="overflow-hidden rounded-lg border border-border/75 bg-card/85 shadow-card">
+      <section className="tp-well overflow-hidden">
         {/* Card Header (legacy style) */}
         <div className="flex flex-col gap-2 border-b border-border/60 px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
