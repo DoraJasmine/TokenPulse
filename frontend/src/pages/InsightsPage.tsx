@@ -840,7 +840,8 @@ export function InsightsPage({
             {visibleWorkspaces.map((ws) => {
               const share = ws.totalTokens / wsTotalTokens;
               const active = workspacesSel.includes(ws.workspaceKey);
-              const isEditing = editingWsKey === ws.workspaceKey;
+              const editable = !meta?.readOnly && ws.workspaceKey !== "__unknown__";
+              const isEditing = editable && editingWsKey === ws.workspaceKey;
               const deviceLabels = formatWorkspaceDevices(ws.devices, deviceLabelMap);
               const displayPath =
                 ws.resolvedKey ||
@@ -853,12 +854,16 @@ export function InsightsPage({
               return (
                 <div
                   key={ws.workspaceKey}
-                  className={`group/ws flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 ${
+                  className={`group/ws grid min-w-0 items-center gap-x-2 gap-y-1.5 rounded-lg px-2 py-1.5 ${
+                    meta?.readOnly
+                      ? "grid-cols-[minmax(0,1fr)_auto_3rem]"
+                      : "grid-cols-[minmax(0,1fr)_auto_3rem_24px]"
+                  } ${
                     active ? "bg-accent text-accent-foreground" : "hover:bg-secondary/50"
                   }`}
                 >
                   {isEditing ? (
-                    <div className="flex flex-1 items-center gap-1.5">
+                    <div className="col-span-full flex min-w-0 items-center gap-1.5">
                       <input
                         type="text"
                         autoFocus
@@ -891,10 +896,10 @@ export function InsightsPage({
                       </button>
                     </div>
                   ) : (
-                    <>
-                      <HoverCard
-                        className="min-w-0 flex-1"
-                        trigger={
+                    <HoverCard
+                      className="contents"
+                      trigger={
+                        <>
                           <button
                             type="button"
                             aria-pressed={active}
@@ -903,53 +908,55 @@ export function InsightsPage({
                                 ? selected.filter((key) => key !== ws.workspaceKey)
                                 : [...selected, ws.workspaceKey],
                             )}
-                            className="block w-full text-left text-xs"
+                            className="col-span-3 grid h-6 min-w-0 grid-cols-subgrid items-center text-left text-xs"
                           >
-                            <span className="flex items-center gap-2">
-                              <span className="truncate font-medium">{name}</span>
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span className="min-w-0 truncate font-medium">{name}</span>
                               {deviceLabels.length ? (
-                                <span className="max-w-[28%] truncate rounded bg-secondary px-1.5 text-[10px] text-muted-foreground">
+                                <span className="max-w-[40%] shrink-0 truncate rounded bg-secondary px-1.5 text-[10px] text-muted-foreground">
                                   {deviceLabels.join(" / ")}
                                 </span>
                               ) : null}
-                              <span className="num ml-auto shrink-0 text-right">{fmtTokensCompact(ws.totalTokens)}</span>
-                              <span className="num w-12 shrink-0 text-right text-muted-foreground">{fmtPct(share)}</span>
                             </span>
-                            <span className="mt-1.5 block h-1 overflow-hidden rounded bg-secondary">
-                              <span className="block h-full rounded bg-primary/75" style={{ width: `${share * 100}%` }} />
-                            </span>
+                            <span className="num text-right">{fmtTokensCompact(ws.totalTokens)}</span>
+                            <span className="num text-right text-muted-foreground">{fmtPct(share)}</span>
                           </button>
-                        }
-                        content={
-                          <div className="space-y-1.5 break-words">
-                            <div className="font-medium">{name}</div>
-                            {displayPath ? <div className="break-all font-mono text-muted-foreground">{displayPath}</div> : null}
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {deviceLabels.join(" / ")}
-                              {ws.tools?.map((id) => <ProviderMark key={id} tool={id} size={14} />)}
-                            </div>
-                            <div className="num">
-                              {fmtMoney(ws.costCny, currency, fxRate)} · {fmtInt(ws.requests)} 请求
-                            </div>
+                          {editable ? (
+                            <button
+                              type="button"
+                              aria-label={`编辑工作区别名 ${name}`}
+                              title="编辑本机别名"
+                              onClick={() => {
+                                setEditingWsKey(ws.workspaceKey);
+                                setEditingWsName(ws.workspaceName || "");
+                              }}
+                              className="flex h-6 w-6 items-center justify-center rounded-[var(--control-inner-radius)] text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus:opacity-100 group-focus-within/ws:opacity-100 group-hover/ws:opacity-100"
+                            >
+                              <IconEdit size={12} />
+                            </button>
+                          ) : !meta?.readOnly ? (
+                            <span aria-hidden="true" className="h-6 w-6" />
+                          ) : null}
+                        </>
+                      }
+                      content={
+                        <div className="space-y-1.5 break-words">
+                          <div className="font-medium">{name}</div>
+                          {displayPath ? <div className="break-all font-mono text-muted-foreground">{displayPath}</div> : null}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {deviceLabels.join(" / ")}
+                            {ws.tools?.map((id) => <ProviderMark key={id} tool={id} size={14} />)}
                           </div>
-                        }
-                      />
-                      {!meta?.readOnly && ws.workspaceKey !== "__unknown__" ? (
-                        <button
-                          type="button"
-                          aria-label={`编辑工作区别名 ${name}`}
-                          title="编辑本机别名"
-                          onClick={() => {
-                            setEditingWsKey(ws.workspaceKey);
-                            setEditingWsName(ws.workspaceName || "");
-                          }}
-                          className="rounded-lg p-1.5 text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus:opacity-100 group-focus-within/ws:opacity-100 group-hover/ws:opacity-100"
-                        >
-                          <IconEdit size={12} />
-                        </button>
-                      ) : null}
-                    </>
+                          <div className="num">
+                            {fmtMoney(ws.costCny, currency, fxRate)} · {fmtInt(ws.requests)} 请求
+                          </div>
+                        </div>
+                      }
+                    />
                   )}
+                  <div aria-hidden="true" className="tp-well-sub col-span-full h-1 overflow-hidden rounded-full">
+                    <div className="h-full rounded-full bg-primary/75" style={{ width: `${share * 100}%` }} />
+                  </div>
                 </div>
               );
             })}
