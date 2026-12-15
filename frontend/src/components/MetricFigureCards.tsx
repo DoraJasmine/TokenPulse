@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import type { Currency, RangePreset, Totals, UsageQueryResponse } from "../types";
+import type { Currency, MetricMode, RangePreset, Totals, UsageQueryResponse } from "../types";
 import {
   computeCacheHitRate,
   fmtInt,
@@ -21,6 +21,9 @@ import { IconCoins, IconDatabase, IconInsights, IconTrendUp } from "./Icons";
 interface MetricFigureCardsProps {
   data: UsageQueryResponse | null;
   range: RangePreset;
+  metric: MetricMode;
+  sessionTotal: number;
+  sessionLabel: string;
   currency: Currency;
   fxRate: number;
   loading?: boolean;
@@ -39,14 +42,17 @@ const EMPTY_TOTALS: Totals = {
   cacheSavedCny: 0,
 };
 
-const BARS_WIDTH = 96;
-const BARS_HEIGHT = 30;
+const BARS_WIDTH = 84;
+const BARS_HEIGHT = 24;
 
 export function MetricFigureCards({
   data,
   range,
   currency,
   fxRate,
+  metric,
+  sessionTotal,
+  sessionLabel,
   loading = false,
 }: MetricFigureCardsProps) {
   const totals = data?.totals ?? EMPTY_TOTALS;
@@ -114,11 +120,12 @@ export function MetricFigureCards({
   return (
     <section
       aria-label="核心指标总览"
-      className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"
+      className="tp-usage-kpis grid grid-cols-2 gap-4"
     >
       <FigureCard
         icon={<IconInsights size={13} />}
         label="Token"
+        active={metric === "tokens"}
         caption={spark.caption}
         value={fmtTokensCompact(totals.totalTokens)}
         loading={loading}
@@ -129,8 +136,9 @@ export function MetricFigureCards({
             format={fmtTokensCompact}
           />
         }
-        line1={<ComparisonLine summary={tokenComparison} />}
-        line2={
+        comparison={tokenComparison}
+        summary={<ComparisonLine summary={tokenComparison} />}
+        detail={
           pace.tokensPerActive != null ? (
             <>
               <span>{pace.unitLabel} </span>
@@ -149,6 +157,8 @@ export function MetricFigureCards({
 
       <FigureCard
         icon={<IconTrendUp size={13} />}
+        credits={totals.credits}
+        comparison={requestComparison}
         label="请求数"
         caption={spark.caption}
         value={fmtInt(totals.requests)}
@@ -160,11 +170,20 @@ export function MetricFigureCards({
             format={fmtInt}
           />
         }
-        line1={<ComparisonLine summary={requestComparison} />}
-        line2={
+        summary={
+          sessionTotal || pace.tokensPerRequest != null ? (
+            <>
+              {sessionTotal > 0 ? <span>{fmtInt(sessionTotal)} {sessionLabel}</span> : null}
+              {sessionTotal > 0 && pace.tokensPerRequest != null ? " · " : null}
+              {pace.tokensPerRequest != null ? <span>均 {fmtTokensCompact(pace.tokensPerRequest)}</span> : null}
+            </>
+          ) : <span>暂无请求记录</span>
+        }
+        detail={
           pace.requestsPerActive != null && pace.tokensPerRequest != null ? (
             <>
-              <span>{pace.unitLabel} </span>
+              <ComparisonLine summary={requestComparison} />
+              <span> · {pace.unitLabel} </span>
               <strong className="font-medium text-foreground">
                 {pace.requestsPerActive >= 10
                   ? fmtInt(pace.requestsPerActive)
@@ -186,6 +205,7 @@ export function MetricFigureCards({
       <FigureCard
         icon={<IconCoins size={13} />}
         label="估算费用"
+        active={metric === "cost"}
         caption={spark.caption}
         value={fmtMoney(totals.costCny, currency, fxRate)}
         loading={loading}
@@ -196,17 +216,15 @@ export function MetricFigureCards({
             format={(v) => fmtMoney(v, currency, fxRate)}
           />
         }
-        line1={<ComparisonLine summary={costComparison} />}
-        line2={
+        comparison={costComparison}
+        summary={<ComparisonLine summary={costComparison} />}
+        detail={
           pace.costPerRequest != null ? (
             <>
               <span>每次请求 </span>
               <strong className="font-medium text-foreground">
                 {fmtMoney(pace.costPerRequest, currency, fxRate)}
               </strong>
-              {totals.credits > 0 ? (
-                <span> · {totals.credits.toFixed(1)} Credits</span>
-              ) : null}
             </>
           ) : (
             <span>暂无费用估算</span>
@@ -221,10 +239,9 @@ export function MetricFigureCards({
         value={fmtPct(cacheRate)}
         loading={loading}
         side={<TokenCompositionBar totals={totals} />}
-        line1={
+        summary={
           (totals.cacheSavedCny ?? 0) > 0 ? (
             <>
-              <span>按 API 价格 </span>
               <span className="font-medium text-success">
                 节省 {fmtMoney(totals.cacheSavedCny, currency, fxRate)}
               </span>
@@ -233,9 +250,9 @@ export function MetricFigureCards({
             <span>{totals.inputCacheRead > 0 ? "已计入缓存命中" : "暂无缓存读取"}</span>
           )
         }
-        line2={
+        detail={
           <>
-            <span>读取 </span>
+            <span>按 API 价格估算 · 读取 </span>
             <strong className="font-medium text-foreground">
               {fmtTokensCompact(totals.inputCacheRead)}
             </strong>
@@ -256,8 +273,11 @@ function FigureCard({
   caption,
   value,
   side,
-  line1,
-  line2,
+  active,
+  credits,
+  comparison,
+  summary,
+  detail,
   loading,
 }: {
   icon: ReactNode;
@@ -265,36 +285,47 @@ function FigureCard({
   caption: string;
   value: string;
   side: ReactNode;
-  line1: ReactNode;
-  line2: ReactNode;
+  active?: boolean;
+  credits?: number;
+  comparison?: ComparisonSummary | null;
+  summary: ReactNode;
+  detail: ReactNode;
   loading?: boolean;
 }) {
   return (
-    <article className="tp-well flex flex-col justify-between px-4 py-3.5">
-      <div className="flex items-center justify-between gap-2 text-[11px]">
-        <span className="inline-flex items-center gap-1.5 font-medium text-muted-foreground">
-          <span className="text-muted-foreground/80">{icon}</span>
+    <article className="tp-well flex min-w-0 flex-col gap-0.5 px-3.5 py-2.5">
+      <div className="flex items-center justify-between gap-1 text-[11px] leading-4">
+        <span className={`inline-flex shrink-0 items-center gap-1 ${active ? "font-semibold text-primary" : "font-medium text-muted-foreground"}`}>
+          {icon}
           <span>{label}</span>
         </span>
-        <span className="num text-muted-foreground/80">{caption}</span>
+        <span className="num truncate text-muted-foreground/80">{caption}</span>
       </div>
 
       {loading ? (
-        <div className="my-2.5 space-y-2">
-          <div className="skeleton h-7 w-28" />
-          <div className="skeleton h-3 w-36" />
+        <div className="space-y-1.5">
+          <div className="skeleton h-5 w-2/3" />
+          <div className="skeleton h-4 w-4/5" />
         </div>
       ) : (
         <>
-          <div className="mt-2 flex items-end justify-between gap-3">
-            <strong className="t-display min-w-0 truncate">{value}</strong>
-            <div className="shrink-0">{side}</div>
+          <div className="flex h-6 items-center justify-between gap-1">
+            <strong className="t-kpi-sm num flex-none truncate" title={value}>{value}</strong>
+            <div className="tp-usage-spark min-w-0">{side}</div>
           </div>
-
-          <div className="mt-2.5 space-y-0.5 text-[11px] leading-snug text-muted-foreground num">
-            <div className="truncate">{line1}</div>
-            <div className="truncate">{line2}</div>
-          </div>
+          <HoverCard
+            className="num text-[11px] leading-4 text-muted-foreground"
+            widthClassName="w-auto max-w-[92vw]"
+            trigger={<div className="cursor-help truncate">{summary}</div>}
+            content={
+              <div className="num space-y-1">
+                <div>{summary}</div>
+                {comparison?.detail ? <div>{comparison.detail}</div> : null}
+                <div>{detail}</div>
+                {credits ? <div>{credits.toFixed(1)} Credits</div> : null}
+              </div>
+            }
+          />
         </>
       )}
     </article>
@@ -305,7 +336,7 @@ function ComparisonLine({ summary }: { summary: ComparisonSummary | null }) {
   if (!summary) {
     return <span>全历史累计视图</span>;
   }
-  const inner = (
+  return (
     <span className="inline-flex items-baseline gap-1">
       <span>{summary.prefix}</span>
       {summary.deltaText != null ? (
@@ -323,15 +354,6 @@ function ComparisonLine({ summary }: { summary: ComparisonSummary | null }) {
       ) : null}
     </span>
   );
-  if (!summary.detail) return inner;
-  return (
-    <HoverCard
-      className="inline-block"
-      widthClassName="w-auto max-w-[240px]"
-      trigger={<span className="cursor-default border-b border-dotted border-muted-foreground/45">{inner}</span>}
-      content={<span className="num text-[11px] text-foreground">{summary.detail}</span>}
-    />
-  );
 }
 
 function MiniBars({
@@ -346,7 +368,7 @@ function MiniBars({
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const n = values.length;
   if (n === 0) {
-    return <div className="h-[30px] w-[96px]" aria-hidden />;
+    return <div className="h-6 w-full" aria-hidden />;
   }
   const max = Math.max(...values, 0);
   const slot = BARS_WIDTH / n;
@@ -366,7 +388,7 @@ function MiniBars({
         width={BARS_WIDTH}
         height={BARS_HEIGHT}
         viewBox={`0 0 ${BARS_WIDTH} ${BARS_HEIGHT}`}
-        className="overflow-visible"
+        className="h-auto w-full overflow-visible"
         onMouseMove={(event) => {
           const box = event.currentTarget.getBoundingClientRect();
           const idx = Math.min(n - 1, Math.max(0, Math.floor(((event.clientX - box.left) / box.width) * n)));
@@ -418,12 +440,12 @@ function TokenCompositionBar({ totals }: { totals: Totals }) {
   const activeSeg = hoverKey ? segments.find((s) => s.key === hoverKey) : undefined;
 
   if (total <= 0) {
-    return <div className="h-[6px] w-[96px] rounded-full bg-secondary/70" aria-hidden />;
+    return <div className="h-[6px] w-full rounded-full bg-secondary/70" aria-hidden />;
   }
 
   return (
-    <div className="relative flex h-[30px] items-center" onMouseLeave={() => setHoverKey(null)}>
-      <div className="flex h-[6px] w-[96px] gap-px overflow-hidden rounded-full bg-secondary/60">
+    <div className="relative flex h-6 items-center" onMouseLeave={() => setHoverKey(null)}>
+      <div className="flex h-[6px] w-full gap-px overflow-hidden rounded-full bg-secondary/60">
         {segments.map((seg) => {
           if (seg.value <= 0) return null;
           return (

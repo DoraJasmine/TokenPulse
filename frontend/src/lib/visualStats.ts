@@ -1,4 +1,4 @@
-import type { DailyRow, RangePreset, Totals, TrendBundle } from "../types.ts";
+import type { DailyRow, MetricMode, RangePreset, Totals, TrendBundle } from "../types.ts";
 import type { ProviderQuota } from "./quota.ts";
 
 export interface SparklineBundle {
@@ -14,6 +14,23 @@ export interface ComparisonSummary {
   deltaText: string | null;
   detail: string | null;
   direction: "up" | "down" | "flat" | "empty";
+}
+
+type UsageValues = Pick<Totals, "totalTokens" | "costCny">;
+
+export function rankUsageRows<T extends UsageValues>(
+  rows: readonly T[],
+  totals: UsageValues,
+  metric: MetricMode,
+) {
+  const key = metric === "cost" ? "costCny" : "totalTokens";
+  const sorted = [...rows].sort((a, b) => b[key] - a[key]);
+  const peak = sorted[0]?.[key] ?? 0;
+  return sorted.map((row) => ({
+    row,
+    share: totals[key] > 0 ? row[key] / totals[key] : 0,
+    relativeToPeak: peak > 0 ? row[key] / peak : 0,
+  }));
 }
 
 export interface PaceSummary {
@@ -195,7 +212,7 @@ export function buildKpiSparklines(params: {
         ? params.recentDaily
         : fillCalendarDays(params.daily, 7, todayStr);
     return {
-      caption: `${src.length} 天`,
+      caption: `近 ${src.length} 日`,
       labels: src.map((r) => formatShortCnDate(r.date, todayStr)),
       tokens: src.map((r) => r.totalTokens),
       requests: src.map((r) => r.requests),
@@ -232,7 +249,7 @@ export function computeComparison(params: {
   if (params.range === "all" || params.previous == null) return null;
   const sameTime = params.compareMode === "sameTime";
   const prefix = sameTime
-    ? "比昨天同一时间"
+    ? "较昨日此刻"
     : params.range === "today"
       ? "比昨天"
       : params.range === "24h"
@@ -260,12 +277,11 @@ export function computeComparison(params: {
   }
   const pct = ((params.current - params.previous) / params.previous) * 100;
   if (!Number.isFinite(pct)) return null;
-  const abs = Math.abs(pct);
-  const rounded = abs >= 10 || abs === 0 ? Math.round(pct) : Number(pct.toFixed(1));
+  const rounded = Number(pct.toFixed(1));
   const sign = rounded > 0 ? "+" : "";
   return {
     prefix,
-    deltaText: `${sign}${rounded}%`,
+    deltaText: `${sign}${rounded.toFixed(1)}%`,
     detail,
     direction: rounded > 0 ? "up" : rounded < 0 ? "down" : "flat",
   };

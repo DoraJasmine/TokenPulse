@@ -29,11 +29,14 @@ import {
   fmtTokensCompact,
   formatWorkspaceDevices,
   toolColor,
-  CHART_FALLBACK_COLORS,
 } from "../lib/format";
 import { RANGE_OPTIONS, SegmentedTabs } from "../components/SegmentedControl";
 import { FilterDropdown } from "../components/FilterDropdown";
-import { PlanTierBadge } from "../components/PlanTierBadge";
+import { InsightsQuotaSummary } from "./InsightsQuotaSummary";
+import { CopyFilterButton } from "./CopyFilterButton";
+import { Button } from "../components/Button";
+import { HoverCard } from "../components/HoverCard";
+import "./usageLayout.css";
 import { ProviderMark } from "../components/ProviderMark";
 import { ModelMark } from "../components/ModelMark";
 import { RangePicker, fmtCustomRangeLabel, type CustomRangeBounds } from "../components/RangePicker";
@@ -47,6 +50,7 @@ import {
   IconDownload,
   IconEdit,
   IconFolder,
+  IconRefresh,
 } from "../components/Icons";
 
 import type { SharedQueryScope } from "../lib/routing";
@@ -148,6 +152,7 @@ export function InsightsPage({
     return "model";
   });
 
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [wsExpanded, setWsExpanded] = useState(false);
   const [editingWsKey, setEditingWsKey] = useState<string | null>(null);
   const [editingWsName, setEditingWsName] = useState("");
@@ -283,7 +288,8 @@ export function InsightsPage({
   const tableKey = JSON.stringify(tableFilter);
   const heatmapKey = JSON.stringify([effectiveTool, device, wsParam, modelParam]);
   const facetKey = JSON.stringify([range, customFrom, customTo, liveEnd, device]);
-  const quotaKey = JSON.stringify([range, selectedDay, customFrom, customTo, liveEnd]);
+  const { range: quotaRange, day: quotaDay, from: quotaFrom, to: quotaTo } = tableFilter;
+  const quotaKey = JSON.stringify([quotaRange, quotaDay, quotaFrom, quotaTo, device]);
   const data = main?.key === queryKey ? main.data : null;
   const dayData = day?.key === tableKey ? day.data : null;
   const heatmapData = heatmap?.key === heatmapKey ? heatmap.data : null;
@@ -315,16 +321,11 @@ export function InsightsPage({
     return () => controller.abort();
   }, [mainFilter, queryKey, revision, manualSyncNonce]);
 
-  // Read-only interval quota consumption (local account/window observations)
+  // Account observations follow the device and time selection, including a chart drill-down.
   useEffect(() => {
     const controller = new AbortController();
     fetchQuotaConsumption(
-      {
-        range,
-        day: selectedDay ?? undefined,
-        from: range === "custom" ? customFrom ?? undefined : undefined,
-        to: range === "custom" && !liveEnd ? customTo ?? undefined : undefined,
-      },
+      { range: quotaRange, day: quotaDay, from: quotaFrom, to: quotaTo, device },
       controller.signal,
     )
       .then((res) => {
@@ -341,7 +342,7 @@ export function InsightsPage({
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [range, selectedDay, customFrom, customTo, liveEnd, quotaKey, revision, manualSyncNonce]);
+  }, [quotaRange, quotaDay, quotaFrom, quotaTo, device, quotaKey, revision, manualSyncNonce]);
 
   const hasDrilldown = Boolean(selectedDay || selectedBucket);
 
@@ -405,95 +406,6 @@ export function InsightsPage({
       });
     return () => controller.abort();
   }, [range, customFrom, customTo, liveEnd, effectiveTool, device, wsParam, modelParam, heatmapKey, facetKey, revision, manualSyncNonce]);
-
-  const { displayGroups, hiddenIdleTools } = useMemo(() => {
-    const windowOrder = (win: string) => {
-      const lower = win.toLowerCase();
-      if (lower === "session" || lower === "5h") return 0;
-      if (lower === "weekly" || lower === "7d") return 1;
-      if (lower === "bucket:3p-5h") return 2;
-      if (lower === "bucket:3p-weekly") return 3;
-      return 4;
-    };
-    const isPrimaryWindow = (win: string) => {
-      const lower = win.toLowerCase();
-      return lower === "session" || lower === "5h" || lower === "weekly" || lower === "7d";
-    };
-
-    const groupMap = new Map<
-      string,
-      {
-        key: string;
-        tool: string;
-        label: string;
-        accountKey: string;
-        planType: string | null;
-        devices: string[];
-        windows: QuotaConsumptionItem[];
-        maxDelta: number;
-        hasActivity: boolean;
-      }
-    >();
-    for (const item of quotaConsumption) {
-      const gKey = `${item.tool}::${item.accountKey}`;
-      let grp = groupMap.get(gKey);
-      if (!grp) {
-        grp = {
-          key: gKey,
-          tool: item.tool,
-          label: item.label,
-          accountKey: item.accountKey,
-          planType: item.planType ?? null,
-          devices: [],
-          windows: [],
-          maxDelta: -1,
-          hasActivity: false,
-        };
-        groupMap.set(gKey, grp);
-      }
-      if (!grp.planType && item.planType) {
-        grp.planType = item.planType;
-      }
-      for (const dev of item.devices ?? []) {
-        if (dev && !grp.devices.includes(dev)) {
-          if (dev === "本机") grp.devices.unshift(dev);
-          else grp.devices.push(dev);
-        }
-      }
-      grp.windows.push(item);
-      const d = item.deltaPercent ?? -1;
-      if (d > grp.maxDelta) grp.maxDelta = d;
-      if ((item.deltaPercent ?? 0) > 0.05) grp.hasActivity = true;
-    }
-
-    const allGroups = [...groupMap.values()]
-      .map((grp) => {
-        const sortedWins = [...grp.windows].sort(
-          (a, b) => windowOrder(a.window) - windowOrder(b.window),
-        );
-        // Always display 5h & weekly together; include extra 3p buckets if they have consumption
-        const visibleWins = sortedWins.filter(
-          (w) => isPrimaryWindow(w.window) || (w.deltaPercent ?? 0) > 0.05,
-        );
-        return {
-          ...grp,
-          windows: visibleWins.length > 0 ? visibleWins : sortedWins,
-        };
-      })
-      .sort(
-        (a, b) =>
-          Number(b.hasActivity) - Number(a.hasActivity) ||
-          b.maxDelta - a.maxDelta ||
-          a.label.localeCompare(b.label),
-      );
-
-    const activeGroups = allGroups.filter((g) => g.hasActivity);
-    const displayGroups = activeGroups.length > 0 ? activeGroups : allGroups;
-    const hiddenIdleTools =
-      activeGroups.length > 0 ? allGroups.length - activeGroups.length : 0;
-
-    return { displayGroups, hiddenIdleTools };
-  }, [quotaConsumption]);
 
   const toolOptions = useMemo(() => {
     const byId = new Map(facets.tools.map((r) => [r.tool, r]));
@@ -583,22 +495,11 @@ export function InsightsPage({
     }
   };
 
-  // Ranked provider breakdown columns (column-first, max 4 rows per column like legacy InsightSummary)
   const rankedTools = useMemo(() => {
     return [...(data?.tools ?? [])]
       .filter((r) => r.totalTokens > 0 || r.costCny > 0 || r.credits > 0)
       .sort((a, b) => b.totalTokens - a.totalTokens);
   }, [data]);
-
-  const summaryColumns = useMemo(() => {
-    const cols: ToolRow[][] = [];
-    for (let i = 0; i < rankedTools.length; i++) {
-      const ci = Math.floor(i / 4);
-      if (!cols[ci]) cols[ci] = [];
-      cols[ci]!.push(rankedTools[i]!);
-    }
-    return cols;
-  }, [rankedTools]);
 
   const totalTokens = data?.totals.totalTokens ?? 0;
   const totalSessions = useMemo(() => {
@@ -656,9 +557,11 @@ export function InsightsPage({
           ? "按 3 小时聚合（点击时段筛选下方日志）"
           : "按日聚合（图窗上限近 90 天，默认非堆叠展示）";
 
+  // Keep alternatives available for multi-select when only the workspace filter changes.
+  const workspaceRows = effectiveTool || modelParam || sessionFilter ? data?.workspaces : facets.workspaces;
   const sortedWorkspaces = useMemo(
-    () => [...(data?.workspaces ?? [])].sort((a, b) => b.totalTokens - a.totalTokens),
-    [data],
+    () => [...(workspaceRows ?? [])].sort((a, b) => b.totalTokens - a.totalTokens),
+    [workspaceRows],
   );
   const wsTotalTokens = useMemo(
     () => sortedWorkspaces.reduce((sum, w) => sum + w.totalTokens, 0) || 1,
@@ -666,7 +569,7 @@ export function InsightsPage({
   );
   const visibleWorkspaces = wsExpanded
     ? sortedWorkspaces
-    : sortedWorkspaces.slice(0, WS_COLLAPSED_COUNT);
+    : sortedWorkspaces.filter((ws, idx) => idx < WS_COLLAPSED_COUNT || workspacesSel.includes(ws.workspaceKey));
 
   const rangeDisplayLabel =
     range === "custom"
@@ -698,13 +601,11 @@ export function InsightsPage({
   };
 
   return (
-    <div className="space-y-4">
-      {/* Legacy UsageFilterBar: Tool / RangePicker / Workspace / Model / DayChip / Clear / Export */}
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="tp-usage-layout space-y-4">
+      <div className="tp-insights-toolbar flex items-center gap-2">
         <FilterDropdown
           allLabel="全部工具"
           ariaLabel="筛选工具"
-          triggerClassName="w-[168px]"
           value={toolsSel}
           onChange={setToolsSel}
           options={toolOptions}
@@ -723,7 +624,6 @@ export function InsightsPage({
         <FilterDropdown
           allLabel="全部工作区"
           ariaLabel="筛选工作区"
-          triggerClassName="w-[190px]"
           searchable
           searchPlaceholder="搜索工作区..."
           value={workspacesSel}
@@ -734,7 +634,6 @@ export function InsightsPage({
         <FilterDropdown
           allLabel="全部模型"
           ariaLabel="筛选模型"
-          triggerClassName="w-[190px]"
           searchable
           searchPlaceholder="搜索模型..."
           value={modelsSel}
@@ -742,107 +641,57 @@ export function InsightsPage({
           options={modelOptions}
         />
 
-        {selectedDay ? (
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedDay(null);
-              onClearInitialDay();
-            }}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-primary/50 bg-accent px-2.5 text-xs font-medium text-accent-foreground"
-            title="点击清除单日筛选"
-          >
-            <span className="num">单日 {selectedDay.slice(5)}</span>
-            <IconClose size={12} />
-          </button>
-        ) : null}
-
-        {selectedBucket ? (
-          <button
-            type="button"
-            onClick={() => setSelectedBucket(null)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-primary/50 bg-accent px-2.5 text-xs font-medium text-accent-foreground"
-            title="点击清除时段筛选"
-          >
-            <span className="num">时段 {selectedBucket.label}</span>
-            <IconClose size={12} />
-          </button>
-        ) : null}
-
-        {sessionFilter ? (
-          <button
-            type="button"
-            onClick={() => setSessionFilter(null)}
-            className="inline-flex h-8 max-w-[240px] items-center gap-1.5 rounded-md border border-primary/50 bg-accent px-2.5 text-xs font-medium text-accent-foreground"
-            title={`精确会话钻取：${sessionFilter.session}（点击清除）`}
-          >
-            <span className="truncate font-mono">会话 {sessionFilter.session}</span>
-            <IconClose size={12} className="shrink-0" />
-          </button>
-        ) : null}
-
-        {hasFilters ? (
-          <button
-            type="button"
-            onClick={clearAllFilters}
-            className="h-8 rounded-md px-2.5 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
-          >
-            清除筛选
-          </button>
-        ) : null}
-
-        <div className="flex-1" />
-
-        {(meta?.devices?.length ?? 0) > 1 && !meta?.readOnly ? (
-          <button
-            type="button"
-            disabled={syncingNow}
-            onClick={() => {
-              setSyncingNow(true);
-              setError(null);
-              void (async () => {
-                try {
-                  const remoteRes = await fetchJson<{ peers?: unknown[] }>(
-                    "/api/remote-node/sync-summaries",
-                    { method: "POST" },
-                  );
-                  const hasRemotePeers = (remoteRes?.peers?.length ?? 0) > 0;
-                  if (!hasRemotePeers) {
-                    await fetchJson("/api/sync", { method: "POST" });
-                  } else {
-                    await fetchJson("/api/sync", { method: "POST" }).catch(() => null);
+        <div className="tp-usage-actions ml-auto flex shrink-0 items-center gap-2">
+          {hasFilters ? (
+            <Button onClick={clearAllFilters} title="清除筛选" aria-label="清除筛选">
+              <IconClose size={14} />
+              <span className="tp-action-label">清除筛选</span>
+            </Button>
+          ) : null}
+          {(meta?.devices?.length ?? 0) > 1 && !meta?.readOnly ? (
+            <Button
+              title={syncingNow ? "同步中..." : "立即同步"}
+              aria-label={syncingNow ? "同步中..." : "立即同步"}
+              disabled={syncingNow}
+              onClick={() => {
+                setSyncingNow(true);
+                setError(null);
+                void (async () => {
+                  try {
+                    const remoteRes = await fetchJson<{ peers?: unknown[] }>(
+                      "/api/remote-node/sync-summaries",
+                      { method: "POST" },
+                    );
+                    const hasRemotePeers = (remoteRes?.peers?.length ?? 0) > 0;
+                    if (!hasRemotePeers) {
+                      await fetchJson("/api/sync", { method: "POST" });
+                    } else {
+                      await fetchJson("/api/sync", { method: "POST" }).catch(() => null);
+                    }
+                    setManualSyncNonce((n) => n + 1);
+                  } catch (err: unknown) {
+                    setError(err instanceof Error ? `触发同步失败：${err.message}` : "触发同步失败");
+                  } finally {
+                    window.setTimeout(() => setSyncingNow(false), 600);
                   }
-                  setManualSyncNonce((n) => n + 1);
-                } catch (err: unknown) {
-                  setError(err instanceof Error ? `触发同步失败：${err.message}` : "触发同步失败");
-                } finally {
-                  window.setTimeout(() => setSyncingNow(false), 600);
-                }
-              })();
-            }}
-            className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
+                })();
+              }}
+            >
+              <IconRefresh size={14} className={syncingNow ? "icon-spin" : ""} />
+              <span className="tp-action-label">{syncingNow ? "同步中..." : "立即同步"}</span>
+            </Button>
+          ) : null}
+          <CopyFilterButton copied={linkCopied} onCopy={onCopyFilterLink} />
+          <Button
+            onClick={exportCsv}
+            disabled={activeTableModels.length === 0}
+            title="导出 CSV"
+            aria-label="导出 CSV"
           >
-            {syncingNow ? "同步中..." : "立即同步"}
-          </button>
-        ) : null}
-
-        <button
-          type="button"
-          onClick={onCopyFilterLink}
-          className="h-8 rounded-md border border-border/80 bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-        >
-          {linkCopied ? "已复制链接" : "复制筛选链接"}
-        </button>
-
-        <button
-          type="button"
-          onClick={exportCsv}
-          disabled={activeTableModels.length === 0}
-          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-card px-2.5 text-xs text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
-        >
-          <IconDownload size={13} />
-          <span>导出 CSV</span>
-        </button>
+            <IconDownload size={14} />
+            <span className="tp-action-label">导出 CSV</span>
+          </Button>
+        </div>
       </div>
 
       {error ? (
@@ -851,507 +700,355 @@ export function InsightsPage({
         </div>
       ) : null}
 
-      {/* Collapsible Workspace Panel (exact legacy details accordion) */}
-      {sortedWorkspaces.length > 0 ? (
-        <details className="group">
-          <summary className="list-none [&::-webkit-details-marker]:hidden">
-            <span className="inline-flex h-10 w-full cursor-pointer items-center justify-between gap-3 rounded-md border border-border/70 bg-secondary/40 px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary/70 sm:w-auto sm:min-w-[19rem]">
-              <span className="inline-flex min-w-0 items-center gap-2">
-                <IconFolder size={14} className="shrink-0 text-muted-foreground" />
-                <span>各工作区用量（{sortedWorkspaces.length}）</span>
-                <span className="hidden text-[11px] font-normal text-muted-foreground sm:inline">
-                  展开筛选或编辑本机别名
-                </span>
-              </span>
-              <IconChevronDown
-                size={14}
-                className="shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
-              />
-            </span>
-          </summary>
-
-          <div className="tp-well mt-2 p-4">
-            <div className="grid gap-2 sm:grid-cols-2">
-              {visibleWorkspaces.map((ws, idx) => {
-                const share = ws.totalTokens / wsTotalTokens;
-                const active = workspacesSel.includes(ws.workspaceKey);
-                const color = CHART_FALLBACK_COLORS[idx % CHART_FALLBACK_COLORS.length]!;
-                const isEditing = editingWsKey === ws.workspaceKey;
-                const deviceLabels = formatWorkspaceDevices(ws.devices, deviceLabelMap);
-                const displayPath =
-                  ws.resolvedKey ||
-                  (ws.workspaceKey &&
-                  ws.workspaceKey !== "__unknown__" &&
-                  !ws.workspaceKey.startsWith("peer:")
-                    ? ws.workspaceKey
-                    : null);
-                return (
-                  <div
-                    key={ws.workspaceKey}
-                    className={`group/ws rounded-lg border px-3 py-2.5 transition-colors ${
-                      active
-                        ? "border-primary/50 bg-primary/[0.08] ring-1 ring-primary/30"
-                        : "border-border/60 hover:border-border"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      {isEditing ? (
-                        <div className="flex flex-1 items-center gap-1.5">
-                          <input
-                            type="text"
-                            autoFocus
-                            value={editingWsName}
-                            onChange={(e) => setEditingWsName(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                              if (e.key === "Enter") void commitWorkspaceRename(ws.workspaceKey);
-                              if (e.key === "Escape") setEditingWsKey(null);
-                            }}
-                            placeholder="输入本机别名（留空恢复默认）"
-                            className="h-6 flex-1 rounded border border-primary bg-background px-2 text-xs text-foreground outline-none"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => void commitWorkspaceRename(ws.workspaceKey)}
-                            className="rounded bg-primary p-1 text-primary-foreground"
-                          >
-                            <IconCheck size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingWsKey(null)}
-                            className="rounded p-1 text-muted-foreground hover:text-foreground"
-                          >
-                            <IconClose size={12} />
-                          </button>
-                        </div>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setWorkspacesSel(active ? [] : [ws.workspaceKey])
-                            }
-                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                            title={displayPath ?? ws.workspaceName ?? ws.workspaceKey}
-                          >
-                            <span
-                              className="inline-block h-2 w-2 shrink-0 rounded-full"
-                              style={{ backgroundColor: color }}
-                            />
-                            <span className="truncate text-xs font-medium text-foreground">
-                              {ws.workspaceName || ws.workspaceKey}
-                            </span>
-                            {deviceLabels.map((devLabel) => (
-                              <span
-                                key={devLabel}
-                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                  devLabel === "本机"
-                                    ? "bg-secondary/80 text-muted-foreground"
-                                    : devLabel.startsWith("WSL")
-                                      ? "bg-primary/15 text-primary"
-                                      : "bg-accent text-accent-foreground"
-                                }`}
-                              >
-                                {devLabel}
-                              </span>
-                            ))}
-                          </button>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <span className="num text-xs text-muted-foreground">
-                              {fmtTokensCompact(ws.totalTokens)}
-                            </span>
-                            {!meta?.readOnly && ws.workspaceKey !== "__unknown__" ? (
-                              <button
-                                type="button"
-                                aria-label="编辑工作区别名"
-                                title="编辑本机别名"
-                                onClick={() => {
-                                  setEditingWsKey(ws.workspaceKey);
-                                  setEditingWsName(ws.workspaceName || "");
-                                }}
-                                className="rounded p-0.5 text-muted-foreground opacity-60 transition-opacity hover:text-foreground group-hover/ws:opacity-100"
-                              >
-                                <IconEdit size={12} />
-                              </button>
-                            ) : null}
-                          </div>
-                        </>
-                      )}
-                    </div>
-                    {displayPath || (ws.tools && ws.tools.length > 0) ? (
-                      <div className="mt-1 flex items-center justify-between gap-2">
-                        <div
-                          className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground"
-                          title={displayPath ?? undefined}
-                        >
-                          {displayPath ?? ""}
-                        </div>
-                        {ws.tools && ws.tools.length > 0 ? (
-                          <div className="flex shrink-0 items-center gap-1">
-                            {ws.tools.map((toolId) => (
-                              <ProviderMark key={toolId} tool={toolId} size={13} />
-                            ))}
-                          </div>
-                        ) : null}
-                      </div>
-                    ) : null}
-                    <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-secondary">
-                      <div
-                        className="h-full rounded-full"
-                        style={{ width: `${Math.max(1.5, share * 100)}%`, backgroundColor: color }}
-                      />
-                    </div>
-                    <div className="mt-1 flex justify-between gap-2 text-[10px] text-muted-foreground num">
-                      <span>{fmtMoney(ws.costCny, currency, fxRate)}</span>
-                      <span>
-                        {fmtInt(ws.requests)} 请求 · {fmtPct(share)}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            {sortedWorkspaces.length > WS_COLLAPSED_COUNT ? (
-              <div className="mt-3 text-center">
-                <button
-                  type="button"
-                  onClick={() => setWsExpanded((v) => !v)}
-                  className="rounded-md px-3 py-1 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
-                >
-                  {wsExpanded ? "收起" : `展开全部 (${sortedWorkspaces.length})`}
-                </button>
-              </div>
-            ) : null}
-          </div>
-        </details>
-      ) : null}
-
-      {/* Unified Legacy Charts Card: Summary (left) + 90d Heatmap (right) + Full-width Daily Trend */}
-      <div>
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold tracking-tight text-foreground">用量分布与趋势</h2>
-            <p className="t-caption mt-0.5">单击热力图或折线图上的日期可筛选下方明细表</p>
-          </div>
+      <section className="tp-well p-4">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h2 className="t-label">用量概况</h2>
           <span className="t-caption num">{rangeDisplayLabel}</span>
         </div>
-
-        <section className="tp-well space-y-5 p-5">
-          {/* Row 1: InsightSummary (left) + ActivityHeatmap (right) */}
-          <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(340px,380px)] lg:gap-6">
-            {/* Left: InsightSummary */}
-            <div className="flex min-w-0 flex-col">
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <div className="num text-3xl font-bold tracking-tight text-foreground">
-                  {loading && !data ? (
-                    <span className="skeleton inline-block h-8 w-36" />
-                  ) : (
-                    fmtTokensCompact(totalTokens)
-                  )}
-                </div>
-                {data?.previousTotals && data.previousTotals.totalTokens > 0 ? (
-                  <span
-                    title="对比上一等长周期 Token 总量"
-                    className={`rounded px-1.5 py-0.5 text-[11px] font-medium num ${
-                      totalTokens > data.previousTotals.totalTokens
-                        ? "bg-warning/15 text-warning"
-                        : "bg-success/15 text-success"
-                    }`}
-                  >
-                    {totalTokens >= data.previousTotals.totalTokens ? "+" : ""}
-                    {(
-                      ((totalTokens - data.previousTotals.totalTokens) /
-                        data.previousTotals.totalTokens) *
-                      100
-                    ).toFixed(1)}
-                    % 环比
-                  </span>
-                ) : null}
-                <span className="t-caption num">
-                  {fmtMoney(data?.totals.costCny, currency, fxRate)}
-                  {(data?.totals.cacheSavedCny ?? 0) > 0
-                    ? ` · 缓存省 ${fmtMoney(data?.totals.cacheSavedCny, currency, fxRate)}`
-                    : ""}
+        <div className="tp-usage-summary">
+          <div className="flex min-w-0 flex-col">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <div className="t-display num">
+                {loading && !data ? (
+                  <span className="skeleton inline-block h-8 w-36" />
+                ) : (
+                  <>{fmtTokensCompact(totalTokens)} Token</>
+                )}
+              </div>
+              {data?.previousTotals && data.previousTotals.totalTokens > 0 ? (
+                <span
+                  title="对比上一等长周期 Token 总量"
+                  className={`rounded px-1.5 py-0.5 text-[11px] font-medium num ${
+                    totalTokens > data.previousTotals.totalTokens
+                      ? "bg-warning/15 text-warning"
+                      : "bg-success/15 text-success"
+                  }`}
+                >
+                  {totalTokens >= data.previousTotals.totalTokens ? "+" : ""}
+                  {(
+                    ((totalTokens - data.previousTotals.totalTokens) /
+                      data.previousTotals.totalTokens) *
+                    100
+                  ).toFixed(1)}
+                  % 环比
                 </span>
-              </div>
-              <div className="mt-1 text-xs text-muted-foreground num">
-                {rangeSessions && totalSessions > 0 ? `${fmtInt(totalSessions)} ${sessionLabel} · ` : ""}
-                {fmtInt(data?.totals.requests ?? 0)} 请求 · 缓存命中{" "}
-                {fmtPct(data ? computeCacheHitRate(data.totals) : 0)}
-              </div>
-
-              <div className="mt-3 min-w-0 flex-1">
-                {summaryColumns.length > 0 ? (
-                  <div className="flex flex-col gap-1 lg:flex-row lg:flex-wrap lg:items-start lg:gap-x-6">
-                    {summaryColumns.map((col, ci) => (
-                      <div
-                        key={ci}
-                        className="min-w-0 space-y-1 lg:min-w-[240px] lg:max-w-[360px] lg:flex-1"
-                      >
-                        {col.map((row) => {
-                          const share = totalTokens > 0 ? row.totalTokens / totalTokens : 0;
-                          const toolSessions = rangeSessions?.byTool?.[row.tool] ?? 0;
-                          const caption = `占 ${fmtPct(share)} · ${fmtMoney(row.costCny, currency, fxRate)} · 缓存 ${fmtPct(computeCacheHitRate(row))}`;
-                          return (
-                            <div
-                              key={row.tool}
-                              className="-mx-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-secondary/50"
-                            >
-                              <div className="flex items-center justify-between gap-3">
-                                <div className="min-w-0 space-y-0.5">
-                                  <div className="flex items-center gap-2">
-                                    <ProviderMark tool={row.tool} label={row.label} size={16} />
-                                    <span className="truncate text-xs font-medium text-foreground">
-                                      {row.label}
-                                    </span>
-                                    {toolSessions > 0 ? (
-                                      <span className="whitespace-nowrap text-[11px] text-muted-foreground num">
-                                        {fmtInt(toolSessions)} {sessionLabel}
-                                      </span>
-                                    ) : null}
-                                  </div>
-                                  <div
-                                    className="truncate pl-[24px] text-[11px] text-muted-foreground num"
-                                    title={caption}
-                                  >
-                                    {caption}
-                                  </div>
-                                </div>
-                                <span className="num whitespace-nowrap text-xs font-semibold text-foreground">
-                                  {fmtTokensCompact(row.totalTokens)}
-                                </span>
-                              </div>
-                              <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-secondary/60">
-                                <div
-                                  className="h-full rounded-full"
-                                  style={{
-                                    width: `${Math.max(share * 100, 1.5)}%`,
-                                    backgroundColor: toolColor(row.tool),
-                                  }}
-                                />
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ))}
-                  </div>
-                ) : !loading ? (
-                  <div className="py-8 text-center text-xs text-muted-foreground">
-                    所选范围内暂无用量记录
-                  </div>
-                ) : null}
-              </div>
+              ) : null}
+              <span className="t-caption num">
+                {fmtMoney(data?.totals.costCny, currency, fxRate)}
+                {(data?.totals.cacheSavedCny ?? 0) > 0
+                  ? ` · 缓存省 ${fmtMoney(data?.totals.cacheSavedCny, currency, fxRate)}`
+                  : ""}
+              </span>
+            </div>
+            <div className="mt-1 text-xs text-muted-foreground num">
+              {rangeSessions && totalSessions > 0 ? `${fmtInt(totalSessions)} ${sessionLabel} · ` : ""}
+              {fmtInt(data?.totals.requests ?? 0)} 请求 · 缓存命中{" "}
+              {fmtPct(data ? computeCacheHitRate(data.totals) : 0)}
             </div>
 
-            {/* Right: 90d Heatmap */}
-            <div className="mt-4 flex min-w-0 flex-col border-t border-border/60 pt-4 lg:mt-0 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
-              <ActivityHeatmap
-                daily={heatmapData?.daily ?? []}
-                days={90}
-                currency={currency}
-                fxRate={fxRate}
-                selectedDate={selectedDay}
-                onSelectDate={(d) => {
-                  setSelectedBucket(null);
-                  setSelectedDay(d);
-                  if (!d) onClearInitialDay();
-                }}
-              />
+            <div className="mt-3 min-w-0 flex-1">
+              {rankedTools.length > 0 ? (
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,250px),1fr))] gap-x-6 gap-y-1">
+                  {rankedTools.map((row) => {
+                    const share = totalTokens > 0 ? row.totalTokens / totalTokens : 0;
+                    const toolSessions = rangeSessions?.byTool?.[row.tool] ?? 0;
+                    const caption = `占 ${fmtPct(share)} · ${fmtMoney(row.costCny, currency, fxRate)} · 缓存 ${fmtPct(computeCacheHitRate(row))}`;
+                    return (
+                      <div
+                        key={row.tool}
+                        className="-mx-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-secondary/50"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <ProviderMark tool={row.tool} label={row.label} size={16} />
+                              <span className="truncate text-xs font-medium text-foreground">
+                                {row.label}
+                              </span>
+                              {toolSessions > 0 ? (
+                                <span className="whitespace-nowrap text-[11px] text-muted-foreground num">
+                                  {fmtInt(toolSessions)} {sessionLabel}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div
+                              className="truncate pl-[24px] text-[11px] text-muted-foreground num"
+                              title={caption}
+                            >
+                              {caption}
+                            </div>
+                          </div>
+                          <span className="num whitespace-nowrap text-xs font-semibold text-foreground">
+                            {fmtTokensCompact(row.totalTokens)}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-secondary/60">
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${Math.max(share * 100, 1.5)}%`,
+                              backgroundColor: toolColor(row.tool),
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : !loading ? (
+                <div className="py-8 text-center text-xs text-muted-foreground">
+                  所选范围内暂无用量记录
+                </div>
+              ) : null}
             </div>
           </div>
 
-          {/* Row 1.5: Tool-grouped Quota Consumption Cards (always showing both 5h & weekly) */}
-          {quotaConsumption.length > 0 ? (() => {
-            const formatWindow = (tool: string, win: string) => {
-              const lower = win.toLowerCase();
-              if (tool === "antigravity") {
-                if (lower === "session" || lower === "5h") return "Gemini · 5小时";
-                if (lower === "weekly" || lower === "7d") return "Gemini · 每周";
-                if (lower === "bucket:3p-5h") return "Claude · 5小时";
-                if (lower === "bucket:3p-weekly") return "Claude · 每周";
-              }
-              if (lower === "session" || lower === "5h") return "5 小时";
-              if (lower === "weekly" || lower === "7d") return "每周";
-              return win.replace(/^bucket:/i, "");
-            };
-            return (
-              <div className="border-t border-border/60 pt-4">
-                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-xs font-semibold text-foreground">本区间官方额度消耗</h3>
-                    {hiddenIdleTools > 0 ? (
-                      <span className="text-[11px] text-muted-foreground">
-                        已折叠 <span className="num">{hiddenIdleTools}</span> 个无消耗工具
-                      </span>
-                    ) : null}
-                  </div>
-                  {onOpenQuota ? (
-                    <button
-                      type="button"
-                      onClick={onOpenQuota}
-                      className="text-[11px] text-primary hover:underline"
-                    >
-                      查看完整额度趋势与测算 →
-                    </button>
-                  ) : null}
-                </div>
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                  {displayGroups.map((grp) => (
-                    <button
-                      key={grp.key}
-                      type="button"
-                      onClick={onOpenQuota}
-                      className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border/70 bg-secondary/20 p-3 text-left transition-colors hover:border-primary/45 hover:bg-secondary/35"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <ProviderMark tool={grp.tool} label={grp.label} size={15} />
-                            <span className="truncate text-xs font-semibold text-foreground">
-                              {grp.label}
-                            </span>
-                            <PlanTierBadge tool={grp.tool} planType={grp.planType} />
-                          </span>
-                          {grp.devices.length > 1 ? (
-                            <span
-                              title={`已识别为同一官方账号，共享于：${grp.devices.join("、")}`}
-                              className="shrink-0 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary"
-                            >
-                              同账号 · {grp.devices.join(" / ")}
-                            </span>
-                          ) : grp.devices.length === 1 ? (
-                            <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                              {grp.devices[0]}
-                            </span>
-                          ) : (
-                            <span className="shrink-0 text-[10px] text-muted-foreground">
-                              {grp.windows.length} 个窗口
-                            </span>
-                          )}
-                        </div>
-                        <p
-                          className="truncate font-mono text-[11px] text-muted-foreground"
-                          title={grp.accountKey}
-                        >
-                          {grp.accountKey}
-                        </p>
-                      </div>
-
-                      <div className="space-y-2.5">
-                        {grp.windows.map((item) => {
-                          const winLabel = formatWindow(item.tool, item.window);
-                          const pct = item.deltaPercent;
-                          const barWidth =
-                            pct != null ? Math.min(100, Math.max(pct, pct > 0 ? 3 : 0)) : 0;
-                          const barColor =
-                            pct != null && pct >= 80
-                              ? "bg-warning"
-                              : pct != null && pct > 0
-                                ? "bg-primary"
-                                : "bg-muted-foreground/30";
-                          const metaTags: string[] = [];
-                          if (item.status === "no_samples") {
-                            metaTags.push("未运行 / 无采样");
-                          } else {
-                            if (item.crossedReset && item.resetCount > 0) {
-                              metaTags.push(`跨重置 ×${item.resetCount}`);
-                            }
-                            if (item.sampleCoverage === "partial") {
-                              metaTags.push("含离线空白");
-                            }
-                            if (item.sampleCount > 0) {
-                              metaTags.push(`${item.sampleCount} 次采样`);
-                            }
-                          }
-                          const rowTitle =
-                            item.status === "no_samples"
-                              ? "所选区间内软件未运行或未采集到额度采样点"
-                              : item.status === "insufficient"
-                                ? "所选区间内仅有 1 次采样，暂无法计算消耗差值"
-                                : item.sampleCoverage === "partial"
-                                  ? "所选区间内存在软件未运行空白或跨窗口重置，当前数值为已观测到的消耗下限"
-                                  : "所选区间内全程连续采样观测";
-                          return (
-                            <div key={item.window} title={rowTitle} className="space-y-1">
-                              <div className="flex items-center justify-between gap-2 text-[11px]">
-                                <span className="font-medium text-foreground/90">{winLabel}</span>
-                                <span className="num font-semibold text-foreground">
-                                  {pct != null
-                                    ? `${pct.toFixed(1)}%`
-                                    : item.status === "no_samples"
-                                      ? "无采样"
-                                      : "采样不足"}
-                                </span>
-                              </div>
-                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
-                                <div
-                                  className={`h-full rounded-full transition-all ${barColor}`}
-                                  style={{ width: `${barWidth}%` }}
-                                />
-                              </div>
-                              <div className="truncate text-[10px] text-muted-foreground num">
-                                {metaTags.join(" · ") || "实时观测"}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            );
-          })() : null}
-
-          {/* Row 2: Full-width Adaptive Trend Chart */}
-          <div className="border-t border-border/60 pt-4">
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-baseline gap-2">
-                <h3 className="text-sm font-medium tracking-tight text-foreground">趋势图</h3>
-                <span className="t-caption">{trendSubtitle}</span>
-              </div>
-              <SegmentedTabs value={trendDim} onChange={changeTrendDim} options={TREND_DIM_OPTIONS} />
-            </div>
-
-            <TrendAreaChart
-              labels={trendBundle.labels}
-              rawDates={trendBundle.rawDates}
-              granularity={trendBundle.granularity}
-              begunHours={trendBundle.begunHours}
-              hourAverage={trendBundle.hourAverage}
-              hourAverageCost={trendBundle.hourAverageCost}
-              series={trendBundle.series}
-              metric="tokens"
+          <div className="tp-usage-heatmap">
+            <ActivityHeatmap
+              daily={heatmapData?.daily ?? []}
+              days={90}
               currency={currency}
               fxRate={fxRate}
-              height={200}
-              loading={loading && !data}
-              pointClickHint={
-                trendBundle.granularity === "1d" ? "点击筛选该日明细" : "点击筛选该时段请求日志"
-              }
-              onPointClick={(idx, rawDate) => {
-                if (trendBundle.granularity === "1d" && rawDate) {
-                  setSelectedBucket(null);
-                  setSelectedDay((prev) => (prev === rawDate ? null : rawDate));
-                } else if (trendBundle.bucketStarts?.[idx] != null) {
-                  const from = trendBundle.bucketStarts[idx]!;
-                  const to = from + trendBundle.bucketMs;
-                  const label = trendBundle.labels[idx] ?? "";
-                  setSelectedDay(null);
-                  setSelectedBucket((prev) =>
-                    prev?.from === from && prev?.to === to ? null : { from, to, label },
-                  );
-                  setFocusLogsSignal((n) => n + 1);
-                }
+              selectedDate={selectedDay}
+              onSelectDate={(d) => {
+                setSelectedBucket(null);
+                setSelectedDay(d);
+                if (!d) onClearInitialDay();
               }}
             />
           </div>
-        </section>
-      </div>
+        </div>
+      </section>
 
-      {/* Legacy 3-Tab InsightTables: 请求日志 | 工具 | 模型 */}
+      {sortedWorkspaces.length > 0 ? (
+        <details
+          className="group tp-well px-4"
+          open={workspaceOpen}
+          onToggle={(event) => setWorkspaceOpen(event.currentTarget.open)}
+        >
+          <summary className="flex cursor-pointer list-none items-center gap-2 py-3 [&::-webkit-details-marker]:hidden">
+            <IconFolder className="text-muted-foreground" />
+            <span className="t-label num">各工作区用量（{sortedWorkspaces.length}）</span>
+            <span className="t-caption num ml-auto">
+              {workspacesSel.length ? `已选 ${workspacesSel.length} 个` : "按 Token 排序"}
+            </span>
+            <IconChevronDown className="text-muted-foreground transition-transform group-open:rotate-180" />
+          </summary>
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,340px),1fr))] gap-x-6 pb-2">
+            {visibleWorkspaces.map((ws) => {
+              const share = ws.totalTokens / wsTotalTokens;
+              const active = workspacesSel.includes(ws.workspaceKey);
+              const isEditing = editingWsKey === ws.workspaceKey;
+              const deviceLabels = formatWorkspaceDevices(ws.devices, deviceLabelMap);
+              const displayPath =
+                ws.resolvedKey ||
+                (ws.workspaceKey &&
+                ws.workspaceKey !== "__unknown__" &&
+                !ws.workspaceKey.startsWith("peer:")
+                  ? ws.workspaceKey
+                  : null);
+              const name = ws.workspaceName || ws.workspaceKey;
+              return (
+                <div
+                  key={ws.workspaceKey}
+                  className={`group/ws flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 ${
+                    active ? "bg-accent text-accent-foreground" : "hover:bg-secondary/50"
+                  }`}
+                >
+                  {isEditing ? (
+                    <div className="flex flex-1 items-center gap-1.5">
+                      <input
+                        type="text"
+                        autoFocus
+                        value={editingWsName}
+                        onChange={(e) => setEditingWsName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if (e.key === "Enter") void commitWorkspaceRename(ws.workspaceKey);
+                          if (e.key === "Escape") setEditingWsKey(null);
+                        }}
+                        placeholder="输入本机别名（留空恢复默认）"
+                        aria-label="工作区别名"
+                        className="h-6 min-w-0 flex-1 rounded-lg border border-primary bg-input px-2 text-xs text-foreground"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void commitWorkspaceRename(ws.workspaceKey)}
+                        aria-label="保存别名"
+                        className="rounded-lg bg-primary p-1.5 text-primary-foreground"
+                      >
+                        <IconCheck size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingWsKey(null)}
+                        aria-label="取消编辑"
+                        className="rounded-lg p-1.5 text-muted-foreground hover:text-foreground"
+                      >
+                        <IconClose size={12} />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <HoverCard
+                        className="min-w-0 flex-1"
+                        trigger={
+                          <button
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setWorkspacesSel((selected) =>
+                              selected.includes(ws.workspaceKey)
+                                ? selected.filter((key) => key !== ws.workspaceKey)
+                                : [...selected, ws.workspaceKey],
+                            )}
+                            className="block w-full text-left text-xs"
+                          >
+                            <span className="flex items-center gap-2">
+                              <span className="truncate font-medium">{name}</span>
+                              {deviceLabels.length ? (
+                                <span className="max-w-[28%] truncate rounded bg-secondary px-1.5 text-[10px] text-muted-foreground">
+                                  {deviceLabels.join(" / ")}
+                                </span>
+                              ) : null}
+                              <span className="num ml-auto shrink-0 text-right">{fmtTokensCompact(ws.totalTokens)}</span>
+                              <span className="num w-12 shrink-0 text-right text-muted-foreground">{fmtPct(share)}</span>
+                            </span>
+                            <span className="mt-1.5 block h-1 overflow-hidden rounded bg-secondary">
+                              <span className="block h-full rounded bg-primary/75" style={{ width: `${share * 100}%` }} />
+                            </span>
+                          </button>
+                        }
+                        content={
+                          <div className="space-y-1.5 break-words">
+                            <div className="font-medium">{name}</div>
+                            {displayPath ? <div className="break-all font-mono text-muted-foreground">{displayPath}</div> : null}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {deviceLabels.join(" / ")}
+                              {ws.tools?.map((id) => <ProviderMark key={id} tool={id} size={14} />)}
+                            </div>
+                            <div className="num">
+                              {fmtMoney(ws.costCny, currency, fxRate)} · {fmtInt(ws.requests)} 请求
+                            </div>
+                          </div>
+                        }
+                      />
+                      {!meta?.readOnly && ws.workspaceKey !== "__unknown__" ? (
+                        <button
+                          type="button"
+                          aria-label={`编辑工作区别名 ${name}`}
+                          title="编辑本机别名"
+                          onClick={() => {
+                            setEditingWsKey(ws.workspaceKey);
+                            setEditingWsName(ws.workspaceName || "");
+                          }}
+                          className="rounded-lg p-1.5 text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus:opacity-100 group-focus-within/ws:opacity-100 group-hover/ws:opacity-100"
+                        >
+                          <IconEdit size={12} />
+                        </button>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {sortedWorkspaces.length > WS_COLLAPSED_COUNT ? (
+            <div className="pb-3 text-center">
+              <Button size="sm" onClick={() => setWsExpanded((expanded) => !expanded)}>
+                {wsExpanded ? "收起" : `展开全部 (${sortedWorkspaces.length})`}
+              </Button>
+            </div>
+          ) : null}
+        </details>
+      ) : null}
+
+      <section className="tp-well p-4">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-baseline gap-2">
+            <h3 className="text-sm font-medium tracking-tight text-foreground">趋势图</h3>
+            <span className="t-caption">{trendSubtitle}</span>
+          </div>
+          <SegmentedTabs value={trendDim} onChange={changeTrendDim} options={TREND_DIM_OPTIONS} />
+        </div>
+
+        <TrendAreaChart
+          labels={trendBundle.labels}
+          rawDates={trendBundle.rawDates}
+          granularity={trendBundle.granularity}
+          begunHours={trendBundle.begunHours}
+          hourAverage={trendBundle.hourAverage}
+          hourAverageCost={trendBundle.hourAverageCost}
+          series={trendBundle.series}
+          metric="tokens"
+          currency={currency}
+          fxRate={fxRate}
+          height={200}
+          loading={loading && !data}
+          pointClickHint={
+            trendBundle.granularity === "1d" ? "点击筛选该日明细" : "点击筛选该时段请求日志"
+          }
+          onPointClick={(idx, rawDate) => {
+            if (trendBundle.granularity === "1d" && rawDate) {
+              setSelectedBucket(null);
+              setSelectedDay((prev) => (prev === rawDate ? null : rawDate));
+            } else if (trendBundle.bucketStarts?.[idx] != null) {
+              const from = trendBundle.bucketStarts[idx]!;
+              const to = from + trendBundle.bucketMs;
+              const label = trendBundle.labels[idx] ?? "";
+              setSelectedDay(null);
+              setSelectedBucket((prev) =>
+                prev?.from === from && prev?.to === to ? null : { from, to, label },
+              );
+              setFocusLogsSignal((n) => n + 1);
+            }
+          }}
+        />
+      </section>
+
+      {hasDrilldown || sessionFilter ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="t-caption">明细筛选</span>
+          {selectedDay ? (
+            <Button
+              active
+              size="sm"
+              onClick={() => {
+                setSelectedDay(null);
+                onClearInitialDay();
+              }}
+              title="点击清除单日筛选"
+            >
+              <span className="num">单日 {selectedDay.slice(5)}</span>
+              <IconClose size={12} />
+            </Button>
+          ) : null}
+
+          {selectedBucket ? (
+            <Button
+              active
+              size="sm"
+              onClick={() => setSelectedBucket(null)}
+              title="点击清除时段筛选"
+            >
+              <span className="num">时段 {selectedBucket.label}</span>
+              <IconClose size={12} />
+            </Button>
+          ) : null}
+
+          {sessionFilter ? (
+            <Button
+              active
+              size="sm"
+              onClick={() => setSessionFilter(null)}
+              className="max-w-[240px]"
+              title={`精确会话钻取：${sessionFilter.session}（点击清除）`}
+            >
+              <span className="truncate font-mono">会话 {sessionFilter.session}</span>
+              <IconClose size={12} className="shrink-0" />
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       <InsightTables
         meta={meta}
         currency={currency}
@@ -1408,6 +1105,8 @@ export function InsightsPage({
           </div>
         </section>
       ) : null}
+
+      <InsightsQuotaSummary quotaConsumption={quotaConsumption} onOpenQuota={onOpenQuota} />
 
       {selectedModel ? (
         <Suspense fallback={null}>

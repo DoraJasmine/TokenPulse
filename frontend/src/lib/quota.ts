@@ -158,6 +158,7 @@ export function fetchQuota(
 
 export function fetchQuotaConsumption(
   params: {
+    device?: string;
     range?: string;
     day?: string;
     from?: number;
@@ -172,6 +173,7 @@ export function fetchQuotaConsumption(
   if (params.from != null) sp.set("from", String(params.from));
   if (params.to != null) sp.set("to", String(params.to));
   if (params.provider) sp.set("provider", params.provider);
+  if (params.device && params.device !== "all") sp.set("device", params.device);
   const qs = sp.toString();
   return fetchJson<QuotaConsumptionResponse>(`/api/quota/consumption${qs ? `?${qs}` : ""}`, {
     signal,

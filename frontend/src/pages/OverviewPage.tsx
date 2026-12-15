@@ -27,6 +27,8 @@ import {
   RANGE_OPTIONS,
   SegmentedTabs,
 } from "../components/SegmentedControl";
+import { rankUsageRows } from "../lib/visualStats";
+import { Button } from "../components/Button";
 import { FilterDropdown } from "../components/FilterDropdown";
 import { ProviderMark } from "../components/ProviderMark";
 import { ModelMark } from "../components/ModelMark";
@@ -34,6 +36,9 @@ import { MetricFigureCards } from "../components/MetricFigureCards";
 import { TrendAreaChart } from "../components/TrendAreaChart";
 import type { ReactNode } from "react";
 import type { SharedQueryScope } from "../lib/routing";
+import { RangePicker } from "../components/RangePicker";
+import { CopyFilterButton } from "./CopyFilterButton";
+import "./usageLayout.css";
 
 const ModelDetailModal = lazy(() =>
   import("../components/ModelDetailModal").then((m) => ({ default: m.ModelDetailModal })),
@@ -214,15 +219,7 @@ export function OverviewPage({
   }, [meta, facetTools, toolsSel, activeDevices]);
 
   const totals = data?.totals ?? EMPTY_TOTALS;
-  const prevTotals = data?.previousTotals;
-  const heroDeltaPct = useMemo(() => {
-    if (!prevTotals) return null;
-    const curr = metric === "cost" ? totals.costCny : totals.totalTokens;
-    const prev = metric === "cost" ? prevTotals.costCny : prevTotals.totalTokens;
-    if (prev <= 0) return null;
-    return ((curr - prev) / prev) * 100;
-  }, [metric, totals, prevTotals]);
-  const cellPad = dense ? "py-1.5" : "py-2.5";
+  const cellPad = dense ? "py-1" : "py-2";
   const sessionTotal = useMemo(() => {
     if (!rangeSessions) return 0;
     if (toolsSel.length > 0) {
@@ -231,15 +228,14 @@ export function OverviewPage({
     return rangeSessions.total;
   }, [rangeSessions, toolsSel]);
 
-  const sortedTools = useMemo(() => {
-    const rows = [...(data?.tools ?? [])];
-    rows.sort((a, b) =>
-      metric === "cost" ? b.costCny - a.costCny : b.totalTokens - a.totalTokens,
-    );
-    return rows;
-  }, [data, metric]);
-
-  const heroTotalVal = metric === "cost" ? totals.costCny : totals.totalTokens;
+  const sortedTools = useMemo(
+    () => rankUsageRows(data?.tools ?? [], totals, metric),
+    [data, totals, metric],
+  );
+  const sortedModels = useMemo(
+    () => rankUsageRows(data?.models ?? [], totals, metric),
+    [data, totals, metric],
+  );
 
   const chartBundle = useMemo(() => {
     const trend = data?.trend;
@@ -278,20 +274,6 @@ export function OverviewPage({
           ? "按 3 小时聚合（按工具拆解）"
           : "按日聚合（按工具拆解，点击日期下钻）";
 
-  const sortedModels = useMemo(() => {
-    const rows = [...(data?.models ?? [])];
-    rows.sort((a, b) =>
-      metric === "cost" ? b.costCny - a.costCny : b.totalTokens - a.totalTokens,
-    );
-    return rows;
-  }, [data, metric]);
-
-  const maxModelVal = useMemo(() => {
-    const first = sortedModels[0];
-    if (!first) return 1;
-    return Math.max(1, metric === "cost" ? first.costCny : first.totalTokens);
-  }, [sortedModels, metric]);
-
   const sortedDaily = useMemo(() => {
     return [...(data?.daily ?? [])].sort((a, b) => b.date.localeCompare(a.date));
   }, [data]);
@@ -308,39 +290,35 @@ export function OverviewPage({
   );
 
   return (
-    <div className="space-y-4">
-      {/* Controls bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <FilterDropdown
-            allLabel="全部工具"
-            ariaLabel="筛选工具"
-            triggerClassName="w-[144px]"
-            value={toolsSel}
-            onChange={setToolsSel}
-            options={toolOptions}
+    <div className="tp-usage-layout space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <FilterDropdown
+          allLabel="全部工具"
+          ariaLabel="筛选工具"
+          value={toolsSel}
+          onChange={setToolsSel}
+          options={toolOptions}
+        />
+        {devicePicker}
+        {range !== "custom" ? (
+          <div className="tp-usage-presets">
+            <SegmentedTabs value={range} onChange={setRange} options={RANGE_OPTIONS} />
+          </div>
+        ) : null}
+        <div className={range === "custom" ? "contents" : "tp-usage-range-compact contents"}>
+          <RangePicker
+            range={range}
+            customFrom={queryScope.customFrom}
+            customTo={queryScope.customTo}
+            liveEnd={queryScope.liveEnd}
+            onSelectPreset={setRange}
+            onApplyCustom={({ from, to, liveEnd }) =>
+              onUpdateScope({ range: "custom", customFrom: from, customTo: to, liveEnd })
+            }
           />
-          {devicePicker}
-          <SegmentedTabs
-            value={range === "custom" ? null : range}
-            onChange={setRange}
-            options={RANGE_OPTIONS}
-          />
-          {range === "custom" ? (
-            <span className="rounded-md border border-primary/40 bg-accent px-2 py-1 text-[11px] font-medium text-accent-foreground">
-              自定义区间
-            </span>
-          ) : null}
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onCopyFilterLink}
-            className="tp-tool-btn h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
-          >
-            {linkCopied ? "已复制链接" : "复制筛选链接"}
-          </button>
-          <SegmentedTabs value={metric} onChange={setMetric} options={METRIC_OPTIONS} />
+        <div className="tp-usage-actions ml-auto">
+          <CopyFilterButton copied={linkCopied} onCopy={onCopyFilterLink} />
         </div>
       </div>
 
@@ -362,7 +340,7 @@ export function OverviewPage({
       ) : null}
 
       {!loading && data && totals.requests === 0 && toolsSel.length === 0 ? (
-        <section className="rounded-lg border border-primary/35 bg-primary/[0.08] p-4 text-xs shadow-card">
+        <section className="tp-well p-4 text-xs">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
               <h2 className="text-sm font-semibold text-foreground">
@@ -376,7 +354,7 @@ export function OverviewPage({
             <button
               type="button"
               onClick={() => setRange("all")}
-              className="h-8 shrink-0 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90"
+              className="h-7 shrink-0 rounded-lg bg-primary px-2.5 font-medium text-primary-foreground hover:opacity-90"
             >
               查看全部历史
             </button>
@@ -402,155 +380,99 @@ export function OverviewPage({
         </section>
       ) : null}
 
-      {/* Balanced two-column overview: Summary + Tool Ranking (left) & Trend Chart (right), equal height */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(280px,37%)_minmax(0,1fr)] lg:items-stretch">
-        <section className="tp-well flex h-full flex-col justify-between p-4">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="t-label">
-                {metric === "cost" ? "预估总费用" : "Token 总消耗"}
-              </span>
-              <span className="t-caption">
-                {toolsSel.length === 0
-                  ? "全工具聚合"
-                  : toolsSel.length === 1
-                    ? toolOptions.find((o) => o.value === toolsSel[0])?.label ?? toolsSel[0]
-                    : `已选 ${toolsSel.length} 个工具`}
-              </span>
-            </div>
+      <MetricFigureCards
+        data={data}
+        range={range}
+        metric={metric}
+        sessionTotal={sessionTotal}
+        sessionLabel={sessionLabel}
+        currency={currency}
+        fxRate={fxRate}
+        loading={loading && !data}
+      />
 
-            {loading && !data ? (
-              <div className="mt-3 space-y-2">
-                <div className="skeleton h-9 w-40" />
-                <div className="skeleton h-4 w-52" />
-              </div>
-            ) : (
-              <>
-                <div className="mt-2 flex flex-wrap items-baseline gap-2.5">
-                  <span className="text-3xl font-semibold tracking-tight text-foreground num">
-                    {metric === "cost"
-                      ? fmtMoney(totals.costCny, currency, fxRate)
-                      : fmtTokensCompact(totals.totalTokens)}
-                  </span>
-                  {heroDeltaPct != null ? (
-                    <span
-                      title={
-                        data?.compareMode === "sameTime" && data?.compareUntil
-                          ? `对比昨天 00:00 ~ ${data.compareUntil}`
-                          : "对比上一等长周期"
-                      }
-                      className={`rounded px-1.5 py-0.5 text-[11px] font-medium num ${
-                        heroDeltaPct > 0
-                          ? "bg-warning/15 text-warning"
-                          : "bg-success/15 text-success"
-                      }`}
-                    >
-                      {heroDeltaPct >= 0 ? "+" : ""}
-                      {heroDeltaPct.toFixed(1)}% {data?.compareMode === "sameTime" ? "较昨日此刻" : "环比"}
-                    </span>
-                  ) : null}
-                </div>
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground num">
-                  <span>
-                    {metric === "cost"
-                      ? `${fmtTokensCompact(totals.totalTokens)} Token`
-                      : fmtMoney(totals.costCny, currency, fxRate)}
-                  </span>
-                  <span>·</span>
-                  <span>{fmtInt(totals.requests)} 请求</span>
-                  {sessionTotal > 0 ? (
-                    <>
-                      <span>·</span>
-                      <span>{fmtInt(sessionTotal)} {sessionLabel}</span>
-                    </>
-                  ) : null}
-                  {totals.credits > 0 ? (
-                    <>
-                      <span>·</span>
-                      <span>{totals.credits.toFixed(1)} Credits</span>
-                    </>
-                  ) : null}
-                </div>
-              </>
-            )}
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-foreground">用量分析</h2>
+        <div className="flex items-center gap-2">
+          <span className="t-caption">分析指标</span>
+          <SegmentedTabs value={metric} onChange={setMetric} options={METRIC_OPTIONS} />
+        </div>
+      </div>
+      <div className="tp-usage-analysis grid grid-cols-1 gap-4">
+        <section className="tp-well min-w-0 p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="t-label">工具贡献排行</h3>
+            <span className="t-caption">点击筛选单个工具</span>
           </div>
-
-          <div className="mt-4 border-t border-border/60 pt-3">
-            <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
-              <span>工具排行</span>
-              <span>点击筛选单个工具</span>
+          {loading && !data ? (
+            <div className="space-y-2.5">
+              <div className="skeleton h-8 w-full" />
+              <div className="skeleton h-8 w-full" />
+              <div className="skeleton h-8 w-full" />
             </div>
-            {loading && !data ? (
-              <div className="space-y-2.5">
-                <div className="skeleton h-8 w-full" />
-                <div className="skeleton h-8 w-full" />
-                <div className="skeleton h-8 w-full" />
-              </div>
-            ) : sortedTools.length === 0 ? (
-              <div className="py-6 text-center text-xs text-muted-foreground">
-                当前时间范围暂无用量记录
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {sortedTools.map((row) => {
-                  const rowVal = metric === "cost" ? row.costCny : row.totalTokens;
-                  const ratio = heroTotalVal > 0 ? rowVal / heroTotalVal : 0;
-                  const active = toolsSel.length === 1 && toolsSel[0] === row.tool;
-                  const toolSessions = rangeSessions?.byTool?.[row.tool] ?? 0;
-                  return (
-                    <button
-                      key={row.tool}
-                      type="button"
-                      onClick={() => setToolsSel(active ? [] : [row.tool])}
-                      className={`group block w-full rounded-md px-2 py-1.5 text-left transition-colors ${
-                        active ? "bg-primary/[0.12] ring-1 ring-primary/40" : "hover:bg-secondary/60"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="flex min-w-0 items-center gap-2 font-medium text-foreground">
-                          <ProviderMark tool={row.tool} label={row.label} size={16} />
-                          <span className="truncate">{row.label}</span>
-                        </span>
-                        <span className="num shrink-0 font-medium text-foreground">
-                          {metric === "cost"
-                            ? fmtMoney(row.costCny, currency, fxRate)
-                            : fmtTokensCompact(row.totalTokens)}
-                        </span>
-                      </div>
-                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-secondary/80">
-                        <div
-                          className="h-full rounded-full transition-all duration-300"
-                          style={{
-                            width: `${Math.max(ratio * 100, rowVal > 0 ? 1.5 : 0)}%`,
-                            backgroundColor: toolColor(row.tool),
-                          }}
-                        />
-                      </div>
-                      <div className="mt-1 flex items-center justify-between text-[11px] text-muted-foreground num">
-                        <span>
-                          {fmtPct(ratio)} · {fmtInt(row.requests)} 请求
-                          {toolSessions > 0 ? ` · ${fmtInt(toolSessions)} ${sessionLabel}` : ""}
-                        </span>
-                        <span>缓存 {fmtPct(computeCacheHitRate(row))}</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          ) : sortedTools.length === 0 ? (
+            <div className="py-6 text-center text-xs text-muted-foreground">
+              当前时间范围暂无用量记录
+            </div>
+          ) : (
+            <div className="max-h-80 space-y-1 overflow-y-auto pr-1">
+              {sortedTools.map(({ row, share }) => {
+                const active = toolsSel.length === 1 && toolsSel[0] === row.tool;
+                const toolSessions = rangeSessions?.byTool?.[row.tool] ?? 0;
+                return (
+                  <button
+                    key={row.tool}
+                    aria-pressed={active}
+                    type="button"
+                    onClick={() => setToolsSel(active ? [] : [row.tool])}
+                    className={`block w-full rounded-lg px-2 py-1.5 text-left transition-colors ${
+                      active ? "bg-primary/[0.12] ring-1 ring-inset ring-primary/40" : "hover:bg-secondary/60"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="flex min-w-0 items-center gap-2 font-medium text-foreground">
+                        <ProviderMark tool={row.tool} label={row.label} size={16} />
+                        <span className="truncate">{row.label}</span>
+                      </span>
+                      <span className="num shrink-0 font-medium text-foreground">
+                        {metric === "cost"
+                          ? fmtMoney(row.costCny, currency, fxRate)
+                          : fmtTokensCompact(row.totalTokens)}
+                      </span>
+                    </div>
+                    <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-secondary/80">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${Math.max(share * 100, share > 0 ? 1.5 : 0)}%`,
+                          backgroundColor: toolColor(row.tool),
+                        }}
+                      />
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-[11px] text-muted-foreground num">
+                      <span>
+                        {fmtPct(share)} · {fmtInt(row.requests)} 请求
+                        {toolSessions > 0 ? ` · ${fmtInt(toolSessions)} ${sessionLabel}` : ""}
+                      </span>
+                      <span>缓存 {fmtPct(computeCacheHitRate(row))}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         <section className="tp-well flex h-full min-w-0 flex-col justify-between overflow-hidden p-4">
           <div className="mb-2 flex items-center justify-between gap-2">
             <div>
-              <h2 className="t-label">
+              <h3 className="t-label">
                 {chartBundle.granularity === "1h" && chartBundle.begunHours != null
                   ? "每小时用量"
                   : chartBundle.granularity === "1d"
                     ? "每日用量"
                     : "时段用量"}
-              </h2>
+              </h3>
               <p className="t-caption">{trendGranularityLabel}</p>
             </div>
           </div>
@@ -580,20 +502,11 @@ export function OverviewPage({
         </section>
       </div>
 
-      {/* 4-card visual KPI matrix (with mini sparkline bars & token composition) */}
-      <MetricFigureCards
-        data={data}
-        range={range}
-        currency={currency}
-        fxRate={fxRate}
-        loading={loading && !data}
-      />
-
       {/* Bottom breakdown table */}
-      <section className="tp-well p-4">
+      <section className="tp-well overflow-hidden p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <h2 className="t-label">明细排行</h2>
+            <h2 className="t-label">明细汇总</h2>
             <span className="t-caption num">
               {detailTab === "models"
                 ? `${sortedModels.length} 个模型`
@@ -601,8 +514,7 @@ export function OverviewPage({
             </span>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
+            <Button
               onClick={() => {
                 setDense((prev) => {
                   const next = !prev;
@@ -614,11 +526,17 @@ export function OverviewPage({
                   return next;
                 });
               }}
-              className="h-7 rounded-md border border-border/80 bg-card px-2 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground"
             >
               {dense ? "紧凑行高" : "舒适行高"}
-            </button>
+            </Button>
             <SegmentedTabs value={detailTab} onChange={setDetailTab} options={DETAIL_OPTIONS} />
+            <button
+              type="button"
+              className="h-7 text-xs text-primary hover:underline"
+              onClick={() => onInspectRequests(modelModalFilter)}
+            >
+              查看完整洞察 →
+            </button>
           </div>
         </div>
 
@@ -627,8 +545,8 @@ export function OverviewPage({
             <div className="py-10 text-center text-xs text-muted-foreground">暂无模型消耗记录</div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs">
-                <thead>
+              <table className="w-full border-collapse whitespace-nowrap text-xs">
+                <thead className="bg-[hsl(var(--table-head))]">
                   <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                     <th className="w-8 py-2 pr-2 font-medium">#</th>
                     <th className="py-2 pr-4 font-medium">模型</th>
@@ -640,10 +558,7 @@ export function OverviewPage({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/45">
-                  {sortedModels.map((m, idx) => {
-                    const barRatio =
-                      (metric === "cost" ? m.costCny : m.totalTokens) / maxModelVal;
-                    const costShare = totals.costCny > 0 ? m.costCny / totals.costCny : 0;
+                  {sortedModels.map(({ row: m, share, relativeToPeak }, idx) => {
                     return (
                       <tr
                         key={m.model}
@@ -670,7 +585,7 @@ export function OverviewPage({
                           <div className="mt-1 h-1 w-40 max-w-full overflow-hidden rounded-full bg-secondary/80">
                             <div
                               className="h-full rounded-full bg-primary/75"
-                              style={{ width: `${Math.max(barRatio * 100, 1.5)}%` }}
+                              style={{ width: `${relativeToPeak * 100}%` }}
                             />
                           </div>
                         </td>
@@ -689,14 +604,17 @@ export function OverviewPage({
                         </td>
                         <td className={`${cellPad} px-3 text-right font-medium text-foreground num`}>
                           {fmtTokensCompact(m.totalTokens)}
+                          {metric === "tokens" ? (
+                            <span className="ml-1.5 text-[11px] text-muted-foreground">{fmtPct(share)}</span>
+                          ) : null}
                         </td>
                         <td className={`${cellPad} pl-3 text-right num`}>
                           <span className="font-medium text-foreground">
                             {fmtMoney(m.costCny, currency, fxRate)}
                           </span>
-                          <span className="ml-1.5 text-[11px] text-muted-foreground">
-                            {fmtPct(costShare)}
-                          </span>
+                          {metric === "cost" ? (
+                            <span className="ml-1.5 text-[11px] text-muted-foreground">{fmtPct(share)}</span>
+                          ) : null}
                         </td>
                       </tr>
                     );
@@ -709,8 +627,8 @@ export function OverviewPage({
           <div className="py-10 text-center text-xs text-muted-foreground">暂无按日统计记录</div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs">
-              <thead>
+            <table className="w-full border-collapse whitespace-nowrap text-xs">
+              <thead className="bg-[hsl(var(--table-head))]">
                 <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                   <th className="py-2 pr-4 font-medium">日期</th>
                   <th className="py-2 px-3 text-right font-medium">请求数</th>

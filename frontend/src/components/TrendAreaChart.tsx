@@ -1,3 +1,4 @@
+import { SegmentedTabs } from "./SegmentedControl";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Currency, MetricMode, SeriesItem } from "../types";
 import { fmtMoney, fmtTokensCompact, seriesColor, toolColor } from "../lib/format";
@@ -447,61 +448,23 @@ export function TrendAreaChart({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {chartType === "area" ? (
-            <div className="tp-tray inline-flex items-center gap-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => changeMode("stack")}
-                className={
-                  mode === "stack"
-                    ? "tp-tray-thumb rounded-[6px] px-2 py-0.5 font-medium text-foreground transition-colors"
-                    : "rounded-[6px] px-2 py-0.5 text-muted-foreground transition-colors hover:text-foreground"
-                }
-              >
-                堆叠
-              </button>
-              <button
-                type="button"
-                onClick={() => changeMode("overlay")}
-                className={
-                  mode === "overlay"
-                    ? "tp-tray-thumb rounded-[6px] px-2 py-0.5 font-medium text-foreground transition-colors"
-                    : "rounded-[6px] px-2 py-0.5 text-muted-foreground transition-colors hover:text-foreground"
-                }
-              >
-                非堆叠
-              </button>
-            </div>
-          ) : null}
-
-          <div className="tp-tray inline-flex items-center gap-0.5 text-[11px]" role="group" aria-label="图表形态">
-            <button
-              type="button"
-              onClick={() => changeChartType("bar")}
-              aria-pressed={chartType === "bar"}
-              className={`inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 transition-colors ${
-                chartType === "bar"
-                  ? "tp-tray-thumb font-medium text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <IconBarChart size={11} />
-              <span>柱状</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => changeChartType("area")}
-              aria-pressed={chartType === "area"}
-              className={`inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 transition-colors ${
-                chartType === "area"
-                  ? "tp-tray-thumb font-medium text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <IconTrendUp size={11} />
-              <span>曲线</span>
-            </button>
-          </div>
+          {chartType === "area" && (
+            <SegmentedTabs<ChartMode>
+              ariaLabel="曲线模式"
+              value={mode}
+              onChange={changeMode}
+              options={[{ value: "stack", label: "堆叠" }, { value: "overlay", label: "非堆叠" }]}
+            />
+          )}
+          <SegmentedTabs<ChartType>
+            ariaLabel="图表形态"
+            value={chartType}
+            onChange={changeChartType}
+            options={[
+              { value: "bar", label: <span className="flex items-center gap-1"><IconBarChart size={11} />柱状</span> },
+              { value: "area", label: <span className="flex items-center gap-1"><IconTrendUp size={11} />曲线</span> },
+            ]}
+          />
         </div>
       </div>
 

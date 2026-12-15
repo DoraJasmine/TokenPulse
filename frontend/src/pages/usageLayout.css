@@ -1,0 +1,94 @@
+﻿/* Both shells use the available page width, independent of sidebar and zoom. */
+.tp-usage-layout {
+  container: usage / inline-size;
+}
+
+.tp-usage-layout .t-kpi-sm {
+  max-width: 100%;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 24px;
+  letter-spacing: -0.02em;
+}
+
+.tp-usage-spark {
+  width: 60px;
+}
+
+.tp-usage-summary {
+  display: grid;
+  gap: 16px;
+}
+
+.tp-usage-heatmap {
+  min-width: 0;
+  padding-top: 16px;
+  border-top: 1px solid hsl(var(--border) / 0.6);
+}
+
+@container usage (min-width: 700px) {
+  .tp-usage-layout .tp-usage-kpis {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .tp-usage-layout .tp-usage-analysis {
+    grid-template-columns: minmax(270px, 36%) minmax(0, 1fr);
+  }
+
+  .tp-usage-summary {
+    grid-template-columns: minmax(0, 1fr) 316px;
+    gap: 24px;
+  }
+
+  .tp-usage-heatmap {
+    border-top: 0;
+    border-left: 1px solid hsl(var(--border) / 0.6);
+    padding: 0 0 0 24px;
+  }
+}
+
+@container usage (min-width: 920px) {
+  .tp-usage-layout .t-kpi-sm {
+    font-size: 22px;
+  }
+
+  .tp-usage-spark {
+    width: 84px;
+  }
+}
+
+@container usage (width < 920px) {
+  .tp-usage-actions .tp-tool-btn {
+    width: 28px;
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  .tp-usage-actions .tp-action-label {
+    display: none;
+  }
+}
+
+@container usage (width < 760px) {
+  .tp-usage-presets {
+    display: none;
+  }
+}
+
+@container usage (min-width: 760px) {
+  .tp-usage-range-compact {
+    display: none;
+  }
+}
+
+@container usage (width < 700px) {
+  .tp-usage-layout .tp-insights-toolbar {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr));
+  }
+
+  .tp-insights-toolbar .tp-usage-actions {
+    grid-column: span 2;
+    margin-left: 0;
+  }
+}

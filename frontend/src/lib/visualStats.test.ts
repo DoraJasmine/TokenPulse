@@ -9,6 +9,7 @@ import {
   computeWeekendSpans,
   formatCompactCountdown,
   isWeekendYmd,
+  rankUsageRows,
   topRoundedBarPath,
 } from "./visualStats.ts";
 import type { ProviderQuota } from "./quota.ts";
@@ -75,7 +76,7 @@ test("buildKpiSparklines prefers 7-day rolling rows for today preset", () => {
     recentDaily,
     now,
   });
-  assert.equal(res.caption, "7 天");
+  assert.equal(res.caption, "近 7 日");
   assert.equal(res.labels.length, 7);
   assert.equal(res.labels[6], "今天");
   assert.deepEqual(res.tokens, [100, 0, 300, 400, 500, 600, 250]);
@@ -106,8 +107,8 @@ test("computeComparison reflects sameTime vs period changes", () => {
     compareUntil: "10:15",
   });
   assert.deepEqual(sameTime, {
-    prefix: "比昨天同一时间",
-    deltaText: "-82%",
+    prefix: "较昨日此刻",
+    deltaText: "-82.0%",
     detail: "昨天 00:00 ~ 10:15",
     direction: "down",
   });
@@ -119,6 +120,33 @@ test("computeComparison reflects sameTime vs period changes", () => {
   });
   assert.equal(weekEmpty?.direction, "empty");
   assert.equal(weekEmpty?.deltaText, null);
+});
+
+test("should retain decimal changes when the same-time comparison exceeds 10%", () => {
+  assert.equal(computeComparison({
+    current: 358, previous: 1000, range: "today", compareMode: "sameTime",
+  })?.deltaText, "-64.2%");
+});
+
+test("should rank and calculate shares in the chosen unit when switching metrics", () => {
+  const a = { totalTokens: 300, costCny: 0.1 };
+  const b = { totalTokens: 100, costCny: 0.4 };
+  const total = { totalTokens: 400, costCny: 0.5 };
+  assert.deepEqual(rankUsageRows([a, b], total, "cost"), [
+    { row: b, share: 0.8, relativeToPeak: 1 },
+    { row: a, share: 0.2, relativeToPeak: 0.25 },
+  ]);
+  assert.deepEqual(rankUsageRows([a, b], total, "tokens"), [
+    { row: a, share: 0.75, relativeToPeak: 1 },
+    { row: b, share: 0.25, relativeToPeak: 1 / 3 },
+  ]);
+});
+
+test("should show zero shares when prices are unavailable", () => {
+  const free = { totalTokens: 100, costCny: 0 };
+  assert.deepEqual(rankUsageRows([free], free, "cost"), [
+    { row: free, share: 0, relativeToPeak: 0 },
+  ]);
 });
 
 test("computeCardPaceMetrics computes active hours from trend for today", () => {
