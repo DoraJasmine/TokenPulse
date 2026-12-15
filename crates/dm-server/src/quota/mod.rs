@@ -41,6 +41,9 @@ const FETCH_CACHE_TTL: Duration = Duration::from_secs(60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
 const RETENTION_MS: i64 = 90 * 86_400_000;
 const CODEX_WHAM_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+const CODEX_RESET_CREDITS_URL: &str =
+    "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
+const RESET_CREDITS_TTL: Duration = Duration::from_secs(15 * 60);
 const KIMI_USAGES_URL: &str = "https://api.kimi.com/coding/v1/usages";
 const KIMI_ME_CACHE_TTL: Duration = Duration::from_secs(6 * 3600);
 
@@ -57,6 +60,37 @@ pub struct QuotaWindow {
     pub label: String,
     pub used_percent: f64,
     pub resets_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResetCreditDetailState {
+    NotRequested,
+    Available,
+    Partial,
+    Unavailable,
+    SignInExpired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetCreditExpiry {
+    pub count: u32,
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetCredits {
+    pub available_count: u32,
+    pub observed_at: String,
+    pub detail_state: ResetCreditDetailState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_expiry_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiring_within_7d: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<Vec<ResetCreditExpiry>>,
 }
 
 fn default_local_device() -> String {
@@ -78,6 +112,8 @@ pub struct ProviderQuota {
     pub source: Option<String>,
     pub plan_type: Option<String>,
     pub credits_balance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_credits: Option<ResetCredits>,
     pub account_key: String,
     pub fetched_at: Option<String>,
     pub windows: Vec<QuotaWindow>,
@@ -144,6 +180,7 @@ pub struct QuotaService {
     remote_peers_cache: Mutex<RemotePeersState>,
     remote_samples_cache: Mutex<RemoteSamplesCache>,
     kimi_me_cache: Mutex<KimiMeCache>,
+    reset_credits_cache: Mutex<BTreeMap<String, (Instant, ResetCredits)>>,
 }
 
 impl QuotaService {
@@ -166,6 +203,7 @@ impl QuotaService {
             remote_peers_cache: Mutex::new(RemotePeersState::default()),
             remote_samples_cache: Mutex::new(BTreeMap::new()),
             kimi_me_cache: Mutex::new(BTreeMap::new()),
+            reset_credits_cache: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -509,12 +547,19 @@ impl QuotaService {
         use_oauth: bool,
     ) -> ProviderQuota {
         let roots_owned = roots.to_vec();
-        let account_key = tokio::task::spawn_blocking(move || codex_account_key(&roots_owned))
-            .await
-            .unwrap_or_else(|_| "openai:default".to_owned());
+        let auth = tokio::task::spawn_blocking(move || {
+            roots_owned.iter().find_map(|root| read_codex_auth(root))
+        })
+        .await
+        .ok()
+        .flatten();
+        let account_key = codex_account_key(auth.as_ref());
 
         let oauth_reason = if use_oauth {
-            match self.fetch_codex_wham(data_dir, roots, &account_key).await {
+            match self
+                .fetch_codex_wham(data_dir, auth.as_ref(), &account_key)
+                .await
+            {
                 Ok(wham) => return wham,
                 Err(reason) => reason,
             }
@@ -552,6 +597,7 @@ impl QuotaService {
             source: None,
             plan_type: None,
             credits_balance: None,
+            reset_credits: None,
             account_key,
             fetched_at: None,
             windows: Vec::new(),
@@ -563,24 +609,103 @@ impl QuotaService {
     async fn fetch_codex_wham(
         &self,
         data_dir: &Path,
-        roots: &[PathBuf],
+        auth: Option<&CodexAuth>,
         account_key: &str,
     ) -> Result<ProviderQuota, String> {
-        let auth = roots
-            .iter()
-            .find_map(|r| read_codex_auth(r))
-            .ok_or("not_signed_in")?;
-        let mut req = self
-            .http
-            .get(CODEX_WHAM_URL)
-            .bearer_auth(&auth.access_token);
-        if let Some(ref acct) = auth.account_id {
-            req = req.header("ChatGPT-Account-Id", acct);
+        self.fetch_codex_wham_at(
+            data_dir,
+            account_key,
+            auth.ok_or("not_signed_in")?,
+            CODEX_WHAM_URL,
+            CODEX_RESET_CREDITS_URL,
+            Duration::from_secs(5),
+        )
+        .await
+    }
+
+    async fn fetch_codex_wham_at(
+        &self,
+        data_dir: &Path,
+        account_key: &str,
+        auth: &CodexAuth,
+        usage_url: &str,
+        detail_url: &str,
+        detail_timeout: Duration,
+    ) -> Result<ProviderQuota, String> {
+        let request = |url: &str| {
+            let mut req = self.http.get(url).bearer_auth(&auth.access_token);
+            if let Some(ref acct) = auth.account_id {
+                req = req.header("ChatGPT-Account-Id", acct);
+            }
+            req
+        };
+        let body = fetch_quota_json(request(usage_url)).await?;
+        let now = Utc::now();
+        let mut quota = parse_codex_wham_at(&body, account_key, now).ok_or("empty")?;
+        if let Some(credits) = quota.reset_credits.as_mut() {
+            self.enrich_reset_credits(
+                account_key,
+                credits,
+                now,
+                request(detail_url).timeout(detail_timeout),
+            )
+            .await;
         }
-        let body = fetch_quota_json(req).await?;
-        let quota = parse_codex_wham(&body, account_key).ok_or("empty")?;
         write_cached_provider(&data_dir.join("codex-quota.json"), &quota);
         Ok(quota)
+    }
+
+    async fn enrich_reset_credits(
+        &self,
+        account_key: &str,
+        credits: &mut ResetCredits,
+        now: DateTime<Utc>,
+        request: reqwest::RequestBuilder,
+    ) {
+        use ResetCreditDetailState::{Available, SignInExpired, Unavailable};
+        // Never share detail across logins when the account has no verified identity.
+        let cacheable = account_key != "openai:default";
+        if cacheable {
+            let mut cache = self
+                .reset_credits_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((at, cached)) = cache.get(account_key)
+                && at.elapsed() < RESET_CREDITS_TTL
+                && cached.available_count == credits.available_count
+                && cached.detail_state == Available
+            {
+                credits.clone_from(cached);
+                credits.observed_at = now.to_rfc3339();
+                credits.expiring_within_7d = Some(credits.expiring_soon(now));
+                return;
+            }
+            // Invalidate on any count change, including a transition through zero.
+            cache.remove(account_key);
+        }
+        if credits.available_count == 0 {
+            return;
+        }
+        credits.detail_state = match fetch_quota_json(request).await {
+            Ok(body) => credits.apply_detail(&body, now).unwrap_or(Unavailable),
+            Err(reason) if matches!(reason.as_str(), "http_401" | "http_403") => SignInExpired,
+            Err(_) => Unavailable,
+        };
+        if cacheable && credits.detail_state == Available {
+            let mut cache = self
+                .reset_credits_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache.len() >= 32
+                && let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, (at, _))| *at)
+                    .map(|(key, _)| key.clone())
+            {
+                cache.remove(&oldest);
+            }
+            cache.insert(account_key.to_owned(), (Instant::now(), credits.clone()));
+        }
     }
 
     async fn fetch_kimi_me(&self, usage_url: &str, bearer: &str) -> KimiMeInfo {
@@ -1054,6 +1179,7 @@ fn unavailable_kimi(
         source: Some(source.to_owned()),
         plan_type: None,
         credits_balance: None,
+        reset_credits: None,
         account_key,
         fetched_at: None,
         windows: Vec::new(),
@@ -1086,17 +1212,12 @@ fn read_codex_auth(home: &Path) -> Option<CodexAuth> {
     })
 }
 
-fn codex_account_key(roots: &[PathBuf]) -> String {
-    for root in roots {
-        if let Some(auth) = read_codex_auth(root) {
-            if let Some(acct) = auth.account_id {
-                let digest = Sha256::digest(acct.as_bytes());
-                let hex_str = hex::encode(digest);
-                return format!("openai:{hex_str:.16}");
-            }
-        }
-    }
-    "openai:default".to_owned()
+fn codex_account_key(auth: Option<&CodexAuth>) -> String {
+    let Some(account_id) = auth.and_then(|a| a.account_id.as_deref()) else {
+        return "openai:default".to_owned();
+    };
+    let hex_str = hex::encode(Sha256::digest(account_id.as_bytes()));
+    format!("openai:{hex_str:.16}")
 }
 
 fn normalize_codex_plan(raw: &str) -> Option<String> {
@@ -1229,7 +1350,127 @@ fn parse_codex_window(obj: Option<&Value>, kind: &str, label: &str) -> Option<Qu
     })
 }
 
-fn parse_codex_wham(body: &Value, account_key: &str) -> Option<ProviderQuota> {
+impl ResetCredits {
+    pub(crate) fn valid_for_sync(&self) -> bool {
+        let valid_time = |s: &str| s.len() <= 40 && DateTime::parse_from_rfc3339(s).is_ok();
+        self.available_count <= 10_000
+            && valid_time(&self.observed_at)
+            && self.next_expiry_at.as_deref().is_none_or(valid_time)
+            && self
+                .expiring_within_7d
+                .is_none_or(|n| n <= self.available_count)
+            && self.expires.as_ref().is_none_or(|groups| {
+                groups.len() <= 64
+                    && groups.iter().all(|g| {
+                        g.count > 0
+                            && g.count <= self.available_count
+                            && g.expires_at.as_deref().is_none_or(valid_time)
+                    })
+                    && groups.iter().map(|g| g.count).sum::<u32>() == self.available_count
+            })
+    }
+
+    fn from_usage(body: &Value, now: DateTime<Utc>) -> Option<Self> {
+        let count = body
+            .get("rate_limit_reset_credits")?
+            .get("available_count")?;
+        let available_count = if let Some(n) = count.as_u64() {
+            u32::try_from(n).ok()?
+        } else {
+            let n = count.as_f64()?;
+            if !(0.0..=f64::from(u32::MAX)).contains(&n) || n.fract() != 0.0 {
+                return None;
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "checked integral u32 range above"
+            )]
+            let count = n as u32;
+            count
+        };
+        let empty = available_count == 0;
+        Some(Self {
+            available_count,
+            observed_at: now.to_rfc3339(),
+            detail_state: if empty {
+                ResetCreditDetailState::Available
+            } else {
+                ResetCreditDetailState::NotRequested
+            },
+            next_expiry_at: None,
+            expiring_within_7d: empty.then_some(0),
+            expires: empty.then(Vec::new),
+        })
+    }
+
+    fn expiring_soon(&self, now: DateTime<Utc>) -> u32 {
+        let cutoff = now + Days::new(7);
+        self.expires
+            .iter()
+            .flatten()
+            .filter(|group| {
+                group
+                    .expires_at
+                    .as_deref()
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    .is_some_and(|at| at >= now && at <= cutoff)
+            })
+            .map(|group| group.count)
+            .sum()
+    }
+
+    fn apply_detail(&mut self, body: &Value, now: DateTime<Utc>) -> Option<ResetCreditDetailState> {
+        let mut groups = BTreeMap::new();
+        let mut permanent = 0;
+        let mut seen = 0_u32;
+        for credit in body.get("credits")?.as_array()? {
+            if credit.get("status").and_then(Value::as_str) != Some("available")
+                || credit
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_none_or(|id| id.trim().is_empty())
+            {
+                continue;
+            }
+            seen = seen.checked_add(1)?;
+            match credit.get("expires_at") {
+                None | Some(Value::Null) => permanent += 1,
+                Some(value) => {
+                    let iso = parse_epoch_iso(Some(value))?;
+                    let at = DateTime::parse_from_rfc3339(&iso).ok()?.to_utc();
+                    *groups.entry(at).or_insert(0) += 1;
+                }
+            }
+        }
+        if seen != self.available_count {
+            return Some(ResetCreditDetailState::Partial);
+        }
+        let mut expires: Vec<_> = groups
+            .into_iter()
+            .map(|(at, count)| ResetCreditExpiry {
+                count,
+                expires_at: Some(at.to_rfc3339()),
+            })
+            .collect();
+        self.next_expiry_at = expires.first().and_then(|g| g.expires_at.clone());
+        if permanent > 0 {
+            expires.push(ResetCreditExpiry {
+                count: permanent,
+                expires_at: None,
+            });
+        }
+        self.expires = Some(expires);
+        self.expiring_within_7d = Some(self.expiring_soon(now));
+        Some(ResetCreditDetailState::Available)
+    }
+}
+
+fn parse_codex_wham_at(
+    body: &Value,
+    account_key: &str,
+    now: DateTime<Utc>,
+) -> Option<ProviderQuota> {
     let rl = body.get("rate_limit")?;
     let mut windows = Vec::new();
     if let Some(w) = parse_codex_window(rl.get("primary_window"), "session", "5-hour") {
@@ -1241,11 +1482,7 @@ fn parse_codex_wham(body: &Value, account_key: &str) -> Option<ProviderQuota> {
     if windows.is_empty() {
         return None;
     }
-    let credits_balance = body
-        .get("credits")
-        .and_then(|c| c.get("balance"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite());
+    let credits_balance = body.get("credits").and_then(|c| pick_f64(c, &["balance"]));
     let plan_type = body
         .get("plan_type")
         .and_then(Value::as_str)
@@ -1259,8 +1496,9 @@ fn parse_codex_wham(body: &Value, account_key: &str) -> Option<ProviderQuota> {
         source: Some("wham".to_owned()),
         plan_type,
         credits_balance,
+        reset_credits: ResetCredits::from_usage(body, now),
         account_key: account_key.to_owned(),
-        fetched_at: Some(Utc::now().to_rfc3339()),
+        fetched_at: Some(now.to_rfc3339()),
         windows,
         device: default_local_device(),
         device_label: default_local_device_label(),
@@ -1293,6 +1531,7 @@ fn scan_codex_rollout_quota(
                 source: Some("rollout".to_owned()),
                 plan_type: rollout_plan.or(auth_plan),
                 credits_balance: None,
+                reset_credits: None,
                 account_key: account_key.to_owned(),
                 fetched_at: Some(fetched_at),
                 windows,
@@ -1564,6 +1803,11 @@ fn read_cached_provider(path: &Path, account_key: &str) -> Option<ProviderQuota>
         || quota.windows.is_empty()
     {
         return None;
+    }
+    // Legacy window matching treats openai:default as a wildcard. Account balances cannot.
+    if quota.provider == "openai" && quota.account_key != account_key {
+        quota.reset_credits = None;
+        quota.credits_balance = None;
     }
     if account_key != "kimi:default" && account_key != "antigravity:default" {
         account_key.clone_into(&mut quota.account_key);
@@ -3309,6 +3553,7 @@ mod tests {
             source: Some("hub-rpc".into()),
             plan_type: None,
             credits_balance: None,
+            reset_credits: None,
             account_key: account_key.into(),
             fetched_at: Some("2026-12-14T02:00:00Z".into()),
             windows: vec![QuotaWindow {
@@ -3413,6 +3658,237 @@ mod tests {
         for oauth in [true, false] {
             let q = svc.fetch_codex(dir, &roots, oauth).await;
             assert_eq!(q.reason.as_deref(), Some("rollout_empty"));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn codex_quota_never_borrows_another_roots_identity_or_cached_balance() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let dir = data.path();
+        let svc = quota_service(dir)?;
+        let roots = [dir.join("first"), dir.join("second")];
+        for root in &roots {
+            fs::create_dir_all(root)?;
+        }
+        fs::write(
+            roots[0].join("auth.json"),
+            r#"{"tokens":{"access_token":"mock-token"}}"#,
+        )?;
+        fs::write(
+            roots[1].join("auth.json"),
+            r#"{"tokens":{"access_token":"other","account_id":"other"}}"#,
+        )?;
+        let quota = svc.fetch_codex(dir, &roots, false).await;
+        assert_eq!(quota.account_key, "openai:default");
+
+        let path = dir.join("codex-quota.json");
+        let cached =
+            parse_codex_wham_at(&usage_body(2), "openai:1111222233334444", Utc::now()).unwrap();
+        write_cached_provider(&path, &cached);
+        let fallback = read_cached_provider(&path, &quota.account_key).unwrap();
+        assert!(fallback.reset_credits.is_none());
+        assert!(fallback.credits_balance.is_none());
+        Ok(())
+    }
+
+    fn usage_body(count: u32) -> Value {
+        json!({
+            "rate_limit": {"primary_window": {"used_percent": 12}},
+            "credits": {"balance": "12.50"},
+            "rate_limit_reset_credits": {"available_count": count}
+        })
+    }
+
+    #[test]
+    fn codex_wham_distinguishes_missing_invalid_zero_and_positive_counts() {
+        let now = Utc::now();
+        let parse = |body: &Value| parse_codex_wham_at(body, "openai:test", now).unwrap();
+        let mut body = usage_body(3);
+        let quota = parse(&body);
+        assert_eq!(quota.credits_balance, Some(12.5));
+        let credits = quota.reset_credits.unwrap();
+        assert_eq!(credits.available_count, 3);
+        assert_eq!(credits.observed_at, now.to_rfc3339());
+        assert_eq!(credits.detail_state, ResetCreditDetailState::NotRequested);
+        body["credits"]["balance"] = json!(12.5);
+        body["rate_limit_reset_credits"] = json!({});
+        assert_eq!(parse(&body).credits_balance, Some(12.5));
+        assert!(parse(&body).reset_credits.is_none());
+        for invalid in [json!(-1), json!(1.5), json!(4_294_967_296_u64), json!(null)] {
+            body["rate_limit_reset_credits"]["available_count"] = invalid;
+            assert!(parse(&body).reset_credits.is_none());
+        }
+        body["rate_limit_reset_credits"]["available_count"] = json!(0.0);
+        assert_eq!(parse(&body).reset_credits.unwrap().available_count, 0);
+    }
+
+    async fn mock_wham(
+        svc: &QuotaService,
+        account_key: &str,
+        count: u32,
+        status: StatusCode,
+        detail: Value,
+        expected_probes: usize,
+    ) -> Result<ResetCredits> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let probes = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&probes);
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let detail = detail.clone();
+            let counter = Arc::clone(&counter);
+            async move {
+                assert_eq!(req.method(), "GET");
+                assert_eq!(req.headers()["authorization"], "Bearer mock-token");
+                assert_eq!(req.headers()["chatgpt-account-id"], "mock-account");
+                match req.uri().path() {
+                    "/wham/usage" => (StatusCode::OK, Json(usage_body(count))),
+                    "/wham/rate-limit-reset-credits" => {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        if status == StatusCode::REQUEST_TIMEOUT {
+                            std::future::pending::<()>().await;
+                        }
+                        (status, Json(detail))
+                    }
+                    _ => panic!("unexpected WHAM request"),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}/wham", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let auth = CodexAuth {
+            access_token: "mock-token".into(),
+            account_id: Some("mock-account".into()),
+        };
+        let dir = svc.usage.snapshot().data_dir;
+        let timeout = if status == StatusCode::REQUEST_TIMEOUT {
+            Duration::from_millis(150)
+        } else {
+            Duration::from_secs(3)
+        };
+        let quota = svc
+            .fetch_codex_wham_at(
+                &dir,
+                account_key,
+                &auth,
+                &format!("{base}/usage"),
+                &format!("{base}/rate-limit-reset-credits"),
+                timeout,
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
+        server.abort();
+        assert_eq!(probes.load(Ordering::SeqCst), expected_probes);
+        let path = dir.join("codex-quota.json");
+        let disk = fs::read_to_string(&path)?;
+        for secret in ["mock-id", "mock-account", "mock-token", "@example.com"] {
+            assert!(!disk.contains(secret));
+        }
+        let cached = read_cached_provider(&path, account_key).unwrap();
+        assert_eq!(quota.reset_credits, cached.reset_credits);
+        let credits = quota.reset_credits.unwrap();
+        assert_eq!(credits.available_count, count);
+        Ok(credits)
+    }
+
+    fn mock_quota_service(dir: &Path) -> Result<Arc<QuotaService>> {
+        let mut svc = quota_service(dir)?;
+        Arc::get_mut(&mut svc).unwrap().http = reqwest::Client::builder().no_proxy().build()?;
+        Ok(svc)
+    }
+
+    #[tokio::test]
+    async fn codex_reset_credits_group_expiries_and_cache_by_account_and_count() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let svc = mock_quota_service(data.path())?;
+        let now = Utc::now();
+        let soon = (now + Days::new(2)).to_rfc3339();
+        let later = (now + Days::new(9)).to_rfc3339();
+        let detail = json!({"credits": [
+            {"id":"mock-id-1", "status":"available", "expires_at":null},
+            {"id":"mock-id-2", "status":"available", "expires_at":later},
+            {"id":"mock-id-3", "status":"available", "expires_at":soon, "email":"x@example.com"},
+            {"id":"mock-id-4", "status":"available", "expires_at":soon},
+            {"id":"mock-id-5", "status":"used","expires_at":"bad"},
+            {"id":" ", "status":"available"}
+        ]});
+        let key = "openai:1111222233334444";
+        let credits = mock_wham(&svc, key, 4, StatusCode::OK, detail.clone(), 1).await?;
+        assert_eq!(credits.detail_state, ResetCreditDetailState::Available);
+        assert_eq!(credits.next_expiry_at, Some(soon.clone()));
+        assert_eq!(credits.expiring_within_7d, Some(2));
+        assert_eq!(
+            serde_json::to_value(&credits)?["expires"],
+            json!([
+                {"count":2, "expiresAt":soon}, {"count":1, "expiresAt":later}, {"count":1, "expiresAt":null}
+            ])
+        );
+        let cached = mock_wham(&svc, key, 4, StatusCode::OK, Value::Null, 0).await?;
+        assert_eq!(cached.expires, credits.expires);
+        {
+            let mut cache = svc.reset_credits_cache.lock().unwrap();
+            let earlier = Instant::now()
+                .checked_sub(Duration::from_secs(60))
+                .unwrap_or_else(Instant::now);
+            for i in 0..31 {
+                cache.insert(format!("openai:seed-{i}"), (earlier, credits.clone()));
+            }
+        }
+        mock_wham(
+            &svc,
+            "openai:5555666677778888",
+            4,
+            StatusCode::OK,
+            detail.clone(),
+            1,
+        )
+        .await?;
+        {
+            let mut cache = svc.reset_credits_cache.lock().unwrap();
+            assert_eq!(cache.len(), 32);
+            let ts = &mut cache.get_mut(key).unwrap().0;
+            *ts = ts.checked_sub(RESET_CREDITS_TTL).unwrap_or(*ts);
+        }
+        mock_wham(&svc, key, 4, StatusCode::OK, detail.clone(), 1).await?;
+        let zero = mock_wham(&svc, key, 0, StatusCode::OK, Value::Null, 0).await?;
+        assert_eq!(zero.detail_state, ResetCreditDetailState::Available);
+        assert_eq!(zero.expiring_within_7d, Some(0));
+        assert_eq!(zero.expires, Some(vec![]));
+        mock_wham(&svc, key, 4, StatusCode::OK, detail.clone(), 1).await?;
+        let mismatch = mock_wham(&svc, key, 3, StatusCode::OK, detail, 1).await?;
+        assert_eq!(mismatch.detail_state, ResetCreditDetailState::Partial);
+        assert_eq!(mismatch.next_expiry_at, None);
+        assert_eq!(mismatch.expiring_within_7d, None);
+        assert_eq!(mismatch.expires, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn codex_reset_credit_detail_failures_keep_usage_count_and_retry() -> Result<()> {
+        use ResetCreditDetailState::{SignInExpired, Unavailable};
+        let data = tempfile::tempdir()?;
+        let svc = mock_quota_service(data.path())?;
+        let malformed =
+            json!({"credits":[{"id":"mock-id","status":"available","expires_at":"bad"}]});
+        for (status, state) in [
+            (StatusCode::UNAUTHORIZED, SignInExpired),
+            (StatusCode::FORBIDDEN, SignInExpired),
+            (StatusCode::TOO_MANY_REQUESTS, Unavailable),
+            (StatusCode::OK, Unavailable),
+            (StatusCode::REQUEST_TIMEOUT, Unavailable),
+        ] {
+            let credits = mock_wham(
+                &svc,
+                "openai:1111222233334444",
+                1,
+                status,
+                malformed.clone(),
+                1,
+            )
+            .await?;
+            assert_eq!(credits.detail_state, state);
+            assert_eq!(credits.expires, None);
         }
         Ok(())
     }

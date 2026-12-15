@@ -1,4 +1,82 @@
-import type { ProviderQuota, QuotaConsumptionItem, QuotaWindow } from "./quota.ts";
+import type { ProviderQuota, QuotaConsumptionItem, QuotaWindow, ResetCredits } from "./quota.ts";
+import { hasQuotaIdentity } from "./quotaIdentity.ts";
+
+/** The first card identifies the account. Only the usage observation dates the count. */
+export function selectFresherResetCredits(candidates: readonly ProviderQuota[]): ResetCredits | null {
+  const account = candidates[0];
+  if (!account || !hasQuotaIdentity(account.accountKey)) return null;
+
+  let best: ResetCredits | null = null;
+  let latest = -Infinity;
+  for (const candidate of candidates) {
+    if (
+      !candidate.available ||
+      candidate.provider !== account.provider ||
+      candidate.tool !== account.tool ||
+      candidate.accountKey !== account.accountKey
+    ) continue;
+    const credits = candidate.resetCredits;
+    if (
+      !credits ||
+      !Number.isSafeInteger(credits.availableCount) ||
+      credits.availableCount < 0 ||
+      credits.availableCount > 0xffff_ffff
+    ) continue;
+    const observed = Date.parse(credits.observedAt);
+    if (!Number.isFinite(observed)) continue;
+    const moreDetail = credits.detailState === "available" && best?.detailState !== "available";
+    if (observed > latest || (observed === latest && moreDetail)) {
+      best = credits;
+      latest = observed;
+    }
+  }
+  return best;
+}
+
+const unavailableStatuses = {
+  unconfigured: ["未配置", "muted", "尚未配置该工具的额度凭证。"],
+  no_credentials: ["未配置", "muted", "未找到登录凭据，请先登录。"],
+  no_auth: ["未登录", "muted", "请先登录，再刷新额度。"],
+  hub_not_running: ["未运行", "muted", "请启动 Antigravity 后刷新额度。"],
+  not_signed_in: ["未登录", "muted", "请先登录，再刷新额度。"],
+  credentials_expired: ["凭证过期", "warning", "登录凭据已过期，请重新登录。"],
+  credentials_corrupted: ["凭证损坏", "warning", "无法读取登录凭据，请重新登录。"],
+  credentials_read_failed: ["读取失败", "warning", "无法读取登录凭据，请检查文件权限。"],
+  refresh_request_failed: ["刷新失败", "warning", "登录凭据刷新失败，请检查网络后重试。"],
+  refresh_http_error: ["刷新失败", "warning", "登录服务未能刷新凭据，请稍后重试。"],
+  refresh_persist_failed: ["保存失败", "warning", "无法保存更新后的登录凭据，请检查文件权限。"],
+  unauthorized: ["登录失效", "warning", "登录验证失败，请重新登录。"],
+  timeout: ["查询超时", "warning", "额度查询超时，请检查网络后重试。"],
+  cli_not_installed: ["未安装", "muted", "请安装对应的 CLI 并登录。"],
+  agy_cli_unavailable: ["CLI 不可用", "warning", "请确认已安装并登录 agy CLI，稍后重试。"],
+  hub_quota_unavailable: ["额度不可用", "warning", "Antigravity 服务没有返回可用额度。"],
+  oauth_disabled_no_rollout: ["无本地记录", "muted", "未启用 OAuth 查询，也未找到 Codex 会话记录。"],
+  no_rollout: ["无本地记录", "muted", "未找到 Codex 会话记录。"],
+  rollout_empty: ["无额度记录", "muted", "现有 Codex 会话中没有额度信息。"],
+  rollout_read_failed: ["读取失败", "warning", "无法读取 Codex 会话记录。"],
+  http_401: ["登录失效", "warning", "登录验证失败，请重新登录。"],
+  http_403: ["无权限", "warning", "当前账号无权访问额度接口。"],
+  http_429: ["请求过于频繁", "warning", "额度查询受到限流，请稍后重试。"],
+  empty: ["暂无数据", "muted", "官方接口没有返回额度窗口。"],
+  fetch_failed: ["查询失败", "warning", "无法获取官方额度，请稍后重试。"],
+} as const;
+
+export type UnavailableReason = keyof typeof unavailableStatuses;
+
+export function resolveUnavailableStatus(
+  reason: string | null | undefined,
+  options?: { tool?: string },
+) {
+  const key = reason || "unconfigured";
+  const code: UnavailableReason = Object.hasOwn(unavailableStatuses, key)
+    ? key as UnavailableReason
+    : "fetch_failed";
+  const [label, tone, hint] = unavailableStatuses[code];
+  if (options?.tool === "codex" && code === "not_signed_in") {
+    return { code, label, tone, hint: "请先登录 Codex，再刷新额度。" };
+  }
+  return { code, label, tone, hint };
+}
 
 function clampPercent(value: number): number {
   return Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 0;

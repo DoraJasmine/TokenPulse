@@ -13,6 +13,27 @@ export interface QuotaDevice {
   source: "local" | "remote-node" | "sync" | string;
 }
 
+export type ResetCreditDetailState =
+  | "not_requested"
+  | "available"
+  | "partial"
+  | "unavailable"
+  | "sign_in_expired";
+
+export interface ResetCreditExpiry {
+  count: number;
+  expiresAt: string | null;
+}
+
+export interface ResetCredits {
+  availableCount: number;
+  observedAt: string;
+  detailState: ResetCreditDetailState;
+  nextExpiryAt?: string | null;
+  expiringWithin7d?: number | null;
+  expires?: ResetCreditExpiry[] | null;
+}
+
 export interface ProviderQuota {
   provider: string;
   tool: string;
@@ -22,6 +43,7 @@ export interface ProviderQuota {
   source: string | null;
   planType: string | null;
   creditsBalance: number | null;
+  resetCredits?: ResetCredits | null;
   accountKey: string;
   fetchedAt: string | null;
   windows: QuotaWindow[];

@@ -1653,6 +1653,10 @@ struct QuotaSnapshot {
     account_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plan_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credits_balance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reset_credits: Option<crate::quota::ResetCredits>,
     windows: Vec<QuotaWindow>,
 }
 
@@ -1692,6 +1696,8 @@ impl QuotaSnapshot {
             fetched_at: cli_q.fetched_at,
             account_key: Some(cli_q.account_key),
             plan_type: cli_q.plan_type,
+            credits_balance: cli_q.credits_balance,
+            reset_credits: cli_q.reset_credits,
             windows: cli_q
                 .windows
                 .into_iter()
@@ -1709,6 +1715,11 @@ impl QuotaSnapshot {
         optional_text(self.fetched_at.as_deref(), 40)
             && optional_text(self.account_key.as_deref(), 120)
             && optional_text(self.plan_type.as_deref(), 64)
+            && self.credits_balance.is_none_or(valid_value)
+            && self
+                .reset_credits
+                .as_ref()
+                .is_none_or(crate::quota::ResetCredits::valid_for_sync)
             && self.windows.len() <= 64
             && self.windows.iter().all(|window| {
                 valid_text(&window.kind, 64)
@@ -1802,6 +1813,10 @@ impl Summary {
             quota.account_key = Some(account);
             quota.fetched_at = safe_time(quota.fetched_at.as_deref());
             quota.plan_type = safe_plan_type(quota.plan_type.as_deref());
+            quota.credits_balance = quota.credits_balance.filter(|v| valid_value(*v));
+            quota.reset_credits = quota
+                .reset_credits
+                .filter(crate::quota::ResetCredits::valid_for_sync);
             quota.windows.retain_mut(|window| {
                 let Some(label) = window_label(&window.kind) else {
                     return false;
@@ -1949,7 +1964,8 @@ impl Summary {
                 reason: None,
                 source: Some("sync-peer".to_owned()),
                 plan_type: safe_plan_type(entry.snapshot.plan_type.as_deref()),
-                credits_balance: None,
+                credits_balance: entry.snapshot.credits_balance,
+                reset_credits: entry.snapshot.reset_credits.clone(),
                 account_key,
                 fetched_at: entry.snapshot.fetched_at.clone(),
                 windows,
@@ -1974,7 +1990,8 @@ impl Summary {
                     reason: None,
                     source: Some("sync-peer".to_owned()),
                     plan_type: safe_plan_type(codex.plan_type.as_deref()),
-                    credits_balance: None,
+                    credits_balance: codex.credits_balance,
+                    reset_credits: codex.reset_credits.clone(),
                     account_key,
                     fetched_at: codex.fetched_at.clone(),
                     windows: codex
@@ -2141,6 +2158,75 @@ mod tests {
     }
 
     #[test]
+    fn codex_reset_quota_round_trips_through_disk_and_both_summary_formats() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let reset = json!({
+            "availableCount": 2, "observedAt": "2026-12-15T10:00:00Z",
+            "detailState": "available", "expiringWithin7d": 1,
+            "nextExpiryAt": "2026-12-16T10:00:00Z",
+            "expires": [
+                {"count": 1, "expiresAt": "2026-12-16T10:00:00Z"},
+                {"count": 1, "expiresAt": null}
+            ]
+        });
+        let mut disk = json!({
+            "available": true, "accountKey": "openai:1111222233334444",
+            "creditsBalance": 12.5, "resetCredits": reset,
+            "windows": [{"kind":"session", "label":"5-hour", "usedPercent":12.0}]
+        });
+        disk["resetCredits"]["expires"][0]["id"] = json!("mock-credit-id");
+        disk["resetCredits"]["email"] = json!("x@example.com");
+        std::fs::write(
+            data.path().join("codex-quota.json"),
+            serde_json::to_vec(&disk)?,
+        )?;
+        let mut summary = Summary {
+            device: "wsl".into(),
+            ..Summary::default()
+        };
+        summary.add_quotas(data.path(), Utc::now());
+        let wire = serde_json::to_string(&summary)?;
+        assert!(!wire.contains("mock-credit-id") && !wire.contains("@example.com"));
+        let mut parsed: Summary = serde_json::from_str(&wire)?;
+        parsed.validate_quota()?;
+        assert_eq!(parsed.quotas.len(), 1);
+        for _ in 0..2 {
+            let cards = parsed.peer_provider_quotas();
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].credits_balance, Some(12.5));
+            assert_eq!(serde_json::to_value(&cards[0].reset_credits)?, reset);
+            let snapshot = QuotaSnapshot::from_provider(cards[0].clone());
+            assert_eq!(snapshot.reset_credits, cards[0].reset_credits);
+            assert_eq!(snapshot.credits_balance, cards[0].credits_balance);
+            parsed.quotas.clear();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sync_quota_accepts_legacy_and_rejects_invalid_reset_credits() -> Result<()> {
+        let mut snapshot = json!({"available": true, "windows":[]});
+        assert!(serde_json::from_value::<QuotaSnapshot>(snapshot.clone())?.valid());
+        let reset = json!({"availableCount":1, "observedAt":"2026-12-15T10:00:00Z", "detailState":"available"});
+        for (key, value) in [
+            ("availableCount", json!(10_001)),
+            ("observedAt", json!("x".repeat(41))),
+            ("nextExpiryAt", json!("x@example.com")),
+            ("expiringWithin7d", json!(2)),
+            ("expires", json!([{"count":1, "expiresAt":"x".repeat(41)}])),
+            ("expires", json!([{"count":1, "expiresAt":"invalid"}])),
+            ("expires", json!([{"count":2}])),
+            ("expires", json!(vec![json!({"count":1}); 65])),
+        ] {
+            snapshot["resetCredits"] = reset.clone();
+            snapshot["resetCredits"][key] = value;
+            let summary: Summary = serde_json::from_value(json!({"codexQuota":snapshot}))?;
+            assert!(summary.validate_quota().is_err(), "{key}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn sync_preserves_plan_type_and_3p_windows() {
         assert_eq!(window_label("bucket:3p-5h"), Some("Claude · 5 小时"));
         assert_eq!(window_label("bucket:3p-weekly"), Some("Claude · 每周"));
@@ -2164,6 +2250,8 @@ mod tests {
                 fetched_at: Some("2026-12-15T10:00:00Z".into()),
                 account_key: Some("antigravity:2b4f892c984933f1".into()),
                 plan_type: Some("Google AI Ultra 5x".into()),
+                credits_balance: None,
+                reset_credits: None,
                 windows: vec![
                     QuotaWindow {
                         kind: "session".into(),

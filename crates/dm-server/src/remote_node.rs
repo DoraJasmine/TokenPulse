@@ -1579,6 +1579,23 @@ async fn fetch_peer_json_raw(
     serde_json::from_slice(&bytes).ok()
 }
 
+fn retain_missing_peer_quotas(
+    fetched: &mut Vec<(String, Vec<ProviderQuota>)>,
+    missing: &BTreeSet<String>,
+    cached: Vec<(String, Vec<ProviderQuota>)>,
+) {
+    for (device, mut providers) in cached {
+        if missing.contains(&device) {
+            for provider in &mut providers {
+                if provider.available {
+                    provider.reason = Some("stale".into());
+                }
+            }
+            fetched.push((device, providers));
+        }
+    }
+}
+
 impl RemoteNodeService {
     /// Fetch live quota snapshots from all configured `RemoteNode` peers in parallel (best-effort).
     pub(crate) async fn fetch_peer_quotas(
@@ -1596,10 +1613,15 @@ impl RemoteNodeService {
             "/api/remote/quota"
         };
         let timeout = if refresh {
-            Duration::from_secs(5)
+            Duration::from_secs(10)
         } else {
-            Duration::from_millis(2500)
+            Duration::from_millis(3500)
         };
+        let mut missing: BTreeSet<_> = peers
+            .iter()
+            .filter(|p| p.enabled)
+            .map(|p| p.device.clone())
+            .collect();
         let resolved: Vec<(String, String, String)> = peers
             .into_iter()
             .filter(|peer| peer.enabled && !self.is_peer_paused_unreachable(&peer.device))
@@ -1618,14 +1640,29 @@ impl RemoteNodeService {
                     p.device.clone_from(&device);
                     p.device_label.clone_from(&device);
                     p.source = Some("remote-node".to_owned());
+                    p.reset_credits = p
+                        .reset_credits
+                        .take()
+                        .filter(crate::quota::ResetCredits::valid_for_sync);
                 }
                 Some((device, providers))
             });
-        futures_util::future::join_all(tasks)
+        let mut fetched: Vec<_> = futures_util::future::join_all(tasks)
             .await
             .into_iter()
             .flatten()
-            .collect()
+            .collect();
+        for (device, _) in &fetched {
+            missing.remove(device);
+        }
+        if !fetched.is_empty() && !missing.is_empty() {
+            retain_missing_peer_quotas(
+                &mut fetched,
+                &missing,
+                self.quota.read_cached_remote_peers().0,
+            );
+        }
+        fetched
     }
 
     /// Fetch live quota samples from a specific paired `RemoteNode` peer (best-effort).
@@ -2225,6 +2262,30 @@ impl RemoteNodeService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_quota_refresh_retains_only_missing_enabled_peers() -> anyhow::Result<()> {
+        let card: ProviderQuota = serde_json::from_value(serde_json::json!({
+            "provider":"openai", "tool":"codex", "label":"Codex", "available":true,
+            "accountKey":"openai:1111222233334444", "windows":[],
+            "resetCredits":{"availableCount":3,"observedAt":"2026-12-15T10:00:00Z","detailState":"partial"}
+        }))?;
+        let mut fetched = vec![("live".to_owned(), Vec::new())];
+        let cached =
+            ["live", "offline", "removed"].map(|name| (name.to_owned(), vec![card.clone()]));
+        retain_missing_peer_quotas(
+            &mut fetched,
+            &BTreeSet::from(["offline".into()]),
+            cached.into(),
+        );
+        assert_eq!(fetched.len(), 2);
+        assert!(fetched[0].1.is_empty());
+        assert_eq!(fetched[1].0, "offline");
+        let stale = &fetched[1].1[0];
+        assert_eq!(stale.reason.as_deref(), Some("stale"));
+        assert_eq!(stale.reset_credits.as_ref().unwrap().available_count, 3);
+        Ok(())
+    }
 
     fn test_usage(dir: &std::path::Path) -> anyhow::Result<UsageState> {
         let (usage, _worker) = UsageState::initialize(crate::usage::Options {

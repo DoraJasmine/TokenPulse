@@ -8,9 +8,75 @@ import {
   quotaCardGridClass,
   quotaPrimaryLayout,
   resolveQuotaLevel,
+  resolveUnavailableStatus,
   resolveWindowFreshness,
+  selectFresherResetCredits,
 } from "./quotaPresentation.ts";
-import type { QuotaConsumptionItem, QuotaWindow } from "./quota.ts";
+import type { ProviderQuota, QuotaConsumptionItem, QuotaWindow, ResetCredits } from "./quota.ts";
+
+function codex(device: string, resetCredits: ResetCredits | null): ProviderQuota {
+  return {
+    provider: "openai", tool: "codex", label: "Codex", available: true,
+    reason: null, source: "wham", planType: null, creditsBalance: null,
+    accountKey: "openai:1111222233334444", fetchedAt: null, windows: [],
+    device, resetCredits,
+  };
+}
+
+test("selectFresherResetCredits takes one usage count even if the newest detail failed", () => {
+  const local = codex("local", {
+    availableCount: 5, observedAt: "2026-12-15T10:00:00Z", detailState: "available",
+  });
+  local.fetchedAt = "2026-12-15T12:00:00Z";
+  const peer = codex("wsl", {
+    availableCount: 2, observedAt: "2026-12-15T11:00:00Z", detailState: "partial",
+  });
+  assert.equal(selectFresherResetCredits([local, peer]), peer.resetCredits);
+  assert.equal(selectFresherResetCredits([peer, local, codex("old", null)])?.availableCount, 2);
+  const zero = codex("remote", {
+    availableCount: 0, observedAt: "2026-12-15T12:00:00Z", detailState: "available",
+  });
+  assert.equal(selectFresherResetCredits([local, peer, zero])?.availableCount, 0);
+});
+
+test("selectFresherResetCredits isolates accounts and ignores untrustworthy observations", () => {
+  const credits: ResetCredits = {
+    availableCount: 1, observedAt: "2026-12-15T10:00:00Z", detailState: "available",
+  };
+  const local = codex("local", null);
+  const peer = codex("wsl", credits);
+  assert.equal(selectFresherResetCredits([]), null);
+  assert.equal(selectFresherResetCredits([{ ...peer, accountKey: "openai:default" }]), null);
+  assert.equal(selectFresherResetCredits([
+    local, { ...peer, accountKey: "openai:5555666677778888" }, { ...peer, available: false },
+    codex("broken", { ...credits, observedAt: "bad" }),
+    codex("negative", { ...credits, availableCount: -1 }),
+    codex("fractional", { ...credits, availableCount: 1.5 }),
+  ]), null);
+  const partial = codex("other", { ...credits, detailState: "unavailable" });
+  assert.equal(selectFresherResetCredits([local, partial, peer]), credits);
+  assert.equal(selectFresherResetCredits([peer, partial]), credits);
+});
+
+test("resolveUnavailableStatus distinguishes setup, sign-in, service, and HTTP failures", () => {
+  for (const code of [
+    "hub_not_running", "not_signed_in", "credentials_expired", "credentials_corrupted",
+    "timeout", "cli_not_installed", "agy_cli_unavailable", "hub_quota_unavailable",
+    "oauth_disabled_no_rollout", "rollout_empty", "http_401", "http_403", "http_429",
+    "empty", "fetch_failed",
+  ]) {
+    const status = resolveUnavailableStatus(code);
+    assert.equal(status.code, code);
+    assert.ok(status.label && status.hint);
+  }
+  assert.equal(resolveUnavailableStatus(null).tone, "muted");
+  assert.equal(resolveUnavailableStatus("hub_not_running").label, "未运行");
+  assert.match(resolveUnavailableStatus("not_signed_in", { tool: "codex" }).hint, /Codex/);
+  assert.match(resolveUnavailableStatus("http_401").hint, /重新登录/);
+  assert.equal(resolveUnavailableStatus("http_403").label, "无权限");
+  assert.equal(resolveUnavailableStatus("http_429").tone, "warning");
+  assert.deepEqual(resolveUnavailableStatus("private upstream error"), resolveUnavailableStatus("fetch_failed"));
+});
 
 test("resolveQuotaLevel uses unified 70/90 thresholds", () => {
   assert.equal(resolveQuotaLevel(0), "ok");
