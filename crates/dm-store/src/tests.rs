@@ -1462,3 +1462,38 @@ fn weighted_avg_speed_excludes_untimed_and_merges_efforts_into_one_model() -> Re
     assert_eq!(efforts, vec![None, None, Some("low"), Some("high")]);
     Ok(())
 }
+
+#[test]
+fn stream_timed_totals_matches_timed_points() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    writer.sync(
+        Tool::Codex,
+        &[
+            usage_row(b"s1", request(1_000, 100)),
+            usage_row(b"s2", request(2_000, 250)),
+        ],
+        &[],
+        &[],
+        &CheckpointUpdate {
+            identity: Vec::new(),
+            reset: false,
+            changed: BTreeMap::new(),
+            removed: Vec::new(),
+        },
+    )?;
+    let pricing = PriceSettings::default();
+    let expected = reader.timed_points(&Filter::default(), &pricing)?;
+    let mut streamed = Vec::new();
+    reader.stream_timed_totals(&Filter::default(), &pricing, |t, day, tokens, cost| {
+        streamed.push((t, day.to_owned(), tokens, cost));
+    })?;
+    assert_eq!(streamed.len(), expected.len());
+    for (got, exp) in streamed.iter().zip(expected.iter()) {
+        assert_eq!(got.0, exp.time);
+        assert_eq!(got.1, "2026-12-01");
+        assert_eq!(got.2, exp.tokens);
+        assert!((got.3 - exp.cost_cny).abs() < 1e-12);
+    }
+    Ok(())
+}

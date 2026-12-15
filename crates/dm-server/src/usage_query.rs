@@ -16,8 +16,11 @@ use serde_json::{Value, json};
 use super::session_preview;
 use super::sync::{PeerCache, PeerCoverage, PeerView};
 use super::ui_settings::UiSettings;
-use super::usage_cache::UsageCache;
+use super::usage_cache::{BaselineKey, CachedHourlyBaseline, UsageCache};
 use super::usage_paths::{Settings, wsl_device_scopes};
+
+const HOUR_MS: i64 = 3_600_000;
+const DAY_MS: i64 = 86_400_000;
 
 /// Local query parameters. All entry points share these filters and defaults.
 #[derive(Default, Deserialize)]
@@ -341,6 +344,12 @@ impl LocalUsage {
             && params.day.is_none()
             && params.from.is_none()
             && params.to.is_none();
+        let is_today_preset = params.range.as_deref() == Some("today")
+            && params.start.is_none()
+            && params.end.is_none()
+            && params.day.is_none()
+            && params.from.is_none()
+            && params.to.is_none();
         let want_prev = params
             .prev
             .as_deref()
@@ -362,7 +371,7 @@ impl LocalUsage {
                 )?)
             }
         } else {
-            Arc::new(self.compute_summary(
+            let mut val = self.compute_summary(
                 &filter,
                 &sql_filter,
                 subday,
@@ -370,21 +379,207 @@ impl LocalUsage {
                 now,
                 peers.as_ref(),
                 run_sql,
-            )?)
+            )?;
+            if is_today_preset {
+                let mut extras = TodayExtras {
+                    payload: &mut val,
+                    filter: &filter,
+                    selection: &selection,
+                    ui: &ui,
+                    allowed_sql_devices: allowed_sql_devices.as_deref(),
+                    peers: peers.as_ref(),
+                    now,
+                };
+                self.attach_today_insights(&mut extras)?;
+            }
+            Arc::new(val)
         };
         if want_prev {
-            if let Some(prev_query) = previous_period_query(params, now) {
-                if let Ok(prev_val) = self.shared_summary(&prev_query) {
-                    if let (Some(obj), Some(prev_totals)) = (
-                        Arc::make_mut(&mut out).as_object_mut(),
-                        prev_val.get("totals").cloned(),
-                    ) {
+            if let Some((prev_query, compare_mode)) = previous_period_query(params, now) {
+                if let Ok(prev_totals) = self.compute_totals_only(&prev_query, now) {
+                    if let Some(obj) = Arc::make_mut(&mut out).as_object_mut() {
                         obj.insert("previousTotals".to_owned(), prev_totals);
+                        obj.insert("compareMode".to_owned(), json!(compare_mode));
+                        if compare_mode == "sameTime" {
+                            obj.insert(
+                                "compareUntil".to_owned(),
+                                json!(now.format("%H:%M").to_string()),
+                            );
+                        }
                     }
                 }
             }
         }
         Ok(out)
+    }
+
+    fn compute_totals_only(&self, params: &UsageQuery, now: DateTime<Local>) -> Result<Value> {
+        let filter = params.filter_at(now)?;
+        let selection = params.device_selection();
+        let ui = self.ui_settings();
+        let allowed_sql_devices = self.allowed_all_sql_devices(&selection);
+        let sql_filter = build_sql_filter(&filter, &selection, &ui, allowed_sql_devices.as_deref());
+        let peers = if filter.session.is_some() {
+            None
+        } else {
+            selection
+                .peer_arg()
+                .and_then(|arg| self.peer_view(Some(&arg)))
+                .filter(PeerView::has_selection)
+        };
+        let pricing = self.pricing()?;
+        let mut usage = if selection.run_sql() {
+            self.reader.usage(&sql_filter, &pricing)?
+        } else {
+            dm_store::Usage::default()
+        };
+        if let Some(peers) = peers.as_ref() {
+            peers.aggregate(&filter, &pricing, &mut usage, None);
+        }
+        let mut totals = json!(usage.totals);
+        totals["cacheHitRate"] = json!(usage.totals.cache_hit_rate());
+        if let Some(speed) = usage.totals.avg_speed_tok_s() {
+            totals["avgSpeed"] = json!((speed * 10.0).round() / 10.0);
+        }
+        Ok(totals)
+    }
+
+    fn attach_today_insights(&self, ctx: &mut TodayExtras<'_>) -> Result<()> {
+        let pricing = self.pricing()?;
+        self.attach_today_hourly_baseline(ctx, &pricing)?;
+        self.attach_recent_daily(ctx, &pricing)
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "token totals fit comfortably in IEEE 754 precision for hourly baseline averages"
+    )]
+    fn attach_today_hourly_baseline(
+        &self,
+        ctx: &mut TodayExtras<'_>,
+        pricing: &PriceSettings,
+    ) -> Result<()> {
+        let today = ctx.now.date_naive();
+        if let Some(yesterday) = today.checked_sub_days(Days::new(1))
+            && let Some(hist_start) = today.checked_sub_days(Days::new(30))
+        {
+            let mut hist_filter = ctx.filter.clone();
+            hist_filter.start = Some(hist_start.format("%Y-%m-%d").to_string());
+            hist_filter.end = Some(yesterday.format("%Y-%m-%d").to_string());
+            hist_filter.from = None;
+            hist_filter.to = None;
+            let hist_sql_filter =
+                build_sql_filter(&hist_filter, ctx.selection, ctx.ui, ctx.allowed_sql_devices);
+            let baseline_key = BaselineKey {
+                sql_filter: hist_sql_filter.clone(),
+                peer_arg: ctx.selection.peer_arg(),
+                peer_generation: self.peer_cache().map_or(0, PeerCache::generation),
+                end_day: yesterday.format("%Y-%m-%d").to_string(),
+            };
+            let run_sql = ctx.selection.run_sql();
+            let load_baseline = || -> Result<CachedHourlyBaseline> {
+                let mut token_sums = [0_i64; 24];
+                let mut cost_sums = [0.0_f64; 24];
+                let mut min_day: Option<NaiveDate> = None;
+                let mut cached_day: Option<(String, NaiveDate)> = None;
+                let mut fold = |time_ms: i64, day_str: &str, tokens: i64, cost_cny: f64| {
+                    let parsed_day = match &cached_day {
+                        Some((s, d)) if s == day_str => Some(*d),
+                        _ => NaiveDate::parse_from_str(day_str, "%Y-%m-%d")
+                            .ok()
+                            .inspect(|d| cached_day = Some((day_str.to_owned(), *d))),
+                    };
+                    if let Some(d) = parsed_day {
+                        min_day = Some(min_day.map_or(d, |cur| cur.min(d)));
+                    }
+                    if let Some(dt) = Local.timestamp_millis_opt(time_ms).earliest() {
+                        let hr = (dt.hour() as usize).min(23);
+                        token_sums[hr] = token_sums[hr].saturating_add(tokens);
+                        cost_sums[hr] += cost_cny;
+                    }
+                };
+                if run_sql {
+                    self.reader
+                        .stream_timed_totals(&hist_sql_filter, pricing, &mut fold)?;
+                }
+                if let Some(peers) = ctx.peers {
+                    peers.stream_timed_totals(&hist_filter, pricing, &mut fold);
+                }
+                let baseline_days = min_day.map_or(0_u32, |first| {
+                    let bounded = first.max(hist_start);
+                    u32::try_from(
+                        (yesterday - bounded)
+                            .num_days()
+                            .saturating_add(1)
+                            .clamp(1, 30),
+                    )
+                    .unwrap_or(30)
+                });
+                let mut hour_avg_tokens = [0.0_f64; 24];
+                let mut hour_avg_cost = [0.0_f64; 24];
+                if baseline_days > 0 {
+                    let divisor = f64::from(baseline_days);
+                    for i in 0..24 {
+                        hour_avg_tokens[i] = (token_sums[i] as f64) / divisor;
+                        hour_avg_cost[i] = cost_sums[i] / divisor;
+                    }
+                }
+                Ok(CachedHourlyBaseline {
+                    hour_avg_tokens,
+                    hour_avg_cost,
+                    baseline_days,
+                })
+            };
+            let baseline = if let Some(cache) = &self.cache {
+                cache.get_or_load_baseline(self.pricing.as_deref(), &baseline_key, load_baseline)?
+            } else {
+                load_baseline()?
+            };
+            if let Some(trend) = ctx.payload.get_mut("trend").and_then(Value::as_object_mut) {
+                trend.insert("hourAverage".to_owned(), json!(baseline.hour_avg_tokens));
+                trend.insert("hourAverageCost".to_owned(), json!(baseline.hour_avg_cost));
+                trend.insert("hourBaselineDays".to_owned(), json!(baseline.baseline_days));
+            }
+        }
+        Ok(())
+    }
+
+    fn attach_recent_daily(
+        &self,
+        ctx: &mut TodayExtras<'_>,
+        pricing: &PriceSettings,
+    ) -> Result<()> {
+        let today = ctx.now.date_naive();
+        if let Some(week_start) = today.checked_sub_days(Days::new(6)) {
+            let mut week_filter = ctx.filter.clone();
+            week_filter.start = Some(week_start.format("%Y-%m-%d").to_string());
+            week_filter.end = Some(today.format("%Y-%m-%d").to_string());
+            week_filter.from = None;
+            week_filter.to = None;
+            let week_sql_filter =
+                build_sql_filter(&week_filter, ctx.selection, ctx.ui, ctx.allowed_sql_devices);
+            let mut week_usage = if ctx.selection.run_sql() {
+                self.reader.usage(&week_sql_filter, pricing)?
+            } else {
+                dm_store::Usage::default()
+            };
+            if let Some(peers) = ctx.peers {
+                peers.aggregate(&week_filter, pricing, &mut week_usage, None);
+            }
+            let empty_totals = Totals::default();
+            let recent_daily: Vec<Value> = (0_u64..7)
+                .filter_map(|offset| {
+                    let day_date = week_start.checked_add_days(Days::new(offset))?;
+                    let day_key = day_date.format("%Y-%m-%d").to_string();
+                    let totals = week_usage.daily.get(&day_key).unwrap_or(&empty_totals);
+                    Some(ranked("date", &day_key, totals))
+                })
+                .collect();
+            if let Some(obj) = ctx.payload.as_object_mut() {
+                obj.insert("recentDaily".to_owned(), json!(recent_daily));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn peer_cache(&self) -> Option<&PeerCache> {
@@ -1011,7 +1206,20 @@ impl LocalUsage {
     }
 }
 
-fn previous_period_query(params: &UsageQuery, now: DateTime<Local>) -> Option<UsageQuery> {
+struct TodayExtras<'a> {
+    payload: &'a mut Value,
+    filter: &'a Filter,
+    selection: &'a DeviceSelection,
+    ui: &'a UiSettings,
+    allowed_sql_devices: Option<&'a [String]>,
+    peers: Option<&'a PeerView>,
+    now: DateTime<Local>,
+}
+
+fn previous_period_query(
+    params: &UsageQuery,
+    now: DateTime<Local>,
+) -> Option<(UsageQuery, &'static str)> {
     if params.session.is_some() || params.day.is_some() {
         return None;
     }
@@ -1031,18 +1239,37 @@ fn previous_period_query(params: &UsageQuery, now: DateTime<Local>) -> Option<Us
         }
         prev.from = Some(from.saturating_sub(span));
         prev.to = Some(from);
-        return Some(prev);
+        return Some((prev, "period"));
     }
     let today = now.date_naive();
+    if params.range.as_deref() == Some("today") {
+        let yesterday = today.checked_sub_days(Days::new(1))?;
+        let y_start = local_day_start_ms(yesterday)?;
+        let y_end_bound = local_day_start_ms(today).unwrap_or(y_start + DAY_MS);
+        let naive_same_time = yesterday.and_time(now.time());
+        let y_same_time = Local
+            .from_local_datetime(&naive_same_time)
+            .earliest()
+            .or_else(|| Local.from_local_datetime(&naive_same_time).latest())
+            .map_or_else(
+                || {
+                    let today_start = local_day_start_ms(today).unwrap_or(now.timestamp_millis());
+                    y_start.saturating_add(now.timestamp_millis().saturating_sub(today_start))
+                },
+                |dt| dt.timestamp_millis(),
+            )
+            .clamp(y_start.saturating_add(1), y_end_bound);
+        prev.from = Some(y_start);
+        prev.to = Some(y_same_time);
+        return Some((prev, "sameTime"));
+    }
     let span_days: u64 = match params.range.as_deref().unwrap_or("all") {
         "24h" => {
             let end_ms = now.timestamp_millis();
-            let day_ms = 24 * 3600 * 1000_i64;
-            prev.from = Some(end_ms - 2 * day_ms);
-            prev.to = Some(end_ms - day_ms);
-            return Some(prev);
+            prev.from = Some(end_ms - 2 * DAY_MS);
+            prev.to = Some(end_ms - DAY_MS);
+            return Some((prev, "period"));
         }
-        "today" => 1,
         "7d" => 7,
         "14d" => 14,
         "30d" => 30,
@@ -1053,7 +1280,7 @@ fn previous_period_query(params: &UsageQuery, now: DateTime<Local>) -> Option<Us
     let prev_start = prev_end.checked_sub_days(Days::new(span_days - 1))?;
     prev.start = Some(prev_start.format("%Y-%m-%d").to_string());
     prev.end = Some(prev_end.format("%Y-%m-%d").to_string());
-    Some(prev)
+    Some((prev, "period"))
 }
 
 fn build_sql_filter(
@@ -1265,6 +1492,7 @@ struct SubdayWindow {
     end_ms: i64,
     bucket_ms: i64,
     granularity: &'static str,
+    begun_hours: Option<usize>,
 }
 
 fn local_day_start_ms(day: NaiveDate) -> Option<i64> {
@@ -1280,9 +1508,6 @@ fn resolve_subday_window(
     filter: &Filter,
     now: DateTime<Local>,
 ) -> Option<SubdayWindow> {
-    const HOUR_MS: i64 = 3_600_000;
-    const DAY_MS: i64 = 86_400_000;
-
     let now_ms = now.timestamp_millis();
     let current_hour_ms = now
         .with_minute(0)
@@ -1290,21 +1515,18 @@ fn resolve_subday_window(
         .and_then(|dt| dt.with_nanosecond(0))
         .map_or(now_ms, |dt| dt.timestamp_millis());
 
-    // Single calendar day filter -> 1h buckets across that day (up to now if today).
+    // Single calendar day filter -> full 24 hourly buckets (00:00..23:00), marking elapsed hours for today.
     if let (Some(start), Some(end)) = (filter.start.as_deref(), filter.end.as_deref()) {
         if start == end && filter.from.is_none() && filter.to.is_none() {
             let day = NaiveDate::parse_from_str(start, "%Y-%m-%d").ok()?;
             let day_start = local_day_start_ms(day)?;
-            let day_end = if day == now.date_naive() {
-                current_hour_ms + HOUR_MS
-            } else {
-                day_start + DAY_MS
-            };
+            let is_today = day == now.date_naive();
             return Some(SubdayWindow {
                 start_ms: day_start,
-                end_ms: day_end.max(day_start + HOUR_MS),
+                end_ms: day_start + DAY_MS,
                 bucket_ms: HOUR_MS,
                 granularity: "1h",
+                begun_hours: is_today.then(|| (now.hour() as usize).saturating_add(1).min(24)),
             });
         }
     }
@@ -1322,6 +1544,7 @@ fn resolve_subday_window(
             end_ms: current_hour_ms + HOUR_MS,
             bucket_ms: HOUR_MS,
             granularity: "1h",
+            begun_hours: None,
         });
     }
 
@@ -1377,7 +1600,35 @@ fn resolve_subday_window(
         end_ms: aligned_end,
         bucket_ms,
         granularity,
+        begun_hours: None,
     })
+}
+
+fn subday_bucket_labels(bucket_starts: &[i64], fallback_start: i64) -> Vec<String> {
+    let first_day = Local
+        .timestamp_millis_opt(bucket_starts[0])
+        .earliest()
+        .map(|dt| dt.date_naive());
+    let last_day = Local
+        .timestamp_millis_opt(*bucket_starts.last().unwrap_or(&fallback_start))
+        .earliest()
+        .map(|dt| dt.date_naive());
+    let multi_day = first_day != last_day;
+    bucket_starts
+        .iter()
+        .map(|&ms| {
+            Local
+                .timestamp_millis_opt(ms)
+                .earliest()
+                .map_or_else(String::new, |dt| {
+                    if multi_day {
+                        dt.format("%m-%d %H:00").to_string()
+                    } else {
+                        dt.format("%H:00").to_string()
+                    }
+                })
+        })
+        .collect()
 }
 
 fn build_subday_trend(
@@ -1395,32 +1646,7 @@ fn build_subday_trend(
         bucket_starts.push(window.start_ms);
     }
     let count = bucket_starts.len();
-
-    let first_day = Local
-        .timestamp_millis_opt(bucket_starts[0])
-        .single()
-        .map(|dt| dt.date_naive());
-    let last_day = Local
-        .timestamp_millis_opt(*bucket_starts.last().unwrap_or(&window.start_ms))
-        .single()
-        .map(|dt| dt.date_naive());
-    let multi_day = first_day != last_day;
-
-    let labels: Vec<String> = bucket_starts
-        .iter()
-        .map(|&ms| {
-            Local
-                .timestamp_millis_opt(ms)
-                .single()
-                .map_or_else(String::new, |dt| {
-                    if multi_day {
-                        dt.format("%m-%d %H:00").to_string()
-                    } else {
-                        dt.format("%H:00").to_string()
-                    }
-                })
-        })
-        .collect();
+    let labels = subday_bucket_labels(&bucket_starts, window.start_ms);
 
     let mut tool_buckets: BTreeMap<Tool, (Vec<i64>, Vec<f64>, i64)> = BTreeMap::new();
     let mut model_buckets: BTreeMap<String, (String, Vec<i64>, Vec<f64>, i64)> = BTreeMap::new();
@@ -1484,14 +1710,18 @@ fn build_subday_trend(
         })
         .collect();
 
-    json!({
+    let mut out = json!({
         "granularity": window.granularity,
         "bucketMs": window.bucket_ms,
         "labels": labels,
         "bucketStarts": bucket_starts,
         "byTool": by_tool,
         "byModel": by_model,
-    })
+    });
+    if let Some(begun) = window.begun_hours {
+        out["begunHours"] = json!(begun);
+    }
+    out
 }
 
 fn build_hourly_tool_series(
@@ -1664,6 +1894,8 @@ mod tests {
             .context("today should use 1h buckets")?;
         assert_eq!(today_w.granularity, "1h");
         assert_eq!(today_w.bucket_ms, 3_600_000);
+        assert_eq!(today_w.begun_hours, Some(14));
+        assert_eq!(today_w.end_ms - today_w.start_ms, 86_400_000);
 
         let h24_q = UsageQuery {
             range: Some("24h".into()),
@@ -1732,6 +1964,8 @@ mod tests {
         ];
         let trend = build_subday_trend(&points, w, &PriceSettings::default());
         assert_eq!(trend["granularity"], "1h");
+        assert_eq!(trend["labels"].as_array().map(Vec::len), Some(24));
+        assert_eq!(trend["begunHours"], 14);
         assert_eq!(trend["byTool"].as_array().map(Vec::len), Some(2));
         assert_eq!(trend["byModel"].as_array().map(Vec::len), Some(2));
         assert_eq!(trend["byModel"][0]["key"], "gemini-2.5-pro");
@@ -1816,6 +2050,124 @@ mod tests {
         assert_eq!(page2["rows"][0]["device"], "xiaoxin");
         assert_eq!(page2["rows"][0]["tool"], "codex");
         assert!(page2["nextCursor"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn previous_period_today_aligns_to_yesterday_same_time() -> Result<()> {
+        let now = Local
+            .with_ymd_and_hms(2035, 6, 4, 13, 30, 0)
+            .single()
+            .context("fixed midday fixture")?;
+        let q = UsageQuery {
+            range: Some("today".into()),
+            ..UsageQuery::default()
+        };
+        let (prev, mode) = previous_period_query(&q, now).context("today comparison")?;
+        assert_eq!(mode, "sameTime");
+        let expected_from = Local
+            .with_ymd_and_hms(2035, 6, 3, 0, 0, 0)
+            .single()
+            .context("y_start")?
+            .timestamp_millis();
+        let expected_to = Local
+            .with_ymd_and_hms(2035, 6, 3, 13, 30, 0)
+            .single()
+            .context("y_to")?
+            .timestamp_millis();
+        assert_eq!(prev.from, Some(expected_from));
+        assert_eq!(prev.to, Some(expected_to));
+        Ok(())
+    }
+
+    #[test]
+    fn today_summary_includes_24h_baseline_and_recent_daily() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store_path = dir.path();
+        let (mut writer, reader) = dm_store::Writer::open(store_path)?;
+        let now = Local::now();
+        let today = now.date_naive();
+        let yesterday = today.checked_sub_days(Days::new(1)).context("yesterday")?;
+        let yesterday_str = yesterday.format("%Y-%m-%d").to_string();
+        let today_str = today.format("%Y-%m-%d").to_string();
+        let y_noon = Local
+            .from_local_datetime(&yesterday.and_hms_opt(12, 0, 0).context("noon")?)
+            .earliest()
+            .context("y_noon")?
+            .timestamp_millis();
+        let y_late = Local
+            .from_local_datetime(&yesterday.and_hms_opt(22, 0, 0).context("late")?)
+            .earliest()
+            .context("y_late")?
+            .timestamp_millis();
+        let t_morning = local_day_start_ms(today).context("today start")? + 1_000;
+        let mk_row =
+            |key: &[u8], time: i64, day: String, input: i64, output: i64| dm_core::UsageRow {
+                key: key.to_vec(),
+                record: dm_core::Record {
+                    tool: Tool::Codex,
+                    time,
+                    day,
+                    model: "gpt-5".into(),
+                    model_display: "GPT-5".into(),
+                    model_resolved: "gpt-5".into(),
+                    workspace_key: "/proj".into(),
+                    workspace_name: "proj".into(),
+                    session: None,
+                    native_id: None,
+                    tokens: dm_core::Tokens {
+                        input_other: input,
+                        output,
+                        ..dm_core::Tokens::default()
+                    },
+                    cache_creation_short: None,
+                    cache_creation_long: None,
+                    requests: 1,
+                    metadata: dm_core::RecordMetadata::default(),
+                    rate_key: None,
+                },
+                session_key: None,
+            };
+        writer.sync(
+            Tool::Codex,
+            &[
+                mk_row(b"r1", y_noon, yesterday_str.clone(), 1_000, 200),
+                mk_row(b"r2", y_late, yesterday_str, 500, 100),
+                mk_row(b"r3", t_morning, today_str, 200, 50),
+            ],
+            &[],
+            &[],
+            &dm_core::CheckpointUpdate {
+                identity: Vec::new(),
+                reset: false,
+                changed: BTreeMap::new(),
+                removed: Vec::new(),
+            },
+        )?;
+        drop(writer);
+
+        let query = LocalUsage::with_cache(
+            reader,
+            None,
+            Some(store_path.to_path_buf()),
+            Arc::new(UsageCache::new()),
+        );
+        let res = query.summary(&UsageQuery {
+            range: Some("today".into()),
+            prev: Some("1".into()),
+            ..UsageQuery::default()
+        })?;
+        assert_eq!(res["compareMode"], "sameTime");
+        assert_eq!(res["trend"]["labels"].as_array().map(Vec::len), Some(24));
+        assert_eq!(
+            res["trend"]["hourAverage"].as_array().map(Vec::len),
+            Some(24)
+        );
+        assert_eq!(res["trend"]["hourBaselineDays"], 1);
+        assert_eq!(res["trend"]["hourAverage"][12], 1200.0);
+        assert_eq!(res["trend"]["hourAverage"][22], 600.0);
+        assert_eq!(res["recentDaily"].as_array().map(Vec::len), Some(7));
+        assert_eq!(res["recentDaily"][6]["totalTokens"], 250);
         Ok(())
     }
 }

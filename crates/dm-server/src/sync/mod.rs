@@ -866,6 +866,28 @@ impl PeerView {
             peer_generation: self.generation,
         }
     }
+
+    /// Stream cached remote request timestamps within `filter` without accumulating a combined vector.
+    pub(super) fn stream_timed_totals(
+        &self,
+        filter: &Filter,
+        pricing: &PriceSettings,
+        mut visit: impl FnMut(i64, &str, i64, f64),
+    ) {
+        let mut pricer = Pricer::new(pricing);
+        for peer in self.selected() {
+            let scoped = self.filter_for(filter, peer);
+            if scoped.empty {
+                continue;
+            }
+            let secret = self.secret_for(peer);
+            for row in peer.timed_rows(&scoped, secret) {
+                let tokens = row.record.tokens.total();
+                let cost_cny = quote(&mut pricer, &row).cost_cny;
+                visit(row.record.time, &row.record.day, tokens, cost_cny);
+            }
+        }
+    }
 }
 
 fn quote(pricer: &mut Pricer<'_>, row: &PeerRow) -> Quote {

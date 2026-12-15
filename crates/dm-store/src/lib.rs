@@ -1064,6 +1064,41 @@ impl Reader {
         Ok(points)
     }
 
+    /// Stream timestamped `(time_ms, day, total_tokens, cost_cny)` tuples without
+    /// buffering a `Vec` in memory, suitable for multi-week hourly baseline aggregation.
+    ///
+    /// # Errors
+    ///
+    /// Returns a SQLite error if the read-only query fails.
+    pub fn stream_timed_totals(
+        &self,
+        filter: &Filter,
+        settings: &PriceSettings,
+        mut visit: impl FnMut(i64, &str, i64, f64),
+    ) -> Result<()> {
+        if filter.empty {
+            return Ok(());
+        }
+        let mut connection = self.connection()?;
+        let snapshot = connection.transaction()?;
+        let (clause, values) = filter.sql("model_resolved");
+        let credits = if self.has_credits { "credits" } else { "0.0" };
+        let mut select = snapshot.prepare(&format!(
+            "SELECT tool, time, day, model, model_display, model_resolved, workspace_key,
+                    workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, {credits}
+             FROM usage_records {clause}"
+        ))?;
+        let mut rows = select.query(params_from_iter(values))?;
+        let mut pricer = Pricer::new(settings);
+        while let Some(row) = rows.next()? {
+            let mut rec = record(row)?;
+            rec.metadata.credits = row.get(18)?;
+            let quote = pricer.quote(&rec);
+            visit(rec.time, &rec.day, rec.tokens.total(), quote.cost_cny);
+        }
+        Ok(())
+    }
+
     /// Read timestamped `(time_ms, tool, tokens, cost_cny)` points for hourly breakdown charts.
     ///
     /// # Errors

@@ -13,6 +13,24 @@ use serde_json::Value;
 
 const SUMMARY_CAPACITY: usize = 32;
 const COUNT_CAPACITY: usize = 256;
+const BASELINE_CAPACITY: usize = 16;
+
+/// Cache key for the 30-day per-hour usage baseline shown on Today charts.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct BaselineKey {
+    pub sql_filter: Filter,
+    pub peer_arg: Option<String>,
+    pub peer_generation: u64,
+    pub end_day: String,
+}
+
+/// Averaged 24-hour distribution over up to 30 trailing history days.
+#[derive(Clone, Debug)]
+pub(crate) struct CachedHourlyBaseline {
+    pub hour_avg_tokens: [f64; 24],
+    pub hour_avg_cost: [f64; 24],
+    pub baseline_days: u32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PricingStamp {
@@ -48,6 +66,7 @@ pub(crate) struct UsageCache {
     pricing_stamp: Mutex<PricingStampState>,
     summary: RwLock<VecDeque<(Filter, u64, Arc<Value>)>>,
     counts: RwLock<HashMap<Filter, (u64, u64)>>,
+    baselines: RwLock<VecDeque<(BaselineKey, u64, CachedHourlyBaseline)>>,
 }
 
 impl Default for UsageCache {
@@ -64,6 +83,7 @@ impl UsageCache {
             pricing_stamp: Mutex::new(PricingStampState::Unchecked),
             summary: RwLock::new(VecDeque::new()),
             counts: RwLock::new(HashMap::new()),
+            baselines: RwLock::new(VecDeque::new()),
         }
     }
 
@@ -160,6 +180,40 @@ impl UsageCache {
             entries.clear();
         }
         entries.insert(filter, (generation, total));
+    }
+
+    /// Return a cached 30-day hourly baseline or compute it outside the cache lock.
+    pub fn get_or_load_baseline(
+        &self,
+        pricing_path: Option<&Path>,
+        key: &BaselineKey,
+        load: impl FnOnce() -> Result<CachedHourlyBaseline>,
+    ) -> Result<CachedHourlyBaseline> {
+        self.check_pricing(pricing_path);
+        let generation = self.generation();
+        if let Ok(entries) = self.baselines.read()
+            && let Some((_, _, cached)) = entries
+                .iter()
+                .find(|(entry_key, version, _)| entry_key == key && *version == generation)
+        {
+            return Ok(cached.clone());
+        }
+        let computed = load()?;
+        if self.generation() == generation {
+            let mut entries = self
+                .baselines
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.generation() != generation {
+                return Ok(computed);
+            }
+            entries.retain(|(entry_key, version, _)| *version == generation && entry_key != key);
+            if entries.len() >= BASELINE_CAPACITY {
+                entries.pop_front();
+            }
+            entries.push_back((key.clone(), generation, computed.clone()));
+        }
+        Ok(computed)
     }
 }
 
