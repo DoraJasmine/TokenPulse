@@ -2280,18 +2280,24 @@ fn build_consumption_items(
         }
     }
 
+    // Anonymous cards alone cannot contradict a device's legacy history.
+    let is_fallback = |key: &str| key.contains(":default@") || key.starts_with("antigravity:cli");
+    active_accounts_by_device_provider.retain(|_, keys| keys.iter().any(|key| !is_fallback(key)));
+
     for s in &samples {
         let dev_label = match s.device.as_deref().map(str::trim) {
             None | Some("" | "local") => "本机",
             Some(other) => other,
         };
-        let ts = sample_time(&s.sampled_at);
-        let in_window = ts >= from_ms && ts <= to_ms;
         let legacy_contradicts_active = s.capture_source.is_none()
             && active_accounts_by_device_provider
                 .get(&(dev_label.to_owned(), s.provider.clone()))
                 .is_some_and(|keys| !keys.contains(&s.account_key));
-        if in_window && !legacy_contradicts_active {
+        if legacy_contradicts_active {
+            continue;
+        }
+        let ts = sample_time(&s.sampled_at);
+        if ts >= from_ms && ts <= to_ms {
             push_device_label(
                 &mut devices_by_account,
                 &s.provider,
@@ -2321,12 +2327,24 @@ fn build_consumption_items(
         if filter_account_key.is_some_and(|k| k != account_key) {
             continue;
         }
+        let acct_pair = (provider, account_key);
+        let (provider, account_key) = &acct_pair;
+        let devices = devices_by_account.get(&acct_pair);
+        // Active cards and in-window samples both supply a device label.
+        if devices.is_none()
+            && is_fallback(account_key)
+            && active_accounts_by_device_provider
+                .keys()
+                .any(|(_, p)| p == provider)
+        {
+            continue;
+        }
         let mut item = compute_quota_consumption(
             &QuotaConsumptionQuery {
-                provider: &provider,
+                provider,
                 tool: &tool,
                 label: &label,
-                account_key: &account_key,
+                account_key,
                 window: &window,
                 from_ms,
                 to_ms,
@@ -2335,11 +2353,7 @@ fn build_consumption_items(
             &samples,
             records,
         );
-        let acct_pair = (provider, account_key);
-        item.devices = devices_by_account
-            .get(&acct_pair)
-            .cloned()
-            .unwrap_or_default();
+        item.devices = devices.cloned().unwrap_or_default();
         item.plan_type = plan_type_by_account.get(&acct_pair).cloned();
         items.push(item);
     }
@@ -3169,9 +3183,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn consumption_deduplicates_legacy_antigravity_default_and_merges_peer_devices() {
-        let make_ag = |account_key: &str, label: &str, device: &str| ProviderQuota {
+    fn antigravity_card(account_key: &str, label: &str, device: &str) -> ProviderQuota {
+        ProviderQuota {
             provider: "antigravity".into(),
             tool: "antigravity".into(),
             label: label.into(),
@@ -3190,11 +3203,108 @@ mod tests {
             }],
             device: device.into(),
             device_label: device.into(),
-        };
+        }
+    }
 
-        let local_ide = make_ag("antigravity:1111222233334444", "Antigravity", "local");
-        let local_cli = make_ag("antigravity:9999888877776666", "Antigravity CLI", "local");
-        let wsl_same = make_ag("antigravity:1111222233334444", "Antigravity", "wsl");
+    fn legacy_antigravity_sample(account_key: &str) -> QuotaSample {
+        QuotaSample {
+            sampled_at: "2026-12-14T00:30:00Z".into(),
+            provider: "antigravity".into(),
+            account_key: account_key.into(),
+            window: "session".into(),
+            used_percent: 5.0,
+            resets_at: Some("2026-12-14T06:00:00Z".into()),
+            source: "auto".into(),
+            device: None,
+            capture_source: None,
+            identity_kind: None,
+        }
+    }
+
+    #[test]
+    fn consumption_skips_conflicting_legacy_antigravity_identities() {
+        let active = "antigravity:a4c8ac0a5f1979d6";
+        let samples = [
+            "antigravity:default",
+            "antigravity:2b4f892c984933f1",
+            active,
+            "antigravity:cli:34b3c34fc97f402f",
+        ]
+        .into_iter()
+        .map(legacy_antigravity_sample)
+        .collect();
+        let items = build_consumption_items(
+            &[antigravity_card(active, "Antigravity", "local")],
+            &[],
+            &[],
+            samples,
+            &[],
+            0,
+            i64::MAX,
+            None,
+            None,
+        );
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].account_key, active);
+        assert_eq!(items[0].devices, ["本机"]);
+    }
+
+    #[test]
+    fn consumption_keeps_anonymous_history_on_a_device_without_active_accounts() {
+        let peer = antigravity_card("antigravity:a4c8ac0a5f1979d6", "Antigravity", "wsl");
+        let items = build_consumption_items(
+            &[],
+            &[("wsl".into(), vec![peer])],
+            &[],
+            vec![legacy_antigravity_sample("antigravity:default")],
+            &[],
+            0,
+            i64::MAX,
+            None,
+            None,
+        );
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].account_key, "antigravity:default@local");
+        assert_eq!(items[0].devices, ["本机"]);
+    }
+
+    #[test]
+    fn consumption_skips_fallbacks_without_devices_outside_the_window() {
+        let active = "antigravity:a4c8ac0a5f1979d6";
+        let samples = [
+            "antigravity:default@local",
+            "antigravity:cli:34b3c34fc97f402f",
+        ]
+        .into_iter()
+        .map(|key| QuotaSample {
+            capture_source: Some("unknown".into()),
+            ..legacy_antigravity_sample(key)
+        })
+        .collect();
+        let items = build_consumption_items(
+            &[antigravity_card(active, "Antigravity", "local")],
+            &[],
+            &[],
+            samples,
+            &[],
+            sample_time("2026-12-14T01:00:00Z"),
+            sample_time("2026-12-14T03:00:00Z"),
+            None,
+            None,
+        );
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].account_key, active);
+    }
+
+    #[test]
+    fn consumption_deduplicates_legacy_antigravity_default_and_merges_peer_devices() {
+        let local_ide = antigravity_card("antigravity:1111222233334444", "Antigravity", "local");
+        let local_cli =
+            antigravity_card("antigravity:9999888877776666", "Antigravity CLI", "local");
+        let wsl_same = antigravity_card("antigravity:1111222233334444", "Antigravity", "wsl");
 
         let from_ms = chrono::DateTime::parse_from_rfc3339("2026-12-14T00:00:00Z")
             .unwrap()
@@ -3204,29 +3314,11 @@ mod tests {
             .timestamp_millis();
 
         let samples = vec![
-            QuotaSample {
-                sampled_at: "2026-12-14T00:30:00Z".into(),
-                provider: "antigravity".into(),
-                account_key: "antigravity:default".into(),
-                window: "session".into(),
-                used_percent: 5.0,
-                resets_at: Some("2026-12-14T06:00:00Z".into()),
-                source: "auto".into(),
-                device: None,
-                capture_source: None,
-                identity_kind: None,
-            },
+            legacy_antigravity_sample("antigravity:default"),
             QuotaSample {
                 sampled_at: "2026-12-14T01:30:00Z".into(),
-                provider: "antigravity".into(),
-                account_key: "antigravity:1111222233334444".into(),
-                window: "session".into(),
                 used_percent: 20.0,
-                resets_at: Some("2026-12-14T06:00:00Z".into()),
-                source: "auto".into(),
-                device: None,
-                capture_source: None,
-                identity_kind: None,
+                ..legacy_antigravity_sample("antigravity:1111222233334444")
             },
         ];
 
