@@ -133,7 +133,7 @@ pub(super) async fn access_token(
     client: &Client,
     roots: &[PathBuf],
     force_refresh: bool,
-) -> Result<ResolvedKimiAuth, &'static str> {
+) -> Result<ResolvedKimiAuth, String> {
     let _guard = refresh_lock().lock().await;
     let roots = roots.to_vec();
     let (root, path, credential, oauth_host, usage_url) = tokio::task::spawn_blocking(move || {
@@ -175,10 +175,16 @@ fn find_credentials(
     let mut reason = "no_credentials";
     for root in expanded_kimi_roots(roots) {
         let path = root.join("credentials").join("kimi-code.json");
-        let Ok(bytes) = fs::read(&path) else {
-            continue;
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                reason = "credentials_read_failed";
+                continue;
+            }
         };
         let Ok(mut value) = serde_json::from_slice(&bytes) else {
+            reason = "credentials_corrupted";
             continue;
         };
         match select_credential(&mut value, unix_time().as_secs_f64(), force_refresh) {
@@ -215,15 +221,15 @@ async fn renew(
     client: &Client,
     primary_oauth_host: &str,
     refresh_token: String,
-) -> Result<RenewedCredentials, &'static str> {
+) -> Result<RenewedCredentials, String> {
     let mut hosts = vec![primary_oauth_host];
     if !primary_oauth_host.eq_ignore_ascii_case(FALLBACK_OAUTH_HOST) {
         hosts.push(FALLBACK_OAUTH_HOST);
     }
-    let mut last_err = "refresh_request_failed";
+    let mut last_err = String::from("refresh_request_failed");
     for host in hosts {
         let token_url = format!("{}/api/oauth/token", host.trim_end_matches('/'));
-        let Ok(resp) = client
+        let resp = match client
             .post(&token_url)
             .timeout(HTTP_TIMEOUT)
             .form(&[
@@ -233,21 +239,47 @@ async fn renew(
             ])
             .send()
             .await
-        else {
-            last_err = "refresh_request_failed";
-            continue;
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                last_err = if err.is_timeout() {
+                    "timeout"
+                } else {
+                    "refresh_request_failed"
+                }
+                .into();
+                continue;
+            }
         };
+        let status = resp.status().as_u16();
         if !resp.status().is_success() {
-            last_err = "refresh_http_error";
-            // 400/401 invalid_grant means the refresh token itself was rejected; stop retrying other hosts
-            // unless we were hitting a non-default host.
-            if resp.status().as_u16() == 400 || resp.status().as_u16() == 401 {
-                break;
+            if status == 401 {
+                return Err("credentials_expired".into());
+            }
+            if status == 400 {
+                let body = resp.json::<Value>().await;
+                if body.as_ref().is_err_and(reqwest::Error::is_timeout) {
+                    return Err("timeout".into());
+                }
+                if body.is_ok_and(|body| body["error"] == "invalid_grant") {
+                    return Err("credentials_expired".into());
+                }
+                return Err("refresh_http_400".into());
+            }
+            last_err = format!("refresh_http_{status}");
+            if resp.status().is_client_error() {
+                return Err(last_err);
             }
             continue;
         }
-        let data = resp.json().await.map_err(|_| "refresh_invalid_response")?;
-        return normalize_renewal(data, refresh_token, unix_time().as_secs());
+        let data = resp.json().await.map_err(|err| {
+            if err.is_timeout() {
+                "timeout"
+            } else {
+                "refresh_invalid_response"
+            }
+        })?;
+        return normalize_renewal(data, refresh_token, unix_time().as_secs()).map_err(String::from);
     }
     Err(last_err)
 }
@@ -336,6 +368,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn distinguishes_missing_corrupt_and_expired_credentials() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let roots = [dir.path().to_owned()];
+        let reason = || find_credentials(&roots, false).err();
+        assert_eq!(reason(), Some("no_credentials"));
+        let folder = dir.path().join("credentials");
+        fs::create_dir(&folder)?;
+        let path = folder.join("kimi-code.json");
+        fs::write(&path, "{")?;
+        assert_eq!(reason(), Some("credentials_corrupted"));
+        fs::write(path, r#"{"access_token":"test","expires_at":1}"#)?;
+        assert_eq!(reason(), Some("credentials_expired"));
+        Ok(())
+    }
 
     #[test]
     fn checks_expiry_in_seconds_with_a_refresh_margin() {

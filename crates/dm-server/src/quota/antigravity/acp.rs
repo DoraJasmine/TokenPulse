@@ -68,10 +68,16 @@ pub(super) fn command(bin: &Path, ctx: &Context) -> Command {
     cmd
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum AuthReply {
+    Tier(String),
+    NotSignedIn,
+}
+
 async fn exchange(
     input: &mut (impl AsyncWrite + Unpin),
     output: impl AsyncRead + Unpin,
-) -> Option<String> {
+) -> Option<AuthReply> {
     let mut lines = BufReader::new(output.take(MAX_BYTES + 1)).lines();
     let mut remaining = MAX_LINES;
     for (id, request) in [
@@ -98,6 +104,23 @@ async fn exchange(
             };
             if reply["jsonrpc"] != "2.0" || reply["id"] != id || reply.get("method").is_some() {
                 continue;
+            }
+            if id == 2
+                && [
+                    "/error/code",
+                    "/error/message",
+                    "/error/data/reason",
+                    "/result/status",
+                ]
+                .iter()
+                .any(|path| {
+                    reply
+                        .pointer(path)
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("not_signed_in"))
+                })
+            {
+                return Some(AuthReply::NotSignedIn);
             }
             if reply.get("error").is_some() {
                 return None;
@@ -126,13 +149,13 @@ async fn exchange(
             }
         } else {
             let tier = result.pointer("/_meta/antigravity/tier")?;
-            return super::normalize_tier(tier, None);
+            return super::normalize_tier(tier, None).map(AuthReply::Tier);
         }
     }
     None
 }
 
-async fn probe(ctx: &Context) -> Option<String> {
+async fn probe(ctx: &Context) -> Option<AuthReply> {
     if !ctx.can_authenticate {
         return None;
     }
@@ -204,32 +227,40 @@ impl Membership {
         }
     }
 
-    fn valid_plan(self, now: i64) -> Option<String> {
-        (0..TTL)
-            .contains(&now.saturating_sub(self.succeeded))
-            .then_some(self.plan)
-            .flatten()
+    // TTL controls refresh attempts. The last successful tier stays bound to the
+    // verified fingerprint even when the next ACP exchange fails.
+    fn last_plan(self) -> Option<String> {
+        self.plan
     }
 }
 
 pub(super) fn cached(data: &Path, ctx: &Context) -> Option<String> {
-    Membership::load(data, ctx).valid_plan(Utc::now().timestamp())
+    Membership::load(data, ctx).last_plan()
 }
 
-pub(super) async fn membership(data: &Path, ctx: &Context, force: bool) -> Option<String> {
+pub(super) async fn membership(
+    data: &Path,
+    ctx: &Context,
+    force: bool,
+) -> Result<Option<String>, super::CliError> {
     if !ctx.can_authenticate {
-        return None;
+        return Ok(None);
     }
     let mut cache = Membership::load(data, ctx);
     if cache.due(Utc::now().timestamp(), force) {
-        let plan = probe(ctx).await;
+        let reply = probe(ctx).await;
         if Context::current(data).as_ref() != Some(ctx) {
-            return None;
+            return Err(super::CliError::Unavailable);
         }
+        let plan = match reply {
+            Some(AuthReply::Tier(tier)) => Some(tier),
+            Some(AuthReply::NotSignedIn) => return Err(super::CliError::NotSignedIn),
+            None => None,
+        };
         cache.record(Utc::now().timestamp(), plan);
         super::super::write_cache(&data.join(CACHE), &cache);
     }
-    cache.valid_plan(Utc::now().timestamp())
+    Ok(cache.last_plan())
 }
 
 #[cfg(test)]
@@ -245,7 +276,7 @@ mod tests {
         );
         let mut sent = Vec::new();
         let tier = exchange(&mut sent, replies.as_bytes()).await;
-        assert_eq!(tier.as_deref(), Some("Google AI Ultra 5x"));
+        assert_eq!(tier, Some(AuthReply::Tier("Google AI Ultra 5x".into())));
         let sent_text = String::from_utf8(sent).expect("utf8 jsonrpc");
         assert!(sent_text.contains("\"method\":\"initialize\""));
         assert!(sent_text.contains("\"method\":\"authenticate\""));
@@ -259,6 +290,14 @@ mod tests {
         );
         let mut sent = Vec::new();
         assert_eq!(exchange(&mut sent, replies.as_bytes()).await, None);
+        let signed_out = replies.replace(
+            r#""result":{"outcome":"cancelled"}"#,
+            r#""error":{"message":"not_signed_in"}"#,
+        );
+        assert_eq!(
+            exchange(&mut sent, signed_out.as_bytes()).await,
+            Some(AuthReply::NotSignedIn)
+        );
     }
 
     #[test]
@@ -277,9 +316,7 @@ mod tests {
         assert_eq!(m.failures, 0);
         assert!(!m.due(3700 + TTL - 1, false));
         assert!(m.due(3700 + TTL, false));
-        assert_eq!(
-            m.valid_plan(3700 + 60).as_deref(),
-            Some("Google AI Ultra 5x")
-        );
+        m.record(3700 + TTL, None);
+        assert_eq!(m.last_plan().as_deref(), Some("Google AI Ultra 5x"));
     }
 }

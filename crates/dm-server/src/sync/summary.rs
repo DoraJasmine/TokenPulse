@@ -1685,6 +1685,26 @@ struct QuotaSample {
 }
 
 impl QuotaSnapshot {
+    fn from_provider(cli_q: crate::quota::ProviderQuota) -> Self {
+        Self {
+            source: cli_q.source,
+            available: cli_q.available,
+            fetched_at: cli_q.fetched_at,
+            account_key: Some(cli_q.account_key),
+            plan_type: cli_q.plan_type,
+            windows: cli_q
+                .windows
+                .into_iter()
+                .map(|w| QuotaWindow {
+                    kind: w.kind,
+                    label: w.label,
+                    used_percent: w.used_percent,
+                    resets_at: w.resets_at,
+                })
+                .collect(),
+        }
+    }
+
     fn valid(&self) -> bool {
         optional_text(self.fetched_at.as_deref(), 40)
             && optional_text(self.account_key.as_deref(), 120)
@@ -1725,17 +1745,27 @@ impl QuotaSample {
 
 impl Summary {
     fn add_quotas(&mut self, data_dir: &Path, now: DateTime<Utc>) {
-        for (file, provider, tool) in [
-            ("codex-quota.json", "openai", Tool::Codex),
-            ("kimi-quota.json", "kimi", Tool::KimiCode),
-            ("antigravity-quota.json", "antigravity", Tool::Antigravity),
-            (
-                crate::quota::antigravity::AGY_CLI_CACHE_FILE,
-                "antigravity",
-                Tool::Antigravity,
-            ),
-        ] {
-            let mut quota = if file == crate::quota::antigravity::AGY_CLI_CACHE_FILE {
+        use crate::quota::antigravity::{AGY_CLI_CACHE_FILE, hub_cache_paths};
+        let files = [
+            (data_dir.join("codex-quota.json"), "openai", Tool::Codex),
+            (data_dir.join("kimi-quota.json"), "kimi", Tool::KimiCode),
+        ]
+        .into_iter()
+        .chain(
+            hub_cache_paths(data_dir)
+                .into_iter()
+                .map(|path| (path, "antigravity", Tool::Antigravity)),
+        )
+        .chain([(
+            data_dir.join(AGY_CLI_CACHE_FILE),
+            "antigravity",
+            Tool::Antigravity,
+        )]);
+        for (file, provider, tool) in files {
+            if self.quotas.len() >= 256 {
+                break;
+            }
+            let mut quota = if file.ends_with(AGY_CLI_CACHE_FILE) {
                 if self.quotas.iter().any(|q| q.tool == "antigravity")
                     || !crate::app_settings::AppSettings::load_from_dir(data_dir)
                         .is_ok_and(|app| app.enable_agy_cli_quota)
@@ -1745,25 +1775,9 @@ impl Summary {
                 let Some(cli_q) = crate::quota::antigravity::cached_cli(data_dir) else {
                     continue;
                 };
-                QuotaSnapshot {
-                    source: cli_q.source,
-                    available: cli_q.available,
-                    fetched_at: cli_q.fetched_at,
-                    account_key: Some(cli_q.account_key),
-                    plan_type: cli_q.plan_type,
-                    windows: cli_q
-                        .windows
-                        .into_iter()
-                        .map(|w| QuotaWindow {
-                            kind: w.kind,
-                            label: w.label,
-                            used_percent: w.used_percent,
-                            resets_at: w.resets_at,
-                        })
-                        .collect(),
-                }
+                QuotaSnapshot::from_provider(cli_q)
             } else {
-                let Ok(file) = File::open(data_dir.join(file)) else {
+                let Ok(file) = File::open(file) else {
                     continue;
                 };
                 let Ok(quota) = serde_json::from_reader::<_, QuotaSnapshot>(file.take(64 * 1024))
@@ -1798,6 +1812,19 @@ impl Summary {
             });
             quota.windows.truncate(12);
             if quota.windows.is_empty() {
+                continue;
+            }
+            if let Some(existing) = self
+                .quotas
+                .iter_mut()
+                .find(|q| q.tool == tool.id() && q.account_key == quota.account_key)
+            {
+                if quota.fetched_at > existing.snapshot.fetched_at {
+                    std::mem::swap(&mut existing.snapshot, &mut quota);
+                }
+                if existing.snapshot.plan_type.is_none() {
+                    existing.snapshot.plan_type = quota.plan_type;
+                }
                 continue;
             }
             if tool == Tool::Codex {
@@ -2081,6 +2108,35 @@ mod tests {
             None
         );
         assert_eq!(safe_account("antigravity", "antigravity:cli"), None);
+    }
+
+    #[test]
+    fn quota_export_includes_secondary_antigravity_memberships() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let mut summary = Summary::default();
+        for (suffix, hash) in [
+            ("", "1111222233334444"),
+            ("-cli-5555666677778888", "5555666677778888"),
+        ] {
+            std::fs::write(
+                data.path().join(format!("antigravity-quota{suffix}.json")),
+                serde_json::to_vec(&serde_json::json!({
+                    "source": "cli-hub-rpc", "available": true, "accountKey": format!("antigravity:{hash}"),
+                    "planType": " Google AI Pro · Trial ",
+                    "windows": [{"kind": "session", "label": "Gemini", "usedPercent": 10.0}]
+                }))?,
+            )?;
+        }
+        summary.add_quotas(data.path(), Utc::now());
+        summary.validate_quota()?;
+        let cards = summary.peer_provider_quotas();
+        assert_eq!(cards.len(), 2);
+        assert!(
+            cards
+                .iter()
+                .all(|q| q.plan_type.as_deref() == Some("Google AI Pro · Trial"))
+        );
+        Ok(())
     }
 
     #[test]

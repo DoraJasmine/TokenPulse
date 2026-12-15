@@ -13,6 +13,11 @@ pub(super) const FORCE_FILE: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
 const MAX_TOKEN: u64 = 1024 * 1024;
 const BLOCK: u64 = 64 * 1024;
 
+pub(super) fn account_hash(key: &str) -> Option<&str> {
+    let hash = key.strip_prefix("antigravity:")?;
+    (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
+}
+
 pub(super) fn account_key(email: &str) -> Option<String> {
     let email = email.trim().to_ascii_lowercase();
     let (user, domain) = email.split_once('@')?;

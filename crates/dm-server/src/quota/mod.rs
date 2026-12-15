@@ -304,6 +304,12 @@ impl QuotaService {
 
     /// Read the most recent cached provider snapshots without triggering network requests or writes.
     pub async fn read_cached_providers(&self) -> Vec<ProviderQuota> {
+        self.cached_provider_views().await.0
+    }
+
+    // Keep disk-only metadata available to consumption without counting old
+    // accounts as active providers or reading the same files twice.
+    async fn cached_provider_views(&self) -> (Vec<ProviderQuota>, Vec<ProviderQuota>) {
         let mut providers = {
             let cache = self
                 .cache
@@ -313,20 +319,53 @@ impl QuotaService {
         };
         let snap = self.usage.snapshot();
         tokio::task::spawn_blocking(move || {
+            let disk = load_disk_cached_providers(&snap.data_dir);
             if providers.is_empty() {
-                return load_disk_cached_providers(&snap.data_dir);
+                return (disk, Vec::new());
             }
+            let placeholder = |p: &ProviderQuota| {
+                !p.available
+                    && p.provider == "antigravity"
+                    && p.account_key == "antigravity:default"
+            };
+            let identified = |q: &ProviderQuota| {
+                q.provider == "antigravity" && q.account_key != "antigravity:default"
+            };
+            let recover_hubs = providers.iter().any(placeholder) && disk.iter().any(identified);
             providers.retain_mut(|p| {
-                if p.source.as_deref() != Some("agy-cli") {
-                    return true;
+                if recover_hubs && placeholder(p) {
+                    return false;
                 }
-                if let Some(current) = antigravity::cached_cli(&snap.data_dir) {
+                // CLI snapshots must still match the current credential fingerprint.
+                if p.source.as_deref() == Some("agy-cli") && p.available {
+                    let Some(current) = antigravity::cached_cli(&snap.data_dir) else {
+                        return false;
+                    };
                     *p = current;
-                    return true;
                 }
-                false
+                if let Some(q) = disk
+                    .iter()
+                    .find(|q| q.provider == p.provider && q.account_key == p.account_key)
+                {
+                    if !p.available {
+                        p.clone_from(q);
+                    } else if p.plan_type.is_none() && p.account_key != "antigravity:default" {
+                        p.plan_type.clone_from(&q.plan_type);
+                    }
+                }
+                true
             });
-            providers
+            if recover_hubs {
+                for q in disk.iter().filter(|q| identified(q)) {
+                    if !providers
+                        .iter()
+                        .any(|p| p.provider == q.provider && p.account_key == q.account_key)
+                    {
+                        providers.push(q.clone());
+                    }
+                }
+            }
+            (providers, disk)
         })
         .await
         .unwrap_or_default()
@@ -474,11 +513,14 @@ impl QuotaService {
             .await
             .unwrap_or_else(|_| "openai:default".to_owned());
 
-        if use_oauth {
-            if let Some(wham) = self.fetch_codex_wham(data_dir, roots, &account_key).await {
-                return wham;
+        let oauth_reason = if use_oauth {
+            match self.fetch_codex_wham(data_dir, roots, &account_key).await {
+                Ok(wham) => return wham,
+                Err(reason) => reason,
             }
-        }
+        } else {
+            "oauth_disabled_no_rollout".into()
+        };
 
         let roots_owned = roots.to_vec();
         let account_clone = account_key.clone();
@@ -486,11 +528,15 @@ impl QuotaService {
             scan_codex_rollout_quota(&roots_owned, &account_clone)
         })
         .await
-        .ok()
-        .flatten();
-        if let Some(q) = rollout {
-            return q;
-        }
+        .unwrap_or(Err("rollout_read_failed"));
+        let reason = match rollout {
+            Ok(q) => return q,
+            Err("rollout_empty") if !use_oauth || oauth_reason == "not_signed_in" => {
+                "rollout_empty".into()
+            }
+            Err("rollout_read_failed") => "rollout_read_failed".into(),
+            Err(_) => oauth_reason,
+        };
 
         if let Some(cached) = read_cached_provider(&data_dir.join("codex-quota.json"), &account_key)
         {
@@ -502,7 +548,7 @@ impl QuotaService {
             tool: "codex".to_owned(),
             label: "Codex (OpenAI)".to_owned(),
             available: false,
-            reason: Some("no_codex_rate_limits".to_owned()),
+            reason: Some(reason),
             source: None,
             plan_type: None,
             credits_balance: None,
@@ -519,8 +565,11 @@ impl QuotaService {
         data_dir: &Path,
         roots: &[PathBuf],
         account_key: &str,
-    ) -> Option<ProviderQuota> {
-        let auth = roots.iter().find_map(|r| read_codex_auth(r))?;
+    ) -> Result<ProviderQuota, String> {
+        let auth = roots
+            .iter()
+            .find_map(|r| read_codex_auth(r))
+            .ok_or("not_signed_in")?;
         let mut req = self
             .http
             .get(CODEX_WHAM_URL)
@@ -528,14 +577,10 @@ impl QuotaService {
         if let Some(ref acct) = auth.account_id {
             req = req.header("ChatGPT-Account-Id", acct);
         }
-        let resp = req.send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let body: Value = resp.json().await.ok()?;
-        let quota = parse_codex_wham(&body, account_key)?;
+        let body = fetch_quota_json(req).await?;
+        let quota = parse_codex_wham(&body, account_key).ok_or("empty")?;
         write_cached_provider(&data_dir.join("codex-quota.json"), &quota);
-        Some(quota)
+        Ok(quota)
     }
 
     async fn fetch_kimi_me(&self, usage_url: &str, bearer: &str) -> KimiMeInfo {
@@ -603,28 +648,31 @@ impl QuotaService {
                     // If the 15-minute access token was rejected with 401 before local `expires_at`,
                     // force one serialized OAuth refresh and retry once.
                     if !first.available && first.reason.as_deref() == Some("http_401") {
-                        if let Ok(refreshed) =
-                            kimi_auth::access_token(&self.http, roots, true).await
-                        {
-                            let (mut retried, retry_me) = tokio::join!(
-                                self.fetch_kimi_account_at(
-                                    &refreshed.usage_url,
-                                    &refreshed.bearer,
-                                    first.account_key,
-                                    label,
-                                    "oauth",
-                                ),
-                                self.fetch_kimi_me(&refreshed.usage_url, &refreshed.bearer),
-                            );
-                            if let Some(uid) = retry_me.user_id.as_deref() {
-                                retried.account_key = private_account_key("kimi", uid.as_bytes());
+                        match kimi_auth::access_token(&self.http, roots, true).await {
+                            Ok(refreshed) => {
+                                let (mut retried, retry_me) = tokio::join!(
+                                    self.fetch_kimi_account_at(
+                                        &refreshed.usage_url,
+                                        &refreshed.bearer,
+                                        first.account_key,
+                                        label,
+                                        "oauth",
+                                    ),
+                                    self.fetch_kimi_me(&refreshed.usage_url, &refreshed.bearer),
+                                );
+                                if let Some(uid) = retry_me.user_id.as_deref() {
+                                    retried.account_key =
+                                        private_account_key("kimi", uid.as_bytes());
+                                }
+                                if retry_me.user_level_name.is_some() {
+                                    retried.plan_type = retry_me.user_level_name;
+                                }
+                                retried
                             }
-                            if retry_me.user_level_name.is_some() {
-                                retried.plan_type = retry_me.user_level_name;
+                            Err(reason) => {
+                                first.reason = Some(reason);
+                                first
                             }
-                            retried
-                        } else {
-                            first
                         }
                     } else {
                         first
@@ -635,7 +683,7 @@ impl QuotaService {
                         || "kimi:default".to_owned(),
                         |uid| private_account_key("kimi", uid.as_bytes()),
                     );
-                    unavailable_kimi(key, label, "oauth", reason)
+                    unavailable_kimi(key, label, "oauth", &reason)
                 }
             }
         } else {
@@ -705,17 +753,17 @@ impl QuotaService {
         label: String,
         source: &str,
     ) -> ProviderQuota {
-        let mut quota = unavailable_kimi(account_key, label, source, "fetch_failed");
-        if let Ok(response) = self.http.get(usage_url).bearer_auth(bearer).send().await {
-            if !response.status().is_success() {
-                quota.reason = Some(format!("http_{}", response.status().as_u16()));
-            } else if let Ok(body) = response.json::<Value>().await {
-                quota.windows = parse_kimi_usage_body(&body);
-                quota.available = !quota.windows.is_empty();
-                quota.reason = (!quota.available).then(|| "empty".to_owned());
-                quota.fetched_at = Some(Utc::now().to_rfc3339());
-            }
+        let body = match fetch_quota_json(self.http.get(usage_url).bearer_auth(bearer)).await {
+            Ok(body) => body,
+            Err(reason) => return unavailable_kimi(account_key, label, source, &reason),
+        };
+        let mut quota = unavailable_kimi(account_key, label, source, "empty");
+        quota.windows = parse_kimi_usage_body(&body);
+        quota.available = !quota.windows.is_empty();
+        if quota.available {
+            quota.reason = None;
         }
+        quota.fetched_at = Some(Utc::now().to_rfc3339());
         quota
     }
 
@@ -954,13 +1002,31 @@ fn matches_selected_local_device(device_id: &str, selected: Option<&[String]>) -
 
 fn private_account_key(provider: &str, identifier: &[u8]) -> String {
     let digest = hex::encode(Sha256::digest(identifier));
-    format!("{provider}:default:{}", &digest[..16])
+    format!("{provider}:default:{digest:.16}")
 }
 
 fn is_named_kimi(quota: &ProviderQuota) -> bool {
     quota.provider == "kimi"
         && quota.account_key != "kimi:default"
         && !quota.account_key.starts_with("kimi:default:")
+}
+
+fn request_reason(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        "timeout".into()
+    } else if let Some(status) = error.status() {
+        format!("http_{}", status.as_u16())
+    } else {
+        "fetch_failed".into()
+    }
+}
+
+async fn fetch_quota_json(request: reqwest::RequestBuilder) -> Result<Value, String> {
+    let response = request.send().await.map_err(|e| request_reason(&e))?;
+    if !response.status().is_success() {
+        return Err(format!("http_{}", response.status().as_u16()));
+    }
+    response.json().await.map_err(|e| request_reason(&e))
 }
 
 fn unavailable_kimi(
@@ -1016,7 +1082,7 @@ fn codex_account_key(roots: &[PathBuf]) -> String {
             if let Some(acct) = auth.account_id {
                 let digest = Sha256::digest(acct.as_bytes());
                 let hex_str = hex::encode(digest);
-                return format!("openai:{}", &hex_str[..16]);
+                return format!("openai:{hex_str:.16}");
             }
         }
     }
@@ -1191,18 +1257,24 @@ fn parse_codex_wham(body: &Value, account_key: &str) -> Option<ProviderQuota> {
     })
 }
 
-fn scan_codex_rollout_quota(roots: &[PathBuf], account_key: &str) -> Option<ProviderQuota> {
+fn scan_codex_rollout_quota(
+    roots: &[PathBuf],
+    account_key: &str,
+) -> Result<ProviderQuota, &'static str> {
     let auth_plan = extract_codex_auth_plan(roots);
     let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     for root in roots {
         let sessions = root.join("sessions");
         collect_jsonl_files(&sessions, 0, &mut candidates);
     }
+    if candidates.is_empty() {
+        return Err("no_rollout");
+    }
     candidates.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
 
     for (_, path) in candidates.into_iter().take(10) {
         if let Some((windows, fetched_at, rollout_plan)) = extract_latest_codex_rate_limits(&path) {
-            return Some(ProviderQuota {
+            return Ok(ProviderQuota {
                 provider: "openai".to_owned(),
                 tool: "codex".to_owned(),
                 label: "Codex (OpenAI)".to_owned(),
@@ -1219,7 +1291,7 @@ fn scan_codex_rollout_quota(roots: &[PathBuf], account_key: &str) -> Option<Prov
             });
         }
     }
-    None
+    Err("rollout_empty")
 }
 
 fn collect_jsonl_files(dir: &Path, depth: u8, out: &mut Vec<(std::time::SystemTime, PathBuf)>) {
@@ -1495,14 +1567,19 @@ fn write_cached_provider(path: &Path, quota: &ProviderQuota) {
 }
 
 fn write_cache(path: &Path, quota: &impl Serialize) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return;
     }
-    let tmp = path.with_extension("json.tmp");
-    if let Ok(body) = serde_json::to_string_pretty(quota) {
-        if fs::write(&tmp, body).is_ok() {
-            let _ = fs::rename(&tmp, path);
-        }
+    // A unique sibling avoids collisions between refreshes. persist atomically
+    // replaces an existing file on Windows too, and drop cleans up failed writes.
+    let Ok(mut tmp) = tempfile::NamedTempFile::new_in(parent) else {
+        return;
+    };
+    if serde_json::to_writer_pretty(&mut tmp, quota).is_ok() && tmp.flush().is_ok() {
+        let _ = tmp.persist(path);
     }
 }
 
@@ -1541,56 +1618,36 @@ fn append_sample(data_dir: &Path, sample: &QuotaSample) -> Result<()> {
 
 fn named_kimi_cache_path(data_dir: &Path, account_key: &str) -> PathBuf {
     let hash = hex::encode(Sha256::digest(account_key.as_bytes()));
-    estimator_dir(data_dir).join(format!("kimi-account-{}.json", &hash[..16]))
+    estimator_dir(data_dir).join(format!("kimi-account-{hash:.16}.json"))
 }
 
 fn load_disk_cached_providers(data_dir: &Path) -> Vec<ProviderQuota> {
     let app = AppSettings::load_from_dir(data_dir).unwrap_or_default();
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut push_file = |path: &Path| {
-        if let Ok(text) = fs::read_to_string(path) {
-            if let Ok(mut quota) = serde_json::from_str::<ProviderQuota>(&text) {
-                if quota.available
-                    && !quota.windows.is_empty()
-                    && (quota.provider != "antigravity"
-                        || antigravity::trusted_cache(quota.source.as_deref()))
-                    && seen.insert((quota.provider.clone(), quota.account_key.clone()))
-                {
-                    quota.reason = Some("stale".to_owned());
-                    out.push(quota);
-                }
-            }
-        }
-    };
-    for filename in [
-        "codex-quota.json",
-        "kimi-quota.json",
-        "antigravity-quota.json",
-    ] {
-        push_file(&data_dir.join(filename));
-    }
-    if let Ok(entries) = fs::read_dir(data_dir) {
-        let mut extra: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
-                    name.starts_with("antigravity-quota-")
-                        && Path::new(name)
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-                })
-            })
-            .collect();
-        extra.sort();
-        for path in extra {
-            push_file(&path);
+    for (filename, provider) in [("codex-quota.json", "openai"), ("kimi-quota.json", "kimi")] {
+        if let Ok(bytes) = fs::read(data_dir.join(filename))
+            && let Ok(mut quota) = serde_json::from_slice::<ProviderQuota>(&bytes)
+            && quota.provider == provider
+            && quota.available
+            && !quota.windows.is_empty()
+        {
+            seen.insert((quota.provider.clone(), quota.account_key.clone()));
+            quota.reason = Some("stale".into());
+            out.push(quota);
         }
     }
+    out.extend(antigravity::read_all_antigravity_caches(data_dir));
     if app.enable_agy_cli_quota {
         if let Some(mut q) = antigravity::cached_cli(data_dir) {
-            if seen.insert((q.provider.clone(), q.account_key.clone())) {
+            if let Some(hub) = out
+                .iter_mut()
+                .find(|p| p.provider == q.provider && p.account_key == q.account_key)
+            {
+                if hub.plan_type.is_none() {
+                    hub.plan_type = q.plan_type;
+                }
+            } else {
                 q.reason = Some("stale".into());
                 out.push(q);
             }
@@ -1632,6 +1689,7 @@ fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) -> Result<u
     let mut written = 0_usize;
 
     for p in providers {
+        // All annotated snapshots (including cached_* and stale) are replays.
         if !p.available || p.reason.is_some() {
             continue;
         }
@@ -2385,7 +2443,7 @@ pub async fn quota_consumption_get(
         )
             .into_response();
     };
-    let mut cached_providers = state.quota.read_cached_providers().await;
+    let (mut cached_providers, disk) = state.quota.cached_provider_views().await;
     let (mut remote_peers, needs_refresh) = state.quota.read_cached_remote_peers();
     if needs_refresh && !state.remote_node.configured_peer_names().is_empty() {
         spawn_background_peer_quota_refresh(&state);
@@ -2423,7 +2481,7 @@ pub async fn quota_consumption_get(
             records.extend(peer.peer_quota_usage_entries(from_ms, to_ms.saturating_add(1)));
         }
         records.sort_unstable_by_key(|r| r.time);
-        let items = build_consumption_items(
+        let mut items = build_consumption_items(
             &cached_providers,
             &remote_peers,
             &peer_summaries,
@@ -2434,6 +2492,16 @@ pub async fn quota_consumption_get(
             params.provider.as_deref(),
             params.account_key.as_deref(),
         );
+        // Historical accounts may no longer have a live card. Only recover
+        // metadata here so old snapshots cannot introduce active devices.
+        if selected("local") {
+            for item in items.iter_mut().filter(|item| item.plan_type.is_none()) {
+                item.plan_type = disk
+                    .iter()
+                    .find(|p| p.provider == item.provider && p.account_key == item.account_key)
+                    .and_then(|p| p.plan_type.clone());
+            }
+        }
         json!({
             "from": from_ms,
             "to": to_ms,
@@ -3217,6 +3285,132 @@ mod tests {
             device: device.into(),
             device_label: device.into(),
         }
+    }
+
+    fn quota_service(dir: &Path) -> Result<Arc<QuotaService>> {
+        let (usage, _worker) = UsageState::initialize(crate::usage::Options {
+            data_dir: dir.to_owned(),
+            sources: dm_collect::SOURCES
+                .iter()
+                .map(|s| (s.tool, dm_collect::Locations::new(dir.join(s.tool.id()))))
+                .collect(),
+            legacy_db: None,
+            pricing: None,
+            include_wsl: false,
+            wsl_distros: Vec::new(),
+            skip_synced_distros: true,
+            scan_interval_sec: 300,
+            path_settings: None,
+        })?;
+        Ok(QuotaService::new(usage))
+    }
+
+    #[tokio::test]
+    async fn cached_providers_replace_default_placeholder_and_fill_live_plan() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let svc = quota_service(data.path())?;
+        let key = "antigravity:1111222233334444";
+        let mut disk = antigravity_card(key, "Antigravity", "local");
+        disk.source = Some("cli-hub-rpc".into());
+        disk.plan_type = Some("Google AI Pro · Trial".into());
+        write_cached_provider(&data.path().join("antigravity-quota.json"), &disk);
+        let mut placeholder = antigravity_card("antigravity:default", "Antigravity", "local");
+        placeholder.available = false;
+        placeholder.windows.clear();
+        svc.cache.lock().expect("cache").providers = vec![placeholder];
+        let restored = svc.read_cached_providers().await;
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].account_key, key);
+        assert!(restored[0].available);
+        assert_eq!(restored[0].plan_type, disk.plan_type);
+
+        let mut live = antigravity_card(key, "Antigravity", "local");
+        live.windows[0].used_percent = 76.0;
+        svc.cache.lock().expect("cache").providers = vec![live];
+        let merged = svc.read_cached_providers().await;
+        assert!(merged[0].reason.is_none());
+        assert!((merged[0].windows[0].used_percent - 76.0).abs() < f64::EPSILON);
+        let items =
+            build_consumption_items(&merged, &[], &[], vec![], &[], 0, i64::MAX, None, None);
+        assert_eq!(items[0].plan_type, disk.plan_type);
+        Ok(())
+    }
+
+    #[test]
+    fn sampler_skips_cached_stale_and_unchanged_observations() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let mut card = antigravity_card("antigravity:1111222233334444", "Antigravity", "local");
+        card.source = Some("cli-hub-rpc".into());
+        card.fetched_at = Some(Utc::now().to_rfc3339());
+        for reason in ["cached_hub_not_running", "cached", "stale"] {
+            card.reason = Some(reason.into());
+            assert_eq!(
+                record_auto_samples(data.path(), std::slice::from_ref(&card))?,
+                0
+            );
+        }
+        card.reason = None;
+        assert_eq!(
+            record_auto_samples(data.path(), std::slice::from_ref(&card))?,
+            1
+        );
+        card.windows[0].used_percent = 80.0;
+        assert_eq!(record_auto_samples(data.path(), &[card])?, 0);
+        assert_eq!(load_samples(data.path()).len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn codex_distinguishes_missing_auth_disabled_oauth_and_empty_rollout() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let dir = data.path();
+        let svc = quota_service(dir)?;
+        let roots = [dir.to_owned()];
+        for (oauth, reason) in [
+            (true, "not_signed_in"),
+            (false, "oauth_disabled_no_rollout"),
+        ] {
+            let q = svc.fetch_codex(dir, &roots, oauth).await;
+            assert_eq!(q.reason.as_deref(), Some(reason));
+        }
+        fs::create_dir_all(dir.join("sessions"))?;
+        fs::write(dir.join("sessions/rollout-test.jsonl"), "{}")?;
+        for oauth in [true, false] {
+            let q = svc.fetch_codex(dir, &roots, oauth).await;
+            assert_eq!(q.reason.as_deref(), Some("rollout_empty"));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn quota_requests_preserve_http_status_and_timeout() -> Result<()> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        for status in [401, 403, 429] {
+            let serve = async {
+                let (stream, _) = listener.accept().await?;
+                let mut reader = tokio::io::BufReader::new(stream);
+                let mut line = String::new();
+                while reader.read_line(&mut line).await? > 0 && !line.trim().is_empty() {
+                    line.clear();
+                }
+                let response = format!(
+                    "HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                reader.get_mut().write_all(response.as_bytes()).await
+            };
+            let (served, result) = tokio::join!(serve, fetch_quota_json(client.get(&url)));
+            served?;
+            assert_eq!(result.unwrap_err(), format!("http_{status}"));
+        }
+        let timeout = fetch_quota_json(client.get(&url).timeout(Duration::from_millis(50))).await;
+        assert_eq!(timeout.unwrap_err(), "timeout");
+        Ok(())
     }
 
     fn legacy_antigravity_sample(account_key: &str) -> QuotaSample {
