@@ -86,8 +86,7 @@ fn parse_token(root: &Value, now: i64) -> Token {
     Token { key, state }
 }
 
-fn read_token(dir: &Path) -> Token {
-    let path = dir.join("antigravity-oauth-token");
+fn read_token_file(path: &Path) -> Token {
     let broken = Token {
         key: None,
         state: Credential::Broken,
@@ -119,6 +118,22 @@ fn read_token(dir: &Path) -> Token {
         Some(parse_token(&root, Utc::now().timestamp()))
     };
     read().unwrap_or(broken)
+}
+
+fn read_token(dir: &Path) -> Token {
+    let unified = read_token_file(&dir.join("antigravity-oauth-token-unified"));
+    if unified.key.is_some() && matches!(unified.state, Credential::Access | Credential::Refresh) {
+        return unified;
+    }
+    let legacy = read_token_file(&dir.join("antigravity-oauth-token"));
+    if legacy.key.is_some() && matches!(legacy.state, Credential::Access | Credential::Refresh) {
+        return legacy;
+    }
+    if matches!(unified.state, Credential::Missing) {
+        legacy
+    } else {
+        unified
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,19 +184,26 @@ fn event_time(prefix: &str, fallback: i64) -> Option<i64> {
     )
 }
 
-fn log_block(bytes: &[u8], fallback: i64) -> Option<Observation> {
+fn is_file_storage_line(lower: &str) -> bool {
+    lower.contains("file token storage")
+        || lower.contains("file-based token")
+        || lower.contains("file storage")
+        || lower.contains("antigravity-oauth-token")
+        || lower.contains("force_file_token_storage=1")
+}
+
+fn log_block(bytes: &[u8], fallback: i64, initial_storage: Storage) -> Option<Observation> {
     let mut latest = None;
-    let mut storage = Storage::Unknown;
+    let mut storage = initial_storage;
     for line in String::from_utf8_lossy(bytes).lines() {
         let lower = line.to_ascii_lowercase();
-        if lower.contains("file token storage")
-            || lower.contains("file-based token")
-            || lower.contains("file storage")
-            || lower.contains("antigravity-oauth-token")
-            || lower.contains("force_file_token_storage=1")
-        {
+        if is_file_storage_line(&lower) {
             storage = Storage::File;
-        } else if lower.contains("keyring") || lower.contains("keychain") {
+        } else if (lower.contains("keyring") || lower.contains("keychain"))
+            && storage == Storage::Unknown
+        {
+            // Go's `keyringAuth` / `ChainedAuth` wraps file-based storage too,
+            // so never let wrapper logs override an earlier file-storage declaration.
             storage = Storage::Keyring;
         }
         let Some((prefix, msg)) = line.split_once("server_oauth.go:") else {
@@ -212,11 +234,25 @@ fn read_log(path: &Path, fallback: i64) -> Option<Observation> {
         return None;
     }
     let start = meta.len().saturating_sub(BLOCK);
+    let mut header_storage = Storage::Unknown;
+    if start > 0 {
+        let mut head = Vec::new();
+        (&mut file).take(16 * 1024).read_to_end(&mut head).ok()?;
+        let head_lower = String::from_utf8_lossy(&head).to_ascii_lowercase();
+        if is_file_storage_line(&head_lower) {
+            header_storage = Storage::File;
+        }
+    }
     for offset in [start, 0] {
         file.seek(SeekFrom::Start(offset)).ok()?;
         let mut buf = Vec::new();
         (&mut file).take(BLOCK).read_to_end(&mut buf).ok()?;
-        if let Some(obs) = log_block(&buf, fallback) {
+        let initial = if offset > 0 {
+            header_storage
+        } else {
+            Storage::Unknown
+        };
+        if let Some(obs) = log_block(&buf, fallback, initial) {
             return Some(obs);
         }
         if offset == 0 {
@@ -381,5 +417,76 @@ mod tests {
         );
         assert!(!ctx.can_authenticate);
         assert!(!ctx.can_read_usage);
+    }
+
+    #[test]
+    fn resolve_preserves_file_storage_across_keyring_wrapper_and_unified_token() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join(".gemini/antigravity-cli");
+        let log_dir = dir.join("log");
+        fs::create_dir_all(&log_dir).expect("log dir");
+        fs::write(
+            dir.join("antigravity-oauth-token"),
+            r#"{"id_token_email":"old@example.com","refresh_token":"old"}"#,
+        )
+        .expect("legacy token file");
+        fs::write(
+            dir.join("antigravity-oauth-token-unified"),
+            r#"{"token":{"refresh_token":"new"},"unified":true,"id_token_email":"ultra@example.com"}"#,
+        )
+        .expect("unified token file");
+        fs::write(
+            log_dir.join("cli-20261215_201635.log"),
+            concat!(
+                "I1215 20:16:35.848515 255 composite_token_storage.go:149] Using file-based token storage because WSL environment detected\n",
+                "I1215 20:16:35.848632 255 keyring.go:51] keyringAuth: loaded unified token (scopeSet=consumer), expired=false\n",
+                "I1215 20:16:35.848665 1 auth.go:187] ChainedAuth: authenticated via keyring (effective: keyring)\n",
+                "I1215 20:16:35.848681 1 server_oauth.go:322] applyAuthResult: email=ultra@example.com, authMethod=consumer, quotaProject=\n"
+            ),
+        )
+        .expect("cli log");
+
+        let expected = account_key("ultra@example.com").expect("account key");
+        let ctx = Context::resolve(
+            tmp.path().to_path_buf(),
+            "antigravity:cli:0123456789abcdef".into(),
+            false,
+        );
+        assert!(ctx.file_mode);
+        assert!(ctx.can_authenticate);
+        assert!(ctx.can_read_usage);
+        assert_eq!(ctx.account, expected);
+    }
+
+    #[test]
+    fn resolve_keeps_keyring_only_when_no_file_storage_line_precedes_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join(".gemini/antigravity-cli");
+        let log_dir = dir.join("log");
+        fs::create_dir_all(&log_dir).expect("log dir");
+        fs::write(
+            dir.join("antigravity-oauth-token"),
+            r#"{"id_token_email":"pro@example.com","refresh_token":"tok"}"#,
+        )
+        .expect("token file");
+        fs::write(
+            log_dir.join("cli-20261215_200409.log"),
+            concat!(
+                "I1215 20:04:09.873804 301 keyring.go:51] keyringAuth: loaded unified token (scopeSet=consumer), expired=false\n",
+                "I1215 20:04:09.873804 1 auth.go:187] ChainedAuth: authenticated via keyring (effective: keyring)\n",
+                "I1215 20:04:09.873804 1 server_oauth.go:322] applyAuthResult: email=pro@example.com, authMethod=consumer, quotaProject=\n"
+            ),
+        )
+        .expect("cli log");
+
+        let ctx = Context::resolve(
+            tmp.path().to_path_buf(),
+            "antigravity:cli:0123456789abcdef".into(),
+            false,
+        );
+        assert!(!ctx.file_mode);
+        assert!(!ctx.can_authenticate);
+        assert!(ctx.can_read_usage);
+        assert_eq!(ctx.account, "antigravity:cli:0123456789abcdef");
     }
 }
