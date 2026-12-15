@@ -248,6 +248,9 @@ export function OverviewPage({
         granularity: trend.granularity,
         labels: trend.labels,
         rawDates: trend.rawDates,
+        begunHours: trend.begunHours,
+        hourAverage: trend.hourAverage,
+        hourAverageCost: trend.hourAverageCost,
         series: trend.byTool,
         clickable: trend.granularity === "1d",
       };
@@ -258,6 +261,9 @@ export function OverviewPage({
       granularity: "1d" as const,
       labels: rawDates.map((d) => d.slice(5)),
       rawDates,
+      begunHours: undefined,
+      hourAverage: undefined,
+      hourAverageCost: undefined,
       series: bundle?.series ?? [],
       clickable: true,
     };
@@ -538,7 +544,13 @@ export function OverviewPage({
         <section className="tp-well flex h-full min-w-0 flex-col justify-between overflow-hidden p-4">
           <div className="mb-2 flex items-center justify-between gap-2">
             <div>
-              <h2 className="t-label">趋势图</h2>
+              <h2 className="t-label">
+                {chartBundle.granularity === "1h" && chartBundle.begunHours != null
+                  ? "每小时用量"
+                  : chartBundle.granularity === "1d"
+                    ? "每日用量"
+                    : "时段用量"}
+              </h2>
               <p className="t-caption">{trendGranularityLabel}</p>
             </div>
           </div>
@@ -546,6 +558,10 @@ export function OverviewPage({
             <TrendAreaChart
               labels={chartBundle.labels}
               rawDates={chartBundle.rawDates}
+              granularity={chartBundle.granularity}
+              begunHours={chartBundle.begunHours}
+              hourAverage={chartBundle.hourAverage}
+              hourAverageCost={chartBundle.hourAverageCost}
               series={chartBundle.series}
               metric={metric}
               currency={currency}

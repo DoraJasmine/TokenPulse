@@ -4,6 +4,8 @@ import {
   buildKpiSparklines,
   computeCardPaceMetrics,
   computeComparison,
+  computeTrendFooterStats,
+  computeWeekendSpans,
   isWeekendYmd,
   topRoundedBarPath,
 } from "./visualStats.ts";
@@ -140,4 +142,36 @@ test("computeCardPaceMetrics computes active hours from trend for today", () => 
   assert.equal(pace.tokensPerActive, 1500);
   assert.equal(pace.requestsPerActive, 3);
   assert.equal(pace.tokensPerRequest, 500);
+});
+
+test("computeWeekendSpans and computeTrendFooterStats compute weekend bands and hour stats", () => {
+  const rawDates = ["2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"];
+  assert.deepEqual(computeWeekendSpans(rawDates), [{ fromIdx: 1, toIdx: 2 }]);
+  const dailyStats = computeTrendFooterStats({
+    columnTotals: [100, 300, 50, 400],
+    labels: ["12-11", "12-12", "12-13", "12-14"],
+    rawDates,
+    granularity: "1d",
+    todayStr: "2026-12-15",
+  });
+  assert.equal(dailyStats.peakLabel, "12月14日");
+  assert.equal(dailyStats.peakValue, 400);
+  assert.equal(dailyStats.hasWeekends, true);
+  assert.equal(dailyStats.dailyAverageLine, 212.5);
+
+  const hourlyTotals = new Array<number>(24).fill(0);
+  hourlyTotals[9] = 800;
+  hourlyTotals[10] = 1600;
+  const baseline = new Array<number>(24).fill(400);
+  const hourStats = computeTrendFooterStats({
+    columnTotals: hourlyTotals,
+    labels: Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, "0")}:00`),
+    granularity: "1h",
+    begunHours: 12,
+    hourBaseline: baseline,
+  });
+  assert.equal(hourStats.peakLabel, "10时");
+  assert.equal(hourStats.activeBuckets, 2);
+  assert.equal(hourStats.totalBuckets, 12);
+  assert.equal(hourStats.aboveBaselineCount, 2);
 });

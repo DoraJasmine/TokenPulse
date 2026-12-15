@@ -619,6 +619,9 @@ export function InsightsPage({
         labels: trend.labels,
         rawDates: trend.rawDates,
         bucketStarts: trend.bucketStarts,
+        begunHours: trend.begunHours,
+        hourAverage: trend.hourAverage,
+        hourAverageCost: trend.hourAverageCost,
         series: trendDim === "model" ? trend.byModel : trend.byTool,
       };
     }
@@ -637,6 +640,9 @@ export function InsightsPage({
       labels: rawDates.map((d) => d.slice(5)),
       rawDates,
       bucketStarts: undefined,
+      begunHours: undefined,
+      hourAverage: undefined,
+      hourAverageCost: undefined,
       series,
     };
   }, [data, trendDim]);
@@ -1312,6 +1318,10 @@ export function InsightsPage({
             <TrendAreaChart
               labels={trendBundle.labels}
               rawDates={trendBundle.rawDates}
+              granularity={trendBundle.granularity}
+              begunHours={trendBundle.begunHours}
+              hourAverage={trendBundle.hourAverage}
+              hourAverageCost={trendBundle.hourAverageCost}
               series={trendBundle.series}
               metric="tokens"
               currency={currency}

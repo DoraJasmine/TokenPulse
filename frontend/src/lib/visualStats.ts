@@ -321,3 +321,131 @@ export function computeCardPaceMetrics(params: {
     costPerRequest: totals.requests > 0 ? totals.costCny / totals.requests : null,
   };
 }
+
+export interface WeekendSpan {
+  fromIdx: number;
+  toIdx: number;
+}
+
+export function computeWeekendSpans(rawDates?: readonly string[]): WeekendSpan[] {
+  if (!rawDates || rawDates.length === 0) return [];
+  const spans: WeekendSpan[] = [];
+  let start: number | null = null;
+  for (let i = 0; i < rawDates.length; i++) {
+    if (isWeekendYmd(rawDates[i]!)) {
+      if (start === null) start = i;
+    } else if (start !== null) {
+      spans.push({ fromIdx: start, toIdx: i - 1 });
+      start = null;
+    }
+  }
+  if (start !== null) {
+    spans.push({ fromIdx: start, toIdx: rawDates.length - 1 });
+  }
+  return spans;
+}
+
+export function niceChartScale(maxVal: number): { top: number; ticks: number[] } {
+  if (!(maxVal > 0)) return { top: 1, ticks: [0, 1] };
+  const rawStep = maxVal / 4;
+  const mag = 10 ** Math.floor(Math.log10(rawStep));
+  const norm = rawStep / mag;
+  const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
+  const ticks: number[] = [];
+  for (let v = 0; v <= maxVal + step * 0.001; v += step) {
+    ticks.push(v);
+  }
+  if (ticks[ticks.length - 1]! < maxVal) {
+    ticks.push(ticks[ticks.length - 1]! + step);
+  }
+  return { top: ticks[ticks.length - 1] || maxVal, ticks };
+}
+
+export interface TrendFooterStats {
+  peakIndex: number;
+  peakLabel: string;
+  peakValue: number;
+  activeBuckets: number;
+  totalBuckets: number;
+  slotUnit: "小时" | "天" | "时段";
+  perLabel: "每小时" | "每天" | "均值";
+  averagePerActive: number;
+  dailyAverageLine: number | null;
+  aboveBaselineCount: number | null;
+  hasWeekends: boolean;
+}
+
+export function computeTrendFooterStats(params: {
+  columnTotals: readonly number[];
+  labels: readonly string[];
+  rawDates?: readonly string[];
+  granularity?: "1h" | "2h" | "3h" | "1d";
+  begunHours?: number;
+  hourBaseline?: readonly number[];
+  todayStr?: string;
+}): TrendFooterStats {
+  const { columnTotals, labels, rawDates, granularity = "1d", begunHours, hourBaseline } = params;
+  const n = columnTotals.length;
+  const todayStr = params.todayStr ?? formatLocalYmd(new Date());
+  const effectiveSlots =
+    begunHours != null ? Math.max(1, Math.min(n, begunHours)) : Math.max(0, n);
+
+  let peakIndex = 0;
+  let peakValue = 0;
+  let sum = 0;
+  let activeBuckets = 0;
+  for (let i = 0; i < effectiveSlots; i++) {
+    const v = columnTotals[i] ?? 0;
+    sum += v;
+    if (v > 0) activeBuckets++;
+    if (v > peakValue) {
+      peakValue = v;
+      peakIndex = i;
+    }
+  }
+
+  let peakLabel = labels[peakIndex] ?? "";
+  if (granularity === "1h" && !peakLabel.includes("-")) {
+    const hrMatch = /^(\d{2}):00$/.exec(peakLabel);
+    if (hrMatch) peakLabel = `${Number(hrMatch[1])}时`;
+  } else if (granularity === "1d" && rawDates?.[peakIndex]) {
+    peakLabel = formatShortCnDate(rawDates[peakIndex]!, todayStr);
+  }
+
+  const slotUnit: "小时" | "天" | "时段" =
+    granularity === "1d" ? "天" : granularity === "1h" ? "小时" : "时段";
+  const perLabel: "每小时" | "每天" | "均值" =
+    granularity === "1d" ? "每天" : granularity === "1h" ? "每小时" : "均值";
+
+  const averagePerActive = activeBuckets > 0 ? sum / activeBuckets : 0;
+  const dailyAverageLine =
+    granularity === "1d" && effectiveSlots > 1 && sum > 0 ? sum / effectiveSlots : null;
+
+  let aboveBaselineCount: number | null = null;
+  if (hourBaseline && hourBaseline.length >= effectiveSlots) {
+    let count = 0;
+    for (let i = 0; i < effectiveSlots; i++) {
+      const base = hourBaseline[i] ?? 0;
+      const val = columnTotals[i] ?? 0;
+      if (val > 0 && base > 0 && val > base) count++;
+    }
+    aboveBaselineCount = count;
+  }
+
+  const hasWeekends =
+    granularity === "1d" && Boolean(rawDates?.some((d) => isWeekendYmd(d)));
+
+  return {
+    peakIndex,
+    peakLabel,
+    peakValue,
+    activeBuckets,
+    totalBuckets: effectiveSlots,
+    slotUnit,
+    perLabel,
+    averagePerActive,
+    dailyAverageLine,
+    aboveBaselineCount,
+    hasWeekends,
+  };
+}
