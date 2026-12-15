@@ -50,7 +50,21 @@ export function HoverCard({
   const updatePosition = useCallback(() => {
     const el = triggerRef.current;
     if (!el) return;
-    const rect = el.getBoundingClientRect();
+    let rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      // A display: contents trigger has no box of its own.
+      const boxes = Array.from(el.children, (child) => child.getBoundingClientRect())
+        .filter((box) => box.width > 0 && box.height > 0);
+      if (boxes.length === 0) {
+        setOpen(false);
+        return;
+      }
+      const left = Math.min(...boxes.map((box) => box.left));
+      const top = Math.min(...boxes.map((box) => box.top));
+      const right = Math.max(...boxes.map((box) => box.right));
+      const bottom = Math.max(...boxes.map((box) => box.bottom));
+      rect = new DOMRect(left, top, right - left, bottom - top);
+    }
     const cardW = cardRef.current?.offsetWidth || 360;
     const cardH = cardRef.current?.offsetHeight || 220;
     const margin = 12;

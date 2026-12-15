@@ -883,10 +883,10 @@ export function InsightsPage({
                       </button>
                     </div>
                   ) : (
-                    <HoverCard
-                      className="contents"
-                      trigger={
-                        <>
+                    <>
+                      <HoverCard
+                        className="col-span-3 grid min-w-0 grid-cols-subgrid"
+                        trigger={
                           <button
                             type="button"
                             aria-pressed={active}
@@ -908,38 +908,38 @@ export function InsightsPage({
                             <span className="num text-right">{fmtTokensCompact(ws.totalTokens)}</span>
                             <span className="num text-right text-muted-foreground">{fmtPct(share)}</span>
                           </button>
-                          {editable ? (
-                            <button
-                              type="button"
-                              aria-label={`编辑工作区别名 ${name}`}
-                              title="编辑本机别名"
-                              onClick={() => {
-                                setEditingWsKey(ws.workspaceKey);
-                                setEditingWsName(ws.workspaceName || "");
-                              }}
-                              className="flex h-6 w-6 items-center justify-center rounded-[var(--control-inner-radius)] text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus:opacity-100 group-focus-within/ws:opacity-100 group-hover/ws:opacity-100"
-                            >
-                              <IconEdit size={12} />
-                            </button>
-                          ) : !meta?.readOnly ? (
-                            <span aria-hidden="true" className="h-6 w-6" />
-                          ) : null}
-                        </>
-                      }
-                      content={
-                        <div className="space-y-1.5 break-words">
-                          <div className="font-medium">{name}</div>
-                          {displayPath ? <div className="break-all font-mono text-muted-foreground">{displayPath}</div> : null}
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {deviceLabels.join(" / ")}
-                            {ws.tools?.map((id) => <ProviderMark key={id} tool={id} size={14} />)}
+                        }
+                        content={
+                          <div className="space-y-1.5 break-words">
+                            <div className="font-medium">{name}</div>
+                            {displayPath ? <div className="break-all font-mono text-muted-foreground">{displayPath}</div> : null}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {deviceLabels.join(" / ")}
+                              {ws.tools?.map((id) => <ProviderMark key={id} tool={id} size={14} />)}
+                            </div>
+                            <div className="num">
+                              {fmtMoney(ws.costCny, currency, fxRate)} · {fmtInt(ws.requests)} 请求
+                            </div>
                           </div>
-                          <div className="num">
-                            {fmtMoney(ws.costCny, currency, fxRate)} · {fmtInt(ws.requests)} 请求
-                          </div>
-                        </div>
-                      }
-                    />
+                        }
+                      />
+                      {editable ? (
+                        <button
+                          type="button"
+                          aria-label={`编辑工作区别名 ${name}`}
+                          title="编辑本机别名"
+                          onClick={() => {
+                            setEditingWsKey(ws.workspaceKey);
+                            setEditingWsName(ws.workspaceName || "");
+                          }}
+                          className="flex h-6 w-6 items-center justify-center rounded-[var(--control-inner-radius)] text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus:opacity-100 group-focus-within/ws:opacity-100 group-hover/ws:opacity-100"
+                        >
+                          <IconEdit size={12} />
+                        </button>
+                      ) : !meta?.readOnly ? (
+                        <span aria-hidden="true" className="h-6 w-6" />
+                      ) : null}
+                    </>
                   )}
                   <div aria-hidden="true" className="tp-well-sub col-span-full h-1 overflow-hidden rounded-full">
                     <div className="h-full rounded-full bg-primary/75" style={{ width: `${share * 100}%` }} />

@@ -557,15 +557,15 @@ export function OverviewPage({
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse whitespace-nowrap text-xs">
-                <thead className="bg-[hsl(var(--table-head))]">
-                  <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
-                    <th className="w-8 py-2 pr-2 font-medium">#</th>
+                <thead className="border-b border-border/60 bg-transparent">
+                  <tr className="text-left text-[11px] text-muted-foreground">
+                    <th className="w-8 py-2 pl-2 pr-2 font-medium">#</th>
                     <th className="py-2 pr-4 font-medium">模型</th>
                     <th className="py-2 px-3 font-medium">使用工具</th>
                     <th className="py-2 px-3 text-right font-medium">请求数</th>
                     <th className="py-2 px-3 text-right font-medium">缓存命中</th>
                     <th className="py-2 px-3 text-right font-medium">Token</th>
-                    <th className="py-2 pl-3 text-right font-medium">预估费用</th>
+                    <th className="py-2 pl-3 pr-2 text-right font-medium">预估费用</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/45">
@@ -577,7 +577,7 @@ export function OverviewPage({
                         className="cursor-pointer transition-colors hover:bg-secondary/50"
                         title="点击查看该模型详情与趋势"
                       >
-                        <td className={`${cellPad} pr-2 text-muted-foreground num`}>{idx + 1}</td>
+                        <td className={`${cellPad} pl-2 pr-2 text-muted-foreground num`}>{idx + 1}</td>
                         <td className={`${cellPad} pr-4`}>
                           <div className="flex items-center gap-2">
                             <ModelMark model={m.model} label={m.modelDisplay} size={15} />
@@ -619,7 +619,7 @@ export function OverviewPage({
                             <span className="ml-1.5 text-[11px] text-muted-foreground">{fmtPct(share)}</span>
                           ) : null}
                         </td>
-                        <td className={`${cellPad} pl-3 text-right num`}>
+                        <td className={`${cellPad} pl-3 pr-2 text-right num`}>
                           <span className="font-medium text-foreground">
                             {fmtMoney(m.costCny, currency, fxRate)}
                           </span>
@@ -639,16 +639,16 @@ export function OverviewPage({
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full border-collapse whitespace-nowrap text-xs">
-              <thead className="bg-[hsl(var(--table-head))]">
-                <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
-                  <th className="py-2 pr-4 font-medium">日期</th>
+              <thead className="border-b border-border/60 bg-transparent">
+                <tr className="text-left text-[11px] text-muted-foreground">
+                  <th className="py-2 pl-2 pr-2 font-medium">日期</th>
                   <th className="py-2 px-3 text-right font-medium">请求数</th>
                   <th className="py-2 px-3 text-right font-medium">新增输入</th>
                   <th className="py-2 px-3 text-right font-medium">缓存读取</th>
                   <th className="py-2 px-3 text-right font-medium">输出</th>
                   <th className="py-2 px-3 text-right font-medium">缓存命中</th>
                   <th className="py-2 px-3 text-right font-medium">总 Token</th>
-                  <th className="py-2 pl-3 text-right font-medium">预估费用</th>
+                  <th className="py-2 pl-3 pr-2 text-right font-medium">预估费用</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/45">
@@ -665,7 +665,7 @@ export function OverviewPage({
                     className="cursor-pointer transition-colors hover:bg-secondary/50"
                     title="点击查看当日请求明细"
                   >
-                    <td className={`${cellPad} pr-4 font-medium text-foreground num`}>{d.date}</td>
+                    <td className={`${cellPad} pl-2 pr-2 font-medium text-foreground num`}>{d.date}</td>
                     <td className={`${cellPad} px-3 text-right text-muted-foreground num`}>
                       {fmtInt(d.requests)}
                     </td>
@@ -684,7 +684,7 @@ export function OverviewPage({
                     <td className={`${cellPad} px-3 text-right font-medium text-foreground num`}>
                       {fmtTokensCompact(d.totalTokens)}
                     </td>
-                    <td className={`${cellPad} pl-3 text-right font-medium text-foreground num`}>
+                    <td className={`${cellPad} pl-3 pr-2 text-right font-medium text-foreground num`}>
                       {fmtMoney(d.costCny, currency, fxRate)}
                     </td>
                   </tr>

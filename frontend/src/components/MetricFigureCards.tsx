@@ -299,7 +299,7 @@ function FigureCard({
           {icon}
           <span>{label}</span>
         </span>
-        <span className="num truncate text-muted-foreground/80">{caption}</span>
+        {caption ? <span className="num truncate text-muted-foreground/80">{caption}</span> : null}
       </div>
 
       {loading ? (

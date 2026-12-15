@@ -206,36 +206,28 @@ export function buildKpiSparklines(params: {
   now?: Date;
 }): SparklineBundle {
   const todayStr = formatLocalYmd(params.now ?? new Date());
-  if (params.range === "today") {
+  if (params.range === "today" || params.range === "24h") {
     const src =
-      params.recentDaily && params.recentDaily.length > 0
+      params.range === "today" && params.recentDaily?.length
         ? params.recentDaily
-        : fillCalendarDays(params.daily, 7, todayStr);
+        : fillCalendarDays(params.daily, params.range === "today" ? 7 : 2, todayStr);
     return {
-      caption: `近 ${src.length} 日`,
+      caption: "",
       labels: src.map((r) => formatShortCnDate(r.date, todayStr)),
       tokens: src.map((r) => r.totalTokens),
       requests: src.map((r) => r.requests),
       costCny: src.map((r) => r.costCny),
     };
   }
-  const presetDays =
-    params.range === "7d"
-      ? 7
-      : params.range === "14d"
-        ? 14
-        : params.range === "30d"
-          ? 30
-          : params.range === "24h"
-            ? 2
-            : 0;
-  const sorted =
-    presetDays > 0
-      ? fillCalendarDays(params.daily, presetDays, todayStr)
-      : [...params.daily].sort((a, b) => a.date.localeCompare(b.date));
-  if (sorted.length === 0) {
-    return { caption: "—", labels: [], tokens: [], requests: [], costCny: [] };
+  if (params.daily.length === 0) {
+    return { caption: "", labels: [], tokens: [], requests: [], costCny: [] };
   }
+  if (params.range === "7d" || params.range === "14d" || params.range === "30d") {
+    const days = { "7d": 7, "14d": 14, "30d": 30 }[params.range];
+    const rows = fillCalendarDays(params.daily, days, todayStr).slice(-days);
+    return rollupToMaxBars(rows, todayStr, days);
+  }
+  const sorted = [...params.daily].sort((a, b) => a.date.localeCompare(b.date));
   return rollupToMaxBars(sorted, todayStr, 28);
 }
 

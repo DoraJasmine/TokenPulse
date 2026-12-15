@@ -76,10 +76,33 @@ test("buildKpiSparklines prefers 7-day rolling rows for today preset", () => {
     recentDaily,
     now,
   });
-  assert.equal(res.caption, "近 7 日");
+  assert.equal(res.caption, "");
   assert.equal(res.labels.length, 7);
   assert.equal(res.labels[6], "今天");
   assert.deepEqual(res.tokens, [100, 0, 300, 400, 500, 600, 250]);
+});
+
+test("buildKpiSparklines should hide the caption when 24h spans two dates", () => {
+  const daily = [makeDay("2026-12-14", 100), makeDay("2026-12-15", 250)];
+  const res = buildKpiSparklines({ range: "24h", daily, now: new Date(2026, 11, 15, 10) });
+  assert.equal(res.caption, "");
+  assert.deepEqual(res.tokens, [100, 250]);
+});
+
+test("buildKpiSparklines should count calendar days when a multi-day preset is selected", () => {
+  const now = new Date(2026, 11, 15, 10);
+  const daily = [makeDay("2026-12-15", 250)];
+  for (const [range, days] of [["7d", 7], ["14d", 14], ["30d", 30]] as const) {
+    const res = buildKpiSparklines({ range, daily, now });
+    assert.equal(res.caption, `${days} 天`);
+    assert.equal(res.labels.length, days);
+  }
+});
+
+test("buildKpiSparklines should omit captions when there is no data", () => {
+  for (const range of ["7d", "14d", "30d", "custom", "all"] as const) {
+    assert.equal(buildKpiSparklines({ range, daily: [] }).caption, "", range);
+  }
 });
 
 test("buildKpiSparklines rolls up >28 day spans cleanly into weekly bars", () => {
@@ -94,8 +117,16 @@ test("buildKpiSparklines rolls up >28 day spans cleanly into weekly bars", () =>
     daily,
     now,
   });
-  assert.ok(res.tokens.length <= 15);
-  assert.ok(res.caption.endsWith("周"));
+  assert.equal(res.tokens.length, 7);
+  assert.equal(res.caption, "7 周");
+});
+
+test("buildKpiSparklines should count months when a custom range exceeds 28 weeks", () => {
+  const daily = Array.from({ length: 197 }, (_, i) =>
+    makeDay(new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10), 500),
+  );
+  const res = buildKpiSparklines({ range: "custom", daily });
+  assert.equal(res.caption, "7 个月");
 });
 
 test("computeComparison reflects sameTime vs period changes", () => {

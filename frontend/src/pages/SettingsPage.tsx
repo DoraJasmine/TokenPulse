@@ -611,7 +611,7 @@ export function SettingsPage({
     <div className="flex flex-col gap-4 pb-8">
       {/* Navigation for the collapsed sidebar and topbar layouts. */}
       {!hideSideNav ? (
-        <nav aria-label="设置分区">
+        <nav aria-label="设置分区" className="mx-auto w-full max-w-4xl">
           <SegmentedTabs<SettingsSection>
             value={section}
             onChange={(next) => {
@@ -637,7 +637,7 @@ export function SettingsPage({
       ) : null}
 
       {/* Main Content Column */}
-      <div className="min-w-0 w-full max-w-4xl space-y-4">
+      <div className="min-w-0 mx-auto w-full max-w-4xl space-y-4">
         {settings?.readOnly ? (
           <div className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-xs text-warning">
             当前连接处于只读模式（旧版兼容账本或只读实例），所有写入与配置修改均已禁用。

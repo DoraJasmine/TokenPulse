@@ -32,7 +32,7 @@ export function Button({
   );
 }
 
-type FilterTriggerProps = ButtonProps & {
+type FilterTriggerProps = Omit<ButtonProps, "aria-expanded"> & {
   open: boolean;
   suffix?: ReactNode;
 };
@@ -42,9 +42,9 @@ export function FilterTrigger({ open, suffix, children, className = "", ...props
     <Button
       variant="surface"
       aria-haspopup="listbox"
+      {...props}
       aria-expanded={open}
       className={`justify-between ${className}`}
-      {...props}
     >
       <span className="flex min-w-0 items-center gap-1.5 truncate">{children}</span>
       {suffix}

@@ -190,6 +190,10 @@ export function DesktopShell({
   ];
 
   const isNavActive = (item: NavGroup["items"][number]) => item.id === activeTab;
+  const outdatedRemoteTitle =
+    lang === "en"
+      ? `${outdatedRemoteCount} remote ${outdatedRemoteCount === 1 ? "device needs" : "devices need"} an update`
+      : `${outdatedRemoteCount} 台远端设备待更新`;
 
   const activeNavLabel =
     navGroups.flatMap((g) => g.items).find(isNavActive)?.label ?? t("nav_overview");
@@ -418,7 +422,7 @@ export function DesktopShell({
         {/* Zone 2: Collapsible Grouped Sidebar */}
         <aside
           className={`flex shrink-0 flex-col border-r border-border/55 bg-sidebar transition-[width] duration-150 ${
-            sidebarCollapsed ? "w-[56px]" : "w-[216px]"
+            sidebarCollapsed ? "w-[56px]" : "w-[188px]"
           }`}
         >
           <div className="flex items-center gap-2.5 px-3.5 pt-3 pb-2">
@@ -494,13 +498,16 @@ export function DesktopShell({
                               active ? "text-primary" : "text-muted-foreground group-hover:text-foreground"
                             }
                           />
-                          {!sidebarCollapsed ? <span className="truncate">{label}</span> : null}
+                          {!sidebarCollapsed ? <span className="whitespace-nowrap">{label}</span> : null}
                         </span>
                         {!sidebarCollapsed ? (
                           isSettingsItem ? (
                             <span className="num flex shrink-0 items-center gap-1.5">
                               {outdatedRemoteCount > 0 && !showSettingsChildren ? (
-                                <span className="num rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                                <span
+                                  title={outdatedRemoteTitle}
+                                  className="num rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning"
+                                >
                                   {outdatedRemoteCount}
                                 </span>
                               ) : null}
@@ -511,7 +518,7 @@ export function DesktopShell({
                               )}
                             </span>
                           ) : (
-                            <span className="font-mono text-[10px] text-muted-foreground/60 opacity-0 transition-opacity group-hover:opacity-100">
+                            <span className="absolute right-2.5 font-mono text-[10px] text-muted-foreground/60 opacity-0 transition-opacity group-hover:opacity-100">
                               ^{shortcut}
                             </span>
                           )
@@ -519,9 +526,10 @@ export function DesktopShell({
                       </button>
 
                       {showSettingsChildren ? (
-                        <div className="ml-3.5 space-y-0.5 border-l border-border/70 pl-2 pt-0.5">
+                        <div className="ml-3 space-y-0.5 border-l border-border/70 pl-2 pt-0.5">
                           {SETTINGS_SUB_ITEMS.map((sub) => {
                             const SubIcon = sub.icon;
+                            const showCount = sub.id === "sync" && outdatedRemoteCount > 0;
                             const subActive =
                               activeTab === "settings" && activeSettingsSection === sub.id;
                             return (
@@ -532,27 +540,28 @@ export function DesktopShell({
                                   onTabChange("settings", { settingsSection: sub.id })
                                 }
                                 aria-current={subActive ? "page" : undefined}
-                                className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11.5px] transition-colors ${
+                                className={`flex w-full items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left text-[11.5px] transition-colors ${
                                   subActive
                                     ? "bg-primary text-primary-foreground font-medium shadow-xs"
                                     : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
                                 }`}
                               >
-                                <span className="flex min-w-0 items-center gap-2">
+                                <span className="flex items-center gap-1.5">
                                   <SubIcon size={13} className="shrink-0" />
-                                  <span className="truncate">
+                                  <span className="whitespace-nowrap">
                                     {lang === "en" ? sub.labelEn : sub.labelZh}
                                   </span>
                                 </span>
-                                {sub.id === "sync" && outdatedRemoteCount > 0 ? (
+                                {showCount ? (
                                   <span
-                                    className={`num shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium ${
+                                    title={outdatedRemoteTitle}
+                                    className={`num shrink-0 rounded-full px-1 py-0.5 text-[10px] font-medium ${
                                       subActive
                                         ? "bg-primary-foreground/20 text-primary-foreground"
                                         : "bg-warning/15 text-warning"
                                     }`}
                                   >
-                                    {outdatedRemoteCount} 待更新
+                                    {outdatedRemoteCount}
                                   </span>
                                 ) : null}
                               </button>
