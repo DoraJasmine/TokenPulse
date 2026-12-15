@@ -108,6 +108,7 @@ const sessionsPageStore: {
 let sessionsPageMounted = 0;
 
 registerHiddenCachePruner(() => sessionsPageMounted > 0, () => {
+  sessionsPageStore.remotePeers = [];
   sessionsPageStore.lastSig = null;
   sessionsPageStore.data = null;
 });
@@ -179,13 +180,13 @@ export function SessionsPage({
 
   useEffect(() => {
     const controller = new AbortController();
-    fetchJson<{ peers?: { device: string; enabled?: boolean }[] }>("/api/remote-node", {
+    fetchJson<{ peers?: { device: string; enabled?: boolean; visible?: boolean }[] }>("/api/remote-node", {
       signal: controller.signal,
     })
       .then((res) => {
         if (!controller.signal.aborted) {
           const next = (res.peers ?? [])
-            .filter((p) => p.enabled !== false)
+            .filter((p) => p.enabled !== false && p.visible !== false)
             .map((p) => p.device)
             .filter(Boolean);
           sessionsPageStore.remotePeers = next;

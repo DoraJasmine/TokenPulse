@@ -87,7 +87,8 @@ registerHiddenCachePruner(
 
 registerHiddenCachePruner(
   () => quotaSnapshotMounted > 0,
-  () => {
+  (force) => {
+    if (force) quotaSnapshotCache.clear();
     while (quotaSnapshotCache.size > 1) {
       const oldest = quotaSnapshotCache.keys().next().value;
       if (oldest === undefined) break;

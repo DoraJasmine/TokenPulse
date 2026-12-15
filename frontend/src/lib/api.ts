@@ -1,4 +1,5 @@
 ﻿import { useCallback, useEffect, useState } from "react";
+import { createRequestActivity } from "./requestActivity";
 import type {
   AppSettingsPatchPayload,
   AppSettingsRedacted,
@@ -479,7 +480,12 @@ export const PRUNE_CACHES_EVENT = "dm:prune-caches";
 
 const WAKE_RECONNECT_MS = 15_000;
 const HIDDEN_PRUNE_DELAY_MS = 1500;
-const hiddenPruners = new Set<() => void>();
+const hiddenPruners = new Set<(force?: boolean) => void>();
+
+// Device scope changes invalidate even the mounted page and its last warm entry.
+export function clearDeviceCaches() {
+  for (const prune of hiddenPruners) prune(true);
+}
 
 if (typeof window !== "undefined") {
   window.addEventListener(PRUNE_CACHES_EVENT, () => {
@@ -495,15 +501,17 @@ if (typeof window !== "undefined") {
 
 export function registerHiddenCachePruner(
   isMounted: () => boolean,
-  prune: () => void,
+  prune: (force?: boolean) => void,
   pruneWhenMounted = false,
 ): void {
-  hiddenPruners.add(() => {
-    if (pruneWhenMounted || !isMounted()) {
-      prune();
+  hiddenPruners.add((force) => {
+    if (force || pruneWhenMounted || !isMounted()) {
+      prune(force);
     }
   });
 }
+
+export const requestActivity = createRequestActivity(Date.now());
 
 export function useLiveEvents(): {
   health: { status: "checking" } | { status: "ready"; pid: number } | { status: "unavailable" };
@@ -560,6 +568,7 @@ export function useLiveEvents(): {
         applyRevision(event as MessageEvent<string>);
       });
       next.addEventListener("usage-updated", (event) => {
+        requestActivity.noteUsageUpdate(Date.now());
         setEventState("connected");
         applyRevision(event as MessageEvent<string>);
       });

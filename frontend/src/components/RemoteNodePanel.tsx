@@ -8,7 +8,6 @@ import {
   IconClose,
   IconDownload,
   IconEdit,
-  IconMonitor,
   IconPlus,
   IconRefresh,
   IconTrash,
@@ -109,6 +108,7 @@ interface PeerSummarySyncStatus {
 }
 
 interface RemotePeerInfo {
+  visible?: boolean;
   device: string;
   baseUrl: string;
   enabled?: boolean;
@@ -338,6 +338,7 @@ function enqueueRemoteUpgrades(peers: RemotePeerInfo[]): boolean {
 }
 
 interface RemoteNodeStatus {
+  otherDevices?: { device: string; label: string; visible: boolean }[];
   running: boolean;
   enabled: boolean;
   allowRemoteRead: boolean;
@@ -538,7 +539,7 @@ export function RemoteNodePanel({
   // Per-peer probe, retry, batch upgrade queue & delete confirm
   const [peerProbes, setPeerProbes] = useState<Record<string, ProbeState>>({});
   const [retryingPeers, setRetryingPeers] = useState<Record<string, boolean>>({});
-  const [togglingPeers, setTogglingPeers] = useState<Record<string, boolean>>({});
+  const [changingDevice, setChangingDevice] = useState(false);
   const [pollIntervalSaving, setPollIntervalSaving] = useState(false);
   const [confirmRemoveDevice, setConfirmRemoveDevice] = useState<string | null>(null);
   const [upgradeQueue, setUpgradeQueue] = useState<RemotePeerInfo[]>(
@@ -1194,46 +1195,35 @@ export function RemoteNodePanel({
     }
   };
 
-  const handleTogglePeerEnabled = async (peer: RemotePeerInfo, nextEnabled: boolean) => {
-    if (!status) return;
-    setTogglingPeers((prev) => ({ ...prev, [peer.device]: true }));
+  const changePeerState = async (device: string, patch: { enabled: boolean } | { visible: boolean }) => {
+    if (!status || changingDevice) return;
+    setChangingDevice(true);
     setNotice(null);
     try {
-      const nextList = status.peers.map((item) => ({
-        ...serializePeerKeep(item),
-        enabled: item.device === peer.device ? nextEnabled : item.enabled !== false,
-      }));
-      const next = await fetchJson<RemoteNodeStatus>("/api/remote-node/peers", {
-        method: "PUT",
+      const next = await fetchJson<RemoteNodeStatus>("/api/remote-node/peer-state", {
+        method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ peers: nextList }),
+        body: JSON.stringify({ device, ...patch }),
       });
-      syncFromStatus(next);
-      onChanged?.();
-      if (!nextEnabled) {
+      // Keep unsaved sharing form fields intact.
+      setStatus(next);
+      onOutdatedCountChange?.(next.outdatedPeerCount ?? 0);
+      if ("enabled" in patch && !patch.enabled) {
         setPeerProbes((prev) => {
           const copy = { ...prev };
-          delete copy[peer.device];
+          delete copy[device];
           return copy;
         });
       }
-      setNotice({
-        kind: "ok",
-        text: nextEnabled
-          ? `已开启远程设备「${peer.device}」连接，正在建立同步…`
-          : `已关闭远程设备「${peer.device}」连接并停止后台隧道/轮询`,
-      });
+      window.dispatchEvent(new Event("dm:device-state"));
+      onChanged?.();
     } catch (err: unknown) {
       setNotice({
         kind: "error",
-        text: `切换「${peer.device}」状态失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
+        text: `切换「${device}」状态失败：${err instanceof Error ? formatRemoteError(err.message) : "未知错误"}`,
       });
     } finally {
-      setTogglingPeers((prev) => {
-        const copy = { ...prev };
-        delete copy[peer.device];
-        return copy;
-      });
+      setChangingDevice(false);
     }
   };
 
@@ -1409,6 +1399,11 @@ export function RemoteNodePanel({
 
   const peers = status?.peers ?? [];
   const localVersion = status?.localVersion ?? "";
+  const enabledPeers = peers.filter((p) => p.enabled !== false);
+  const onlineCount = enabledPeers.filter((p) => {
+    const probe = peerProbes[p.device];
+    return !p.unreachable && (probe ? probe.state === "ok" : p.summary?.status === "ok");
+  }).length;
   const outdatedPeers = peers.filter((p) => p.enabled !== false && Boolean(p.updateAvailable));
   const sshUpgradableOutdated = outdatedPeers.filter((p) => {
     const t = p.sshTarget ?? p.tunnel;
@@ -1484,17 +1479,13 @@ export function RemoteNodePanel({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-base font-semibold text-foreground">已连接的远程设备</h2>
-              <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
-                {peers.length}
+              <h2 className="text-base font-semibold text-foreground">远程设备</h2>
+              <span className="num rounded-full bg-secondary px-2 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+                已配置 {peers.length} 台 · 已启用 {enabledPeers.length} 台 · 在线 {onlineCount} 台
               </span>
             </div>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              支持通过 <strong>SSH 一键自动安装并连接</strong>（无需提前登录远端手动安装），连接后将自动把远端设备汇入
-              <span className="font-medium text-foreground">总览与洞察</span>，并实时查看其
-              <span className="font-medium text-foreground">额度</span>、
-              <span className="font-medium text-foreground">只读会话详情</span>与
-              <span className="font-medium text-foreground"> MCP / Skills</span>。
+              可通过 SSH 安装并连接远程节点。关闭连接会停止轮询并保留历史。关闭显示会从各页面和后续 CC Switch 写入中排除该设备，已写入的记录会保留。
             </p>
           </div>
           {!readOnly ? (
@@ -2474,14 +2465,14 @@ export function RemoteNodePanel({
 
         {/* Peer Cards List */}
         {peers.length > 0 ? (
-          <div className="mt-4 space-y-2.5">
+          <div className="mt-4 divide-y divide-border/60 border-t border-border/60">
             {peers.map((p) => {
               const probe = peerProbes[p.device];
               const isConfirmingRemove = confirmRemoveDevice === p.device;
               const isPeerEnabled = p.enabled !== false;
               const isPeerUnreachable = Boolean(isPeerEnabled && p.unreachable);
               const isRetrying = Boolean(retryingPeers[p.device]);
-              const isToggling = Boolean(togglingPeers[p.device]);
+              const visible = p.visible !== false;
               const tunnel = p.tunnel;
               const isThisUpgrading = inlineUpgradeJob?.device === p.device;
               const isThisQueued = upgradeQueue.some((q) => q.device === p.device);
@@ -2495,24 +2486,18 @@ export function RemoteNodePanel({
               return (
                 <div
                   key={p.device}
-                  className={`rounded-lg border px-4 py-3 transition-colors ${
-                    !isPeerEnabled
-                      ? "border-border/60 bg-secondary/25 opacity-80"
-                      : isPeerUnreachable
-                        ? "border-destructive/40 bg-destructive/[0.04]"
-                        : isThisUpgrading && inlineUpgradeJob?.running
-                          ? "border-primary/45 bg-primary/[0.04]"
-                          : "border-border/75 bg-background/60 hover:border-border"
-                  }`}
+                  className="py-3"
                 >
-                  <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-                  <div className="flex min-w-0 flex-1 items-start gap-3">
-                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border/70 bg-secondary/50 text-foreground">
-                      <IconMonitor size={15} />
-                    </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex min-w-0 flex-[1_1_15rem] items-start gap-3">
+                    <span aria-hidden="true" className={`mt-1.5 size-2 shrink-0 rounded-full ${
+                      !visible || !isPeerEnabled ? "bg-muted-foreground/50" : isPeerUnreachable
+                        ? "bg-destructive" : p.summary?.status === "ok" ? "bg-success" : "bg-muted-foreground"
+                    }`} />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-sm font-semibold text-foreground">{p.device}</span>
+                        {!visible && <span className="t-caption">已隐藏</span>}
                         {!isPeerEnabled ? (
                           <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                             已关闭连接
@@ -2600,6 +2585,9 @@ export function RemoteNodePanel({
                       >
                         {endpointText}
                       </div>
+                      {!isPeerEnabled && (
+                        <p className="t-caption">{visible ? "已停止连接和轮询，历史数据仍显示。可关闭右侧的显示开关隐藏历史。" : "已停止连接和轮询，历史数据已隐藏。"}</p>
+                      )}
                       {isPeerEnabled && tunnel?.error && !tunnel.running ? (
                         <div role="alert" className="mt-0.5 truncate text-[11px] text-destructive" title={tunnel.error}>
                           隧道提示：{tunnel.error}
@@ -2619,7 +2607,7 @@ export function RemoteNodePanel({
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <div className="flex max-w-full flex-wrap items-center gap-1.5">
                     {!readOnly && isPeerEnabled && isPeerUnreachable ? (
                       <button
                         type="button"
@@ -2726,13 +2714,25 @@ export function RemoteNodePanel({
                             <span>移除</span>
                           </button>
                         )}
-                        <div className="ml-1 flex items-center pl-1.5 border-l border-border/60">
-                          <Switch
-                            aria-label={`${isPeerEnabled ? "关闭" : "开启"} ${p.device} 连接`}
-                            disabled={busy || isToggling || isDeploying || (isThisUpgrading && Boolean(inlineUpgradeJob?.running))}
-                            checked={isPeerEnabled}
-                            onCheckedChange={(checked) => void handleTogglePeerEnabled(p, checked)}
-                          />
+                        <div className="ml-1 grid gap-1 border-l border-border/60 pl-3 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            连接与同步
+                            <Switch
+                              aria-label={`${p.device} 连接与同步`}
+                              disabled={busy || changingDevice || isDeploying || (isThisUpgrading && Boolean(inlineUpgradeJob?.running))}
+                              checked={isPeerEnabled}
+                              onCheckedChange={(enabled) => void changePeerState(p.device, { enabled })}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            在各页面显示
+                            <Switch
+                              aria-label={`${p.device} 在各页面显示`}
+                              disabled={busy || changingDevice}
+                              checked={visible}
+                              onCheckedChange={(visible) => void changePeerState(p.device, { visible })}
+                            />
+                          </div>
                         </div>
                       </>
                     ) : null}
@@ -2877,6 +2877,26 @@ export function RemoteNodePanel({
           </div>
         ) : null}
       </section>
+
+      {status?.otherDevices?.length ? (
+        <section className="tp-well divide-y divide-border/60 px-5">
+          <h2 className="py-3 text-sm font-semibold">其他设备与历史数据</h2>
+          {status.otherDevices.map(({ device, label, visible }) => (
+            <div key={device} className="flex items-center justify-between gap-3 py-3 text-sm">
+              <span className="truncate">{label}</span>
+              <div className="flex shrink-0 items-center gap-2 text-xs">
+                在各页面显示
+                <Switch
+                  aria-label={`${label} 在各页面显示`}
+                  checked={visible}
+                  disabled={readOnly || busy || changingDevice}
+                  onCheckedChange={(visible) => void changePeerState(device, { visible })}
+                />
+              </div>
+            </div>
+          ))}
+        </section>
+      ) : null}
 
       {/* Card 2: Expose THIS machine as a read-only node */}
       <section className="tp-well p-5">

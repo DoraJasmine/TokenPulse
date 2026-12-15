@@ -6,6 +6,7 @@ import {
   fetchUsageMeta,
   saveAppSettings,
   triggerUsageRefresh,
+  clearDeviceCaches,
   useLiveEvents,
   useTheme,
 } from "./lib/api";
@@ -183,7 +184,25 @@ export function App() {
     });
   }, []);
 
-  const effectiveRevision = `${revision}#p${pricingTick}`;
+  const [deviceRevision, setDeviceRevision] = useState(0);
+  useEffect(() => {
+    const invalidate = () => {
+      clearDeviceCaches();
+      setDeviceRevision((n) => n + 1);
+    };
+    const onSync = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (detail?.type === "sync-updated" && detail.data?.deviceStateChanged) invalidate();
+    };
+    window.addEventListener("dm:device-state", invalidate);
+    window.addEventListener("dm:sse", onSync);
+    return () => {
+      window.removeEventListener("dm:device-state", invalidate);
+      window.removeEventListener("dm:sse", onSync);
+    };
+  }, []);
+
+  const effectiveRevision = `${revision}#p${pricingTick}#d${deviceRevision}`;
   const deviceOptions = (meta?.devices ?? []).map(({ id, label }) => ({
     value: id,
     label: id === "local" ? t("device_local") : label,
@@ -192,12 +211,16 @@ export function App() {
   const visibleDevices = queryScope.devices.filter((id) =>
     deviceOptions.some((option) => option.value === id),
   );
-  const device = queryScope.devices.join(",") || (hasPeers ? "all" : undefined);
+  useEffect(() => {
+    if (meta?.devices && visibleDevices.length !== queryScope.devices.length) {
+      updateQueryScope({ devices: visibleDevices });
+    }
+  }, [meta, queryScope.devices, updateQueryScope]);
+  const device = (meta?.devices ? visibleDevices : queryScope.devices).join(",") || (hasPeers ? "all" : undefined);
   const devicePicker = hasPeers ? (
     <FilterDropdown
       allLabel={t("all_devices")}
       ariaLabel={t("filter_devices")}
-      triggerClassName="w-[168px]"
       value={visibleDevices}
       onChange={(nextDevices) => updateQueryScope({ devices: nextDevices })}
       options={deviceOptions}
@@ -597,7 +620,7 @@ export function App() {
         </div>
       ) : null}
 
-      <PageErrorBoundary resetKey={`${route.tab}:${route.sessionDetail?.sessionId ?? ""}`}>
+      <PageErrorBoundary key={route.tab === "settings" ? "settings" : deviceRevision} resetKey={`${route.tab}:${route.sessionDetail?.sessionId ?? ""}`}>
         <Suspense fallback={<div role="status" className="p-4 text-xs text-muted-foreground">加载中…</div>}>
           {route.tab === "overview" ? (
             <OverviewPage

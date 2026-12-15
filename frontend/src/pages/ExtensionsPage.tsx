@@ -205,6 +205,7 @@ const extensionsPageStore: {
 let extensionsPageMounted = 0;
 
 registerHiddenCachePruner(() => extensionsPageMounted > 0, () => {
+  extensionsPageStore.availableDevices = extensionsPageStore.availableDevices.filter((d) => d.id === "local");
   extensionsPageStore.devicesKey = null;
   extensionsPageStore.data = null;
   extensionsPageStore.peerManifests = null;
@@ -410,7 +411,7 @@ export function ExtensionsPage({
 
     Promise.all([
       fetchJson<{ devices?: ExtensionDeviceOption[] }>("/api/extensions/devices", { signal }).catch(() => null),
-      fetchJson<{ peers?: { device: string; enabled?: boolean }[] }>("/api/remote-node", { signal }).catch(
+      fetchJson<{ peers?: { device: string; enabled?: boolean; visible?: boolean }[] }>("/api/remote-node", { signal }).catch(
         () => null,
       ),
       fetchJson<SavedPeerManifests>("/api/sync/manifests", { signal }).catch(() => null),
@@ -431,7 +432,10 @@ export function ExtensionsPage({
           ];
           const seen = new Set<string>(["local"]);
           for (const p of remoteRes?.peers ?? []) {
-            if (p.enabled === false) continue;
+            if (p.visible === false) seen.add(p.device.trim().toLowerCase());
+          }
+          for (const p of remoteRes?.peers ?? []) {
+            if (p.enabled === false || p.visible === false) continue;
             const name = p.device?.trim();
             if (name && !seen.has(name.toLowerCase())) {
               seen.add(name.toLowerCase());
