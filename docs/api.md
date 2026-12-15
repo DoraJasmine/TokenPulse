@@ -71,8 +71,8 @@ TokenPulse 本地 HTTP 服务由 `crates/dm-server`（Axum）提供，默认监�
 | --- | --- |
 | `GET /api/quota` | 获取本机及对端（RemoteNode 实时与同步缓存）的 Kimi / Codex / Antigravity 官方额度窗口快照、设备列表、等效容量估算及自定义测算来源配置（支持 `tool`、`device`、`deviceScope`） |
 | `POST /api/quota/refresh` | 强制刷新本机及已配对 RemoteNode 对端的官方额度窗口 |
-| `GET /api/quota/consumption` | 查询指定时间窗与模型族的额度消耗明细 |
-| `GET /api/quota/samples` | 获取历史额度百分比采样点（支持 `device=local|all|<peer>`、`hours`、`changesOnly=1` 及分页） |
+| `GET /api/quota/consumption` | 查询指定时间窗与模型族的额度消耗明细。`device` 支持逗号分隔的用量设备 ID，省略或 `all` 表示全部可见设备。跨多次重置的累计百分比可超过 100% |
+| `GET /api/quota/samples` | 获取历史额度百分比采样点（默认本机，支持 `device=local`、`all`、对端名或逗号分隔设备 ID、`hours`、`changesOnly=1` 及分页） |
 | `GET /api/quota/capacity/history` | 分页获取历史等效容量测算批次 |
 | `POST /api/quota/capacity/calibration` | 手动校准控制：`action = "start" \| "end" \| "cancel"` |
 | `PUT /api/quota/estimation-sources` | 为指定 `accountKey` 保存自定义测算来源（`devices[]` 与 `tools[]`），持久化于 `app-settings.json` |
@@ -95,13 +95,14 @@ TokenPulse 本地 HTTP 服务由 `crates/dm-server`（Axum）提供，默认监�
 
 ### 6.2 RemoteNode 跨端直连、SSH 一键部署与自动摘要汇总
 
-本地管理与代理接口（监听在主回环端口）：
+本地管理与代理接口监听在主回环端口。`GET /api/settings` 的 `app.hiddenDevices` 保存隐藏设备的稳定标识。前端应从管理视图取 `device` 并调用单设备接口，避免用整表写入覆盖并发更改。隐藏设备不参与业务页汇总，直扫 WSL 副本也会被过滤。关闭连接不会移除已经缓存的用量摘要。
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/remote-node` | 返回本机 RemoteNode 状态、`localVersion`、`outdatedPeerCount` 及每台已配对设备的 `mode`（`direct`/`tunnel`）、隧道状态、`sshTarget`、`remoteVersion`、`updateAvailable` 与 `summary` 同步状态（Token 永不明文回传） |
+| `GET /api/remote-node` | 管理视图保留所有配置。`peers[]` 含 `enabled` 与 `visible`，`otherDevices[]` 含 `device`、`label`、`visible`。返回本机 RemoteNode 状态、`localVersion`、`outdatedPeerCount` 及每台已配对设备的 `mode`（`direct`/`tunnel`）、隧道状态、`sshTarget`、`remoteVersion`、`updateAvailable` 与 `summary` 同步状态（Token 永不明文回传） |
 | `POST /api/remote-node/config` | 启用/关闭或修改 RemoteNode 监听地址、端口与 `allowRemoteRead` |
 | `POST /api/remote-node/rotate-token` | 生成并持久化新的 256-bit 随机访问令牌（仅在本次响应中展示一次） |
+| `PATCH /api/remote-node/peer-state` | 通过 `device` 指定管理视图返回的设备，原子更新 `enabled`（仅已配置对端）或 `visible`。例如 `{"device":"ubuntu","visible":false}`。返回最新管理视图，缺少字段返回 400，未知设备返回 404。成功后刷新缓存，`sync-updated` 带 `deviceStateChanged: true` |
 | `PUT /api/remote-node/peers` | 保存本机配对的远端对端列表（`device`、`baseUrl`、令牌、`sshTunnel`、`sshTarget`，留空保留既有令牌；移除设备时自动清理其缓存摘要） |
 | `POST /api/remote-node/sync` | 立即拉取指定或全部已配对远程设备的 `/api/remote/summary` 与 `/api/remote/health` 并更新总览/洞察缓存 |
 | `POST /api/remote-node/provision` | 启动 SSH 一键免 `sudo` 远程部署或远端服务一键升级（`forceReinstall: true`），支持直连与内置 SSH 隧道模式 |
