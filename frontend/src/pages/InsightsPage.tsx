@@ -19,7 +19,11 @@ import {
   resolveActiveDevices,
   saveWorkspaceAliases,
 } from "../lib/api";
-import { fetchQuotaConsumption, type QuotaConsumptionItem } from "../lib/quota";
+import { RANGE_OPTIONS, SegmentedTabs } from "../components/SegmentedControl";
+import { FilterDropdown } from "../components/FilterDropdown";
+import { QuotaConsumptionSection } from "../components/quota/QuotaConsumptionSection";
+import { useQuotaConsumption } from "../hooks/useQuotaConsumption";
+import { CopyFilterButton } from "./CopyFilterButton";
 import {
   computeCacheHitRate,
   downloadCsv,
@@ -30,10 +34,6 @@ import {
   formatWorkspaceDevices,
   toolColor,
 } from "../lib/format";
-import { RANGE_OPTIONS, SegmentedTabs } from "../components/SegmentedControl";
-import { FilterDropdown } from "../components/FilterDropdown";
-import { InsightsQuotaSummary } from "./InsightsQuotaSummary";
-import { CopyFilterButton } from "./CopyFilterButton";
 import { Button } from "../components/Button";
 import { HoverCard } from "../components/HoverCard";
 import "./usageLayout.css";
@@ -93,15 +93,13 @@ const insightsPageStore: {
   main: QueryResult | null;
   heatmap: QueryResult | null;
   facets: { key: string; tools: ToolRow[]; workspaces: WorkspaceRow[]; models: ModelRow[] } | null;
-  quota: { key: string; items: QuotaConsumptionItem[] } | null;
-} = { main: null, heatmap: null, facets: null, quota: null };
+} = { main: null, heatmap: null, facets: null };
 let insightsPageMounted = 0;
 
 registerHiddenCachePruner(() => insightsPageMounted > 0, () => {
   insightsPageStore.main = null;
   insightsPageStore.heatmap = null;
   insightsPageStore.facets = null;
-  insightsPageStore.quota = null;
 });
 
 export function InsightsPage({
@@ -165,7 +163,6 @@ export function InsightsPage({
   const [error, setError] = useState<string | null>(null);
   const [syncingNow, setSyncingNow] = useState(false);
   const [manualSyncNonce, setManualSyncNonce] = useState(0);
-  const [quota, setQuota] = useState(insightsPageStore.quota);
 
   useEffect(() => {
     insightsPageMounted += 1;
@@ -281,7 +278,9 @@ export function InsightsPage({
         to: selectedBucket.to,
       };
     }
-    return selectedDay ? { ...mainFilter, day: selectedDay } : mainFilter;
+    return selectedDay
+      ? { ...mainFilter, range: "all", day: selectedDay, from: undefined, to: undefined }
+      : mainFilter;
   }, [mainFilter, selectedDay, selectedBucket]);
 
   const queryKey = JSON.stringify(mainFilter);
@@ -289,12 +288,18 @@ export function InsightsPage({
   const heatmapKey = JSON.stringify([effectiveTool, device, wsParam, modelParam]);
   const facetKey = JSON.stringify([range, customFrom, customTo, liveEnd, device]);
   const { range: quotaRange, day: quotaDay, from: quotaFrom, to: quotaTo } = tableFilter;
-  const quotaKey = JSON.stringify([quotaRange, quotaDay, quotaFrom, quotaTo, device]);
   const data = main?.key === queryKey ? main.data : null;
   const dayData = day?.key === tableKey ? day.data : null;
   const heatmapData = heatmap?.key === heatmapKey ? heatmap.data : null;
   const facets = facetResult?.key === facetKey ? facetResult : { tools: [], workspaces: [], models: [] };
-  const quotaConsumption = quota?.key === quotaKey ? quota.items : [];
+  const quotaConsumption = useQuotaConsumption({
+    device,
+    range: quotaRange,
+    day: quotaDay,
+    from: quotaFrom,
+    to: quotaTo,
+    revision: `${revision}:${manualSyncNonce}`,
+  });
   const [loading, setLoading] = useState(!data);
   const rangeSessions = data?.sessions;
   const sessionLabel = rangeSessions?.includesPeers || !multiDevice ? "会话" : "本机会话";
@@ -320,29 +325,6 @@ export function InsightsPage({
       });
     return () => controller.abort();
   }, [mainFilter, queryKey, revision, manualSyncNonce]);
-
-  // Account observations follow the device and time selection, including a chart drill-down.
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchQuotaConsumption(
-      { range: quotaRange, day: quotaDay, from: quotaFrom, to: quotaTo, device },
-      controller.signal,
-    )
-      .then((res) => {
-        if (!controller.signal.aborted) {
-          const next = res.items.filter(
-            (item) =>
-              item.status === "available" ||
-              item.status === "reset" ||
-              item.status === "insufficient",
-          );
-          insightsPageStore.quota = { key: quotaKey, items: next };
-          setQuota(insightsPageStore.quota);
-        }
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [quotaRange, quotaDay, quotaFrom, quotaTo, device, quotaKey, revision, manualSyncNonce]);
 
   const hasDrilldown = Boolean(selectedDay || selectedBucket);
 
@@ -820,6 +802,11 @@ export function InsightsPage({
             />
           </div>
         </div>
+        <QuotaConsumptionSection
+          items={quotaConsumption.items}
+          hiddenQuotaCards={quotaConsumption.hiddenQuotaCards}
+          onOpenQuota={onOpenQuota}
+        />
       </section>
 
       {sortedWorkspaces.length > 0 ? (
@@ -1111,8 +1098,6 @@ export function InsightsPage({
           </div>
         </section>
       ) : null}
-
-      <InsightsQuotaSummary quotaConsumption={quotaConsumption} onOpenQuota={onOpenQuota} />
 
       {selectedModel ? (
         <Suspense fallback={null}>

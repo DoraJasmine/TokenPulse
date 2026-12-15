@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { fetchQuotaConsumption, type QuotaConsumptionItem } from "../lib/quota";
-import { registerHiddenCachePruner } from "../lib/api";
+import { fetchSettings, registerHiddenCachePruner } from "../lib/api";
 
 export interface QuotaConsumptionParams {
   device?: string;
@@ -13,6 +13,8 @@ export interface QuotaConsumptionParams {
 
 const consumptionCache = new Map<string, QuotaConsumptionItem[]>();
 const MAX_CONSUMPTION_CACHE = 24;
+let cachedHiddenCards: string[] = [];
+let hiddenCardsRevision: string | null = null;
 let mountedCount = 0;
 
 registerHiddenCachePruner(
@@ -24,6 +26,7 @@ registerHiddenCachePruner(
 
 export function useQuotaConsumption(params: QuotaConsumptionParams): {
   items: QuotaConsumptionItem[];
+  hiddenQuotaCards: string[];
   loading: boolean;
 } {
   // Precedence: explicit `day` drill-down overrides custom `from`/`to` and parent `range`.
@@ -57,6 +60,7 @@ export function useQuotaConsumption(params: QuotaConsumptionParams): {
     key: queryKey,
     items: consumptionCache.get(queryKey) ?? [],
   }));
+  const [hiddenQuotaCards, setHiddenQuotaCards] = useState<string[]>(() => cachedHiddenCards);
   const [loading, setLoading] = useState<boolean>(() => !consumptionCache.has(queryKey));
 
   useEffect(() => {
@@ -65,6 +69,21 @@ export function useQuotaConsumption(params: QuotaConsumptionParams): {
       mountedCount = Math.max(0, mountedCount - 1);
     };
   }, []);
+
+  useEffect(() => {
+    const rev = params.revision ?? "";
+    if (hiddenCardsRevision === rev) return undefined;
+    const controller = new AbortController();
+    fetchSettings(controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        cachedHiddenCards = res.app?.hiddenQuotaCards ?? [];
+        hiddenCardsRevision = rev;
+        setHiddenQuotaCards(cachedHiddenCards);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [params.revision]);
 
   useEffect(() => {
     const cached = consumptionCache.get(queryKey);
@@ -103,6 +122,7 @@ export function useQuotaConsumption(params: QuotaConsumptionParams): {
 
   return {
     items: state.key === queryKey ? state.items : (consumptionCache.get(queryKey) ?? []),
+    hiddenQuotaCards,
     loading,
   };
 }

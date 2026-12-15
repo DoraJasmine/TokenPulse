@@ -38,6 +38,8 @@ import type { ReactNode } from "react";
 import type { SharedQueryScope } from "../lib/routing";
 import { RangePicker } from "../components/RangePicker";
 import { CopyFilterButton } from "./CopyFilterButton";
+import { QuotaConsumptionStrip } from "../components/quota/QuotaConsumptionStrip";
+import { useQuotaConsumption } from "../hooks/useQuotaConsumption";
 import "./usageLayout.css";
 
 const ModelDetailModal = lazy(() =>
@@ -108,6 +110,7 @@ export function OverviewPage({
   linkCopied,
   onInspectRequests,
   onOpenInsightsDay,
+  onOpenQuota,
 }: OverviewPageProps) {
   const range = queryScope.range;
   const toolsSel = queryScope.tools;
@@ -147,6 +150,13 @@ export function OverviewPage({
   const customFrom = range === "custom" ? queryScope.customFrom ?? undefined : undefined;
   const customTo =
     range === "custom" && !queryScope.liveEnd ? queryScope.customTo ?? undefined : undefined;
+  const quotaConsumption = useQuotaConsumption({
+    device,
+    range,
+    from: customFrom,
+    to: customTo,
+    revision,
+  });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -389,6 +399,12 @@ export function OverviewPage({
         currency={currency}
         fxRate={fxRate}
         loading={loading && !data}
+      />
+
+      <QuotaConsumptionStrip
+        items={quotaConsumption.items}
+        hiddenQuotaCards={quotaConsumption.hiddenQuotaCards}
+        onOpenQuota={onOpenQuota}
       />
 
       <div className="flex items-center justify-between gap-2">
