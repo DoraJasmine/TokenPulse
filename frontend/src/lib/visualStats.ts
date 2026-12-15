@@ -535,7 +535,7 @@ export function collectResetsAhead(
       const usedPercent = Math.max(0, Math.min(100, win.usedPercent));
       const remainingPercent = Math.max(0, 100 - usedPercent);
       const level: "ok" | "warn" | "bad" =
-        usedPercent >= 90 ? "bad" : usedPercent >= 65 ? "warn" : "ok";
+        usedPercent >= 90 ? "bad" : usedPercent >= 70 ? "warn" : "ok";
 
       raw.push({
         id: `${cardId}::${win.kind}::${win.label}::${resetAtMs}`,

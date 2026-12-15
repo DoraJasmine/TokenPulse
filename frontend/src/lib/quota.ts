@@ -109,6 +109,8 @@ export interface QuotaConsumptionItem {
   resetCount: number;
   crossedReset: boolean;
   sampleCount: number;
+  inRangeSampleCount?: number;
+  hasOfflineGap?: boolean;
   sampleCoverage: "full" | "partial" | "none";
   usageTokens: number | null;
   usageCostCny: number | null;
