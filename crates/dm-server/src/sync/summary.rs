@@ -1622,6 +1622,8 @@ struct QuotaSnapshot {
     available: bool,
     fetched_at: Option<String>,
     account_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan_type: Option<String>,
     windows: Vec<QuotaWindow>,
 }
 
@@ -1647,12 +1649,17 @@ struct QuotaSample {
     resets_at: Option<String>,
     used_percent: f64,
     source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capture_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity_kind: Option<String>,
 }
 
 impl QuotaSnapshot {
     fn valid(&self) -> bool {
         optional_text(self.fetched_at.as_deref(), 40)
             && optional_text(self.account_key.as_deref(), 120)
+            && optional_text(self.plan_type.as_deref(), 64)
             && self.windows.len() <= 64
             && self.windows.iter().all(|window| {
                 valid_text(&window.kind, 64)
@@ -1678,6 +1685,8 @@ impl QuotaSample {
             && optional_text(self.quota_provider.as_deref(), 64)
             && optional_text(self.account_key.as_deref(), 120)
             && optional_text(self.source.as_deref(), 64)
+            && optional_text(self.capture_source.as_deref(), 64)
+            && optional_text(self.identity_kind.as_deref(), 64)
             && optional_text(self.resets_at.as_deref(), 40)
             && valid_text(&self.window, 64)
             && valid_text(&self.sampled_at, 40)
@@ -1697,19 +1706,42 @@ impl Summary {
                 Tool::Antigravity,
             ),
         ] {
-            if file == crate::quota::antigravity::AGY_CLI_CACHE_FILE
-                && (self.quotas.iter().any(|q| q.tool == "antigravity")
+            let mut quota = if file == crate::quota::antigravity::AGY_CLI_CACHE_FILE {
+                if self.quotas.iter().any(|q| q.tool == "antigravity")
                     || !crate::app_settings::AppSettings::load_from_dir(data_dir)
-                        .is_ok_and(|app| app.enable_agy_cli_quota))
-            {
-                continue;
-            }
-            let Ok(file) = File::open(data_dir.join(file)) else {
-                continue;
-            };
-            let Ok(mut quota) = serde_json::from_reader::<_, QuotaSnapshot>(file.take(64 * 1024))
-            else {
-                continue;
+                        .is_ok_and(|app| app.enable_agy_cli_quota)
+                {
+                    continue;
+                }
+                let Some(cli_q) = crate::quota::antigravity::cached_cli(data_dir) else {
+                    continue;
+                };
+                QuotaSnapshot {
+                    source: cli_q.source,
+                    available: cli_q.available,
+                    fetched_at: cli_q.fetched_at,
+                    account_key: Some(cli_q.account_key),
+                    plan_type: cli_q.plan_type,
+                    windows: cli_q
+                        .windows
+                        .into_iter()
+                        .map(|w| QuotaWindow {
+                            kind: w.kind,
+                            label: w.label,
+                            used_percent: w.used_percent,
+                            resets_at: w.resets_at,
+                        })
+                        .collect(),
+                }
+            } else {
+                let Ok(file) = File::open(data_dir.join(file)) else {
+                    continue;
+                };
+                let Ok(quota) = serde_json::from_reader::<_, QuotaSnapshot>(file.take(64 * 1024))
+                else {
+                    continue;
+                };
+                quota
             };
             if !quota.available
                 || (tool == Tool::Antigravity
@@ -1726,6 +1758,7 @@ impl Summary {
             };
             quota.account_key = Some(account);
             quota.fetched_at = safe_time(quota.fetched_at.as_deref());
+            quota.plan_type = safe_plan_type(quota.plan_type.as_deref());
             quota.windows.retain_mut(|window| {
                 let Some(label) = window_label(&window.kind) else {
                     return false;
@@ -1783,6 +1816,11 @@ impl Summary {
             if sampled_at.timestamp_millis() < cutoff
                 || window_label(&sample.window).is_none()
                 || !(0.0..=100.0).contains(&sample.used_percent)
+            {
+                continue;
+            }
+            if provider == "antigravity"
+                && !crate::quota::antigravity::trusted_cache(sample.capture_source.as_deref())
             {
                 continue;
             }
@@ -1854,7 +1892,7 @@ impl Summary {
                 available: true,
                 reason: None,
                 source: Some("sync-peer".to_owned()),
-                plan_type: None,
+                plan_type: safe_plan_type(entry.snapshot.plan_type.as_deref()),
                 credits_balance: None,
                 account_key,
                 fetched_at: entry.snapshot.fetched_at.clone(),
@@ -1879,7 +1917,7 @@ impl Summary {
                     available: true,
                     reason: None,
                     source: Some("sync-peer".to_owned()),
-                    plan_type: None,
+                    plan_type: safe_plan_type(codex.plan_type.as_deref()),
                     credits_balance: None,
                     account_key,
                     fetched_at: codex.fetched_at.clone(),
@@ -1921,6 +1959,8 @@ impl Summary {
                         .unwrap_or_else(|| format!("{provider}:default")),
                     source: s.source.clone().unwrap_or_else(|| "sync-peer".to_owned()),
                     device: Some(self.device.clone()),
+                    capture_source: s.capture_source.clone(),
+                    identity_kind: s.identity_kind.clone(),
                 })
             })
             .collect()
@@ -1978,10 +2018,23 @@ fn safe_account(provider: &str, key: &str) -> Option<String> {
         .then(|| key.to_owned())
 }
 
+fn safe_plan_type(value: Option<&str>) -> Option<String> {
+    let trimmed = value?.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    trimmed
+        .chars()
+        .all(|c| c.is_alphanumeric() || " ·-+()._".contains(c))
+        .then(|| trimmed.to_owned())
+}
+
 fn window_label(kind: &str) -> Option<&'static str> {
     match kind {
         "session" => Some("5-hour"),
         "weekly" => Some("Weekly"),
+        "bucket:3p-5h" | "bucket:3p_5h" => Some("Claude · 5 小时"),
+        "bucket:3p-weekly" | "bucket:3p_weekly" => Some("Claude · 每周"),
         _ => None,
     }
 }
@@ -1999,6 +2052,53 @@ mod tests {
             None
         );
         assert_eq!(safe_account("antigravity", "antigravity:cli"), None);
+    }
+
+    #[test]
+    fn sync_preserves_plan_type_and_3p_windows() {
+        assert_eq!(window_label("bucket:3p-5h"), Some("Claude · 5 小时"));
+        assert_eq!(window_label("bucket:3p-weekly"), Some("Claude · 每周"));
+        assert_eq!(
+            safe_plan_type(Some(" Google AI Ultra 5x ")).as_deref(),
+            Some("Google AI Ultra 5x")
+        );
+        assert_eq!(safe_plan_type(Some("<script>")), None);
+
+        let mut summary = Summary {
+            device: "wsl".into(),
+            ..Summary::default()
+        };
+        summary.quotas.push(QuotaEntry {
+            tool: "antigravity".into(),
+            account_key: Some("antigravity:2b4f892c984933f1".into()),
+            label: Some("Antigravity".into()),
+            snapshot: QuotaSnapshot {
+                source: Some("agy-cli".into()),
+                available: true,
+                fetched_at: Some("2026-12-15T10:00:00Z".into()),
+                account_key: Some("antigravity:2b4f892c984933f1".into()),
+                plan_type: Some("Google AI Ultra 5x".into()),
+                windows: vec![
+                    QuotaWindow {
+                        kind: "session".into(),
+                        label: "5-hour".into(),
+                        used_percent: 20.0,
+                        resets_at: None,
+                    },
+                    QuotaWindow {
+                        kind: "bucket:3p-5h".into(),
+                        label: "Claude · 5 小时".into(),
+                        used_percent: 0.0,
+                        resets_at: None,
+                    },
+                ],
+            },
+        });
+        let restored = summary.peer_provider_quotas();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].plan_type.as_deref(), Some("Google AI Ultra 5x"));
+        assert_eq!(restored[0].windows.len(), 2);
+        assert_eq!(restored[0].windows[1].kind, "bucket:3p-5h");
     }
 
     #[test]

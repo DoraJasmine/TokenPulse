@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use dm_core::{PriceSettings, Pricer, Record, RecordMetadata, Tokens, Tool};
 use serde::{Deserialize, Serialize};
 
-pub const ALGORITHM_VERSION: u32 = 10;
+pub const ALGORITHM_VERSION: u32 = 11;
 pub const CACHE_TARGETS: [f64; 4] = [0.85, 0.90, 0.95, 0.98];
 const DAY_MS: f64 = 86_400_000.0;
 
@@ -29,6 +29,10 @@ pub struct QuotaSample {
     pub source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_kind: Option<String>,
 }
 
 fn default_account_key() -> String {
@@ -172,6 +176,8 @@ pub struct QuotaConsumptionItem {
     pub reset_count: u32,
     pub crossed_reset: bool,
     pub sample_count: usize,
+    pub in_range_sample_count: usize,
+    pub has_offline_gap: bool,
     pub sample_coverage: &'static str,
     pub usage_tokens: Option<i64>,
     pub usage_cost_cny: Option<f64>,
@@ -181,22 +187,13 @@ pub struct QuotaConsumptionItem {
     pub plan_type: Option<String>,
 }
 
-/// Match sample/history `account_key` against a query `account_key`, seamlessly preserving
-/// legacy pre-identity keys (`antigravity:default`, `kimi:default:<root_hash>`) so historical
-/// curves and calibration intervals remain intact after upgrading to cross-device account IDs.
+/// Antigravity defaults require per-device context and are resolved before estimation.
 #[must_use]
 pub(crate) fn account_key_matches(provider: &str, sample_key: &str, query_key: &str) -> bool {
     if sample_key == query_key {
         return true;
     }
     if provider == "openai" && (sample_key == "openai:default" || query_key == "openai:default") {
-        return true;
-    }
-    if provider == "antigravity"
-        && !sample_key.starts_with("antigravity:cli")
-        && !query_key.starts_with("antigravity:cli")
-        && (sample_key == "antigravity:default" || query_key == "antigravity:default")
-    {
         return true;
     }
     if provider == "kimi" && (sample_key == "kimi:default" || query_key == "kimi:default") {
@@ -225,14 +222,14 @@ fn collect_window_observations<'a>(
     let in_range: Vec<(i64, &QuotaSample)> = series
         .iter()
         .copied()
-        .filter(|(t, _)| *t >= query.from_ms && *t < query.to_ms)
+        .filter(|(t, _)| *t >= query.from_ms && *t <= query.to_ms)
         .collect();
     let before = series
         .iter()
         .rev()
         .copied()
         .find(|(t, _)| *t < query.from_ms);
-    let after = series.iter().copied().find(|(t, _)| *t >= query.to_ms);
+    let after = series.iter().copied().find(|(t, _)| *t > query.to_ms);
 
     let mut obs: Vec<(i64, &QuotaSample)> = Vec::new();
     let needs_start_anchor = in_range.first().is_none_or(|(t, _)| *t > query.from_ms);
@@ -248,7 +245,7 @@ fn collect_window_observations<'a>(
         }
     }
     obs.extend(in_range.iter().copied());
-    if let Some(next) = after {
+    if let Some(next) = after.filter(|_| obs.last().is_some_and(|(t, _)| *t < query.to_ms)) {
         let chain_matches = obs
             .last()
             .is_some_and(|(_, prev)| same_reset_chain(prev, next.1));
@@ -282,6 +279,12 @@ fn empty_consumption_item(
         reset_count: 0,
         crossed_reset: false,
         sample_count: usize::from(only.is_some()),
+        in_range_sample_count: usize::from(
+            only.is_some_and(|s| {
+                (query.from_ms..=query.to_ms).contains(&parse_iso_ms(&s.sampled_at))
+            }),
+        ),
+        has_offline_gap: false,
         sample_coverage,
         usage_tokens: usage.0,
         usage_cost_cny: usage.1,
@@ -302,7 +305,7 @@ pub fn compute_quota_consumption(
         let mut cost = 0.0;
         for entry in records {
             if entry.time >= query.from_ms
-                && entry.time < query.to_ms
+                && entry.time <= query.to_ms
                 && belongs_to_provider(entry, query.provider)
             {
                 tok += entry.total_tokens();
@@ -350,6 +353,43 @@ pub fn compute_quota_consumption(
     delta += (seg_end_used - seg_start_used).max(0.0);
 
     let crossed_reset = reset_count > 0;
+    let has_offline_gap = detect_offline_gap(query, &obs, max_gap_ms);
+    let partial = crossed_reset || has_offline_gap;
+
+    QuotaConsumptionItem {
+        provider: query.provider.to_owned(),
+        tool: query.tool.to_owned(),
+        label: query.label.to_owned(),
+        account_key: query.account_key.to_owned(),
+        window: query.window.to_owned(),
+        status: if crossed_reset { "reset" } else { "available" },
+        attribution_status: usage.2,
+        delta_percent: Some((delta * 100.0).round() / 100.0),
+        start_used_percent: obs.first().map(|(_, s)| s.used_percent),
+        end_used_percent: obs.last().map(|(_, s)| s.used_percent),
+        observed_start: obs.first().map(|(_, s)| s.sampled_at.clone()),
+        observed_end: obs.last().map(|(_, s)| s.sampled_at.clone()),
+        reset_count,
+        crossed_reset,
+        sample_count: obs.len(),
+        in_range_sample_count: obs
+            .iter()
+            .filter(|(t, _)| (query.from_ms..=query.to_ms).contains(t))
+            .count(),
+        has_offline_gap,
+        sample_coverage: if partial { "partial" } else { "full" },
+        usage_tokens: usage.0,
+        usage_cost_cny: usage.1,
+        devices: Vec::new(),
+        plan_type: None,
+    }
+}
+
+fn detect_offline_gap(
+    query: &QuotaConsumptionQuery<'_>,
+    obs: &[(i64, &QuotaSample)],
+    max_gap_ms: i64,
+) -> bool {
     let now_ms = chrono::Utc::now().timestamp_millis();
     // Clamp upper bound to `now` when the selected range extends into the future (e.g. "today" ending at 24:00),
     // while preserving historical ranges whose `to_ms` is already in the past.
@@ -373,34 +413,10 @@ pub fn compute_quota_consumption(
     } else {
         2 * 3_600_000
     };
-    let has_offline_gap = max_gap_ms > gap_threshold_ms
+    max_gap_ms > gap_threshold_ms
         || leading_gap_ms > gap_threshold_ms
         || trailing_gap_ms > gap_threshold_ms
-        || (span_ms > 3_600_000 && covered_ms * 2 < span_ms);
-    let partial = crossed_reset || has_offline_gap;
-
-    QuotaConsumptionItem {
-        provider: query.provider.to_owned(),
-        tool: query.tool.to_owned(),
-        label: query.label.to_owned(),
-        account_key: query.account_key.to_owned(),
-        window: query.window.to_owned(),
-        status: if crossed_reset { "reset" } else { "available" },
-        attribution_status: usage.2,
-        delta_percent: Some((delta * 100.0).round() / 100.0),
-        start_used_percent: obs.first().map(|(_, s)| s.used_percent),
-        end_used_percent: obs.last().map(|(_, s)| s.used_percent),
-        observed_start: obs.first().map(|(_, s)| s.sampled_at.clone()),
-        observed_end: obs.last().map(|(_, s)| s.sampled_at.clone()),
-        reset_count,
-        crossed_reset,
-        sample_count: obs.len(),
-        sample_coverage: if partial { "partial" } else { "full" },
-        usage_tokens: usage.0,
-        usage_cost_cny: usage.1,
-        devices: Vec::new(),
-        plan_type: None,
-    }
+        || (span_ms > 3_600_000 && covered_ms.saturating_mul(2) < span_ms)
 }
 
 fn is_weekly_window(window: &str) -> bool {
@@ -1158,6 +1174,8 @@ mod tests {
             account_key: "openai:default".into(),
             source: "auto".into(),
             device: None,
+            capture_source: None,
+            identity_kind: None,
         }
     }
 
@@ -1346,6 +1364,8 @@ mod tests {
                 sampled_at: "2026-06-01T10:00:00Z".into(),
                 source: "api".into(),
                 device: None,
+                capture_source: None,
+                identity_kind: None,
             },
             QuotaSample {
                 provider: "kimi".into(),
@@ -1356,6 +1376,8 @@ mod tests {
                 sampled_at: "2026-06-01T11:00:00Z".into(),
                 source: "api".into(),
                 device: None,
+                capture_source: None,
+                identity_kind: None,
             },
         ];
         let records = vec![
@@ -1428,6 +1450,8 @@ mod tests {
                 account_key: "antigravity:default".into(),
                 source: "auto".into(),
                 device: Some("local".into()),
+                capture_source: None,
+                identity_kind: None,
             },
             QuotaSample {
                 provider: "antigravity".into(),
@@ -1438,6 +1462,8 @@ mod tests {
                 account_key: "antigravity:default".into(),
                 source: "auto".into(),
                 device: Some("local".into()),
+                capture_source: None,
+                identity_kind: None,
             },
             QuotaSample {
                 provider: "antigravity".into(),
@@ -1448,6 +1474,8 @@ mod tests {
                 account_key: "antigravity:default".into(),
                 source: "auto".into(),
                 device: Some("local".into()),
+                capture_source: None,
+                identity_kind: None,
             },
             QuotaSample {
                 provider: "antigravity".into(),
@@ -1458,6 +1486,8 @@ mod tests {
                 account_key: "antigravity:default".into(),
                 source: "auto".into(),
                 device: Some("local".into()),
+                capture_source: None,
+                identity_kind: None,
             },
             QuotaSample {
                 provider: "antigravity".into(),
@@ -1468,6 +1498,8 @@ mod tests {
                 account_key: "antigravity:default".into(),
                 source: "auto".into(),
                 device: Some("local".into()),
+                capture_source: None,
+                identity_kind: None,
             },
             QuotaSample {
                 provider: "antigravity".into(),
@@ -1478,6 +1510,8 @@ mod tests {
                 account_key: "antigravity:default".into(),
                 source: "auto".into(),
                 device: Some("local".into()),
+                capture_source: None,
+                identity_kind: None,
             },
             QuotaSample {
                 provider: "antigravity".into(),
@@ -1488,6 +1522,8 @@ mod tests {
                 account_key: "antigravity:default".into(),
                 source: "auto".into(),
                 device: Some("local".into()),
+                capture_source: None,
+                identity_kind: None,
             },
         ];
         let res = compute_quota_consumption(
@@ -1519,6 +1555,8 @@ mod tests {
                 account_key: "kimi:default".into(),
                 source: "auto".into(),
                 device: Some("local".into()),
+                capture_source: None,
+                identity_kind: None,
             },
             QuotaSample {
                 provider: "kimi".into(),
@@ -1529,6 +1567,8 @@ mod tests {
                 account_key: "kimi:default".into(),
                 source: "auto".into(),
                 device: Some("local".into()),
+                capture_source: None,
+                identity_kind: None,
             },
         ];
         let offline = compute_quota_consumption(
@@ -1562,6 +1602,8 @@ mod tests {
             account_key: "antigravity:2b4f892c984933f1".into(),
             source: "hub".into(),
             device: Some("local".into()),
+            capture_source: None,
+            identity_kind: None,
         };
         let samples = vec![
             mk("2026-12-14T00:05:00Z", 29.0),
@@ -1591,5 +1633,48 @@ mod tests {
         assert_eq!(res.reset_count, 0);
         // Exact net delta = 44.3 - 29.0 = 15.3% (NOT inflated 16.9% from summing positive jitters)
         assert_eq!(res.delta_percent, Some(15.3));
+    }
+
+    #[test]
+    fn quota_consumption_separates_crossed_reset_from_offline_gap_and_counts_in_range() {
+        let mk = |at: &str, used: f64, reset: &str| QuotaSample {
+            provider: "openai".into(),
+            window: "session".into(),
+            sampled_at: at.into(),
+            used_percent: used,
+            resets_at: Some(reset.into()),
+            account_key: "openai:acct1".into(),
+            source: "auto".into(),
+            device: Some("local".into()),
+            capture_source: Some("wham".into()),
+            identity_kind: Some("verified-account".into()),
+        };
+        let samples = vec![
+            // Leading anchor before from_ms
+            mk("2026-12-14T00:30:00Z", 10.0, "2026-12-14T02:00:00Z"),
+            // Continuous dense samples across a reset boundary (no offline gap!)
+            mk("2026-12-14T01:30:00Z", 40.0, "2026-12-14T02:00:00Z"),
+            mk("2026-12-14T02:30:00Z", 20.0, "2026-12-14T07:00:00Z"),
+            mk("2026-12-14T03:30:00Z", 35.0, "2026-12-14T07:00:00Z"),
+        ];
+        let res = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: "openai",
+                tool: "codex",
+                label: "Codex",
+                account_key: "openai:acct1",
+                window: "session",
+                from_ms: parse_iso_ms("2026-12-14T01:00:00Z"),
+                to_ms: parse_iso_ms("2026-12-14T04:00:00Z"),
+                attribution_supported: false,
+            },
+            &samples,
+            &[],
+        );
+        assert!(res.crossed_reset);
+        assert!(!res.has_offline_gap);
+        assert_eq!(res.sample_count, 4);
+        assert_eq!(res.in_range_sample_count, 3);
+        assert_eq!(res.delta_percent, Some(65.0));
     }
 }

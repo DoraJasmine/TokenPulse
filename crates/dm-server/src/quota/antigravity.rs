@@ -1,3 +1,7 @@
+mod acp;
+mod identity;
+
+use identity::Context;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -5,7 +9,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Utc;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex as AsyncMutex;
@@ -121,7 +125,7 @@ fn push_daemon_folders(folders: &mut BTreeSet<PathBuf>, root: &Path) {
     }
 }
 
-fn running_in_wsl() -> bool {
+pub(super) fn running_in_wsl() -> bool {
     static WSL: OnceLock<bool> = OnceLock::new();
     *WSL.get_or_init(|| {
         cfg!(target_os = "linux")
@@ -139,19 +143,20 @@ fn host_language_server(wsl: bool, name: &str, is_cli: bool, has_host: bool) -> 
 
 pub(crate) fn trusted_cache(source: Option<&str>) -> bool {
     // Older WSL snapshots do not distinguish a forwarded IDE.
-    source != Some("hub-rpc") || !running_in_wsl()
+    trusted_source(source, running_in_wsl())
+}
+
+fn trusted_source(source: Option<&str>, wsl: bool) -> bool {
+    !wsl || matches!(source, Some("cli-hub-rpc" | "wsl-ide-hub-rpc" | "agy-cli"))
 }
 
 // The usage command may not report the signed-in email. A device-scoped
 // pseudonym prevents unrelated CLI logins from sharing estimator samples.
 fn cli_key(data_dir: &Path) -> String {
-    crate::sync::device_id(data_dir).map_or_else(
-        |_| AGY_CLI_ACCOUNT_KEY.to_owned(),
-        |id| {
-            let hash = hex::encode(Sha256::digest(format!("agy-cli:{id}")));
-            format!("{AGY_CLI_ACCOUNT_KEY}:{hash:.16}")
-        },
-    )
+    let id = crate::sync::device_id(data_dir)
+        .unwrap_or_else(|_| data_dir.to_string_lossy().into_owned());
+    let hash = hex::encode(Sha256::digest(format!("agy-cli:{id}")));
+    format!("{AGY_CLI_ACCOUNT_KEY}:{hash:.16}")
 }
 
 fn daemon_folders(roots: &[PathBuf]) -> BTreeSet<PathBuf> {
@@ -291,8 +296,9 @@ async fn local_call(
         .ok()
 }
 
-fn agy_cli_gate() -> &'static AsyncMutex<Option<Instant>> {
-    static GATE: OnceLock<AsyncMutex<Option<Instant>>> = OnceLock::new();
+type CliGate = AsyncMutex<Option<(String, Instant)>>;
+fn agy_cli_gate() -> &'static CliGate {
+    static GATE: OnceLock<CliGate> = OnceLock::new();
     GATE.get_or_init(|| AsyncMutex::new(None))
 }
 
@@ -340,12 +346,7 @@ async fn probe_single_hub(client: &reqwest::Client, hub: &HubCandidate) -> Optio
                 .as_ref()
                 .and_then(|value| value.pointer("/userStatus/email"))
                 .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty())
-                .map(|email| {
-                    let digest = hex::encode(Sha256::digest(email.as_bytes()));
-                    format!("antigravity:{}", &digest[..16])
-                });
+                .and_then(identity::account_key);
             return Some(HubProbeResult {
                 windows,
                 plan,
@@ -450,12 +451,34 @@ fn build_provider_from_probe(
     (quota, cache_file)
 }
 
-fn read_recent_agy_cli_cache(cache_path: &Path) -> Option<ProviderQuota> {
-    let text = fs::read_to_string(cache_path).ok()?;
-    let mut quota: ProviderQuota = serde_json::from_str(&text).ok()?;
-    if !quota.available || quota.windows.is_empty() {
+#[derive(Serialize, Deserialize)]
+struct CliSnapshot {
+    #[serde(flatten)]
+    quota: ProviderQuota,
+    #[serde(rename = "probeFingerprint")]
+    fingerprint: String,
+}
+
+pub(crate) fn cached_cli(data: &Path) -> Option<ProviderQuota> {
+    let ctx = Context::current(data)?;
+    read_recent_agy_cli_cache(data, &ctx)
+}
+
+fn read_recent_agy_cli_cache(data: &Path, ctx: &Context) -> Option<ProviderQuota> {
+    let text = fs::read_to_string(data.join(AGY_CLI_CACHE_FILE)).ok()?;
+    let snapshot: CliSnapshot = serde_json::from_str(&text).ok()?;
+    let mut quota = snapshot.quota;
+    if !ctx.can_read_usage
+        || snapshot.fingerprint != ctx.fingerprint
+        || quota.account_key != ctx.account
+        || quota.source.as_deref() != Some("agy-cli")
+        || quota.provider != "antigravity"
+        || !quota.available
+        || quota.windows.is_empty()
+    {
         return None;
     }
+    quota.plan_type = acp::cached(data, ctx);
     let is_fresh = quota
         .fetched_at
         .as_deref()
@@ -478,8 +501,8 @@ fn agy_binary_candidates() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         vec![
-            PathBuf::from("agy.cmd"),
             PathBuf::from("agy.exe"),
+            PathBuf::from("agy.cmd"),
             PathBuf::from("agy"),
         ]
     }
@@ -500,19 +523,10 @@ fn agy_binary_candidates() -> Vec<PathBuf> {
     }
 }
 
-async fn run_agy_usage_command() -> Option<String> {
+async fn run_agy_usage_command(ctx: &Context) -> Option<String> {
     for bin in agy_binary_candidates() {
-        let mut cmd = tokio::process::Command::new(&bin);
-        cmd.args(["usage", "--json"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        let mut cmd = acp::command(&bin, ctx);
+        cmd.args(["usage", "--json"]);
         let Ok(output_result) = tokio::time::timeout(AGY_CLI_TIMEOUT, cmd.output()).await else {
             return None;
         };
@@ -545,43 +559,66 @@ fn parse_agy_cli_usage_json(stdout: &str) -> Vec<QuotaWindow> {
 }
 
 async fn fetch_via_agy_cli(data_dir: &Path, force: bool) -> Option<ProviderQuota> {
-    let cache_path = data_dir.join(AGY_CLI_CACHE_FILE);
     let mut gate = agy_cli_gate().lock().await;
+    let ctx = Context::current(data_dir)?;
+    if !ctx.can_read_usage {
+        return None;
+    }
     let min_interval = if force {
         AGY_CLI_FORCE_COOLDOWN
     } else {
         AGY_CLI_COOLDOWN
     };
-    if gate.is_some_and(|last| last.elapsed() < min_interval) {
-        return read_recent_agy_cli_cache(&cache_path);
+    if gate
+        .as_ref()
+        .is_some_and(|(key, last)| *key == ctx.fingerprint && last.elapsed() < min_interval)
+    {
+        return read_recent_agy_cli_cache(data_dir, &ctx);
     }
-    *gate = Some(Instant::now());
-    let stdout = run_agy_usage_command().await;
-    drop(gate);
-
-    if let Some(raw) = stdout {
-        let windows = parse_agy_cli_usage_json(&raw);
-        if !windows.is_empty() {
-            let quota = ProviderQuota {
-                provider: "antigravity".to_owned(),
-                tool: "antigravity".to_owned(),
-                label: "Antigravity (agy CLI)".to_owned(),
-                available: true,
-                reason: None,
-                source: Some("agy-cli".to_owned()),
-                plan_type: None,
-                credits_balance: None,
-                account_key: cli_key(data_dir),
-                fetched_at: Some(Utc::now().to_rfc3339()),
-                windows,
-                device: "local".to_owned(),
-                device_label: "本机".to_owned(),
-            };
-            write_cached_provider(&cache_path, &quota);
-            return Some(quota);
+    *gate = Some((ctx.fingerprint.clone(), Instant::now()));
+    let raw = run_agy_usage_command(&ctx).await;
+    if Context::current(data_dir).as_ref() != Some(&ctx) {
+        return None;
+    }
+    let windows = raw
+        .as_deref()
+        .map(parse_agy_cli_usage_json)
+        .unwrap_or_default();
+    let mut quota = if windows.is_empty() {
+        let mut stale = read_recent_agy_cli_cache(data_dir, &ctx)?;
+        stale.reason = Some("stale".into());
+        stale
+    } else {
+        ProviderQuota {
+            provider: "antigravity".to_owned(),
+            tool: "antigravity".to_owned(),
+            label: "Antigravity (agy CLI)".to_owned(),
+            available: true,
+            reason: None,
+            source: Some("agy-cli".to_owned()),
+            plan_type: None,
+            credits_balance: None,
+            account_key: ctx.account.clone(),
+            fetched_at: Some(Utc::now().to_rfc3339()),
+            windows,
+            device: "local".to_owned(),
+            device_label: "本机".to_owned(),
         }
+    };
+    quota.plan_type = acp::membership(data_dir, &ctx, force).await;
+    if Context::current(data_dir).as_ref() != Some(&ctx) {
+        return None;
     }
-    read_cached_provider(&cache_path, &cli_key(data_dir))
+    if quota.reason.is_none() {
+        super::write_cache(
+            &data_dir.join(AGY_CLI_CACHE_FILE),
+            &CliSnapshot {
+                quota: quota.clone(),
+                fingerprint: ctx.fingerprint,
+            },
+        );
+    }
+    Some(quota)
 }
 
 pub(super) async fn fetch_all(
@@ -667,41 +704,57 @@ pub(super) async fn fetch_all(
 }
 
 fn extract_antigravity_plan(status: &Value) -> Option<String> {
-    let tier_id = status
-        .pointer("/userStatus/userTier/id")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    let name = status
-        .pointer("/userStatus/userTier/name")
-        .or_else(|| status.pointer("/userStatus/planStatus/planInfo/planName"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+    normalize_tier(
+        &status["userStatus"]["userTier"],
+        status
+            .pointer("/userStatus/planStatus/planInfo/planName")
+            .and_then(Value::as_str),
+    )
+}
 
-    let lower_name = name.as_deref().unwrap_or_default().to_ascii_lowercase();
+fn normalize_tier(tier: &Value, fallback: Option<&str>) -> Option<String> {
+    let tier_id = tier["id"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let name = tier["name"]
+        .as_str()
+        .or(fallback)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if tier_id == "g1-ultra-lite-tier"
         || tier_id.contains("ultra-lite")
         || tier_id.contains("ultra_lite")
         || tier_id.contains("ultra-5x")
         || tier_id.contains("ultra_5x")
     {
-        return Some(if lower_name.contains("5x") {
-            name.unwrap_or_else(|| "Google AI Ultra 5x".to_owned())
-        } else {
-            "Google AI Ultra 5x".to_owned()
-        });
+        return Some("Google AI Ultra 5x".to_owned());
     }
     if tier_id == "g1-ultra-tier" || tier_id.contains("ultra-20x") || tier_id.contains("ultra_20x")
     {
-        return Some(if lower_name.contains("20x") || lower_name.contains("5x") {
-            name.unwrap_or_else(|| "Google AI Ultra 20x".to_owned())
-        } else {
-            "Google AI Ultra 20x".to_owned()
-        });
+        return Some("Google AI Ultra 20x".to_owned());
     }
-    name
+    let description = tier["description"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if name.is_some_and(|s| s.eq_ignore_ascii_case("Google AI Ultra")) {
+        for multiplier in ["20x", "5x"] {
+            if description.contains(multiplier) {
+                return Some(format!("Google AI Ultra {multiplier}"));
+            }
+        }
+    }
+    if tier_id == "g1-pro-tier" && !name.is_some_and(|n| n.starts_with("Google AI Pro")) {
+        return Some("Google AI Pro".to_owned());
+    }
+    name.filter(|n| {
+        n.len() <= 64
+            && n.chars()
+                .all(|c| c.is_alphanumeric() || " ·-+()._".contains(c))
+    })
+    .map(str::to_owned)
 }
 
 fn classify_bucket(bucket: &Value, group_name: &str) -> (String, String) {

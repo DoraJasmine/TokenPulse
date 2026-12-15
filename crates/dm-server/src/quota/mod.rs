@@ -304,19 +304,32 @@ impl QuotaService {
 
     /// Read the most recent cached provider snapshots without triggering network requests or writes.
     pub async fn read_cached_providers(&self) -> Vec<ProviderQuota> {
-        {
+        let mut providers = {
             let cache = self
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !cache.providers.is_empty() {
-                return cache.providers.clone();
-            }
-        }
+            cache.providers.clone()
+        };
         let snap = self.usage.snapshot();
-        tokio::task::spawn_blocking(move || load_disk_cached_providers(&snap.data_dir))
-            .await
-            .unwrap_or_default()
+        tokio::task::spawn_blocking(move || {
+            if providers.is_empty() {
+                return load_disk_cached_providers(&snap.data_dir);
+            }
+            providers.retain_mut(|p| {
+                if p.source.as_deref() != Some("agy-cli") {
+                    return true;
+                }
+                if let Some(current) = antigravity::cached_cli(&snap.data_dir) {
+                    *p = current;
+                    return true;
+                }
+                false
+            });
+            providers
+        })
+        .await
+        .unwrap_or_default()
     }
 
     fn current_sample_status(&self) -> SampleStatus {
@@ -355,6 +368,10 @@ impl QuotaService {
             if cache
                 .fetched_at
                 .is_some_and(|t| t.elapsed() < FETCH_CACHE_TTL)
+                && !cache
+                    .providers
+                    .iter()
+                    .any(|p| p.source.as_deref() == Some("agy-cli"))
             {
                 return cache.providers.clone();
             }
@@ -1474,6 +1491,10 @@ fn read_cached_provider(path: &Path, account_key: &str) -> Option<ProviderQuota>
 }
 
 fn write_cached_provider(path: &Path, quota: &ProviderQuota) {
+    write_cache(path, quota);
+}
+
+fn write_cache(path: &Path, quota: &impl Serialize) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -1486,31 +1507,27 @@ fn write_cached_provider(path: &Path, quota: &ProviderQuota) {
 }
 
 fn load_samples(data_dir: &Path) -> Vec<QuotaSample> {
-    retained_samples(data_dir).0
-}
-
-fn retained_samples(data_dir: &Path) -> (Vec<QuotaSample>, bool) {
     let path = estimator_dir(data_dir).join("samples.jsonl");
     let Ok(file) = File::open(path) else {
-        return (Vec::new(), false);
+        return Vec::new();
     };
     let cutoff = Utc::now().timestamp_millis() - RETENTION_MS;
     let mut out = Vec::new();
-    let mut expired = false;
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
         if let Ok(sample) = serde_json::from_str::<QuotaSample>(trimmed) {
-            if sample_time(&sample.sampled_at) >= cutoff {
+            if sample_time(&sample.sampled_at) >= cutoff
+                && (sample.provider != "antigravity"
+                    || antigravity::trusted_cache(sample.capture_source.as_deref()))
+            {
                 out.push(sample);
-            } else {
-                expired = true;
             }
         }
     }
-    (out, expired)
+    out
 }
 
 fn append_sample(data_dir: &Path, sample: &QuotaSample) -> Result<()> {
@@ -1572,7 +1589,12 @@ fn load_disk_cached_providers(data_dir: &Path) -> Vec<ProviderQuota> {
         }
     }
     if app.enable_agy_cli_quota {
-        push_file(&data_dir.join("antigravity-cli-quota.json"));
+        if let Some(mut q) = antigravity::cached_cli(data_dir) {
+            if seen.insert((q.provider.clone(), q.account_key.clone())) {
+                q.reason = Some("stale".into());
+                out.push(q);
+            }
+        }
     }
     for key in app.kimi_quota_accounts.keys() {
         let account_key = format!("kimi:{key}");
@@ -1592,19 +1614,20 @@ fn sanitize_sample_error(err: &anyhow::Error) -> String {
     format!("quota_sample_write_failed: {short}")
 }
 
-fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) -> Result<usize> {
-    let (existing, expired) = retained_samples(data_dir);
-    if expired {
-        let path = estimator_dir(data_dir).join("samples.jsonl");
-        let tmp = path.with_extension("jsonl.tmp");
-        let mut writer = std::io::BufWriter::new(File::create(&tmp)?);
-        for sample in &existing {
-            writeln!(writer, "{}", serde_json::to_string(sample)?)?;
+fn sample_identity(p: &ProviderQuota) -> &'static str {
+    if p.account_key.starts_with("antigravity:cli") || p.account_key.ends_with(":default") {
+        "device-fallback"
+    } else {
+        match p.source.as_deref() {
+            Some("hub-rpc" | "cli-hub-rpc" | "wsl-ide-hub-rpc" | "wham") => "verified-account",
+            Some(_) => "observed-account",
+            None => "legacy-unknown",
         }
-        writer.flush()?;
-        drop(writer);
-        fs::rename(tmp, path)?;
     }
+}
+
+fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) -> Result<usize> {
+    let existing = load_samples(data_dir);
     let history = load_history(data_dir);
     let mut written = 0_usize;
 
@@ -1644,6 +1667,8 @@ fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) -> Result<u
                     resets_at: w.resets_at.clone(),
                     account_key: p.account_key.clone(),
                     source: "auto".to_owned(),
+                    capture_source: Some(p.source.as_deref().unwrap_or("unknown").to_owned()),
+                    identity_kind: Some(sample_identity(p).to_owned()),
                     device: Some("local".to_owned()),
                 };
                 append_sample(data_dir, &sample)?;
@@ -2017,13 +2042,7 @@ fn resolve_consumption_window(
     params: &ConsumptionQuery,
     now: DateTime<Local>,
 ) -> Option<(i64, i64)> {
-    if let (Some(from), Some(to)) = (params.from, params.to) {
-        return (from <= to).then_some((from, to));
-    }
-    if let Some(from) = params.from {
-        let to = now.timestamp_millis();
-        return (from <= to).then_some((from, to));
-    }
+    // A day drill-down can inherit the parent chart's exact bounds.
     if let Some(day_raw) = params.day.as_deref() {
         let day = NaiveDate::parse_from_str(day_raw, "%Y-%m-%d").ok()?;
         let from = Local
@@ -2035,7 +2054,17 @@ fn resolve_consumption_window(
             .from_local_datetime(&next_day.and_hms_opt(0, 0, 0)?)
             .earliest()?
             .timestamp_millis();
-        return Some((from, to));
+        return Some((from, to.checked_sub(1)?));
+    }
+    if let (Some(from), Some(to)) = (params.from, params.to) {
+        return (from <= to).then_some((from, to));
+    }
+    if let Some(from) = params.from {
+        let to = now.timestamp_millis();
+        return (from <= to).then_some((from, to));
+    }
+    if params.to.is_some() {
+        return None;
     }
     if let (Some(start_raw), Some(end_raw)) = (params.start.as_deref(), params.end.as_deref()) {
         let start = NaiveDate::parse_from_str(start_raw, "%Y-%m-%d").ok()?;
@@ -2052,7 +2081,7 @@ fn resolve_consumption_window(
             .from_local_datetime(&end_next.and_hms_opt(0, 0, 0)?)
             .earliest()?
             .timestamp_millis();
-        return Some((from, to));
+        return Some((from, to.checked_sub(1)?));
     }
     let now_ms = now.timestamp_millis();
     let today = now.date_naive();
@@ -2240,17 +2269,36 @@ fn build_consumption_items(
         }
     }
 
+    let mut active_accounts_by_device_provider: BTreeMap<(String, String), BTreeSet<String>> =
+        BTreeMap::new();
+    for ((provider, key), devs) in &devices_by_account {
+        for dev in devs {
+            active_accounts_by_device_provider
+                .entry((dev.clone(), provider.clone()))
+                .or_default()
+                .insert(key.clone());
+        }
+    }
+
     for s in &samples {
         let dev_label = match s.device.as_deref().map(str::trim) {
             None | Some("" | "local") => "本机",
             Some(other) => other,
         };
-        push_device_label(
-            &mut devices_by_account,
-            &s.provider,
-            &s.account_key,
-            dev_label,
-        );
+        let ts = sample_time(&s.sampled_at);
+        let in_window = ts >= from_ms && ts <= to_ms;
+        let legacy_contradicts_active = s.capture_source.is_none()
+            && active_accounts_by_device_provider
+                .get(&(dev_label.to_owned(), s.provider.clone()))
+                .is_some_and(|keys| !keys.contains(&s.account_key));
+        if in_window && !legacy_contradicts_active {
+            push_device_label(
+                &mut devices_by_account,
+                &s.provider,
+                &s.account_key,
+                dev_label,
+            );
+        }
         identities
             .entry((s.provider.clone(), s.account_key.clone(), s.window.clone()))
             .or_insert_with(|| {
@@ -2339,13 +2387,13 @@ pub async fn quota_consumption_get(
         dedupe_samples(&mut samples);
         let pricing = svc.usage.query().current_pricing().unwrap_or_default();
         let mut records: Vec<_> = svc
-            .load_usage_entries_tagged(from_ms, to_ms, &pricing)
+            .load_usage_entries_tagged(from_ms, to_ms.saturating_add(1), &pricing)
             .into_iter()
             .filter(|(device, _)| selected(device))
             .map(|(_, entry)| entry)
             .collect();
         for peer in &peer_summaries {
-            records.extend(peer.peer_quota_usage_entries(from_ms, to_ms));
+            records.extend(peer.peer_quota_usage_entries(from_ms, to_ms.saturating_add(1)));
         }
         records.sort_unstable_by_key(|r| r.time);
         let items = build_consumption_items(
@@ -2809,6 +2857,8 @@ fn update_calibration(
         resets_at: window.resets_at.clone(),
         account_key: provider.account_key.clone(),
         source: "manual-calibration".to_owned(),
+        capture_source: Some(provider.source.as_deref().unwrap_or("unknown").to_owned()),
+        identity_kind: Some(sample_identity(provider).to_owned()),
         device: Some("local".to_owned()),
     };
     let end = sample_time(&sample.sampled_at);
@@ -2976,6 +3026,8 @@ mod tests {
             account_key: session.account_key.clone(),
             source: "manual-calibration".into(),
             device: None,
+            capture_source: None,
+            identity_kind: None,
         };
         assert_eq!(
             calibration_delta(&session, &sample),
@@ -2997,7 +3049,7 @@ mod tests {
     }
 
     #[test]
-    fn sampler_separates_accounts_and_compacts_expired_observations() -> Result<()> {
+    fn sampler_separates_accounts_and_preserves_expired_observations() -> Result<()> {
         let data = tempfile::tempdir()?;
         let now = Utc::now();
         let mut quota = unavailable_kimi("kimi:alpha".into(), "Kimi".into(), "api-key", "unused");
@@ -3021,6 +3073,8 @@ mod tests {
                 resets_at: None,
                 source: "auto".into(),
                 device: None,
+                capture_source: None,
+                identity_kind: None,
             },
         )?;
         let mut other = quota.clone();
@@ -3028,6 +3082,9 @@ mod tests {
         record_auto_samples(data.path(), std::slice::from_ref(&quota))?;
         record_auto_samples(data.path(), &[quota, other])?;
         let raw = fs::read_to_string(estimator_dir(data.path()).join("samples.jsonl"))?;
+        assert_eq!(load_samples(data.path()).len(), 2);
+        assert!(raw.contains(r#""captureSource":"api-key""#));
+        assert!(raw.contains(r#""identityKind":"observed-account""#));
         let samples = raw
             .lines()
             .map(serde_json::from_str::<QuotaSample>)
@@ -3037,7 +3094,7 @@ mod tests {
                 .iter()
                 .map(|s| s.account_key.as_str())
                 .collect::<Vec<_>>(),
-            ["kimi:alpha", "kimi:beta"]
+            ["kimi:alpha", "kimi:alpha", "kimi:beta"]
         );
         Ok(())
     }
@@ -3156,6 +3213,8 @@ mod tests {
                 resets_at: Some("2026-12-14T06:00:00Z".into()),
                 source: "auto".into(),
                 device: None,
+                capture_source: None,
+                identity_kind: None,
             },
             QuotaSample {
                 sampled_at: "2026-12-14T01:30:00Z".into(),
@@ -3166,6 +3225,8 @@ mod tests {
                 resets_at: Some("2026-12-14T06:00:00Z".into()),
                 source: "auto".into(),
                 device: None,
+                capture_source: None,
+                identity_kind: None,
             },
         ];
 
