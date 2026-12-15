@@ -802,12 +802,13 @@ export function InsightsPage({
             />
           </div>
         </div>
-        <QuotaConsumptionSection
-          items={quotaConsumption.items}
-          hiddenQuotaCards={quotaConsumption.hiddenQuotaCards}
-          onOpenQuota={onOpenQuota}
-        />
       </section>
+
+      <QuotaConsumptionSection
+        items={quotaConsumption.items}
+        hiddenQuotaCards={quotaConsumption.hiddenQuotaCards}
+        onOpenQuota={onOpenQuota}
+      />
 
       {sortedWorkspaces.length > 0 ? (
         <details
