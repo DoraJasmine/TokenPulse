@@ -22,7 +22,7 @@
   /* 骨架屏：两种主题下都要看得见，所以用前景色低透明度而不是 secondary */
   .skeleton  { @apply animate-pulse rounded-md bg-muted-foreground/15; }
 
-  /* 全局表面体系（Clean Canvas -> Borderless Well -> Elevated Control） */
+  /* 结构背景只用画布和一级表面。表头、轨道与控件仅在局部着色。 */
   .tp-well {
     background-color: hsl(var(--well));
     border-radius: var(--radius);
@@ -37,6 +37,9 @@
   .tp-well-interactive:hover {
     background-color: hsl(var(--well-strong));
   }
+  .tp-well-sub {
+    background-color: hsl(var(--well-sub));
+  }
   .tp-panel-card {
     background-color: hsl(var(--card));
     border-radius: var(--radius);
@@ -45,7 +48,7 @@
   .tp-tray {
     background-color: hsl(var(--segment-track));
     box-shadow: inset 0 0 0 0.5px hsl(var(--border) / 0.55);
-    border-radius: calc(var(--radius) - 3px);
+    border-radius: 0.5rem;
     padding: 2px;
   }
   .tp-tray-thumb {
@@ -61,15 +64,23 @@
     background-color: hsl(var(--well-strong));
     box-shadow: 0 0 0 1px hsl(var(--border)), 0 1px 2px rgb(0 0 0 / 0.05);
   }
+  .tp-tool-btn[data-active="true"] {
+    background-color: hsl(var(--accent));
+    color: hsl(var(--accent-foreground));
+    box-shadow: 0 0 0 1px hsl(var(--primary) / 0.45);
+  }
 }
 
 @layer base {
   :root {
-    /* Cornflower（Better Design）暗色基底 — 净色冷灰画布 + 柔和凹槽井面 + 矢车菊蓝主色 */
+    /* 暗色主题：深灰画布、微亮一级表面、矢车菊蓝主色 */
     --background: 220 16% 8.5%;
     --sidebar: 220 18% 7.2%;
     --foreground: 215 13% 95%;
     --well: 220 14% 12%;
+    --well-sub: 220 14% 15.2%;
+    --table-head: 220 14% 14.2%;
+    --request-fresh-accent: 36 98% 62%;
     --well-strong: 220 14% 15.2%;
     --card: 220 14% 14.5%;
     --card-foreground: 215 13% 95%;
@@ -96,13 +107,13 @@
     --radius: 0.75rem;
 
     /* 凹槽分段滑块 & 图表辅助语义 */
-    --segment-track: 220 22% 5.5%;
-    --segment-thumb: 220 14% 18%;
+    --segment-track: 220 20% 6% / 0.72;
+    --segment-thumb: 222 14% 18%;
     --segment-thumb-shadow:
       inset 0 0 0 1px hsl(220 12% 28%),
       inset 0 1px 0 rgb(255 255 255 / 0.08),
       0 1px 3px rgb(0 0 0 / 0.45);
-    --well-ring: 0 0 0 1px hsl(var(--border) / 0.48);
+    --well-ring: 0 0 0 1px hsl(var(--border) / 0.55);
     --card-ring: 0 0 0 1px hsl(var(--border) / 0.65), 0 1px 2px rgb(0 0 0 / 0.35);
     --chart-ghost: hsl(220 13% 23%);
     --chart-weekend: rgb(255 255 255 / 0.025);
@@ -147,13 +158,16 @@
       0 0 0 1px oklch(1 0 0 / 0.05), 0 12px 40px oklch(0 0 0 / 0.45);
   }
 
-  /* Cornflower 亮色主题：纯白净色画布、无边框柔灰井面、悬浮白控件 */
+  /* 亮色主题：冷灰画布、净白一级表面、极淡描边 */
   :root.light {
-    --background: 0 0% 100%;
+    --background: 220 20% 97.5%;
     --sidebar: 220 20% 97.5%;
     --foreground: 220 14% 12%;
-    --well: 220 20% 96.8%;
-    --well-strong: 220 18% 93.8%;
+    --well: 0 0% 100%;
+    --well-sub: 220 18% 95.5%;
+    --table-head: 220 20% 97.6%;
+    --request-fresh-accent: 29 92% 46%;
+    --well-strong: 220 18% 96.8%;
     --card: 0 0% 100%;
     --card-foreground: 220 14% 12%;
     --primary: 222 77% 56%;
@@ -177,13 +191,13 @@
     --switch-off-border: 215 14% 78%;
     --ring: 222 77% 56%;
 
-    --segment-track: 220 15% 93.5%;
+    --segment-track: 220 16% 93.5%;
     --segment-thumb: 0 0% 100%;
     --segment-thumb-shadow:
       inset 0 0 0 0.5px hsl(220 13% 86%),
       0 1px 2px rgb(15 23 42 / 0.06),
       0 1px 1px rgb(15 23 42 / 0.03);
-    --well-ring: none;
+    --well-ring: 0 0 0 1px hsl(220 15% 89% / 0.85);
     --card-ring: 0 0 0 0.5px hsl(var(--border) / 0.85), 0 1px 2px rgb(15 23 42 / 0.04);
     --chart-ghost: hsl(220 14% 90.5%);
     --chart-weekend: rgb(15 23 42 / 0.025);

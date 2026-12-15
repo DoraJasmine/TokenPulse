@@ -101,15 +101,17 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 ### 4.1 主题、配色、全局表面质感与样式单源规范
 
 - **MUST**：`frontend/src/styles.css` 为唯一全局样式入口，严禁另建重复入口文件。
-- **MUST**：全站强制执行统一的三层 **Clean Canvas → Borderless Well → Elevated Control** 表面秩序：
-  1. 视口主画布（`--background`）保持纯白 / 深灰净底，禁止在 `body` 上叠加分散注意力的纹理或大面积渐变；
-  2. 页面内容区块、数据表格与设置面板统一消费 **`.tp-well` / `--well`（12px 统一圆角 `rounded-xl`、柔和背景明度差、零重外阴影与去冗余描边）**，逐步消除全站散落的 `rounded-lg border border-border/70 bg-card/85 shadow-card` 边框套娃；
-  3. 仅浮层（`Modal`、`HoverCard`、`GlobalTooltip`、下拉菜单）使用 `--shadow-panel` 制造实体浮起感；分段切换器（`SegmentedTabs`）统一使用凹槽轨道（`--segment-track`）+ 高光悬浮滑块（`--segment-thumb`）工艺；
-  4. 所有新增语义变量（含 `--well`、`--well-strong`、`--sidebar`、`--segment-track`、`--segment-thumb`、`--chart-ghost`、`--chart-weekend`、`--chart-hover`、`--ring-tint`、`--ring-passed`）**必须**成对定义在 `:root` 与 `:root.light`，并登记到 [design-colors.md](./design-colors.md)。
+- **MUST**：持久结构底色最多两层。L0 使用冷灰画布 `--background`，侧栏仅以细线区隔。L1 使用比画布更亮的 `.tp-well`，亮色为净白，暗色为深灰，边缘统一采用 `--well-ring`。画布禁用纹理和大面积渐变。
+- **MUST NOT**：禁止在 `.tp-well` 内套用第二个 well、带边框的 `bg-card` 或 `bg-secondary/*` 分组。内部列表用透明行、留白和分割线组织。具有独立操作的业务模块拆成同级 L1。仅浮层使用 `--shadow-panel`。
+- **MUST**：间距以 4px 为基准。主区左右留白 20–24px，模块间距与内边距各 16px，紧凑条形内边距 12px，控件间距 8px。表面圆角 12px、控件 8px、徽章及轨道 4–6px。
+- **MUST**：表格直接置于单一 L1 内，粘滞表头及首列交叉处使用不透明 `--table-head` 与细底线，正文固定列使用 `--well`。舒适行高 38–40px，紧凑行高 30–32px。数值列使用 `text-right num`。微型轨道允许使用 `--well-sub`，分段控件使用 `--segment-track` 和 `--segment-thumb`。
+- **MUST**：所有新增主题变量必须成对定义在 `:root` 与 `:root.light`，并登记到 [design-colors.md](./design-colors.md)。
 - **MUST**：严格维护深/浅色主题类名同步——`useTheme()` 切换主题时必须同时维护 `.light` 与 `.dark`，确保所有深色样式与混合透明度变量真正生效。
 - **MUST NOT**：在组件 TSX 中手写 Tailwind 原始调色板类（如 `text-orange-700`、`bg-amber-500/15`、`bg-gray-100`）或硬编码业务 Hex 颜色。所有语义色、工具色、图表色、会员等级徽章色必须定义在 `styles.css` 的 CSS Custom Properties 中，并同步登记到 [design-colors.md](./design-colors.md)。
 
 ### 4.2 强制组件原语（零原生丑控件）
+
+按钮与筛选触发器共用 `Button` / `FilterTrigger`。行内操作用 sm（24px），工具栏默认用 md（28px），弹窗和设置表单主提交用 lg（32px）。桌面工具栏保持单行，筛选器在 104–168px 间伸缩，次要操作可收纳至更多菜单。多选项使用方形勾选标记，全选放在首行。单选项仅在右侧标出当前值。选项高 28–30px，计数右对齐。
 
 为杜绝 Windows WebView2 下系统原生控件与桌面工作台视觉割裂（如原生 `<select>` 弹出黑条直角菜单），全项目强制执行：
 
