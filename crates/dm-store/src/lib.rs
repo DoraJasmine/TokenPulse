@@ -23,7 +23,9 @@ use rusqlite::{
 use serde::{Serialize, Serializer};
 
 mod delta;
+pub mod desktop_host;
 mod sessions;
+pub use desktop_host::{HostPreviewEntry, HostPreviewPage, HostPreviewTarget, HostSessionLink};
 pub use sessions::{SessionListFilter, SessionListItem, SessionListPage, SessionUsage};
 
 #[cfg(test)]
@@ -235,6 +237,7 @@ const MIGRATIONS: &[&str] = &[
     delta::MIGRATION,
     SPEED_AND_EFFORT_V9,
     sessions::SESSION_IDENTITIES_V10,
+    sessions::SESSION_LINKS_V11,
 ];
 
 const READER_POOL_CAPACITY: usize = 2;
@@ -469,6 +472,37 @@ impl Writer {
         }
         transaction.commit()?;
         Ok(changed)
+    }
+
+    /// Synchronize explicit external desktop host metadata links into `session_links`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a SQLite error if the transaction fails.
+    pub fn sync_desktop_host_links(&mut self, links: &[HostSessionLink]) -> Result<bool> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = sessions::sync_desktop_host_links(&transaction, links)?;
+        transaction.commit()?;
+        Ok(changed)
+    }
+
+    /// Scan local external desktop host state directories and refresh `session_links` when modified.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if scanning or writing metadata links fails.
+    pub fn refresh_desktop_host_links(&mut self) -> Result<bool> {
+        let dirs = desktop_host::discover_state_dirs();
+        let omp_handles = desktop_host::load_omp_acp_handles();
+        let mut all_links = Vec::new();
+        for dir in &dirs {
+            if let Ok(links) = desktop_host::scan_state_dir(dir, &omp_handles) {
+                all_links.extend(links);
+            }
+        }
+        self.sync_desktop_host_links(&all_links)
     }
 }
 
@@ -1028,10 +1062,13 @@ impl Reader {
             return Ok(BTreeMap::new());
         }
         let table = sessions::session_table(&connection)?;
-        let (clause, bound) = sessions::build_session_where(&SessionListFilter {
-            excluded_distros,
-            ..Default::default()
-        });
+        let (clause, bound) = sessions::build_session_where(
+            &SessionListFilter {
+                excluded_distros,
+                ..Default::default()
+            },
+            false,
+        );
         let mut stmt = connection.prepare(&format!(
             "SELECT s.tool, COUNT(*) FROM {table} s{clause} GROUP BY s.tool"
         ))?;

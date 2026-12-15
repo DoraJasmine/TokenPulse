@@ -10,6 +10,10 @@ use rusqlite::{OptionalExtension, Transaction, params, params_from_iter, types::
 use super::{Reader, delete_absent, delta};
 
 mod aliases;
+mod host_links;
+
+pub(super) use host_links::SESSION_LINKS_V11;
+pub(super) use host_links::sync_links as sync_desktop_host_links;
 
 pub(super) const SESSION_IDENTITIES_V10: &str = "
 CREATE TABLE IF NOT EXISTS session_aliases (
@@ -104,6 +108,10 @@ pub struct SessionListItem {
     pub requests: i64,
     pub cost_cny: f64,
     pub primary_model: Option<String>,
+    pub host_linked: bool,
+    pub host_only: bool,
+    pub host_session_id: Option<String>,
+    pub takeover_linked: bool,
 }
 
 /// Paginated session index result.
@@ -364,13 +372,24 @@ impl Reader {
             });
         }
         let table = session_table(&connection)?;
-        let tool_counts = query_tool_counts(&connection, filter, table)?;
-        let (where_sql, bound) = build_session_where(filter);
+        let has_links = connection.table_exists(None, "session_links")?;
+        let mut tool_counts = query_tool_counts(&connection, filter, table, has_links)?;
+        let (where_sql, bound) = build_session_where(filter, has_links);
 
         let count_sql = format!("SELECT COUNT(*) FROM {table} s{where_sql}");
-        let total: i64 =
+        let native_total: i64 =
             connection.query_row(&count_sql, params_from_iter(&bound), |row| row.get(0))?;
-        let total = usize::try_from(total.max(0)).unwrap_or(0);
+        let native_total = usize::try_from(native_total.max(0)).unwrap_or(0);
+
+        let (host_only_items, host_counts) = if has_links {
+            host_links::load_host_only_items(&connection, filter, table)?
+        } else {
+            (Vec::new(), BTreeMap::new())
+        };
+        for (tool_id, count) in host_counts {
+            *tool_counts.entry(tool_id).or_default() += count;
+        }
+        let total = native_total.saturating_add(host_only_items.len());
         if total == 0 {
             return Ok(SessionListPage {
                 items: Vec::new(),
@@ -380,55 +399,147 @@ impl Reader {
         }
 
         let limit = filter.limit.clamp(1, 2000);
-        let mut page_params = bound;
-        page_params.push(Value::Integer(i64::try_from(limit).unwrap_or(200)));
-        page_params.push(Value::Integer(
-            i64::try_from(filter.offset).unwrap_or(i64::MAX),
-        ));
-
-        let page_sql = session_page_sql(filter, &where_sql, table);
-        let mut stmt = connection.prepare(&page_sql)?;
-        let mut items: Vec<SessionListItem> = stmt
-            .query_map(params_from_iter(&page_params), |row| {
-                let tool_id: String = row.get(0)?;
-                let tool = Tool::from_id(&tool_id).unwrap_or(Tool::Codex);
-                Ok(SessionListItem {
-                    tool,
-                    session: IndexedSession {
-                        key: SessionKey {
-                            scope: row.get(1)?,
-                            id: row.get(2)?,
-                        },
-                        workspace: Workspace {
-                            key: row.get(3)?,
-                            name: row.get(4)?,
-                        },
-                        title: row.get(5)?,
-                        created_at: row.get(6)?,
-                        updated_at: row.get(7)?,
-                        archived: row.get(8)?,
-                        relation: read_relation(row, 14)?,
-                    },
-                    tokens: Tokens {
-                        input_other: row.get(9)?,
-                        output: row.get(10)?,
-                        input_cache_read: row.get(11)?,
-                        input_cache_creation: row.get(12)?,
-                    },
-                    requests: row.get(13)?,
-                    cost_cny: 0.0,
-                    primary_model: None,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-
-        price_session_items(&connection, &mut items, pricing)?;
+        let items = if host_only_items.is_empty() {
+            let mut items = query_native_session_page(
+                &connection,
+                filter,
+                &where_sql,
+                &bound,
+                table,
+                limit,
+                filter.offset,
+            )?;
+            price_session_items(&connection, &mut items, pricing)?;
+            if has_links {
+                host_links::enrich_native_items(&connection, &mut items)?;
+            }
+            items
+        } else {
+            let fetch_limit = filter.offset.saturating_add(limit).min(2000);
+            let mut combined = if native_total > 0 {
+                let mut native = query_native_session_page(
+                    &connection,
+                    filter,
+                    &where_sql,
+                    &bound,
+                    table,
+                    fetch_limit,
+                    0,
+                )?;
+                price_session_items(&connection, &mut native, pricing)?;
+                host_links::enrich_native_items(&connection, &mut native)?;
+                native
+            } else {
+                Vec::new()
+            };
+            combined.extend(host_only_items);
+            sort_session_items(&mut combined, filter.sort_by, filter.order);
+            combined
+                .into_iter()
+                .skip(filter.offset)
+                .take(limit)
+                .collect()
+        };
         Ok(SessionListPage {
             items,
             total,
             tool_counts,
         })
     }
+
+    /// Resolve a read-only external desktop host preview target for a local session.
+    ///
+    /// # Errors
+    ///
+    /// Returns a SQLite error if querying `session_links` fails.
+    pub fn resolve_desktop_host_preview_target(
+        &self,
+        tool: Tool,
+        session_id: &str,
+        scope: Option<&[u8]>,
+    ) -> Result<Option<crate::desktop_host::HostPreviewTarget>> {
+        let connection = self.connection()?;
+        host_links::resolve_preview_target(&connection, tool, session_id, scope)
+    }
+}
+
+fn query_native_session_page(
+    connection: &rusqlite::Connection,
+    filter: &SessionListFilter<'_>,
+    where_sql: &str,
+    bound: &[Value],
+    table: &str,
+    limit: usize,
+    offset: usize,
+) -> Result<Vec<SessionListItem>> {
+    let mut page_params = bound.to_vec();
+    page_params.push(Value::Integer(i64::try_from(limit).unwrap_or(200)));
+    page_params.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
+
+    let page_sql = session_page_sql(filter, where_sql, table);
+    let mut stmt = connection.prepare(&page_sql)?;
+    let items: Vec<SessionListItem> = stmt
+        .query_map(params_from_iter(&page_params), |row| {
+            let tool_id: String = row.get(0)?;
+            let tool = Tool::from_id(&tool_id).unwrap_or(Tool::Codex);
+            Ok(SessionListItem {
+                tool,
+                session: IndexedSession {
+                    key: SessionKey {
+                        scope: row.get(1)?,
+                        id: row.get(2)?,
+                    },
+                    workspace: Workspace {
+                        key: row.get(3)?,
+                        name: row.get(4)?,
+                    },
+                    title: row.get(5)?,
+                    created_at: row.get(6)?,
+                    updated_at: row.get(7)?,
+                    archived: row.get(8)?,
+                    relation: read_relation(row, 14)?,
+                },
+                tokens: Tokens {
+                    input_other: row.get(9)?,
+                    output: row.get(10)?,
+                    input_cache_read: row.get(11)?,
+                    input_cache_creation: row.get(12)?,
+                },
+                requests: row.get(13)?,
+                cost_cny: 0.0,
+                primary_model: None,
+                host_linked: false,
+                host_only: false,
+                host_session_id: None,
+                takeover_linked: false,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(items)
+}
+
+fn sort_session_items(items: &mut [SessionListItem], sort_by: Option<&str>, order: Option<&str>) {
+    let asc = order.is_some_and(|o| o.eq_ignore_ascii_case("asc"));
+    items.sort_by(|a, b| {
+        let primary = match sort_by {
+            Some("createdAt") => {
+                let ta = a.session.created_at.or(a.session.updated_at).unwrap_or(0);
+                let tb = b.session.created_at.or(b.session.updated_at).unwrap_or(0);
+                ta.cmp(&tb)
+            }
+            Some("tokens") => a.tokens.total().cmp(&b.tokens.total()),
+            _ => {
+                let ta = a.session.updated_at.or(a.session.created_at).unwrap_or(0);
+                let tb = b.session.updated_at.or(b.session.created_at).unwrap_or(0);
+                ta.cmp(&tb)
+            }
+        };
+        let ordered = if asc { primary } else { primary.reverse() };
+        ordered
+            .then_with(|| a.tool.id().cmp(b.tool.id()))
+            .then_with(|| a.session.key.id.cmp(&b.session.key.id))
+            .then_with(|| a.session.key.scope.cmp(&b.session.key.scope))
+    });
 }
 
 fn session_page_sql(filter: &SessionListFilter<'_>, where_sql: &str, table: &str) -> String {
@@ -471,6 +582,7 @@ fn query_tool_counts(
     connection: &rusqlite::Connection,
     filter: &SessionListFilter<'_>,
     table: &str,
+    has_links: bool,
 ) -> Result<BTreeMap<String, usize>> {
     let count_filter = SessionListFilter {
         tool: None,
@@ -484,7 +596,7 @@ fn query_tool_counts(
         limit: 0,
         offset: 0,
     };
-    let (tc_where, tc_bound) = build_session_where(&count_filter);
+    let (tc_where, tc_bound) = build_session_where(&count_filter, has_links);
     let tc_sql = format!("SELECT s.tool, COUNT(*) FROM {table} s{tc_where} GROUP BY s.tool");
     let mut tc_stmt = connection.prepare(&tc_sql)?;
     let tc_rows = tc_stmt.query_map(params_from_iter(&tc_bound), |row| {
@@ -498,7 +610,10 @@ fn query_tool_counts(
     Ok(tool_counts)
 }
 
-pub(super) fn build_session_where(filter: &SessionListFilter<'_>) -> (String, Vec<Value>) {
+pub(super) fn build_session_where(
+    filter: &SessionListFilter<'_>,
+    has_links: bool,
+) -> (String, Vec<Value>) {
     let mut clauses: Vec<String> = Vec::new();
     let mut bound: Vec<Value> = Vec::new();
     for distro in filter.excluded_distros {
@@ -537,11 +652,20 @@ pub(super) fn build_session_where(filter: &SessionListFilter<'_>) -> (String, Ve
         .filter(|value| !value.is_empty())
     {
         let pattern = format!("%{}%", search.to_lowercase());
-        clauses.push(
-            "(LOWER(COALESCE(s.title,'')) LIKE ? OR LOWER(s.session_id) LIKE ? OR LOWER(s.workspace_name) LIKE ? OR LOWER(s.workspace_key) LIKE ?)".to_owned(),
-        );
-        for _ in 0..4 {
-            bound.push(Value::Text(pattern.clone()));
+        if has_links {
+            clauses.push(
+                "(LOWER(COALESCE(s.title,'')) LIKE ? OR LOWER(s.session_id) LIKE ? OR LOWER(s.workspace_name) LIKE ? OR LOWER(s.workspace_key) LIKE ? OR EXISTS (SELECT 1 FROM session_links l WHERE l.tool = s.tool AND l.acp_session_id = s.session_id AND (l.native_scope IS NULL OR l.native_scope = s.scope) AND (LOWER(COALESCE(l.title,'')) LIKE ? OR LOWER(COALESCE(l.project_path,'')) LIKE ?)))".to_owned(),
+            );
+            for _ in 0..6 {
+                bound.push(Value::Text(pattern.clone()));
+            }
+        } else {
+            clauses.push(
+                "(LOWER(COALESCE(s.title,'')) LIKE ? OR LOWER(s.session_id) LIKE ? OR LOWER(s.workspace_name) LIKE ? OR LOWER(s.workspace_key) LIKE ?)".to_owned(),
+            );
+            for _ in 0..4 {
+                bound.push(Value::Text(pattern.clone()));
+            }
         }
     }
     let where_sql = if clauses.is_empty() {

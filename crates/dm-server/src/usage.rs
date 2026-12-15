@@ -568,6 +568,11 @@ impl Worker {
             };
             tools.insert(tool, state);
         }
+        if !stop.is_cancelled() {
+            if let Ok(links_changed) = self.writer.refresh_desktop_host_links() {
+                changed |= links_changed;
+            }
+        }
         (changed, tools)
     }
 }

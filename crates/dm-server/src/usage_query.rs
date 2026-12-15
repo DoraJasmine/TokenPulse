@@ -711,8 +711,30 @@ impl LocalUsage {
             .reader
             .session_source_files(tool, session_id, scope.as_deref())?;
         paths.retain(|p| visibility.sql_visible(&extract_scope_device(&p.to_string_lossy()).1));
-        let preview =
+        let mut preview =
             session_preview::load_preview(tool, session_id, &paths, limit, params.before)?;
+        if !preview.available && visibility.sql_visible("local") {
+            let scope_is_local = scope
+                .as_deref()
+                .and_then(|raw| std::str::from_utf8(raw).ok())
+                .is_none_or(|s| extract_scope_device(s).0);
+            if scope_is_local
+                && let Some(target) = self.reader.resolve_desktop_host_preview_target(
+                    tool,
+                    session_id,
+                    scope.as_deref(),
+                )?
+                && let Some(host_preview) = session_preview::load_desktop_host_preview(
+                    tool,
+                    session_id,
+                    &target,
+                    limit,
+                    params.before,
+                )?
+            {
+                preview = host_preview;
+            }
+        }
         Ok(serde_json::to_value(preview)?)
     }
 
@@ -821,62 +843,7 @@ impl LocalUsage {
         let items: Vec<Value> = page
             .items
             .into_iter()
-            .map(|item| {
-                let total_tokens = item.tokens.total();
-                let input_total = item.tokens.input_other
-                    + item.tokens.input_cache_read
-                    + item.tokens.input_cache_creation;
-                let cache_hit_rate = if input_total > 0 {
-                    #[expect(
-                        clippy::cast_precision_loss,
-                        reason = "display ratio from token totals"
-                    )]
-                    let rate = item.tokens.input_cache_read as f64 / input_total as f64;
-                    rate
-                } else {
-                    0.0
-                };
-                let scope_hex = hex::encode(&item.session.key.scope);
-                let scope_text = std::str::from_utf8(&item.session.key.scope).unwrap_or_default();
-                let (is_local, device, device_label) = extract_scope_device(scope_text);
-                let kimi_workspace_id = (item.tool == Tool::KimiCode).then(|| {
-                    item.session
-                        .key
-                        .scope
-                        .split(|b| *b == 0)
-                        .nth(1)
-                        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                        .map(str::to_owned)
-                }).flatten();
-                json!({
-                    "tool": item.tool.id(),
-                    "toolLabel": item.tool.label(),
-                    "sessionId": item.session.key.id,
-                    "sessionScope": scope_hex,
-                    "kimiWorkspaceId": kimi_workspace_id,
-                    "isLocal": is_local,
-                    "device": device,
-                    "deviceLabel": device_label,
-                    "workspaceKey": item.session.workspace.key,
-                    "workspaceName": ui.display_workspace(&item.session.workspace.key, &item.session.workspace.name),
-                    "title": item.session.title,
-                    "createdAt": item.session.created_at,
-                    "updatedAt": item.session.updated_at,
-                    "archived": item.session.archived,
-                    "requests": item.requests,
-                    "totalTokens": total_tokens,
-                    "inputOther": item.tokens.input_other,
-                    "output": item.tokens.output,
-                    "inputCacheRead": item.tokens.input_cache_read,
-                    "inputCacheCreation": item.tokens.input_cache_creation,
-                    "cacheHitRate": cache_hit_rate,
-                    "costCny": item.cost_cny,
-                    "primaryModel": item.primary_model,
-                    "parentSessionId": item.session.relation.parent_session_id,
-                    "sessionOrigin": item.session.relation.session_origin,
-                    "threadSource": item.session.relation.thread_source,
-                })
-            })
+            .map(|item| session_item_to_json(&item, &ui))
             .collect();
         Ok(json!({
             "items": items,
@@ -1698,6 +1665,68 @@ fn load_pricing(path: &Path) -> Result<PriceSettings> {
             Err(error).with_context(|| format!("could not read pricing: {}", path.display()))
         }
     }
+}
+
+fn session_item_to_json(item: &dm_store::SessionListItem, ui: &UiSettings) -> Value {
+    let total_tokens = item.tokens.total();
+    let input_total =
+        item.tokens.input_other + item.tokens.input_cache_read + item.tokens.input_cache_creation;
+    let cache_hit_rate = if input_total > 0 {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "display ratio from token totals"
+        )]
+        let rate = item.tokens.input_cache_read as f64 / input_total as f64;
+        rate
+    } else {
+        0.0
+    };
+    let scope_hex = hex::encode(&item.session.key.scope);
+    let scope_text = std::str::from_utf8(&item.session.key.scope).unwrap_or_default();
+    let (is_local, device, device_label) = extract_scope_device(scope_text);
+    let kimi_workspace_id = (item.tool == Tool::KimiCode)
+        .then(|| {
+            item.session
+                .key
+                .scope
+                .split(|b| *b == 0)
+                .nth(1)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .map(str::to_owned)
+        })
+        .flatten();
+    json!({
+        "tool": item.tool.id(),
+        "toolLabel": item.tool.label(),
+        "sessionId": item.session.key.id,
+        "sessionScope": scope_hex,
+        "kimiWorkspaceId": kimi_workspace_id,
+        "isLocal": is_local,
+        "device": device,
+        "deviceLabel": device_label,
+        "workspaceKey": item.session.workspace.key,
+        "workspaceName": ui.display_workspace(&item.session.workspace.key, &item.session.workspace.name),
+        "title": item.session.title,
+        "createdAt": item.session.created_at,
+        "updatedAt": item.session.updated_at,
+        "archived": item.session.archived,
+        "requests": item.requests,
+        "totalTokens": total_tokens,
+        "inputOther": item.tokens.input_other,
+        "output": item.tokens.output,
+        "inputCacheRead": item.tokens.input_cache_read,
+        "inputCacheCreation": item.tokens.input_cache_creation,
+        "cacheHitRate": cache_hit_rate,
+        "costCny": item.cost_cny,
+        "primaryModel": item.primary_model,
+        "parentSessionId": item.session.relation.parent_session_id,
+        "sessionOrigin": item.session.relation.session_origin,
+        "threadSource": item.session.relation.thread_source,
+        "hostLinked": item.host_linked,
+        "hostOnly": item.host_only,
+        "hostSessionId": item.host_session_id,
+        "takeoverLinked": item.takeover_linked,
+    })
 }
 
 #[cfg(test)]

@@ -1782,3 +1782,372 @@ fn antigravity_summary_mirrors_deduplicate_bidirectionally_and_preserve_isolatio
 
     Ok(())
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end desktop host metadata, takeover, WAL preview, and metering isolation test"
+)]
+fn desktop_host_links_takeover_wal_preview_and_strict_metering_isolation() -> Result<()> {
+    use crate::{SessionListFilter, desktop_host};
+    use dm_core::{FileAction, FileContribution, SessionObservationRow, SourceDelta};
+    use rusqlite::params;
+
+    let ledger_dir = tempfile::tempdir()?;
+    let host_state = tempfile::tempdir()?;
+    let omp_agent = tempfile::tempdir()?;
+
+    // 1. OMP ACP handle redirect file (`acp-handle-1` -> `omp-native-1`)
+    std::fs::write(
+        omp_agent.path().join("acp-session-handles.json"),
+        r#"{"acp-handle-1":"omp-native-1"}"#,
+    )?;
+
+    // 2. Host `sessions.json` with Antigravity, OMP handle, and a host-only Codex thread.
+    std::fs::write(
+        host_state.path().join("sessions.json"),
+        serde_json::json!({
+            "version": 1,
+            "sessions": [
+                {
+                    "id": "host-thread-1",
+                    "agentId": "antigravity",
+                    "acpSessionId": "5e55b2dd-2a42-49d7-bae2-fc2a7da56d1a",
+                    "projectPath": r"D:\Work\Alpha",
+                    "title": "System Test Request",
+                    "createdAt": "2026-12-15T01:00:00Z",
+                    "updatedAt": "2026-12-15T02:00:00Z",
+                    "origin": "desktop",
+                    "model": "gemini-4-neon"
+                },
+                {
+                    "id": "host-thread-omp",
+                    "agentId": "omp",
+                    "acpSessionId": "acp-handle-1",
+                    "projectPath": r"D:\Work\Omp",
+                    "title": "OMP Refactor",
+                    "updatedAt": "2026-12-15T03:00:00Z"
+                },
+                {
+                    "id": "host-thread-only",
+                    "agentId": "codex",
+                    "acpSessionId": "codex-host-only-1",
+                    "projectPath": r"D:\Work\Only",
+                    "title": "Draft Without Native Log",
+                    "updatedAt": "2026-12-15T04:00:00Z"
+                }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 3. Host `threads.db` in WAL mode with takeover (Antigravity -> Codex) + entries + fake usage.
+    {
+        let db_path = host_state.path().join("threads.db");
+        let conn = Connection::open(&db_path)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE threads (
+                 session_id TEXT PRIMARY KEY,
+                 agent_id TEXT,
+                 acp_session_id TEXT,
+                 session_json TEXT,
+                 next_pos INTEGER,
+                 updated_at INTEGER
+             );
+             CREATE TABLE entries (
+                 session_id TEXT NOT NULL,
+                 pos INTEGER NOT NULL,
+                 turn INTEGER,
+                 entry_id TEXT,
+                 kind TEXT,
+                 json TEXT
+             );",
+        )?;
+        conn.execute(
+            "INSERT INTO threads VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                "host-thread-1",
+                "antigravity",
+                "5e55b2dd-2a42-49d7-bae2-fc2a7da56d1a",
+                r#"{"title":"System Test Request","usage":{"inputTokens":999999}}"#,
+                6,
+                1_797_300_000_000_i64,
+            ],
+        )?;
+        let entries = [
+            (
+                1,
+                "user",
+                r#"{"id":"e1","at":"2026-12-15T01:01:00Z","content":[{"type":"text","text":"Hello host"},{"type":"image"}]}"#,
+            ),
+            (
+                2,
+                "thought",
+                r#"{"id":"e2","markdown":"secret chain of thought"}"#,
+            ),
+            (
+                3,
+                "agent",
+                r#"{"id":"e3","at":"2026-12-15T01:01:05Z","markdown":"Hi from Antigravity"}"#,
+            ),
+            (
+                4,
+                "turn_end",
+                r#"{"id":"e4","usage":{"inputTokens":888888,"outputTokens":777777}}"#,
+            ),
+            (
+                5,
+                "takeover",
+                r#"{"id":"e5","at":"2026-12-15T01:02:00Z","fromAgentId":"antigravity","fromAcpSessionId":"5e55b2dd-2a42-49d7-bae2-fc2a7da56d1a","toAgentId":"codex","toAcpSessionId":"codex-takeover-2"}"#,
+            ),
+            (
+                6,
+                "agent",
+                r#"{"id":"e6","at":"2026-12-15T01:02:10Z","markdown":"Continued in Codex"}"#,
+            ),
+        ];
+        for (pos, kind, json_str) in entries {
+            conn.execute(
+                "INSERT INTO entries VALUES (?1,?2,1,?3,?4,?5)",
+                params!["host-thread-1", pos, format!("id-{pos}"), kind, json_str],
+            )?;
+        }
+    }
+
+    // 4. Native TokenPulse ledger with bare UUID Antigravity, OMP native ID, and Codex takeover native ID.
+    let (mut writer, reader) = Writer::open(ledger_dir.path())?;
+    let ag_scope = br"C:\Users\demo\.gemini\antigravity".to_vec();
+    let omp_scope = br"C:\Users\demo\.omp\agent\sessions".to_vec();
+    let codex_scope = br"C:\Users\demo\.codex\sessions".to_vec();
+
+    let mut codex_rec = request(1_797_300_005_000, 3_000);
+    codex_rec.tool = Tool::Codex;
+    codex_rec.session = Some("codex-takeover-2".into());
+
+    writer.apply_delta(&SourceDelta {
+        tool: Tool::Antigravity,
+        parser_version: 11,
+        config_hash: "v11".into(),
+        reset: true,
+        order_by_mtime: false,
+        actions: vec![FileAction::Replace(FileContribution {
+            checkpoint: file_cp(
+                br"C:\Users\demo\.gemini\antigravity\conversation_summaries.db",
+                0,
+                1,
+                0,
+            ),
+            rows: Vec::new(),
+            events: Vec::new(),
+            observations: vec![SessionObservationRow {
+                key: SessionKey {
+                    scope: ag_scope.clone(),
+                    id: "5e55b2dd-2a42-49d7-bae2-fc2a7da56d1a".into(),
+                },
+                workspace: Workspace::from_path(None),
+                title: Some("5e55b2dd-2a42-49d7-bae2-fc2a7da56d1a".into()),
+                created_at: None,
+                updated_at: Some(1_797_299_000_000),
+                archived: false,
+                from_state: true,
+                relation: dm_core::SessionRelation::default(),
+            }],
+            timing_patches: Vec::new(),
+            is_account_cache: false,
+        })],
+    })?;
+    writer.apply_delta(&SourceDelta {
+        tool: Tool::Omp,
+        parser_version: 11,
+        config_hash: "v11".into(),
+        reset: true,
+        order_by_mtime: false,
+        actions: vec![FileAction::Replace(FileContribution {
+            checkpoint: file_cp(
+                br"C:\Users\demo\.omp\agent\sessions\proj\omp-native-1.jsonl",
+                0,
+                2,
+                0,
+            ),
+            rows: Vec::new(),
+            events: Vec::new(),
+            observations: vec![SessionObservationRow {
+                key: SessionKey {
+                    scope: omp_scope.clone(),
+                    id: "omp-native-1".into(),
+                },
+                workspace: Workspace::from_path(Some(r"D:\Work\Omp")),
+                title: None,
+                created_at: None,
+                updated_at: Some(1_797_300_100_000),
+                archived: false,
+                from_state: false,
+                relation: dm_core::SessionRelation::default(),
+            }],
+            timing_patches: Vec::new(),
+            is_account_cache: false,
+        })],
+    })?;
+    writer.apply_delta(&SourceDelta {
+        tool: Tool::Codex,
+        parser_version: 11,
+        config_hash: "v11".into(),
+        reset: true,
+        order_by_mtime: false,
+        actions: vec![FileAction::Replace(FileContribution {
+            checkpoint: file_cp(
+                br"C:\Users\demo\.codex\sessions\rollout-codex-takeover-2.jsonl",
+                0,
+                3,
+                1,
+            ),
+            rows: vec![UsageRow {
+                key: b"cx-takeover-1".to_vec(),
+                record: codex_rec,
+                session_key: Some(std::sync::Arc::new(SessionKey {
+                    scope: codex_scope.clone(),
+                    id: "codex-takeover-2".into(),
+                })),
+            }],
+            events: Vec::new(),
+            observations: vec![SessionObservationRow {
+                key: SessionKey {
+                    scope: codex_scope.clone(),
+                    id: "codex-takeover-2".into(),
+                },
+                workspace: Workspace::from_path(Some(r"D:\Work\Alpha")),
+                title: None,
+                created_at: None,
+                updated_at: Some(1_797_300_005_000),
+                archived: false,
+                from_state: false,
+                relation: dm_core::SessionRelation::default(),
+            }],
+            timing_patches: Vec::new(),
+            is_account_cache: false,
+        })],
+    })?;
+
+    // 5. Sync host links via OMP handle redirection.
+    let omp_handles =
+        desktop_host::load_omp_acp_handles_from_dirs(&[omp_agent.path().to_path_buf()]);
+    let links = desktop_host::scan_state_dir(host_state.path(), &omp_handles)?;
+    assert!(writer.sync_desktop_host_links(&links)?);
+    // Second sync with identical links is a no-op.
+    assert!(!writer.sync_desktop_host_links(&links)?);
+
+    let pricing = PriceSettings::default();
+    let page = reader.list_sessions(
+        &SessionListFilter {
+            limit: 50,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    // 3 native sessions (Antigravity + OMP + Codex takeover) + 1 host_only Codex = 4 (ZERO OMP duplicate!)
+    assert_eq!(page.total, 4);
+
+    let ag_item = page
+        .items
+        .iter()
+        .find(|i| i.tool == Tool::Antigravity)
+        .expect("antigravity item");
+    assert_eq!(
+        ag_item.session.title.as_deref(),
+        Some("System Test Request")
+    );
+    assert_eq!(ag_item.session.workspace.name, "Alpha");
+    assert!(ag_item.host_linked);
+    assert!(!ag_item.host_only);
+    assert!(ag_item.takeover_linked);
+    // Strict zero metering import from host `usage`!
+    assert_eq!(ag_item.tokens.total(), 0);
+    assert_eq!(ag_item.requests, 0);
+
+    let omp_item = page
+        .items
+        .iter()
+        .find(|i| i.tool == Tool::Omp)
+        .expect("omp item");
+    assert_eq!(omp_item.session.key.id, "omp-native-1");
+    assert_eq!(omp_item.session.title.as_deref(), Some("OMP Refactor"));
+    assert!(omp_item.host_linked);
+    assert!(!omp_item.host_only);
+
+    let codex_takeover = page
+        .items
+        .iter()
+        .find(|i| i.session.key.id == "codex-takeover-2")
+        .expect("codex takeover item");
+    assert!(codex_takeover.takeover_linked);
+    assert_eq!(codex_takeover.tokens.total(), 3_020); // strictly native usage only
+
+    let host_only = page
+        .items
+        .iter()
+        .find(|i| i.session.key.id == "codex-host-only-1")
+        .expect("host-only item");
+    assert!(host_only.host_only);
+    assert_eq!(host_only.tokens.total(), 0);
+    assert_eq!(host_only.requests, 0);
+
+    // Search by host title hits the native Antigravity session whose native title was a bare UUID!
+    let searched = reader.list_sessions(
+        &SessionListFilter {
+            search: Some("System Test"),
+            limit: 50,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(searched.items.len(), 2); // Antigravity + linked Codex takeover share the host title
+
+    // Both native sessions resolve the unified WAL preview, skipping `thought` and `turn_end`.
+    let target_ag = reader
+        .resolve_desktop_host_preview_target(
+            Tool::Antigravity,
+            "5e55b2dd-2a42-49d7-bae2-fc2a7da56d1a",
+            Some(&ag_scope),
+        )?
+        .expect("ag target");
+    let target_cx = reader
+        .resolve_desktop_host_preview_target(Tool::Codex, "codex-takeover-2", Some(&codex_scope))?
+        .expect("codex target");
+    assert_eq!(target_ag.host_session_id, target_cx.host_session_id);
+
+    let preview = desktop_host::read_thread_preview(&target_ag, 2, None)?.expect("preview");
+    assert_eq!(preview.total_messages, 4); // user, agent, takeover, agent (`thought` + `turn_end` skipped)
+    assert!(preview.has_more_before);
+    assert_eq!(preview.start_index, 2);
+    assert_eq!(preview.messages.len(), 2);
+    assert!(preview.messages[0].text.contains("跨工具接管"));
+    assert_eq!(preview.messages[1].text, "Continued in Codex");
+
+    let older = desktop_host::read_thread_preview(&target_ag, 2, Some(preview.start_index))?
+        .expect("older");
+    assert_eq!(older.start_index, 0);
+    assert!(!older.has_more_before);
+    assert!(older.messages[0].text.contains("Hello host"));
+    assert!(older.messages[0].text.contains("[附件 ×1]"));
+    assert_eq!(older.messages[1].text, "Hi from Antigravity");
+
+    // Device boundary isolation: WSL UNC scope must NEVER resolve a local desktop host thread.
+    let wsl_scope = br"\\wsl.localhost\Ubuntu-22.04\home\demo\.gemini\antigravity";
+    assert!(
+        reader
+            .resolve_desktop_host_preview_target(
+                Tool::Antigravity,
+                "5e55b2dd-2a42-49d7-bae2-fc2a7da56d1a",
+                Some(wsl_scope),
+            )?
+            .is_none()
+    );
+
+    // Privacy check: zero message body text ever stored in `usage.sqlite3`.
+    let db_bytes = std::fs::read(ledger_dir.path().join("usage.sqlite3"))?;
+    assert!(!String::from_utf8_lossy(&db_bytes).contains("Hi from Antigravity"));
+    assert!(!String::from_utf8_lossy(&db_bytes).contains("secret chain of thought"));
+
+    Ok(())
+}

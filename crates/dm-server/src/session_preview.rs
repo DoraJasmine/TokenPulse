@@ -31,6 +31,8 @@ pub struct SessionPreview {
     pub tool: String,
     pub session_id: String,
     pub source_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<&'static str>,
     pub message_count: usize,
     pub total_messages: usize,
     pub start_index: usize,
@@ -53,11 +55,18 @@ pub fn load_preview(
     let Some((source_path, all_messages, read_capped)) =
         load_all_messages(tool, session_id, paths)?
     else {
+        let is_summary_only = !paths.is_empty()
+            && paths.iter().all(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("conversation_summaries.db"))
+            });
         return Ok(SessionPreview {
             available: false,
             tool: tool.id().to_owned(),
             session_id: session_id.to_owned(),
             source_path: paths.first().map(|p| p.display().to_string()),
+            source_kind: None,
             message_count: 0,
             total_messages: 0,
             start_index: 0,
@@ -67,6 +76,8 @@ pub fn load_preview(
             messages: Vec::new(),
             reason: Some(if paths.is_empty() {
                 "source_file_not_found"
+            } else if is_summary_only {
+                "summary_only_no_transcript"
             } else {
                 "binary_or_unsupported_format"
             }),
@@ -94,6 +105,7 @@ pub fn load_preview(
         tool: tool.id().to_owned(),
         session_id: session_id.to_owned(),
         source_path: Some(source_path.display().to_string()),
+        source_kind: Some("native"),
         message_count: messages.len(),
         total_messages,
         start_index,
@@ -103,6 +115,44 @@ pub fn load_preview(
         messages,
         reason: None,
     })
+}
+
+/// Convert a read-only external desktop host WAL preview into a redacted `SessionPreview`.
+pub fn load_desktop_host_preview(
+    tool: Tool,
+    session_id: &str,
+    target: &dm_store::HostPreviewTarget,
+    limit: usize,
+    before: Option<usize>,
+) -> Result<Option<SessionPreview>> {
+    let Some(page) = dm_store::desktop_host::read_thread_preview(target, limit, before)? else {
+        return Ok(None);
+    };
+    let messages: Vec<PreviewMessage> = page
+        .messages
+        .into_iter()
+        .map(|entry| PreviewMessage {
+            index: entry.index,
+            role: entry.role,
+            time: entry.time,
+            text: truncate_text(&entry.text),
+        })
+        .collect();
+    Ok(Some(SessionPreview {
+        available: true,
+        tool: tool.id().to_owned(),
+        session_id: session_id.to_owned(),
+        source_path: Some(page.source_path.display().to_string()),
+        source_kind: Some("desktop_host"),
+        message_count: messages.len(),
+        total_messages: page.total_messages,
+        start_index: page.start_index,
+        has_more_before: page.has_more_before,
+        truncated: page.truncated,
+        resume_command: build_resume_command(tool, session_id),
+        messages,
+        reason: None,
+    }))
 }
 
 fn build_resume_command(tool: Tool, session_id: &str) -> Option<String> {
