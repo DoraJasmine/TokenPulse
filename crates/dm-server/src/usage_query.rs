@@ -872,6 +872,9 @@ impl LocalUsage {
                     "cacheHitRate": cache_hit_rate,
                     "costCny": item.cost_cny,
                     "primaryModel": item.primary_model,
+                    "parentSessionId": item.session.relation.parent_session_id,
+                    "sessionOrigin": item.session.relation.session_origin,
+                    "threadSource": item.session.relation.thread_source,
                 })
             })
             .collect();

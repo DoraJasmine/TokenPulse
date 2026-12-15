@@ -201,7 +201,10 @@ impl Writer {
 
         let rescan_paths = collect_rescan_paths(&tx, tool, &tracker.orphan_candidates)?;
         refresh_events(&tx, tool, &tracker.dirty_events, &mut tracker.changed)?;
-        sessions::merge_dirty(&tx, tool, &tracker.dirty_sessions)?;
+        if delta.tool == Tool::Antigravity {
+            tracker.dirty_sessions.append(&mut tracker.linked_sessions);
+        }
+        sessions::merge_dirty(&tx, tool, &mut tracker.dirty_sessions)?;
 
         if matches!(delta.tool, Tool::KimiCode | Tool::Antigravity) {
             let mut affected = tracker.dirty_sessions;
@@ -260,6 +263,7 @@ fn reset_tool(
     tx.execute("DELETE FROM source_files WHERE tool = ?", [tool])?;
     tracker.changed |= tx.execute("DELETE FROM usage_records WHERE tool = ?", [tool])? != 0;
     tracker.changed |= tx.execute("DELETE FROM event_counts WHERE tool = ?", [tool])? != 0;
+    tx.execute("DELETE FROM session_aliases WHERE tool = ?", [tool])?;
     tx.execute("DELETE FROM session_index WHERE tool = ?", [tool])?;
     tx.execute("DELETE FROM scan_state WHERE tool = ?", [tool])?;
     Ok(())
@@ -1224,8 +1228,8 @@ fn write_observations(
     let mut stmt = tx.prepare_cached(
         "INSERT INTO session_observations
            (source_file_id, tool, scope, session_id, workspace_key, workspace_name,
-            title, created_at, updated_at, archived, from_state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            title, created_at, updated_at, archived, from_state, parent_session_id, session_origin, thread_source)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT(source_file_id, scope, session_id) DO UPDATE SET
            workspace_key = excluded.workspace_key,
            workspace_name = excluded.workspace_name,
@@ -1233,7 +1237,10 @@ fn write_observations(
            created_at = excluded.created_at,
            updated_at = excluded.updated_at,
            archived = excluded.archived,
-           from_state = excluded.from_state",
+           from_state = excluded.from_state,
+           parent_session_id = excluded.parent_session_id,
+           session_origin = excluded.session_origin,
+           thread_source = excluded.thread_source",
     )?;
     for obs in observations {
         stmt.execute(params![
@@ -1248,6 +1255,9 @@ fn write_observations(
             obs.updated_at,
             obs.archived,
             obs.from_state,
+            obs.relation.parent_session_id,
+            obs.relation.session_origin,
+            obs.relation.thread_source,
         ])?;
         dirty_sessions.insert((obs.key.scope.clone(), obs.key.id.clone()));
     }
@@ -1553,6 +1563,9 @@ fn fill_observation(target: &mut SessionObservationRow, fallback: &SessionObserv
     }
     if target.title.is_none() {
         target.title.clone_from(&fallback.title);
+    }
+    if target.relation.session_origin.is_none() {
+        target.relation.clone_from(&fallback.relation);
     }
     target.created_at = target.created_at.or(fallback.created_at);
     target.updated_at = target.updated_at.or(fallback.updated_at);

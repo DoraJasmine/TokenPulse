@@ -47,6 +47,7 @@ fn usage_row(key: &[u8], record: Record) -> UsageRow {
 
 fn indexed(scope: &[u8], id: &str) -> IndexedSession {
     IndexedSession {
+        relation: dm_core::SessionRelation::default(),
         key: SessionKey {
             scope: scope.to_vec(),
             id: id.to_owned(),
@@ -1142,6 +1143,7 @@ fn delta_backfills_kimi_workspace() -> Result<()> {
                 created_at: Some(3_000),
                 updated_at: Some(3_000),
                 archived: false,
+                relation: dm_core::SessionRelation::default(),
                 from_state: false,
             }],
             timing_patches: Vec::new(),
@@ -1165,6 +1167,7 @@ fn delta_backfills_kimi_workspace() -> Result<()> {
                 created_at: Some(3_000),
                 updated_at: Some(3_500),
                 archived: false,
+                relation: dm_core::SessionRelation::default(),
                 from_state: true,
             }],
             timing_patches: Vec::new(),
@@ -1383,6 +1386,7 @@ fn session_and_session_scope_filter_drills_down_precisely() -> Result<()> {
                     created_at: Some(5_000),
                     updated_at: Some(5_000),
                     archived: false,
+                    relation: dm_core::SessionRelation::default(),
                     from_state: false,
                 }],
                 timing_patches: Vec::new(),
@@ -1399,6 +1403,7 @@ fn session_and_session_scope_filter_drills_down_precisely() -> Result<()> {
                     created_at: Some(6_000),
                     updated_at: Some(6_000),
                     archived: false,
+                    relation: dm_core::SessionRelation::default(),
                     from_state: false,
                 }],
                 timing_patches: Vec::new(),
@@ -1546,5 +1551,234 @@ fn stream_timed_totals_matches_timed_points() -> Result<()> {
         assert_eq!(got.2, exp.tokens);
         assert!((got.3 - exp.cost_cny).abs() < 1e-12);
     }
+    Ok(())
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end fixture covering bidirectional mirror deduplication and cross-host isolation"
+)]
+fn antigravity_summary_mirrors_deduplicate_bidirectionally_and_preserve_isolation() -> Result<()> {
+    use crate::SessionListFilter;
+    use dm_core::{FileAction, FileContribution, SessionObservationRow, SourceDelta};
+
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+
+    let ide_scope = br"\\?\C:\Users\demo\.gemini\antigravity".to_vec();
+    let cli_scope = br"\\?\C:\Users\demo\.gemini\antigravity-cli".to_vec();
+    let wsl_scope = br"\\wsl.localhost\Ubuntu-22.04\home\demo\.gemini\antigravity-cli".to_vec();
+    let isolated_scope = br"\\?\C:\Users\demo\alt\.gemini\antigravity-cli".to_vec();
+
+    let obs = |scope: &[u8], id: &str, ws: &str, title: Option<&str>, from_state: bool| {
+        SessionObservationRow {
+            key: SessionKey {
+                scope: scope.to_vec(),
+                id: id.to_owned(),
+            },
+            workspace: Workspace::from_path(Some(ws)),
+            title: title.map(str::to_owned),
+            created_at: None,
+            updated_at: Some(10_000),
+            archived: false,
+            relation: dm_core::SessionRelation::default(),
+            from_state,
+        }
+    };
+
+    let mut cli_usage = request(10_000, 1_500);
+    cli_usage.tool = Tool::Antigravity;
+    cli_usage.session = Some("cli-real".into());
+    let mut ide_usage = request(11_000, 2_500);
+    ide_usage.tool = Tool::Antigravity;
+    ide_usage.session = Some("ide-real".into());
+
+    writer.apply_delta(&SourceDelta {
+        tool: Tool::Antigravity,
+        parser_version: 11,
+        config_hash: "v11".into(),
+        reset: true,
+        order_by_mtime: false,
+        actions: vec![
+            // 1. CLI has real conversation + transcript; IDE has summary mirror only.
+            FileAction::Replace(FileContribution {
+                checkpoint: file_cp(
+                    br"C:\Users\demo\.gemini\antigravity-cli\conversations\cli-real.db",
+                    0,
+                    1,
+                    1,
+                ),
+                rows: vec![UsageRow {
+                    key: b"ag-cli-1".to_vec(),
+                    record: cli_usage,
+                    session_key: Some(std::sync::Arc::new(SessionKey {
+                        scope: cli_scope.clone(),
+                        id: "cli-real".into(),
+                    })),
+                }],
+                events: Vec::new(),
+                observations: vec![obs(&cli_scope, "cli-real", "__unknown__", None, false)],
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+            FileAction::Replace(FileContribution {
+                checkpoint: file_cp(
+                    br"C:\Users\demo\.gemini\antigravity\conversation_summaries.db",
+                    1,
+                    2,
+                    0,
+                ),
+                rows: Vec::new(),
+                events: Vec::new(),
+                observations: vec![
+                    obs(&ide_scope, "cli-real", r"E:\Downloads", Some("System Test"), true),
+                    obs(&ide_scope, "ide-real", r"D:\Work", Some("IDE Task"), true),
+                    obs(&ide_scope, "both-summary", r"C:\Reports", Some("Report"), true),
+                    obs(&ide_scope, "both-concrete", r"D:\Both", Some("Both"), true),
+                    obs(&ide_scope, "cross-host", r"D:\Cross", Some("Win Side"), true),
+                ],
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+            // 2. IDE has real conversation; CLI has summary mirror only.
+            FileAction::Replace(FileContribution {
+                checkpoint: file_cp(
+                    br"C:\Users\demo\.gemini\antigravity\conversations\ide-real.db",
+                    0,
+                    3,
+                    1,
+                ),
+                rows: vec![UsageRow {
+                    key: b"ag-ide-1".to_vec(),
+                    record: ide_usage,
+                    session_key: Some(std::sync::Arc::new(SessionKey {
+                        scope: ide_scope.clone(),
+                        id: "ide-real".into(),
+                    })),
+                }],
+                events: Vec::new(),
+                observations: vec![obs(&ide_scope, "ide-real", r"D:\Work", None, false)],
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+            FileAction::Replace(FileContribution {
+                checkpoint: file_cp(
+                    br"C:\Users\demo\.gemini\antigravity-cli\conversation_summaries.db",
+                    1,
+                    4,
+                    0,
+                ),
+                rows: Vec::new(),
+                events: Vec::new(),
+                observations: vec![
+                    obs(&cli_scope, "ide-real", r"D:\Work", Some("IDE Task"), true),
+                    obs(&cli_scope, "both-summary", r"C:\Reports", None, true),
+                ],
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+            // 3. Both sides have real entities -> must stay distinct.
+            FileAction::Replace(FileContribution {
+                checkpoint: file_cp(
+                    br"C:\Users\demo\.gemini\antigravity\conversations\both-concrete.db",
+                    0,
+                    5,
+                    0,
+                ),
+                rows: Vec::new(),
+                events: Vec::new(),
+                observations: vec![obs(&ide_scope, "both-concrete", r"D:\Both", None, false)],
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+            FileAction::Replace(FileContribution {
+                checkpoint: file_cp(
+                    br"C:\Users\demo\.gemini\antigravity-cli\conversations\both-concrete.db",
+                    0,
+                    6,
+                    0,
+                ),
+                rows: Vec::new(),
+                events: Vec::new(),
+                observations: vec![obs(&cli_scope, "both-concrete", r"D:\Both", None, false)],
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+            // 4. Different device (WSL) and different isolated home -> must NEVER alias.
+            FileAction::Replace(FileContribution {
+                checkpoint: file_cp(
+                    br"\\wsl.localhost\Ubuntu-22.04\home\demo\.gemini\antigravity-cli\conversations\cross-host.db",
+                    0,
+                    7,
+                    0,
+                ),
+                rows: Vec::new(),
+                events: Vec::new(),
+                observations: vec![obs(&wsl_scope, "cross-host", "/home/demo", None, false)],
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+            FileAction::Replace(FileContribution {
+                checkpoint: file_cp(
+                    br"C:\Users\demo\alt\.gemini\antigravity-cli\conversations\cross-host.db",
+                    0,
+                    8,
+                    0,
+                ),
+                rows: Vec::new(),
+                events: Vec::new(),
+                observations: vec![obs(&isolated_scope, "cross-host", r"D:\Cross", None, false)],
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+        ],
+    })?;
+
+    let pricing = PriceSettings::default();
+    let page = reader.list_sessions(
+        &SessionListFilter {
+            tool: Some(Tool::Antigravity),
+            limit: 50,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    // Expected visible sessions:
+    // cli-real (1), ide-real (1), both-summary (1), both-concrete (2), cross-host (3: ide+wsl+isolated) = 8
+    assert_eq!(page.total, 8);
+    assert_eq!(page.items.len(), 8);
+    assert_eq!(page.tool_counts.get("antigravity").copied(), Some(8));
+    assert_eq!(
+        reader.session_counts()?.get(&Tool::Antigravity).copied(),
+        Some(8)
+    );
+
+    let cli_real = page
+        .items
+        .iter()
+        .find(|i| i.session.key.id == "cli-real")
+        .expect("cli-real visible");
+    assert_eq!(cli_real.session.key.scope, cli_scope);
+    assert_eq!(cli_real.session.title.as_deref(), Some("System Test"));
+    assert_eq!(cli_real.tokens.total(), 1_520);
+
+    // Passing old mirror scope resolves transparently to canonical CLI source file!
+    let resolved_files =
+        reader.session_source_files(Tool::Antigravity, "cli-real", Some(&ide_scope))?;
+    assert_eq!(
+        resolved_files,
+        vec![std::path::PathBuf::from(
+            r"C:\Users\demo\.gemini\antigravity-cli\conversations\cli-real.db"
+        )]
+    );
+
+    let both_summary_count = page
+        .items
+        .iter()
+        .filter(|i| i.session.key.id == "both-summary")
+        .count();
+    assert_eq!(both_summary_count, 1);
+
     Ok(())
 }

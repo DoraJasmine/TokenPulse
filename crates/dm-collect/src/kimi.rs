@@ -272,6 +272,7 @@ pub(super) fn resume(
             created_at: Some(timestamp(&state.created_at)).filter(|time| *time > 0),
             updated_at: Some(timestamp(&state.updated_at)).filter(|time| *time > 0),
             archived: parts.archived,
+            relation: dm_core::SessionRelation::default(),
             first_linkable: 0,
             from_state: snapshot,
         });

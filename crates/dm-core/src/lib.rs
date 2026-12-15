@@ -288,9 +288,18 @@ pub struct SessionKey {
     pub id: String,
 }
 
+/// Native thread lineage. Parent IDs are descriptive and never roll up usage.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SessionRelation {
+    pub parent_session_id: Option<String>,
+    pub session_origin: Option<String>,
+    pub thread_source: Option<String>,
+}
+
 /// Source metadata, separate from the conversation and usage rows.
 #[derive(Debug, PartialEq, Eq)]
 pub struct IndexedSession {
+    pub relation: SessionRelation,
     pub key: SessionKey,
     pub workspace: Workspace,
     pub title: Option<String>,
@@ -344,6 +353,7 @@ pub struct ToolCheckpoint {
 /// One source file's metadata observation for a session identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionObservationRow {
+    pub relation: SessionRelation,
     pub key: SessionKey,
     pub workspace: Workspace,
     pub title: Option<String>,

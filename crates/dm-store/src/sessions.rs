@@ -5,9 +5,53 @@ use dm_core::{
     IndexedSession, PriceSettings, Pricer, Record, RecordMetadata, SessionKey,
     SessionObservationRow, Tokens, Tool, Workspace,
 };
-use rusqlite::{Transaction, params, params_from_iter, types::Value};
+use rusqlite::{OptionalExtension, Transaction, params, params_from_iter, types::Value};
 
 use super::{Reader, delete_absent, delta};
+
+mod aliases;
+
+pub(super) const SESSION_IDENTITIES_V10: &str = "
+CREATE TABLE IF NOT EXISTS session_aliases (
+    tool TEXT NOT NULL,
+    alias_scope BLOB NOT NULL,
+    session_id TEXT NOT NULL,
+    canonical_scope BLOB NOT NULL,
+    reason TEXT NOT NULL,
+    PRIMARY KEY (tool, alias_scope, session_id)
+);
+CREATE INDEX IF NOT EXISTS idx_alias_identity ON session_aliases(tool,session_id);
+CREATE INDEX IF NOT EXISTS idx_ag_observation_id ON session_observations(session_id,scope)
+    WHERE tool = 'antigravity';
+CREATE INDEX IF NOT EXISTS idx_ag_usage_id ON usage_records(session_id,session_scope)
+    WHERE tool = 'antigravity' AND session_scope IS NOT NULL;
+ALTER TABLE session_observations ADD COLUMN parent_session_id TEXT;
+ALTER TABLE session_observations ADD COLUMN session_origin TEXT;
+ALTER TABLE session_observations ADD COLUMN thread_source TEXT;
+ALTER TABLE session_index ADD COLUMN parent_session_id TEXT;
+ALTER TABLE session_index ADD COLUMN session_origin TEXT;
+ALTER TABLE session_index ADD COLUMN thread_source TEXT;
+CREATE VIEW IF NOT EXISTS visible_sessions AS
+    SELECT s.* FROM session_index s WHERE NOT EXISTS (
+        SELECT 1 FROM session_aliases a
+        WHERE a.tool=s.tool AND a.alias_scope=s.scope AND a.session_id=s.session_id
+    );";
+
+const UPSERT: &str = "INSERT INTO session_index
+    (tool,scope,session_id,workspace_key,workspace_name,title,created_at,updated_at,archived,
+     parent_session_id,session_origin,thread_source)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(tool,scope,session_id) DO UPDATE SET
+        (workspace_key,workspace_name,title,created_at,updated_at,archived,
+         parent_session_id,session_origin,thread_source) =
+        (excluded.workspace_key,excluded.workspace_name,excluded.title,excluded.created_at,
+         excluded.updated_at,excluded.archived,excluded.parent_session_id,
+         excluded.session_origin,excluded.thread_source)
+    WHERE (workspace_key,workspace_name,title,created_at,updated_at,archived,
+           parent_session_id,session_origin,thread_source) IS NOT
+        (excluded.workspace_key,excluded.workspace_name,excluded.title,excluded.created_at,
+         excluded.updated_at,excluded.archived,excluded.parent_session_id,
+         excluded.session_origin,excluded.thread_source)";
 
 pub(super) const MIGRATION: &str = "
 ALTER TABLE usage_records ADD COLUMN session_scope BLOB;
@@ -79,17 +123,9 @@ pub(super) fn sync(tx: &Transaction<'_>, tool: &str, sessions: &[IndexedSession]
         retained.len() == sessions.len(),
         "duplicate session identity for {tool}"
     );
+    tx.execute("DELETE FROM session_aliases WHERE tool = ?", [tool])?;
     if !sessions.is_empty() {
-        let mut upsert = tx.prepare_cached(
-            "INSERT INTO session_index
-                (tool,scope,session_id,workspace_key,workspace_name,title,created_at,updated_at,archived)
-             VALUES (?,?,?,?,?,?,?,?,?)
-             ON CONFLICT(tool,scope,session_id) DO UPDATE SET
-                (workspace_key,workspace_name,title,created_at,updated_at,archived) =
-                (excluded.workspace_key,excluded.workspace_name,excluded.title,excluded.created_at,excluded.updated_at,excluded.archived)
-             WHERE (workspace_key,workspace_name,title,created_at,updated_at,archived) IS NOT
-                (excluded.workspace_key,excluded.workspace_name,excluded.title,excluded.created_at,excluded.updated_at,excluded.archived)",
-        )?;
+        let mut upsert = tx.prepare_cached(UPSERT)?;
         for row in sessions {
             upsert.execute(params![
                 tool,
@@ -100,7 +136,10 @@ pub(super) fn sync(tx: &Transaction<'_>, tool: &str, sessions: &[IndexedSession]
                 row.title,
                 row.created_at,
                 row.updated_at,
-                row.archived
+                row.archived,
+                row.relation.parent_session_id,
+                row.relation.session_origin,
+                row.relation.thread_source,
             ])?;
         }
     }
@@ -117,31 +156,30 @@ pub(super) fn sync(tx: &Transaction<'_>, tool: &str, sessions: &[IndexedSession]
 pub(super) fn merge_dirty(
     tx: &Transaction<'_>,
     tool: &str,
-    dirty_sessions: &BTreeSet<(Vec<u8>, String)>,
+    dirty_sessions: &mut BTreeSet<(Vec<u8>, String)>,
 ) -> rusqlite::Result<()> {
     if dirty_sessions.is_empty() {
         return Ok(());
     }
+    let mirrors = if tool == Tool::Antigravity.id() {
+        aliases::refresh_antigravity(tx, dirty_sessions)?
+    } else {
+        BTreeMap::new()
+    };
+    let mut affected: BTreeSet<(Vec<u8>, String)> = dirty_sessions.clone();
+    affected.extend(mirrors.keys().cloned());
     let mut select = tx.prepare_cached(
-        "SELECT workspace_key, workspace_name, title, created_at, updated_at, archived, from_state
+        "SELECT workspace_key, workspace_name, title, created_at, updated_at, archived, from_state,
+                parent_session_id,session_origin,thread_source
          FROM session_observations
          WHERE tool = ?1 AND scope = ?2 AND session_id = ?3
          ORDER BY source_file_id",
     )?;
-    let mut upsert = tx.prepare_cached(
-        "INSERT INTO session_index
-            (tool,scope,session_id,workspace_key,workspace_name,title,created_at,updated_at,archived)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
-         ON CONFLICT(tool,scope,session_id) DO UPDATE SET
-            (workspace_key,workspace_name,title,created_at,updated_at,archived) =
-            (excluded.workspace_key,excluded.workspace_name,excluded.title,excluded.created_at,excluded.updated_at,excluded.archived)
-         WHERE (workspace_key,workspace_name,title,created_at,updated_at,archived) IS NOT
-            (excluded.workspace_key,excluded.workspace_name,excluded.title,excluded.created_at,excluded.updated_at,excluded.archived)",
-    )?;
+    let mut upsert = tx.prepare_cached(UPSERT)?;
     let mut delete = tx.prepare_cached(
         "DELETE FROM session_index WHERE tool = ?1 AND scope = ?2 AND session_id = ?3",
     )?;
-    for (scope, session_id) in dirty_sessions {
+    let mut load = |scope: &Vec<u8>, session_id: &String| {
         let observations: Vec<SessionObservationRow> = select
             .query_map(params![tool, scope, session_id], |row| {
                 Ok(SessionObservationRow {
@@ -158,10 +196,30 @@ pub(super) fn merge_dirty(
                     updated_at: row.get(4)?,
                     archived: row.get(5)?,
                     from_state: row.get(6)?,
+                    relation: read_relation(row, 7)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        if let Some(merged) = delta::merge_observations(observations) {
+        Ok::<_, rusqlite::Error>(delta::merge_observations(observations))
+    };
+    for key @ (scope, session_id) in &affected {
+        let mut merged = load(scope, session_id)?;
+        if let Some(alias) = mirrors.get(key)
+            && let Some(mut fallback) = load(alias, session_id)?
+        {
+            if let Some(primary) = &mut merged {
+                if primary.workspace.key == "__unknown__" {
+                    primary.workspace = fallback.workspace;
+                }
+                primary.title = primary.title.take().or(fallback.title);
+                primary.updated_at = primary.updated_at.or(fallback.updated_at);
+            } else {
+                // A linked usage row alone can establish the canonical identity.
+                fallback.key.scope.clone_from(scope);
+                merged = Some(fallback);
+            }
+        }
+        if let Some(merged) = merged {
             upsert.execute(params![
                 tool,
                 merged.key.scope,
@@ -172,6 +230,9 @@ pub(super) fn merge_dirty(
                 merged.created_at,
                 merged.updated_at,
                 merged.archived,
+                merged.relation.parent_session_id,
+                merged.relation.session_origin,
+                merged.relation.thread_source,
             ])?;
         } else {
             delete.execute(params![tool, scope, session_id])?;
@@ -180,7 +241,55 @@ pub(super) fn merge_dirty(
     Ok(())
 }
 
+fn read_relation(
+    row: &rusqlite::Row<'_>,
+    start: usize,
+) -> rusqlite::Result<dm_core::SessionRelation> {
+    Ok(dm_core::SessionRelation {
+        parent_session_id: row.get(start)?,
+        session_origin: row.get(start + 1)?,
+        thread_source: row.get(start + 2)?,
+    })
+}
+
+pub(super) fn backfill_aliases(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let mut canonical = aliases::backfill_antigravity(tx)?;
+    if !canonical.is_empty() {
+        merge_dirty(tx, Tool::Antigravity.id(), &mut canonical)?;
+    }
+    Ok(())
+}
+
+// Older read-only ledgers cannot install the view or add relation columns.
+pub(super) fn session_table(connection: &rusqlite::Connection) -> rusqlite::Result<&'static str> {
+    Ok(if connection.table_exists(None, "session_aliases")? {
+        "visible_sessions"
+    } else {
+        "(SELECT *, NULL AS parent_session_id, NULL AS session_origin, NULL AS thread_source FROM session_index)"
+    })
+}
+
 impl Reader {
+    /// Resolve a previous source identity without guessing across tools or scopes.
+    ///
+    /// # Errors
+    /// Returns a database error if the alias lookup fails.
+    pub fn resolve_session_alias(
+        &self,
+        tool: Tool,
+        session_id: &str,
+        scope: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
+        let connection = self.connection()?;
+        if !connection.table_exists(None, "session_aliases")? {
+            return Ok(None);
+        }
+        Ok(connection.query_row(
+            "SELECT canonical_scope FROM session_aliases WHERE tool=? AND alias_scope=? AND session_id=?",
+            params![tool.id(),scope,session_id], |row| row.get(0)
+        ).optional()?)
+    }
+
     /// List indexed sessions with exact usage totals, including sessions without usage.
     /// An older, read-only database without a session index yields an empty list.
     ///
@@ -192,17 +301,19 @@ impl Reader {
         if !connection.table_exists(None, "session_index")? {
             return Ok(Vec::new());
         }
-        let mut select = connection.prepare(
+        let table = session_table(&connection)?;
+        let mut select = connection.prepare(&format!(
             "SELECT s.scope,s.session_id,s.workspace_key,s.workspace_name,s.title,s.created_at,
                     s.updated_at,s.archived,COALESCE(SUM(u.i),0),COALESCE(SUM(u.o),0),
-                    COALESCE(SUM(u.cr),0),COALESCE(SUM(u.cc),0),COALESCE(SUM(u.req),0)
-             FROM session_index s
+                    COALESCE(SUM(u.cr),0),COALESCE(SUM(u.cc),0),COALESCE(SUM(u.req),0),
+                    s.parent_session_id,s.session_origin,s.thread_source
+             FROM {table} s
              LEFT JOIN usage_records u ON u.tool = s.tool AND u.session_scope = s.scope
                 AND u.session_id = s.session_id
              WHERE s.tool = ?
              GROUP BY s.scope,s.session_id
              ORDER BY COALESCE(s.updated_at,s.created_at) DESC,s.scope,s.session_id",
-        )?;
+        ))?;
         let rows = select
             .query_map([tool.id()], |row| {
                 Ok(SessionUsage {
@@ -219,6 +330,7 @@ impl Reader {
                         created_at: row.get(5)?,
                         updated_at: row.get(6)?,
                         archived: row.get(7)?,
+                        relation: read_relation(row, 13)?,
                     },
                     tokens: Tokens {
                         input_other: row.get(8)?,
@@ -251,10 +363,11 @@ impl Reader {
                 tool_counts: BTreeMap::new(),
             });
         }
-        let tool_counts = query_tool_counts(&connection, filter)?;
+        let table = session_table(&connection)?;
+        let tool_counts = query_tool_counts(&connection, filter, table)?;
         let (where_sql, bound) = build_session_where(filter);
 
-        let count_sql = format!("SELECT COUNT(*) FROM session_index s{where_sql}");
+        let count_sql = format!("SELECT COUNT(*) FROM {table} s{where_sql}");
         let total: i64 =
             connection.query_row(&count_sql, params_from_iter(&bound), |row| row.get(0))?;
         let total = usize::try_from(total.max(0)).unwrap_or(0);
@@ -273,7 +386,7 @@ impl Reader {
             i64::try_from(filter.offset).unwrap_or(i64::MAX),
         ));
 
-        let page_sql = session_page_sql(filter, &where_sql);
+        let page_sql = session_page_sql(filter, &where_sql, table);
         let mut stmt = connection.prepare(&page_sql)?;
         let mut items: Vec<SessionListItem> = stmt
             .query_map(params_from_iter(&page_params), |row| {
@@ -294,6 +407,7 @@ impl Reader {
                         created_at: row.get(6)?,
                         updated_at: row.get(7)?,
                         archived: row.get(8)?,
+                        relation: read_relation(row, 14)?,
                     },
                     tokens: Tokens {
                         input_other: row.get(9)?,
@@ -317,7 +431,7 @@ impl Reader {
     }
 }
 
-fn session_page_sql(filter: &SessionListFilter<'_>, where_sql: &str) -> String {
+fn session_page_sql(filter: &SessionListFilter<'_>, where_sql: &str, table: &str) -> String {
     let direction = if filter.order.is_some_and(|o| o.eq_ignore_ascii_case("asc")) {
         "ASC"
     } else {
@@ -334,18 +448,19 @@ fn session_page_sql(filter: &SessionListFilter<'_>, where_sql: &str) -> String {
     let aggregate = "SELECT s.tool,s.scope,s.session_id,s.workspace_key,s.workspace_name,s.title,
                     s.created_at,s.updated_at,s.archived,
                     COALESCE(SUM(u.i),0),COALESCE(SUM(u.o),0),
-                    COALESCE(SUM(u.cr),0),COALESCE(SUM(u.cc),0),COALESCE(SUM(u.req),0)";
+                    COALESCE(SUM(u.cr),0),COALESCE(SUM(u.cc),0),COALESCE(SUM(u.req),0),
+                    s.parent_session_id,s.session_origin,s.thread_source";
     let join = "LEFT JOIN usage_records u ON u.tool = s.tool AND u.session_scope = s.scope
                 AND u.session_id = s.session_id";
     if filter.sort_by == Some("tokens") {
         return format!(
-            "{aggregate} FROM session_index s {join} {where_sql}
+            "{aggregate} FROM {table} s {join} {where_sql}
              GROUP BY s.tool,s.scope,s.session_id {order} LIMIT ? OFFSET ?"
         );
     }
     format!(
         "WITH page AS MATERIALIZED (
-            SELECT s.* FROM session_index s {where_sql} {order} LIMIT ? OFFSET ?
+            SELECT s.* FROM {table} s {where_sql} {order} LIMIT ? OFFSET ?
          )
          {aggregate} FROM page s {join}
          GROUP BY s.tool,s.scope,s.session_id {order}"
@@ -355,6 +470,7 @@ fn session_page_sql(filter: &SessionListFilter<'_>, where_sql: &str) -> String {
 fn query_tool_counts(
     connection: &rusqlite::Connection,
     filter: &SessionListFilter<'_>,
+    table: &str,
 ) -> Result<BTreeMap<String, usize>> {
     let count_filter = SessionListFilter {
         tool: None,
@@ -369,7 +485,7 @@ fn query_tool_counts(
         offset: 0,
     };
     let (tc_where, tc_bound) = build_session_where(&count_filter);
-    let tc_sql = format!("SELECT s.tool, COUNT(*) FROM session_index s{tc_where} GROUP BY s.tool");
+    let tc_sql = format!("SELECT s.tool, COUNT(*) FROM {table} s{tc_where} GROUP BY s.tool");
     let mut tc_stmt = connection.prepare(&tc_sql)?;
     let tc_rows = tc_stmt.query_map(params_from_iter(&tc_bound), |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))

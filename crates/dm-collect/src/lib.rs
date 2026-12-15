@@ -37,7 +37,7 @@ pub use source::{Locations, SOURCES, Source, SourceUnavailable};
 use transcript::{Format, Log};
 
 // Bump when a parser or checkpoint format changes stored contributions.
-const PARSER_VERSION: u32 = 10;
+const PARSER_VERSION: u32 = 11;
 const RACY_WINDOW: Duration = Duration::from_secs(2);
 const DISCOVERY_SHARDS: u64 = 32;
 
@@ -70,6 +70,8 @@ impl ParsedFile {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct SessionObservation {
+    #[serde(default)]
+    relation: dm_core::SessionRelation,
     id: String,
     workspace_scope: Option<String>,
     workspace: Workspace,
@@ -995,6 +997,7 @@ fn to_observation_row(root: &[u8], metadata: &SessionObservation) -> SessionObse
         updated_at: metadata.updated_at,
         archived: metadata.archived,
         from_state: metadata.from_state,
+        relation: metadata.relation.clone(),
     }
 }
 
@@ -1218,7 +1221,7 @@ mod tests {
                 use_tokens("before", "same"),
                 header("same"),
                 use_tokens("matching", "same"),
-                use_tokens("other", "another")
+                json!({"type":"token_usage_record","payload":{"thread_id":"another","session_id":"same","usage":{"input_tokens":10}}})
             ),
         )?;
         let mut collector = collector(Tool::Codex, temp.path());

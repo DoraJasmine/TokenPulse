@@ -195,6 +195,7 @@ fn observe_header(event: &Value, parsed: &mut ParsedFile, state: &mut State) {
         created_at,
         updated_at: time.max(created_at),
         archived: false,
+        relation: dm_core::SessionRelation::default(),
         first_linkable: parsed.next_record_seq(),
         from_state: false,
     });

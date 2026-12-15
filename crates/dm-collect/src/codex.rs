@@ -1,11 +1,11 @@
-﻿use std::borrow::Cow;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::Path;
 
 use anyhow::Result;
 use chrono::DateTime;
-use dm_core::{Record, RecordMetadata, Tokens, Tool, Workspace};
+use dm_core::{Record, RecordMetadata, SessionRelation, Tokens, Tool, Workspace};
 use serde_json::Value;
 
 use super::{
@@ -62,7 +62,21 @@ pub(super) fn resume(
             && let Ok(header) = serde_json::from_str::<HeaderEvent>(&line)
             && header.kind == "session_meta"
         {
-            observe_header(header, path, parsed, conflicting_session);
+            observe_header(header, path, parsed, conflicting_session, latest);
+            continue;
+        }
+        if line.contains("\"thread_settings_applied\"")
+            && let Ok(event) = serde_json::from_str::<Value>(&line)
+            && (text(&event, "type") == Some("thread_settings_applied")
+                || (text(&event, "type") == Some("event_msg")
+                    && text(&event["payload"], "type") == Some("thread_settings_applied")))
+        {
+            let payload = &event["payload"];
+            if let Some(model) =
+                payload_model(payload).or_else(|| payload_model(&payload["settings"]))
+            {
+                latest.model = Some(model.to_owned());
+            }
             continue;
         }
         if (line.contains("\"token_usage_record\"") || line.contains("\"turn_context\""))
@@ -100,7 +114,7 @@ fn process_rollout_event(
     let at = text(event, "timestamp").and_then(timestamp_ms);
     match text(event, "type") {
         Some("turn_context") => {
-            if let Some(model) = text(payload, "model") {
+            if let Some(model) = payload_model(payload) {
                 latest.model = Some(model.to_owned());
             }
             if let Some(effort) = text(payload, "effort")
@@ -131,10 +145,10 @@ fn process_rollout_event(
         }
         Some("token_usage_record") => {
             let estimate = timing.timer(turn_id).finish(at);
-            let session = parsed
-                .session
-                .as_ref()
-                .map_or(fallback_session, |meta| meta.id.as_str());
+            let session = nonempty(text(payload, "thread_id"))
+                .or_else(|| parsed.session.as_ref().map(|meta| meta.id.as_str()))
+                .or_else(|| nonempty(text(payload, "session_id")))
+                .unwrap_or(fallback_session);
             if let Some((signature, mut record)) =
                 usage(payload, turns, latest, session, at.unwrap_or_default())
             {
@@ -187,10 +201,69 @@ struct HeaderEvent {
 
 #[derive(serde::Deserialize)]
 struct Header {
-    id: String,
+    id: Option<String>,
+    thread_id: Option<String>,
+    model: Option<String>,
+    parent_thread_id: Option<String>,
+    forked_from_id: Option<String>,
+    #[serde(default)]
+    source: Value,
+    #[serde(default)]
+    thread_source: Value,
     cwd: Option<String>,
     title: Option<String>,
     timestamp: Option<String>,
+}
+
+fn nonempty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
+}
+
+fn payload_model(payload: &Value) -> Option<&str> {
+    nonempty(text(payload, "model")).or_else(|| nonempty(text(&payload["info"], "model")))
+}
+
+fn relation(header: &Header, id: &str) -> SessionRelation {
+    let source = &header.source;
+    let subagent = &source["subagent"];
+    let thread_source = nonempty(header.thread_source.as_str())
+        .or_else(|| text(&header.thread_source, "type"))
+        .or_else(|| text(source, "thread_source"));
+    let fork = nonempty(header.forked_from_id.as_deref());
+    let parent = nonempty(header.parent_thread_id.as_deref())
+        .or_else(|| nonempty(text(&subagent["thread_spawn"], "parent_thread_id")))
+        .or_else(|| nonempty(text(subagent, "parent_thread_id")));
+    // Only explicit lineage is authoritative. history_base identifies replayed context.
+    let markers = [
+        thread_source,
+        source.as_str(),
+        subagent.as_str(),
+        text(subagent, "other"),
+        text(subagent, "type"),
+        text(source, "type"),
+    ];
+    let matches_source = |name: &str| {
+        markers.contains(&Some(name))
+            || source.get(name).is_some()
+            || subagent.get(name).is_some()
+            || header.thread_source.get(name).is_some()
+    };
+    let origin = if matches_source("guardian_review") || matches_source("guardian") {
+        "guardian"
+    } else if fork.is_some() || matches_source("fork") {
+        "fork"
+    } else if matches_source("routine") {
+        "routine"
+    } else if parent.is_some() || matches_source("subagent") || matches_source("thread_spawn") {
+        "subagent"
+    } else {
+        "user"
+    };
+    SessionRelation {
+        parent_session_id: fork.or(parent).filter(|p| *p != id).map(str::to_owned),
+        session_origin: Some(origin.to_owned()),
+        thread_source: thread_source.map(str::to_owned),
+    }
 }
 
 fn observe_header(
@@ -198,13 +271,19 @@ fn observe_header(
     path: &Path,
     parsed: &mut ParsedFile,
     conflicting: &mut bool,
+    latest: &mut Turn,
 ) {
     let payload = header.payload;
-    if *conflicting || payload.id.trim().is_empty() {
+    let Some(id) =
+        nonempty(payload.thread_id.as_deref()).or_else(|| nonempty(payload.id.as_deref()))
+    else {
+        return;
+    };
+    if *conflicting {
         return;
     }
     if let Some(session) = &parsed.session {
-        if session.id != payload.id {
+        if session.id != id {
             *conflicting = true;
             parsed.session = None;
         }
@@ -212,8 +291,13 @@ fn observe_header(
     }
     let at = header.timestamp.as_deref().and_then(timestamp_ms);
     let created_at = payload.timestamp.as_deref().and_then(timestamp_ms).or(at);
+    // Seed the fallback only until the first explicit context or settings change.
+    if latest.model.is_none() {
+        latest.model = nonempty(payload.model.as_deref()).map(str::to_owned);
+    }
     parsed.session = Some(SessionObservation {
-        id: payload.id,
+        id: id.to_owned(),
+        relation: relation(&payload, id),
         workspace_scope: None,
         workspace: Workspace::from_path(payload.cwd.as_deref()),
         title: metadata_title(payload.title.as_deref()),
@@ -506,10 +590,10 @@ fn usage(
         return None;
     }
     let turn = text(payload, "turn_id").and_then(|id| turns.get(id));
-    let model = turn
-        .and_then(|turn| turn.model.as_ref())
-        .or(latest.model.as_ref())
-        .map_or("unknown", String::as_str);
+    let model = payload_model(payload)
+        .or_else(|| turn.and_then(|turn| turn.model.as_deref()))
+        .or(latest.model.as_deref())
+        .unwrap_or("unknown");
     let project = turn
         .and_then(|turn| turn.project.as_ref())
         .or(latest.project.as_ref());
@@ -520,9 +604,6 @@ fn usage(
     let (workspace_key, workspace_name) = workspace(project.map(String::as_str));
     let native_id = text(payload, "response_id").map(str::to_owned);
     let signature = native_id.clone().map(Signature::Codex);
-    let session = text(payload, "session_id")
-        .or_else(|| text(payload, "thread_id"))
-        .unwrap_or(session);
     Some((
         signature,
         Record {
@@ -698,6 +779,43 @@ mod tests {
             assert_timing(untimed, None, None);
         }
         assert_timing(no_ttft, Some(1_000), None);
+        Ok(())
+    }
+
+    #[test]
+    fn guardian_subagent_attributes_to_thread_id_and_uses_payload_model() -> Result<()> {
+        let events = r#"{"timestamp":"2026-12-15T07:15:34.643Z","type":"session_meta","payload":{"id":"01a2788e-7e8d-74b2-8f33-85e8b7cc6077","session_id":"01a2788c-7ee6-70c1-9a0a-a231e35f572e","parent_thread_id":"01a2788c-7ee6-70c1-9a0a-a231e35f572e","cwd":"D:\\DoraMonitor-rewrite","source":{"subagent":{"other":"guardian"}},"thread_source":"guardian_review"}}
+{"timestamp":"2026-12-15T07:15:37.604Z","type":"turn_context","payload":{"turn_id":"turn-1","cwd":"D:\\DoraMonitor-rewrite"}}
+{"timestamp":"2026-12-15T07:15:45.031Z","type":"token_usage_record","payload":{"thread_id":"01a2788e-7e8d-74b2-8f33-85e8b7cc6077","turn_id":"turn-1","session_id":"01a2788c-7ee6-70c1-9a0a-a231e35f572e","response_id":"resp_guardian_1","model":"codex-auto-review","usage":{"input_tokens":21270,"cached_input_tokens":6016,"output_tokens":165}}}
+"#;
+        let mut parsed = ParsedFile::default();
+        resume(
+            &mut events.as_bytes(),
+            Path::new("rollout-2026-12-15T15-15-34-01a2788e-7e8d-74b2-8f33-85e8b7cc6077.jsonl"),
+            &mut parsed,
+            &mut ParserState::default(),
+        )?;
+        let session = parsed.session.as_ref().expect("guardian session metadata");
+        assert_eq!(session.id, "01a2788e-7e8d-74b2-8f33-85e8b7cc6077");
+        assert_eq!(
+            session.relation.parent_session_id.as_deref(),
+            Some("01a2788c-7ee6-70c1-9a0a-a231e35f572e")
+        );
+        assert_eq!(session.relation.session_origin.as_deref(), Some("guardian"));
+        assert_eq!(
+            session.relation.thread_source.as_deref(),
+            Some("guardian_review")
+        );
+        let [(sig, record)] = parsed.records.as_slice() else {
+            panic!("expected single guardian usage record");
+        };
+        assert_eq!(*sig, Some(Signature::Codex("resp_guardian_1".into())));
+        assert_eq!(
+            record.session.as_deref(),
+            Some("01a2788e-7e8d-74b2-8f33-85e8b7cc6077")
+        );
+        assert_eq!(record.model, "codex-auto-review");
+        assert_eq!(record.tokens.total(), 21_435);
         Ok(())
     }
 }

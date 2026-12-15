@@ -334,6 +334,7 @@ fn observe_session(
             created_at: time,
             updated_at: time,
             archived: false,
+            relation: dm_core::SessionRelation::default(),
             first_linkable: parsed.next_record_seq(),
             from_state: false,
         });

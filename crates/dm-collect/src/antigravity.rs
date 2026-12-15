@@ -50,6 +50,7 @@ fn unattributed(id: &str) -> SessionObservation {
         created_at: None,
         updated_at: None,
         archived: false,
+        relation: dm_core::SessionRelation::default(),
         first_linkable: 0,
         from_state: false,
     }
@@ -202,6 +203,7 @@ fn parse_summaries(db: &mut Connection) -> Result<ParsedFile> {
                 created_at: None,
                 updated_at: row.get_ref(3)?.as_str_or_null()?.and_then(summary_time),
                 archived: false,
+                relation: dm_core::SessionRelation::default(),
                 first_linkable: 0,
                 from_state: true,
             },

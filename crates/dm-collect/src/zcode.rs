@@ -139,6 +139,7 @@ fn read_catalog(
                 created_at: time(5)?,
                 updated_at: time(6)?,
                 archived: time(7)?.is_some(),
+                relation: dm_core::SessionRelation::default(),
                 first_linkable: 0,
                 from_state: true,
             },

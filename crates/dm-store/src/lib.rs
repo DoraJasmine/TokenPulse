@@ -234,6 +234,7 @@ const MIGRATIONS: &[&str] = &[
     ROLLUPS_V7,
     delta::MIGRATION,
     SPEED_AND_EFFORT_V9,
+    sessions::SESSION_IDENTITIES_V10,
 ];
 
 const READER_POOL_CAPACITY: usize = 2;
@@ -375,6 +376,9 @@ impl Writer {
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for (index, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
                 transaction.execute_batch(sql)?;
+                if index + 1 == 10 {
+                    sessions::backfill_aliases(&transaction)?;
+                }
                 transaction.pragma_update(None, "user_version", index + 1)?;
             }
             transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
@@ -1023,12 +1027,13 @@ impl Reader {
         if !connection.table_exists(None, "session_index")? {
             return Ok(BTreeMap::new());
         }
+        let table = sessions::session_table(&connection)?;
         let (clause, bound) = sessions::build_session_where(&SessionListFilter {
             excluded_distros,
             ..Default::default()
         });
         let mut stmt = connection.prepare(&format!(
-            "SELECT s.tool, COUNT(*) FROM session_index s{clause} GROUP BY s.tool"
+            "SELECT s.tool, COUNT(*) FROM {table} s{clause} GROUP BY s.tool"
         ))?;
         let mut rows = stmt.query(params_from_iter(bound))?;
         let mut counts = BTreeMap::new();
@@ -1296,7 +1301,14 @@ impl Reader {
         {
             return Ok(Vec::new());
         }
-        let raw_paths: Vec<Vec<u8>> = if let Some(scope) = scope {
+        let resolved_scope = match scope {
+            Some(raw) => Some(
+                self.resolve_session_alias(tool, session_id, raw)?
+                    .unwrap_or_else(|| raw.to_vec()),
+            ),
+            None => None,
+        };
+        let raw_paths: Vec<Vec<u8>> = if let Some(scope) = resolved_scope.as_deref() {
             let mut stmt = connection.prepare(
                 "SELECT DISTINCT sf.path
                  FROM session_observations so
