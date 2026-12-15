@@ -5,6 +5,67 @@ use serde_json::{Value, json};
 
 use crate::{LocalServer, usage::Options};
 
+#[test]
+fn peer_ttft_uses_sample_counts_and_ignores_legacy_sums() -> Result<()> {
+    use std::sync::Arc;
+
+    let day = "2026-12-08";
+    let decode = |cell: &Value| {
+        super::summary::decode(&serde_json::to_vec(&json!({
+            "version": 7, "device": "remote",
+            "days": { (day): { "codex": { "gpt-5": cell } } },
+            "wsDaily": { (day): { "codex": { "aaaaaaaaaaaaaaaa": cell } } },
+        }))?)
+    };
+    let filter = dm_store::Filter::default();
+    let current = decode(&json!({"i": 10, "req": 5, "ft": 500, "fc": 2, "fa": 2}))?;
+    let legacy = decode(&json!({"i": 10, "req": 5, "ft": 900}))?;
+    assert_eq!(current.rows(&filter, "")[0].ttft, Some((500, 2, 2)));
+    assert_eq!(legacy.rows(&filter, "")[0].ttft, None);
+    assert_eq!(
+        current.ccswitch_daily_rows(1.0)[0].first_token_ms,
+        Some(250)
+    );
+    assert_eq!(legacy.ccswitch_daily_rows(1.0)[0].first_token_ms, Some(180));
+    assert!(decode(&json!({"i": 1, "fc": -1})).is_err());
+    assert!(decode(&json!({"i": 1, "fa": -1})).is_err());
+    let details = super::summary::decode(&serde_json::to_vec(&json!({
+        "version": 7, "device": "detail",
+        "requests": [
+            {"t": 1_797_465_600_000_i64, "l": "codex", "m": "gpt-5", "iv": 1, "ft": 100, "ta": true},
+            {"t": 1_797_465_600_001_i64, "l": "codex", "m": "gpt-5", "iv": 1, "ft": 600_001}
+        ]
+    }))?)?;
+    let rows = details.rows(&filter, "");
+    assert!(rows[0].record.metadata.ttft_approx);
+    assert_eq!(rows[0].ttft, Some((100, 1, 1)));
+    assert_eq!(rows[1].ttft, None);
+
+    let view = super::PeerView {
+        summaries: Arc::from([Arc::new(current), Arc::new(legacy), Arc::new(details)]),
+        device: Some("all".into()),
+        secret: String::new(),
+        peer_secrets: std::collections::HashMap::new(),
+        hidden: Vec::new(),
+        generation: 0,
+    };
+    let mut usage = dm_store::Usage::default();
+    view.aggregate(
+        &filter,
+        &dm_core::PriceSettings::default(),
+        &mut usage,
+        None,
+    );
+    assert_eq!(usage.totals.requests, 12);
+    assert_eq!(usage.totals.ttft_count, 3);
+    assert_eq!(usage.totals.avg_ttft_ms(), Some(200));
+    assert!(usage.totals.avg_ttft_approx());
+    let (_, workspace) = usage.workspaces.values().next().context("workspace")?;
+    assert_eq!(workspace.avg_ttft_ms(), Some(250));
+    assert_eq!(workspace.ttft_count, 2);
+    Ok(())
+}
+
 fn http_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder().no_proxy().build()?)
 }

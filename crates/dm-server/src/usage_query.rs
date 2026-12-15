@@ -440,12 +440,7 @@ impl LocalUsage {
         if let Some(peers) = peers.as_ref() {
             peers.aggregate(&filter, &pricing, &mut usage, None);
         }
-        let mut totals = json!(usage.totals);
-        totals["cacheHitRate"] = json!(usage.totals.cache_hit_rate());
-        if let Some(speed) = usage.totals.avg_speed_tok_s() {
-            totals["avgSpeed"] = json!((speed * 10.0).round() / 10.0);
-        }
-        Ok(totals)
+        Ok(totals_value(&usage.totals))
     }
 
     fn attach_today_insights(&self, ctx: &mut TodayExtras<'_>) -> Result<()> {
@@ -1248,13 +1243,8 @@ fn summary_payload(
         .into_iter()
         .map(|(name, count)| json!({ "name": name, "count": count }))
         .collect();
-    let mut totals = json!(result.totals);
-    totals["cacheHitRate"] = json!(result.totals.cache_hit_rate());
-    if let Some(speed) = result.totals.avg_speed_tok_s() {
-        totals["avgSpeed"] = json!((speed * 10.0).round() / 10.0);
-    }
     json!({
-        "totals": totals,
+        "totals": totals_value(&result.totals),
         "daily": daily,
         "tools": tools,
         "models": models,
@@ -1265,13 +1255,23 @@ fn summary_payload(
     })
 }
 
-fn ranked(key: &str, value: impl Serialize, totals: &Totals) -> Value {
+fn totals_value(totals: &Totals) -> Value {
     let mut item = json!(totals);
-    item[key] = json!(value);
     item["cacheHitRate"] = json!(totals.cache_hit_rate());
     if let Some(speed) = totals.avg_speed_tok_s() {
         item["avgSpeed"] = json!((speed * 10.0).round() / 10.0);
     }
+    if let Some(ms) = totals.avg_ttft_ms() {
+        item["avgTtftMs"] = json!(ms);
+        item["avgTtftApprox"] = json!(totals.avg_ttft_approx());
+        item["ttftSampleCount"] = json!(totals.ttft_count);
+    }
+    item
+}
+
+fn ranked(key: &str, value: impl Serialize, totals: &Totals) -> Value {
+    let mut item = totals_value(totals);
+    item[key] = json!(value);
     item
 }
 
@@ -2063,7 +2063,11 @@ mod tests {
                     cache_creation_short: None,
                     cache_creation_long: None,
                     requests: 1,
-                    metadata: dm_core::RecordMetadata::default(),
+                    metadata: dm_core::RecordMetadata {
+                        first_token_ms: (time == t_morning).then_some(321),
+                        ttft_approx: true,
+                        ..dm_core::RecordMetadata::default()
+                    },
                     rate_key: None,
                 },
                 session_key: None,
@@ -2108,6 +2112,33 @@ mod tests {
         assert_eq!(res["trend"]["hourAverage"][22], 600.0);
         assert_eq!(res["recentDaily"].as_array().map(Vec::len), Some(7));
         assert_eq!(res["recentDaily"][6]["totalTokens"], 250);
+        assert_today_ttft(&query, now, &res)
+    }
+
+    fn assert_today_ttft(query: &LocalUsage, now: DateTime<Local>, res: &Value) -> Result<()> {
+        let quick = query.compute_totals_only(
+            &UsageQuery {
+                range: Some("today".into()),
+                ..UsageQuery::default()
+            },
+            now,
+        )?;
+        for item in [
+            &quick,
+            &res["totals"],
+            &res["tools"][0],
+            &res["models"][0],
+            &res["daily"][0],
+            &res["workspaces"][0],
+        ] {
+            assert_eq!(item["avgTtftMs"], 321);
+            assert_eq!(item["avgTtftApprox"], true);
+            assert_eq!(item["ttftSampleCount"], 1);
+            assert!(item.get("ttftSumMs").is_none());
+        }
+        for key in ["avgTtftMs", "avgTtftApprox", "ttftSampleCount"] {
+            assert!(res["recentDaily"][5].get(key).is_none());
+        }
         Ok(())
     }
 }

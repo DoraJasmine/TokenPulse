@@ -226,6 +226,80 @@ const SPEED_AND_EFFORT_V9: &str = concat!(
         CASE WHEN credits > 0 THEN 1 ELSE 0 END;"
 );
 
+// Keep the inclusion predicate in sync with dm_core::ttft_contribution.
+macro_rules! ttft_aggregate_sql {
+    ($value:literal) => {
+        concat!(
+            "SUM(CASE WHEN est_req = 0 AND req = 1 AND first_token_ms BETWEEN 1 AND 600000 THEN ",
+            $value,
+            " ELSE 0 END)"
+        )
+    };
+}
+
+macro_rules! ttft_sum_sql {
+    () => {
+        ttft_aggregate_sql!("first_token_ms")
+    };
+}
+
+macro_rules! ttft_count_sql {
+    () => {
+        ttft_aggregate_sql!("1")
+    };
+}
+
+macro_rules! ttft_approx_count_sql {
+    () => {
+        ttft_aggregate_sql!("ttft_approx")
+    };
+}
+
+// The V12 backfill and dirty-day refresh must produce identical buckets.
+macro_rules! insert_rollups_sql {
+    ($predicate:literal) => {
+        concat!(
+            "INSERT INTO usage_daily_rollups (
+               device, day, tool, min_time, max_time, workspace_key, workspace_name,
+               model, model_display, model_resolved, rate_key, has_credits, anomaly_row_id,
+               req, i, o, cr, cc, cs, cl, credits, speed_output, speed_duration_ms,
+               ttft_sum_ms, ttft_count, ttft_approx_count
+             )
+             SELECT
+               COALESCE(device, 'local'), day, tool, MIN(time), MAX(time), workspace_key, workspace_name,
+               model, model_display, model_resolved, rate_key,
+               CASE WHEN credits > 0 THEN 1 ELSE 0 END,
+               COALESCE(CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END, 0),
+               SUM(req), SUM(i), SUM(o), SUM(cr), SUM(cc), SUM(cs), SUM(cl), COALESCE(SUM(credits), 0.0), ",
+            speed_output_sum_sql!(),
+            ", ",
+            speed_duration_sum_sql!(),
+            ", ",
+            ttft_sum_sql!(),
+            ", ",
+            ttft_count_sql!(),
+            ", ",
+            ttft_approx_count_sql!(),
+            " FROM usage_records ",
+            $predicate,
+            " GROUP BY
+                COALESCE(device, 'local'), tool, day, model, model_display, model_resolved,
+                workspace_key, workspace_name, rate_key,
+                CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END,
+                CASE WHEN credits > 0 THEN 1 ELSE 0 END"
+        )
+    };
+}
+
+const TTFT_ROLLUP_V12: &str = concat!(
+    "ALTER TABLE usage_daily_rollups ADD COLUMN ttft_sum_ms INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE usage_daily_rollups ADD COLUMN ttft_count INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE usage_daily_rollups ADD COLUMN ttft_approx_count INTEGER NOT NULL DEFAULT 0;
+     DELETE FROM usage_daily_rollups;",
+    insert_rollups_sql!(""),
+    ";"
+);
+
 const MIGRATIONS: &[&str] = &[
     SCHEMA_V1,
     COLLECTOR_CACHE_V2,
@@ -238,6 +312,7 @@ const MIGRATIONS: &[&str] = &[
     SPEED_AND_EFFORT_V9,
     sessions::SESSION_IDENTITIES_V10,
     sessions::SESSION_LINKS_V11,
+    TTFT_ROLLUP_V12,
 ];
 
 const READER_POOL_CAPACITY: usize = 2;
@@ -260,6 +335,7 @@ pub struct Reader {
     has_device: bool,
     has_rollups: bool,
     has_rollup_speed: bool,
+    has_rollup_ttft: bool,
     has_timing: bool,
     pool: Arc<Mutex<Vec<Connection>>>,
 }
@@ -343,6 +419,7 @@ impl Writer {
             has_device: true,
             has_rollups: true,
             has_rollup_speed: true,
+            has_rollup_ttft: true,
             has_timing: true,
             pool: Arc::new(Mutex::new(Vec::new())),
         };
@@ -647,28 +724,8 @@ fn refresh_rollups(
     let mut delete = transaction.prepare_cached(
         "DELETE FROM usage_daily_rollups WHERE tool = ?1 AND device = ?2 AND day = ?3",
     )?;
-    let mut insert = transaction.prepare_cached(concat!(
-        "INSERT INTO usage_daily_rollups (
-           device, day, tool, min_time, max_time, workspace_key, workspace_name,
-           model, model_display, model_resolved, rate_key, has_credits, anomaly_row_id,
-           req, i, o, cr, cc, cs, cl, credits, speed_output, speed_duration_ms
-         )
-         SELECT
-           COALESCE(device, 'local'), day, tool, MIN(time), MAX(time), workspace_key, workspace_name,
-           model, model_display, model_resolved, rate_key,
-           CASE WHEN credits > 0 THEN 1 ELSE 0 END,
-           COALESCE(CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END, 0),
-           SUM(req), SUM(i), SUM(o), SUM(cr), SUM(cc), SUM(cs), SUM(cl), COALESCE(SUM(credits), 0.0), ",
-        speed_output_sum_sql!(),
-        ", ",
-        speed_duration_sum_sql!(),
-        " FROM usage_records
-          WHERE tool = ?1 AND COALESCE(device, 'local') = ?2 AND day = ?3
-          GROUP BY
-            COALESCE(device, 'local'), tool, day, model, model_display, model_resolved,
-            workspace_key, workspace_name, rate_key,
-            CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END,
-            CASE WHEN credits > 0 THEN 1 ELSE 0 END"
+    let mut insert = transaction.prepare_cached(insert_rollups_sql!(
+        "WHERE tool = ?1 AND COALESCE(device, 'local') = ?2 AND day = ?3"
     ))?;
     for (device, day) in dirty_days {
         delete.execute(params![tool, device, day])?;
@@ -748,6 +805,7 @@ impl Reader {
             has_device: false,
             has_rollups: false,
             has_rollup_speed: false,
+            has_rollup_ttft: false,
             has_timing: false,
             pool: Arc::new(Mutex::new(Vec::new())),
         };
@@ -767,6 +825,13 @@ impl Reader {
         reader.has_device = has_device(&connection)?;
         reader.has_rollups = connection.table_exists(None, "usage_daily_rollups")?;
         reader.has_rollup_speed = reader.has_rollups && has_rollup_speed(&connection)?;
+        reader.has_rollup_ttft = reader.has_rollups
+            && connection.query_row(
+                "SELECT COUNT(*) = 3 FROM pragma_table_info('usage_daily_rollups')
+                 WHERE name IN ('ttft_sum_ms', 'ttft_count', 'ttft_approx_count')",
+                [],
+                |row| row.get(0),
+            )?;
         reader.has_timing = has_timing(&connection)?;
         drop(connection);
         Ok(reader)
@@ -784,6 +849,7 @@ impl Reader {
             has_device: false,
             has_rollups: false,
             has_rollup_speed: false,
+            has_rollup_ttft: false,
             has_timing: false,
             pool: Arc::new(Mutex::new(Vec::new())),
         };
@@ -870,31 +936,16 @@ impl Reader {
         } else {
             "0, 0"
         };
-        if filter.from.is_none() && filter.to.is_none() {
-            let mut select = snapshot.prepare(&format!(
-                "SELECT tool, min_time, day, model, model_display, model_resolved, workspace_key,
-                        workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, credits,
-                        device, {speed_cols}
-                 FROM usage_daily_rollups {day_clause}
-                 ORDER BY tool, day, model, model_display, model_resolved, workspace_key,
-                          workspace_name, rate_key, anomaly_row_id, has_credits"
-            ))?;
-            let mut rows = select.query(params_from_iter(day_values))?;
-            while let Some(row) = rows.next()? {
-                let mut record = record(row)?;
-                record.metadata.credits = row.get(18)?;
-                record.metadata.device = row.get(19)?;
-                let speed = read_speed_pair(row, 20, 21)?;
-                usage.add_record_with_speed(&record, &pricer.quote(&record), true, speed);
-            }
-            return Ok(());
-        }
-
+        let ttft_cols = if self.has_rollup_ttft {
+            "ttft_sum_ms, ttft_count, ttft_approx_count"
+        } else {
+            "0, 0, 0"
+        };
         // For millisecond bounds [from, to), any day that has a rollup bucket
         // crossing a boundary falls back to usage_records; completely contained
         // days are still read directly from usage_daily_rollups.
         let mut partial_days = Vec::<String>::new();
-        {
+        if filter.from.is_some() || filter.to.is_some() {
             let mut clause = day_clause.clone();
             let mut values = day_values.clone();
             let mut checks = Vec::new();
@@ -937,18 +988,14 @@ impl Reader {
             let mut select = snapshot.prepare(&format!(
                 "SELECT tool, min_time, day, model, model_display, model_resolved, workspace_key,
                         workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, credits,
-                        device, {speed_cols}
+                        device, {speed_cols}, {ttft_cols}
                  FROM usage_daily_rollups {clause}
                  ORDER BY tool, day, model, model_display, model_resolved, workspace_key,
                           workspace_name, rate_key, anomaly_row_id, has_credits"
             ))?;
             let mut rows = select.query(params_from_iter(values))?;
             while let Some(row) = rows.next()? {
-                let mut record = record(row)?;
-                record.metadata.credits = row.get(18)?;
-                record.metadata.device = row.get(19)?;
-                let speed = read_speed_pair(row, 20, 21)?;
-                usage.add_record_with_speed(&record, &pricer.quote(&record), true, speed);
+                add_usage_row(row, pricer, usage)?;
             }
         }
         if !partial_days.is_empty() {
@@ -989,22 +1036,30 @@ impl Reader {
         } else {
             ("0", "0")
         };
+        // Keep partial-day and session queries consistent with unmigrated rollups.
+        let ttft_cols = if self.has_rollup_ttft {
+            concat!(
+                ttft_sum_sql!(),
+                ", ",
+                ttft_count_sql!(),
+                ", ",
+                ttft_approx_count_sql!()
+            )
+        } else {
+            "0, 0, 0"
+        };
         let mut select = snapshot.prepare(&format!(
             "SELECT tool, MIN(time), day, model, model_display, model_resolved, workspace_key,
                     workspace_name, NULL, NULL, SUM(i), SUM(o), SUM(cr), SUM(cc),
                     SUM(cs), SUM(cl), SUM(req), rate_key, {credits}, {device_expr},
-                    {speed_out_expr}, {speed_dur_expr}
+                    {speed_out_expr}, {speed_dur_expr}, {ttft_cols}
              FROM usage_records {clause}
              GROUP BY {group}
              ORDER BY {group}"
         ))?;
         let mut rows = select.query(params_from_iter(values))?;
         while let Some(row) = rows.next()? {
-            let mut record = record(row)?;
-            record.metadata.credits = row.get(18)?;
-            record.metadata.device = row.get(19)?;
-            let speed = read_speed_pair(row, 20, 21)?;
-            usage.add_record_with_speed(&record, &pricer.quote(&record), true, speed);
+            add_usage_row(row, pricer, usage)?;
         }
         Ok(())
     }
@@ -1447,14 +1502,24 @@ fn has_timing(connection: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
-fn read_speed_pair(
+fn add_usage_row(
     row: &Row<'_>,
-    out_idx: usize,
-    dur_idx: usize,
-) -> rusqlite::Result<Option<(i64, i64)>> {
-    let out: i64 = row.get(out_idx)?;
-    let dur: i64 = row.get(dur_idx)?;
-    Ok((out > 0 && dur > 0).then_some((out, dur)))
+    pricer: &mut Pricer<'_>,
+    usage: &mut Usage,
+) -> rusqlite::Result<()> {
+    let mut record = record(row)?;
+    record.metadata.credits = row.get(18)?;
+    record.metadata.device = row.get(19)?;
+    let speed = (row.get(20)?, row.get(21)?);
+    let ttft = (row.get(22)?, row.get(23)?, row.get(24)?);
+    usage.add_record_with_metrics(
+        &record,
+        &pricer.quote(&record),
+        true,
+        Some(speed),
+        Some(ttft),
+    );
+    Ok(())
 }
 
 fn columns(connection: &Connection) -> Result<String> {
@@ -1712,9 +1777,33 @@ pub struct Totals {
     pub speed_output: i64,
     #[serde(skip)]
     pub speed_duration_ms: i64,
+    #[serde(skip)]
+    pub ttft_sum_ms: i64,
+    #[serde(skip)]
+    pub ttft_count: i64,
+    #[serde(skip)]
+    pub ttft_approx_count: i64,
 }
 
 impl Totals {
+    /// Mean time to first token, rounded to the nearest positive millisecond.
+    #[must_use]
+    pub fn avg_ttft_ms(&self) -> Option<i64> {
+        if self.ttft_sum_ms <= 0 || self.ttft_count <= 0 {
+            return None;
+        }
+        let whole = self.ttft_sum_ms / self.ttft_count;
+        let remainder = self.ttft_sum_ms % self.ttft_count;
+        let round_up = remainder >= self.ttft_count - remainder;
+        Some((whole + i64::from(round_up)).max(1))
+    }
+
+    /// Mark the average approximate only when every sample is approximate.
+    #[must_use]
+    pub fn avg_ttft_approx(&self) -> bool {
+        self.ttft_count > 0 && self.ttft_approx_count == self.ttft_count
+    }
+
     /// Weighted average output speed (`tokens / sec`) over requests with valid generation timing.
     #[must_use]
     #[expect(
@@ -1748,7 +1837,13 @@ impl Totals {
         }
     }
 
-    fn add(&mut self, record: &Record, quote: &Quote, speed: Option<(i64, i64)>) {
+    fn add(
+        &mut self,
+        record: &Record,
+        quote: &Quote,
+        speed: Option<(i64, i64)>,
+        ttft: Option<(i64, i64, i64)>,
+    ) {
         self.requests = self.requests.saturating_add(record.requests);
         self.total_tokens = self.total_tokens.saturating_add(record.tokens.total());
         self.credits += record.metadata.credits;
@@ -1775,6 +1870,14 @@ impl Totals {
             self.speed_output = self.speed_output.saturating_add(out);
             self.speed_duration_ms = self.speed_duration_ms.saturating_add(dur_ms);
         }
+        if let Some((sum, count, approx)) = ttft
+            && sum > 0
+            && count > 0
+        {
+            self.ttft_sum_ms = self.ttft_sum_ms.saturating_add(sum);
+            self.ttft_count = self.ttft_count.saturating_add(count);
+            self.ttft_approx_count = self.ttft_approx_count.saturating_add(approx);
+        }
     }
 }
 
@@ -1792,8 +1895,17 @@ pub struct Usage {
     pub daily_by_model: BTreeMap<(String, String), (i64, f64)>,
 }
 
+fn record_ttft(record: &Record) -> Option<(i64, i64, i64)> {
+    dm_core::ttft_contribution(
+        record.metadata.first_token_ms,
+        record.requests,
+        record.metadata.estimated_requests,
+        record.metadata.ttft_approx,
+    )
+}
+
 impl Usage {
-    /// Fold a priced single record (deriving speed contribution from its own timing metadata).
+    /// Fold a priced single record using its own timing metadata.
     pub fn add_record(&mut self, record: &Record, quote: &Quote, include_workspace: bool) {
         let speed = dm_core::speed_contribution(
             record.tokens.output,
@@ -1801,30 +1913,31 @@ impl Usage {
             record.metadata.latency_ms,
             record.metadata.first_token_ms,
         );
-        self.add_record_with_speed(record, quote, include_workspace, speed);
+        self.add_record_with_metrics(record, quote, include_workspace, speed, record_ttft(record));
     }
 
-    /// Fold a priced record or pre-aggregated bucket with explicit `(speed_output, speed_duration_ms)`.
-    pub fn add_record_with_speed(
+    /// Fold a priced record or pre-aggregated bucket with explicit speed and TTFT contributions.
+    pub fn add_record_with_metrics(
         &mut self,
         record: &Record,
         quote: &Quote,
         include_workspace: bool,
         speed: Option<(i64, i64)>,
+        ttft: Option<(i64, i64, i64)>,
     ) {
-        self.totals.add(record, quote, speed);
+        self.totals.add(record, quote, speed, ttft);
         self.daily
             .entry(record.day.clone())
             .or_default()
-            .add(record, quote, speed);
+            .add(record, quote, speed, ttft);
         self.tools
             .entry(record.tool)
             .or_default()
-            .add(record, quote, speed);
+            .add(record, quote, speed, ttft);
         self.models
             .entry(record.model_resolved.clone())
             .or_default()
-            .add(record, quote, speed);
+            .add(record, quote, speed, ttft);
         let meta = self
             .model_meta
             .entry(record.model_resolved.clone())
@@ -1844,7 +1957,7 @@ impl Usage {
         model_cell.0 = model_cell.0.saturating_add(tokens_total);
         model_cell.1 += quote.cost_cny;
         if include_workspace {
-            self.add_workspace_record_with_speed(record, quote, speed);
+            self.add_workspace_record_with_metrics(record, quote, speed, ttft);
         }
     }
 
@@ -1856,21 +1969,22 @@ impl Usage {
             record.metadata.latency_ms,
             record.metadata.first_token_ms,
         );
-        self.add_workspace_record_with_speed(record, quote, speed);
+        self.add_workspace_record_with_metrics(record, quote, speed, record_ttft(record));
     }
 
-    /// Fold a workspace-only bucket with explicit `(speed_output, speed_duration_ms)`.
-    pub fn add_workspace_record_with_speed(
+    /// Fold a workspace-only bucket with explicit speed and TTFT contributions.
+    pub fn add_workspace_record_with_metrics(
         &mut self,
         record: &Record,
         quote: &Quote,
         speed: Option<(i64, i64)>,
+        ttft: Option<(i64, i64, i64)>,
     ) {
         self.workspaces
             .entry(record.workspace_key.clone())
             .or_insert_with(|| (record.workspace_name.clone(), Totals::default()))
             .1
-            .add(record, quote, speed);
+            .add(record, quote, speed, ttft);
         let device = record
             .metadata
             .device

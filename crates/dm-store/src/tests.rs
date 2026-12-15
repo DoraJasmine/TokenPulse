@@ -863,6 +863,119 @@ fn daily_rollups_match_raw_records_across_updates_deletes_and_millisecond_bounds
 }
 
 #[test]
+fn v11_read_only_omits_ttft_until_v12_rebuilds_rollups() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = Connection::open(temp.path().join("usage.sqlite3"))?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    db.pragma_update(None, "journal_mode", "WAL")?;
+    for sql in &MIGRATIONS[..8] {
+        db.execute_batch(sql)?;
+    }
+    // Let V9 populate a real pre-TTFT bucket with speed data.
+    db.execute(
+        "INSERT INTO usage_records (tool,time,day,workspace_key,model,model_display,model_resolved,
+            rate_key,i,o,cr,cc,req,record_key,first_token_ms,ttft_approx,duration_ms)
+         VALUES ('codex',1000,'2026-12-01','/project','gpt-5.6','gpt-5.6','gpt-5.6',
+            'std',100,20,0,0,1,x'01',125,1,1000)",
+        [],
+    )?;
+    for sql in &MIGRATIONS[8..11] {
+        db.execute_batch(sql)?;
+    }
+    db.pragma_update(None, "application_id", APPLICATION_ID)?;
+    db.pragma_update(None, "user_version", 11)?;
+    let filter = Filter::default();
+    let pricing = PriceSettings::default();
+    let old = Reader::open(temp.path())?;
+    let totals = old.usage(&filter, &pricing)?.totals;
+    assert_eq!(totals.requests, 1);
+    assert_eq!(totals.avg_speed_tok_s(), Some(20.0));
+    assert_eq!(totals.avg_ttft_ms(), None);
+    assert_eq!(totals.ttft_count, 0);
+    assert!(!totals.avg_ttft_approx());
+    assert_eq!(super::ledger_identity(&db)?.1, 11);
+    drop(old);
+    drop(db);
+
+    let (_writer, reader) = Writer::open(temp.path())?;
+    let connection = reader.connection()?;
+    assert_eq!(super::ledger_identity(&connection)?.1, 12);
+    let totals = reader.usage(&filter, &pricing)?.totals;
+    assert_eq!(totals.requests, 1);
+    assert_eq!(totals.avg_speed_tok_s(), Some(20.0));
+    assert_eq!(totals.avg_ttft_ms(), Some(125));
+    assert_eq!(totals.ttft_count, 1);
+    assert!(totals.avg_ttft_approx());
+    Ok(())
+}
+
+#[test]
+fn ttft_rollups_match_raw_and_individual_records_at_sample_boundaries() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let mut raw = reader.clone();
+    raw.has_rollups = false;
+    let pricing = PriceSettings::default();
+    let mut pricer = dm_core::Pricer::new(&pricing);
+    let mut individual = super::Usage::default();
+    let mut rows = Vec::new();
+    for (key, ft, req, est, approx) in [
+        (1_u8, Some(1), 1, 0, false),
+        (2, Some(600_000), 1, 0, true),
+        (3, Some(600_001), 1, 0, true),
+        (4, Some(300), 1, 1, true),
+        (5, Some(200), 2, 0, false),
+        (6, Some(0), 1, 0, false),
+        (7, None, 1, 0, false),
+        (8, Some(-1), 1, 0, false),
+    ] {
+        let mut record = request(i64::from(key), 10);
+        record.rate_key = Some("std".into());
+        record.requests = req;
+        record.metadata.first_token_ms = ft;
+        record.metadata.estimated_requests = est;
+        record.metadata.ttft_approx = approx;
+        individual.add_record(&record, &pricer.quote(&record), true);
+        rows.push(usage_row(&[key], record));
+    }
+    writer.sync(Tool::Codex, &rows, &[], &[], &checkpoint())?;
+    let rolled = reader.usage(&Filter::default(), &pricing)?;
+    let direct = raw.usage(&Filter::default(), &pricing)?;
+    for usage in [&individual, &rolled, &direct] {
+        for totals in [
+            &usage.totals,
+            &usage.daily["2026-12-01"],
+            &usage.tools[&Tool::Codex],
+            &usage.models["gpt-5.6"],
+            &usage.workspaces["/project"].1,
+        ] {
+            assert_eq!(totals.ttft_sum_ms, 600_001);
+            assert_eq!(totals.ttft_count, 2);
+            assert_eq!(totals.ttft_approx_count, 1);
+            assert_eq!(totals.avg_ttft_ms(), Some(300_001));
+            assert!(!totals.avg_ttft_approx());
+        }
+    }
+    // The lower time bound splits the bucket, leaving only the approximate sample.
+    let partial = Filter {
+        from: Some(2),
+        ..Filter::default()
+    };
+    for source in [&reader, &raw] {
+        let totals = source.usage(&partial, &pricing)?.totals;
+        assert_eq!(totals.ttft_count, 1);
+        assert_eq!(totals.avg_ttft_ms(), Some(600_000));
+        assert!(totals.avg_ttft_approx());
+    }
+    rows[0].record.metadata.first_token_ms = None;
+    writer.sync(Tool::Codex, &rows, &[], &[], &checkpoint())?;
+    let refreshed = reader.usage(&Filter::default(), &pricing)?.totals;
+    assert_eq!(refreshed.ttft_count, 1);
+    assert!(refreshed.avg_ttft_approx());
+    Ok(())
+}
+
+#[test]
 fn upgrading_v6_backfills_daily_rollups_without_rescan() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db = Connection::open(temp.path().join("usage.sqlite3"))?;

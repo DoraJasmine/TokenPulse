@@ -148,6 +148,22 @@ pub struct RecordMetadata {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// Exclude pauses longer than ten minutes from time-to-first-token averages.
+pub const MAX_PLAUSIBLE_TTFT_MS: i64 = 600_000;
+
+/// Return (milliseconds, sample count, approximate count) for a single observed request.
+#[must_use]
+pub fn ttft_contribution(
+    first_token_ms: Option<i64>,
+    requests: i64,
+    estimated_requests: i64,
+    ttft_approx: bool,
+) -> Option<(i64, i64, i64)> {
+    let ft = first_token_ms?;
+    (requests == 1 && estimated_requests == 0 && (1..=MAX_PLAUSIBLE_TTFT_MS).contains(&ft))
+        .then_some((ft, 1, i64::from(ttft_approx)))
+}
+
 /// Maximum plausible streaming output speed (tokens/sec). Requests exceeding this
 /// threshold usually indicate buffered proxy/relay bursts and are excluded from speed averages.
 pub const MAX_PLAUSIBLE_SPEED_TOK_PER_SEC: i64 = 10_000;
@@ -434,7 +450,27 @@ pub fn local_day(time: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{effective_generation_ms, normalize_reasoning_effort, speed_contribution};
+    use super::{
+        effective_generation_ms, normalize_reasoning_effort, speed_contribution, ttft_contribution,
+    };
+
+    #[test]
+    fn ttft_only_counts_plausible_single_observed_requests() {
+        assert_eq!(ttft_contribution(Some(1), 1, 0, false), Some((1, 1, 0)));
+        assert_eq!(
+            ttft_contribution(Some(600_000), 1, 0, true),
+            Some((600_000, 1, 1))
+        );
+        for ft in [None, Some(-1), Some(0), Some(600_001)] {
+            assert_eq!(ttft_contribution(ft, 1, 0, true), None);
+        }
+        for (requests, estimated) in [(0, 0), (2, 0), (1, 1), (1, -1)] {
+            assert_eq!(
+                ttft_contribution(Some(100), requests, estimated, false),
+                None
+            );
+        }
+    }
 
     #[test]
     fn speed_contribution_prefers_duration_subtracts_ttft_and_filters_bursts() {

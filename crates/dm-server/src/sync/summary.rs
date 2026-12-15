@@ -176,6 +176,10 @@ struct Cell {
     lat: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ft: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fc: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fa: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dur: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,15 +222,27 @@ impl Cell {
             add_count(&mut self.so, Some(speed_out));
             add_count(&mut self.sd, Some(speed_dur));
         }
+        if let Some((ft, count, approx)) = dm_core::ttft_contribution(
+            record.metadata.first_token_ms,
+            record.requests,
+            record.metadata.estimated_requests,
+            record.metadata.ttft_approx,
+        ) {
+            add_count(&mut self.ft, Some(ft));
+            add_count(&mut self.fc, Some(count));
+            add_count(&mut self.fa, Some(approx));
+        }
     }
 
     fn valid(&self) -> bool {
         self.amounts.valid(self.i)
             && valid_value(self.credits)
-            && [self.req, self.lat, self.ft, self.dur, self.so, self.sd]
-                .into_iter()
-                .flatten()
-                .all(valid_count)
+            && [
+                self.req, self.lat, self.ft, self.fc, self.fa, self.dur, self.so, self.sd,
+            ]
+            .into_iter()
+            .flatten()
+            .all(valid_count)
             && optional_text(self.mr.as_deref(), MAX_MODEL)
             && optional_text(self.tool.as_deref(), 64)
     }
@@ -253,6 +269,8 @@ struct Request {
     la: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ft: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ta: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     du: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -309,6 +327,7 @@ pub(super) struct PeerRow {
     pub(super) from_detail: bool,
     pub(super) unknown_cost: bool,
     pub(super) speed: Option<(i64, i64)>,
+    pub(super) ttft: Option<(i64, i64, i64)>,
 }
 
 pub(super) fn build(
@@ -559,9 +578,8 @@ impl PublishRows<'_> {
         {
             daily.mr = None;
         }
-        let (lat, ft, dur) = timing(&record.metadata);
+        let (lat, _, dur) = timing(&record.metadata);
         add_count(&mut daily.lat, lat);
-        add_count(&mut daily.ft, ft);
         add_count(&mut daily.dur, dur);
         daily.add(record, cost);
     }
@@ -604,6 +622,7 @@ impl PublishRows<'_> {
                 .map(str::to_owned),
             la: lat,
             ft,
+            ta: ft.map(|_| record.metadata.ttft_approx),
             du: dur,
             re: record.metadata.reasoning_effort.clone(),
             e: record.metadata.credits,
@@ -956,7 +975,8 @@ impl Summary {
                     let model = cell.mr.as_deref().unwrap_or(model_key).to_owned();
                     let req_count = cell.req.unwrap_or(1).max(1);
                     let latency_ms = cell.lat.filter(|v| *v > 0).map(|sum| sum / req_count);
-                    let first_token_ms = cell.ft.filter(|v| *v > 0).map(|sum| sum / req_count);
+                    let ft_count = cell.fc.filter(|&c| c > 0).unwrap_or(req_count);
+                    let first_token_ms = cell.ft.filter(|v| *v > 0).map(|sum| sum / ft_count);
                     let duration_ms = cell.dur.filter(|v| *v > 0).map(|sum| sum / req_count);
                     rows.push(crate::ccswitch::BridgeRowInput {
                         device: device.clone(),
@@ -1293,6 +1313,7 @@ impl<'a> Workspaces<'a> {
         let summary = self.summary;
         let (key, name) = self.identity(request.w.as_deref());
         if selected(filter, &day, request.t, tool, &request.m, resolved, key) {
+            let ttft_approx = request.ta.unwrap_or_default();
             rows.push(PeerRow {
                 record: Record {
                     tool,
@@ -1318,6 +1339,7 @@ impl<'a> Workspaces<'a> {
                         reasoning_effort: request.re.clone(),
                         latency_ms: request.la,
                         first_token_ms: request.ft,
+                        ttft_approx,
                         duration_ms: request.du,
                         credits: request.e,
                         ..RecordMetadata::default()
@@ -1327,6 +1349,7 @@ impl<'a> Workspaces<'a> {
                 cost_cny: peer_cost(request.amounts.c, request.e),
                 from_detail: true,
                 unknown_cost: false,
+                ttft: dm_core::ttft_contribution(request.ft, 1, 0, ttft_approx),
                 speed: dm_core::speed_contribution(
                     request.amounts.o,
                     request.du,
@@ -1395,6 +1418,12 @@ impl<'a> Workspaces<'a> {
             from_detail: false,
             unknown_cost,
             speed: cell.so.zip(cell.sd).filter(|&(o, d)| o > 0 && d > 0),
+            // Older peers sent only the sum. Total requests cannot substitute for sample count.
+            ttft: cell
+                .ft
+                .zip(cell.fc)
+                .filter(|&(ft, fc)| ft > 0 && fc > 0)
+                .map(|(ft, fc)| (ft, fc, cell.fa.unwrap_or(0).clamp(0, fc))),
         }
     }
 }
@@ -2300,10 +2329,16 @@ mod tests {
             cache_creation_short: None,
             cache_creation_long: None,
             requests: 1,
-            metadata: RecordMetadata::default(),
+            metadata: RecordMetadata {
+                first_token_ms: Some(123),
+                ttft_approx: true,
+                ..RecordMetadata::default()
+            },
             rate_key: None,
         };
         publish.add(&record, 1.0)?;
+        let detail = publish.detail[day].as_ref().context("request detail")?;
+        assert_eq!(detail[0].ta, Some(true));
         publish.add(
             &Record {
                 requests: 3,
@@ -2318,7 +2353,13 @@ mod tests {
         assert!(json.contains("project"));
         let decoded = decode(json.as_bytes())?;
         assert!(decoded.timed_rows(&Filter::default(), "").is_empty());
-        assert_eq!(decoded.rows(&Filter::default(), "")[0].record.requests, 4);
+        let rows = decoded.rows(&Filter::default(), "");
+        assert_eq!(rows[0].record.requests, 4);
+        assert_eq!(rows[0].ttft, Some((123, 1, 1)));
+        assert_eq!(
+            decoded.workspace_rows(&Filter::default(), "")[0].ttft,
+            rows[0].ttft
+        );
         Ok(())
     }
 

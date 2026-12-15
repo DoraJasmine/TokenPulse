@@ -818,11 +818,12 @@ impl PeerView {
                     aggregate_only_tokens = aggregate_only_tokens.saturating_add(tok);
                 }
                 has_unknown_cost |= row.unknown_cost;
-                usage.add_record_with_speed(
+                usage.add_record_with_metrics(
                     &row.record,
                     &quote(&mut pricer, &row),
                     false,
                     row.speed,
+                    row.ttft,
                 );
             }
             for mut row in peer.workspace_rows(&filter, secret) {
@@ -830,10 +831,11 @@ impl PeerView {
                 if row.record.metadata.device.is_none() {
                     row.record.metadata.device = Some(peer.device.clone());
                 }
-                usage.add_workspace_record_with_speed(
+                usage.add_workspace_record_with_metrics(
                     &row.record,
                     &quote(&mut pricer, &row),
                     row.speed,
+                    row.ttft,
                 );
             }
             if let Some(points) = timed.as_deref_mut() {
