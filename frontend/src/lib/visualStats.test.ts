@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildKpiSparklines,
+  collectResetsAhead,
   computeCardPaceMetrics,
   computeComparison,
   computeTrendFooterStats,
   computeWeekendSpans,
+  formatCompactCountdown,
   isWeekendYmd,
   topRoundedBarPath,
 } from "./visualStats.ts";
+import type { ProviderQuota } from "./quota.ts";
 import type { DailyRow, Totals, TrendBundle } from "../types.ts";
 
 function makeDay(date: string, tokens: number, requests = 2, costCny = 1): DailyRow {
@@ -174,4 +177,62 @@ test("computeWeekendSpans and computeTrendFooterStats compute weekend bands and 
   assert.equal(hourStats.activeBuckets, 2);
   assert.equal(hourStats.totalBuckets, 12);
   assert.equal(hourStats.aboveBaselineCount, 2);
+});
+
+test("collectResetsAhead filters 7d window, sorts ascending, caps at 5, and flags ambiguous hosts", () => {
+  const now = Date.UTC(2026, 11, 15, 10, 0, 0);
+  const iso = (deltaMs: number) => new Date(now + deltaMs).toISOString();
+  const mk = (
+    tool: string,
+    label: string,
+    device: string,
+    accountKey: string,
+    windows: ProviderQuota["windows"],
+  ): { provider: ProviderQuota; sharedDevices: string[] } => ({
+    provider: {
+      provider: tool,
+      tool,
+      label,
+      available: true,
+      reason: null,
+      source: "oauth",
+      planType: null,
+      creditsBalance: null,
+      accountKey,
+      fetchedAt: iso(-60_000),
+      windows,
+      device,
+      deviceLabel: device,
+    },
+    sharedDevices: [],
+  });
+
+  const entries = [
+    mk("codex", "Codex", "local", "acc-1", [
+      { kind: "session", label: "5-hour", usedPercent: 84, resetsAt: iso(60_000) },
+      { kind: "weekly", label: "Weekly", usedPercent: 21, resetsAt: iso(4 * 86_400_000) },
+    ]),
+    mk("kimi-code", "Kimi Code", "desktop-a", "k1", [
+      { kind: "session", label: "5-hour", usedPercent: 100, resetsAt: iso(4 * 3_600_000) },
+    ]),
+    mk("kimi-code", "Kimi Code", "desktop-b", "k2", [
+      { kind: "session", label: "5-hour", usedPercent: 50, resetsAt: iso(8 * 86_400_000) }, // > 7d, filtered out
+    ]),
+    mk("antigravity", "Antigravity", "local", "ag1", [
+      { kind: "session", label: "5-hour", usedPercent: 87, resetsAt: iso(2 * 3_600_000) },
+      { kind: "weekly", label: "Weekly", usedPercent: 43, resetsAt: iso(3 * 86_400_000) },
+      { kind: "expired", label: "Old", usedPercent: 99, resetsAt: iso(-5_000) }, // expired
+      { kind: "later", label: "Six", usedPercent: 70, resetsAt: iso(6 * 86_400_000) }, // clipped by top 5
+    ]),
+  ];
+
+  const items = collectResetsAhead(entries, now, 5);
+  assert.equal(items.length, 5);
+  assert.equal(items[0]?.tool, "codex");
+  assert.equal(items[0]?.level, "warn");
+  assert.equal(formatCompactCountdown(items[0]!.resetAtMs, now), "1 分钟");
+  assert.equal(items[2]?.tool, "kimi-code");
+  assert.equal(items[2]?.level, "bad");
+  assert.equal(items[2]?.showDevice, false); // only 1 qualifying kimi 5h window within 7d
+  assert.equal(formatCompactCountdown(items[4]!.resetAtMs, now), "4 天");
 });

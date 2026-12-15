@@ -9,8 +9,10 @@ import {
   IconSettings,
 } from "../components/Icons";
 import { SingleSelect } from "../components/FilterDropdown";
+import { HoverCard } from "../components/HoverCard";
 import { PlanTierBadge } from "../components/PlanTierBadge";
 import { ProviderMark } from "../components/ProviderMark";
+import { ResetsAheadCard } from "../components/ResetsAheadCard";
 import { SegmentedTabs } from "../components/SegmentedControl";
 import { Switch } from "../components/Switch";
 import {
@@ -20,6 +22,7 @@ import {
   WAKE_EVENT,
 } from "../lib/api";
 import { fmtFullTime, fmtMoney, fmtShortTime, fmtTokensCompact } from "../lib/format";
+import { collectResetsAhead } from "../lib/visualStats";
 import {
   CACHE_TARGETS,
   calibrateQuota,
@@ -60,7 +63,7 @@ type SaveSettings = (patch: AppSettingsPatchPayload, refresh?: boolean) => Promi
 
 const PANEL = "tp-well p-5";
 const BUTTON =
-  "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-border/80 bg-card px-2.5 py-1 text-xs transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45";
+  "tp-tool-btn inline-flex min-h-7 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-45";
 const PRIMARY_BUTTON =
   "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-45";
 const INPUT =
@@ -418,12 +421,14 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
 function ProviderHeading({ provider, now }: { provider: ProviderQuota; now: number }) {
   const freshness = resolveQuotaFreshness(provider, now);
   const source = provider.source && (QUOTA_SOURCES[provider.source] ?? provider.source);
-  const subParts = [
-    provider.accountKey,
-    source,
-    provider.fetchedAt ? dateLabel(provider.fetchedAt) : null,
-  ].filter(Boolean);
-  const subText = subParts.join(" · ");
+  const freshnessPill = (
+    <span
+      className={`inline-flex cursor-default items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${freshness.tone}`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${freshness.dot}`} />
+      {freshness.badge}
+    </span>
+  );
   return (
     <div className="min-w-0 flex-1 space-y-1">
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
@@ -431,24 +436,33 @@ function ProviderHeading({ provider, now }: { provider: ProviderQuota; now: numb
         <h3 className="truncate text-sm font-semibold">{provider.label}</h3>
         <PlanTierBadge tool={provider.tool} planType={provider.planType} />
         <DeviceBadge provider={provider} />
-        <span
-          title={freshness.detail}
-          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${freshness.tone}`}
-        >
-          <span className={`h-1.5 w-1.5 rounded-full ${freshness.dot}`} />
-          {freshness.badge}
-        </span>
+        <HoverCard
+          className="inline-flex"
+          widthClassName="w-[290px] max-w-[90vw]"
+          trigger={freshnessPill}
+          content={
+            <div className="space-y-1.5 text-[11px]">
+              <p className="leading-relaxed text-foreground">{freshness.detail}</p>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/50 pt-1.5 num">
+                <dt className="text-muted-foreground">账号</dt>
+                <dd className="truncate text-right font-mono text-foreground">{provider.accountKey}</dd>
+                {source ? (
+                  <>
+                    <dt className="text-muted-foreground">来源</dt>
+                    <dd className="text-right text-foreground">{source}</dd>
+                  </>
+                ) : null}
+                {provider.fetchedAt ? (
+                  <>
+                    <dt className="text-muted-foreground">采集时刻</dt>
+                    <dd className="text-right text-foreground">{dateLabel(provider.fetchedAt)}</dd>
+                  </>
+                ) : null}
+              </dl>
+            </div>
+          }
+        />
       </div>
-      <p className="truncate text-[11px] text-muted-foreground" title={subText}>
-        <span className="font-mono">{provider.accountKey}</span>
-        {source && ` · ${source}`}
-        {provider.fetchedAt && (
-          <>
-            {" "}
-            · <time dateTime={provider.fetchedAt}>{dateLabel(provider.fetchedAt)}</time>
-          </>
-        )}
-      </p>
     </div>
   );
 }
@@ -524,7 +538,7 @@ export function QuotaOverview({ currency, fxRate }: QuotaProps) {
           {providers.map((provider) => {
             const targets = data?.capacity[provider.accountKey]?.targets ?? [];
             return (
-              <article key={providerCardId(provider)} className="min-w-0 space-y-3 rounded-lg border border-border/70 p-3.5">
+              <article key={providerCardId(provider)} className="tp-panel-card min-w-0 space-y-3 p-3.5">
                 <ProviderHeading provider={provider} now={now} />
                 <ProviderStatus provider={provider} now={now} loading={quota.loading} onRetry={() => quota.refresh()} />
                 {provider.windows.map((window, idx) => {
@@ -716,6 +730,11 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
     };
   }, [data?.providers, now]);
 
+  const resetsAheadItems = useMemo(
+    () => collectResetsAhead(primaryConfigured, now, 5),
+    [primaryConfigured, now],
+  );
+
   async function mutate(operation: () => Promise<void>, success: string, fallback: string) {
     if (locked || pendingRef.current) return false;
     pendingRef.current = true;
@@ -876,18 +895,19 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                   {provider.creditsBalance != null && (
                     <p className="t-caption num">积分余额：{provider.creditsBalance.toLocaleString("zh-CN")}</p>
                   )}
-                  <div className="mt-auto flex items-center justify-between pt-1">
+                  <div className="mt-auto flex items-center justify-end pt-1">
                     <span className={`text-[11px] font-medium ${active ? "text-primary" : "text-muted-foreground"}`}>
-                      {active ? "● 已展开趋势与测算（再次点击收起）" : "点击展开变化曲线与测算"}
+                      {active ? "收起明细" : "展开趋势与测算 →"}
                     </span>
                   </div>
                 </article>
               );
             })}
+            <ResetsAheadCard items={resetsAheadItems} now={now} onSelectCard={setSelectedId} />
           </div>
 
           {duplicateConfigured.length > 0 ? (
-            <div className="rounded-lg border border-border/70 bg-secondary/15">
+            <div className="tp-well overflow-hidden">
               <button
                 type="button"
                 aria-expanded={showDuplicateAccounts}
@@ -917,8 +937,8 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                       <article
                         key={cardId}
                         onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
-                        className={`flex min-w-0 cursor-pointer flex-col gap-2.5 rounded-lg border bg-card/85 p-3.5 transition-all ${
-                          active ? "border-primary ring-1 ring-primary/30" : "border-border hover:bg-secondary/20"
+                        className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-all ${
+                          active ? "tp-panel-card ring-2 ring-primary/45" : "tp-panel-card hover:bg-well-strong/60"
                         }`}
                       >
                         <header className="flex items-start justify-between gap-2">
@@ -970,8 +990,8 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                 key={cardId}
                 title={reasonHint}
                 onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
-                className={`flex min-w-0 cursor-pointer items-center justify-between gap-2.5 rounded-lg border bg-card/75 px-3.5 py-2.5 transition-colors ${
-                  active ? "border-primary/60 bg-accent/20" : "border-border/75 hover:border-border hover:bg-secondary/25"
+                className={`flex min-w-0 cursor-pointer items-center justify-between gap-2.5 px-3.5 py-2.5 transition-colors ${
+                  active ? "tp-panel-card ring-2 ring-primary/45" : "tp-well-interactive"
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-2">

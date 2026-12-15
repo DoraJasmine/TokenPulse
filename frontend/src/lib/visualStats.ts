@@ -1,4 +1,5 @@
 import type { DailyRow, RangePreset, Totals, TrendBundle } from "../types.ts";
+import type { ProviderQuota } from "./quota.ts";
 
 export interface SparklineBundle {
   caption: string;
@@ -448,4 +449,100 @@ export function computeTrendFooterStats(params: {
     aboveBaselineCount,
     hasWeekends,
   };
+}
+
+export interface ResetAheadItem {
+  id: string;
+  cardId: string;
+  tool: string;
+  toolLabel: string;
+  windowKind: string;
+  windowLabel: string;
+  deviceLabel: string | null;
+  showDevice: boolean;
+  accountKey: string;
+  sharedDevices: string[];
+  resetAtMs: number;
+  resetsAtIso: string;
+  usedPercent: number;
+  remainingPercent: number;
+  level: "ok" | "warn" | "bad";
+}
+
+const SEVEN_DAYS_MS = 7 * 86_400_000;
+
+function resolveWindowTitle(kind: string, label?: string): string {
+  if (label === "5-hour" || (!label && kind === "session")) return "5 小时";
+  if (label === "Weekly" || (!label && kind === "weekly")) return "每周";
+  return label || kind;
+}
+
+export function formatCompactCountdown(targetMs: number, nowMs: number): string {
+  const diffMs = targetMs - nowMs;
+  if (!(diffMs > 0)) return "即将重置";
+  const totalMins = Math.max(1, Math.ceil(diffMs / 60_000));
+  if (totalMins < 60) return `${totalMins} 分钟`;
+  const totalHours = Math.floor(totalMins / 60);
+  const remMins = totalMins % 60;
+  if (totalHours < 48) {
+    return remMins > 0 ? `${totalHours} 小时 ${remMins} 分` : `${totalHours} 小时`;
+  }
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours > 0 ? `${days} 天 ${remHours} 小时` : `${days} 天`;
+}
+
+export function collectResetsAhead(
+  entries: readonly { provider: ProviderQuota; sharedDevices: readonly string[] }[],
+  nowMs: number,
+  limit = 5,
+): ResetAheadItem[] {
+  const raw: Omit<ResetAheadItem, "showDevice">[] = [];
+  const signatureCounts = new Map<string, number>();
+
+  for (const { provider, sharedDevices } of entries) {
+    if (!provider.available || provider.windows.length === 0) continue;
+    const cardId = `${provider.device || "local"}::${provider.accountKey}`;
+    const deviceLabel =
+      provider.deviceLabel || (provider.device === "local" || !provider.device ? "本机" : provider.device);
+
+    for (const win of provider.windows) {
+      if (!win.resetsAt) continue;
+      const resetAtMs = Date.parse(win.resetsAt);
+      if (!Number.isFinite(resetAtMs) || resetAtMs <= nowMs || resetAtMs > nowMs + SEVEN_DAYS_MS) {
+        continue;
+      }
+      const windowLabel = resolveWindowTitle(win.kind, win.label);
+      const sig = `${provider.tool}::${windowLabel}`;
+      signatureCounts.set(sig, (signatureCounts.get(sig) ?? 0) + 1);
+
+      const usedPercent = Math.max(0, Math.min(100, win.usedPercent));
+      const remainingPercent = Math.max(0, 100 - usedPercent);
+      const level: "ok" | "warn" | "bad" =
+        usedPercent >= 90 ? "bad" : usedPercent >= 65 ? "warn" : "ok";
+
+      raw.push({
+        id: `${cardId}::${win.kind}::${win.label}::${resetAtMs}`,
+        cardId,
+        tool: provider.tool,
+        toolLabel: provider.label,
+        windowKind: win.kind,
+        windowLabel,
+        deviceLabel,
+        accountKey: provider.accountKey,
+        sharedDevices: [...sharedDevices],
+        resetAtMs,
+        resetsAtIso: win.resetsAt,
+        usedPercent,
+        remainingPercent,
+        level,
+      });
+    }
+  }
+
+  raw.sort((a, b) => a.resetAtMs - b.resetAtMs || b.usedPercent - a.usedPercent);
+  return raw.slice(0, limit).map((item) => ({
+    ...item,
+    showDevice: (signatureCounts.get(`${item.tool}::${item.windowLabel}`) ?? 0) > 1,
+  }));
 }
