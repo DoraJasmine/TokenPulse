@@ -13,7 +13,8 @@ import { SingleSelect } from "../components/FilterDropdown";
 import { HoverCard } from "../components/HoverCard";
 import { PlanTierBadge } from "../components/PlanTierBadge";
 import { ProviderMark } from "../components/ProviderMark";
-import { ResetsAheadCard } from "../components/ResetsAheadCard";
+import { QuotaRemainingBar } from "../components/quota/QuotaLinearMeter";
+import { QuotaResetTimeline } from "../components/quota/QuotaResetTimeline";
 import { SegmentedTabs } from "../components/SegmentedControl";
 import { Switch } from "../components/Switch";
 import {
@@ -23,6 +24,13 @@ import {
   WAKE_EVENT,
 } from "../lib/api";
 import { fmtFullTime, fmtMoney, fmtShortTime, fmtTokensCompact } from "../lib/format";
+import {
+  formatShortDeviceSummary,
+  normalizeDeviceLabels,
+  partitionProviderWindows,
+  quotaCardGridClass,
+  resolveWindowFreshness,
+} from "../lib/quotaPresentation";
 import { collectResetsAhead } from "../lib/visualStats";
 import {
   CACHE_TARGETS,
@@ -268,33 +276,46 @@ function RefreshButton({ loading, onClick }: { loading: boolean; onClick: () => 
   );
 }
 
-function WindowBar({ window, now, children }: { window: QuotaWindow; now: number; children?: ReactNode }) {
+function WindowBar({
+  window,
+  provider,
+  now,
+  children,
+}: {
+  window: QuotaWindow;
+  provider?: Pick<ProviderQuota, "reason">;
+  now: number;
+  children?: ReactNode;
+}) {
   const used = clampQuotaPercent(window.usedPercent);
   const remaining = 100 - used;
   const label = quotaWindowLabel(window.kind, window.label);
   const reset = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
-  const barColor = remaining <= 20 ? "bg-destructive" : remaining <= 50 ? "bg-warning" : "bg-success";
+  const freshness = resolveWindowFreshness(window, provider ?? { reason: null }, now);
   return (
-    <div className="space-y-1.5">
+    <div className={`space-y-1.5 ${freshness.expired ? "opacity-75" : ""}`}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs">
         <span className="font-medium text-foreground">{label}</span>
         <span className="num text-muted-foreground">
-          已用 {quotaPercent(used)} · <strong className="text-foreground">剩余 {quotaPercent(remaining)}</strong>
+          已用 {quotaPercent(used)} ·{" "}
+          <strong className={freshness.expired ? "font-medium text-muted-foreground" : "text-foreground"}>
+            剩余 {quotaPercent(remaining)}
+          </strong>
         </span>
       </div>
-      <div
-        className="h-1.5 overflow-hidden rounded-full bg-secondary"
-        role="progressbar"
-        aria-label={`${label}剩余额度`}
-        aria-valuenow={remaining}
-        aria-valuemin={0}
-        aria-valuemax={100}
-      >
-        <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${remaining}%` }} />
-      </div>
+      <QuotaRemainingBar
+        usedPercent={used}
+        expired={freshness.expired}
+        ariaLabel={`${label}剩余额度`}
+      />
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <span className="t-caption num" title={dateLabel(window.resetsAt)}>
-          {Number.isFinite(reset) ? (
+        <span
+          className={`t-caption num ${freshness.expired ? "text-warning" : ""}`}
+          title={dateLabel(window.resetsAt)}
+        >
+          {freshness.expired ? (
+            "已过重置时间"
+          ) : Number.isFinite(reset) ? (
             <time dateTime={window.resetsAt ?? undefined}>{countdown(reset, now)}</time>
           ) : (
             "未提供重置时间"
@@ -342,9 +363,10 @@ function DeviceBadge({ provider }: { provider: ProviderQuota }) {
 type QuotaFreshness = {
   kind: "live" | "cached" | "expired" | "unavailable";
   badge: string;
-  tone: string;
   dot: string;
+  textTone: string;
   detail: string;
+  showBanner: boolean;
 };
 
 function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFreshness {
@@ -352,9 +374,10 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
     return {
       kind: "unavailable",
       badge: "无效",
-      tone: "bg-secondary text-muted-foreground",
       dot: "bg-muted-foreground/50",
+      textTone: "text-muted-foreground",
       detail: provider.reason ? quotaMessage(provider.reason) : "当前无有效额度数据",
+      showBanner: true,
     };
   }
   const fetchedMs = provider.fetchedAt ? Date.parse(provider.fetchedAt) : Number.NaN;
@@ -367,37 +390,40 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
   const allWindowsExpired = resetTimestamps.length > 0 && resetTimestamps.every((t) => t <= now);
   const fetchedLabel = provider.fetchedAt ? dateLabel(provider.fetchedAt) : "未知时间";
 
-  if (allWindowsExpired || (isStaleReason && hasExpiredWindow)) {
+  if (allWindowsExpired) {
     return {
       kind: "expired",
-      badge: "已失效 · 历史缓存",
-      tone: "bg-destructive/12 text-destructive",
+      badge: "已过期",
       dot: "bg-destructive",
-      detail: `采集于 ${fetchedLabel}，额度窗口的重置时间已过，当前数值为失效的历史快照`,
+      textTone: "text-destructive",
+      detail: `采集于 ${fetchedLabel}，全部额度窗口已过重置时间，当前为历史快照`,
+      showBanner: true,
     };
   }
   if (isStaleReason) {
     const hint =
       provider.provider === "kimi"
-        ? `缓存于 ${fetchedLabel}（Kimi OAuth 凭证约 15 分钟过期，下次在 Kimi CLI 发送请求后将自动刷新）`
+        ? `缓存于 ${fetchedLabel}（Kimi 凭证约 15 分钟过期，下次在 Kimi CLI 发送请求后自动刷新）`
         : provider.provider === "antigravity"
-          ? `缓存于 ${fetchedLabel}（当前未连上实时守护进程，打开 Antigravity 后将自动刷新）`
+          ? `缓存于 ${fetchedLabel}（当前未连上实时服务，打开 Antigravity 后将自动刷新）`
           : `缓存于 ${fetchedLabel}，本次实时拉取失败，当前展示为上次缓存值`;
     return {
       kind: "cached",
-      badge: "缓存旧值 · 待刷新",
-      tone: "bg-warning/15 text-warning",
+      badge: "缓存",
       dot: "bg-warning",
+      textTone: "text-warning",
       detail: hint,
+      showBanner: true,
     };
   }
   if (hasExpiredWindow) {
     return {
-      kind: "expired",
-      badge: "部分窗口已过期",
-      tone: "bg-warning/15 text-warning",
+      kind: "cached",
+      badge: "部分过期",
       dot: "bg-warning",
-      detail: `采集于 ${fetchedLabel}，部分窗口已过重置时间，重新使用对应工具后将自动更新`,
+      textTone: "text-warning",
+      detail: `采集于 ${fetchedLabel}，部分短周期窗口已过重置时间，其余窗口仍有效`,
+      showBanner: false,
     };
   }
   const staleThresholdMs = provider.source === "rollout" ? 60 * 60_000 : 25 * 60_000;
@@ -406,47 +432,73 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
     const ago = mins >= 120 ? `${Math.round(mins / 60)} 小时前` : `${mins} 分钟前`;
     return {
       kind: "cached",
-      badge: `历史快照 · ${ago}`,
-      tone: "bg-warning/15 text-warning",
+      badge: "缓存",
       dot: "bg-warning",
+      textTone: "text-muted-foreground",
       detail: `上次更新于 ${fetchedLabel}（${ago}），期间未获取到更新的实时响应`,
+      showBanner: false,
     };
   }
   return {
     kind: "live",
-    badge: "实时有效",
-    tone: "bg-success/15 text-success",
+    badge: "实时",
     dot: "bg-success",
+    textTone: "text-muted-foreground",
     detail: `已于 ${fetchedLabel} 实时校验，当前额度数据有效`,
+    showBanner: false,
   };
 }
 
-function ProviderHeading({ provider, now }: { provider: ProviderQuota; now: number }) {
+function providerDeviceSummary(provider: ProviderQuota, sharedDevices?: readonly string[]): string {
+  const normalizedShared = sharedDevices ? normalizeDeviceLabels(sharedDevices) : [];
+  if (normalizedShared.length > 1) {
+    return `同账号 · ${formatShortDeviceSummary(normalizedShared)}`;
+  }
+  const isRemote = Boolean(provider.device && provider.device !== "local");
+  const label = provider.deviceLabel || (isRemote ? provider.device : "本机") || "本机";
+  const isLive = provider.source === "remote-node";
+  return isRemote ? `${label} · ${isLive ? "实时" : "同步"}` : label;
+}
+
+function ProviderHeading({
+  provider,
+  sharedDevices,
+  now,
+}: {
+  provider: ProviderQuota;
+  sharedDevices?: readonly string[];
+  now: number;
+}) {
   const freshness = resolveQuotaFreshness(provider, now);
   const source = provider.source && (QUOTA_SOURCES[provider.source] ?? provider.source);
-  const freshnessPill = (
-    <span
-      className={`inline-flex cursor-default items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${freshness.tone}`}
-    >
-      <span className={`h-1.5 w-1.5 rounded-full ${freshness.dot}`} />
-      {freshness.badge}
+  const deviceSummary = providerDeviceSummary(provider, sharedDevices);
+  const normalizedShared = sharedDevices ? normalizeDeviceLabels(sharedDevices) : [];
+  const statusTrigger = (
+    <span className={`inline-flex cursor-default items-center gap-1.5 text-[11px] font-medium ${freshness.textTone}`}>
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${freshness.dot}`} />
+      <span>{freshness.badge}</span>
     </span>
   );
   return (
-    <div className="min-w-0 flex-1 space-y-1">
-      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-        <ProviderMark tool={provider.tool} size={16} />
-        <h3 className="truncate text-sm font-semibold">{provider.label}</h3>
-        <PlanTierBadge tool={provider.tool} planType={provider.planType} />
-        <DeviceBadge provider={provider} />
+    <div className="min-w-0 flex-1 space-y-0.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+          <ProviderMark tool={provider.tool} size={16} />
+          <h3 className="truncate text-sm font-semibold text-foreground">{provider.label}</h3>
+          <PlanTierBadge tool={provider.tool} planType={provider.planType} />
+        </div>
         <HoverCard
-          className="inline-flex"
+          className="inline-flex shrink-0"
           widthClassName="w-[290px] max-w-[90vw]"
-          trigger={freshnessPill}
+          trigger={statusTrigger}
           content={
             <div className="space-y-1.5 text-[11px]">
               <p className="leading-relaxed text-foreground">{freshness.detail}</p>
               <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/50 pt-1.5 num">
+                <dt className="text-muted-foreground">设备</dt>
+                <dd className="truncate text-right text-foreground">
+                  {normalizedShared.length > 1 ? normalizedShared.join(" / ") : deviceSummary}
+                </dd>
                 <dt className="text-muted-foreground">账号</dt>
                 <dd className="truncate text-right font-mono text-foreground">{provider.accountKey}</dd>
                 {source ? (
@@ -466,6 +518,7 @@ function ProviderHeading({ provider, now }: { provider: ProviderQuota; now: numb
           }
         />
       </div>
+      <p className="truncate text-[11px] text-muted-foreground">{deviceSummary}</p>
     </div>
   );
 }
@@ -482,6 +535,8 @@ function ProviderStatus({
   loading: boolean;
 }) {
   const freshness = resolveQuotaFreshness(provider, now);
+  if (!freshness.showBanner && !provider.reason) return null;
+  if (!freshness.showBanner && provider.reason === "stale") return null;
   if (freshness.kind === "live" && !provider.reason) return null;
   const message =
     freshness.kind === "expired" || freshness.kind === "cached"
@@ -547,7 +602,7 @@ export function QuotaOverview({ currency, fxRate }: QuotaProps) {
                 {provider.windows.map((window, idx) => {
                   const estimate = overviewEstimate(provider.tool, window.kind, targets);
                   return (
-                    <WindowBar key={`${window.kind}:${window.label ?? ""}:${idx}`} window={window} now={now}>
+                    <WindowBar key={`${window.kind}:${window.label ?? ""}:${idx}`} window={window} provider={provider} now={now}>
                       {estimate && (
                         <span className="t-caption num">
                           全窗口等效 {estimateLabel(estimate, { currency, fxRate })} · {estimate.confidenceScore} 分
@@ -592,6 +647,8 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
   const settings = useQuotaRequest(fetchSettings, "加载额度设置失败。");
   const [savedApp, setSavedApp] = useState<AppSettingsRedacted | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedWindowKind, setSelectedWindowKind] = useState<string | null>(null);
+  const [expandedSecondaryCards, setExpandedSecondaryCards] = useState<Record<string, boolean>>({});
   const [showDuplicateAccounts, setShowDuplicateAccounts] = useState(false);
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
@@ -686,8 +743,8 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
         const tb = b.fetchedAt ? Date.parse(b.fetchedAt) : 0;
         return tb - ta;
       });
-      const sharedDevices = sorted.map(
-        (p) => p.deviceLabel || (p.device === "local" ? "本机" : p.device || "远端"),
+      const sharedDevices = normalizeDeviceLabels(
+        sorted.map((p) => p.deviceLabel || (p.device === "local" ? "本机" : p.device || "远端")),
       );
       const entry = { provider: sorted[0]!, sharedDevices };
       primary.push(entry);
@@ -703,15 +760,10 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
       const match = hasIdentity ? primaryByIdentity.get(`${u.provider}::${u.accountKey}`) : undefined;
       if (match) {
         const devLabel = u.deviceLabel || (u.device === "local" ? "本机" : u.device || "远端");
-        if (match.sharedDevices.length === 0) {
-          const primaryLabel =
-            match.provider.deviceLabel ||
-            (match.provider.device === "local" ? "本机" : match.provider.device || "远端");
-          match.sharedDevices.push(primaryLabel);
-        }
-        if (!match.sharedDevices.includes(devLabel)) {
-          match.sharedDevices.push(devLabel);
-        }
+        const primaryLabel =
+          match.provider.deviceLabel ||
+          (match.provider.device === "local" ? "本机" : match.provider.device || "远端");
+        match.sharedDevices = normalizeDeviceLabels([...match.sharedDevices, primaryLabel, devLabel]);
         duplicates.push(u);
       } else {
         visibleUnconfigured.push(u);
@@ -782,6 +834,18 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
     );
   }
 
+  const handleSelectTimelineWindow = useCallback((cardId: string, windowKind: string) => {
+    setSelectedId(cardId);
+    setSelectedWindowKind(windowKind);
+    window.requestAnimationFrame(() => {
+      document.getElementById("quota-account-details")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }, []);
+
+  const toggleSecondaryWindows = useCallback((cardId: string) => {
+    setExpandedSecondaryCards((prev) => ({ ...prev, [cardId]: !prev[cardId] }));
+  }, []);
+
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -849,44 +913,95 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
       {data?.providers.length === 0 && <p className="t-caption">当前筛选设备下没有可显示的额度账号。</p>}
 
       {data && primaryConfigured.length > 0 && (
-        <div className="space-y-3">
-          <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="space-y-4">
+          <div className={`grid gap-4 ${quotaCardGridClass(primaryConfigured.length)}`}>
             {primaryConfigured.map(({ provider, sharedDevices }) => {
               const cardId = providerCardId(provider);
               const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
               const targets = data.capacity[provider.accountKey]?.targets ?? [];
+              const { primary: primaryWindows, secondary: secondaryWindows } = partitionProviderWindows(
+                provider.windows,
+              );
+              const secondaryExpanded = Boolean(expandedSecondaryCards[cardId]);
               return (
                 <article
                   key={cardId}
-                  onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
+                  onClick={() => {
+                    setSelectedWindowKind(null);
+                    setSelectedId((prev) => (prev === cardId ? null : cardId));
+                  }}
                   className={`flex min-w-0 cursor-pointer flex-col gap-3 p-4 transition-all ${
                     active ? "tp-well ring-2 ring-primary/45" : "tp-well-interactive"
                   }`}
                 >
                   <header className="flex items-start justify-between gap-2.5">
-                    <ProviderHeading provider={provider} now={now} />
-                    {sharedDevices.length > 1 ? (
-                      <span
-                        title={`已识别为同一官方账号，共享于：${sharedDevices.join("、")}`}
-                        className="shrink-0 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary"
-                      >
-                        同账号 · {sharedDevices.join(" / ")}
-                      </span>
-                    ) : null}
+                    <ProviderHeading provider={provider} sharedDevices={sharedDevices} now={now} />
                   </header>
                   <ProviderStatus provider={provider} now={now} loading={quota.loading} onRetry={() => quota.refresh()} />
-                  {provider.windows.map((window, idx) => {
-                    const estimate = overviewEstimate(provider.tool, window.kind, targets);
-                    return (
-                      <WindowBar key={`${window.kind}:${window.label ?? ""}:${idx}`} window={window} now={now}>
-                        {estimate && (
-                          <span className="t-caption num">
-                            等效 {estimateLabel(estimate, { currency, fxRate })} · {estimate.confidenceScore} 分
+                  <div className="space-y-3">
+                    {primaryWindows.map((window, idx) => {
+                      const estimate = overviewEstimate(provider.tool, window.kind, targets);
+                      return (
+                        <WindowBar
+                          key={`${window.kind}:${window.label ?? ""}:${idx}`}
+                          window={window}
+                          provider={provider}
+                          now={now}
+                        >
+                          {estimate && (
+                            <span className="t-caption num">
+                              等效 {estimateLabel(estimate, { currency, fxRate })} · {estimate.confidenceScore} 分
+                            </span>
+                          )}
+                        </WindowBar>
+                      );
+                    })}
+                    {secondaryWindows.length > 0 && (
+                      <div className="border-t border-border/45 pt-2">
+                        <button
+                          type="button"
+                          aria-expanded={secondaryExpanded}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSecondaryWindows(cardId);
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+                        >
+                          {secondaryExpanded ? (
+                            <IconChevronDown size={12} className="shrink-0" />
+                          ) : (
+                            <IconChevronRight size={12} className="shrink-0" />
+                          )}
+                          <span>
+                            {secondaryExpanded
+                              ? `收起 ${secondaryWindows.length} 个模型窗口`
+                              : `另有 ${secondaryWindows.length} 个模型窗口`}
                           </span>
+                        </button>
+                        {secondaryExpanded && (
+                          <div className="mt-2.5 space-y-3">
+                            {secondaryWindows.map((window, idx) => {
+                              const estimate = overviewEstimate(provider.tool, window.kind, targets);
+                              return (
+                                <WindowBar
+                                  key={`${window.kind}:${window.label ?? ""}:sec:${idx}`}
+                                  window={window}
+                                  provider={provider}
+                                  now={now}
+                                >
+                                  {estimate && (
+                                    <span className="t-caption num">
+                                      等效 {estimateLabel(estimate, { currency, fxRate })} · {estimate.confidenceScore} 分
+                                    </span>
+                                  )}
+                                </WindowBar>
+                              );
+                            })}
+                          </div>
                         )}
-                      </WindowBar>
-                    );
-                  })}
+                      </div>
+                    )}
+                  </div>
                   {provider.creditsBalance != null && (
                     <p className="t-caption num">积分余额：{provider.creditsBalance.toLocaleString("zh-CN")}</p>
                   )}
@@ -898,8 +1013,15 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                 </article>
               );
             })}
-            <ResetsAheadCard items={resetsAheadItems} now={now} onSelectCard={setSelectedId} />
           </div>
+
+          <QuotaResetTimeline
+            items={resetsAheadItems}
+            now={now}
+            selectedCardId={selectedId}
+            selectedWindowKind={selectedWindowKind}
+            onSelectWindow={handleSelectTimelineWindow}
+          />
 
           {duplicateConfigured.length > 0 ? (
             <div className="tp-well overflow-hidden">
@@ -931,20 +1053,20 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                     return (
                       <article
                         key={cardId}
-                        onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
+                        onClick={() => {
+                          setSelectedWindowKind(null);
+                          setSelectedId((prev) => (prev === cardId ? null : cardId));
+                        }}
                         className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-all ${
                           active ? "bg-primary/5" : "hover:bg-well-strong/60"
                         }`}
                       >
                         <header className="flex items-start justify-between gap-2">
                           <ProviderHeading provider={provider} now={now} />
-                          <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                            同账号副本
-                          </span>
                         </header>
                         <ProviderStatus provider={provider} now={now} loading={quota.loading} onRetry={() => quota.refresh()} />
                         {provider.windows.map((window, idx) => (
-                          <WindowBar key={`${window.kind}:${window.label ?? ""}:${idx}`} window={window} now={now} />
+                          <WindowBar key={`${window.kind}:${window.label ?? ""}:${idx}`} window={window} provider={provider} now={now} />
                         ))}
                       </article>
                     );
@@ -1021,6 +1143,8 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
           key={providerCardId(activeProvider)}
           data={data}
           provider={activeProvider}
+          initialWindowKind={selectedWindowKind}
+          onWindowChange={setSelectedWindowKind}
           devices={devices}
           availableTools={availableTools}
           deviceScope={deviceScope}
@@ -1030,7 +1154,10 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
           now={now}
           locked={locked || quota.loading || !!quota.error}
           onCalibration={runCalibration}
-          onClose={() => setSelectedId(null)}
+          onClose={() => {
+            setSelectedId(null);
+            setSelectedWindowKind(null);
+          }}
         />
       )}
 
@@ -1061,6 +1188,8 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
 function QuotaDetails({
   data,
   provider,
+  initialWindowKind,
+  onWindowChange,
   devices,
   availableTools,
   deviceScope,
@@ -1074,6 +1203,8 @@ function QuotaDetails({
 }: {
   data: QuotaSnapshot;
   provider: ProviderQuota;
+  initialWindowKind?: string | null;
+  onWindowChange?: (windowKind: string | null) => void;
   devices: QuotaDevice[];
   availableTools: QuotaToolOption[];
   deviceScope: string;
@@ -1085,7 +1216,12 @@ function QuotaDetails({
   onCalibration: (action: CalibrationAction, provider: ProviderQuota, window: string) => void;
   onClose: () => void;
 }) {
-  const [selection, setSelection] = useState<string | null>(null);
+  const [selection, setSelection] = useState<string | null>(initialWindowKind ?? null);
+  useEffect(() => {
+    if (initialWindowKind) {
+      setSelection(initialWindowKind);
+    }
+  }, [initialWindowKind]);
   const windows = quotaDetailWindows(data, provider);
   const selected = windows.find((item) => item.value === selection) ?? windows[0];
   const isLocal = !provider.device || provider.device === "local";
@@ -1124,7 +1260,10 @@ function QuotaDetails({
             <SingleSelect
               ariaLabel="额度窗口"
               value={selected.value}
-              onChange={setSelection}
+              onChange={(next) => {
+                setSelection(next);
+                onWindowChange?.(next);
+              }}
               options={windows}
               className="min-w-[100px]"
               align="right"
