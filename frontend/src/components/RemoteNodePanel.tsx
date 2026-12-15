@@ -1498,7 +1498,6 @@ export function RemoteNodePanel({
                   value={String(status?.remotePollIntervalSec ?? 15)}
                   onChange={(val) => void handleSaveRemotePollInterval(val)}
                   className="h-8 min-w-[132px] bg-background hover:bg-secondary/40"
-                  menuClassName="min-w-[150px]"
                   align="right"
                   options={
                     REMOTE_POLL_INTERVAL_OPTIONS.some(
@@ -1665,7 +1664,6 @@ export function RemoteNodePanel({
                       onChange={applySshConfigHost}
                       placeholder="选择 ~/.ssh/config 中的主机自动填入（可留空手动填写）"
                       className="h-9 w-full bg-background hover:bg-secondary/40"
-                      menuClassName="w-full"
                       searchable
                       options={[
                         ...(selectedSshConfigAlias

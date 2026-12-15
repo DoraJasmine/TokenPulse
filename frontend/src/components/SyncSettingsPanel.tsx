@@ -536,7 +536,6 @@ export function SyncSettingsPanel({
                   value={draft.backend}
                   onChange={(next) => change({ backend: next })}
                   className="w-full"
-                  menuClassName="w-full"
                   options={[
                     { value: "local", label: "本地或挂载目录" },
                     { value: "webdav", label: "WebDAV" },
@@ -665,7 +664,6 @@ export function SyncSettingsPanel({
                       }
                     }}
                     className="w-full"
-                    menuClassName="w-full"
                     options={[
                       { value: "standard", label: "标准同步" },
                       { value: "strict", label: "严格隐私" },
@@ -681,7 +679,6 @@ export function SyncSettingsPanel({
                     value={draft.privacy.workspaceMode}
                     onChange={(next) => changePrivacy({ workspaceMode: next })}
                     className="w-full"
-                    menuClassName="w-full"
                     options={[
                       { value: "auto", label: "设置口令时加密，否则仅共享目录名" },
                       { value: "hashed", label: "仅共享不可逆哈希" },

@@ -166,7 +166,7 @@ export function RangePicker({
   onApplyCustom,
 }: RangePickerProps) {
   const [open, setOpen] = useState(false);
-  const { containerRef, menuRef } = useDropdownMenu(open, setOpen);
+  const { containerRef, triggerRef, menuRef, onKeyDown, close } = useDropdownMenu(open, setOpen, "dialog");
 
   const isCustom = range === "custom" && customFrom != null;
   const label = isCustom
@@ -174,8 +174,9 @@ export function RangePicker({
     : RANGE_OPTIONS.find((r) => r.value === range)?.label ?? "近 30 天";
 
   return (
-    <div ref={containerRef} className="relative min-w-[104px] max-w-[168px] flex-1">
+    <div ref={containerRef} onKeyDown={onKeyDown} className="relative min-w-[104px] max-w-[168px] flex-1">
       <FilterTrigger
+        ref={triggerRef}
         aria-label={`时间范围，${label}`}
         aria-haspopup="dialog"
         open={open}
@@ -192,7 +193,7 @@ export function RangePicker({
           role="dialog"
           aria-label="时间范围"
           ref={menuRef}
-          className="absolute left-0 top-full z-50 mt-1 max-h-[75vh] w-[580px] overflow-auto rounded-lg border border-border bg-card p-4 shadow-panel"
+          className="absolute z-50 max-h-[min(75vh,var(--menu-height,75vh))] w-[580px] max-w-[var(--menu-available)] overflow-auto rounded-[var(--control-radius)] border border-border bg-card p-4 shadow-panel"
         >
           <RangeForm
             range={range}
@@ -201,13 +202,13 @@ export function RangePicker({
             savedLive={liveEnd}
             onPreset={(preset) => {
               onSelectPreset(preset);
-              setOpen(false);
+              close();
             }}
             onApply={(bounds) => {
               onApplyCustom(bounds);
-              setOpen(false);
+              close();
             }}
-            onCancel={() => setOpen(false)}
+            onCancel={close}
           />
         </div>
       ) : null}

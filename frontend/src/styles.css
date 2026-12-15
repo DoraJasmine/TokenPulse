@@ -56,6 +56,33 @@
   .tp-tray-thumb {
     background-color: hsl(var(--segment-thumb));
   }
+  .tp-dropdown {
+    @apply absolute z-50 flex flex-col overflow-hidden border border-border bg-popover text-popover-foreground shadow-panel;
+    border-radius: var(--control-radius);
+    width: max-content;
+    min-width: var(--menu-min-width);
+    max-width: min(280px, var(--menu-available));
+    max-height: var(--menu-height, 100vh);
+  }
+  .tp-options {
+    @apply min-h-0 max-h-64 overflow-y-auto overscroll-contain p-1;
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--muted-foreground) / 0.4) transparent;
+  }
+  .tp-option {
+    @apply flex h-[30px] w-full items-center gap-2 whitespace-nowrap px-2 text-left text-xs transition-colors;
+    border-radius: var(--control-inner-radius);
+  }
+  .tp-option[aria-selected="true"] {
+    @apply bg-accent font-medium text-accent-foreground;
+  }
+  .tp-option:hover, .tp-option:focus-visible {
+    @apply bg-secondary text-foreground;
+  }
+  .tp-option:focus-visible {
+    outline: 1px solid hsl(var(--ring));
+    outline-offset: -1px;
+  }
   .tp-tool-btn {
     border-radius: var(--control-radius);
     transition: background-color 140ms ease, color 140ms ease;

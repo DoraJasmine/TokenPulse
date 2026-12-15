@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+﻿import { useCallback, useEffect, useState } from "react";
 import { fetchJson } from "../lib/api";
 import { fmtFullTime, fmtInt } from "../lib/format";
 import { SingleSelect } from "./FilterDropdown";
@@ -479,7 +479,6 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
               onChange={setBridgeIntervalSec}
               options={intervalSelectOptions}
               className="h-8 w-full bg-background hover:bg-secondary/40"
-              menuClassName="w-full"
             />
           </div>
         </div>

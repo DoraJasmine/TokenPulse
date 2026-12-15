@@ -868,7 +868,6 @@ export function SettingsPage({
                                   })
                                 }
                                 className="w-full min-w-[72px]"
-                                menuClassName="w-full min-w-[80px]"
                                 options={[
                                   { value: "USD", label: "USD" },
                                   { value: "CNY", label: "CNY" },
