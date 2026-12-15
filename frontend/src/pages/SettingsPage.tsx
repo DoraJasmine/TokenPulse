@@ -17,6 +17,8 @@ import {
   saveWslSettings,
 } from "../lib/api";
 import type { LayoutPreference } from "../lib/desktop";
+import { Button } from "../components/Button";
+import { SegmentedTabs } from "../components/SegmentedControl";
 import { SingleSelect } from "../components/FilterDropdown";
 import { ProviderMark } from "../components/ProviderMark";
 import { Switch } from "../components/Switch";
@@ -596,64 +598,46 @@ export function SettingsPage({
     return (
       <div role="alert" className="flex items-center gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-xs text-destructive">
         {error || "加载设置失败"}
-        <button
-          type="button"
-          className="rounded-md border border-border bg-card px-3 py-1 text-foreground hover:bg-secondary"
+        <Button
           onClick={() => setSettingsNonce((n) => n + 1)}
         >
           重试
-        </button>
+        </Button>
       </div>
     );
   }
 
   return (
     <div className="flex flex-col gap-4 pb-8">
-      {/* Compact horizontal fallback pills only when primary desktop sidebar is collapsed or in Web topbar mode */}
+      {/* Navigation for the collapsed sidebar and topbar layouts. */}
       {!hideSideNav ? (
-        <nav
-          aria-label="设置分区"
-          className="flex flex-wrap gap-1 rounded-lg border border-border bg-secondary/40 p-1.5"
-        >
-          {SECTION_NAV.map((item) => {
-            const Icon = item.icon;
-            const active = section === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setSection(item.id);
-                  setSaveFeedback(null);
-                }}
-                aria-current={active ? "page" : undefined}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                  active
-                    ? "bg-primary text-primary-foreground shadow-sm"
-                    : "text-muted-foreground hover:bg-secondary hover:text-foreground"
-                }`}
-              >
-                <Icon size={13} className="shrink-0" />
-                <span>{item.label}</span>
-                {item.id === "sync" && outdatedRemoteCount > 0 ? (
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                      active
-                        ? "bg-primary-foreground/20 text-primary-foreground"
-                        : "bg-warning/15 text-warning"
-                    }`}
-                  >
-                    <span className="num">{outdatedRemoteCount}</span> 待更新
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
+        <nav aria-label="设置分区">
+          <SegmentedTabs<SettingsSection>
+            value={section}
+            onChange={(next) => {
+              setSection(next);
+              setSaveFeedback(null);
+            }}
+            options={SECTION_NAV.map(({ id, label, icon: Icon }) => ({
+              value: id,
+              label: (
+                <>
+                  <Icon size={13} className="shrink-0" />
+                  {label}
+                  {id === "sync" && outdatedRemoteCount > 0 ? (
+                    <span className="num rounded bg-warning/15 px-1.5 py-0.5 text-[10px] text-warning">
+                      {outdatedRemoteCount} 待更新
+                    </span>
+                  ) : null}
+                </>
+              ),
+            }))}
+          />
         </nav>
       ) : null}
 
       {/* Main Content Column */}
-      <div className="min-w-0 w-full max-w-4xl space-y-5">
+      <div className="min-w-0 w-full max-w-4xl space-y-4">
         {settings?.readOnly ? (
           <div className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-xs text-warning">
             当前连接处于只读模式（旧版兼容账本或只读实例），所有写入与配置修改均已禁用。
@@ -683,7 +667,7 @@ export function SettingsPage({
 
         {/* Section 1: General & Appearance */}
         {section === "general" ? (
-          <div className="space-y-5">
+          <div className="space-y-4">
             <div>
               <h1 className="text-lg font-semibold tracking-tight text-foreground">通用与外观</h1>
               <p className="mt-1 text-sm text-muted-foreground">
@@ -693,39 +677,29 @@ export function SettingsPage({
 
             <section className="tp-well divide-y divide-border/50">
               {onLayoutPreferenceChange ? (
-                <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="space-y-1">
                     <div className="text-sm font-medium text-foreground">界面布局模式</div>
                     <p className="text-xs text-muted-foreground">
                       桌面客户端默认使用左侧分组侧边栏与自定义标题栏，浏览器默认使用顶栏导航
                     </p>
                   </div>
-                  <div className="inline-flex shrink-0 rounded-lg border border-border bg-secondary/50 p-0.5 text-xs">
-                    {(
-                      [
-                        ["auto", "自动适配"],
-                        ["sidebar", "桌面侧边栏"],
-                        ["topbar", "Web 顶栏"],
-                      ] as const
-                    ).map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        onClick={() => onLayoutPreferenceChange(val)}
-                        className={`rounded-md px-3 py-1.5 font-medium transition-colors ${
-                          layoutPreference === val
-                            ? "bg-background text-foreground shadow-sm"
-                            : "text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
+                  <div className="shrink-0">
+                    <SegmentedTabs<LayoutPreference>
+                      ariaLabel="界面布局模式"
+                      value={layoutPreference}
+                      onChange={onLayoutPreferenceChange}
+                      options={[
+                        { value: "auto", label: "自动适配" },
+                        { value: "sidebar", label: "桌面侧边栏" },
+                        { value: "topbar", label: "Web 顶栏" },
+                      ]}
+                    />
                   </div>
                 </div>
               ) : null}
 
-              <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="space-y-1">
                   <label className="text-sm font-medium text-foreground" htmlFor="dm-scan-interval">
                     兜底全量巡检间隔（秒）
@@ -744,13 +718,13 @@ export function SettingsPage({
                     value={scanIntervalInput}
                     disabled={locked}
                     onChange={(e) => setScanIntervalInput(e.target.value)}
-                    className="h-9 w-24 rounded-md border border-border bg-background px-3 text-xs text-foreground outline-none focus:border-primary num"
+                    className="h-8 w-24 rounded-lg border border-border bg-input px-3 text-xs text-foreground outline-none focus:border-primary num"
                   />
                   <button
                     type="button"
                     disabled={saving || locked}
                     onClick={() => void handleSaveGeneral()}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
                   >
                     <IconCheck size={13} />
                     <span>{saving ? "保存中..." : "保存"}</span>
@@ -758,7 +732,7 @@ export function SettingsPage({
                 </div>
               </div>
 
-              <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0 space-y-1">
                   <div className="text-sm font-medium text-foreground">本地数据目录</div>
                   <p className="break-all font-mono text-xs text-muted-foreground">
@@ -767,8 +741,7 @@ export function SettingsPage({
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {settings?.dataDir ? (
-                    <button
-                      type="button"
+                    <Button
                       onClick={() => {
                         navigator.clipboard
                           ?.writeText(settings.dataDir)
@@ -778,10 +751,9 @@ export function SettingsPage({
                           })
                           .catch(() => {});
                       }}
-                      className="h-8 rounded-md border border-border bg-card px-2.5 text-xs text-foreground hover:bg-secondary"
                     >
                       {dataDirCopied ? "已复制路径" : "复制路径"}
-                    </button>
+                    </Button>
                   ) : null}
                   <span className="rounded-md bg-secondary px-2.5 py-1 text-[11px] text-muted-foreground">
                     SQLite 账本与本地配置
@@ -794,7 +766,7 @@ export function SettingsPage({
 
         {/* Section 2: Pricing (dedicated roomy view matching legacy PricesPage) */}
         {section === "prices" ? (
-          <div className="space-y-5">
+          <div className="space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h1 className="text-lg font-semibold tracking-tight text-foreground">模型定价与汇率</h1>
@@ -806,14 +778,14 @@ export function SettingsPage({
                 type="button"
                 disabled={saving || locked}
                 onClick={() => void handleSavePricing()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
               >
                 <IconCheck size={14} />
                 <span>{saving ? "保存中..." : "保存定价"}</span>
               </button>
             </div>
 
-            <section className="tp-well p-5 space-y-5">
+            <section className="tp-well p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-4">
                 <div>
                   <label className="text-sm font-medium text-foreground" htmlFor="dm-fx-rate">
@@ -831,7 +803,7 @@ export function SettingsPage({
                   value={fxRateInput}
                   disabled={locked}
                   onChange={(e) => setFxRateInput(e.target.value)}
-                  className="h-9 w-28 rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary num"
+                  className="h-8 w-28 rounded-lg border border-border bg-input px-3 text-sm text-foreground outline-none focus:border-primary num"
                 />
               </div>
 
@@ -845,33 +817,31 @@ export function SettingsPage({
                       高于内置价目表优先级，支持精确模型 ID 或规则前缀
                     </p>
                   </div>
-                  <button
-                    type="button"
+                  <Button
                     disabled={locked}
                     onClick={addEmptyRow}
-                    className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-card px-3 text-xs text-foreground hover:bg-secondary disabled:opacity-45"
                   >
                     <IconPlus size={13} />
                     <span>新增一行</span>
-                  </button>
+                  </Button>
                 </div>
 
                 {rows.length === 0 ? (
-                  <div className="rounded-md border border-dashed border-border py-8 text-center text-xs text-muted-foreground">
+                  <div className="py-8 text-center text-xs text-muted-foreground">
                     当前全部使用内置参考价目表；可点击右上角「新增一行」或从下方一键覆盖 / 导入。
                   </div>
                 ) : (
-                  <div className="overflow-x-auto rounded-md border border-border/70">
+                  <div className="overflow-x-auto has-[[aria-expanded=true]]:pb-20">
                     <table className="w-full border-collapse text-xs">
-                      <thead className="bg-secondary/50">
+                      <thead className="border-b border-border/70 bg-[hsl(var(--table-head))]">
                         <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                           <th className="py-2 pl-3 pr-2 font-medium">模型名 / 规则 ID</th>
                           <th className="w-20 py-2 px-1.5 font-medium">币种</th>
-                          <th className="w-20 py-2 px-1.5 font-medium">输入 /M</th>
-                          <th className="w-20 py-2 px-1.5 font-medium">输出 /M</th>
-                          <th className="w-20 py-2 px-1.5 font-medium">缓存读 /M</th>
-                          <th className="w-20 py-2 px-1.5 font-medium">缓存写 /M</th>
-                          <th className="w-20 py-2 px-1.5 font-medium">长缓存 /M</th>
+                          <th className="w-20 py-2 px-1.5 text-right font-medium">输入 /M</th>
+                          <th className="w-20 py-2 px-1.5 text-right font-medium">输出 /M</th>
+                          <th className="w-20 py-2 px-1.5 text-right font-medium">缓存读 /M</th>
+                          <th className="w-20 py-2 px-1.5 text-right font-medium">缓存写 /M</th>
+                          <th className="w-20 py-2 px-1.5 text-right font-medium">长缓存 /M</th>
                           <th className="w-10 py-2 pl-1.5 pr-2 text-right font-medium" />
                         </tr>
                       </thead>
@@ -885,7 +855,7 @@ export function SettingsPage({
                                 value={row.model}
                                 placeholder="如 claude-sonnet-4-5"
                                 onChange={(e) => updateRow(idx, { model: e.target.value })}
-                                className="h-8 w-full rounded border border-border bg-background px-2 font-mono text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
+                                className="h-7 w-full rounded-lg border border-border bg-input px-2 font-mono text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
                               />
                             </td>
                             <td className="py-1.5 px-1.5">
@@ -898,7 +868,7 @@ export function SettingsPage({
                                     currency: next === "CNY" ? "CNY" : "USD",
                                   })
                                 }
-                                className="h-8 w-full min-w-[72px] bg-background hover:bg-secondary/40"
+                                className="w-full min-w-[72px]"
                                 menuClassName="w-full min-w-[80px]"
                                 options={[
                                   { value: "USD", label: "USD" },
@@ -918,7 +888,7 @@ export function SettingsPage({
                                   value={row[field]}
                                   placeholder="—"
                                   onChange={(e) => updateRow(idx, { [field]: e.target.value })}
-                                  className="h-8 w-full rounded border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50 num"
+                                  className="h-7 w-full rounded-lg border border-border bg-input px-2 text-right text-xs text-foreground outline-none focus:border-primary disabled:opacity-50 num"
                                 />
                               </td>
                             ))}
@@ -943,7 +913,7 @@ export function SettingsPage({
             </section>
 
             {/* Model Display Aliases */}
-            <section className="tp-well space-y-4 p-5">
+            <section className="tp-well space-y-4 p-4">
               <div>
                 <h2 className="text-sm font-medium text-foreground">
                   模型显示别名（<span className="num">{Object.keys(modelAliases).length}</span> 条）
@@ -960,7 +930,7 @@ export function SettingsPage({
                   value={newAliasKey}
                   onChange={(e) => setNewAliasKey(e.target.value)}
                   placeholder="原始模型 ID（如 claude-sonnet-4-5-20250929）"
-                  className="h-9 rounded-md border border-border bg-background px-3 font-mono text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
+                  className="h-8 rounded-lg border border-border bg-input px-3 font-mono text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
                 />
                 <input
                   type="text"
@@ -969,27 +939,26 @@ export function SettingsPage({
                   value={newAliasTarget}
                   onChange={(e) => setNewAliasTarget(e.target.value)}
                   placeholder="显示名称（如 Sonnet 4.5）"
-                  className="h-9 rounded-md border border-border bg-background px-3 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
+                  className="h-8 rounded-lg border border-border bg-input px-3 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
                 />
-                <button
-                  type="button"
+                <Button
                   disabled={locked || !newAliasKey.trim() || !newAliasTarget.trim()}
                   onClick={addModelAliasDraft}
-                  className="h-9 rounded-md border border-border bg-card px-3.5 text-xs text-foreground hover:bg-secondary disabled:opacity-45"
+                  size="lg"
                 >
                   添加别名
-                </button>
+                </Button>
               </div>
               {Object.keys(modelAliases).length > 0 ? (
-                <ul className="divide-y divide-border/50 rounded-md border border-border/70">
+                <ul className="divide-y divide-border/50 border-t border-border/60">
                   {Object.entries(modelAliases).map(([modelKey, display]) => (
                     <li
                       key={modelKey}
-                      className="flex items-center justify-between gap-3 px-3.5 py-2 text-xs"
+                      className="flex items-center justify-between gap-3 py-2 text-xs"
                     >
                       <div className="min-w-0">
                         <span className="font-medium text-foreground">{display}</span>
-                        <span className="ml-2 font-mono text-[11px] text-muted-foreground">
+                        <span className="ml-2 break-all font-mono text-[11px] text-muted-foreground">
                           {modelKey}
                         </span>
                       </div>
@@ -1010,7 +979,7 @@ export function SettingsPage({
             </section>
 
             {/* models.dev Price Catalog */}
-            <section className="tp-well p-5">
+            <section className="tp-well p-4">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-medium text-foreground">models.dev 价格目录检索</h2>
@@ -1029,11 +998,10 @@ export function SettingsPage({
                       value={modelsDevQuery}
                       onChange={(e) => setModelsDevQuery(e.target.value)}
                       placeholder="搜索模型或提供商..."
-                      className="h-8 w-56 rounded-md border border-border bg-background pl-8 pr-2.5 text-xs text-foreground outline-none focus:border-primary"
+                      className="h-7 w-56 rounded-lg border border-border bg-input pl-8 pr-2.5 text-xs text-foreground outline-none focus:border-primary"
                     />
                   </div>
-                  <button
-                    type="button"
+                  <Button
                     disabled={locked}
                     onClick={async () => {
                       try {
@@ -1047,10 +1015,9 @@ export function SettingsPage({
                         });
                       }
                     }}
-                    className="h-8 shrink-0 rounded-md border border-border bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
                   >
                     刷新目录
-                  </button>
+                  </Button>
                 </div>
               </div>
               {modelsDevPrices.length === 0 ? (
@@ -1058,9 +1025,9 @@ export function SettingsPage({
                   暂无匹配条目，可点击右上角「刷新目录」同步最新 models.dev 价目
                 </div>
               ) : (
-                <div className="max-h-56 overflow-auto rounded-md border border-border/70">
+                <div className="max-h-56 overflow-auto">
                   <table className="w-full border-collapse text-xs">
-                    <thead className="sticky top-0 bg-secondary/90">
+                    <thead className="sticky top-0 border-b border-border/70 bg-[hsl(var(--table-head))]">
                       <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                         <th className="py-2 pl-3 pr-2 font-medium">模型 ID</th>
                         <th className="py-2 px-2 font-medium">提供商</th>
@@ -1071,24 +1038,23 @@ export function SettingsPage({
                     </thead>
                     <tbody className="divide-y divide-border/50">
                       {modelsDevPrices.map((item) => (
-                        <tr key={`${item.provider}:${item.id}`} className="hover:bg-secondary/35">
-                          <td className="py-2 pl-3 pr-2 font-mono text-foreground">{item.id}</td>
-                          <td className="py-2 px-2 text-muted-foreground">{item.providerName}</td>
-                          <td className="py-2 px-2 text-right num text-foreground">
+                        <tr key={`${item.provider}:${item.id}`} className="h-10 hover:bg-secondary/35">
+                          <td className="py-1 pl-3 pr-2 font-mono text-foreground">{item.id}</td>
+                          <td className="py-1 px-2 text-muted-foreground">{item.providerName}</td>
+                          <td className="py-1 px-2 text-right num text-foreground">
                             {item.inputUsd ?? "—"}
                           </td>
-                          <td className="py-2 px-2 text-right num text-foreground">
+                          <td className="py-1 px-2 text-right num text-foreground">
                             {item.outputUsd ?? "—"}
                           </td>
-                          <td className="py-2 pl-2 pr-3 text-right">
-                            <button
-                              type="button"
+                          <td className="py-1 pl-2 pr-3 text-right">
+                            <Button
                               disabled={locked}
                               onClick={() => importModelsDevPrice(item)}
-                              className="rounded border border-border bg-card px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary disabled:opacity-40"
+                              size="sm"
                             >
                               导入
-                            </button>
+                            </Button>
                           </td>
                         </tr>
                       ))}
@@ -1099,7 +1065,7 @@ export function SettingsPage({
             </section>
 
             {/* Built-in Reference Catalog */}
-            <section className="tp-well p-5">
+            <section className="tp-well p-4">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-medium text-foreground">内置参考价目表</h2>
@@ -1117,13 +1083,13 @@ export function SettingsPage({
                     value={catalogSearch}
                     onChange={(e) => setCatalogSearch(e.target.value)}
                     placeholder="筛选模型 ID..."
-                    className="h-8 w-52 rounded-md border border-border bg-background pl-8 pr-2.5 text-xs text-foreground outline-none focus:border-primary"
+                    className="h-7 w-52 rounded-lg border border-border bg-input pl-8 pr-2.5 text-xs text-foreground outline-none focus:border-primary"
                   />
                 </div>
               </div>
-              <div className="max-h-72 overflow-auto rounded-md border border-border/70">
+              <div className="max-h-72 overflow-auto">
                 <table className="w-full border-collapse text-xs">
-                  <thead className="sticky top-0 bg-secondary/90">
+                  <thead className="sticky top-0 border-b border-border/70 bg-[hsl(var(--table-head))]">
                     <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                       <th className="py-2 pl-3 pr-2 font-medium">定价规则 ID</th>
                       <th className="py-2 px-2 font-medium">币种</th>
@@ -1136,8 +1102,8 @@ export function SettingsPage({
                   </thead>
                   <tbody className="divide-y divide-border/50">
                     {filteredCatalog.map((entry) => (
-                      <tr key={entry.id} className="hover:bg-secondary/35">
-                        <td className="py-2 pl-3 pr-2 font-mono text-foreground">
+                      <tr key={entry.id} className="h-10 hover:bg-secondary/35">
+                        <td className="py-1 pl-3 pr-2 font-mono text-foreground">
                           <span>{entry.id}</span>
                           {entry.estimated ? (
                             <span className="ml-1.5 rounded bg-warning/15 px-1 py-0.5 font-sans text-[10px] text-warning">
@@ -1145,24 +1111,23 @@ export function SettingsPage({
                             </span>
                           ) : null}
                         </td>
-                        <td className="py-2 px-2 text-muted-foreground">{entry.currency}</td>
-                        <td className="py-2 px-2 text-right text-foreground num">{entry.input}</td>
-                        <td className="py-2 px-2 text-right text-foreground num">{entry.output}</td>
-                        <td className="py-2 px-2 text-right text-muted-foreground num">
+                        <td className="py-1 px-2 text-muted-foreground">{entry.currency}</td>
+                        <td className="py-1 px-2 text-right text-foreground num">{entry.input}</td>
+                        <td className="py-1 px-2 text-right text-foreground num">{entry.output}</td>
+                        <td className="py-1 px-2 text-right text-muted-foreground num">
                           {entry.cacheHit}
                         </td>
-                        <td className="py-2 px-2 text-right text-muted-foreground num">
+                        <td className="py-1 px-2 text-right text-muted-foreground num">
                           {entry.cacheWrite ?? "—"}
                         </td>
-                        <td className="py-2 pl-2 pr-3 text-right">
-                          <button
-                            type="button"
+                        <td className="py-1 pl-2 pr-3 text-right">
+                          <Button
                             disabled={locked}
                             onClick={() => overrideCatalogEntry(entry)}
-                            className="rounded border border-border bg-card px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary disabled:opacity-40"
+                            size="sm"
                           >
                             覆盖
-                          </button>
+                          </Button>
                         </td>
                       </tr>
                     ))}
@@ -1175,7 +1140,7 @@ export function SettingsPage({
 
         {/* Section 3: Tools, WSL & Workspaces (matches legacy ToolsSettingsPage) */}
         {section === "tools" ? (
-          <div className="space-y-5">
+          <div className="space-y-4">
             <div>
               <h1 className="text-lg font-semibold tracking-tight text-foreground">工具与数据源</h1>
               <p className="mt-1 text-sm text-muted-foreground">
@@ -1185,27 +1150,20 @@ export function SettingsPage({
 
             {/* Device tabs */}
             {deviceList.length > 1 ? (
-              <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border bg-secondary/45 p-1 text-xs">
-                {deviceList.map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    onClick={() => setVisibilityDevice(d.id)}
-                    className={`rounded-md px-3 py-1 font-medium transition-colors ${
-                      activeVisibilityDevice === d.id
-                        ? "bg-background text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {d.label}
-                  </button>
-                ))}
-              </div>
+              <SegmentedTabs
+                ariaLabel="设置工具可见性的设备"
+                value={activeVisibilityDevice}
+                onChange={setVisibilityDevice}
+                options={deviceList.map(({ id, label }) => ({
+                  value: id,
+                  label: <span className="truncate">{label}</span>,
+                }))}
+              />
             ) : null}
 
             {/* Tool visibility card with Switches (legacy ToolsSettingsPage layout) */}
             <section className="tp-well overflow-hidden">
-              <div className="border-b border-border/60 px-5 py-4">
+              <div className="border-b border-border/60 px-4 py-4">
                 <h2 className="text-base font-semibold text-foreground">已接入工具列表</h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   关闭开关仅在图表和筛选项中隐藏对应工具，不会删除任何本地账本数据
@@ -1220,7 +1178,7 @@ export function SettingsPage({
                   return (
                     <li
                       key={src.id}
-                      className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                      className="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
                     >
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center gap-2">
@@ -1267,7 +1225,7 @@ export function SettingsPage({
             </section>
 
             {/* WSL Scanning Card */}
-            <section className="tp-well p-5 space-y-4">
+            <section className="tp-well p-4 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-foreground">
@@ -1277,19 +1235,17 @@ export function SettingsPage({
                     无需在 WSL 内安装服务，直接从 Windows 读取 \\wsl.localhost 日志（仅统计基础用量）。若已在「多设备与远程」接入该 WSL 节点，系统会自动以远端节点为准并跳过本地直扫，不会重复统计或出现重复设备。
                   </p>
                 </div>
-                <button
-                  type="button"
+                <Button
                   disabled={wslProbing}
                   onClick={() => void probeWsl()}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs text-foreground hover:bg-secondary disabled:opacity-45"
                 >
                   <IconRefresh size={13} className={wslProbing ? "icon-spin text-primary" : ""} />
                   <span>探测发行版</span>
-                </button>
+                </Button>
               </div>
 
               {wslInfo?.distros.some((d) => Boolean(d.coveredByPeer || d.coveredByPeerLabel)) ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/25 bg-primary/[0.06] px-3.5 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 py-1 text-xs">
                   <span className="text-foreground">
                     检测到{" "}
                     <strong>
@@ -1302,13 +1258,12 @@ export function SettingsPage({
                     </strong>{" "}
                     已通过「多设备与远程」连接，已自动接管用量、额度、会话与扩展，无需重复开启直扫。
                   </span>
-                  <button
-                    type="button"
+                  <Button
                     onClick={() => setSection("sync")}
-                    className="shrink-0 rounded-md border border-primary/30 bg-background px-2.5 py-1 text-[11px] font-medium text-primary hover:bg-primary/10"
+                    size="sm" active
                   >
                     管理远端节点
-                  </button>
+                  </Button>
                 </div>
               ) : null}
 
@@ -1319,7 +1274,7 @@ export function SettingsPage({
               ) : null}
 
               {wslInfo && !wslInfo.supported ? (
-                <div className="rounded-md border border-border/70 bg-secondary/35 px-3 py-2.5 text-xs text-muted-foreground">
+                <div className="border-t border-border/60 pt-3 text-xs text-muted-foreground">
                   当前操作系统不是 Windows，WSL 跨子系统扫描仅在 Windows 主机上可用。
                 </div>
               ) : (
@@ -1367,7 +1322,7 @@ export function SettingsPage({
 
                   {includeWsl && wslInfo ? (
                     wslInfo.distros.length > 0 ? (
-                      <div className="rounded-md border border-border/70 bg-secondary/25 p-3">
+                      <div className="border-t border-border/60 pt-3">
                         <div className="mb-2 text-xs font-medium text-foreground">
                           选择要扫描的发行版（留空表示扫描全部）：
                         </div>
@@ -1375,9 +1330,8 @@ export function SettingsPage({
                           {wslInfo.distros.map((d) => {
                             const active = selectedDistros.includes(d.name);
                             return (
-                              <button
+                              <Button
                                 key={d.name}
-                                type="button"
                                 disabled={wslSaving || locked}
                                 onClick={() => {
                                   const next = active
@@ -1392,30 +1346,28 @@ export function SettingsPage({
                                       : "已恢复扫描全部 WSL 发行版",
                                   );
                                 }}
-                                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors ${
-                                  active
-                                    ? "border-primary bg-primary/[0.12] font-medium text-foreground"
-                                    : "border-border bg-card text-muted-foreground hover:text-foreground"
-                                }`}
+                                active={active}
+                                aria-pressed={active}
+                                className="max-w-full"
                               >
                                 <span
                                   className={`h-1.5 w-1.5 rounded-full ${
                                     d.reachable ? "bg-success" : "bg-muted-foreground/45"
                                   }`}
                                 />
-                                <span>{d.name}</span>
+                                <span className="truncate">{d.name}</span>
                                 {d.coveredByPeer || d.coveredByPeerLabel ? (
-                                  <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                                  <span className="truncate rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                                     已由远端「{d.coveredByPeerLabel || "WSL 节点"}」接管 · 自动跳过
                                   </span>
                                 ) : null}
-                              </button>
+                              </Button>
                             );
                           })}
                         </div>
                       </div>
                     ) : (
-                      <div className="rounded-md border border-dashed border-border/70 px-3 py-2.5 text-xs text-muted-foreground">
+                      <div className="py-2 text-xs text-muted-foreground">
                         未探测到可访问的 WSL 发行版，请确认 WSL2 已启动后点击右上角「探测发行版」。
                       </div>
                     )
@@ -1425,7 +1377,7 @@ export function SettingsPage({
             </section>
 
             {/* Workspace Aliases Card */}
-            <section className="tp-well p-5 space-y-4">
+            <section className="tp-well p-4 space-y-4">
               <div>
                 <h2 className="text-base font-semibold text-foreground">工作区显示别名</h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">
@@ -1439,7 +1391,7 @@ export function SettingsPage({
                   value={newWsKey}
                   onChange={(e) => setNewWsKey(e.target.value)}
                   placeholder="工作区原始 key / 路径"
-                  className="h-9 rounded-md border border-border bg-background px-3 font-mono text-xs text-foreground outline-none focus:border-primary"
+                  className="h-8 rounded-lg border border-border bg-input px-3 font-mono text-xs text-foreground outline-none focus:border-primary"
                 />
                 <input
                   type="text"
@@ -1447,27 +1399,27 @@ export function SettingsPage({
                   value={newWsAlias}
                   onChange={(e) => setNewWsAlias(e.target.value)}
                   placeholder="显示别名（如 TokenPulse）"
-                  className="h-9 rounded-md border border-border bg-background px-3 text-xs text-foreground outline-none focus:border-primary"
+                  className="h-8 rounded-lg border border-border bg-input px-3 text-xs text-foreground outline-none focus:border-primary"
                 />
                 <button
                   type="button"
                   disabled={locked || !newWsKey.trim() || !newWsAlias.trim()}
                   onClick={() => void addWorkspaceAlias()}
-                  className="h-9 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+                  className="h-8 rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
                 >
                   添加别名
                 </button>
               </div>
               {Object.keys(workspaceAliases).length > 0 ? (
-                <ul className="divide-y divide-border/50 rounded-md border border-border/70">
+                <ul className="divide-y divide-border/50 border-t border-border/60">
                   {Object.entries(workspaceAliases).map(([key, alias]) => (
                     <li
                       key={key}
-                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                      className="flex items-center justify-between gap-3 py-2.5 text-xs"
                     >
                       <div className="min-w-0">
                         <span className="font-medium text-foreground">{alias}</span>
-                        <span className="ml-2 font-mono text-[11px] text-muted-foreground">
+                        <span className="ml-2 break-all font-mono text-[11px] text-muted-foreground">
                           {key}
                         </span>
                       </div>
@@ -1492,7 +1444,7 @@ export function SettingsPage({
 
         {/* Section 4: Remote Devices & Sync */}
         {section === "sync" ? (
-          <div className="space-y-5">
+          <div className="space-y-4">
             <div>
               <h1 className="text-lg font-semibold tracking-tight text-foreground">
                 多设备与远程
@@ -1508,7 +1460,7 @@ export function SettingsPage({
               onOutdatedCountChange={setOutdatedRemoteCount}
             />
 
-            <section className="tp-well p-5">
+            <section className="tp-well p-4">
               <h2 className="text-base font-semibold text-foreground">本机安全边界</h2>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 以下安全策略由 Rust 后端强制执行，保障本地日志与凭据安全
@@ -1534,7 +1486,7 @@ export function SettingsPage({
                 ].map((item) => (
                   <div
                     key={item.title}
-                    className="rounded-md border border-border/60 bg-secondary/30 p-3.5"
+                    className="border-t border-border/60 pt-3"
                   >
                     <div className="flex items-center gap-2 font-medium text-foreground">
                       <span className="h-2 w-2 rounded-full bg-success" />
@@ -1552,7 +1504,7 @@ export function SettingsPage({
 
         {/* Section 5: CC Switch Bridge */}
         {section === "integrations" ? (
-          <div className="space-y-5">
+          <div className="space-y-4">
             <div>
               <h1 className="text-lg font-semibold tracking-tight text-foreground">
                 CC Switch 桥接

@@ -747,7 +747,6 @@ export function App() {
       <>
         <DesktopShell
           activeTab={route.tab}
-          activeExtensionsSection={route.extensionsSection ?? "mcp"}
           activeSettingsSection={route.settingsSection ?? "general"}
           outdatedRemoteCount={outdatedRemoteCount}
           breadcrumbSub={

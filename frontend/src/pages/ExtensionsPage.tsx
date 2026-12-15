@@ -1,4 +1,5 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
+﻿import { SegmentedTabs } from "../components/SegmentedControl";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ExtensionDeviceOption,
   ExtensionsInventory,
@@ -253,6 +254,14 @@ function projectBaseName(p: string): string {
   return parts[parts.length - 1] || cleaned;
 }
 
+function ExtensionMatrix({ children }: { children: ReactNode }) {
+  return (
+    <div className="max-w-full overflow-x-auto border-t border-border/60">
+      <table className="w-full border-separate border-spacing-0 text-xs">{children}</table>
+    </div>
+  );
+}
+
 function AppMatrixHeaderCell({
   id,
   label,
@@ -269,7 +278,7 @@ function AppMatrixHeaderCell({
   return (
     <th
       scope="col"
-      className="min-w-[4.75rem] border-b border-border px-2 py-2 text-center text-xs font-medium text-muted-foreground"
+      className="min-w-[3.25rem] border-b border-border px-1 py-2 text-center text-xs font-medium text-muted-foreground"
       title={title || label}
     >
       <div className="inline-flex flex-col items-center justify-center gap-1">
@@ -1330,13 +1339,12 @@ export function ExtensionsPage({
     }
 
     return (
-      <div className="max-w-full overflow-x-auto border-t border-border/60 bg-card">
-        <table className="w-full border-separate border-spacing-0 text-xs">
+        <ExtensionMatrix>
           <thead>
-            <tr className="bg-secondary/75">
+            <tr className="bg-[hsl(var(--table-head))]">
               <th
                 scope="col"
-                className="sticky left-0 z-[2] min-w-[16rem] border-b border-border bg-secondary/95 px-4 py-2 text-left text-xs font-medium text-muted-foreground"
+                className="sticky left-0 z-[2] min-w-[11rem] border-b border-border bg-[hsl(var(--table-head))] px-3 py-2 text-left text-xs font-medium text-muted-foreground"
               >
                 MCP 服务器
               </th>
@@ -1352,7 +1360,7 @@ export function ExtensionsPage({
               ))}
               <th
                 scope="col"
-                className="min-w-[6.5rem] border-b border-border px-3 py-2 text-right text-xs font-medium text-muted-foreground"
+                className="min-w-[4.5rem] border-b border-border px-3 py-2 text-right text-xs font-medium text-muted-foreground"
               >
                 操作
               </th>
@@ -1483,7 +1491,7 @@ export function ExtensionsPage({
                   >
                     <th
                       scope="row"
-                      className="sticky left-0 z-[1] max-w-[24rem] border-b border-border/60 bg-card px-4 py-2.5 text-left font-normal shadow-[1px_0_0_0_hsl(var(--border)/0.6)] transition-colors group-hover:bg-secondary/35"
+                      className="sticky left-0 z-[1] max-w-[18rem] border-b border-border/60 bg-[hsl(var(--well))] px-3 py-2.5 text-left font-normal shadow-[1px_0_0_0_hsl(var(--border)/0.6)] transition-colors group-hover:bg-[hsl(var(--well-strong))]"
                     >
                       <HoverCard
                         widthClassName="w-[380px] max-w-[92vw]"
@@ -1615,8 +1623,7 @@ export function ExtensionsPage({
               })
             )}
           </tbody>
-        </table>
-      </div>
+        </ExtensionMatrix>
     );
   };
 
@@ -1630,13 +1637,12 @@ export function ExtensionsPage({
     }
 
     return (
-      <div className="max-w-full overflow-x-auto border-t border-border/60 bg-card">
-        <table className="w-full border-separate border-spacing-0 text-xs">
+        <ExtensionMatrix>
           <thead>
-            <tr className="bg-secondary/75">
+            <tr className="bg-[hsl(var(--table-head))]">
               <th
                 scope="col"
-                className="sticky left-0 z-[2] min-w-[16rem] border-b border-border bg-secondary/95 px-4 py-2 text-left text-xs font-medium text-muted-foreground"
+                className="sticky left-0 z-[2] min-w-[11rem] border-b border-border bg-[hsl(var(--table-head))] px-3 py-2 text-left text-xs font-medium text-muted-foreground"
               >
                 Skill 技能
               </th>
@@ -1651,7 +1657,7 @@ export function ExtensionsPage({
               ))}
               <th
                 scope="col"
-                className="min-w-[5.5rem] border-b border-border px-3 py-2 text-right text-xs font-medium text-muted-foreground"
+                className="min-w-[4.5rem] border-b border-border px-3 py-2 text-right text-xs font-medium text-muted-foreground"
               >
                 操作
               </th>
@@ -1726,7 +1732,7 @@ export function ExtensionsPage({
                   >
                     <th
                       scope="row"
-                      className="sticky left-0 z-[1] max-w-[24rem] border-b border-border/60 bg-card px-4 py-2.5 text-left font-normal shadow-[1px_0_0_0_hsl(var(--border)/0.6)] transition-colors group-hover:bg-secondary/35"
+                      className="sticky left-0 z-[1] max-w-[18rem] border-b border-border/60 bg-[hsl(var(--well))] px-3 py-2.5 text-left font-normal shadow-[1px_0_0_0_hsl(var(--border)/0.6)] transition-colors group-hover:bg-[hsl(var(--well-strong))]"
                     >
                       <HoverCard
                         widthClassName="w-[380px] max-w-[92vw]"
@@ -1817,8 +1823,7 @@ export function ExtensionsPage({
               })
             )}
           </tbody>
-        </table>
-      </div>
+        </ExtensionMatrix>
     );
   };
 
@@ -1827,38 +1832,18 @@ export function ExtensionsPage({
   return (
     <div className="flex flex-col gap-4 pb-6">
       <section className="tp-well overflow-hidden">
-        {/* Hub Card Header (exact legacy header pattern) */}
         <div className="flex flex-col gap-3 border-b border-border/60 px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <div className="flex items-center gap-2.5">
               <h1 className="text-base font-semibold tracking-tight text-foreground">
-                {tab === "mcp" ? "MCP 服务器" : "Skills 技能"}
+                扩展中心
               </h1>
-              {/* Compact inline switcher for WebShell / quick switch */}
-              <div className="inline-flex rounded-md border border-border/70 bg-secondary/50 p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setTab("mcp")}
-                  className={`rounded px-2 py-0.5 transition-colors ${
-                    tab === "mcp"
-                      ? "bg-background font-medium text-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  MCP
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab("skills")}
-                  className={`rounded px-2 py-0.5 transition-colors ${
-                    tab === "skills"
-                      ? "bg-background font-medium text-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  Skills
-                </button>
-              </div>
+              <SegmentedTabs<ExtTab>
+                ariaLabel="扩展类型"
+                value={tab}
+                onChange={setTab}
+                options={[{ value: "mcp", label: "MCP" }, { value: "skills", label: "Skills" }]}
+              />
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
               {tab === "mcp"
@@ -1954,7 +1939,7 @@ export function ExtensionsPage({
                   placeholder={
                     tab === "mcp" ? "搜索 MCP 名称、命令或项目..." : "搜索 Skill 名称、描述或目录..."
                   }
-                  className="h-8 w-full rounded-md border border-border/80 bg-background pl-8 pr-7 text-xs text-foreground outline-none focus:border-primary"
+                  className="h-8 w-full rounded-md border border-border/80 bg-transparent pl-8 pr-7 text-xs text-foreground outline-none focus:border-primary"
                 />
                 {search ? (
                   <button
@@ -1969,54 +1954,28 @@ export function ExtensionsPage({
               </div>
 
               {tab === "mcp" ? (
-                <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-secondary/50 p-0.5 text-xs">
-                  {(
-                    [
-                      ["all", "全部", globalMcpRows.length + totalProjectMcp],
-                      ["global", "全局", globalMcpRows.length],
-                      ["project", "项目级", totalProjectMcp],
-                    ] as const
-                  ).map(([val, lbl, cnt]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setMcpScope(val)}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
-                        mcpScope === val
-                          ? "bg-background font-medium text-foreground shadow-sm"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      <span>{lbl}</span>
-                      <span className="num rounded bg-secondary/80 px-1 text-[10px]">{cnt}</span>
-                    </button>
-                  ))}
-                </div>
+                <SegmentedTabs<McpScopeFilter>
+                  ariaLabel="MCP 范围"
+                  value={mcpScope}
+                  onChange={setMcpScope}
+                  options={[
+                    { value: "all", label: `全部 ${globalMcpRows.length + totalProjectMcp}` },
+                    { value: "global", label: `全局 ${globalMcpRows.length}` },
+                    { value: "project", label: `项目级 ${totalProjectMcp}` },
+                  ]}
+                />
               ) : (
-                <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-secondary/50 p-0.5 text-xs">
-                  {(
-                    [
-                      ["all", "全部", globalSkillRows.length + totalProjectSkills + totalPluginSkills],
-                      ["global", "全局", globalSkillRows.length],
-                      ["project", "项目级", totalProjectSkills],
-                      ["plugin", "插件 / 技能包", totalPluginSkills],
-                    ] as const
-                  ).map(([val, lbl, cnt]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setSkillScope(val)}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
-                        skillScope === val
-                          ? "bg-background font-medium text-foreground shadow-sm"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      <span>{lbl}</span>
-                      <span className="num rounded bg-secondary/80 px-1 text-[10px]">{cnt}</span>
-                    </button>
-                  ))}
-                </div>
+                <SegmentedTabs<SkillScopeFilter>
+                  ariaLabel="Skills 范围"
+                  value={skillScope}
+                  onChange={setSkillScope}
+                  options={[
+                    { value: "all", label: `全部 ${globalSkillRows.length + totalProjectSkills + totalPluginSkills}` },
+                    { value: "global", label: `全局 ${globalSkillRows.length}` },
+                    { value: "project", label: `项目级 ${totalProjectSkills}` },
+                    { value: "plugin", label: `插件 / 技能包 ${totalPluginSkills}` },
+                  ]}
+                />
               )}
             </div>
 
@@ -2058,6 +2017,10 @@ export function ExtensionsPage({
             </div>
           ) : null}
 
+        </div>
+      </section>
+
+      <div className="min-w-0">
           {loading && !data ? (
             <div className="space-y-3">
               <div className="skeleton h-40 w-full" />
@@ -2067,8 +2030,8 @@ export function ExtensionsPage({
             <div className="flex flex-col gap-4">
               {/* HubGlobalSection: Global MCP */}
               {mcpScope === "all" || mcpScope === "global" ? (
-                <div className="flex flex-col overflow-hidden rounded-lg border border-border bg-card">
-                  <div className="flex flex-wrap items-center justify-between gap-2 bg-secondary/35 px-4 py-2.5">
+                <div className="tp-well min-w-0 overflow-hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-medium text-foreground">全局 MCP 配置</span>
                       <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
@@ -2095,8 +2058,8 @@ export function ExtensionsPage({
 
               {/* HubProjectSection: Project-scoped MCP */}
               {mcpScope === "all" || mcpScope === "project" ? (
-                <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-secondary/20 p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <div className="tp-well flex min-w-0 flex-col gap-2.5 overflow-hidden py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-4">
                     <div className="flex items-center gap-2">
                       <IconFolder size={15} className="text-muted-foreground" />
                       <span className="text-sm font-medium text-foreground">项目级 MCP 配置</span>
@@ -2120,7 +2083,7 @@ export function ExtensionsPage({
                   </div>
 
                   {projectMcpGroups.length === 0 ? (
-                    <div className="rounded-md border border-dashed border-border bg-card/60 px-4 py-6 text-center text-xs text-muted-foreground">
+                    <div className="border-t border-border/60 px-4 py-6 text-center text-xs text-muted-foreground">
                       暂无项目级 MCP 配置（已扫描授权工作区下的 .mcp.json 等配置文件）
                     </div>
                   ) : (
@@ -2130,7 +2093,7 @@ export function ExtensionsPage({
                         return (
                           <div
                             key={group.key}
-                            className="overflow-hidden rounded-md border border-border bg-card"
+                            className="min-w-0 border-t border-border/60"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2 bg-secondary/30 px-3.5 py-2">
                               <button
@@ -2200,8 +2163,8 @@ export function ExtensionsPage({
             <div className="flex flex-col gap-4">
               {/* HubGlobalSection: Global Skills Matrix */}
               {skillScope === "all" || skillScope === "global" ? (
-                <div className="flex flex-col overflow-hidden rounded-lg border border-border bg-card">
-                  <div className="flex flex-wrap items-center justify-between gap-2 bg-secondary/35 px-4 py-2.5">
+                <div className="tp-well min-w-0 overflow-hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-medium text-foreground">全局 Skills 矩阵</span>
                       <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
@@ -2219,8 +2182,8 @@ export function ExtensionsPage({
               {/* Project-scoped Skills Section (mirrors Project-scoped MCP) */}
               {skillScope === "project" ||
               (skillScope === "all" && projectSkillGroups.length > 0) ? (
-                <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-secondary/20 p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <div className="tp-well flex min-w-0 flex-col gap-2.5 overflow-hidden py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-4">
                     <div className="flex items-center gap-2">
                       <IconFolder size={15} className="text-muted-foreground" />
                       <span className="text-sm font-medium text-foreground">项目级 Skills 配置</span>
@@ -2234,7 +2197,7 @@ export function ExtensionsPage({
                   </div>
 
                   {projectSkillGroups.length === 0 ? (
-                    <div className="rounded-md border border-dashed border-border bg-card/60 px-4 py-6 text-center text-xs text-muted-foreground">
+                    <div className="border-t border-border/60 px-4 py-6 text-center text-xs text-muted-foreground">
                       暂无项目级 Skills（已扫描授权工作区下的 .agents/skills、.claude/skills、.codex/skills 等目录）
                     </div>
                   ) : (
@@ -2244,7 +2207,7 @@ export function ExtensionsPage({
                         return (
                           <div
                             key={group.key}
-                            className="overflow-hidden rounded-md border border-border bg-card"
+                            className="min-w-0 border-t border-border/60"
                           >
                             <button
                               type="button"
@@ -2300,8 +2263,8 @@ export function ExtensionsPage({
 
               {/* Structured Collapsible Plugin Bundles, Nested Skill Packs & Slash Commands */}
               {skillScope === "plugin" || (skillScope === "all" && totalPluginSkills > 0) ? (
-                <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-secondary/20 p-3">
-                  <div className="flex items-center justify-between px-1">
+                <div className="tp-well flex min-w-0 flex-col gap-2.5 overflow-hidden py-3">
+                  <div className="flex items-center justify-between px-4">
                     <div>
                       <span className="text-sm font-medium text-foreground">
                         插件、技能包与斜杠命令（只读 · 按来源分组）
@@ -2315,7 +2278,7 @@ export function ExtensionsPage({
                     </span>
                   </div>
                   {pluginSkillGroups.length === 0 ? (
-                    <div className="rounded-md border border-dashed border-border bg-card py-10 text-center text-xs text-muted-foreground">
+                    <div className="border-t border-border/60 py-10 text-center text-xs text-muted-foreground">
                       未发现匹配的外部插件、技能包或斜杠命令
                     </div>
                   ) : (
@@ -2331,7 +2294,7 @@ export function ExtensionsPage({
                         return (
                           <div
                             key={grp.key}
-                            className="overflow-hidden rounded-md border border-border bg-card"
+                            className="min-w-0 border-t border-border/60"
                           >
                             <button
                               type="button"
@@ -2455,8 +2418,7 @@ export function ExtensionsPage({
               ) : null}
             </div>
           )}
-        </div>
-      </section>
+      </div>
 
       {/* Synced Peer Redacted Manifests (read-only discovery -> Diff preview -> local confirmed draft) */}
       {(peerManifests?.manifests.length ?? 0) > 0 ? (
@@ -2476,7 +2438,7 @@ export function ExtensionsPage({
             {peerManifests?.manifests.map((peer) => (
               <div
                 key={peer.device}
-                className="rounded-md border border-border/60 bg-background/40 p-3 text-xs"
+                className="border-t border-border/60 py-3 text-xs"
               >
                 <div className="mb-2 flex items-center justify-between">
                   <span className="font-semibold text-foreground">{peer.device}</span>

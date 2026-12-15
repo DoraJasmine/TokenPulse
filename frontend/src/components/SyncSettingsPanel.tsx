@@ -2,6 +2,8 @@
 import { fmtFullTime } from "../lib/format";
 import type { ComponentPropsWithoutRef } from "react";
 import { fetchJson, WAKE_EVENT } from "../lib/api";
+import { Button } from "./Button";
+import { SegmentedTabs } from "./SegmentedControl";
 import { SingleSelect } from "./FilterDropdown";
 import { Switch } from "./Switch";
 
@@ -153,8 +155,7 @@ function formatTime(value: string | null | undefined) {
   return Number.isNaN(date.getTime()) ? value : fmtFullTime(date.getTime());
 }
 
-const inputClass = "h-8 w-full rounded-md border border-border/80 bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-45";
-const buttonClass = "h-8 rounded-md border border-border/80 bg-secondary/50 px-3 text-xs hover:bg-secondary disabled:opacity-45";
+const inputClass = "h-7 w-full rounded-lg border border-border/80 bg-input px-2.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-45";
 
 function SyncInput({ label, ...props }: ComponentPropsWithoutRef<"input"> & { label: string }) {
   return (
@@ -449,53 +450,46 @@ export function SyncSettingsPanel({
 
   return (
     <div className="space-y-4">
-      <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-border bg-secondary/40 p-1">
-        <button
-          type="button"
-          onClick={() => {
+      <SegmentedTabs<"remote" | "sync">
+        ariaLabel="多设备与远程"
+        value={activeTab}
+        onChange={(next) => {
+          if (next === "remote") {
             clearSecrets();
             setSshKeyPanelOpen(false);
-            setActiveTab("remote");
-          }}
-          className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
-            activeTab === "remote"
-              ? "bg-card text-foreground shadow-sm"
-              : "text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          <span>远程设备直连</span>
-          {remotePeerCount !== null ? (
-            <span className="num rounded-full bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-              {remotePeerCount}
-            </span>
-          ) : null}
-          {outdatedRemoteCount > 0 ? (
-            <span className="num rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
-              {outdatedRemoteCount} 待更新
-            </span>
-          ) : null}
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab("sync")}
-          className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
-            activeTab === "sync"
-              ? "bg-card text-foreground shadow-sm"
-              : "text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          <span>用量摘要同步</span>
-          <span
-            className={`rounded-full px-1.5 py-0.5 text-[10px] ${
-              saved?.enabled
-                ? "bg-success/15 text-success"
-                : "bg-secondary text-muted-foreground"
-            }`}
-          >
-            {saved?.enabled ? "已启用" : "未启用"}
-          </span>
-        </button>
-      </div>
+          }
+          setActiveTab(next);
+        }}
+        options={[
+          {
+            value: "remote",
+            label: (
+              <>
+                远程设备直连
+                {remotePeerCount !== null ? (
+                  <span className="num text-[11px] text-muted-foreground">{remotePeerCount}</span>
+                ) : null}
+                {outdatedRemoteCount > 0 ? (
+                  <span className="num rounded bg-warning/15 px-1.5 py-0.5 text-[10px] text-warning">
+                    {outdatedRemoteCount} 待更新
+                  </span>
+                ) : null}
+              </>
+            ),
+          },
+          {
+            value: "sync",
+            label: (
+              <>
+                用量摘要同步
+                <span className={`text-[11px] ${saved?.enabled ? "text-success" : "text-muted-foreground"}`}>
+                  {saved?.enabled ? "已启用" : "未启用"}
+                </span>
+              </>
+            ),
+          },
+        ]}
+      />
 
       {activeTab === "remote" ? (
         <Suspense fallback={<div role="status" className="p-4 text-xs text-muted-foreground">加载中…</div>}>
@@ -513,7 +507,7 @@ export function SyncSettingsPanel({
       ) : null}
 
       {activeTab === "sync" ? (
-    <section className="tp-well space-y-4 p-5">
+    <section className="tp-well space-y-4 p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 className="text-base font-semibold text-foreground">多设备同步</h2>
@@ -541,7 +535,7 @@ export function SyncSettingsPanel({
                   disabled={locked}
                   value={draft.backend}
                   onChange={(next) => change({ backend: next })}
-                  className="h-8 w-full bg-background hover:bg-secondary/40"
+                  className="w-full"
                   menuClassName="w-full"
                   options={[
                     { value: "local", label: "本地或挂载目录" },
@@ -566,13 +560,12 @@ export function SyncSettingsPanel({
             )}
             {draft.backend === "ssh" && (
               <div className="space-y-3">
-                <div className="rounded-md border border-border/70 bg-secondary/35 px-3 py-2.5 text-[11px] leading-relaxed text-muted-foreground">
+                <div className="border-t border-border/60 pt-3 text-[11px] leading-relaxed text-muted-foreground">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-foreground">
                       后台定时同步使用免密密钥（支持下方用密码一键自动配置）
                     </span>
-                    <button
-                      type="button"
+                    <Button
                       disabled={locked}
                       aria-expanded={sshKeyPanelOpen}
                       onClick={() => {
@@ -581,10 +574,10 @@ export function SyncSettingsPanel({
                         setSshKeyPanelOpen((v) => !v);
                         setSshKeyMsg(null);
                       }}
-                      className="rounded border border-primary/40 bg-primary/10 px-2.5 py-1 text-[11px] font-medium text-primary hover:bg-primary/15 disabled:opacity-45"
+                      active={sshKeyPanelOpen}
                     >
                       {sshKeyPanelOpen ? "收起密码配密钥" : "用密码一键配置免密密钥"}
-                    </button>
+                    </Button>
                   </div>
                   <p className="mt-1">
                     定时同步以非交互模式（<code className="font-mono">BatchMode=yes</code>）运行，因此需要先为目标主机配置免密公钥。你可以直接点击右上角按钮输入一次 SSH 密码，由软件自动生成/写入本机 <code className="font-mono">id_ed25519</code> 公钥并验证免密通过（密码不会保存）。
@@ -607,7 +600,7 @@ export function SyncSettingsPanel({
                 </div>
 
                 {sshKeyPanelOpen ? (
-                  <div className="space-y-2.5 rounded-md border border-primary/30 bg-primary/5 p-3">
+                  <div className="space-y-2.5 border-t border-border/60 pt-3">
                     <div className="text-xs font-medium text-foreground">
                       通过 SSH 密码自动配置免密密钥
                     </div>
@@ -624,19 +617,17 @@ export function SyncSettingsPanel({
                         placeholder="输入一次 SSH 密码（仅本次生效，绝不保存）"
                         className={`${inputClass} min-w-[200px] flex-1`}
                       />
-                      <button
-                        type="button"
+                      <Button
                         disabled={locked}
                         onClick={() => setShowSshKeyPassword((v) => !v)}
-                        className={buttonClass}
                       >
                         {showSshKeyPassword ? "隐藏" : "显示"}
-                      </button>
+                      </Button>
                       <button
                         type="button"
                         disabled={locked || !draft.ssh.host.trim() || !sshKeyPassword.trim()}
                         onClick={() => void installSyncSshKey()}
-                        className="h-8 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+                        className="h-8 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
                       >
                         {sshKeyBusy ? "正在配置并验证…" : "自动配置免密密钥"}
                       </button>
@@ -673,7 +664,7 @@ export function SyncSettingsPanel({
                         changePrivacy({});
                       }
                     }}
-                    className="h-8 w-full bg-background hover:bg-secondary/40"
+                    className="w-full"
                     menuClassName="w-full"
                     options={[
                       { value: "standard", label: "标准同步" },
@@ -689,7 +680,7 @@ export function SyncSettingsPanel({
                     disabled={locked}
                     value={draft.privacy.workspaceMode}
                     onChange={(next) => changePrivacy({ workspaceMode: next })}
-                    className="h-8 w-full bg-background hover:bg-secondary/40"
+                    className="w-full"
                     menuClassName="w-full"
                     options={[
                       { value: "auto", label: "设置口令时加密，否则仅共享目录名" },
@@ -706,7 +697,7 @@ export function SyncSettingsPanel({
               </div>
               <p className="t-caption">使用自动模式时，在各设备设置相同口令才能解密对端工作区。</p>
             </div>
-            <button type="submit" disabled={!edited} className="h-8 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45">
+            <button type="submit" disabled={!edited} className="h-8 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45">
               {busy === "save" ? "正在保存…" : "保存同步设置"}
             </button>
           </fieldset>
@@ -717,9 +708,9 @@ export function SyncSettingsPanel({
         <div className="space-y-2 border-t border-border/60 pt-3">
           <h3 className="t-label">同步状态</h3>
           <div className="flex flex-wrap gap-2">
-            <button type="button" className={buttonClass} disabled={locked || !saved || Boolean(status.running)} onClick={() => void runAction("test")}>{busy === "test" ? "正在测试…" : "测试已保存的连接"}</button>
-            <button type="button" className={buttonClass} disabled={locked || !saved?.enabled || Boolean(status.running)} onClick={() => void runAction("run")}>立即同步</button>
-            <button type="button" className={buttonClass} disabled={locked || !status.running} onClick={() => void runAction("cancel")}>取消同步</button>
+            <Button disabled={locked || !saved || Boolean(status.running)} onClick={() => void runAction("test")}>{busy === "test" ? "正在测试…" : "测试已保存的连接"}</Button>
+            <Button disabled={locked || !saved?.enabled || Boolean(status.running)} onClick={() => void runAction("run")}>立即同步</Button>
+            <Button disabled={locked || !status.running} onClick={() => void runAction("cancel")}>取消同步</Button>
           </div>
           {edited && <p className="t-caption">测试与立即同步均使用已保存的设置。</p>}
           <div className="flex flex-wrap gap-x-4 gap-y-1 t-caption">

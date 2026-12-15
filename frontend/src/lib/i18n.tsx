@@ -11,7 +11,7 @@ const DICT = {
     nav_insights: "洞察",
     nav_quota: "额度",
     nav_sessions: "会话",
-    nav_extensions: "扩展",
+    nav_extensions: "扩展中心",
     nav_settings: "设置",
     readonly: "只读",
     live: "实时",

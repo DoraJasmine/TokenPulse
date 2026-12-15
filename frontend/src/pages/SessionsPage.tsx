@@ -1,4 +1,5 @@
-﻿import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+﻿import { SegmentedTabs } from "../components/SegmentedControl";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Currency,
   SessionListItem,
@@ -949,7 +950,7 @@ export function SessionsPage({
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   placeholder="搜索会话标题、ID 或项目路径..."
-                  className="h-8 w-full rounded-md border border-border/80 bg-background pl-8 pr-7 text-xs text-foreground outline-none placeholder:text-muted-foreground/70 focus:border-primary"
+                  className="h-8 w-full rounded-md border border-border/80 bg-transparent pl-8 pr-7 text-xs text-foreground outline-none placeholder:text-muted-foreground/70 focus:border-primary"
                 />
                 {searchInput ? (
                   <button
@@ -964,31 +965,12 @@ export function SessionsPage({
               </div>
             </div>
 
-            {/* By Time / By Project segmented switch */}
-            <div className="inline-flex shrink-0 items-center self-start rounded-lg border border-border bg-secondary/55 p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setViewMode("time")}
-                className={`rounded-md px-3 py-1 transition-colors ${
-                  viewMode === "time"
-                    ? "bg-background font-medium text-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                按时间
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode("project")}
-                className={`rounded-md px-3 py-1 transition-colors ${
-                  viewMode === "project"
-                    ? "bg-background font-medium text-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                按项目
-              </button>
-            </div>
+            <SegmentedTabs<ViewMode>
+              ariaLabel="会话分组"
+              value={viewMode}
+              onChange={setViewMode}
+              options={[{ value: "time", label: "按时间" }, { value: "project", label: "按项目" }]}
+            />
           </div>
 
           {peerWarnings.length > 0 ? (
@@ -1023,7 +1005,7 @@ export function SessionsPage({
           ) : null}
 
           {/* Clean list container */}
-          <div className="overflow-hidden rounded-lg border border-border/75 bg-background/40">
+          <div className="min-w-0 border-t border-border/60">
             {loading && items.length === 0 ? (
               <div className="space-y-2.5 p-4">
                 {Array.from({ length: 8 }).map((_, i) => (
@@ -1035,7 +1017,7 @@ export function SessionsPage({
                 暂无匹配的会话记录
               </div>
             ) : viewMode === "project" ? (
-              <ul className="divide-y divide-border/70">
+              <ul className="divide-y divide-border/60">
                 {projectGroups.map((group) => {
                   const isOpen = debouncedSearch.trim().length > 0 || expandedGroups.has(group.key);
                   const canCleanEmptyKimi =
@@ -1115,7 +1097,7 @@ export function SessionsPage({
                       </div>
 
                       {isOpen ? (
-                        <ul className="divide-y divide-border/50 border-t border-border/50 bg-secondary/15">
+                        <ul className="divide-y divide-border/50 bg-secondary/15 pl-3">
                           {group.sessions
                             .slice(0, groupVisibleCounts[group.key] ?? 50)
                             .map((row) => renderSessionListItem(row, true))}
@@ -1146,7 +1128,7 @@ export function SessionsPage({
                 })}
               </ul>
             ) : (
-              <ul className="divide-y divide-border/70">
+              <ul className="divide-y divide-border/60">
                 {items.map((row) => renderSessionListItem(row, false))}
               </ul>
             )}

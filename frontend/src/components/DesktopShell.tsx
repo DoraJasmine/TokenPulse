@@ -49,7 +49,6 @@ const SETTINGS_SUB_ITEMS: {
 
 interface DesktopShellProps {
   activeTab: AppTab;
-  activeExtensionsSection?: "mcp" | "skills";
   activeSettingsSection?: SettingsSection;
   outdatedRemoteCount?: number;
   breadcrumbSub?: string | null;
@@ -83,7 +82,6 @@ interface NavGroup {
   items: {
     key: string;
     id: AppTab;
-    extensionsSection?: "mcp" | "skills";
     label: string;
     shortcut: string;
     icon: typeof IconOverview;
@@ -92,7 +90,6 @@ interface NavGroup {
 
 export function DesktopShell({
   activeTab,
-  activeExtensionsSection = "mcp",
   activeSettingsSection = "general",
   outdatedRemoteCount = 0,
   breadcrumbSub,
@@ -183,22 +180,7 @@ export function DesktopShell({
       label: lang === "en" ? "ASSETS" : "资产与会话",
       items: [
         { key: "sessions", id: "sessions", label: t("nav_sessions"), shortcut: "4", icon: IconSessions },
-        {
-          key: "mcp",
-          id: "extensions",
-          extensionsSection: "mcp",
-          label: "MCP",
-          shortcut: "5",
-          icon: IconBlocks,
-        },
-        {
-          key: "skills",
-          id: "extensions",
-          extensionsSection: "skills",
-          label: "Skills",
-          shortcut: "6",
-          icon: IconBlocks,
-        },
+        { key: "extensions", id: "extensions", label: t("nav_extensions"), shortcut: "5", icon: IconBlocks },
       ],
     },
     {
@@ -207,13 +189,7 @@ export function DesktopShell({
     },
   ];
 
-  const isNavActive = (item: NavGroup["items"][number]) => {
-    if (item.id !== activeTab) return false;
-    if (item.id === "extensions") {
-      return (item.extensionsSection ?? "mcp") === activeExtensionsSection;
-    }
-    return true;
-  };
+  const isNavActive = (item: NavGroup["items"][number]) => item.id === activeTab;
 
   const activeNavLabel =
     navGroups.flatMap((g) => g.items).find(isNavActive)?.label ?? t("nav_overview");
@@ -476,7 +452,7 @@ export function DesktopShell({
                   <div className="mx-2 my-1 border-t border-border/50" />
                 )}
                 {group.items.map((item) => {
-                  const { key, id, extensionsSection, label, shortcut, icon: Icon } = item;
+                  const { key, id, label, shortcut, icon: Icon } = item;
                   const active = isNavActive(item);
                   const isSettingsItem = id === "settings";
                   const showSettingsChildren = isSettingsItem && settingsExpanded && !sidebarCollapsed;
@@ -495,10 +471,7 @@ export function DesktopShell({
                             }
                             return;
                           }
-                          onTabChange(
-                            id,
-                            extensionsSection ? { extensionsSection } : undefined,
-                          );
+                          onTabChange(id);
                         }}
                         title={sidebarCollapsed ? `${label} (Ctrl+${shortcut})` : undefined}
                         className={`group relative flex w-full items-center rounded-md text-xs transition-colors ${

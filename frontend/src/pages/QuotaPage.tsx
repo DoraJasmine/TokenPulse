@@ -541,7 +541,7 @@ export function QuotaOverview({ currency, fxRate }: QuotaProps) {
           {providers.map((provider) => {
             const targets = data?.capacity[provider.accountKey]?.targets ?? [];
             return (
-              <article key={providerCardId(provider)} className="tp-panel-card min-w-0 space-y-3 p-3.5">
+              <article key={providerCardId(provider)} className="min-w-0 space-y-3 border-t border-border/60 pt-3">
                 <ProviderHeading provider={provider} now={now} />
                 <ProviderStatus provider={provider} now={now} loading={quota.loading} onRetry={() => quota.refresh()} />
                 {provider.windows.map((window, idx) => {
@@ -860,7 +860,7 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                   key={cardId}
                   onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
                   className={`flex min-w-0 cursor-pointer flex-col gap-3 p-4 transition-all ${
-                    active ? "tp-panel-card ring-2 ring-primary/45" : "tp-well-interactive"
+                    active ? "tp-well ring-2 ring-primary/45" : "tp-well-interactive"
                   }`}
                 >
                   <header className="flex items-start justify-between gap-2.5">
@@ -933,7 +933,7 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                         key={cardId}
                         onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
                         className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-all ${
-                          active ? "tp-panel-card ring-2 ring-primary/45" : "tp-panel-card hover:bg-well-strong/60"
+                          active ? "bg-primary/5" : "hover:bg-well-strong/60"
                         }`}
                       >
                         <header className="flex items-start justify-between gap-2">
@@ -986,7 +986,7 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                 title={reasonHint}
                 onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
                 className={`flex min-w-0 cursor-pointer items-center justify-between gap-2.5 px-3.5 py-2.5 transition-colors ${
-                  active ? "tp-panel-card ring-2 ring-primary/45" : "tp-well-interactive"
+                  active ? "tp-well ring-2 ring-primary/45" : "tp-well-interactive"
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-2">
@@ -2197,7 +2197,7 @@ function CapacityTable({
                   return (
                     <div
                       key={rate}
-                      className="rounded-lg border border-border/60 bg-card px-3 py-2.5"
+                      className="border-t border-border/60 py-2.5"
                     >
                       <div className="flex items-center justify-between gap-1 text-[11px] text-muted-foreground">
                         <span>缓存命中假设</span>
