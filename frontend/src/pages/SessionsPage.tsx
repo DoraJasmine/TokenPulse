@@ -12,6 +12,7 @@ import {
   deleteKimiWorkspace,
   fetchJson,
   fetchSessions,
+  registerHiddenCachePruner,
   unarchiveKimiSession,
 } from "../lib/api";
 import {
@@ -104,6 +105,12 @@ const sessionsPageStore: {
   lastSig: null,
   data: null,
 };
+let sessionsPageMounted = 0;
+
+registerHiddenCachePruner(() => sessionsPageMounted > 0, () => {
+  sessionsPageStore.lastSig = null;
+  sessionsPageStore.data = null;
+});
 
 export function SessionsPage({
   meta,
@@ -162,6 +169,13 @@ export function SessionsPage({
   const [pendingKimi, setPendingKimi] = useState<KimiPendingAction | null>(null);
   const [kimiBusy, setKimiBusy] = useState(false);
   const [kimiNotice, setKimiNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  useEffect(() => {
+    sessionsPageMounted += 1;
+    return () => {
+      sessionsPageMounted = Math.max(0, sessionsPageMounted - 1);
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();

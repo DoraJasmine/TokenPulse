@@ -1,7 +1,7 @@
 ﻿import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { fmtFullTime } from "../lib/format";
 import type { ComponentPropsWithoutRef } from "react";
-import { fetchJson } from "../lib/api";
+import { fetchJson, WAKE_EVENT } from "../lib/api";
 import { SingleSelect } from "./FilterDropdown";
 import { Switch } from "./Switch";
 
@@ -275,12 +275,17 @@ export function SyncSettingsPanel({
         }
       }
     };
+    const onWake = () => {
+      void loadSyncStatus();
+    };
     void loadSyncStatus();
     window.addEventListener("dm:sse", onSse);
+    window.addEventListener(WAKE_EVENT, onWake);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
       window.removeEventListener("dm:sse", onSse);
+      window.removeEventListener(WAKE_EVENT, onWake);
     };
   }, [busy]);
 

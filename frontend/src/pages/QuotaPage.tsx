@@ -13,7 +13,12 @@ import { PlanTierBadge } from "../components/PlanTierBadge";
 import { ProviderMark } from "../components/ProviderMark";
 import { SegmentedTabs } from "../components/SegmentedControl";
 import { Switch } from "../components/Switch";
-import { fetchSettings, saveAppSettings } from "../lib/api";
+import {
+  fetchSettings,
+  registerHiddenCachePruner,
+  saveAppSettings,
+  WAKE_EVENT,
+} from "../lib/api";
 import { fmtFullTime, fmtMoney, fmtShortTime, fmtTokensCompact } from "../lib/format";
 import {
   CACHE_TARGETS,
@@ -66,6 +71,26 @@ const RECORD_PAGE = 20;
 // Module-level caches so navigating back to QuotaPage or switching device filters renders in 0ms.
 const quotaSnapshotCache = new Map<string, QuotaSnapshot>();
 const quotaSamplesCache = new Map<string, { samples: QuotaSample[]; fetchedAt: number }>();
+let quotaSnapshotMounted = 0;
+
+registerHiddenCachePruner(
+  () => quotaSnapshotMounted > 0,
+  () => {
+    quotaSamplesCache.clear();
+  },
+  true,
+);
+
+registerHiddenCachePruner(
+  () => quotaSnapshotMounted > 0,
+  () => {
+    while (quotaSnapshotCache.size > 1) {
+      const oldest = quotaSnapshotCache.keys().next().value;
+      if (oldest === undefined) break;
+      quotaSnapshotCache.delete(oldest);
+    }
+  },
+);
 
 function rememberQuota<T>(cache: Map<string, T>, key: string, value: T, limit: number) {
   cache.delete(key);
@@ -134,12 +159,32 @@ function useQuotaSnapshot(deviceFilter = "all", deviceScope = "all") {
     [request, deviceFilter, deviceScope, cacheKey],
   );
   useEffect(() => {
+    quotaSnapshotMounted += 1;
+    const triggerBackgroundReload = () => {
+      setRequest((r) => ({ refresh: false, seq: r.seq + 1 }));
+    };
+    const onSse = (event: Event) => {
+      const detail = (event as CustomEvent<{ type?: string }>).detail;
+      if (detail?.type === "quota-updated") {
+        triggerBackgroundReload();
+      }
+    };
+    const onWake = () => {
+      triggerBackgroundReload();
+    };
     const timer = window.setInterval(() => {
       if (!document.hidden) {
-        setRequest((r) => ({ refresh: false, seq: r.seq + 1 }));
+        triggerBackgroundReload();
       }
     }, 60_000);
-    return () => window.clearInterval(timer);
+    window.addEventListener("dm:sse", onSse);
+    window.addEventListener(WAKE_EVENT, onWake);
+    return () => {
+      quotaSnapshotMounted = Math.max(0, quotaSnapshotMounted - 1);
+      window.clearInterval(timer);
+      window.removeEventListener("dm:sse", onSse);
+      window.removeEventListener(WAKE_EVENT, onWake);
+    };
   }, []);
   const snapshot = useQuotaRequest(load, "加载额度失败。", undefined, cacheKey, cached);
   return {
@@ -156,7 +201,14 @@ function useClock() {
     const timer = window.setInterval(() => {
       if (!document.hidden) setNow(Date.now());
     }, 30_000);
-    return () => window.clearInterval(timer);
+    const onVisibilityChange = () => {
+      if (!document.hidden) setNow(Date.now());
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, []);
   return now;
 }

@@ -11,6 +11,7 @@ import type {
 import {
   fetchUsageQuery,
   isToolHiddenInActiveDevices,
+  registerHiddenCachePruner,
   resolveActiveDevices,
 } from "../lib/api";
 import {
@@ -82,6 +83,12 @@ const overviewPageStore: {
   main: { key: string; data: UsageQueryResponse } | null;
   facets: { key: string; tools: UsageQueryResponse["tools"] } | null;
 } = { main: null, facets: null };
+let overviewPageMounted = 0;
+
+registerHiddenCachePruner(() => overviewPageMounted > 0, () => {
+  overviewPageStore.main = null;
+  overviewPageStore.facets = null;
+});
 
 export function OverviewPage({
   meta,
@@ -111,6 +118,13 @@ export function OverviewPage({
   const facetTools = facets?.key === facetKey ? facets.tools : [];
   const [loading, setLoading] = useState(!data);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    overviewPageMounted += 1;
+    return () => {
+      overviewPageMounted = Math.max(0, overviewPageMounted - 1);
+    };
+  }, []);
 
   const setRange = (next: Exclude<RangePreset, "custom">) => {
     onUpdateScope({ range: next, customFrom: null, customTo: null, liveEnd: false });

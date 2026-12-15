@@ -2,6 +2,7 @@
 
 mod autostart;
 mod single_instance;
+mod webview_memory;
 mod window_state;
 
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, async_runtime};
+use webview_memory::WebViewMemoryController;
 
 const APP_TITLE: &str = "TokenPulse";
 const TRAY_ID: &str = "tokenpulse-tray";
@@ -36,16 +38,8 @@ fn desktop_platform() -> &'static str {
     }
 }
 
-fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
-}
-
-fn navigate_window(app: &AppHandle, path: &str) {
-    show_main_window(app);
+fn navigate_window(app: &AppHandle, path: &str, memory: &WebViewMemoryController) {
+    memory.show_main_window(app);
     if let Some(window) = app.get_webview_window("main") {
         let script =
             format!("window.dispatchEvent(new CustomEvent('dm:navigate',{{detail:{path:?}}}));");
@@ -93,6 +87,7 @@ fn setup_tray(
     quitting: Arc<AtomicBool>,
     pending_bounds: Arc<Mutex<Option<WindowState>>>,
     data_dir: PathBuf,
+    memory: WebViewMemoryController,
 ) -> tauri::Result<()> {
     let show_item = MenuItemBuilder::with_id("show", "显示主窗口").build(app)?;
     let overview_item = MenuItemBuilder::with_id("nav_overview", "总览").build(app)?;
@@ -125,16 +120,18 @@ fn setup_tray(
     let autostart_handle = autostart_item.clone();
     let tooltip_server = server_handle.clone();
     let tooltip_quitting = Arc::clone(&quitting);
+    let menu_memory = memory.clone();
+    let click_memory = memory;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(APP_TITLE)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
-            "show" => show_main_window(app),
-            "nav_overview" => navigate_window(app, "overview"),
-            "nav_quota" => navigate_window(app, "quota"),
-            "nav_sessions" => navigate_window(app, "sessions"),
+            "show" => menu_memory.show_main_window(app),
+            "nav_overview" => navigate_window(app, "overview", &menu_memory),
+            "nav_quota" => navigate_window(app, "quota", &menu_memory),
+            "nav_sessions" => navigate_window(app, "sessions", &menu_memory),
             "refresh" => {
                 if let Some(server) = server_handle.upgrade() {
                     let _ = server.trigger_refresh();
@@ -162,7 +159,7 @@ fn setup_tray(
             }
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
+        .on_tray_icon_event(move |tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -174,9 +171,9 @@ fn setup_tray(
                     if window.is_visible().unwrap_or(false)
                         && !window.is_minimized().unwrap_or(false)
                     {
-                        let _ = window.hide();
+                        click_memory.hide_to_tray(&window);
                     } else {
-                        show_main_window(app);
+                        click_memory.show_main_window(app);
                     }
                 }
             }
@@ -246,14 +243,18 @@ fn main() -> Result<()> {
     let mut server = Arc::new(server);
     let quitting = Arc::new(AtomicBool::new(false));
     let pending_bounds: Arc<Mutex<Option<WindowState>>> = Arc::new(Mutex::new(None));
+    let memory = WebViewMemoryController::new();
 
     let tray_server = Arc::downgrade(&server);
     let tray_quitting = Arc::clone(&quitting);
     let tray_bounds = Arc::clone(&pending_bounds);
     let tray_data_dir = data_dir.clone();
+    let tray_memory = memory.clone();
     let close_quitting = Arc::clone(&quitting);
     let close_bounds = Arc::clone(&pending_bounds);
     let close_data_dir = data_dir.clone();
+    let event_memory = memory.clone();
+    let setup_memory = memory;
     let exit_quitting = Arc::clone(&quitting);
     let exit_bounds = Arc::clone(&pending_bounds);
     let exit_data_dir = data_dir.clone();
@@ -287,6 +288,7 @@ fn main() -> Result<()> {
                 tray_quitting,
                 tray_bounds,
                 tray_data_dir,
+                tray_memory,
             )?;
 
             let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
@@ -322,20 +324,33 @@ fn main() -> Result<()> {
                     .hidden_title(true);
             }
 
+            builder = WebViewMemoryController::configure_builder(builder);
+
             let window = builder.build()?;
             window_state::restore(&window, &close_data_dir);
             // Explicitly show, unminimize, and focus the main window on startup so
             // relaunches triggered from a silent installer or background updater never stay hidden.
-            show_main_window(app.handle());
+            setup_memory.show_main_window(app.handle());
 
             let event_window = window.clone();
             window.on_window_event(move |event| match event {
-                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                WindowEvent::Moved(_) => {
                     if let Some(st) = window_state::capture(&event_window) {
                         if let Ok(mut guard) = close_bounds.lock() {
                             *guard = Some(st);
                         }
                     }
+                }
+                WindowEvent::Resized(_) => {
+                    if let Some(st) = window_state::capture(&event_window) {
+                        if let Ok(mut guard) = close_bounds.lock() {
+                            *guard = Some(st);
+                        }
+                    }
+                    event_memory.on_resized(&event_window);
+                }
+                WindowEvent::Focused(focused) => {
+                    event_memory.on_focus_changed(&event_window, *focused);
                 }
                 WindowEvent::CloseRequested { api, .. } => {
                     if let Some(st) = window_state::capture(&event_window) {
@@ -347,7 +362,7 @@ fn main() -> Result<()> {
                     }
                     if !close_quitting.load(Ordering::SeqCst) {
                         api.prevent_close();
-                        let _ = event_window.hide();
+                        event_memory.hide_to_tray(&event_window);
                     }
                 }
                 _ => {}

@@ -15,6 +15,7 @@ import {
   fetchUsageQuery,
   fetchWorkspaceAliases,
   isToolHiddenInActiveDevices,
+  registerHiddenCachePruner,
   resolveActiveDevices,
   saveWorkspaceAliases,
 } from "../lib/api";
@@ -90,6 +91,14 @@ const insightsPageStore: {
   facets: { key: string; tools: ToolRow[]; workspaces: WorkspaceRow[]; models: ModelRow[] } | null;
   quota: { key: string; items: QuotaConsumptionItem[] } | null;
 } = { main: null, heatmap: null, facets: null, quota: null };
+let insightsPageMounted = 0;
+
+registerHiddenCachePruner(() => insightsPageMounted > 0, () => {
+  insightsPageStore.main = null;
+  insightsPageStore.heatmap = null;
+  insightsPageStore.facets = null;
+  insightsPageStore.quota = null;
+});
 
 export function InsightsPage({
   meta,
@@ -152,6 +161,13 @@ export function InsightsPage({
   const [syncingNow, setSyncingNow] = useState(false);
   const [manualSyncNonce, setManualSyncNonce] = useState(0);
   const [quota, setQuota] = useState(insightsPageStore.quota);
+
+  useEffect(() => {
+    insightsPageMounted += 1;
+    return () => {
+      insightsPageMounted = Math.max(0, insightsPageMounted - 1);
+    };
+  }, []);
 
   useEffect(() => {
     if (initialDay) {

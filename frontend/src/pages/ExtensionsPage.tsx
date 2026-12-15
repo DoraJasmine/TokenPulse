@@ -17,9 +17,11 @@ import {
   fetchSkillContent,
   importSkillFromDir,
   probeMcpHealth,
+  registerHiddenCachePruner,
   saveSkill,
   toggleMcpServer,
   upsertMcpServer,
+  WAKE_EVENT,
 } from "../lib/api";
 import { FilterDropdown, SingleSelect, type FilterOption } from "../components/FilterDropdown";
 import { HoverCard } from "../components/HoverCard";
@@ -200,6 +202,13 @@ const extensionsPageStore: {
   devicesKey: null,
   data: null,
 };
+let extensionsPageMounted = 0;
+
+registerHiddenCachePruner(() => extensionsPageMounted > 0, () => {
+  extensionsPageStore.devicesKey = null;
+  extensionsPageStore.data = null;
+  extensionsPageStore.peerManifests = null;
+});
 
 function isPluginOrCommandSkill(sk: SkillEntry): boolean {
   if (sk.kind === "plugin" || sk.kind === "command" || sk.kind === "nested") return true;
@@ -612,6 +621,13 @@ export function ExtensionsPage({
   };
 
   useEffect(() => {
+    extensionsPageMounted += 1;
+    return () => {
+      extensionsPageMounted = Math.max(0, extensionsPageMounted - 1);
+    };
+  }, []);
+
+  useEffect(() => {
     activeKeyRef.current = devicesKey;
     setData(extensionsPageStore.devicesKey === devicesKey ? extensionsPageStore.data : null);
     load();
@@ -630,8 +646,18 @@ export function ExtensionsPage({
         load();
       }
     };
+    const onWake = (event: Event) => {
+      const hiddenMs = (event as CustomEvent<{ hiddenMs?: number }>).detail?.hiddenMs ?? 0;
+      if (hiddenMs >= 30_000 && includesLocal) {
+        load();
+      }
+    };
     window.addEventListener("dm:sse", onSse);
-    return () => window.removeEventListener("dm:sse", onSse);
+    window.addEventListener(WAKE_EVENT, onWake);
+    return () => {
+      window.removeEventListener("dm:sse", onSse);
+      window.removeEventListener(WAKE_EVENT, onWake);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [devicesKey, includesLocal]);
 

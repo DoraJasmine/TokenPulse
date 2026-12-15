@@ -474,6 +474,37 @@ export function resolveVisibleToolFilter(
   return visible.length > 0 ? visible.join(",") : "__hidden__";
 }
 
+export const WAKE_EVENT = "dm:wake";
+export const PRUNE_CACHES_EVENT = "dm:prune-caches";
+
+const WAKE_RECONNECT_MS = 15_000;
+const HIDDEN_PRUNE_DELAY_MS = 1500;
+const hiddenPruners = new Set<() => void>();
+
+if (typeof window !== "undefined") {
+  window.addEventListener(PRUNE_CACHES_EVENT, () => {
+    for (const prune of hiddenPruners) {
+      try {
+        prune();
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+}
+
+export function registerHiddenCachePruner(
+  isMounted: () => boolean,
+  prune: () => void,
+  pruneWhenMounted = false,
+): void {
+  hiddenPruners.add(() => {
+    if (pruneWhenMounted || !isMounted()) {
+      prune();
+    }
+  });
+}
+
 export function useLiveEvents(): {
   health: { status: "checking" } | { status: "ready"; pid: number } | { status: "unavailable" };
   eventState: EventConnectionState;
@@ -486,20 +517,30 @@ export function useLiveEvents(): {
   const [revision, setRevision] = useState("");
 
   useEffect(() => {
-    const controller = new AbortController();
-    fetchHealth(controller.signal)
-      .then((data) => {
-        if (!controller.signal.aborted && data.ok) {
-          setHealth({ status: "ready", pid: data.pid });
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setHealth({ status: "unavailable" });
-        }
-      });
+    let disposed = false;
+    let healthController: AbortController | null = null;
+    let stream: EventSource | null = null;
+    let hiddenAt: number | null =
+      typeof document !== "undefined" && document.hidden ? Date.now() : null;
+    let pruneTimer: number | undefined;
 
-    const stream = new EventSource("/api/events");
+    const refreshHealth = () => {
+      healthController?.abort();
+      const controller = new AbortController();
+      healthController = controller;
+      fetchHealth(controller.signal)
+        .then((data) => {
+          if (!disposed && !controller.signal.aborted && data.ok) {
+            setHealth({ status: "ready", pid: data.pid });
+          }
+        })
+        .catch(() => {
+          if (!disposed && !controller.signal.aborted) {
+            setHealth({ status: "unavailable" });
+          }
+        });
+    };
+
     const applyRevision = (event: MessageEvent<string>) => {
       try {
         const payload = JSON.parse(event.data) as { revision?: unknown };
@@ -510,41 +551,86 @@ export function useLiveEvents(): {
         /* ignore */
       }
     };
-    stream.addEventListener("hello", (event) => {
-      setEventState("connected");
-      applyRevision(event as MessageEvent<string>);
-    });
-    stream.addEventListener("usage-updated", (event) => {
-      setEventState("connected");
-      applyRevision(event as MessageEvent<string>);
-    });
-    for (const evtName of [
-      "sync-progress",
-      "sync-updated",
-      "extensions-updated",
-      "config-updated",
-      "quota-updated",
-    ] as const) {
-      stream.addEventListener(evtName, (event) => {
+
+    const connectStream = () => {
+      stream?.close();
+      const next = new EventSource("/api/events");
+      next.addEventListener("hello", (event) => {
         setEventState("connected");
-        let detailData: unknown = null;
-        try {
-          detailData = JSON.parse((event as MessageEvent<string>).data);
-        } catch {
-          detailData = (event as MessageEvent<string>).data;
-        }
-        window.dispatchEvent(
-          new CustomEvent("dm:sse", { detail: { type: evtName, data: detailData } }),
-        );
+        applyRevision(event as MessageEvent<string>);
       });
+      next.addEventListener("usage-updated", (event) => {
+        setEventState("connected");
+        applyRevision(event as MessageEvent<string>);
+      });
+      for (const evtName of [
+        "sync-progress",
+        "sync-updated",
+        "extensions-updated",
+        "config-updated",
+        "quota-updated",
+      ] as const) {
+        next.addEventListener(evtName, (event) => {
+          setEventState("connected");
+          let detailData: unknown = null;
+          try {
+            detailData = JSON.parse((event as MessageEvent<string>).data);
+          } catch {
+            detailData = (event as MessageEvent<string>).data;
+          }
+          window.dispatchEvent(
+            new CustomEvent("dm:sse", { detail: { type: evtName, data: detailData } }),
+          );
+        });
+      }
+      next.addEventListener("error", () => {
+        setEventState("reconnecting");
+      });
+      stream = next;
+    };
+
+    const onVisibilityChange = () => {
+      if (typeof document === "undefined" || disposed) return;
+      if (document.hidden) {
+        hiddenAt ??= Date.now();
+        window.clearTimeout(pruneTimer);
+        pruneTimer = window.setTimeout(() => {
+          if (!disposed && document.hidden) {
+            window.dispatchEvent(new CustomEvent(PRUNE_CACHES_EVENT));
+          }
+        }, HIDDEN_PRUNE_DELAY_MS);
+        return;
+      }
+
+      window.clearTimeout(pruneTimer);
+      pruneTimer = undefined;
+      const hiddenMs = hiddenAt != null ? Math.max(0, Date.now() - hiddenAt) : 0;
+      hiddenAt = null;
+
+      if (!stream || stream.readyState !== EventSource.OPEN || hiddenMs >= WAKE_RECONNECT_MS) {
+        setEventState("connecting");
+        connectStream();
+        refreshHealth();
+      }
+      if (hiddenMs >= WAKE_RECONNECT_MS) {
+        window.dispatchEvent(new CustomEvent(WAKE_EVENT, { detail: { hiddenMs } }));
+      }
+    };
+
+    refreshHealth();
+    connectStream();
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
     }
-    stream.addEventListener("error", () => {
-      setEventState("reconnecting");
-    });
 
     return () => {
-      controller.abort();
-      stream.close();
+      disposed = true;
+      window.clearTimeout(pruneTimer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+      healthController?.abort();
+      stream?.close();
     };
   }, []);
 

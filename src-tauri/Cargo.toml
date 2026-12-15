@@ -19,6 +19,9 @@ dm-server.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }
 
 [target.'cfg(windows)'.dependencies]
+tokio = { workspace = true, features = ["time"] }
+webview2-com = "0.38"
+windows-core = "0.61"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Threading",

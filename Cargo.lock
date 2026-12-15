@@ -872,6 +872,9 @@ dependencies = [
  "dm-server",
  "tauri",
  "tauri-build",
+ "tokio",
+ "webview2-com",
+ "windows-core 0.61.2",
  "windows-sys 0.61.2",
 ]
 

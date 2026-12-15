@@ -54,7 +54,7 @@
 | `crates/dm-store` | 基于 `rusqlite`（bundled SQLite WAL，受控页缓存与双读连接池）的行存账本 `usage.sqlite3`、Schema 迁移、CTE 先分页后关联查询与对端合并 |
 | `crates/dm-server` | Axum HTTP/SSE 服务、内嵌静态资源（`rust-embed`）、原生文件监听（`watcher.rs`）、额度采样与测算、多设备目录同步、`remote_node.rs`（只读节点与共享连接池并发摘要拉取）、`remote_provision.rs`（SSH 一键免 sudo 部署/升级与 `TunnelManager`）、`updater.rs` + `http_download.rs`（软件内自更新）、9 工具 MCP/Skills 托管与 CC Switch 桥接 |
 | `crates/dm-cli` | 原生 CLI 入口（有界 Tokio 运行时；Windows 为 `tokenpulse-cli.exe` / `tokenpulse.cmd`，Linux 为 `tokenpulse`，兼容 `doramonitor` 别名）：Web 启停、状态行、离线账本查询、同步与 CC Switch 子命令 |
-| `src-tauri` | Tauri v2 桌面壳（Windows `TokenPulse.exe` / Linux `TokenPulse`）：内置 `dm-server`、轻量缓存系统托盘（实时显示今日消费与快捷跳转）、关闭最小化到托盘、窗口几何记忆（`window_state.rs`）、开机自启（`autostart.rs`）与 Windows 单实例互斥锁唤醒 |
+| `src-tauri` | Tauri v2 桌面壳（Windows `TokenPulse.exe` / Linux `TokenPulse`）：内置 `dm-server`、轻量缓存系统托盘（实时显示今日消费与快捷跳转）、关闭最小化到托盘、窗口几何记忆（`window_state.rs`）、开机自启（`autostart.rs`）、Windows 单实例互斥锁唤醒与 WebView2 内存/休眠管理（`webview_memory.rs`） |
 | `frontend/` | React 19 + TypeScript + Vite 6 + Tailwind CSS 3 SPA（路由级 `React.lazy` 按需分包，版本从根 `Cargo.toml` 注入），构建产物 `frontend/dist` 编译期直接嵌入 `dm-server` |
 
 ## 3. 核心数据流与设计不变量
@@ -83,14 +83,15 @@ TokenPulse 的 `PeerCache`（`sync/cache.rs`）维护两份独立持久化且自
 
 ### 3.4 前端路由与实时推送
 
-- 前端通过 `/api/events` 建立 SSE 长连接，后端在采集入库、远程摘要更新、同步进度、扩展修改与设置保存后推送轻量事件，前端按需刷新视图。
+- 前端通过 `/api/events` 建立 SSE 长连接，后端在采集入库、远程摘要更新、同步进度、扩展修改与设置保存后推送轻量事件，前端按需刷新视图；窗口从长期隐藏或系统休眠恢复可见时（`visibilitychange`），自动按需重连 SSE 并派发 `dm:wake` 补刷状态（额度快照/倒计时、扩展清单、同步状态）。
 - URL 路由与跨页筛选由 `frontend/src/lib/routing.ts` 统一编解码，支持深链直达 `/`、`/usage`、`/quota`、`/sessions`、`/sessions/:tool/:id`、`/extensions`、`/settings?section=general|prices|tools|sync|integrations|about` 及兼容旧路径 `/mcp`、`/skills`、`/tools`、`/sync`。
 
 ### 3.5 性能、内存与安装包体控制
 
+- **Windows WebView2 内存与休眠生命周期（不销毁窗口）**：`src-tauri/src/webview_memory.rs` 在创建主窗口时通过 `additional_browser_args` 保留默认特性禁用（`msWebOOUI`、`msPdfOOUI`、`msSmartScreenProtection`）并关闭本地仪表盘无需的后台浏览器子系统，同时限制 `--renderer-process-limit=1`、`--disk-cache-size=10485760` 与 `--js-flags=--max-old-space-size=128`。最小化时将 WebView2 设为低内存模式（`SetMemoryUsageTargetLevel(LOW)`）；关闭/点击托盘退至后台时保留窗口现场，先设为不可见与低内存模式，在持续隐藏 2 秒后调用 `ICoreWebView2_3::TrySuspend` 冻结渲染进程，唤醒时优先 `Resume` 恢复，实现 0ms 秒开且不丢页面状态。
 - **SQLite 内存与查询优化**：`dm-store` 将 Writer 页缓存限制为 `-8192`（8 MiB）、Reader 页缓存限制为 `-4096`（4 MiB）且读连接池上限为 `2`（总页缓存预算约 16 MiB）；会话列表查询采用 CTE 先分页再关联详情并按批定价，避免大库全表扫描。
 - **采集器与缓存有界化**：第三方工具 SQLite（`zcode` / `antigravity`）共享 `dm-collect/src/sqlite.rs` 只读快照封装（`busy_timeout(5s)` + 锁/WSL 9P 临时副本回退）；文本/JSONL 读取强制 16 MiB 单行防 OOM 守卫与惰性游标解码；后端缓存统一采用 `Arc<Summary>` / `Arc<Value>` 零拷贝共享、`UsageCache` 上限 `32`、远端会话缓存 LRU 上限 `16` 与 `BufWriter` 流式落盘；WSL 发行版列表与托盘今日摘要均走短 TTL 缓存。
-- **前端按需加载与受控缓存**：6 个主页面均通过 `React.lazy` + `Suspense` 实现路由级代码分割（首屏入口 JS 压缩至 ~307 KB）；额度页前端缓存限制为 12 份快照 / 24 份采样；洞察页热力图使用 90 天专用轻查询，避免全量拉取。
+- **前端按需加载与隐藏态缓存释放**：6 个主页面均通过 `React.lazy` + `Suspense` 实现路由级代码分割（首屏入口 JS 压缩至 ~307 KB）；额度页前端缓存限制为 12 份快照 / 24 份采样；洞察页热力图使用 90 天专用轻查询，避免全量拉取；当页面隐藏超过 1.5 秒时自动通过 `dm:prune-caches` 释放非当前页的模块级快照及大列表采样缓存（保留当前页视图状态与新请求高亮基线 `seenLogsByScope`），便于挂起前由 V8 回收。
 - **产物体积控制**：根目录 `Cargo.toml` 统一启用 `[profile.release]`（`opt-level = "s"`、`lto = "thin"`、`codegen-units = 1`、`strip = "symbols"`），Windows NSIS 安装包启用 `SetCompressorDictSize 64`。
 
 ## 4. 目录结构速查
