@@ -55,6 +55,9 @@ export interface Totals {
   cacheSavedCny?: number;
   cacheHitRate?: number;
   avgSpeed?: number | null;
+  avgTtftMs?: number | null;
+  avgTtftApprox?: boolean;
+  ttftSampleCount?: number;
 }
 
 export interface DailyRow extends Totals {

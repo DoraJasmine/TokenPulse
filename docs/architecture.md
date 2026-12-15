@@ -65,6 +65,12 @@
 - **增量文件戳与故障隔离**：单个工具目录缺失或某行日志损坏仅记入诊断信息，不影响其余工具采集。
 - **全量行存 SQLite 账本**：`~/.tokenpulse/usage.sqlite3`（启动时若存在历史 `~/.doramonitor-rewrite/` 会自动原子迁移）持久化逐请求记录与索引；不持久化静态费用，所有费用在查询阶段按当前官方价目 + `pricing.json` 自定义覆盖实时计算——修改价格或汇率即时回溯全部历史，无需清空数据库。
 
+#### 平均 TTFT 预聚合
+
+V12 迁移从已有 `usage_records` 重建 `usage_daily_rollups`，无需重扫日志。每个分组保存有效首字延迟总毫秒数 `ttft_sum_ms`、有效样本数 `ttft_count` 和其中的估算样本数 `ttft_approx_count`。后续增量更新沿用同一套[样本规则](./tools.md#首字延迟采样)。
+
+查询先在 `Totals` 中分别累加三项，再用延迟总和除以有效样本数，避免给采样量不同的日期或设备相同权重。若日汇总分组跨越 `[from, to)` 边界，该日回查逐笔记录。只读旧库缺少这三列时，日汇总按零样本处理。查询结果通过 `avgTtftMs`、`avgTtftApprox` 和 `ttftSampleCount` 暴露[均值与采样信息](./api.md#平均-ttft)。
+
 ### 3.2 内部 CNY 单一账本
 
 - 所有厂商价格在计算层统一换算为内部 CNY 账本（`costCny`）；美元计价模型在计价时按用户配置的 `fxRate` 换算一次。
@@ -80,6 +86,8 @@ TokenPulse 的 `PeerCache`（`sync/cache.rs`）维护两份独立持久化且自
    - 同时通过点对点代理实时查看对端的会话全文预览、官方额度与 MCP/Skills，并自动比对远端版本号支持一键升级远端服务。
 2. **目录摘要同步（可选，`remote-cache/peers-v7.json`）**：
    - 适合离线或单向共享存储场景，通过本地共享目录、SSH/SCP 或 WebDAV 交换 `<device>.json` 聚合摘要与 `<device>.mcp-skills.json` 脱敏清单，支持标准 / 严格隐私 / 自定义 7 项隐私开关和工作区 `scrypt + AES-256-GCM` 加密。
+
+`sync/summary` 在聚合单元的 `ft`（首字延迟总毫秒数）之外增加可选的 `fc`（有效样本数）和 `fa`（估算样本数）。合并时只有 `ft` 和 `fc` 均为正的单元才贡献平均 TTFT。旧摘要缺少 `fc` 仍可同步其他用量，缺少 `fa` 时估算样本数按零处理。
 
 ### 3.4 前端路由与实时推送
 

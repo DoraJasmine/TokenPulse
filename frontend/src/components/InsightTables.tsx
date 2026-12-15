@@ -1,4 +1,4 @@
-﻿import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Currency,
   ModelRow,
@@ -10,6 +10,7 @@ import type {
 } from "../types";
 import { Button } from "./Button";
 import { fetchUsageRecords, requestActivity } from "../lib/api";
+import { nextTableSort, sortInsightRows, type SortField, type TableSort } from "../lib/tableSort";
 import {
   computeCacheHitRate,
   downloadCsv,
@@ -51,7 +52,8 @@ interface InsightTablesProps {
 }
 
 type TableTab = "logs" | "tools" | "models";
-type SortField = "name" | "requests" | "cost" | "tokens" | "cache" | "speed";
+
+const TTFT_TITLE = "加权平均首字延迟（从发出请求到收到首个有效输出 Token 的耗时均值，仅统计有效首字样本并自动排除 >10 分钟异常突刺；~ 表示基于日志事件估算）";
 
 const PAGE_SIZE_OPTIONS = [
   { value: "20", label: "每页 20" },
@@ -179,11 +181,11 @@ export function InsightTables({
     if (focusLogsSignal > 0) setTab("logs");
   }, [focusLogsSignal]);
 
-  const [toolSort, setToolSort] = useState<{ field: SortField; dir: "asc" | "desc" }>({
+  const [toolSort, setToolSort] = useState<TableSort>({
     field: "tokens",
     dir: "desc",
   });
-  const [modelSort, setModelSort] = useState<{ field: SortField; dir: "asc" | "desc" }>({
+  const [modelSort, setModelSort] = useState<TableSort>({
     field: "tokens",
     dir: "desc",
   });
@@ -239,59 +241,11 @@ export function InsightTables({
     return map;
   }, [meta?.devices]);
 
-  const sortedTools = useMemo(() => {
-    const list = [...tools];
-    list.sort((a, b) => {
-      const mul = toolSort.dir === "desc" ? -1 : 1;
-      if (toolSort.field === "name") return mul * (a.label || a.tool).localeCompare(b.label || b.tool);
-      if (toolSort.field === "requests") return mul * (a.requests - b.requests);
-      if (toolSort.field === "cost") return mul * (a.costCny - b.costCny);
-      if (toolSort.field === "cache") return mul * (computeCacheHitRate(a) - computeCacheHitRate(b));
-      if (toolSort.field === "speed") {
-        const av = typeof a.avgSpeed === "number" && a.avgSpeed > 0 ? a.avgSpeed : null;
-        const bv = typeof b.avgSpeed === "number" && b.avgSpeed > 0 ? b.avgSpeed : null;
-        if (av === null && bv === null) return b.totalTokens - a.totalTokens;
-        if (av === null) return 1;
-        if (bv === null) return -1;
-        return mul * (av - bv);
-      }
-      return mul * (a.totalTokens - b.totalTokens);
-    });
-    return list;
-  }, [tools, toolSort]);
+  const sortedTools = useMemo(() => sortInsightRows(tools, toolSort), [tools, toolSort]);
+  const sortedModels = useMemo(() => sortInsightRows(models, modelSort), [models, modelSort]);
 
-  const sortedModels = useMemo(() => {
-    const list = [...models];
-    list.sort((a, b) => {
-      const mul = modelSort.dir === "desc" ? -1 : 1;
-      if (modelSort.field === "name") {
-        return mul * (a.modelDisplay || a.model).localeCompare(b.modelDisplay || b.model);
-      }
-      if (modelSort.field === "requests") return mul * (a.requests - b.requests);
-      if (modelSort.field === "cost") return mul * (a.costCny - b.costCny);
-      if (modelSort.field === "cache") {
-        return mul * (computeCacheHitRate(a) - computeCacheHitRate(b));
-      }
-      if (modelSort.field === "speed") {
-        const av = typeof a.avgSpeed === "number" && a.avgSpeed > 0 ? a.avgSpeed : null;
-        const bv = typeof b.avgSpeed === "number" && b.avgSpeed > 0 ? b.avgSpeed : null;
-        if (av === null && bv === null) return b.totalTokens - a.totalTokens;
-        if (av === null) return 1;
-        if (bv === null) return -1;
-        return mul * (av - bv);
-      }
-      return mul * (a.totalTokens - b.totalTokens);
-    });
-    return list;
-  }, [models, modelSort]);
-
-  const toggleSort = (
-    setter: React.Dispatch<React.SetStateAction<{ field: SortField; dir: "asc" | "desc" }>>,
-    field: SortField,
-  ) => {
-    setter((prev) =>
-      prev.field === field ? { field, dir: prev.dir === "desc" ? "asc" : "desc" } : { field, dir: "desc" },
-    );
+  const toggleSort = (setter: React.Dispatch<React.SetStateAction<TableSort>>, field: SortField) => {
+    setter((prev) => nextTableSort(prev, field));
   };
 
   const rows: PricedRequestRecord[] = recordsPage?.rows ?? [];
@@ -581,6 +535,14 @@ export function InsightTables({
                 <th className="py-2.5 px-3 text-right font-medium">占比</th>
                 <SortTh label="缓存命中" field="cache" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" />
                 <SortTh
+                  label="平均 TTFT"
+                  field="ttft"
+                  active={toolSort}
+                  onClick={(f) => toggleSort(setToolSort, f)}
+                  align="right"
+                  title={TTFT_TITLE}
+                />
+                <SortTh
                   label="速度"
                   field="speed"
                   active={toolSort}
@@ -594,7 +556,7 @@ export function InsightTables({
             <tbody className="divide-y divide-border/45">
               {sortedTools.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-xs text-muted-foreground">
+                  <td colSpan={8} className="py-10 text-center text-xs text-muted-foreground">
                     所选条件下暂无工具统计
                   </td>
                 </tr>
@@ -619,6 +581,7 @@ export function InsightTables({
                     <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
                       {fmtPct(computeCacheHitRate(row))}
                     </td>
+                    <TtftCell row={row} cellPad={cellPad} />
                     <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
                       {fmtSpeed(row.avgSpeed)}
                     </td>
@@ -643,6 +606,14 @@ export function InsightTables({
                 <th className="py-2.5 px-3 text-right font-medium">占比</th>
                 <SortTh label="缓存命中" field="cache" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} align="right" />
                 <SortTh
+                  label="平均 TTFT"
+                  field="ttft"
+                  active={modelSort}
+                  onClick={(f) => toggleSort(setModelSort, f)}
+                  align="right"
+                  title={TTFT_TITLE}
+                />
+                <SortTh
                   label="速度"
                   field="speed"
                   active={modelSort}
@@ -656,7 +627,7 @@ export function InsightTables({
             <tbody className="divide-y divide-border/45">
               {sortedModels.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-xs text-muted-foreground">
+                  <td colSpan={9} className="py-10 text-center text-xs text-muted-foreground">
                     所选条件下暂无模型统计
                   </td>
                 </tr>
@@ -694,6 +665,7 @@ export function InsightTables({
                     <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
                       {fmtPct(computeCacheHitRate(m))}
                     </td>
+                    <TtftCell row={m} cellPad={cellPad} />
                     <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
                       {fmtSpeed(m.avgSpeed)}
                     </td>
@@ -728,6 +700,17 @@ export function InsightTables({
   );
 }
 
+function TtftCell({ row, cellPad }: { row: ToolRow | ModelRow; cellPad: string }) {
+  const title = row.ttftSampleCount && row.ttftSampleCount > 0
+    ? `${row.avgTtftApprox ? "含近似估算，" : ""}基于 ${fmtInt(row.ttftSampleCount)} 次有效首字采样`
+    : undefined;
+  return (
+    <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`} title={title}>
+      {fmtLatency(row.avgTtftMs, row.avgTtftApprox)}
+    </td>
+  );
+}
+
 function SortTh({
   label,
   field,
@@ -739,7 +722,7 @@ function SortTh({
 }: {
   label: string;
   field: SortField;
-  active: { field: SortField; dir: "asc" | "desc" };
+  active: TableSort;
   onClick: (f: SortField) => void;
   align?: "left" | "right";
   className?: string;

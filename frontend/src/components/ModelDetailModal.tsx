@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
   Currency,
   ModelRow,
@@ -9,6 +9,7 @@ import { fetchUsageQuery } from "../lib/api";
 import {
   computeCacheHitRate,
   fmtInt,
+  fmtLatency,
   fmtMoney,
   fmtPct,
   fmtSpeed,
@@ -115,7 +116,7 @@ export function ModelDetailModal({
           </button>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+        <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
           <MiniStat label="预估费用" value={fmtMoney(totals.costCny, currency, fxRate)} />
           <MiniStat
             label="缓存节省"
@@ -126,6 +127,10 @@ export function ModelDetailModal({
           <MiniStat
             label="请求 / 命中"
             value={`${fmtInt(totals.requests)} · ${fmtPct(computeCacheHitRate(totals))}`}
+          />
+          <MiniStat
+            label="平均 TTFT"
+            value={fmtLatency(totals.avgTtftMs ?? model.avgTtftMs, totals.avgTtftApprox ?? model.avgTtftApprox)}
           />
           <MiniStat label="平均速度" value={fmtSpeed(totals.avgSpeed ?? model.avgSpeed)} />
         </div>

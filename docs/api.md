@@ -33,6 +33,16 @@ TokenPulse 本地 HTTP 服务由 `crates/dm-server`（Axum）提供，默认监�
 | `GET /api/usage/records` | 多设备逐笔请求分页查询（合并本机 SQLite 与已选对端近 7 天逐笔明细，返回 `device` 来源标注）；支持 `limit`（1–500）、`offset` 或稳定游标 `after`（合并模式为 `m:<offset>`） |
 | `POST /api/usage/refresh` | 触发一次本机增量重扫并同时唤醒远程节点摘要拉取，完成后经 SSE 广播更新 |
 
+### 平均 TTFT
+
+`GET /api/usage/query` 的 `totals`、`tools[]`、`models[]`、`daily[]` 和 `workspaces[]` 等对象共用 `Totals` 的以下可选字段。每个对象按自己的有效样本计算。没有有效样本时服务端省略这三个字段，客户端将缺失或为 `null` 的均值显示为「—」。
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `avgTtftMs` | `number` 或 `null` | 有效首字延迟总和除以 `ttftSampleCount`，四舍五入到整数毫秒 |
+| `avgTtftApprox` | `boolean` | 全部有效样本均为日志估算时为 `true`，精确与估算样本混合时为 `false` |
+| `ttftSampleCount` | `number` | 参与均值的[有效首字样本](./tools.md#首字延迟采样)数量，可能小于 `requests` |
+
 ---
 
 ## 3. 会话中心与 Kimi 会话写操作
@@ -80,6 +90,8 @@ TokenPulse 本地 HTTP 服务由 `crates/dm-server`（Axum）提供，默认监�
 ---
 
 ## 6. 多设备同步与 RemoteNode 跨端直连
+
+**摘要兼容性**　`sync/summary` 的聚合单元用 `ft` 传输首字延迟总毫秒数，附带可选的有效样本数 `fc` 和估算样本数 `fa`。只有 `ft > 0` 且 `fc > 0` 时才将该单元计入平均 TTFT。旧摘要缺少 `fc` 时保留其他用量，避免用总请求数推算采样数。`fa` 缺省为 0，合并时限制在 `[0, fc]` 内。
 
 ### 6.1 多设备目录同步（可选）
 
