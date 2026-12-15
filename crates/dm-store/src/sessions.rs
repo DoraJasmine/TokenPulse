@@ -41,6 +41,7 @@ pub struct SessionUsage {
 pub struct SessionListFilter<'a> {
     pub tool: Option<Tool>,
     pub tools: &'a [Tool],
+    pub excluded_distros: &'a [String],
     pub workspace: Option<&'a str>,
     pub archived: Option<bool>,
     pub search: Option<&'a str>,
@@ -358,6 +359,7 @@ fn query_tool_counts(
     let count_filter = SessionListFilter {
         tool: None,
         tools: &[],
+        excluded_distros: filter.excluded_distros,
         workspace: filter.workspace,
         archived: filter.archived,
         search: filter.search,
@@ -380,9 +382,21 @@ fn query_tool_counts(
     Ok(tool_counts)
 }
 
-fn build_session_where(filter: &SessionListFilter<'_>) -> (String, Vec<Value>) {
+pub(super) fn build_session_where(filter: &SessionListFilter<'_>) -> (String, Vec<Value>) {
     let mut clauses: Vec<String> = Vec::new();
     let mut bound: Vec<Value> = Vec::new();
+    for distro in filter.excluded_distros {
+        // Scope is a BLOB. Match exact UNC path components, without LIKE wildcards.
+        for host in ["wsl.localhost", "wsl$"] {
+            clauses.push(
+                r"instr(replace(lower(CAST(s.scope AS TEXT)), '/', '\') || '\', ?) != 1".to_owned(),
+            );
+            bound.push(Value::Text(format!(
+                r"\\{host}\{}\",
+                distro.to_ascii_lowercase()
+            )));
+        }
+    }
     if !filter.tools.is_empty() {
         let placeholders = vec!["?"; filter.tools.len()].join(",");
         clauses.push(format!("s.tool IN ({placeholders})"));

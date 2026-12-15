@@ -202,6 +202,10 @@ impl UsageState {
 
     pub(super) fn sync_updated(&self) {
         self.refresh_wsl_sources_if_needed();
+        self.notify_sync_updated(false);
+    }
+
+    pub(super) fn notify_sync_updated(&self, device_state_changed: bool) {
         self.query.invalidate_cache();
         let rev = format!(
             "sync:{}",
@@ -210,7 +214,10 @@ impl UsageState {
         self.status.send_modify(|status| {
             status.revision.clone_from(&rev);
         });
-        self.emit_event("sync-updated", json!({ "revision": rev }).to_string());
+        self.emit_event(
+            "sync-updated",
+            json!({ "revision": rev, "deviceStateChanged": device_state_changed }).to_string(),
+        );
     }
 
     pub(super) fn refresh_wsl_sources_if_needed(&self) {

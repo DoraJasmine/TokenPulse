@@ -13,6 +13,8 @@ use dm_store::{Filter, Reader, RecordPage, SessionListFilter, TimedPoint, Totals
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::app_settings::AppSettings;
+use super::device_visibility::DeviceVisibility;
 use super::session_preview;
 use super::sync::{PeerCache, PeerCoverage, PeerView};
 use super::ui_settings::UiSettings;
@@ -327,14 +329,15 @@ impl LocalUsage {
         let selection = params.device_selection();
         let run_sql = selection.run_sql();
         let ui = self.ui_settings();
-        let allowed_sql_devices = self.allowed_all_sql_devices(&selection);
+        let visibility = self.device_visibility();
+        let allowed_sql_devices = visibility.visible_sql_devices();
         let sql_filter = build_sql_filter(&filter, &selection, &ui, allowed_sql_devices.as_deref());
         let peers = if filter.session.is_some() {
             None
         } else {
             selection
                 .peer_arg()
-                .and_then(|arg| self.peer_view(Some(&arg)))
+                .and_then(|arg| self.peer_view(Some(&arg), &visibility))
                 .filter(PeerView::has_selection)
         };
         let subday = resolve_subday_window(params, &filter, now);
@@ -417,14 +420,15 @@ impl LocalUsage {
         let filter = params.filter_at(now)?;
         let selection = params.device_selection();
         let ui = self.ui_settings();
-        let allowed_sql_devices = self.allowed_all_sql_devices(&selection);
+        let visibility = self.device_visibility();
+        let allowed_sql_devices = visibility.visible_sql_devices();
         let sql_filter = build_sql_filter(&filter, &selection, &ui, allowed_sql_devices.as_deref());
         let peers = if filter.session.is_some() {
             None
         } else {
             selection
                 .peer_arg()
-                .and_then(|arg| self.peer_view(Some(&arg)))
+                .and_then(|arg| self.peer_view(Some(&arg), &visibility))
                 .filter(PeerView::has_selection)
         };
         let pricing = self.pricing()?;
@@ -586,123 +590,39 @@ impl LocalUsage {
         self.peers.as_deref()
     }
 
-    fn peer_view(&self, device: Option<&str>) -> Option<PeerView> {
+    fn peer_view(&self, device: Option<&str>, visibility: &DeviceVisibility) -> Option<PeerView> {
         Some(PeerView::load(
             self.peer_cache()?,
             self.data_dir.as_deref()?,
             device,
             self.ui_settings().hidden_tools,
+            visibility,
         ))
     }
 
-    fn covered_wsl_devices(
-        &self,
-        peer_summaries: &[Arc<crate::sync::Summary>],
-        recorded: &[String],
-    ) -> (BTreeSet<String>, BTreeSet<String>) {
-        let mut covered_ids = BTreeSet::new();
-        let mut covered_distros = BTreeSet::new();
-        let app = self
-            .data_dir
-            .as_deref()
-            .and_then(|dir| crate::app_settings::AppSettings::load_from_dir(dir).ok());
-        if let Some(ref cfg) = app {
-            if !cfg.skip_synced_distros {
-                return (covered_ids, covered_distros);
-            }
-        }
-        let peer_device_ids: BTreeSet<&str> = peer_summaries
-            .iter()
-            .filter_map(|p| p.device_id.as_deref())
-            .collect();
-
-        let mut known_distros: Vec<String> = Vec::new();
-        if let Some(ref cfg) = app {
-            if cfg.include_wsl.unwrap_or(false) {
-                for scope in wsl_device_scopes(&cfg.wsl_distros, peer_summaries) {
-                    if !known_distros
-                        .iter()
-                        .any(|d| d.eq_ignore_ascii_case(&scope.distro))
-                    {
-                        known_distros.push(scope.distro.clone());
-                    }
-                    if scope.covered_peer_id.is_some() {
-                        covered_ids.insert(scope.id);
-                        covered_distros.insert(scope.distro.to_ascii_lowercase());
-                    }
-                }
-            }
-        }
-        for id in recorded {
-            if let Some(rest) = id.strip_prefix("wsl:") {
-                let mut parts = rest.splitn(2, ':');
-                let distro = parts.next().unwrap_or_default();
-                let install_id = parts.next().unwrap_or_default();
-                if !distro.is_empty()
-                    && !known_distros.iter().any(|d| d.eq_ignore_ascii_case(distro))
-                {
-                    known_distros.push(distro.to_owned());
-                }
-                if !install_id.is_empty() && peer_device_ids.contains(install_id) {
-                    covered_ids.insert(id.clone());
-                    if !distro.is_empty() {
-                        covered_distros.insert(distro.to_ascii_lowercase());
-                    }
-                }
-            }
-        }
-        if let Some(ref cfg) = app {
-            for peer in &cfg.sync.session_peers {
-                if let Some(matched) = crate::remote_node::detect_wsl_distro_for_peer(
-                    &peer.device,
-                    &peer.base_url,
-                    &known_distros,
-                ) {
-                    covered_distros.insert(matched.to_ascii_lowercase());
-                }
-            }
-        }
-        for id in recorded {
-            if let Some(rest) = id.strip_prefix("wsl:") {
-                let distro = rest.split(':').next().unwrap_or_default();
-                if !distro.is_empty() && covered_distros.contains(&distro.to_ascii_lowercase()) {
-                    covered_ids.insert(id.clone());
-                }
-            }
-        }
-        (covered_ids, covered_distros)
+    pub(crate) fn device_visibility(&self) -> DeviceVisibility {
+        let Some(dir) = self.data_dir.as_deref() else {
+            return DeviceVisibility::default();
+        };
+        let app = AppSettings::load_from_dir(dir).unwrap_or_default();
+        self.visibility_for(&app)
     }
 
-    fn allowed_all_sql_devices(&self, selection: &DeviceSelection) -> Option<Vec<String>> {
-        if !selection.query_all_sql {
-            return None;
-        }
-        let peer_summaries: Arc<[Arc<crate::sync::Summary>]> = self
-            .peer_view(None)
-            .map(|view| view.summaries())
-            .unwrap_or_default();
+    pub(crate) fn visibility_for(&self, app: &AppSettings) -> DeviceVisibility {
+        let Some(dir) = self.data_dir.as_deref() else {
+            return DeviceVisibility::default();
+        };
         let recorded = self.reader.recorded_devices().unwrap_or_default();
-        let (covered_ids, covered_distros) = self.covered_wsl_devices(&peer_summaries, &recorded);
-        if covered_ids.is_empty() && covered_distros.is_empty() {
-            return None;
-        }
-        let mut allowed = vec!["local".to_owned()];
-        for id in recorded {
-            if id == "local" {
-                continue;
-            }
-            if covered_ids.contains(&id) {
-                continue;
-            }
-            if let Some(rest) = id.strip_prefix("wsl:") {
-                let distro = rest.split(':').next().unwrap_or_default();
-                if covered_distros.contains(&distro.to_ascii_lowercase()) {
-                    continue;
-                }
-            }
-            allowed.push(id);
-        }
-        Some(allowed)
+        let scopes = if app.include_wsl == Some(true) {
+            // Resolve WSL coverage *before* removing hidden peers to suppress direct-scan copies.
+            let peers = self
+                .peer_cache()
+                .map_or_else(Arc::default, |cache| cache.snapshot(&app.sync));
+            wsl_device_scopes(&app.wsl_distros, &peers)
+        } else {
+            Vec::new()
+        };
+        DeviceVisibility::load(app, dir, self.peer_cache(), recorded, scopes)
     }
 
     pub(super) fn devices(&self) -> Vec<Value> {
@@ -713,55 +633,29 @@ impl LocalUsage {
             "available": true,
             "coveredSources": [],
         })];
-        let mut peer_summaries: Arc<[Arc<crate::sync::Summary>]> = Arc::default();
-        if let Some(peer_view) = self.peer_view(None) {
+        let visibility = self.device_visibility();
+        if let Some(peer_view) = self.peer_view(None, &visibility) {
             devices.extend(peer_view.devices());
-            peer_summaries = peer_view.summaries();
         }
-        let recorded = self.reader.recorded_devices().unwrap_or_default();
-        let (covered_ids, covered_distros) = self.covered_wsl_devices(&peer_summaries, &recorded);
         let mut seen_wsl = BTreeSet::new();
-        if let Some(dir) = self.data_dir.as_deref() {
-            if let Ok(app) = crate::app_settings::AppSettings::load_from_dir(dir) {
-                if app.include_wsl.unwrap_or(false) {
-                    for scope in wsl_device_scopes(&app.wsl_distros, &peer_summaries) {
-                        if covered_ids.contains(&scope.id)
-                            || covered_distros.contains(&scope.distro.to_ascii_lowercase())
-                        {
-                            continue;
-                        }
-                        let covered_sources: Vec<String> = scope
-                            .covered_tools
-                            .iter()
-                            .map(|t| t.id().to_owned())
-                            .collect();
-                        seen_wsl.insert(scope.id.clone());
-                        devices.push(json!({
-                            "id": scope.id,
-                            "label": scope.label,
-                            "kind": "wsl",
-                            "available": scope.available,
-                            "coveredSources": covered_sources,
-                        }));
-                    }
-                }
+        for scope in &visibility.scopes {
+            if !visibility.sql_visible(&scope.id) {
+                continue;
             }
+            seen_wsl.insert(&scope.id);
+            let covered_sources: Vec<_> = scope.covered_tools.iter().map(|t| t.id()).collect();
+            devices.push(json!({
+                "id": scope.id, "label": scope.label, "kind": "wsl",
+                "available": scope.available, "coveredSources": covered_sources,
+            }));
         }
-        for id in recorded {
+        for id in &visibility.recorded {
             if let Some(rest) = id.strip_prefix("wsl:") {
                 let distro = rest.split(':').next().unwrap_or("WSL");
-                if covered_ids.contains(&id)
-                    || covered_distros.contains(&distro.to_ascii_lowercase())
-                {
-                    continue;
-                }
-                if seen_wsl.insert(id.clone()) {
+                if visibility.sql_visible(id) && seen_wsl.insert(id) {
                     devices.push(json!({
-                        "id": id,
-                        "label": format!("WSL · {distro}"),
-                        "kind": "wsl",
-                        "available": false,
-                        "coveredSources": [],
+                        "id": id, "label": format!("WSL · {distro}"), "kind": "wsl",
+                        "available": false, "coveredSources": [],
                     }));
                 }
             }
@@ -771,7 +665,10 @@ impl LocalUsage {
 
     pub(super) fn meta_details(&self) -> Result<(f64, BTreeMap<Tool, u64>, Vec<String>)> {
         let pricing = self.pricing()?;
-        let sessions = self.reader.session_counts().unwrap_or_default();
+        let sessions = self
+            .reader
+            .session_counts_excluding(&self.device_visibility().excluded_distros())
+            .unwrap_or_default();
         let ui = self.ui_settings();
         Ok((pricing.effective_fx_rate(), sessions, ui.hidden_tools))
     }
@@ -809,9 +706,11 @@ impl LocalUsage {
             .filter(|value| !value.is_empty())
             .map(|raw| hex::decode(raw).map_err(|_| InvalidQuery("invalid_session_scope")))
             .transpose()?;
-        let paths = self
+        let visibility = self.device_visibility();
+        let mut paths = self
             .reader
             .session_source_files(tool, session_id, scope.as_deref())?;
+        paths.retain(|p| visibility.sql_visible(&extract_scope_device(&p.to_string_lossy()).1));
         let preview =
             session_preview::load_preview(tool, session_id, &paths, limit, params.before)?;
         Ok(serde_json::to_value(preview)?)
@@ -905,7 +804,9 @@ impl LocalUsage {
         }
         let limit = usize::try_from(params.limit.unwrap_or(50)).unwrap_or(50);
         let offset = usize::try_from(params.offset.unwrap_or(0)).unwrap_or(0);
+        let excluded_distros = self.device_visibility().excluded_distros();
         let filter = SessionListFilter {
+            excluded_distros: &excluded_distros,
             tool: None,
             tools: &tools,
             workspace: params.workspace.as_deref(),
@@ -1093,14 +994,15 @@ impl LocalUsage {
         let filter = params.filter_at(Local::now())?;
         let selection = params.device_selection();
         let ui = self.ui_settings();
-        let allowed_sql_devices = self.allowed_all_sql_devices(&selection);
+        let visibility = self.device_visibility();
+        let allowed_sql_devices = visibility.visible_sql_devices();
         let sql_filter = build_sql_filter(&filter, &selection, &ui, allowed_sql_devices.as_deref());
         let limit = params.limit.unwrap_or(50).clamp(1, 500);
         let pricing = self.pricing()?;
 
         let peer_rows = selection
             .peer_arg()
-            .and_then(|arg| self.peer_view(Some(&arg)))
+            .and_then(|arg| self.peer_view(Some(&arg), &visibility))
             .filter(PeerView::has_selection)
             .map(|view| view.detail_records(&filter, &pricing))
             .unwrap_or_default();
@@ -1294,10 +1196,16 @@ fn build_sql_filter(
         filter.empty = true;
         return filter;
     }
-    if !selection.query_all_sql {
+    if let Some(allowed) = allowed_all_sql_devices {
+        filter.local_device = allowed
+            .iter()
+            .filter(|d| selection.query_all_sql || selection.sql_devices.contains(d))
+            .cloned()
+            .collect();
+        // An empty list normally means no SQL restriction. An empty intersection means no rows.
+        filter.empty |= filter.local_device.is_empty();
+    } else if !selection.query_all_sql {
         filter.local_device.clone_from(&selection.sql_devices);
-    } else if let Some(allowed) = allowed_all_sql_devices {
-        filter.local_device = allowed.to_vec();
     }
     if filter.tool.is_empty() {
         let mut excluded = BTreeSet::new();

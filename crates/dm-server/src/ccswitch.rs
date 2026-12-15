@@ -1064,12 +1064,14 @@ pub(crate) fn collect_usage_rows_for_bridge(
         .collect();
 
     let mut rows = Vec::new();
+    let visibility = query.visibility_for(&app);
     let peers = query.peer_cache().map_or_else(
         || PeerCache::open(data_dir).snapshot(&app.sync),
         |cache| cache.snapshot(&app.sync),
     );
     for peer in &*peers {
-        if disabled_peers.contains(peer.device.trim()) {
+        if disabled_peers.contains(peer.device.trim()) || !visibility.is_peer_visible(&peer.device)
+        {
             continue;
         }
         for r in peer.ccswitch_daily_rows(fx) {

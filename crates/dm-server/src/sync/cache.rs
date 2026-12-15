@@ -198,6 +198,20 @@ impl Cache {
         }
     }
 
+    // Identity aliases must survive directory/remote deduplication. Keep this unfiltered
+    // so disabling a connection does not discard its historical device identity.
+    pub(crate) fn remote_identities(&self, settings: &SyncSettings) -> Vec<Arc<Summary>> {
+        let remote = self
+            .remote
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        settings
+            .session_peers
+            .iter()
+            .filter_map(|peer| remote.get(peer.device.trim()).cloned())
+            .collect()
+    }
+
     pub(crate) fn snapshot(&self, settings: &SyncSettings) -> Arc<[Arc<Summary>]> {
         let key = snapshot_key(settings);
         let generation = self.generation();

@@ -371,6 +371,7 @@ impl RemoteNodeService {
     pub(crate) fn status_json(&self) -> Value {
         let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
         let cfg = &app.sync.session_node;
+        let visibility = self.usage.query().visibility_for(&app);
         let guard = self.lock();
         let listen_addr = guard.running.as_ref().map(|r| r.listen_addr.to_string());
         let local_version = env!("CARGO_PKG_VERSION");
@@ -422,6 +423,7 @@ impl RemoteNodeService {
                     "device": p.device,
                     "baseUrl": p.base_url,
                     "enabled": p.enabled,
+                    "visible": visibility.is_peer_visible(&p.device),
                     "unreachable": unreachable,
                     "retryCount": retry_count,
                     "maxRetries": MAX_PEER_AUTO_RETRIES,
@@ -459,6 +461,7 @@ impl RemoteNodeService {
                 .remote_poll_interval_sec
                 .clamp(MIN_REMOTE_POLL_INTERVAL_SEC, MAX_REMOTE_POLL_INTERVAL_SEC),
             "peers": peers,
+            "otherDevices": visibility.other_devices(&app),
         })
     }
 
@@ -942,6 +945,92 @@ pub async fn rotate_token_post(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PeerStatePatch {
+    device: String,
+    enabled: Option<bool>,
+    visible: Option<bool>,
+}
+
+pub async fn peer_state_patch(
+    State(state): State<Arc<AppState>>,
+    Json(patch): Json<PeerStatePatch>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
+    }
+    let device = patch.device.trim().to_owned();
+    if device.is_empty() || (patch.enabled.is_none() && patch.visible.is_none()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_peer_state" })),
+        )
+            .into_response();
+    }
+    tokio::task::spawn_blocking(move || {
+        let data_dir = state.usage.snapshot().data_dir;
+        let mut previous = Vec::new();
+        let mut unknown = false;
+        let result = AppSettings::update_in_dir(&data_dir, |app| {
+            let index = app
+                .sync
+                .session_peers
+                .iter()
+                .position(|p| p.device == device);
+            if let Some(enabled) = patch.enabled {
+                let Some(i) = index else {
+                    unknown = true;
+                    anyhow::bail!("peer_not_configured");
+                };
+                previous.clone_from(&app.sync.session_peers);
+                app.sync.session_peers[i].enabled = enabled;
+            }
+            if let Some(visible) = patch.visible {
+                let alias = if index.is_some() {
+                    format!("peer:{device}")
+                } else {
+                    device.clone()
+                };
+                if !state
+                    .usage
+                    .query()
+                    .visibility_for(app)
+                    .set_visible(app, &alias, visible)
+                {
+                    unknown = true;
+                    anyhow::bail!("unknown_device");
+                }
+            }
+            Ok(())
+        });
+        if unknown {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "unknown_device" })),
+            )
+                .into_response();
+        }
+        if result.is_err() {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "settings_save_failed" })),
+            )
+                .into_response();
+        }
+        if patch.enabled.is_some() {
+            state.remote_node.reset_reenabled_peers(&previous);
+            state.remote_node.sync_tunnels();
+            state.remote_node.wake_summary_sync();
+        }
+        state.quota.invalidate_device_cache();
+        state.usage.notify_sync_updated(true);
+        Json(state.remote_node.status_json()).into_response()
+    })
+    .await
+    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 pub async fn peers_put(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdatePeersPayload>,
@@ -1035,6 +1124,8 @@ pub async fn peers_put(
     state.remote_node.sync_tunnels();
     state.remote_node.prune_removed_remote_summaries();
     state.remote_node.wake_summary_sync();
+    state.quota.invalidate_device_cache();
+    state.usage.notify_sync_updated(true);
     Json(state.remote_node.status_json()).into_response()
 }
 
@@ -1110,6 +1201,15 @@ async fn proxy_peer_request(
         )
             .into_response();
     };
+    if path_and_query != "/api/remote/quota/config"
+        && !state
+            .usage
+            .query()
+            .visibility_for(&app)
+            .is_peer_visible(&peer.device)
+    {
+        return (StatusCode::NOT_FOUND, Json(json!({"error":"peer_hidden"}))).into_response();
+    }
     if !peer.enabled {
         return (
             StatusCode::BAD_GATEWAY,
@@ -1272,6 +1372,14 @@ fn resolve_enabled_peer(
         )
             .into_response());
     };
+    if !state
+        .usage
+        .query()
+        .visibility_for(&app)
+        .is_peer_visible(&peer.device)
+    {
+        return Err((StatusCode::NOT_FOUND, Json(json!({"error":"peer_hidden"}))).into_response());
+    }
     if !peer.enabled {
         return Err((
             StatusCode::BAD_GATEWAY,

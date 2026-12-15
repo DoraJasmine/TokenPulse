@@ -16,7 +16,7 @@ use axum::http::uri::Authority;
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, patch, post, put};
 use futures_util::stream::{self, Stream, StreamExt};
 use rust_embed::RustEmbed;
 use serde_json::json;
@@ -194,6 +194,10 @@ pub(super) fn router(
             post(remote_node::rotate_token_post),
         )
         .route("/api/remote-node/peers", put(remote_node::peers_put))
+        .route(
+            "/api/remote-node/peer-state",
+            patch(remote_node::peer_state_patch),
+        )
         .route(
             "/api/remote-node/sync",
             post(remote_node::sync_summaries_post),

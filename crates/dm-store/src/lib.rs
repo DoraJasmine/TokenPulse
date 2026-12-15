@@ -1,4 +1,4 @@
-﻿//! Isolated SQLite storage and read-only access to the old usage table.
+//! Isolated SQLite storage and read-only access to the old usage table.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write};
@@ -781,6 +781,9 @@ impl Reader {
     ///
     /// Returns an error if the read-only SQL query fails.
     pub fn usage(&self, filter: &Filter, settings: &PriceSettings) -> Result<Usage> {
+        if filter.empty {
+            return Ok(Usage::default());
+        }
         let mut connection = self.connection()?;
         let snapshot = connection.transaction()?;
         let mut usage = Usage::default();
@@ -1005,13 +1008,29 @@ impl Reader {
     ///
     /// Returns a SQLite error if `session_index` cannot be queried.
     pub fn session_counts(&self) -> Result<BTreeMap<Tool, u64>> {
+        self.session_counts_excluding(&[])
+    }
+
+    /// Count indexed sessions excluding hidden or covered WSL distributions.
+    ///
+    /// # Errors
+    /// Returns a database error if the index cannot be queried.
+    pub fn session_counts_excluding(
+        &self,
+        excluded_distros: &[String],
+    ) -> Result<BTreeMap<Tool, u64>> {
         let connection = self.connection()?;
         if !connection.table_exists(None, "session_index")? {
             return Ok(BTreeMap::new());
         }
-        let mut stmt =
-            connection.prepare("SELECT tool, COUNT(*) FROM session_index GROUP BY tool")?;
-        let mut rows = stmt.query([])?;
+        let (clause, bound) = sessions::build_session_where(&SessionListFilter {
+            excluded_distros,
+            ..Default::default()
+        });
+        let mut stmt = connection.prepare(&format!(
+            "SELECT s.tool, COUNT(*) FROM session_index s{clause} GROUP BY s.tool"
+        ))?;
+        let mut rows = stmt.query(params_from_iter(bound))?;
         let mut counts = BTreeMap::new();
         while let Some(row) = rows.next()? {
             let tool_id: String = row.get(0)?;

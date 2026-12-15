@@ -193,8 +193,8 @@ pub(crate) fn account_key_matches(provider: &str, sample_key: &str, query_key: &
         return true;
     }
     if provider == "antigravity"
-        && sample_key != "antigravity:cli"
-        && query_key != "antigravity:cli"
+        && !sample_key.starts_with("antigravity:cli")
+        && !query_key.starts_with("antigravity:cli")
         && (sample_key == "antigravity:default" || query_key == "antigravity:default")
     {
         return true;

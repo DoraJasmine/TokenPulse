@@ -21,7 +21,7 @@ const AGY_CLI_FORCE_COOLDOWN: Duration = Duration::from_secs(60);
 const AGY_CLI_FRESH_TTL_SECS: i64 = 20 * 60;
 const AGY_CLI_TIMEOUT: Duration = Duration::from_secs(18);
 const AGY_CLI_ACCOUNT_KEY: &str = "antigravity:cli";
-const AGY_CLI_CACHE_FILE: &str = "antigravity-cli-quota.json";
+pub(crate) const AGY_CLI_CACHE_FILE: &str = "antigravity-cli-quota.json";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,14 +137,24 @@ fn host_language_server(wsl: bool, name: &str, is_cli: bool, has_host: bool) -> 
     wsl && !is_cli && name.starts_with("ls_") && has_host
 }
 
-pub(super) fn trusted_cache(quota: &ProviderQuota) -> bool {
-    // WSL snapshots from older versions do not distinguish a forwarded IDE.
-    quota.provider != "antigravity"
-        || quota.source.as_deref() != Some("hub-rpc")
-        || !running_in_wsl()
+pub(crate) fn trusted_cache(source: Option<&str>) -> bool {
+    // Older WSL snapshots do not distinguish a forwarded IDE.
+    source != Some("hub-rpc") || !running_in_wsl()
 }
 
-fn hubs(roots: &[PathBuf]) -> Vec<HubCandidate> {
+// The usage command may not report the signed-in email. A device-scoped
+// pseudonym prevents unrelated CLI logins from sharing estimator samples.
+fn cli_key(data_dir: &Path) -> String {
+    crate::sync::device_id(data_dir).map_or_else(
+        |_| AGY_CLI_ACCOUNT_KEY.to_owned(),
+        |id| {
+            let hash = hex::encode(Sha256::digest(format!("agy-cli:{id}")));
+            format!("{AGY_CLI_ACCOUNT_KEY}:{hash:.16}")
+        },
+    )
+}
+
+fn daemon_folders(roots: &[PathBuf]) -> BTreeSet<PathBuf> {
     let mut folders = BTreeSet::new();
     for root in roots {
         push_daemon_folders(&mut folders, root);
@@ -166,8 +176,13 @@ fn hubs(roots: &[PathBuf]) -> Vec<HubCandidate> {
         push_daemon_folders(&mut folders, &gemini);
     }
 
+    folders
+}
+
+fn hubs(roots: &[PathBuf]) -> Vec<HubCandidate> {
     let mut result = Vec::new();
-    for folder in folders {
+    let wsl = running_in_wsl();
+    for folder in daemon_folders(roots) {
         let is_cli = folder.components().any(|c| {
             c.as_os_str()
                 .to_str()
@@ -198,7 +213,6 @@ fn hubs(roots: &[PathBuf]) -> Vec<HubCandidate> {
             } else {
                 continue;
             };
-            let wsl = running_in_wsl();
             if host_language_server(
                 wsl,
                 name_str,
@@ -557,7 +571,7 @@ async fn fetch_via_agy_cli(data_dir: &Path, force: bool) -> Option<ProviderQuota
                 source: Some("agy-cli".to_owned()),
                 plan_type: None,
                 credits_balance: None,
-                account_key: AGY_CLI_ACCOUNT_KEY.to_owned(),
+                account_key: cli_key(data_dir),
                 fetched_at: Some(Utc::now().to_rfc3339()),
                 windows,
                 device: "local".to_owned(),
@@ -567,7 +581,7 @@ async fn fetch_via_agy_cli(data_dir: &Path, force: bool) -> Option<ProviderQuota
             return Some(quota);
         }
     }
-    read_cached_provider(&cache_path, AGY_CLI_ACCOUNT_KEY)
+    read_cached_provider(&cache_path, &cli_key(data_dir))
 }
 
 pub(super) async fn fetch_all(
@@ -633,7 +647,7 @@ pub(super) async fn fetch_all(
     }
 
     if let Some(cached) = read_cached_provider(&primary_cache_path, "antigravity:default")
-        .filter(trusted_cache)
+        .filter(|q| trusted_cache(q.source.as_deref()))
     {
         return vec![cached];
     }
@@ -826,6 +840,18 @@ fn parse_window(value: &Value, kind: String, label: String) -> Option<QuotaWindo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anonymous_cli_keys_are_stable_and_device_scoped() -> anyhow::Result<()> {
+        let first = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        let id = cli_key(first.path());
+        assert_eq!(id, cli_key(first.path()));
+        assert_ne!(id, cli_key(other.path()));
+        assert!(id.starts_with("antigravity:cli:"));
+        assert!(!id.contains(&crate::sync::device_id(first.path())?));
+        Ok(())
+    }
 
     #[test]
     fn wsl_host_language_server_cannot_preempt_local_cli() {

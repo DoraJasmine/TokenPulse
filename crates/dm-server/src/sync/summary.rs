@@ -1617,6 +1617,8 @@ struct QuotaWindow {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct QuotaSnapshot {
+    #[serde(default, skip_serializing)]
+    source: Option<String>,
     available: bool,
     fetched_at: Option<String>,
     account_key: Option<String>,
@@ -1689,7 +1691,19 @@ impl Summary {
             ("codex-quota.json", "openai", Tool::Codex),
             ("kimi-quota.json", "kimi", Tool::KimiCode),
             ("antigravity-quota.json", "antigravity", Tool::Antigravity),
+            (
+                crate::quota::antigravity::AGY_CLI_CACHE_FILE,
+                "antigravity",
+                Tool::Antigravity,
+            ),
         ] {
+            if file == crate::quota::antigravity::AGY_CLI_CACHE_FILE
+                && (self.quotas.iter().any(|q| q.tool == "antigravity")
+                    || !crate::app_settings::AppSettings::load_from_dir(data_dir)
+                        .is_ok_and(|app| app.enable_agy_cli_quota))
+            {
+                continue;
+            }
             let Ok(file) = File::open(data_dir.join(file)) else {
                 continue;
             };
@@ -1697,7 +1711,10 @@ impl Summary {
             else {
                 continue;
             };
-            if !quota.available {
+            if !quota.available
+                || (tool == Tool::Antigravity
+                    && !crate::quota::antigravity::trusted_cache(quota.source.as_deref()))
+            {
                 continue;
             }
             let Some(account) = quota
@@ -1950,7 +1967,9 @@ fn safe_time(value: Option<&str>) -> Option<String> {
 
 fn safe_account(provider: &str, key: &str) -> Option<String> {
     let suffix = key.strip_prefix(provider)?.strip_prefix(':')?;
-    let hex = if provider == "kimi" {
+    let hex = if provider == "antigravity" {
+        suffix.strip_prefix("cli:").unwrap_or(suffix)
+    } else if provider == "kimi" {
         suffix.strip_prefix("default:").unwrap_or(suffix)
     } else {
         suffix
@@ -1970,6 +1989,17 @@ fn window_label(kind: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_only_accepts_sanitized_cli_identities() {
+        let key = "antigravity:cli:9abcd01234567890";
+        assert_eq!(safe_account("antigravity", key).as_deref(), Some(key));
+        assert_eq!(
+            safe_account("antigravity", "antigravity:cli:untrusted"),
+            None
+        );
+        assert_eq!(safe_account("antigravity", "antigravity:cli"), None);
+    }
 
     #[test]
     fn content_hash_tracks_slots_but_ignores_nonce_changes() {

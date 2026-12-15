@@ -523,7 +523,14 @@ async fn remote_summary_auto_encrypts_and_decrypts_workspace_paths_via_peer_toke
 
     let cache = super::PeerCache::open(&local_dir);
     cache.upsert_remote_peer(&local_dir, "wsl", summary)?;
-    let view = super::PeerView::load(&cache, &local_dir, Some("all"), Vec::new());
+    let visibility = crate::device_visibility::DeviceVisibility::load(
+        &crate::app_settings::AppSettings::load_from_dir(&local_dir)?,
+        &local_dir,
+        Some(&cache),
+        Vec::new(),
+        Vec::new(),
+    );
+    let view = super::PeerView::load(&cache, &local_dir, Some("all"), Vec::new(), &visibility);
     let mut usage = dm_store::Usage::default();
     let _ = view.aggregate(
         &dm_store::Filter::default(),
@@ -538,5 +545,127 @@ async fn remote_summary_auto_encrypts_and_decrypts_workspace_paths_via_peer_toke
         "remote workspace path must decrypt back to original path via peer token"
     );
     remote.stop().await?;
+    Ok(())
+}
+
+async fn patch_device(
+    client: &reqwest::Client,
+    server: &LocalServer,
+    payload: Value,
+) -> Result<Value> {
+    Ok(client
+        .patch(format!("{}/api/remote-node/peer-state", server.url()))
+        .json(&payload)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
+}
+
+#[tokio::test]
+async fn device_visibility_keeps_history_and_filters_hidden_aliases_before_aggregation()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (alice, bob, client, peer_id) = setup_alice_with_wsl_and_bob(root.path()).await?;
+    let data_dir = alice.data_dir();
+    crate::app_settings::AppSettings::update_in_dir(data_dir, |app| {
+        app.sync
+            .session_peers
+            .push(crate::app_settings::SessionPeerEntry {
+                device: "bob".into(),
+                base_url: "http://127.0.0.1:1".into(),
+                ..Default::default()
+            });
+        Ok(())
+    })?;
+    let status = patch_device(&client, &alice, json!({"device":"bob","enabled":false})).await?;
+    assert_eq!(status["peers"][0]["visible"], true);
+    assert_eq!(status["peers"][0]["enabled"], false);
+    assert_total(&client, &alice, "/api/usage/query?device=all", 500).await?;
+    let status = patch_device(&client, &alice, json!({"device":"bob","visible":false})).await?;
+    assert_eq!(status["peers"][0]["visible"], false);
+    assert_eq!(status["peers"][0]["enabled"], false);
+    let settings = get(&client, &alice, "/api/settings").await?;
+    assert!(
+        settings["app"]["hiddenDevices"][0]
+            .as_str()
+            .is_some_and(|v| v.starts_with("id:"))
+    );
+    let meta = get(&client, &alice, "/api/usage/meta").await?;
+    assert_eq!(meta["devices"].as_array().context("devices")?.len(), 1);
+    assert_total(&client, &alice, "/api/usage/query?device=all", 100).await?;
+    assert_total(&client, &alice, "/api/usage/query?device=wsl:Ubuntu:u1", 0).await?;
+    assert_total(
+        &client,
+        &alice,
+        &format!("/api/usage/query?device={peer_id}"),
+        0,
+    )
+    .await?;
+    let quota = get(&client, &alice, "/api/quota").await?;
+    assert_eq!(quota["devices"].as_array().context("devices")?.len(), 1);
+    let visible = patch_device(&client, &alice, json!({"device":"bob","visible":true})).await?;
+    assert_eq!(visible["peers"][0]["visible"], true);
+    assert_eq!(visible["peers"][0]["enabled"], false);
+    assert_total(
+        &client,
+        &alice,
+        &format!("/api/usage/query?device={peer_id}"),
+        400,
+    )
+    .await?;
+    alice.stop().await?;
+    bob.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn device_visibility_hides_offline_wsl_and_directory_peers_atomically() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (alice, bob, client, _) = setup_alice_with_wsl_and_bob(root.path()).await?;
+    let (a, b) = tokio::join!(
+        patch_device(
+            &client,
+            &alice,
+            json!({"device":"wsl:ubuntu","visible":false})
+        ),
+        patch_device(
+            &client,
+            &alice,
+            json!({"device":"peer:bob","visible":false})
+        )
+    );
+    a?;
+    b?;
+    let status = get(&client, &alice, "/api/remote-node").await?;
+    let others = status["otherDevices"].as_array().context("other devices")?;
+    assert!(
+        others
+            .iter()
+            .any(|d| d["device"] == "wsl:ubuntu" && d["visible"] == false)
+    );
+    assert!(
+        others
+            .iter()
+            .any(|d| d["device"] == "peer:bob" && d["visible"] == false)
+    );
+    assert_total(&client, &alice, "/api/usage/query?device=wsl:Ubuntu:u1", 0).await?;
+    assert_total(&client, &alice, "/api/usage/query?device=all", 100).await?;
+    let (_, peer_rows, _) = crate::ccswitch::collect_usage_rows_for_bridge(
+        alice.data_dir(),
+        alice.usage.query(),
+        false,
+    )?;
+    assert_eq!(peer_rows, 0);
+    patch_device(
+        &client,
+        &alice,
+        json!({"device":"wsl:ubuntu","visible":true}),
+    )
+    .await?;
+    assert_total(&client, &alice, "/api/usage/query?device=all", 300).await?;
+    alice.stop().await?;
+    bob.stop().await?;
     Ok(())
 }

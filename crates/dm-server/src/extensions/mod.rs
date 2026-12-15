@@ -478,6 +478,7 @@ pub async fn extensions_devices_get(State(state): State<Arc<AppState>>) -> Respo
     let data_dir = state.usage.snapshot().data_dir;
     let live_peers = state.remote_node.configured_peer_names();
     let result = tokio::task::spawn_blocking(move || {
+        let visibility = state.usage.query().device_visibility();
         let mut devices = vec![ExtensionDeviceOption {
             id: "local".to_owned(),
             label: "本机".to_owned(),
@@ -488,7 +489,7 @@ pub async fn extensions_devices_get(State(state): State<Arc<AppState>>) -> Respo
         let mut seen_names: BTreeSet<String> = BTreeSet::new();
         for name in live_peers {
             let trimmed = name.trim();
-            if trimmed.is_empty() {
+            if trimmed.is_empty() || !visibility.is_peer_visible(trimmed) {
                 continue;
             }
             if seen_names.insert(trimmed.to_ascii_lowercase()) {
@@ -504,7 +505,7 @@ pub async fn extensions_devices_get(State(state): State<Arc<AppState>>) -> Respo
         let saved_manifests = crate::sync::manifest::load_cached(&data_dir);
         for mf in saved_manifests.manifests {
             let trimmed = mf.device.trim();
-            if trimmed.is_empty() {
+            if trimmed.is_empty() || !visibility.is_peer_visible(trimmed) {
                 continue;
             }
             if seen_names.insert(trimmed.to_ascii_lowercase()) {
@@ -525,22 +526,6 @@ pub async fn extensions_devices_get(State(state): State<Arc<AppState>>) -> Respo
                 .map(|s| s.to_ascii_lowercase())
                 .collect();
             let probed = cache::cached_wsl_distros();
-            let reachable_names: Vec<String> = probed
-                .iter()
-                .filter(|d| d.reachable)
-                .map(|d| d.name.clone())
-                .collect();
-            // Skip any WSL distro already covered by an existing live remote-node peer (e.g. peer "wsl" -> 127.0.0.1:3849)
-            let mut covered_distros: BTreeSet<String> = BTreeSet::new();
-            for peer in &app.sync.session_peers {
-                if let Some(d) = crate::remote_node::detect_wsl_distro_for_peer(
-                    &peer.device,
-                    &peer.base_url,
-                    &reachable_names,
-                ) {
-                    covered_distros.insert(d.to_ascii_lowercase());
-                }
-            }
             for info in probed {
                 if !info.reachable || info.readable_homes.is_empty() {
                     continue;
@@ -549,8 +534,8 @@ pub async fn extensions_devices_get(State(state): State<Arc<AppState>>) -> Respo
                 if !selected_set.is_empty() && !selected_set.contains(&lower_name) {
                     continue;
                 }
-                if seen_names.contains(&lower_name)
-                    || covered_distros.contains(&lower_name)
+                if !visibility.sql_visible(&format!("wsl:{}", info.name))
+                    || seen_names.contains(&lower_name)
                     || info
                         .covered_by_peer
                         .as_deref()
@@ -594,7 +579,14 @@ pub async fn extensions_wsl_get(
             .into_iter()
             .find(|d| d.name.eq_ignore_ascii_case(trimmed))
             .ok_or(ExtError::NotFound)?;
-        if !info.reachable || info.readable_homes.is_empty() {
+        if !info.reachable
+            || info.readable_homes.is_empty()
+            || !state
+                .usage
+                .query()
+                .device_visibility()
+                .sql_visible(&format!("wsl:{trimmed}"))
+        {
             return Err(ExtError::NotFound);
         }
         let mut merged = ExtensionsInventory {

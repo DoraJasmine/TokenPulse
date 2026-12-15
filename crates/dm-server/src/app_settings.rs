@@ -264,6 +264,7 @@ pub struct AppSettings {
     pub wsl_distros: Vec<String>,
     #[serde(default = "default_true")]
     pub skip_synced_distros: bool,
+    pub hidden_devices: Vec<String>,
     pub hidden_tools: Vec<String>,
     pub hidden_quota_cards: Vec<String>,
     pub quota_estimation_sources: BTreeMap<String, QuotaEstimationSourceConfig>,
@@ -276,6 +277,18 @@ pub struct AppSettings {
     pub ccswitch: CcSwitchSettings,
 }
 
+fn sanitize_hidden_devices(ids: &[String]) -> Vec<String> {
+    let mut ids: Vec<_> = ids
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| !matches!(*id, "" | "local" | "all"))
+        .map(str::to_owned)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -284,6 +297,7 @@ impl Default for AppSettings {
             include_wsl: None,
             wsl_distros: Vec::new(),
             skip_synced_distros: true,
+            hidden_devices: Vec::new(),
             hidden_tools: Vec::new(),
             hidden_quota_cards: Vec::new(),
             quota_estimation_sources: BTreeMap::new(),
@@ -539,6 +553,7 @@ impl AppSettings {
             include_wsl: self.include_wsl,
             wsl_distros,
             skip_synced_distros: self.skip_synced_distros,
+            hidden_devices: sanitize_hidden_devices(&self.hidden_devices),
             hidden_tools,
             hidden_quota_cards,
             quota_estimation_sources: self.quota_estimation_sources.clone(),
@@ -586,6 +601,7 @@ impl AppSettings {
             "includeWsl": effective_include_wsl,
             "wslDistros": self.wsl_distros,
             "skipSyncedDistros": self.skip_synced_distros,
+            "hiddenDevices": self.hidden_devices,
             "hiddenTools": self.hidden_tools,
             "hiddenQuotaCards": self.hidden_quota_cards,
             "workspaceAliases": self.workspace_aliases,

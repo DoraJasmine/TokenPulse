@@ -2,5 +2,5 @@
 const anonymousKeys = new Set(["kimi:default", "openai:default", "antigravity:default", "antigravity:cli"]);
 
 export function hasQuotaIdentity(accountKey: string): boolean {
-  return Boolean(accountKey) && !anonymousKeys.has(accountKey);
+  return Boolean(accountKey) && !accountKey.startsWith("antigravity:cli:") && !anonymousKeys.has(accountKey);
 }

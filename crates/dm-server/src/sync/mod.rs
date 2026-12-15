@@ -308,7 +308,7 @@ fn safe_device_name(name: &str) -> String {
         .collect()
 }
 
-fn device_id(path: &Path) -> Result<String> {
+pub(crate) fn device_id(path: &Path) -> Result<String> {
     persistent_random(path, DEVICE_FILE, true)
 }
 
@@ -511,9 +511,16 @@ pub(super) async fn get(State(state): State<Arc<AppState>>) -> Json<Value> {
 
 pub(super) async fn manifests_get(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let data_dir = state.usage.snapshot().data_dir;
-    let saved = tokio::task::spawn_blocking(move || manifest::load_cached(&data_dir))
-        .await
-        .unwrap_or_default();
+    let saved = tokio::task::spawn_blocking(move || {
+        let visibility = state.usage.query().device_visibility();
+        let mut saved = manifest::load_cached(&data_dir);
+        saved
+            .manifests
+            .retain(|mf| visibility.is_peer_visible(&mf.device));
+        saved
+    })
+    .await
+    .unwrap_or_default();
     Json(saved)
 }
 
@@ -645,6 +652,7 @@ impl PeerView {
         data_dir: &Path,
         device: Option<&str>,
         hidden: Vec<String>,
+        visibility: &crate::device_visibility::DeviceVisibility,
     ) -> Self {
         let settings = AppSettings::load_from_dir(data_dir)
             .unwrap_or_default()
@@ -656,7 +664,7 @@ impl PeerView {
             .map(|p| (p.device.clone(), p.token.trim().to_owned()))
             .collect();
         Self {
-            summaries: cache.snapshot(&settings),
+            summaries: visibility.visible_summaries(),
             device: device.map(str::to_owned),
             secret: settings.workspace_secret,
             peer_secrets,
@@ -685,10 +693,6 @@ impl PeerView {
                 })
             })
             .collect()
-    }
-
-    pub(super) fn summaries(&self) -> Arc<[Arc<Summary>]> {
-        Arc::clone(&self.summaries)
     }
 
     fn selected(&self) -> impl Iterator<Item = &Summary> {
