@@ -6,6 +6,7 @@ import {
   normalizeDeviceLabels,
   partitionProviderWindows,
   quotaCardGridClass,
+  quotaPrimaryLayout,
   resolveQuotaLevel,
   resolveWindowFreshness,
 } from "./quotaPresentation.ts";
@@ -97,5 +98,28 @@ test("groupQuotaConsumption respects hiddenQuotaCards and computes comparable sc
   assert.equal(res.scaleByFamily["5h"], 300);
   assert.equal(computeConsumptionScaleMax([4, 98]), 100);
   assert.deepEqual(normalizeDeviceLabels(["wsl", "local", "本机", "wsl"]), ["本机", "wsl"]);
-  assert.equal(quotaCardGridClass(4), "grid grid-cols-1 gap-3.5 md:grid-cols-2");
+});
+
+test("should place the timeline beside one account when the quota container reaches 960px", () => {
+  const { layoutClass, cardsClass } = quotaPrimaryLayout(1, true);
+  assert.ok(layoutClass.includes("[@container_quota_(min-width:960px)]:grid-cols-[minmax(0,1fr)_316px]"));
+  assert.ok(!cardsClass.includes("grid-cols-2"));
+});
+
+test("should keep two account columns when a timeline shares the grid at 1040px", () => {
+  for (const count of [2, 3, 4, 5]) {
+    const { layoutClass, cardsClass } = quotaPrimaryLayout(count, true);
+    assert.ok(layoutClass.includes("[@container_quota_(min-width:1040px)]:grid-cols-[minmax(0,1fr)_316px]"));
+    assert.ok(cardsClass.includes("[@container_quota_(min-width:620px)]:grid-cols-2"));
+    assert.ok(!cardsClass.includes("grid-cols-3"));
+  }
+});
+
+test("should reclaim the timeline column when no resets are due and keep four cards balanced", () => {
+  const { layoutClass, cardsClass } = quotaPrimaryLayout(4, false);
+  assert.ok(!layoutClass.includes("316px"));
+  assert.equal(cardsClass, quotaCardGridClass(4));
+  assert.ok(cardsClass.includes("[@container_quota_(min-width:620px)]:grid-cols-2"));
+  assert.ok(!cardsClass.includes("grid-cols-3"));
+  assert.ok(quotaPrimaryLayout(3, false).cardsClass.includes("[@container_quota_(min-width:960px)]:grid-cols-3"));
 });

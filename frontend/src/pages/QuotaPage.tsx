@@ -1,4 +1,4 @@
-﻿import { hasQuotaIdentity } from "../lib/quotaIdentity";
+import { hasQuotaIdentity } from "../lib/quotaIdentity";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import {
@@ -25,13 +25,12 @@ import {
 } from "../lib/api";
 import { fmtFullTime, fmtMoney, fmtShortTime, fmtTokensCompact } from "../lib/format";
 import {
-  formatShortDeviceSummary,
   normalizeDeviceLabels,
   partitionProviderWindows,
-  quotaCardGridClass,
+  quotaPrimaryLayout,
   resolveWindowFreshness,
 } from "../lib/quotaPresentation";
-import { collectResetsAhead } from "../lib/visualStats";
+import { collectResetsAhead, formatCompactCountdown } from "../lib/visualStats";
 import {
   CACHE_TARGETS,
   calibrateQuota,
@@ -242,15 +241,6 @@ function durationLabel(startIso: string, endIso: string): string {
   return rem > 0 ? `${h} 小时 ${rem} 分` : `${h} 小时`;
 }
 
-function countdown(target: number, now: number) {
-  if (target <= now) return "重置时间已到";
-  const minutes = Math.ceil((target - now) / 60_000);
-  const hours = Math.floor(minutes / 60);
-  if (hours >= 48) return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时后重置`;
-  if (hours > 0) return `${hours} 小时 ${minutes % 60} 分钟后重置`;
-  return `${minutes} 分钟后重置`;
-}
-
 function LoadError({ message, retry }: { message: string; retry?: () => void }) {
   return (
     <div
@@ -293,14 +283,12 @@ function WindowBar({
   const reset = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
   const freshness = resolveWindowFreshness(window, provider ?? { reason: null }, now);
   return (
-    <div className={`space-y-1.5 ${freshness.expired ? "opacity-75" : ""}`}>
+    <div className={`min-w-0 space-y-1.5 [&>[role=progressbar]]:h-1.5 ${freshness.expired ? "opacity-75" : ""}`}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs">
-        <span className="font-medium text-foreground">{label}</span>
-        <span className="num text-muted-foreground">
-          已用 {quotaPercent(used)} ·{" "}
-          <strong className={freshness.expired ? "font-medium text-muted-foreground" : "text-foreground"}>
-            剩余 {quotaPercent(remaining)}
-          </strong>
+        <span className="num min-w-0 break-words font-medium text-foreground">{label}</span>
+        <span className="num ml-auto inline-flex items-baseline gap-2 whitespace-nowrap">
+          <strong className="font-bold text-foreground">剩余 {quotaPercent(remaining)}</strong>
+          <span className="text-[11px] text-muted-foreground">已用 {quotaPercent(used)}</span>
         </span>
       </div>
       <QuotaRemainingBar
@@ -316,7 +304,7 @@ function WindowBar({
           {freshness.expired ? (
             "已过重置时间"
           ) : Number.isFinite(reset) ? (
-            <time dateTime={window.resetsAt ?? undefined}>{countdown(reset, now)}</time>
+            <time dateTime={window.resetsAt ?? undefined}>{formatCompactCountdown(reset, now)}后重置</time>
           ) : (
             "未提供重置时间"
           )}
@@ -449,17 +437,6 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
   };
 }
 
-function providerDeviceSummary(provider: ProviderQuota, sharedDevices?: readonly string[]): string {
-  const normalizedShared = sharedDevices ? normalizeDeviceLabels(sharedDevices) : [];
-  if (normalizedShared.length > 1) {
-    return `同账号 · ${formatShortDeviceSummary(normalizedShared)}`;
-  }
-  const isRemote = Boolean(provider.device && provider.device !== "local");
-  const label = provider.deviceLabel || (isRemote ? provider.device : "本机") || "本机";
-  const isLive = provider.source === "remote-node";
-  return isRemote ? `${label} · ${isLive ? "实时" : "同步"}` : label;
-}
-
 function ProviderHeading({
   provider,
   sharedDevices,
@@ -471,8 +448,8 @@ function ProviderHeading({
 }) {
   const freshness = resolveQuotaFreshness(provider, now);
   const source = provider.source && (QUOTA_SOURCES[provider.source] ?? provider.source);
-  const deviceSummary = providerDeviceSummary(provider, sharedDevices);
-  const normalizedShared = sharedDevices ? normalizeDeviceLabels(sharedDevices) : [];
+  const devices = normalizeDeviceLabels(sharedDevices?.length ? sharedDevices : [provider.deviceLabel || provider.device || "本机"]);
+  const deviceSummary = devices.join(" / ");
   const statusTrigger = (
     <span className={`inline-flex cursor-default items-center gap-1.5 text-[11px] font-medium ${freshness.textTone}`}>
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${freshness.dot}`} />
@@ -480,7 +457,7 @@ function ProviderHeading({
     </span>
   );
   return (
-    <div className="min-w-0 flex-1 space-y-0.5">
+    <div className="num min-w-0 flex-1 space-y-1">
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
           <ProviderMark tool={provider.tool} size={16} />
@@ -492,15 +469,13 @@ function ProviderHeading({
           widthClassName="w-[290px] max-w-[90vw]"
           trigger={statusTrigger}
           content={
-            <div className="space-y-1.5 text-[11px]">
+            <div className="num space-y-1.5 text-[11px]">
               <p className="leading-relaxed text-foreground">{freshness.detail}</p>
-              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/50 pt-1.5 num">
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-border/50 pt-1.5 num">
                 <dt className="text-muted-foreground">设备</dt>
-                <dd className="truncate text-right text-foreground">
-                  {normalizedShared.length > 1 ? normalizedShared.join(" / ") : deviceSummary}
-                </dd>
+                <dd className="break-words text-right text-foreground">{deviceSummary}</dd>
                 <dt className="text-muted-foreground">账号</dt>
-                <dd className="truncate text-right font-mono text-foreground">{provider.accountKey}</dd>
+                <dd className="break-all text-right font-mono text-foreground">{provider.accountKey}</dd>
                 {source ? (
                   <>
                     <dt className="text-muted-foreground">来源</dt>
@@ -518,7 +493,9 @@ function ProviderHeading({
           }
         />
       </div>
-      <p className="truncate text-[11px] text-muted-foreground">{deviceSummary}</p>
+      <p className="truncate pl-[22px] text-[11px] text-muted-foreground">
+        {devices.length > 1 && "同账号 · "}{deviceSummary}
+      </p>
     </div>
   );
 }
@@ -544,14 +521,8 @@ function ProviderStatus({
       : provider.reason
         ? quotaMessage(provider.reason)
         : "暂无官方额度窗口。";
-  const bannerTone =
-    freshness.kind === "expired"
-      ? "border border-destructive/25 bg-destructive/[0.06] text-destructive"
-      : freshness.kind === "cached"
-        ? "border border-warning/25 bg-warning/[0.08] text-warning"
-        : "bg-secondary/55 text-muted-foreground";
   return (
-    <div className={`flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[11px] ${bannerTone}`}>
+    <div className={`num flex flex-wrap items-center justify-between gap-2 text-[11px] ${freshness.textTone}`}>
       <span className="min-w-0 flex-1 leading-relaxed">{message}</span>
       <button
         type="button"
@@ -778,9 +749,11 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
   }, [data?.providers, now]);
 
   const resetsAheadItems = useMemo(
-    () => collectResetsAhead(primaryConfigured, now, 5),
+    // Each two-card row has room for roughly five compact timeline entries.
+    () => collectResetsAhead(primaryConfigured, now, 5 * Math.ceil(primaryConfigured.length / 2)),
     [primaryConfigured, now],
   );
+  const { layoutClass, cardsClass } = quotaPrimaryLayout(primaryConfigured.length, resetsAheadItems.length > 0);
 
   async function mutate(operation: () => Promise<void>, success: string, fallback: string) {
     if (locked || pendingRef.current) return false;
@@ -913,115 +886,95 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
       {data?.providers.length === 0 && <p className="t-caption">当前筛选设备下没有可显示的额度账号。</p>}
 
       {data && primaryConfigured.length > 0 && (
-        <div className="space-y-4">
-          <div className={`grid gap-4 ${quotaCardGridClass(primaryConfigured.length)}`}>
-            {primaryConfigured.map(({ provider, sharedDevices }) => {
-              const cardId = providerCardId(provider);
-              const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
-              const targets = data.capacity[provider.accountKey]?.targets ?? [];
-              const { primary: primaryWindows, secondary: secondaryWindows } = partitionProviderWindows(
-                provider.windows,
-              );
-              const secondaryExpanded = Boolean(expandedSecondaryCards[cardId]);
-              return (
-                <article
-                  key={cardId}
-                  onClick={() => {
-                    setSelectedWindowKind(null);
-                    setSelectedId((prev) => (prev === cardId ? null : cardId));
-                  }}
-                  className={`flex min-w-0 cursor-pointer flex-col gap-3 p-4 transition-all ${
-                    active ? "tp-well ring-2 ring-primary/45" : "tp-well-interactive"
-                  }`}
-                >
-                  <header className="flex items-start justify-between gap-2.5">
-                    <ProviderHeading provider={provider} sharedDevices={sharedDevices} now={now} />
-                  </header>
-                  <ProviderStatus provider={provider} now={now} loading={quota.loading} onRetry={() => quota.refresh()} />
-                  <div className="space-y-3">
-                    {primaryWindows.map((window, idx) => {
-                      const estimate = overviewEstimate(provider.tool, window.kind, targets);
-                      return (
-                        <WindowBar
-                          key={`${window.kind}:${window.label ?? ""}:${idx}`}
-                          window={window}
-                          provider={provider}
-                          now={now}
-                        >
-                          {estimate && (
-                            <span className="t-caption num">
-                              等效 {estimateLabel(estimate, { currency, fxRate })} · {estimate.confidenceScore} 分
-                            </span>
-                          )}
-                        </WindowBar>
-                      );
-                    })}
-                    {secondaryWindows.length > 0 && (
-                      <div className="border-t border-border/45 pt-2">
-                        <button
-                          type="button"
-                          aria-expanded={secondaryExpanded}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleSecondaryWindows(cardId);
-                          }}
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
-                        >
-                          {secondaryExpanded ? (
-                            <IconChevronDown size={12} className="shrink-0" />
-                          ) : (
-                            <IconChevronRight size={12} className="shrink-0" />
-                          )}
-                          <span>
-                            {secondaryExpanded
-                              ? `收起 ${secondaryWindows.length} 个模型窗口`
-                              : `另有 ${secondaryWindows.length} 个模型窗口`}
-                          </span>
-                        </button>
-                        {secondaryExpanded && (
-                          <div className="mt-2.5 space-y-3">
-                            {secondaryWindows.map((window, idx) => {
-                              const estimate = overviewEstimate(provider.tool, window.kind, targets);
-                              return (
-                                <WindowBar
-                                  key={`${window.kind}:${window.label ?? ""}:sec:${idx}`}
-                                  window={window}
-                                  provider={provider}
-                                  now={now}
-                                >
-                                  {estimate && (
-                                    <span className="t-caption num">
-                                      等效 {estimateLabel(estimate, { currency, fxRate })} · {estimate.confidenceScore} 分
-                                    </span>
-                                  )}
-                                </WindowBar>
-                              );
-                            })}
-                          </div>
+        <div className="min-w-0 space-y-4 [container:quota/inline-size]">
+          <div className={layoutClass}>
+            <div className={cardsClass}>
+              {primaryConfigured.map(({ provider, sharedDevices }) => {
+                const cardId = providerCardId(provider);
+                const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
+                const targets = data.capacity[provider.accountKey]?.targets ?? [];
+                const { primary: primaryWindows, secondary: secondaryWindows } = partitionProviderWindows(
+                  provider.windows,
+                );
+                const secondaryExpanded = Boolean(expandedSecondaryCards[cardId]);
+                const visibleWindows = secondaryExpanded ? [...primaryWindows, ...secondaryWindows] : primaryWindows;
+                return (
+                  <article
+                    key={cardId}
+                    onClick={() => {
+                      setSelectedWindowKind(null);
+                      setSelectedId((prev) => (prev === cardId ? null : cardId));
+                    }}
+                    className={`flex min-w-0 cursor-pointer flex-col gap-4 p-4 ${
+                      active ? "tp-well ring-2 ring-primary/45" : "tp-well-interactive"
+                    }`}
+                  >
+                    <header className="flex items-start justify-between gap-2.5">
+                      <ProviderHeading provider={provider} sharedDevices={sharedDevices} now={now} />
+                    </header>
+                    <ProviderStatus provider={provider} now={now} loading={quota.loading} onRetry={() => quota.refresh()} />
+                    <div className="flex flex-1 flex-col justify-evenly gap-4">
+                      {visibleWindows.map((window, idx) => {
+                        const estimate = overviewEstimate(provider.tool, window.kind, targets);
+                        return (
+                          <WindowBar
+                            key={`${window.kind}:${window.label ?? ""}:${idx}`}
+                            window={window}
+                            provider={provider}
+                            now={now}
+                          >
+                            {estimate && (
+                              <span className="t-caption num ml-auto text-right">
+                                等效 {estimateLabel(estimate, { currency, fxRate })} · {estimate.confidenceScore} 分
+                              </span>
+                            )}
+                          </WindowBar>
+                        );
+                      })}
+                    </div>
+                    <footer className="mt-auto flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                      <div className="num flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                        {secondaryWindows.length > 0 && (
+                          <button
+                            type="button"
+                            aria-expanded={secondaryExpanded}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              toggleSecondaryWindows(cardId);
+                            }}
+                            className="inline-flex min-h-6 items-center gap-1 font-medium hover:text-foreground"
+                          >
+                            {secondaryExpanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+                            <span>{secondaryExpanded ? "收起" : "另有"} {secondaryWindows.length} 个模型窗口</span>
+                          </button>
+                        )}
+                        {provider.creditsBalance != null && (
+                          <span>积分余额 {provider.creditsBalance.toLocaleString("zh-CN")}</span>
                         )}
                       </div>
-                    )}
-                  </div>
-                  {provider.creditsBalance != null && (
-                    <p className="t-caption num">积分余额：{provider.creditsBalance.toLocaleString("zh-CN")}</p>
-                  )}
-                  <div className="mt-auto flex items-center justify-end pt-1">
-                    <span className={`text-[11px] font-medium ${active ? "text-primary" : "text-muted-foreground"}`}>
-                      {active ? "收起明细" : "展开趋势与测算 →"}
-                    </span>
-                  </div>
-                </article>
-              );
-            })}
+                      <button
+                        type="button"
+                        aria-expanded={active}
+                        aria-controls={active ? "quota-account-details" : undefined}
+                        className={`min-h-6 shrink-0 text-[11px] font-medium hover:text-primary ${
+                          active ? "text-primary" : "text-muted-foreground"
+                        }`}
+                      >
+                        {active ? "已选中 · 收起 ▴" : "展开趋势与测算 →"}
+                      </button>
+                    </footer>
+                  </article>
+                );
+              })}
+            </div>
+            <QuotaResetTimeline
+              items={resetsAheadItems}
+              now={now}
+              selectedCardId={selectedId}
+              selectedWindowKind={selectedWindowKind}
+              onSelectWindow={handleSelectTimelineWindow}
+            />
           </div>
-
-          <QuotaResetTimeline
-            items={resetsAheadItems}
-            now={now}
-            selectedCardId={selectedId}
-            selectedWindowKind={selectedWindowKind}
-            onSelectWindow={handleSelectTimelineWindow}
-          />
 
           {duplicateConfigured.length > 0 ? (
             <div className="tp-well overflow-hidden">
@@ -1037,7 +990,7 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                   ) : (
                     <IconChevronRight size={13} className="shrink-0" />
                   )}
-                  <span>
+                  <span className="num">
                     已自动折叠 {duplicateConfigured.length} 张同账号设备卡片（与上方共享同一官方额度）
                   </span>
                 </span>

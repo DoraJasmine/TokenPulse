@@ -240,9 +240,25 @@ export function groupQuotaConsumption(
   };
 }
 
-/** Resolve responsive grid columns for `/quota` so 4 cards form a clean 2x2 instead of 3+1. */
+const ACCOUNT_GRID = "grid min-w-0 grid-cols-1 gap-4";
+const TWO_COLUMN_GRID = `${ACCOUNT_GRID} [@container_quota_(min-width:620px)]:grid-cols-2`;
+
+/** Without a timeline, allow a third column unless it would leave the fourth card alone. */
 export function quotaCardGridClass(count: number): string {
-  if (count <= 1) return "grid grid-cols-1 gap-3.5 max-w-2xl";
-  if (count === 2 || count === 4) return "grid grid-cols-1 gap-3.5 md:grid-cols-2";
-  return "grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3";
+  if (count <= 1) return `${ACCOUNT_GRID} max-w-2xl`;
+  if (count === 2 || count === 4) return TWO_COLUMN_GRID;
+  return `${TWO_COLUMN_GRID} [@container_quota_(min-width:960px)]:grid-cols-3`;
+}
+
+export function quotaPrimaryLayout(count: number, hasResets: boolean) {
+  if (!hasResets || count === 0) {
+    return { layoutClass: "", cardsClass: quotaCardGridClass(count) };
+  }
+  const columns = count === 1
+    ? "[@container_quota_(min-width:960px)]:grid-cols-[minmax(0,1fr)_316px] [@container_quota_(min-width:960px)]:max-w-4xl"
+    : "[@container_quota_(min-width:1040px)]:grid-cols-[minmax(0,1fr)_316px]";
+  return {
+    layoutClass: `grid grid-cols-1 items-stretch gap-4 ${columns}`,
+    cardsClass: count === 1 ? ACCOUNT_GRID : TWO_COLUMN_GRID,
+  };
 }
