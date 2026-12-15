@@ -30,7 +30,7 @@ import {
 import { FilterDropdown } from "../components/FilterDropdown";
 import { ProviderMark } from "../components/ProviderMark";
 import { ModelMark } from "../components/ModelMark";
-import { TokenShareBar } from "../components/TokenShareBar";
+import { MetricFigureCards } from "../components/MetricFigureCards";
 import { TrendAreaChart } from "../components/TrendAreaChart";
 import type { ReactNode } from "react";
 import type { SharedQueryScope } from "../lib/routing";
@@ -223,7 +223,6 @@ export function OverviewPage({
     return ((curr - prev) / prev) * 100;
   }, [metric, totals, prevTotals]);
   const cellPad = dense ? "py-1.5" : "py-2.5";
-  const cacheRate = computeCacheHitRate(totals);
   const sessionTotal = useMemo(() => {
     if (!rangeSessions) return 0;
     if (toolsSel.length > 0) {
@@ -301,8 +300,6 @@ export function OverviewPage({
     }),
     [range, customFrom, customTo, effectiveTool, device],
   );
-
-  const inputTotal = totals.inputOther + totals.inputCacheRead + totals.inputCacheCreation;
 
   return (
     <div className="space-y-4">
@@ -431,7 +428,11 @@ export function OverviewPage({
                   </span>
                   {heroDeltaPct != null ? (
                     <span
-                      title="对比上一等长周期"
+                      title={
+                        data?.compareMode === "sameTime" && data?.compareUntil
+                          ? `对比昨天 00:00 ~ ${data.compareUntil}`
+                          : "对比上一等长周期"
+                      }
                       className={`rounded px-1.5 py-0.5 text-[11px] font-medium num ${
                         heroDeltaPct > 0
                           ? "bg-warning/15 text-warning"
@@ -439,7 +440,7 @@ export function OverviewPage({
                       }`}
                     >
                       {heroDeltaPct >= 0 ? "+" : ""}
-                      {heroDeltaPct.toFixed(1)}% 环比
+                      {heroDeltaPct.toFixed(1)}% {data?.compareMode === "sameTime" ? "较昨日此刻" : "环比"}
                     </span>
                   ) : null}
                 </div>
@@ -563,46 +564,14 @@ export function OverviewPage({
         </section>
       </div>
 
-      {/* 5-KPI strip */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        <KpiCard
-          label="总 Token"
-          value={fmtTokensCompact(totals.totalTokens)}
-          sub={`${fmtInt(totals.totalTokens)} 精确值`}
-          loading={loading && !data}
-        />
-        <KpiCard
-          label="缓存读取"
-          value={fmtTokensCompact(totals.inputCacheRead)}
-          sub={`占总输入 ${fmtPct(inputTotal > 0 ? totals.inputCacheRead / inputTotal : 0)}`}
-          accent="var(--token-cache-read)"
-          loading={loading && !data}
-        />
-        <KpiCard
-          label="新增输入"
-          value={fmtTokensCompact(totals.inputOther)}
-          sub={`缓存写入 ${fmtTokensCompact(totals.inputCacheCreation)}`}
-          accent="var(--token-input)"
-          loading={loading && !data}
-        />
-        <KpiCard
-          label="模型输出"
-          value={fmtTokensCompact(totals.output)}
-          sub={`占总消耗 ${fmtPct(totals.totalTokens > 0 ? totals.output / totals.totalTokens : 0)}`}
-          accent="var(--token-output)"
-          loading={loading && !data}
-        />
-        <KpiCard
-          label="缓存节省"
-          value={fmtMoney(totals.cacheSavedCny, currency, fxRate)}
-          sub={`缓存命中率 ${fmtPct(cacheRate)}`}
-          accent="var(--token-cache-write)"
-          loading={loading && !data}
-        />
-      </div>
-
-      {/* Token composition bar */}
-      <TokenShareBar totals={totals} />
+      {/* 4-card visual KPI matrix (with mini sparkline bars & token composition) */}
+      <MetricFigureCards
+        data={data}
+        range={range}
+        currency={currency}
+        fxRate={fxRate}
+        loading={loading && !data}
+      />
 
       {/* Bottom breakdown table */}
       <section className="tp-well p-4">
@@ -803,42 +772,6 @@ export function OverviewPage({
           />
         </Suspense>
       ) : null}
-    </div>
-  );
-}
-
-function KpiCard({
-  label,
-  value,
-  sub,
-  accent,
-  loading,
-}: {
-  label: string;
-  value: string;
-  sub: string;
-  accent?: string;
-  loading?: boolean;
-}) {
-  return (
-    <div className="tp-well px-3.5 py-3">
-      <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-        {accent ? (
-          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: accent }} />
-        ) : null}
-        <span>{label}</span>
-      </div>
-      {loading ? (
-        <div className="mt-2 space-y-1.5">
-          <div className="skeleton h-6 w-20" />
-          <div className="skeleton h-3 w-24" />
-        </div>
-      ) : (
-        <>
-          <div className="mt-1.5 text-lg font-semibold text-foreground num">{value}</div>
-          <div className="mt-0.5 truncate text-[11px] text-muted-foreground num">{sub}</div>
-        </>
-      )}
     </div>
   );
 }

@@ -108,6 +108,10 @@ export interface TrendBundle {
   labels: string[];
   rawDates?: string[];
   bucketStarts?: number[];
+  begunHours?: number;
+  hourAverage?: number[];
+  hourAverageCost?: number[];
+  hourBaselineDays?: number;
   byTool: SeriesItem[];
   byModel: SeriesItem[];
 }
@@ -124,6 +128,9 @@ export interface UsageCoverage {
 export interface UsageQueryResponse {
   totals: Totals;
   previousTotals?: Totals;
+  compareMode?: "sameTime" | "period" | string;
+  compareUntil?: string;
+  recentDaily?: DailyRow[];
   daily: DailyRow[];
   tools: ToolRow[];
   models: ModelRow[];
