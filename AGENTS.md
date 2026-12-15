@@ -27,6 +27,7 @@ Full specification: [`docs/engineering-spec.md`](docs/engineering-spec.md). All 
 
 ## 3. Frontend UI & Runtime Rules
 
+- **Global Surface & Well System**: Maintain crisp viewport canvas (`--background`) + quiet borderless/hairline wells (`.tp-well`, `rounded-xl`, zero heavy `shadow-card` clutter) + recessed tray controls (`SegmentedTabs`) + clear display scale (`.t-display` `24px`, `-0.02em`). Reserve `--shadow-panel` strictly for overlays (`Modal`, `HoverCard`, dropdown menus). Keep card chrome restrained by moving long secondary details into `HoverCard`.
 - Use `.num` (`tabular-nums`) on all dynamic numbers/percentages/timestamps, and `.icon-spin` (never Tailwind `animate-spin`) on spinners.
 - Account for both shell layouts on page-level sticky bars: `sticky top-14 [.shell-sidebar_&]:top-0`.
 - Gate `setInterval` polling and transient highlight animations on `!document.hidden` (plus `document.hasFocus()` for transient highlights).

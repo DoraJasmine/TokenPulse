@@ -98,11 +98,16 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 
 ## 4. 前端 UI、设计系统与交互规范
 
-### 4.1 主题、配色与样式单源规范
+### 4.1 主题、配色、全局表面质感与样式单源规范
 
-- **MUST**：`frontend/src/styles.css` 为唯一全局样式入口（立即合并并删除重复的 `frontend/src/style.css`）。
-- **MUST**：严格修复深/浅色主题类名同步——`useTheme()` 切换主题时必须同时维护 `.light` 与 `.dark`（或将 `tailwind.config.cjs` 改为 `darkMode: ["selector", ":root:not(.light)"]`），确保所有深色样式真正生效（修复当前 `QuotaPage.tsx:339-443` 16 处会员等级徽章 `dark:text-*-300` 全部失效的严重 bug）。
-- **MUST NOT**：在组件 TSX 中手写 Tailwind 原始调色板类（如 `text-orange-700`、`bg-amber-500/15`、`bg-gray-100`）或硬编码业务 Hex 颜色（如 `InsightsPage.tsx:78` 的 `WS_COLORS`、`ModelMark.tsx:24-50` 的 10 个 Hex）。所有语义色、工具色、图表色、会员等级徽章色必须定义在 `styles.css` 的 CSS Custom Properties 中，并同步登记到 [design-colors.md](./design-colors.md)。
+- **MUST**：`frontend/src/styles.css` 为唯一全局样式入口，严禁另建重复入口文件。
+- **MUST**：全站强制执行统一的三层 **Clean Canvas → Borderless Well → Elevated Control** 表面秩序：
+  1. 视口主画布（`--background`）保持纯白 / 深灰净底，禁止在 `body` 上叠加分散注意力的纹理或大面积渐变；
+  2. 页面内容区块、数据表格与设置面板统一消费 **`.tp-well` / `--well`（12px 统一圆角 `rounded-xl`、柔和背景明度差、零重外阴影与去冗余描边）**，逐步消除全站散落的 `rounded-lg border border-border/70 bg-card/85 shadow-card` 边框套娃；
+  3. 仅浮层（`Modal`、`HoverCard`、`GlobalTooltip`、下拉菜单）使用 `--shadow-panel` 制造实体浮起感；分段切换器（`SegmentedTabs`）统一使用凹槽轨道（`--segment-track`）+ 高光悬浮滑块（`--segment-thumb`）工艺；
+  4. 所有新增语义变量（含 `--well`、`--well-strong`、`--sidebar`、`--segment-track`、`--segment-thumb`、`--chart-ghost`、`--chart-weekend`、`--chart-hover`、`--ring-tint`、`--ring-passed`）**必须**成对定义在 `:root` 与 `:root.light`，并登记到 [design-colors.md](./design-colors.md)。
+- **MUST**：严格维护深/浅色主题类名同步——`useTheme()` 切换主题时必须同时维护 `.light` 与 `.dark`，确保所有深色样式与混合透明度变量真正生效。
+- **MUST NOT**：在组件 TSX 中手写 Tailwind 原始调色板类（如 `text-orange-700`、`bg-amber-500/15`、`bg-gray-100`）或硬编码业务 Hex 颜色。所有语义色、工具色、图表色、会员等级徽章色必须定义在 `styles.css` 的 CSS Custom Properties 中，并同步登记到 [design-colors.md](./design-colors.md)。
 
 ### 4.2 强制组件原语（零原生丑控件）
 
@@ -119,7 +124,8 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 
 ### 4.3 排版、数值、动效与无障碍
 
-- **SHOULD**：优先使用 `styles.css` 预定义字阶 `.t-micro` / `.t-caption` / `.t-body` / `.t-label` / `.t-strong`，逐步消除散落手写的 `text-[9px]`/`text-[10px]`/`text-[11px]`。
+- **SHOULD**：严格遵循预定义字阶与对比度分层——核心指标大数字使用 `.t-display`（`24px` 粗体 `-0.02em`），摘要重数值使用 `.t-strong`，标题使用 `.t-label`，正文使用 `.t-body`，说明/时间戳使用 `.t-caption` / `.t-micro`，逐步消除散落手写的 `text-[9px]`/`text-[10px]`/`text-[11px]`。
+- **MUST**：卡片克制留白——次要元信息（完整账号、精确日期时刻、未定价明细、完整路径）优先收拢至 `HoverCard`，不在卡片内部平铺冗长提示条。
 - **MUST**：所有动态数值、费用、Token、百分比、耗时、时间戳、计数器必须添加 `.num`（`font-variant-numeric: tabular-nums`），避免实时刷新抖动。
 - **MUST**：加载/刷新旋转图标统一使用 `.icon-spin`（遵循 `prefers-reduced-motion`），禁止使用 Tailwind `animate-spin`（待清理：`ShellHeader.tsx:196,312`、`UpdatePanel.tsx:271`、`QuotaPage.tsx:173`）。
 - **MUST**：页面级 `sticky` 操作条/反馈条必须同时适配双壳布局：`sticky top-14 z-20 [.shell-sidebar_&]:top-0`（修复 `SettingsPage.tsx:650` 在顶栏模式下被 `ShellHeader` 遮挡的问题）。
