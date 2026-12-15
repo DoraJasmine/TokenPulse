@@ -342,7 +342,7 @@ Google Antigravity（App / IDE / CLI 合并为**一个**工具）。
   `~/.gemini/antigravity/daemon/hub_*.json`，对仍存活的 language server / `agy --hub`
   进程在 `127.0.0.1` 上调用 Connect-RPC `GetUserStatus` /
   `RetrieveUserQuotaSummary`（CSRF：`x-codeium-csrf-token`）。默认**不**调用外部命令行，仅在用户显式开启实验性开关 `enableAgyCliQuota` 且没有可用的本地守护进程额度时，以 15 分钟冷却与串行互斥方式兜底调用 `agy usage --json`。
-  - WSL 内带 `.host` 伴随文件的 IDE `ls_*.json` 属于宿主会话，跳过该探测及来源不明的旧 `hub-rpc` 缓存。WSL 独立 CLI 登录需要在该节点启用上述兜底开关。CLI 未提供可验证身份时，按安装实例隔离采样和摘要，不能据此推断不同设备共享同一官方账户。历史采样不会被改写。
+  - WSL 内带 `.host` 伴随文件的 IDE `ls_*.json` 属于宿主会话，跳过该探测及来源不明的旧 `hub-rpc` 缓存。WSL 独立 CLI 登录需要在该节点启用上述兜底开关；采集器优先从 `agy` 本地身份/日志解析经过验证的账号标识并按 24 小时 TTL 只读探测订阅等级（`planType`），未提供可验证身份时按安装实例隔离采样和摘要，绝不误并不同官方账户。历史 `samples.jsonl` 保持非破坏性只读过滤。
   - 额度模块注册 `antigravity`（`quotaProvider: antigravity`，`estimation: true`）。
   - UI 展示全部 bucket（Gemini / Claude / Argon …）；仅 **Gemini 5h → session**、
     **Gemini weekly → weekly** 写入采样并参与等效额度估算（用量只计

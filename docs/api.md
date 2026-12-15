@@ -39,8 +39,8 @@ TokenPulse 本地 HTTP 服务由 `crates/dm-server`（Axum）提供，默认监�
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/sessions` | 获取本机工作区与会话列表（含每条会话的 `device`、`deviceLabel` 及行存聚合的 Token 统计），支持 `tool`、`workspace`、`status`、`q`、`sort`、`order` 等筛选；**永不返回原始正文或 `lastPrompt`** |
-| `GET /api/sessions/preview` | 获取脱敏后的对话预览消息列表，支持 `tool`、`id`、`scope`、`limit`、`before`（加载更早消息）与完整文本模式 |
+| `GET /api/sessions` | 获取本机工作区与会话列表（含 `device`、`deviceLabel`、行存聚合 Token 统计，以及 Codex 子代理关系 `parentSessionId`/`isSubagent` 与只读桌面宿主关联元数据 `hostOnly`/`takeoverIds`），支持 `tool`、`workspace`、`status`、`q`、`sort`、`order` 等筛选；**永不返回原始正文或 `lastPrompt`** |
+| `GET /api/sessions/preview` | 获取脱敏后的对话预览消息列表，支持 `tool`、`id`、`scope`、`limit`、`before`（加载更早消息）与完整文本模式；响应携带 `sourceKind`（`native` / `desktop_host`）与空态原因 `emptyReason` |
 | `POST /api/sessions/kimi/archive` | 归档本机 Kimi Code 会话到 `sessions/.kcd-archive/` |
 | `POST /api/sessions/kimi/unarchive` | 从归档目录恢复 Kimi Code 会话并补写索引 |
 | `POST /api/sessions/kimi/delete` | 永久删除指定 Kimi Code 会话（必须携带 `confirm: true`） |
@@ -71,7 +71,7 @@ TokenPulse 本地 HTTP 服务由 `crates/dm-server`（Axum）提供，默认监�
 | --- | --- |
 | `GET /api/quota` | 获取本机及对端（RemoteNode 实时与同步缓存）的 Kimi / Codex / Antigravity 官方额度窗口快照、设备列表、等效容量估算及自定义测算来源配置（支持 `tool`、`device`、`deviceScope`） |
 | `POST /api/quota/refresh` | 强制刷新本机及已配对 RemoteNode 对端的官方额度窗口 |
-| `GET /api/quota/consumption` | 查询指定时间窗与模型族的额度消耗明细。`device` 支持逗号分隔的用量设备 ID，省略或 `all` 表示全部可见设备。跨多次重置的累计百分比可超过 100% |
+| `GET /api/quota/consumption` | 查询指定时间窗与模型族的额度消耗明细（含 `inRangeSampleCount`、`hasOfflineGap`、`crossedReset` 与会员等级 `planType`）。`device` 支持逗号分隔的用量设备 ID，省略或 `all` 表示全部可见设备。跨多次重置的累计百分比可超过 100% |
 | `GET /api/quota/samples` | 获取历史额度百分比采样点（默认本机，支持 `device=local`、`all`、对端名或逗号分隔设备 ID、`hours`、`changesOnly=1` 及分页） |
 | `GET /api/quota/capacity/history` | 分页获取历史等效容量测算批次 |
 | `POST /api/quota/capacity/calibration` | 手动校准控制：`action = "start" \| "end" \| "cancel"` |

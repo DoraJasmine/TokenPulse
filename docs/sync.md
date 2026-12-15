@@ -38,7 +38,7 @@ TokenPulse 提供两条互补、缓存完全隔离的多设备协同通道：
 - 摘要经校验并按确定性内容哈希去重（`Summary::content_hash()` 仅哈希确定性 HMAC 槽位键而不哈希每次随机化的 AES-GCM 密文，避免未变更摘要每 15 秒重复重写磁盘），持久化至 `~/.tokenpulse/remote-cache/remote-peers-v7.json`（与目录同步缓存 `peers-v7.json` 相互隔离、查询时按时间自动合并去重），移除设备时自动清理；远端扩展、默认会话列表与远端额度快照同步持久化至 `~/.tokenpulse/extensions-cache.json`、`remote-sessions-cache.json` 与 `peer-quotas-cache.json`，重启后毫秒级秒开并后台预热刷新。
 - 对端只读端点严格限定为 `GET` 白名单，采用 `X-Dora-Session-Token` 恒定时间 HMAC 校验，本地代理禁用了 HTTP 重定向（`Policy::none()`）并强制体积上限，且始终剥离对端宿主机 `sourcePath`：
   - `/api/remote/health`（返回 `{ ok, mode, version }`）
-  - `/api/remote/summary`（用量摘要、近 7 天逐笔请求明细、AES-256-GCM 加密工作区路径与额度样本）
+  - `/api/remote/summary`（用量摘要、近 7 天逐笔请求明细、AES-256-GCM 加密工作区路径，以及保留 `planType`、`captureSource`、`identityKind` 与 `bucket:3p-*` 窗口的额度快照/样本）
   - `/api/remote/sessions`、`/api/remote/sessions/preview`
   - `/api/remote/extensions`（支持 `?refresh=1` 强制重扫）
   - `/api/remote/quota`、`/api/remote/quota/samples`

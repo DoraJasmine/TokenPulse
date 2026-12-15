@@ -86,7 +86,7 @@ When a Kimi Code request omits its reasoning effort, the log uses the agent’s 
 <img src="assets/screenshot-insights.png" alt="TokenPulse Insights and 90-Day Heatmap" width="100%" />
 
 ### 2. Multi-Device Live Quotas & Capacity Estimation
-Monitor local and remote official quota windows in one place. Unconfigured providers collapse into compact cards, and the trend/estimation drawer stays collapsed by default so configuration and custom estimation source pickers remain immediately visible.
+Monitor local and remote official quota windows in a balanced account grid with per-window freshness isolation, collapsible zero-usage secondary buckets, a dedicated full-width Reset Timeline, and comparable linear consumption bars in Overview and Insights. Unconfigured providers collapse into compact cards, and the trend/estimation drawer stays collapsed by default so configuration and custom estimation source pickers remain immediately visible.
 
 <img src="assets/screenshot-quota.png" alt="TokenPulse Live Quota and Estimation" width="100%" />
 
@@ -96,7 +96,7 @@ Connect Linux and WSL machines right from **Settings → Multi-Device & Remote**
 <img src="assets/screenshot-sync.png" alt="TokenPulse Multi-Device SSH Tunnel and Remote Upgrade" width="100%" />
 
 ### 4. Cross-Device Sessions Hub
-Search and filter sessions across local and paired read-only devices, inspect sanitized transcripts in a full-width reader, and copy native resume commands (`claude --resume`, `codex resume`, etc.) in one click.
+Search and filter sessions across local and paired read-only devices with Antigravity mirror deduplication, threaded Codex subagent folding, and read-only local desktop host metadata/transcript fallback, inspect sanitized transcripts in a full-width reader, and copy native resume commands (`claude --resume`, `codex resume`, etc.) in one click.
 
 <img src="assets/screenshot-sessions.png" alt="TokenPulse Sessions Hub" width="100%" />
 

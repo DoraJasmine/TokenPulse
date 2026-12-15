@@ -86,7 +86,7 @@ Kimi Code 请求未标明思考等级时，日志会按请求发生时对应 age
 <img src="assets/screenshot-insights.png" alt="TokenPulse 深度洞察与热力图" width="100%" />
 
 ### 2. 多设备官方额度观测与等效容量测算
-聚合本机与远程节点的实时官方额度卡片，未配置凭据的工具自动收敛为紧凑提示卡片；变化趋势曲线与容量测算面板默认折叠，让下方的「额度配置」与自定义测算来源（按设备 + 工具粒度自由勾选）触手可及。
+聚合本机与远程节点的实时官方额度卡片（自动均衡网格、按窗口独立新鲜度判定与零占用二级窗口折叠），配合独立全宽「即将重置」横向时间线，并在总览与洞察页同步提供可比线性额度消耗视图；变化趋势曲线与容量测算面板默认折叠，让下方的「额度配置」与自定义测算来源（按设备 + 工具粒度自由勾选）触手可及。
 
 <img src="assets/screenshot-quota.png" alt="TokenPulse 官方额度观测与测算" width="100%" />
 
@@ -96,7 +96,7 @@ Kimi Code 请求未标明思考等级时，日志会按请求发生时对应 age
 <img src="assets/screenshot-sync.png" alt="TokenPulse 多设备直连、SSH 隧道与远端服务升级" width="100%" />
 
 ### 4. 跨设备统一会话中心
-按设备、工具、归档状态与关键字统一检索所有 AI 编程会话，进入全宽详情页脱敏浏览完整对话，并支持一键复制原生续聊命令（如 `claude --resume`、`codex resume`）。
+按设备、工具、归档状态与关键字统一检索所有 AI 编程会话，支持 Antigravity 镜像会话去重、Codex 子代理父子层级折叠与本机桌面宿主只读元数据/正文回退预览，进入全宽详情页脱敏浏览完整对话，并支持一键复制原生续聊命令（如 `claude --resume`、`codex resume`）。
 
 <img src="assets/screenshot-sessions.png" alt="TokenPulse 跨设备会话中心" width="100%" />
 
