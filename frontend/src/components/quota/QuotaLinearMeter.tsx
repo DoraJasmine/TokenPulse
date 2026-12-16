@@ -8,7 +8,7 @@ interface QuotaRemainingBarProps {
   ariaLabel: string;
 }
 
-/** Refined 5px linear meter showing remaining capacity with optional expected-pace tick. */
+/** Refined 4px linear meter showing remaining capacity with optional expected-pace tick. */
 export function QuotaRemainingBar({
   usedPercent,
   expired = false,
@@ -22,7 +22,7 @@ export function QuotaRemainingBar({
         role="progressbar"
         aria-label={ariaLabel}
         aria-valuetext="已过重置，待切回刷新"
-        className="flex h-[5px] w-full items-center"
+        className="flex h-1 w-full items-center"
       >
         <div
           aria-hidden="true"
@@ -52,7 +52,7 @@ export function QuotaRemainingBar({
 
   return (
     <div
-      className="tp-well-sub relative h-[5px] w-full rounded-full shadow-[inset_0_0_0_1px_hsl(var(--border)/0.35)]"
+      className="tp-well-sub relative h-1 w-full rounded-[2px] shadow-[inset_0_0_0_0.5px_hsl(var(--border)/0.45)]"
       role="progressbar"
       aria-label={ariaLabel}
       aria-valuenow={Math.round(remaining)}
@@ -60,14 +60,14 @@ export function QuotaRemainingBar({
       aria-valuemax={100}
     >
       <div
-        className={`h-full rounded-full transition-[width] duration-300 ${fillTone}`}
+        className={`h-full rounded-[2px] transition-[width] duration-300 ${fillTone}`}
         style={{ width: `${remaining}%` }}
       />
       {showPace ? (
         <span
           aria-hidden="true"
           title={`按时间均匀消耗，此刻应剩余 ${paceLeft.toFixed(1)}%`}
-          className="pointer-events-none absolute -bottom-[2.5px] -top-[2.5px] -ml-px w-0.5 rounded-[1px] bg-foreground/60"
+          className="pointer-events-none absolute -bottom-[2px] -top-[2px] -ml-[0.75px] w-[1.5px] rounded-[1px] bg-foreground/45"
           style={{ left: `${paceLeft}%` }}
         />
       ) : null}

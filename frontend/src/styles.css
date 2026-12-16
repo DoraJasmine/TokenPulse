@@ -18,6 +18,7 @@
   .t-body    { @apply text-xs leading-[1.45] text-foreground/85; }
   .t-label   { @apply text-xs font-medium text-foreground; }
   .t-strong  { @apply text-sm font-semibold text-foreground; }
+  .t-metric  { font-size: 15px; line-height: 20px; font-weight: 600; letter-spacing: -0.01em; }
   .t-display  { @apply text-[24px] leading-[1.15] font-semibold tracking-[-0.02em] text-foreground num; }
   /* 骨架屏：两种主题下都要看得见，所以用前景色低透明度而不是 secondary */
   .skeleton  { @apply animate-pulse rounded-md bg-muted-foreground/15; }
@@ -185,6 +186,9 @@
     --heat-focus-4: 18 94% 60%;
     --heat-focus-ring: 215 13% 95%;
     --glow-a: 11%;
+    --chip-device: 220 13% 17.5%;
+    --chip-device-fg: 217 10% 74%;
+    --chip-device-ring: 220 11% 25%;
 
     /* 工具 / 图表 / Token 类型色（lib/palette.js 通过 var() 读取；两套主题各自满足 3:1 图形对比度） */
     --tool-kimi-code: #00a0e9;
@@ -296,6 +300,9 @@
     --heat-focus-4: 17 86% 52%;
     --heat-focus-ring: 220 14% 12%;
     --glow-a: 7%;
+    --chip-device: 220 16% 95%;
+    --chip-device-fg: 220 9% 36%;
+    --chip-device-ring: 220 13% 87%;
 
     /* 亮色下压暗这几色，才能在白卡与柔灰底上达到 3:1 图形对比度 */
     --tool-kimi-code: #0095da;
@@ -695,24 +702,102 @@
   color: hsl(var(--muted-foreground));
 }
 
-/* Quota account card subtle tool-color glow, tinted icon tile, and adaptive 2-col windows */
+/* Neutral 4px rounded-rect device chip (distinct from full-pill colored PlanTierBadge) */
+.tp-device-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  background-color: hsl(var(--chip-device));
+  color: hsl(var(--chip-device-fg));
+  box-shadow: inset 0 0 0 0.5px hsl(var(--chip-device-ring));
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.tp-device-chip[data-local="true"] {
+  color: hsl(var(--foreground) / 0.86);
+}
+.tp-device-chip[data-offline="true"] {
+  opacity: 0.72;
+}
+
+/* Unit-based quota account grid: 2 / 4 / 6 / 8 units across strictly disjoint container widths */
+.tp-accounts-grid {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-flow: row dense;
+  align-items: start;
+  gap: 16px;
+}
+.tp-accounts-grid[data-single-card="true"] {
+  max-width: 760px;
+}
+.tp-accounts-grid > [data-units] {
+  grid-column: span 2;
+}
+@container accounts (600px <= width < 1180px) {
+  .tp-accounts-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .tp-accounts-grid > [data-units="2"] {
+    grid-column: span 2;
+  }
+  .tp-accounts-grid > [data-units="4"] {
+    grid-column: span 4;
+  }
+}
+@container accounts (1180px <= width < 1760px) {
+  .tp-accounts-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .tp-accounts-grid > [data-units="2"] {
+    grid-column: span 2;
+  }
+  .tp-accounts-grid > [data-units="4"] {
+    grid-column: span 4;
+  }
+}
+@container accounts (width >= 1760px) {
+  .tp-accounts-grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+  .tp-accounts-grid > [data-units="2"] {
+    grid-column: span 2;
+  }
+  .tp-accounts-grid > [data-units="4"] {
+    grid-column: span 4;
+  }
+}
+
+/* Quota account card subtle tool-color glow, tinted icon tile, and equal-height window rows */
 .tp-quota-card {
+  position: relative;
   container: acard / inline-size;
+}
+.tp-quota-card:has(.tp-quota-card-trigger:focus-visible) {
+  box-shadow: 0 0 0 2px hsl(var(--primary) / 0.45);
 }
 .tp-quota-card-glow {
   background-image: radial-gradient(
-    150% 96px at 0 0,
+    150% 90px at 0 0,
     color-mix(in srgb, var(--tc) var(--glow-a), transparent),
-    transparent 72%
+    transparent 70%
   );
 }
 .tp-quota-card-historical {
   background-image: none;
 }
 .tp-quota-icon-tile {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
   display: grid;
   place-items: center;
   flex: none;
@@ -724,20 +809,21 @@
   box-shadow: inset 0 0 0 1px hsl(var(--border) / 0.65);
 }
 .t-quota-value {
-  font-size: 18px;
-  line-height: 22px;
+  font-size: 15px;
+  line-height: 20px;
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.01em;
 }
-.tp-quota-grouped .t-quota-value {
-  font-size: 17px;
-  line-height: 21px;
-  letter-spacing: -0.015em;
+.t-quota-unit {
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  color: hsl(var(--foreground) / 0.6);
 }
 .tp-quota-windows {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  row-gap: 14px;
+  row-gap: 12px;
 }
 .tp-quota-windows[data-single="true"] {
   grid-template-columns: minmax(0, 1fr);
@@ -758,19 +844,13 @@
   padding: 0;
   border-left: 0;
 }
-@container qwin (max-width: 155px) {
-  .tp-quota-used-label {
-    display: none;
-  }
-}
 @container acard (max-width: 360px) {
-  .t-quota-value,
-  .tp-quota-grouped .t-quota-value {
-    font-size: 16px;
-    line-height: 20px;
+  .t-quota-value {
+    font-size: 14px;
+    line-height: 18px;
   }
   .tp-quota-window {
-    padding: 0 12px;
+    padding: 0 10px;
   }
   .tp-quota-window:nth-child(odd) {
     padding-left: 0;
@@ -788,50 +868,45 @@
     border-left: 0 !important;
   }
   .tp-quota-window + .tp-quota-window {
-    padding-top: 14px !important;
+    padding-top: 12px !important;
     border-top: 1px solid hsl(var(--border) / 0.5);
   }
 }
 
-/* Antigravity 4-window grouped model matrix: 3 mutually exclusive container width tiers */
-@container acard (width >= 576px) {
+/* Antigravity 4-window grouped model matrix: single horizontal 4-col row >= 640px for equal height */
+@container acard (width >= 640px) {
   .tp-quota-grouped {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     align-items: start;
   }
   .tp-qg-corner,
-  .tp-qg-col-head {
+  .tp-qg-col-head,
+  .tp-qg-name {
     display: none;
   }
   .tp-qg-row {
-    min-width: 0;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: 14px;
-    row-gap: 8px;
-  }
-  .tp-qg-row:first-of-type {
-    padding-right: 16px;
-  }
-  .tp-qg-row-sep {
-    padding-left: 16px;
-    border-left: 1px solid hsl(var(--border) / 0.5);
-  }
-  .tp-qg-name {
-    grid-column: 1 / -1;
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 16px;
-    color: hsl(var(--muted-foreground));
+    display: contents;
   }
   .tp-qg-cell,
   .tp-qg-cell-r {
     container: qwin / inline-size;
     min-width: 0;
+    padding: 0 12px;
+    border-left: 1px solid hsl(var(--border) / 0.5);
+  }
+  .tp-qg-row:first-of-type > .tp-qg-cell:first-of-type {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .tp-qg-row:last-of-type > .tp-qg-cell-r {
+    padding-right: 0;
+  }
+  .tp-qg-short-label {
+    display: none;
   }
 }
-@container acard (360px < width < 576px) {
+@container acard (360px < width < 640px) {
   .tp-quota-grouped {
     display: grid;
     grid-template-columns: 52px minmax(0, 1fr) minmax(0, 1fr);
@@ -850,15 +925,18 @@
   .tp-qg-name {
     font-size: 12px;
     font-weight: 600;
-    line-height: 24px;
+    line-height: 20px;
     color: hsl(var(--muted-foreground));
   }
   .tp-qg-row-sep > .tp-qg-name,
   .tp-qg-row-sep > .tp-qg-cell {
-    padding-top: 12px;
+    padding-top: 10px;
     border-top: 1px solid hsl(var(--border) / 0.5);
   }
   .tp-qg-cell .tp-qg-period {
+    display: none;
+  }
+  .tp-qg-full-label {
     display: none;
   }
   .tp-qg-cell {
@@ -870,10 +948,11 @@
   .tp-quota-grouped {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
   }
   .tp-qg-corner,
-  .tp-qg-col-head {
+  .tp-qg-col-head,
+  .tp-qg-full-label {
     display: none;
   }
   .tp-qg-row {

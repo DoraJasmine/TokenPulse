@@ -91,7 +91,7 @@ export function PlanTierBadge({
     return (
       <span
         title={`当前账户会员等级：${label}`}
-        className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-tight ${toneClass}`}
+        className={`inline-flex h-4 shrink-0 items-center rounded-full border px-1.5 text-[10px] font-semibold leading-[14px] tracking-tight ${toneClass}`}
       >
         <span className="[@container_acard_(max-width:360px)]:hidden">{label}</span>
         <span className="hidden [@container_acard_(max-width:360px)]:inline">{shortLabel}</span>
@@ -102,7 +102,7 @@ export function PlanTierBadge({
   return (
     <span
       title={`当前账户会员等级：${label}`}
-      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-tight ${
+      className={`inline-flex h-4 items-center rounded-full border px-1.5 text-[10px] font-semibold leading-[14px] tracking-tight ${
         compact ? "min-w-0 max-w-full truncate" : "shrink-0"
       } ${toneClass}`}
     >

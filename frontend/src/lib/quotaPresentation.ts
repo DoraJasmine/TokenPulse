@@ -512,6 +512,73 @@ export function unavailableUrgencyRank(code: UnavailableReason): number {
 }
 
 /**
+ * Unit-based account grid capacity by `accounts` container width (strictly disjoint tiers):
+ * - `< 600px`: 2 units (single column)
+ * - `600px <= width < 1180px`: 4 units (2 standard cards OR 1 four-window card)
+ * - `1180px <= width < 1760px`: 6 units (3 standard cards OR 1 four-window + 1 standard)
+ * - `>= 1760px`: 8 units (4 standard cards OR 2 four-window cards)
+ */
+export function quotaGridUnitsForWidth(width: number): 2 | 4 | 6 | 8 {
+  if (!Number.isFinite(width) || width < 600) return 2;
+  if (width < 1180) return 4;
+  if (width < 1760) return 6;
+  return 8;
+}
+
+export interface PlannedQuotaGrid<T> {
+  items: { card: T; span: 2 | 4 }[];
+  fillerSpan: number;
+}
+
+/**
+ * Pure greedy row-packing planner for unit-based quota cards (2 units = standard 1-2 window card,
+ * 4 units = Antigravity 4-window grouped card). Packs rows cleanly without ragged empty holes
+ * and returns trailing `fillerSpan` (>= 2) when a sibling `.tp-well` filler tile can balance the last row.
+ */
+export function planQuotaGrid<T>(
+  cards: readonly T[],
+  unitsPerRow: 2 | 4 | 6 | 8,
+  getUnits: (card: T) => 2 | 4,
+): PlannedQuotaGrid<T> {
+  if (cards.length === 0) return { items: [], fillerSpan: 0 };
+  if (unitsPerRow <= 2) {
+    return {
+      items: cards.map((card) => ({ card, span: 2 })),
+      fillerSpan: 0,
+    };
+  }
+
+  const remaining = cards.map((card) => ({
+    card,
+    span: Math.min(unitsPerRow, getUnits(card)) as 2 | 4,
+  }));
+  const items: { card: T; span: 2 | 4 }[] = [];
+  let usedInRow = 0;
+
+  while (remaining.length > 0) {
+    const space = unitsPerRow - usedInRow;
+    const fitIdx = remaining.findIndex((entry) => entry.span <= space);
+    if (fitIdx === -1) {
+      // Start a fresh row when the next cards need more space than remains.
+      usedInRow = 0;
+      continue;
+    }
+    const [picked] = remaining.splice(fitIdx, 1);
+    items.push(picked!);
+    usedInRow += picked!.span;
+    if (usedInRow >= unitsPerRow) {
+      usedInRow = 0;
+    }
+  }
+
+  const singleRowTotal = items.reduce((sum, item) => sum + item.span, 0);
+  const trailingSpace = usedInRow > 0 && usedInRow < unitsPerRow ? unitsPerRow - usedInRow : 0;
+  // Don't append a filler tile when there's only 1 card total (capped at max-w-[760px]).
+  const fillerSpan = items.length > 1 && singleRowTotal > unitsPerRow - 2 ? trailingSpace : 0;
+  return { items, fillerSpan };
+}
+
+/**
  * Account grid sized solely by its own `accounts` container width, keeping 2/3/4 cards
  * in comfortable 2-column rhythm across 600px..1560px instead of squashing 3 cards into 1x3.
  */

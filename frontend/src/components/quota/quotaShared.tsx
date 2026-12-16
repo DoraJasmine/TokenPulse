@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "../Button";
+import { HoverCard } from "../HoverCard";
+import { IconMonitor, IconServer, IconTerminal } from "../Icons";
 import { registerHiddenCachePruner } from "../../lib/api";
 import { fmtFullTime } from "../../lib/format";
 import { quotaError, quotaWindowLabel, type ProviderQuota, type QuotaSnapshot, type QuotaSample } from "../../lib/quota";
@@ -140,24 +142,108 @@ export function QuotaLoadError({ message, retry }: { message: string; retry?: ()
   );
 }
 
-export function DeviceBadge({ provider }: { provider: ProviderQuota }) {
-  const isRemote = provider.device && provider.device !== "local";
-  const label = provider.deviceLabel || (isRemote ? provider.device : "本机");
-  const isLive = provider.source === "remote-node";
+function DeviceChipIcon({ label }: { label: string }) {
+  const lower = label.trim().toLowerCase();
+  if (label === "本机" || lower === "local") {
+    return <IconMonitor size={10} className="shrink-0 opacity-75" />;
+  }
+  if (lower.includes("wsl") || lower.includes("ubuntu") || lower.includes("arch") || lower.includes("debian")) {
+    return <IconTerminal size={10} className="shrink-0 opacity-75" />;
+  }
+  return <IconServer size={10} className="shrink-0 opacity-75" />;
+}
+
+export function DeviceChip({ label, offline = false }: { label: string; offline?: boolean }) {
+  const isLocal = label === "本机" || label.trim().toLowerCase() === "local";
+  const text = isLocal ? "本机" : label;
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-        isRemote
-          ? isLive
-            ? "bg-primary/12 text-primary"
-            : "bg-secondary text-muted-foreground"
-          : "bg-secondary/80 text-muted-foreground"
-      }`}
+      className="tp-device-chip"
+      data-local={isLocal ? "true" : undefined}
+      data-offline={offline ? "true" : undefined}
+      title={text}
     >
-      {label}
-      {isRemote ? (isLive ? " · 实时" : " · 同步") : ""}
+      <DeviceChipIcon label={text} />
+      <span className="max-w-[96px] truncate">{text}</span>
     </span>
   );
+}
+
+export function DeviceChipList({
+  devices,
+  sourceLabel,
+  fetchedLabel,
+  historical = false,
+}: {
+  devices: readonly string[];
+  sourceLabel?: string | null;
+  fetchedLabel?: string | null;
+  historical?: boolean;
+}) {
+  const visible = devices.slice(0, 2);
+  const overflow = devices.length - visible.length;
+
+  const trigger = (
+    <span
+      tabIndex={0}
+      className="inline-flex min-w-0 cursor-default items-center gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+    >
+      {visible.map((dev, idx) => (
+        <span
+          key={dev}
+          className={idx === 1 ? "inline-flex [@container_acard_(max-width:340px)]:hidden" : "inline-flex"}
+        >
+          <DeviceChip label={dev} offline={historical} />
+        </span>
+      ))}
+      {overflow > 0 ? (
+        <span className="tp-device-chip num">+{overflow}</span>
+      ) : devices.length === 2 ? (
+        <span className="tp-device-chip num hidden [@container_acard_(max-width:340px)]:inline-flex">+1</span>
+      ) : null}
+    </span>
+  );
+
+  return (
+    <HoverCard
+      className="relative z-[1] inline-flex min-w-0"
+      widthClassName="w-[260px] max-w-[90vw]"
+      trigger={trigger}
+      content={
+        <div className="num space-y-1.5 text-[11px]">
+          <p className="leading-relaxed text-foreground">
+            {devices.length > 1
+              ? `同一官方账号在 ${devices.length} 台设备登录，共享此额度池。`
+              : historical
+                ? "历史切换账号的本机离线快照。"
+                : "当前账号在此设备采集。"}
+          </p>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-border/50 pt-1.5">
+            <dt className="text-muted-foreground">设备</dt>
+            <dd className="break-words text-right text-foreground">{devices.join(" / ")}</dd>
+            {sourceLabel ? (
+              <>
+                <dt className="text-muted-foreground">来源</dt>
+                <dd className="text-right text-foreground">{sourceLabel}</dd>
+              </>
+            ) : null}
+            {fetchedLabel ? (
+              <>
+                <dt className="text-muted-foreground">上次采集</dt>
+                <dd className="text-right text-foreground">{fetchedLabel}</dd>
+              </>
+            ) : null}
+          </dl>
+        </div>
+      }
+    />
+  );
+}
+
+export function DeviceBadge({ provider }: { provider: ProviderQuota }) {
+  const isRemote = provider.device && provider.device !== "local";
+  const label = provider.deviceLabel || (isRemote ? provider.device : "本机") || "本机";
+  return <DeviceChip label={label} />;
 }
 
 export function quotaDetailWindows(snapshot: QuotaSnapshot, provider: ProviderQuota) {

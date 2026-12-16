@@ -8,7 +8,9 @@ import {
   isSameQuotaResetWindow,
   normalizeDeviceLabels,
   partitionProviderWindows,
+  planQuotaGrid,
   quotaCardGridClass,
+  quotaGridUnitsForWidth,
   quotaPrimaryLayout,
   resolveQuotaLevel,
   resolveUnavailableStatus,
@@ -239,6 +241,33 @@ test("quotaPrimaryLayout decouples reset sidebar and eliminates col-span stretch
   );
   assert.equal(split4.gridEntries.length, 4);
   assert.equal(split4.fullWidthEntry, null);
+
+  assert.equal(quotaGridUnitsForWidth(390), 2);
+  assert.equal(quotaGridUnitsForWidth(820), 4);
+  assert.equal(quotaGridUnitsForWidth(1280), 6);
+  assert.equal(quotaGridUnitsForWidth(1800), 8);
+
+  const fourCards = [
+    { id: "codex", units: 2 as const },
+    { id: "kimi", units: 2 as const },
+    { id: "ultra", units: 4 as const },
+    { id: "pro", units: 2 as const },
+  ];
+  // 1440px (4 units/row): [codex, kimi], [ultra], [pro + filler 2]
+  const plan4 = planQuotaGrid(fourCards, 4, (c) => c.units);
+  assert.deepEqual(
+    plan4.items.map((x) => `${x.card.id}:${x.span}`),
+    ["codex:2", "kimi:2", "ultra:4", "pro:2"],
+  );
+  assert.equal(plan4.fillerSpan, 2);
+
+  // 1920px (6 units/row): [codex, kimi, pro], [ultra + filler 2]
+  const plan6 = planQuotaGrid(fourCards, 6, (c) => c.units);
+  assert.deepEqual(
+    plan6.items.map((x) => `${x.card.id}:${x.span}`),
+    ["codex:2", "kimi:2", "pro:2", "ultra:4"],
+  );
+  assert.equal(plan6.fillerSpan, 2);
 });
 
 test("groupProviderWindows groups Antigravity Gemini+Claude windows cleanly without inventing missing slots", () => {
