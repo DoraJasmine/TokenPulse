@@ -1,0 +1,176 @@
+import { useEffect, useState } from "react";
+import { Button } from "../Button";
+import { registerHiddenCachePruner } from "../../lib/api";
+import { fmtFullTime } from "../../lib/format";
+import { quotaError, quotaWindowLabel, type ProviderQuota, type QuotaSnapshot, type QuotaSample } from "../../lib/quota";
+import type { Currency } from "../../types";
+
+export type MoneyDisplay = { currency: Currency; fxRate: number };
+export type DetailRequest = {
+  provider: string;
+  accountKey: string;
+  window: string;
+  device: string;
+  revision: string;
+};
+
+export const RECORD_PAGE = 20;
+export const DETAIL_CELL = "whitespace-nowrap px-3 py-2 text-left";
+
+export const TREND_RANGES = [
+  { value: "6", label: "6 小时" },
+  { value: "24", label: "24 小时" },
+  { value: "168", label: "7 天" },
+  { value: "720", label: "30 天" },
+] as const;
+
+export const METRIC_MODES = [
+  { value: "remaining", label: "剩余比例" },
+  { value: "used", label: "已用比例" },
+] as const;
+
+export const LOG_MODES = [
+  { value: "changes", label: "仅看变化点" },
+  { value: "all", label: "全部采样" },
+] as const;
+
+export const quotaSamplesCache = new Map<string, { samples: QuotaSample[]; fetchedAt: number }>();
+
+let quotaSamplesPrunerMounted = 0;
+
+export function trackQuotaSamplesMount() {
+  quotaSamplesPrunerMounted += 1;
+  return () => {
+    quotaSamplesPrunerMounted = Math.max(0, quotaSamplesPrunerMounted - 1);
+  };
+}
+
+registerHiddenCachePruner(
+  () => quotaSamplesPrunerMounted > 0,
+  () => {
+    quotaSamplesCache.clear();
+  },
+  true,
+);
+
+export function rememberQuotaEntry<T>(cache: Map<string, T>, key: string, value: T, limit: number) {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > limit) cache.delete(cache.keys().next().value!);
+}
+
+export function useQuotaRequest<T>(
+  load: (signal: AbortSignal) => Promise<T>,
+  fallback: string,
+  revision?: string,
+  cacheKey = "",
+  initialData?: T | null,
+) {
+  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<{
+    cacheKey: string;
+    load: typeof load;
+    revision?: string;
+    attempt: number;
+    data: T | null;
+    error: string | null;
+  } | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    load(controller.signal).then(
+      (data) => {
+        if (!controller.signal.aborted) setState({ cacheKey, load, revision, attempt, data, error: null });
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) {
+          setState((previous) => ({
+            cacheKey,
+            load,
+            revision,
+            attempt,
+            data: previous?.cacheKey === cacheKey ? previous.data : null,
+            error: quotaError(error, fallback),
+          }));
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [attempt, cacheKey, fallback, load, revision]);
+  const fetching =
+    state?.cacheKey !== cacheKey || state.load !== load || state.revision !== revision || state.attempt !== attempt;
+  const resolvedData = (state?.cacheKey === cacheKey ? state.data : null) ?? initialData ?? null;
+  return {
+    data: resolvedData,
+    error: fetching ? null : state.error,
+    loading: fetching && resolvedData === null,
+    refreshing: fetching,
+    retry: () => setAttempt((value) => value + 1),
+  };
+}
+
+export function dateLabel(iso: string | null) {
+  const time = iso ? Date.parse(iso) : NaN;
+  return Number.isFinite(time) ? fmtFullTime(time) : "—";
+}
+
+export function durationLabel(startIso: string, endIso: string): string {
+  const s = Date.parse(startIso);
+  const e = Date.parse(endIso);
+  if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) return "—";
+  const mins = Math.round((e - s) / 60_000);
+  if (mins < 60) return `${mins} 分钟`;
+  const h = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${h} 小时 ${rem} 分` : `${h} 小时`;
+}
+
+export function QuotaLoadError({ message, retry }: { message: string; retry?: () => void }) {
+  return (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+    >
+      <span>{message}</span>
+      {retry && (
+        <Button variant="surface" size="sm" onClick={retry}>
+          重试
+        </Button>
+      )}
+    </div>
+  );
+}
+
+export function DeviceBadge({ provider }: { provider: ProviderQuota }) {
+  const isRemote = provider.device && provider.device !== "local";
+  const label = provider.deviceLabel || (isRemote ? provider.device : "本机");
+  const isLive = provider.source === "remote-node";
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+        isRemote
+          ? isLive
+            ? "bg-primary/12 text-primary"
+            : "bg-secondary text-muted-foreground"
+          : "bg-secondary/80 text-muted-foreground"
+      }`}
+    >
+      {label}
+      {isRemote ? (isLive ? " · 实时" : " · 同步") : ""}
+    </span>
+  );
+}
+
+export function quotaDetailWindows(snapshot: QuotaSnapshot, provider: ProviderQuota) {
+  const windows = new Map(
+    provider.windows.map((window) => [window.kind, quotaWindowLabel(window.kind, window.label)]),
+  );
+  for (const target of snapshot.capacity[provider.accountKey]?.targets ?? []) {
+    if (!windows.has(target.window)) windows.set(target.window, quotaWindowLabel(target.window));
+  }
+  for (const session of snapshot.activeCalibrations) {
+    if (session.accountKey === provider.accountKey && !windows.has(session.window)) {
+      windows.set(session.window, quotaWindowLabel(session.window));
+    }
+  }
+  return Array.from(windows, ([value, label]) => ({ value, label }));
+}
