@@ -14,10 +14,21 @@ export function AboutPanel({
   deviceCount?: number;
   readOnly: boolean;
 }) {
-  const [verCopied, setVerCopied] = useState(false);
-  const [dirCopied, setDirCopied] = useState(false);
+  const [copyFeedback, setCopyFeedback] = useState<{ target: "version" | "dir"; ok: boolean } | null>(null);
+  const verCopied = copyFeedback?.target === "version" && copyFeedback.ok;
+  const dirCopied = copyFeedback?.target === "dir" && copyFeedback.ok;
 
   const version = getDesktopVersion();
+
+  const copy = async (target: "version" | "dir", text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyFeedback({ target, ok: true });
+    } catch {
+      setCopyFeedback({ target, ok: false });
+    }
+    window.setTimeout(() => setCopyFeedback(null), 2500);
+  };
 
   const copyVersionInfo = () => {
     const lines = [
@@ -25,24 +36,7 @@ export function AboutPanel({
       `数据目录: ${dataDir || "~/.tokenpulse"}`,
       `仓库: ${REPO_URL}`,
     ];
-    navigator.clipboard
-      ?.writeText(lines.join("\n"))
-      .then(() => {
-        setVerCopied(true);
-        window.setTimeout(() => setVerCopied(false), 1800);
-      })
-      .catch(() => {});
-  };
-
-  const copyDataDir = () => {
-    if (!dataDir) return;
-    navigator.clipboard
-      ?.writeText(dataDir)
-      .then(() => {
-        setDirCopied(true);
-        window.setTimeout(() => setDirCopied(false), 1600);
-      })
-      .catch(() => {});
+    void copy("version", lines.join("\n"));
   };
 
   return (
@@ -62,7 +56,7 @@ export function AboutPanel({
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-bold tracking-tight text-foreground">TokenPulse</h2>
-                <span className="rounded-full bg-primary/12 px-2 py-0.5 font-mono text-xs font-semibold text-primary">
+                <span className="num rounded-full bg-primary/12 px-2 py-0.5 font-mono text-xs font-semibold text-primary">
                   v{version}
                 </span>
               </div>
@@ -73,6 +67,10 @@ export function AboutPanel({
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <span aria-live="polite" className="text-xs text-destructive">
+              {copyFeedback?.target === "version" && !copyFeedback.ok ? "复制失败，请手动复制版本信息" : null}
+              {verCopied && <span className="sr-only">已复制版本信息</span>}
+            </span>
             <Button variant="surface" size="lg" onClick={copyVersionInfo}>
               {verCopied ? <IconCheck size={13} className="text-success" /> : null}
               <span>{verCopied ? "已复制" : "复制版本信息"}</span>
@@ -134,7 +132,7 @@ export function AboutPanel({
         <dl className="divide-y divide-border/50 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 py-3">
             <dt className="text-muted-foreground">当前版本</dt>
-            <dd className="font-mono font-medium text-foreground">v{version}</dd>
+            <dd className="num font-mono font-medium text-foreground">v{version}</dd>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 py-3">
             <dt className="text-muted-foreground">数据目录</dt>
@@ -143,9 +141,15 @@ export function AboutPanel({
                 {dataDir || "~/.tokenpulse"}
               </span>
               {dataDir ? (
-                <Button variant="surface" size="sm" onClick={copyDataDir}>
-                  {dirCopied ? "已复制" : "复制"}
-                </Button>
+                <>
+                  <span aria-live="polite" className="text-xs text-destructive">
+                    {copyFeedback?.target === "dir" && !copyFeedback.ok ? "复制失败，请手动复制路径" : null}
+                    {dirCopied && <span className="sr-only">已复制数据目录</span>}
+                  </span>
+                  <Button variant="surface" size="sm" onClick={() => void copy("dir", dataDir)}>
+                    {dirCopied ? "已复制" : "复制"}
+                  </Button>
+                </>
               ) : null}
             </dd>
           </div>

@@ -928,6 +928,12 @@ export function RemoteNodePanel({
     enqueueRemoteUpgrades(autoUpgradable);
   };
 
+  const rejectSshField = (field: string, message: string) => {
+    setFormError(message);
+    setShowSshAdvanced(true);
+    requestAnimationFrame(() => document.getElementById(field)?.focus());
+  };
+
   const handleStartProvision = async () => {
     setFormError(null);
     setKeySetupFeedback(null);
@@ -942,16 +948,18 @@ export function RemoteNodePanel({
       return;
     }
     if (!Number.isInteger(parsedSshPort) || parsedSshPort < 1 || parsedSshPort > 65535) {
-      setFormError("SSH 端口必须为 1 ~ 65535 的整数。");
-      return;
+      return rejectSshField("remote-ssh-port", "SSH 端口必须为 1 ~ 65535 的整数。");
     }
     if (!Number.isInteger(parsedRemotePort) || parsedRemotePort < 1 || parsedRemotePort > 65535) {
-      setFormError("远端只读节点端口必须为 1 ~ 65535 的整数。");
-      return;
+      return rejectSshField("remote-node-port", "远端只读节点端口必须为 1 ~ 65535 的整数。");
     }
     if (!Number.isInteger(parsedWebPort) || parsedWebPort < 1 || parsedWebPort > 65535) {
-      setFormError("远端 Web 端口必须为 1 ~ 65535 的整数。");
-      return;
+      return rejectSshField("remote-web-port", "远端 Web 端口必须为 1 ~ 65535 的整数。");
+    }
+    const directUrl = sshDirectUrl.trim();
+    if (sshNetworkMode === "direct" && directUrl &&
+        (!/^https?:\/\/[^\s/\\?#]/i.test(directUrl) || !URL.canParse(directUrl))) {
+      return rejectSshField("remote-direct-url", "请填写有效的直连 URL（http:// 或 https://）。");
     }
     if (sshAuthType === "password" && !sshPassword.trim()) {
       setFormError("已选择临时密码登录，请输入 SSH 密码（仅本次使用，不会保存）。");
@@ -978,7 +986,7 @@ export function RemoteNodePanel({
         mode: sshNetworkMode,
         remotePort: parsedRemotePort,
         webPort: parsedWebPort,
-        directUrl: sshNetworkMode === "direct" ? sshDirectUrl.trim() : "",
+        directUrl: sshNetworkMode === "direct" ? directUrl : "",
         localPackagePath: sshLocalPkg.trim(),
         forceReinstall: sshForceReinstall,
       });
@@ -1008,8 +1016,7 @@ export function RemoteNodePanel({
       return;
     }
     if (!Number.isInteger(parsedSshPort) || parsedSshPort < 1 || parsedSshPort > 65535) {
-      setFormError("SSH 端口必须为 1 ~ 65535 的整数。");
-      return;
+      return rejectSshField("remote-ssh-port", "SSH 端口必须为 1 ~ 65535 的整数。");
     }
     if (mode === "password" && !sshPassword.trim()) {
       setFormError("请输入 SSH 密码（仅本次配置免密密钥使用，绝不保存）。");
@@ -1295,6 +1302,7 @@ export function RemoteNodePanel({
     const parsedPort = Number(portInput);
     if (nextShare && (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535)) {
       setNotice({ kind: "error", text: "监听端口必须为 0 ~ 65535 的整数（建议 3849）" });
+      document.getElementById("remote-listen-port")?.focus();
       return;
     }
     const effectiveHost =
@@ -1369,7 +1377,7 @@ export function RemoteNodePanel({
     }
   };
 
-  const handleCopyPairCode = () => {
+  const handleCopyPairCode = async () => {
     if (!revealedToken) return;
     const baseUrl = advertiseUrl.trim() || status?.listenUrl || `http://127.0.0.1:${portInput || "3849"}`;
     const label = (deviceName ?? "").trim() || "tokenpulse-node";
@@ -1379,23 +1387,21 @@ export function RemoteNodePanel({
       token: revealedToken,
     });
     const encoded = `tokenpulse-pair:${encodeBase64Utf8(payload)}`;
-    navigator.clipboard
-      ?.writeText(encoded)
-      .then(() => {
-        setTokenCopied("pair");
-        window.setTimeout(() => setTokenCopied(null), 2000);
-        setNotice({
-          kind: "ok",
-          text: `已复制配对码（设备名：${label}），可直接粘贴到另一台设备的「粘贴配对码」框中`,
-        });
-      })
-      .catch(() => {
-        setNotice({ kind: "error", text: "复制失败，请手动选中复制" });
+    try {
+      await navigator.clipboard.writeText(encoded);
+      setTokenCopied("pair");
+      window.setTimeout(() => setTokenCopied(null), 2000);
+      setNotice({
+        kind: "ok",
+        text: `已复制配对码（设备名：${label}），可直接粘贴到另一台设备的「粘贴配对码」框中`,
       });
+    } catch {
+      setNotice({ kind: "error", text: "配对码复制失败，请检查剪贴板权限" });
+    }
   };
 
   const inputClass =
-    "h-9 w-full rounded-md border border-border/80 bg-background px-3 text-xs text-foreground outline-none transition-colors focus:border-primary disabled:opacity-50";
+    "num h-9 w-full rounded-md border border-border/80 bg-input px-3 text-xs text-foreground transition-colors focus:border-primary focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-50";
 
   const peers = status?.peers ?? [];
   const localVersion = status?.localVersion ?? "";
@@ -1462,7 +1468,7 @@ export function RemoteNodePanel({
               : "border-success/40 bg-success/10 text-success"
           }`}
         >
-          <span>{notice.text}</span>
+          <span className="num">{notice.text}</span>
           <button
             type="button"
             aria-label="关闭提示"
@@ -1531,7 +1537,7 @@ export function RemoteNodePanel({
 
         {/* Version mismatch banner when local app is newer than connected remote peers */}
         {!readOnly && outdatedPeers.length > 0 && !isDeploying && !isUpgrading ? (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-xs">
+          <div className="num mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-3 text-xs">
             <div className="space-y-0.5">
               <div className="font-medium text-warning">
                 检测到 {outdatedPeers.length} 台远程设备服务版本低于本机
@@ -1561,7 +1567,7 @@ export function RemoteNodePanel({
 
         {/* Compact batch upgrade status bar */}
         {isUpgrading && upgradeBatchTotal > 1 ? (
-          <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-primary/35 bg-primary/8 px-4 py-2.5 text-xs">
+          <div aria-live="polite" className="num mt-4 flex items-center justify-between gap-3 border-t border-border/60 pt-3 text-xs">
             <div className="flex items-center gap-2 font-medium text-primary">
               <IconRefresh size={13} className="icon-spin" />
               <span>
@@ -1577,8 +1583,8 @@ export function RemoteNodePanel({
 
         {/* Guided Add / Edit Form */}
         {composerOpen && !readOnly ? (
-          <div className="mt-4 rounded-lg border border-primary/35 bg-secondary/20 p-4">
-            <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-3">
+          <div className="mt-4 divide-y divide-border/60 border-t border-border/60 pt-4">
+            <div className="flex items-center justify-between gap-2 pb-3">
               <div>
                 <h3 className="text-sm font-semibold text-foreground">
                   {editingDevice ? `编辑远程设备 · ${editingDevice}` : "添加远程设备"}
@@ -1602,7 +1608,7 @@ export function RemoteNodePanel({
 
             {/* Mode Switcher (only when adding) */}
             {!editingDevice ? (
-              <div className="mt-3 inline-flex flex-wrap rounded-md border border-border/80 bg-background p-0.5">
+              <div className="flex flex-wrap gap-1 py-3">
                 {(
                   [
                     { id: "ssh", label: "SSH 一键部署（推荐）" },
@@ -1612,6 +1618,7 @@ export function RemoteNodePanel({
                 ).map((tab) => (
                   <button
                     key={tab.id}
+aria-pressed={composerMode === tab.id}
                     type="button"
                     disabled={isDeploying}
                     onClick={() => {
@@ -1633,19 +1640,19 @@ export function RemoteNodePanel({
 
             {/* Tab 1: SSH One-Click Provisioning */}
             {composerMode === "ssh" && !editingDevice ? (
-              <div className="mt-3.5 space-y-4">
-                <div className="rounded-md border border-border/70 bg-background/70 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                <div className="divide-y divide-border/50 [&>*]:py-3">
+                  <div className="text-[11px] leading-relaxed text-muted-foreground">
                   本机下载/缓存 Linux 服务端后经 SSH 管道直传并免 <code className="font-mono">sudo</code> 解压到远端{" "}
                   <code className="font-mono">~/.local/bin/tokenpulse</code>，自动生成随机令牌、启动后台服务并完成配对——<strong>远端服务器无需能访问 GitHub</strong>。
                 </div>
 
                 {sshConfigHosts.length > 0 || sshConfigLoading ? (
-                  <div className="space-y-1.5 rounded-md border border-border/70 bg-background/60 p-3">
+                  <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-medium text-foreground">
                         从本机 SSH 配置快速填充{" "}
-                        <span className="font-normal text-muted-foreground">
-                          （{sshConfigPath ? "~/.ssh/config" : "本机配置"} · 共 {sshConfigHosts.length} 个主机）
+                        <span className="num font-normal text-muted-foreground">
+  （{sshConfigPath ? "~/.ssh/config" : "本机配置"} · 共 {sshConfigHosts.length} 个主机）
                         </span>
                       </span>
                       <button
@@ -1719,6 +1726,8 @@ export function RemoteNodePanel({
                     </span>
                     <input
                       type="text"
+spellCheck={false}
+autoComplete="off"
                       disabled={busy || isDeploying}
                       value={sshHost}
                       onChange={(e) => {
@@ -1733,6 +1742,8 @@ export function RemoteNodePanel({
                     <span className="text-xs font-medium text-foreground">SSH 用户名</span>
                     <input
                       type="text"
+spellCheck={false}
+autoComplete="off"
                       disabled={busy || isDeploying}
                       value={sshUser}
                       onChange={(e) => setSshUser(e.target.value)}
@@ -1744,9 +1755,12 @@ export function RemoteNodePanel({
                     <span className="text-xs font-medium text-foreground">SSH 端口</span>
                     <input
                       type="number"
+spellCheck={false}
+autoComplete="off"
                       min={1}
                       max={65535}
                       disabled={busy || isDeploying}
+id="remote-ssh-port"
                       value={sshPort}
                       onChange={(e) => setSshPort(e.target.value)}
                       className={`${inputClass} font-mono`}
@@ -1759,6 +1773,8 @@ export function RemoteNodePanel({
                     <span className="text-xs font-medium text-foreground">设备显示名称</span>
                     <input
                       type="text"
+spellCheck={false}
+autoComplete="off"
                       disabled={busy || isDeploying}
                       value={sshDevice}
                       onChange={(e) => setSshDevice(e.target.value)}
@@ -1773,6 +1789,7 @@ export function RemoteNodePanel({
                       <button
                         type="button"
                         disabled={busy || isDeploying}
+                        aria-pressed={sshAuthType === "key"}
                         onClick={() => {
                           if (sshAuthType !== "key") clearComposerSecrets();
                           setSshAuthType("key");
@@ -1788,6 +1805,7 @@ export function RemoteNodePanel({
                       <button
                         type="button"
                         disabled={busy || isDeploying || keySetupBusy}
+                        aria-pressed={sshAuthType === "password"}
                         onClick={() => {
                           if (sshAuthType !== "password") clearComposerSecrets();
                           setSshAuthType("password");
@@ -1807,11 +1825,7 @@ export function RemoteNodePanel({
                 {keySetupFeedback ? (
                   <div
                     role={keySetupFeedback.kind === "error" ? "alert" : "status"}
-                    className={`rounded-md border px-3 py-2 text-[11px] ${
-                      keySetupFeedback.kind === "ok"
-                        ? "border-success/40 bg-success/10 text-success"
-                        : "border-destructive/40 bg-destructive/10 text-destructive"
-                    }`}
+                    className={`text-[11px] ${keySetupFeedback.kind === "ok" ? "text-success" : "text-destructive"}`}
                   >
                     {keySetupFeedback.text}
                   </div>
@@ -1835,7 +1849,10 @@ export function RemoteNodePanel({
                       </div>
                       <input
                         type="text"
+spellCheck={false}
+autoComplete="off"
                         disabled={busy || isDeploying || keySetupBusy}
+aria-label="SSH 私钥文件路径"
                         value={sshIdentityFile}
                         onChange={(e) => setSshIdentityFile(e.target.value)}
                         placeholder="例如：C:\Users\你\.ssh\id_ed25519（留空自动查找默认私钥）"
@@ -1847,7 +1864,7 @@ export function RemoteNodePanel({
                         </p>
                       ) : null}
                     </div>
-                    <div className="space-y-2 rounded-md border border-border/70 bg-background/60 p-3">
+                    <div className="space-y-2">
                       <div className="flex flex-col gap-1.5">
                         <span className="text-xs font-medium text-foreground">
                           私钥口令（Passphrase）{" "}
@@ -1856,9 +1873,11 @@ export function RemoteNodePanel({
                         <div className="flex flex-wrap items-center gap-2">
                           <input
                             ref={sshKeyPassphraseInputRef}
+aria-label="SSH 私钥口令"
                             type={showSshKeyPassphrase ? "text" : "password"}
                             disabled={busy || isDeploying || keySetupBusy}
-                            autoComplete="new-password"
+                            autoComplete="off"
+spellCheck={false}
                             value={sshKeyPassphrase}
                             onChange={(e) => {
                               setSshKeyPassphrase(e.target.value);
@@ -1902,7 +1921,7 @@ export function RemoteNodePanel({
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-2.5 rounded-md border border-border/75 bg-background/70 p-3">
+                  <div className="space-y-2.5">
                     <div className="flex flex-col gap-1.5">
                       <span className="text-xs font-medium text-foreground">
                         SSH 临时密码 <span className="text-destructive">*</span>
@@ -1910,9 +1929,11 @@ export function RemoteNodePanel({
                       <div className="flex flex-wrap items-center gap-2">
                         <input
                           ref={sshPasswordInputRef}
+aria-label="SSH 临时密码"
                           type={showSshPassword ? "text" : "password"}
                           disabled={busy || isDeploying || keySetupBusy}
-                          autoComplete="new-password"
+                          autoComplete="off"
+spellCheck={false}
                           value={sshPassword}
                           onChange={(e) => {
                             setSshPassword(e.target.value);
@@ -1955,16 +1976,13 @@ export function RemoteNodePanel({
                 {/* Network mode selection */}
                 <div className="space-y-1.5">
                   <span className="block text-xs font-medium text-foreground">连接网络模式</span>
-                  <div className="grid gap-2.5 sm:grid-cols-2">
+                  <div className="grid divide-y divide-border/50 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
                     <button
                       type="button"
                       disabled={busy || isDeploying}
+                      aria-pressed={sshNetworkMode === "direct"}
                       onClick={() => setSshNetworkMode("direct")}
-                      className={`rounded-lg border p-3 text-left transition-colors ${
-                        sshNetworkMode === "direct"
-                          ? "border-primary bg-primary/10"
-                          : "border-border/80 bg-background hover:bg-secondary/40"
-                      }`}
+                      className="py-2 text-left focus-visible:ring-2 focus-visible:ring-primary/40 sm:pr-3"
                     >
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-foreground">直连模式（默认）</span>
@@ -1975,18 +1993,15 @@ export function RemoteNodePanel({
                         ) : null}
                       </div>
                       <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                        适合局域网、Tailscale 或已放行端口的服务器。远端监听 <code className="font-mono">0.0.0.0:{sshRemotePort || "3849"}</code>，本机直连。
+                        适合局域网、Tailscale 或已放行端口的服务器。远端监听 <code className="num font-mono">0.0.0.0:{sshRemotePort || "3849"}</code>，本机直连。
                       </p>
                     </button>
                     <button
                       type="button"
                       disabled={busy || isDeploying}
+                      aria-pressed={sshNetworkMode === "tunnel"}
                       onClick={() => setSshNetworkMode("tunnel")}
-                      className={`rounded-lg border p-3 text-left transition-colors ${
-                        sshNetworkMode === "tunnel"
-                          ? "border-primary bg-primary/10"
-                          : "border-border/80 bg-background hover:bg-secondary/40"
-                      }`}
+                      className="py-2 text-left focus-visible:ring-2 focus-visible:ring-primary/40 sm:pl-3"
                     >
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-foreground">内置 SSH 隧道</span>
@@ -2018,14 +2033,17 @@ export function RemoteNodePanel({
                     <span>高级选项（端口、自定义直连地址、离线本地包、强制重装）</span>
                   </button>
                   {showSshAdvanced ? (
-                    <div className="mt-2.5 grid gap-3 rounded-md border border-border/70 bg-background/60 p-3 sm:grid-cols-2">
+                    <div className="mt-2.5 grid gap-3 sm:grid-cols-2">
                       <label className="flex flex-col gap-1">
                         <span className="text-[11px] text-muted-foreground">远端只读节点端口</span>
                         <input
                           type="number"
+spellCheck={false}
+autoComplete="off"
                           min={1}
                           max={65535}
                           disabled={busy || isDeploying}
+id="remote-node-port"
                           value={sshRemotePort}
                           onChange={(e) => setSshRemotePort(e.target.value)}
                           className={`${inputClass} font-mono`}
@@ -2035,9 +2053,12 @@ export function RemoteNodePanel({
                         <span className="text-[11px] text-muted-foreground">远端 Web 服务端口</span>
                         <input
                           type="number"
+spellCheck={false}
+autoComplete="off"
                           min={1}
                           max={65535}
                           disabled={busy || isDeploying}
+id="remote-web-port"
                           value={sshWebPort}
                           onChange={(e) => setSshWebPort(e.target.value)}
                           className={`${inputClass} font-mono`}
@@ -2050,7 +2071,10 @@ export function RemoteNodePanel({
                           </span>
                           <input
                             type="text"
+spellCheck={false}
+autoComplete="off"
                             disabled={busy || isDeploying}
+id="remote-direct-url"
                             value={sshDirectUrl}
                             onChange={(e) => setSshDirectUrl(e.target.value)}
                             placeholder="例如：http://100.x.y.z:3849 或 http://127.0.0.1:3849"
@@ -2064,6 +2088,8 @@ export function RemoteNodePanel({
                         </span>
                         <input
                           type="text"
+spellCheck={false}
+autoComplete="off"
                           disabled={busy || isDeploying}
                           value={sshLocalPkg}
                           onChange={(e) => setSshLocalPkg(e.target.value)}
@@ -2088,7 +2114,7 @@ export function RemoteNodePanel({
 
                 {/* Live 5-Step Progress Card */}
                 {provisionJob ? (
-                  <div className="space-y-3 rounded-lg border border-border bg-card p-3.5">
+                  <div className="space-y-3" aria-live="polite">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-foreground">
                         部署进度 · {provisionJob.device}（{provisionJob.mode === "tunnel" ? "内置 SSH 隧道" : "直连模式"}）
@@ -2114,7 +2140,7 @@ export function RemoteNodePanel({
                       {provisionJob.steps.map((step, idx) => (
                         <li key={step.id} className="flex items-start gap-2.5 text-xs">
                           <span
-                            className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${
+                            className={`num mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${
                               step.status === "done"
                                 ? "bg-success/15 text-success"
                                 : step.status === "running"
@@ -2178,12 +2204,12 @@ export function RemoteNodePanel({
                           type="button"
                           aria-expanded={showProvisionLogs}
                           onClick={() => setShowProvisionLogs((v) => !v)}
-                          className="text-[11px] text-muted-foreground underline hover:text-foreground"
+                          className="num text-[11px] text-muted-foreground underline hover:text-foreground"
                         >
                           {showProvisionLogs ? "收起诊断日志" : `查看诊断日志（${provisionJob.logs.length} 条）`}
                         </button>
                         {showProvisionLogs ? (
-                          <pre className="mt-2 max-h-36 overflow-auto rounded bg-background p-2 font-mono text-[10px] text-muted-foreground">
+                          <pre className="num mt-2 max-h-36 overflow-auto font-mono text-[10px] text-muted-foreground">
                             {provisionJob.logs.join("\n")}
                           </pre>
                         ) : null}
@@ -2198,37 +2224,41 @@ export function RemoteNodePanel({
             {composerMode === "pair" && !editingDevice ? (
               <div className="mt-3 space-y-3">
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-foreground">配对码</label>
+                  <label htmlFor="remote-pair-code" className="block text-xs font-medium text-foreground">配对码</label>
                   <textarea
+                    id="remote-pair-code"
+                    spellCheck={false}
+                    autoComplete="off"
                     rows={3}
                     disabled={busy}
                     value={pairCodeInput}
                     onChange={(e) => handlePairCodeChange(e.target.value)}
-                    placeholder="在此粘贴从远程设备复制的配对码（tokenpulse-pair:... 或 dora-pair:...）"
-                    className="w-full rounded-md border border-border/80 bg-background p-2.5 font-mono text-[11px] text-foreground outline-none focus:border-primary disabled:opacity-50"
+                    placeholder="在此粘贴从远程设备复制的配对码（tokenpulse-pair:… 或 dora-pair:…）"
+className="w-full rounded-md border border-border/80 bg-input p-2.5 font-mono text-[11px] text-foreground focus:border-primary focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-50"
                   />
                   <p className="text-[11px] text-muted-foreground">
                     适合远程机器已安装 TokenPulse 的场景：在远端「共享本机给其他设备」中复制配对码后粘贴到此即可。
                   </p>
                 </div>
 
-                {pairParseError ? (
-                  <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive">
-                    {pairParseError}
-                  </div>
-                ) : null}
-
-                {pairParsed ? (
-                  <div className="space-y-3 rounded-md border border-success/40 bg-success/10 p-3">
+                <div aria-live="polite">
+                  {pairParseError && <p className="text-[11px] text-destructive">{pairParseError}</p>}
+                  {pairParsed && (
                     <div className="flex items-center gap-1.5 text-xs font-medium text-success">
                       <IconCheck size={13} />
                       <span>配对码解析成功，可核对或微调名称与地址后直接添加</span>
                     </div>
+                  )}
+                </div>
+                {pairParsed ? (
+                  <div className="space-y-3 border-t border-border/50 pt-3">
                     <div className="grid gap-3 sm:grid-cols-2">
                       <label className="flex flex-col gap-1">
                         <span className="text-[11px] font-medium text-foreground">设备名称</span>
                         <input
                           type="text"
+spellCheck={false}
+autoComplete="off"
                           disabled={busy}
                           value={peerDevice}
                           onChange={(e) => setPeerDevice(e.target.value)}
@@ -2239,6 +2269,8 @@ export function RemoteNodePanel({
                         <span className="text-[11px] font-medium text-foreground">远程节点地址</span>
                         <input
                           type="text"
+spellCheck={false}
+autoComplete="off"
                           disabled={busy}
                           value={peerUrl}
                           onChange={(e) => setPeerUrl(e.target.value)}
@@ -2264,6 +2296,8 @@ export function RemoteNodePanel({
                     </span>
                     <input
                       type="text"
+spellCheck={false}
+autoComplete="off"
                       disabled={busy || Boolean(editingDevice)}
                       value={peerDevice}
                       onChange={(e) => {
@@ -2286,6 +2320,8 @@ export function RemoteNodePanel({
                     </span>
                     <input
                       type="text"
+spellCheck={false}
+autoComplete="off"
                       disabled={busy || peerUrl.startsWith("ssh-tunnel://")}
                       value={peerUrl}
                       onChange={(e) => {
@@ -2348,7 +2384,9 @@ export function RemoteNodePanel({
                     <input
                       type={showPeerToken ? "text" : "password"}
                       disabled={busy}
-                      autoComplete="new-password"
+                      autoComplete="off"
+spellCheck={false}
+aria-label="远程节点访问令牌（Token）"
                       value={peerToken}
                       onChange={(e) => {
                         setPeerToken(e.target.value);
@@ -2374,7 +2412,7 @@ export function RemoteNodePanel({
             ) : null}
 
             {formError ? (
-              <div role="alert" className="mt-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              <div role="alert" className="mt-3 pt-2 text-xs text-destructive">
                 {formError}
               </div>
             ) : null}
@@ -2533,13 +2571,13 @@ export function RemoteNodePanel({
                           </span>
                         )}
                         {isPeerEnabled && p.updateAvailable ? (
-                          <span className="rounded bg-warning/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-warning">
+                          <span className="num rounded bg-warning/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-warning">
                             {p.remoteVersion
                               ? `v${p.remoteVersion}${localVersion ? ` → v${localVersion}` : " 可更新"}`
                               : `旧版${localVersion ? ` → v${localVersion}` : " 需更新"}`}
                           </span>
                         ) : p.remoteVersion ? (
-                          <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
+                          <span className="num rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
                             v{p.remoteVersion}
                           </span>
                         ) : null}
@@ -2579,7 +2617,7 @@ export function RemoteNodePanel({
                       </div>
                       <div
                         title={endpointText}
-                        className="mt-1 truncate font-mono text-[11px] text-muted-foreground"
+                        className="num mt-1 truncate font-mono text-[11px] text-muted-foreground"
                       >
                         {endpointText}
                       </div>
@@ -2647,7 +2685,7 @@ export function RemoteNodePanel({
                         ) : (
                           <IconDownload size={11} />
                         )}
-                        <span>
+                        <span className="num">
                           {isThisUpgrading && inlineUpgradeJob?.running
                             ? "正在更新…"
                             : isThisQueued
@@ -2739,16 +2777,8 @@ export function RemoteNodePanel({
 
                   {/* Inline per-device upgrade progress (modern updater UX; never reopens Add-Device form) */}
                   {isThisUpgrading && inlineUpgradeJob && upgradeSummary ? (
-                    <div
-                      className={`mt-3 rounded-md border px-3 py-2.5 text-xs ${
-                        inlineUpgradeJob.ok === false
-                          ? "border-destructive/40 bg-destructive/8"
-                          : inlineUpgradeJob.ok
-                            ? "border-success/40 bg-success/8"
-                            : "border-primary/30 bg-background/85"
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="num mt-3 border-t border-border/50 pt-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2" aria-live="polite">
                         <div className="flex min-w-0 items-center gap-2">
                           {inlineUpgradeJob.running ? (
                             <IconRefresh size={12} className="icon-spin shrink-0 text-primary" />
@@ -2816,9 +2846,17 @@ export function RemoteNodePanel({
                       </div>
 
                       {/* Slim progress bar */}
-                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                      <div
+                      role="progressbar"
+                      aria-label={`${p.device} 远程服务更新进度`}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={upgradeSummary.percent}
+                      aria-valuetext={`${upgradeSummary.percent}% · ${upgradeSummary.phaseLabel}`}
+                      className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--well-sub)]"
+                    >
                         <div
-                          className={`h-full rounded-full transition-all duration-300 ${
+                          className={`h-full rounded-full transition-[width] duration-300 ${
                             inlineUpgradeJob.ok === false
                               ? "bg-destructive"
                               : inlineUpgradeJob.ok
@@ -2830,7 +2868,7 @@ export function RemoteNodePanel({
                       </div>
 
                       {showUpgradeLogs && inlineUpgradeJob.logs.length > 0 ? (
-                        <pre className="mt-2 max-h-36 overflow-auto rounded border border-border/60 bg-background/90 p-2 font-mono text-[10px] leading-relaxed text-muted-foreground">
+                        <pre className="mt-2 max-h-36 overflow-auto font-mono text-[10px] leading-relaxed text-muted-foreground">
                           {inlineUpgradeJob.logs.join("\n")}
                         </pre>
                       ) : null}
@@ -2841,7 +2879,7 @@ export function RemoteNodePanel({
             })}
           </div>
         ) : !composerOpen ? (
-          <div className="mt-4 rounded-lg border border-dashed border-border/80 bg-secondary/20 px-5 py-6 text-center">
+          <div className="mt-4 border-t border-border/60 py-6 text-center">
             <div className="text-xs font-medium text-foreground">暂未添加远程设备</div>
             <p className="mx-auto mt-1 max-w-md text-[11px] leading-relaxed text-muted-foreground">
               直接填写 SSH 连接信息即可自动在远程 Linux 主机免 sudo 安装并启动服务；也支持通过配对码或手动地址连接已安装设备。
@@ -2934,7 +2972,7 @@ export function RemoteNodePanel({
         </div>
 
         {status?.error ? (
-          <div role="alert" className="mt-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <div role="alert" className="mt-3 pt-2 text-xs text-destructive">
             本机共享服务异常：{formatRemoteError(status.error)}
           </div>
         ) : null}
@@ -2953,6 +2991,7 @@ export function RemoteNodePanel({
                 ).map((opt) => (
                   <button
                     key={opt.id}
+aria-pressed={listenMode === opt.id}
                     type="button"
                     disabled={readOnly || busy}
                     onClick={() => {
@@ -2977,6 +3016,8 @@ export function RemoteNodePanel({
                   <span className="text-[11px] font-medium text-muted-foreground">监听地址</span>
                   <input
                     type="text"
+spellCheck={false}
+autoComplete="off"
                     disabled={readOnly || busy}
                     value={bindHost}
                     onChange={(e) => setBindHost(e.target.value)}
@@ -2989,9 +3030,12 @@ export function RemoteNodePanel({
                 <span className="text-[11px] font-medium text-muted-foreground">监听端口（推荐 3849）</span>
                 <input
                   type="number"
+spellCheck={false}
+autoComplete="off"
                   min={0}
                   max={65535}
                   disabled={readOnly || busy}
+id="remote-listen-port"
                   value={portInput}
                   onChange={(e) => setPortInput(e.target.value)}
                   className={`${inputClass} font-mono`}
@@ -3003,6 +3047,8 @@ export function RemoteNodePanel({
                 </span>
                 <input
                   type="text"
+spellCheck={false}
+autoComplete="off"
                   disabled={readOnly || busy}
                   value={advertiseUrl}
                   onChange={(e) => setAdvertiseUrl(e.target.value)}
@@ -3032,12 +3078,12 @@ export function RemoteNodePanel({
             </div>
 
             {revealedToken ? (
-              <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3.5">
-                <div className="text-xs font-medium text-foreground">
+              <div className="space-y-2 border-t border-border/60 pt-3">
+                <div aria-live="polite" className="text-xs font-medium text-warning">
                   ③ 配对凭证已生成（仅本次显示，刷新页面后隐藏）
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <code className="min-w-0 flex-1 break-all rounded bg-background/85 px-2.5 py-1.5 font-mono text-[11px] text-foreground">
+                  <code className="min-w-0 flex-1 break-all font-mono text-[11px] text-foreground">
                     {revealedToken}
                   </code>
                   <button
@@ -3049,16 +3095,14 @@ export function RemoteNodePanel({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      navigator.clipboard
-                        ?.writeText(revealedToken)
-                        .then(() => {
-                          setTokenCopied("token");
-                          window.setTimeout(() => setTokenCopied(null), 1800);
-                        })
-                        .catch(() => {
-                          setNotice({ kind: "error", text: "复制令牌失败，请手动选中复制" });
-                        });
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(revealedToken);
+                        setTokenCopied("token");
+                        window.setTimeout(() => setTokenCopied(null), 1800);
+                      } catch {
+                        setNotice({ kind: "error", text: "复制令牌失败，请手动选中复制" });
+                      }
                     }}
                     className="h-8 shrink-0 rounded-md border border-border bg-card px-2.5 text-xs text-foreground hover:bg-secondary"
                   >
@@ -3078,7 +3122,7 @@ export function RemoteNodePanel({
               </p>
             ) : null}
 
-            <div className="rounded-md bg-secondary/35 px-3 py-2 text-[11px] text-muted-foreground">
+            <div className="border-t border-border/60 pt-3 text-[11px] text-muted-foreground">
               安全保障：独立监听端口、常量时间令牌校验、严格只读 GET 白名单（仅开放会话预览、实时额度与脱敏扩展清单，无任何远程写接口）。
             </div>
           </div>

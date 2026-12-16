@@ -90,6 +90,15 @@ function toEditable(row: CustomPrice): EditablePriceRow {
   };
 }
 
+const rateFields = ["input", "output", "cacheHit", "cacheWrite", "cacheWriteLong"] as const;
+const rateLabels = {
+  input: "输入",
+  output: "输出",
+  cacheHit: "缓存读",
+  cacheWrite: "缓存写",
+  cacheWriteLong: "长缓存",
+};
+
 function parseOptionalRate(raw: string): { ok: true; value: number | null } | { ok: false } {
   const trimmed = raw.trim();
   if (!trimmed) return { ok: true, value: null };
@@ -144,7 +153,8 @@ export function SettingsPage({
 
   const [fxRateInput, setFxRateInput] = useState("6.67");
   const [scanIntervalInput, setScanIntervalInput] = useState("300");
-  const [dataDirCopied, setDataDirCopied] = useState(false);
+  const [copyFeedback, setCopyFeedback] = useState("");
+  const [invalidField, setInvalidField] = useState<string | null>(null);
   const [includeWsl, setIncludeWsl] = useState(false);
   const [skipSyncedDistros, setSkipSyncedDistros] = useState(true);
   const [selectedDistros, setSelectedDistros] = useState<string[]>([]);
@@ -483,12 +493,25 @@ export function SettingsPage({
     }
   };
 
+  function fieldProps(id: string) {
+    return {
+      id,
+      invalid: invalidField === id,
+      onInput: invalidField === id ? () => setInvalidField(null) : undefined,
+    };
+  }
+
+  function rejectField(id: string, text: string) {
+    setInvalidField(id);
+    setSaveFeedback({ kind: "err", text });
+    document.getElementById(id)?.focus();
+  }
+
   const handleSaveGeneral = async () => {
     if (locked || saving) return;
     const scanSec = Math.round(Number(scanIntervalInput));
     if (!Number.isFinite(scanSec) || scanSec < 15 || scanSec > 3600) {
-      setSaveFeedback({ kind: "err", text: "兜底全量巡检间隔需在 15 ~ 3600 秒之间" });
-      return;
+      return rejectField("dm-scan-interval", "兜底全量巡检间隔需在 15 ~ 3600 秒之间");
     }
     setSaving(true);
     setSaveFeedback(null);
@@ -511,53 +534,33 @@ export function SettingsPage({
     if (locked || saving) return;
     const fx = Number(fxRateInput);
     if (!Number.isFinite(fx) || fx <= 0 || fx > 1000) {
-      setSaveFeedback({ kind: "err", text: "汇率必须为 0 ~ 1000 之间的有效数字" });
-      return;
+      return rejectField("dm-fx-rate", "汇率必须为 0 ~ 1000 之间的有效数字");
     }
     const cleaned: CustomPrice[] = [];
     const seenModels = new Set<string>();
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i]!;
       const model = row.model.trim();
-      const hasRateInput =
-        row.input.trim() ||
-        row.output.trim() ||
-        row.cacheHit.trim() ||
-        row.cacheWrite.trim() ||
-        row.cacheWriteLong.trim();
+      const hasRateInput = rateFields.some((field) => row[field].trim());
       if (!model) {
         if (hasRateInput) {
-          setSaveFeedback({ kind: "err", text: `第 ${i + 1} 行已填写单价，请补充模型名 / 规则 ID` });
-          return;
+          return rejectField(`${row.rowId}-model`, `第 ${i + 1} 行已填写单价，请补充模型名 / 规则 ID`);
         }
         continue;
       }
       if (seenModels.has(model)) {
-        setSaveFeedback({ kind: "err", text: `自定义价格中存在重复的模型 ID：${model}` });
-        return;
+        return rejectField(`${row.rowId}-model`, `自定义价格中存在重复的模型 ID：${model}`);
       }
       seenModels.add(model);
-      const input = parseOptionalRate(row.input);
-      const output = parseOptionalRate(row.output);
-      const cacheHit = parseOptionalRate(row.cacheHit);
-      const cacheWrite = parseOptionalRate(row.cacheWrite);
-      const cacheWriteLong = parseOptionalRate(row.cacheWriteLong);
-      if (!input.ok || !output.ok || !cacheHit.ok || !cacheWrite.ok || !cacheWriteLong.ok) {
-        setSaveFeedback({
-          kind: "err",
-          text: `模型「${model}」包含非法单价，请输入大于等于 0 的数字或留空`,
-        });
-        return;
+      const price: CustomPrice = { model, currency: row.currency };
+      for (const field of rateFields) {
+        const rate = parseOptionalRate(row[field]);
+        if (!rate.ok) {
+          return rejectField(`${row.rowId}-${field}`, `模型「${model}」的${rateLabels[field]}单价无效，请输入大于等于 0 的数字或留空`);
+        }
+        price[field] = rate.value;
       }
-      cleaned.push({
-        model,
-        currency: row.currency,
-        input: input.value,
-        output: output.value,
-        cacheHit: cacheHit.value,
-        cacheWrite: cacheWrite.value,
-        cacheWriteLong: cacheWriteLong.value,
-      });
+      cleaned.push(price);
     }
     setSaving(true);
     setSaveFeedback(null);
@@ -654,7 +657,7 @@ export function SettingsPage({
                 : "border border-destructive/40 bg-destructive/15 text-destructive"
             }`}
           >
-            <span>{saveFeedback.text}</span>
+            <span className="num">{saveFeedback.text}</span>
             <button
               type="button"
               aria-label="关闭提示"
@@ -712,7 +715,7 @@ export function SettingsPage({
                 <div className="flex shrink-0 items-center gap-2">
                   <Input
                     inputSize="lg"
-                    id="dm-scan-interval"
+                    {...fieldProps("dm-scan-interval")}
                     type="number"
                     step="15"
                     min="15"
@@ -728,7 +731,7 @@ export function SettingsPage({
                     onClick={() => void handleSaveGeneral()}
                   >
                     <IconCheck size={13} />
-                    <span>{saving ? "保存中..." : "保存"}</span>
+                    <span>{saving ? "保存中…" : "保存"}</span>
                   </Button>
                 </div>
               </div>
@@ -742,19 +745,22 @@ export function SettingsPage({
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {settings?.dataDir ? (
+                  <>
+                    <span aria-live="polite" className="text-xs text-muted-foreground">{copyFeedback}</span>
                     <Button
-                      onClick={() => {
-                        navigator.clipboard
-                          ?.writeText(settings.dataDir)
-                          .then(() => {
-                            setDataDirCopied(true);
-                            window.setTimeout(() => setDataDirCopied(false), 1800);
-                          })
-                          .catch(() => {});
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(settings.dataDir);
+                          setCopyFeedback("已复制路径");
+                        } catch {
+                          setCopyFeedback("复制失败，请手动复制路径");
+                        }
+                        window.setTimeout(() => setCopyFeedback(""), 2500);
                       }}
                     >
-                      {dataDirCopied ? "已复制路径" : "复制路径"}
+                      复制路径
                     </Button>
+                  </>
                   ) : null}
                   <span className="rounded-md bg-secondary px-2.5 py-1 text-[11px] text-muted-foreground">
                     SQLite 账本与本地配置
@@ -781,7 +787,7 @@ export function SettingsPage({
                 onClick={() => void handleSavePricing()}
               >
                 <IconCheck size={14} />
-                <span>{saving ? "保存中..." : "保存定价"}</span>
+                <span>{saving ? "保存中…" : "保存定价"}</span>
               </Button>
             </div>
 
@@ -797,7 +803,7 @@ export function SettingsPage({
                 </div>
                 <Input
                   inputSize="lg"
-                  id="dm-fx-rate"
+                  {...fieldProps("dm-fx-rate")}
                   type="number"
                   step="0.01"
                   min="0.01"
@@ -856,6 +862,10 @@ export function SettingsPage({
                                 mono
                                 type="text"
                                 disabled={locked}
+                              {...fieldProps(`${row.rowId}-model`)}
+                              aria-label={`自定义价格第 ${idx + 1} 行 模型名 / 规则 ID`}
+                              spellCheck={false}
+                              autoComplete="off"
                                 value={row.model}
                                 placeholder="如 claude-sonnet-4-5"
                                 onChange={(e) => updateRow(idx, { model: e.target.value })}
@@ -864,7 +874,7 @@ export function SettingsPage({
                             </td>
                             <td className="py-1.5 px-1.5">
                               <SingleSelect
-                                ariaLabel="币种"
+                                ariaLabel={`自定义价格第 ${idx + 1} 行 币种`}
                                 disabled={locked}
                                 value={row.currency}
                                 onChange={(next) =>
@@ -879,9 +889,7 @@ export function SettingsPage({
                                 ]}
                               />
                             </td>
-                            {(
-                              ["input", "output", "cacheHit", "cacheWrite", "cacheWriteLong"] as const
-                            ).map((field) => (
+                          {rateFields.map((field) => (
                               <td key={field} className="py-1.5 px-1.5">
                                 <Input
                                   inputSize="md"
@@ -889,6 +897,8 @@ export function SettingsPage({
                                   step="0.01"
                                   min="0"
                                   disabled={locked}
+                                {...fieldProps(`${row.rowId}-${field}`)}
+                                aria-label={`自定义价格第 ${idx + 1} 行 ${rateLabels[field]} /M`}
                                   value={row[field]}
                                   placeholder="—"
                                   onChange={(e) => updateRow(idx, { [field]: e.target.value })}
@@ -932,6 +942,8 @@ export function SettingsPage({
                   mono
                   type="text"
                   aria-label="原始模型 ID"
+spellCheck={false}
+autoComplete="off"
                   disabled={locked}
                   value={newAliasKey}
                   onChange={(e) => setNewAliasKey(e.target.value)}
@@ -941,6 +953,8 @@ export function SettingsPage({
                   inputSize="lg"
                   type="text"
                   aria-label="模型显示名称"
+spellCheck={false}
+autoComplete="off"
                   disabled={locked}
                   value={newAliasTarget}
                   onChange={(e) => setNewAliasTarget(e.target.value)}
@@ -1001,7 +1015,10 @@ export function SettingsPage({
                     type="text"
                     value={modelsDevQuery}
                     onChange={(e) => setModelsDevQuery(e.target.value)}
-                    placeholder="搜索模型或提供商..."
+                    aria-label="搜索模型或提供商"
+spellCheck={false}
+autoComplete="off"
+placeholder="搜索模型或提供商…"
                   />
                   <Button
                     variant="surface"
@@ -1083,7 +1100,10 @@ export function SettingsPage({
                   type="text"
                   value={catalogSearch}
                   onChange={(e) => setCatalogSearch(e.target.value)}
-                  placeholder="筛选模型 ID..."
+                  aria-label="筛选模型 ID"
+spellCheck={false}
+autoComplete="off"
+placeholder="筛选模型 ID…"
                 />
               </div>
               <div className="max-h-72 overflow-auto">
@@ -1391,6 +1411,9 @@ export function SettingsPage({
                   mono
                   type="text"
                   disabled={locked}
+aria-label="工作区原始 key / 路径"
+spellCheck={false}
+autoComplete="off"
                   value={newWsKey}
                   onChange={(e) => setNewWsKey(e.target.value)}
                   placeholder="工作区原始 key / 路径"
@@ -1399,6 +1422,9 @@ export function SettingsPage({
                   inputSize="lg"
                   type="text"
                   disabled={locked}
+aria-label="工作区显示别名"
+spellCheck={false}
+autoComplete="off"
                   value={newWsAlias}
                   onChange={(e) => setNewWsAlias(e.target.value)}
                   placeholder="显示别名（如 TokenPulse）"

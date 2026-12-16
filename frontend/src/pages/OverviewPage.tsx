@@ -458,7 +458,7 @@ export function OverviewPage({
                     </div>
                     <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-secondary/80">
                       <div
-                        className="h-full rounded-full transition-all duration-300"
+                        className="h-full rounded-full transition-[width] duration-300"
                         style={{
                           width: `${Math.max(share * 100, share > 0 ? 1.5 : 0)}%`,
                           backgroundColor: toolColor(row.tool),
@@ -581,9 +581,14 @@ export function OverviewPage({
                         <td className={`${cellPad} pr-4`}>
                           <div className="flex items-center gap-2">
                             <ModelMark model={m.model} label={m.modelDisplay} size={15} />
-                            <span className="font-medium text-foreground" title={m.model}>
+                            <button
+                              type="button"
+                              className="rounded text-left font-medium text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
+                              title={m.model}
+                              aria-label={`查看 ${m.modelDisplay || m.model} 模型详情与趋势`}
+                            >
                               {m.modelDisplay || m.model}
-                            </span>
+                            </button>
                             {m.inputCacheRead === 0 && m.inputOther > 2_000_000 ? (
                               <span
                                 title="该模型原始日志未上报缓存读取，按全量输入计费，实际费用可能偏高"
@@ -665,7 +670,15 @@ export function OverviewPage({
                     className="cursor-pointer transition-colors hover:bg-secondary/50"
                     title="点击查看当日请求明细"
                   >
-                    <td className={`${cellPad} pl-2 pr-2 font-medium text-foreground num`}>{d.date}</td>
+                    <td className={`${cellPad} pl-2 pr-2 font-medium text-foreground num`}>
+                      <button
+                        type="button"
+                        className="rounded focus-visible:ring-2 focus-visible:ring-primary/40"
+                        aria-label={`查看 ${d.date} 请求明细`}
+                      >
+                        {d.date}
+                      </button>
+                    </td>
                     <td className={`${cellPad} px-3 text-right text-muted-foreground num`}>
                       {fmtInt(d.requests)}
                     </td>

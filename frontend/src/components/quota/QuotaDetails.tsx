@@ -158,7 +158,7 @@ export function QuotaDetails({
             trigger={
               <span
                 tabIndex={0}
-                className="cursor-default truncate rounded bg-secondary px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground"
+                className="cursor-default truncate rounded bg-secondary px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
               >
                 {provider.accountKey.length > 18
                   ? `${provider.accountKey.slice(0, 8)}…${provider.accountKey.slice(-6)}`

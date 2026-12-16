@@ -156,6 +156,8 @@ export function InsightsPage({
   const [wsExpanded, setWsExpanded] = useState(false);
   const [editingWsKey, setEditingWsKey] = useState<string | null>(null);
   const [editingWsName, setEditingWsName] = useState("");
+  const [savingRename, setSavingRename] = useState(false);
+  const [renameError, setRenameError] = useState(false);
   const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
 
   const [main, setMain] = useState(insightsPageStore.main);
@@ -465,17 +467,22 @@ export function InsightsPage({
   };
 
   const commitWorkspaceRename = async (wsKey: string) => {
+    if (savingRename) return;
     const trimmed = editingWsName.trim();
-    setEditingWsKey(null);
+    setSavingRename(true);
+    setRenameError(false);
     try {
       const current = await fetchWorkspaceAliases();
       const next = { ...(current.aliases ?? {}) };
       if (trimmed) next[wsKey] = trimmed;
       else delete next[wsKey];
       await saveWorkspaceAliases(next);
+      setEditingWsKey(null);
       onUiSettingsChanged();
     } catch {
-      /* ignore */
+      setRenameError(true);
+    } finally {
+      setSavingRename(false);
     }
   };
 
@@ -620,7 +627,7 @@ export function InsightsPage({
           allLabel="全部工作区"
           ariaLabel="筛选工作区"
           searchable
-          searchPlaceholder="搜索工作区..."
+          searchPlaceholder="搜索工作区…"
           value={workspacesSel}
           onChange={setWorkspacesSel}
           options={workspaceOptions}
@@ -630,7 +637,7 @@ export function InsightsPage({
           allLabel="全部模型"
           ariaLabel="筛选模型"
           searchable
-          searchPlaceholder="搜索模型..."
+          searchPlaceholder="搜索模型…"
           value={modelsSel}
           onChange={setModelsSel}
           options={modelOptions}
@@ -646,8 +653,8 @@ export function InsightsPage({
           {(meta?.devices?.length ?? 0) > 1 && !meta?.readOnly ? (
             <Button
               variant="surface"
-              title={syncingNow ? "同步中..." : "立即同步"}
-              aria-label={syncingNow ? "同步中..." : "立即同步"}
+              title={syncingNow ? "同步中…" : "立即同步"}
+              aria-label={syncingNow ? "同步中…" : "立即同步"}
               disabled={syncingNow}
               onClick={() => {
                 setSyncingNow(true);
@@ -674,7 +681,7 @@ export function InsightsPage({
               }}
             >
               <IconRefresh size={14} className={syncingNow ? "icon-spin" : ""} />
-              <span className="tp-action-label">{syncingNow ? "同步中..." : "立即同步"}</span>
+              <span className="tp-action-label">{syncingNow ? "同步中…" : "立即同步"}</span>
             </Button>
           ) : null}
           <CopyFilterButton copied={linkCopied} onCopy={onCopyFilterLink} />
@@ -767,7 +774,7 @@ export function InsightsPage({
                 <div className="num mt-0.5 truncate text-[15px] font-semibold text-foreground">
                   {fmtInt(data?.totals.requests ?? 0)}
                   {rangeSessions && totalSessions > 0 ? (
-                    <span className="t-micro ml-1 font-normal">
+                    <span className="num t-micro ml-1 font-normal">
                       {fmtInt(totalSessions)} {sessionLabel}
                     </span>
                   ) : null}
@@ -793,8 +800,7 @@ export function InsightsPage({
                     return (
                       <div
                         key={row.tool}
-                        tabIndex={0}
-                        className="min-w-0 rounded-lg px-2 py-[7px] transition-colors hover:bg-foreground/[0.045] focus-visible:bg-foreground/[0.045] focus-visible:outline-none"
+                        className="min-w-0 rounded-lg px-2 py-[7px] transition-colors hover:bg-foreground/[0.045]"
                       >
                         <div className="flex items-center justify-between gap-2.5">
                           <div className="flex min-w-0 items-center gap-[7px]">
@@ -901,16 +907,22 @@ export function InsightsPage({
                   }`}
                 >
                   {isEditing ? (
-                    <div className="col-span-full flex min-w-0 items-center gap-1.5">
+                    <div className="col-span-full flex min-w-0 flex-wrap items-center gap-1.5">
                       <input
                         type="text"
                         autoFocus
+                        spellCheck={false}
+                        autoComplete="off"
+                        readOnly={savingRename}
                         value={editingWsName}
-                        onChange={(e) => setEditingWsName(e.target.value)}
+                        onChange={(e) => {
+                          setEditingWsName(e.target.value);
+                          setRenameError(false);
+                        }}
                         onKeyDown={(e) => {
                           if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                           if (e.key === "Enter") void commitWorkspaceRename(ws.workspaceKey);
-                          if (e.key === "Escape") setEditingWsKey(null);
+                          if (!savingRename && e.key === "Escape") setEditingWsKey(null);
                         }}
                         placeholder="输入本机别名（留空恢复默认）"
                         aria-label="工作区别名"
@@ -919,6 +931,7 @@ export function InsightsPage({
                       <button
                         type="button"
                         onClick={() => void commitWorkspaceRename(ws.workspaceKey)}
+                        disabled={savingRename}
                         aria-label="保存别名"
                         className="rounded-lg bg-primary p-1.5 text-primary-foreground"
                       >
@@ -927,11 +940,17 @@ export function InsightsPage({
                       <button
                         type="button"
                         onClick={() => setEditingWsKey(null)}
+                        disabled={savingRename}
                         aria-label="取消编辑"
                         className="rounded-lg p-1.5 text-muted-foreground hover:text-foreground"
                       >
                         <IconClose size={12} />
                       </button>
+                      {renameError && (
+                        <span role="alert" className="w-full text-xs text-destructive">
+                          工作区别名保存失败，请重试。
+                        </span>
+                      )}
                     </div>
                   ) : (
                     <>
@@ -979,7 +998,9 @@ export function InsightsPage({
                           type="button"
                           aria-label={`编辑工作区别名 ${name}`}
                           title="编辑本机别名"
+                          disabled={savingRename}
                           onClick={() => {
+                            setRenameError(false);
                             setEditingWsKey(ws.workspaceKey);
                             setEditingWsName(ws.workspaceName || "");
                           }}
@@ -1001,7 +1022,7 @@ export function InsightsPage({
           </div>
           {sortedWorkspaces.length > WS_COLLAPSED_COUNT ? (
             <div className="pb-3 text-center">
-              <Button size="sm" onClick={() => setWsExpanded((expanded) => !expanded)}>
+              <Button size="sm" className="num" onClick={() => setWsExpanded((expanded) => !expanded)}>
                 {wsExpanded ? "收起" : `展开全部 (${sortedWorkspaces.length})`}
               </Button>
             </div>

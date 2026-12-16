@@ -1,6 +1,7 @@
 import { hasQuotaIdentity } from "../lib/quotaIdentity";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, FormEvent, ReactNode } from "react";
+import type { CSSProperties, FormEvent, KeyboardEvent, ReactNode } from "react";
+import { Modal } from "../components/Modal";
 import { Button } from "../components/Button";
 import {
   IconCheck,
@@ -514,7 +515,7 @@ function ResetCreditsChip({ provider }: { provider: ProviderQuota }) {
   const trigger = (
     <span
       tabIndex={0}
-      className="num inline-flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] text-foreground/90 outline-none hover:bg-secondary/70 focus-visible:ring-1 focus-visible:ring-primary/50"
+      className="num inline-flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] text-foreground/90 hover:bg-secondary/70 focus-visible:ring-2 focus-visible:ring-primary/40"
     >
       <span className="text-muted-foreground">重置卡</span>
       <strong className="font-semibold text-foreground">{rc.availableCount} 张</strong>
@@ -537,13 +538,13 @@ function ResetCreditsChip({ provider }: { provider: ProviderQuota }) {
         <div className="num space-y-1.5 text-[11px]">
           <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-1">
             <span className="font-semibold text-foreground">Codex 重置卡</span>
-            <strong className="text-foreground">{rc.availableCount} 张可用</strong>
+            <strong className="num text-foreground">{rc.availableCount} 张可用</strong>
           </div>
           {rc.expires && rc.expires.length > 0 ? (
             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
               {rc.expires.map((bucket, idx) => (
                 <Fragment key={`${bucket.expiresAt ?? "never"}:${idx}`}>
-                  <dt className="font-medium text-foreground">{bucket.count} 张</dt>
+                  <dt className="num font-medium text-foreground">{bucket.count} 张</dt>
                   <dd className="text-right text-muted-foreground">
                     {bucket.expiresAt ? `${dateLabel(bucket.expiresAt)} 过期` : "永久有效"}
                   </dd>
@@ -596,7 +597,7 @@ function ProviderHeading({
   const statusTrigger = (
     <span
       tabIndex={0}
-      className={`inline-flex cursor-default items-center gap-1.5 whitespace-nowrap text-[11px] font-medium outline-none focus-visible:underline ${
+      className={`inline-flex cursor-default items-center gap-1.5 whitespace-nowrap rounded text-[11px] font-medium focus-visible:ring-2 focus-visible:ring-primary/40 ${
         variant === "card" ? "rounded-full bg-foreground/[0.055] px-2 py-0.5" : ""
       } ${badgeTone}`}
     >
@@ -777,6 +778,12 @@ const CALIBRATION_NOTICES: Record<CalibrationAction, string> = {
   end: "测算已结束并计入等效容量。",
   cancel: "已取消本次测算。",
 };
+
+function activateQuotaCard(event: KeyboardEvent<HTMLElement>) {
+  if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+  event.preventDefault();
+  if (!event.repeat) event.currentTarget.click();
+}
 
 export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
   const [deviceScope, setDeviceScope] = useState<string>("all");
@@ -965,14 +972,6 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
   );
   const effectiveCardsClass = quotaCardGridClass(gridEntries.length);
 
-  useEffect(() => {
-    if (!confirmRemoveHistorical) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setConfirmRemoveHistorical(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmRemoveHistorical]);
 
   async function mutate(operation: () => Promise<void>, success: string, fallback: string) {
     if (locked || pendingRef.current) return false;
@@ -1164,11 +1163,13 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
             <article
               key={cardId}
               style={cardStyle}
+                        tabIndex={0}
+                        onKeyDown={activateQuotaCard}
               onClick={() => {
                 setSelectedWindowKind(null);
                 setSelectedId((prev) => (prev === cardId ? null : cardId));
               }}
-              className={`tp-quota-card flex min-w-0 cursor-pointer flex-col gap-2.5 px-4 pb-3 pt-3.5 ${
+              className={`tp-quota-card flex min-w-0 cursor-pointer flex-col gap-2.5 px-4 pb-3 pt-3.5 focus-visible:ring-2 focus-visible:ring-primary/40 ${
                 historical ? "tp-quota-card-historical" : "tp-quota-card-glow"
               } ${active ? "tp-well ring-2 ring-primary/50" : "tp-well-interactive"}`}
             >
@@ -1297,8 +1298,8 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                       ) : (
                         <IconChevronRight size={12} />
                       )}
-                      <span>
-                        {secondaryExpanded ? "收起" : "另有"} {secondaryWindows.length} 个窗口
+                      <span className="num">
+  {secondaryExpanded ? "收起" : "另有"} {secondaryWindows.length} 个窗口
                       </span>
                     </Button>
                   ) : null}
@@ -1421,7 +1422,9 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                           setSelectedWindowKind(null);
                           setSelectedId((prev) => (prev === cardId ? null : cardId));
                         }}
-                        className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-all ${
+                        tabIndex={0}
+onKeyDown={activateQuotaCard}
+className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 ${
                           active ? "bg-primary/5" : "hover:bg-well-strong/60"
                         }`}
                       >
@@ -1509,7 +1512,9 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                   <div
                     key={cardId}
                     onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
-                    className={`-mx-2 grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-2 py-2.5 transition-colors ${
+                    tabIndex={0}
+                  onKeyDown={activateQuotaCard}
+                  className={`-mx-2 grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-2 py-2.5 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 ${
                       active ? "bg-primary/5" : "hover:bg-foreground/[0.035]"
                     }`}
                   >
@@ -1526,7 +1531,7 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                             <span
                               tabIndex={0}
                               onClick={(e) => e.stopPropagation()}
-                              className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium outline-none ${badgeTone}`}
+                              className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium focus-visible:ring-2 focus-visible:ring-primary/40 ${badgeTone}`}
                             >
                               {status.label}
                             </span>
@@ -1554,9 +1559,10 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                           size="sm"
                           variant="surface"
                           onClick={() => {
-                            document
-                              .getElementById("quota-config")
-                              ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                          const config = document.getElementById("quota-config");
+                          config?.scrollIntoView({ behavior: "smooth", block: "start" });
+                          config?.querySelector<HTMLElement>("h2, button:not(:disabled), input:not(:disabled)")
+                            ?.focus({ preventScroll: true });
                           }}
                         >
                           去配置
@@ -1621,17 +1627,17 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
         />
       )}
 
-      <section id="quota-config" className={`${PANEL} w-full space-y-4`} aria-label="额度配置" aria-busy={settings.loading}>
+      <section id="quota-config" className={`${PANEL} w-full scroll-mt-16 space-y-4`} aria-label="额度配置" aria-busy={settings.loading}>
         {settings.error && <LoadError message={settings.error} retry={settings.retry} />}
         {settings.loading && !app && (
           <header>
-            <h2 className="text-sm font-semibold">额度配置</h2>
+            <h2 tabIndex={-1} className="text-sm font-semibold focus-visible:ring-2 focus-visible:ring-primary/40">额度配置</h2>
             <p className="t-caption mt-1">正在加载设置…</p>
           </header>
         )}
         {!settings.loading && !settings.error && !app && (
           <header>
-            <h2 className="text-sm font-semibold">额度配置</h2>
+            <h2 tabIndex={-1} className="text-sm font-semibold focus-visible:ring-2 focus-visible:ring-primary/40">额度配置</h2>
             <p className="t-caption mt-1">当前服务未提供额度配置。</p>
           </header>
         )}
@@ -1647,22 +1653,19 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
       </section>
 
       {confirmRemoveHistorical && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
-          onClick={() => setConfirmRemoveHistorical(null)}
+        <Modal
+          labelledBy="remove-historical-quota-title"
+          describedBy="remove-historical-quota-description"
+          widthClassName="max-w-[420px]"
+          panelClassName="p-5"
+          onClose={() => setConfirmRemoveHistorical(null)}
         >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="remove-historical-quota-title"
-            className="tp-well w-full max-w-[420px] space-y-4 p-5 shadow-[var(--shadow-panel)]"
-            onClick={(event) => event.stopPropagation()}
-          >
+          <div className="space-y-4">
             <div className="space-y-1.5">
               <h2 id="remove-historical-quota-title" className="text-sm font-semibold text-foreground">
                 移除历史账号快照
               </h2>
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <p id="remove-historical-quota-description" className="text-xs leading-relaxed text-muted-foreground">
                 仅移除{" "}
                 <strong className="text-foreground">
                   {confirmRemoveHistorical.label}
@@ -1683,19 +1686,19 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                 variant="primary"
                 size="md"
                 disabled={locked}
-                onClick={handleConfirmRemoveHistorical}
+                  onClick={handleConfirmRemoveHistorical}
+
               >
                 确认移除
               </Button>
             </div>
           </div>
-        </div>
+        
+        </Modal>
       )}
     </div>
   );
 }
-
-
 
 function QuotaConfiguration({
   app,
@@ -1716,6 +1719,7 @@ function QuotaConfiguration({
   const [remoteSaving, setRemoteSaving] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const [defaultKey, setDefaultKey] = useState("");
+  const [kimiRemoval, setKimiRemoval] = useState<"default" | NamedAccount | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
 
   const isRemote = targetDevice !== "local";
@@ -1733,6 +1737,7 @@ function QuotaConfiguration({
   useEffect(() => {
     setDefaultKey("");
     setEditing(null);
+    setKimiRemoval(null);
     if (targetDevice === "local") {
       setRemoteConfig(null);
       setRemoteError(null);
@@ -1816,7 +1821,7 @@ function QuotaConfiguration({
     <div className="space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border/50 pb-3.5">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold">额度配置</h2>
+          <h2 tabIndex={-1} className="text-sm font-semibold focus-visible:ring-2 focus-visible:ring-primary/40">额度配置</h2>
           <p className="t-caption mt-0.5">
             支持按设备分别配置 Codex OAuth、agy CLI 兜底与 Kimi API 密钥；密钥仅保存在对应设备本地，不会回传显示。
           </p>
@@ -1882,7 +1887,7 @@ function QuotaConfiguration({
                         trigger={
                           <span
                             tabIndex={0}
-                            className="cursor-default rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground outline-none hover:text-foreground"
+                            className="cursor-default rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
                           >
                             机制说明
                           </span>
@@ -1926,7 +1931,8 @@ function QuotaConfiguration({
                     inputSize="lg"
                     aria-label="Kimi 默认账号 API 密钥"
                     type="password"
-                    autoComplete="new-password"
+                    autoComplete="off"
+spellCheck={false}
                     placeholder="输入新的 API 密钥"
                     value={defaultKey}
                     onChange={(event) => setDefaultKey(event.target.value)}
@@ -1947,7 +1953,7 @@ function QuotaConfiguration({
                       size="lg"
                       type="button"
                       disabled={effectiveDisabled}
-                      onClick={() => void clearDefault()}
+                      onClick={() => setKimiRemoval("default")}
                     >
                       清除密钥
                     </Button>
@@ -1985,7 +1991,7 @@ function QuotaConfiguration({
                             variant="surface"
                             size="sm"
                             disabled={effectiveDisabled}
-                            onClick={() => void removeAccount(account.accountKey)}
+                            onClick={() => setKimiRemoval(account)}
                           >
                             移除
                           </Button>
@@ -2006,6 +2012,39 @@ function QuotaConfiguration({
             </div>
           </div>
         </div>
+      )}
+      {kimiRemoval && (
+        <Modal
+          labelledBy="kimi-removal-title"
+          describedBy="kimi-removal-description"
+          widthClassName="max-w-[420px]"
+          panelClassName="space-y-4 p-5"
+          onClose={() => setKimiRemoval(null)}
+        >
+          <h2 id="kimi-removal-title" className="text-sm font-semibold">
+            {kimiRemoval === "default" ? "清除 Kimi 默认账号密钥" : "移除 Kimi 命名账号"}
+          </h2>
+          <p id="kimi-removal-description" className="break-all text-xs leading-relaxed text-muted-foreground">
+            {kimiRemoval === "default"
+              ? `将清除「${activeDeviceLabel}」上保存的 Kimi 默认 API 密钥。`
+              : `将从「${activeDeviceLabel}」移除账号「${kimiRemoval.label}」（${kimiRemoval.accountKey}）及其保存的 API 密钥。`}
+            如需恢复额度查询，需重新输入密钥。
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="surface" onClick={() => setKimiRemoval(null)}>取消</Button>
+            <Button
+              variant="primary"
+              disabled={effectiveDisabled}
+              onClick={() => {
+                setKimiRemoval(null);
+                if (kimiRemoval === "default") void clearDefault();
+                else void removeAccount(kimiRemoval.accountKey);
+              }}
+            >
+              {kimiRemoval === "default" ? "确认清除" : "确认移除"}
+            </Button>
+          </div>
+        </Modal>
       )}
     </div>
   );
@@ -2060,6 +2099,7 @@ function NamedAccountForm({
           inputSize="lg"
           mono
           aria-label="Kimi 账号标识"
+spellCheck={false}
           placeholder="账号标识（如 work）"
           value={accountKey}
           onChange={(event) => setAccountKey(event.target.value)}
@@ -2083,7 +2123,8 @@ function NamedAccountForm({
           aria-label="Kimi 命名账号 API 密钥"
           placeholder={account ? "留空保留当前密钥" : "API 密钥"}
           type="password"
-          autoComplete="new-password"
+          autoComplete="off"
+spellCheck={false}
           value={apiKey}
           onChange={(event) => setApiKey(event.target.value)}
           className="min-w-[200px] flex-1"

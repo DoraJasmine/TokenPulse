@@ -160,7 +160,7 @@ function SyncInput({ label, ...props }: ComponentPropsWithoutRef<"input"> & { la
   return (
     <label className="flex min-w-0 flex-col gap-1 text-xs">
       <span className="text-[11px] text-muted-foreground">{label}</span>
-      <Input inputSize="lg" className="w-full" {...props} />
+      <Input inputSize="lg" className="w-full" spellCheck={false} autoComplete="off" {...props} />
     </label>
   );
 }
@@ -377,7 +377,7 @@ export function SyncSettingsPanel({
   async function runAction(action: SyncAction, payload?: object) {
     if (locked) return;
     const { path, method, label } = ACTIONS[action];
-    clearSecrets();
+    if (action === "save") clearSecrets();
     setBusy(action);
     setFeedback(null);
     try {
@@ -417,6 +417,12 @@ export function SyncSettingsPanel({
       setFeedback({ kind: "error", text: "SSH 端口必须是 1 至 65535 的整数。" });
       return;
     }
+    const webdavUrl = settings.webdav.url.trim();
+    if (draft.backend === "webdav" && (draft.enabled || webdavUrl) &&
+        (!/^https?:\/\/[^\s/\\?#]+(?:[/?#][^\s\\]*)?$/i.test(webdavUrl) || !URL.canParse(webdavUrl))) {
+      setFeedback({ kind: "error", text: "请填写有效的 WebDAV 地址（http:// 或 https://）。" });
+      return;
+    }
     if (draft.enabled) {
       if (!settings.deviceName.trim()) {
         setFeedback({ kind: "error", text: "启用同步时必须填写设备名称。" });
@@ -424,10 +430,6 @@ export function SyncSettingsPanel({
       }
       if (draft.backend === "local" && !settings.local.path.trim()) {
         setFeedback({ kind: "error", text: "请填写本地或挂载共享目录路径。" });
-        return;
-      }
-      if (draft.backend === "webdav" && !settings.webdav.url.trim()) {
-        setFeedback({ kind: "error", text: "请填写有效的 WebDAV 地址（http:// 或 https://）。" });
         return;
       }
       if (draft.backend === "ssh" && (!ssh.host.trim() || !ssh.user.trim())) {
@@ -442,6 +444,7 @@ export function SyncSettingsPanel({
       workspaceSecret: settings.clearWorkspaceSecret ? undefined : settings.workspaceSecret || undefined,
       webdav: {
         ...settings.webdav,
+        url: webdavUrl,
         password: settings.webdav.clearPassword ? undefined : settings.webdav.password || undefined,
       },
     });
@@ -552,7 +555,7 @@ export function SyncSettingsPanel({
               <div className="grid gap-3 sm:grid-cols-2">
                 <SyncInput label="WebDAV 地址" placeholder="https://example.com/dav/" value={draft.webdav.url} onChange={(e) => change({ webdav: { ...draft.webdav, url: e.target.value } })} />
                 <SyncInput label="用户名" autoComplete="off" value={draft.webdav.username} onChange={(e) => change({ webdav: { ...draft.webdav, username: e.target.value } })} />
-                <SyncInput label="WebDAV 密码" type="password" autoComplete="new-password" placeholder={saved.webdav?.hasPassword ? "已设置，留空保留" : "未设置"} disabled={draft.webdav.clearPassword} value={draft.webdav.password} onChange={(e) => change({ webdav: { ...draft.webdav, password: e.target.value } })} />
+                <SyncInput label="WebDAV 密码" type="password" placeholder={saved.webdav?.hasPassword ? "已设置，留空保留" : "未设置"} disabled={draft.webdav.clearPassword} value={draft.webdav.password} onChange={(e) => change({ webdav: { ...draft.webdav, password: e.target.value } })} />
                 {saved.webdav?.hasPassword && <SyncCheckbox label="保存时清除 WebDAV 密码" checked={draft.webdav.clearPassword} onChange={(e) => change({ webdav: { ...draft.webdav, password: "", clearPassword: e.target.checked } })} />}
               </div>
             )}
@@ -610,7 +613,9 @@ export function SyncSettingsPanel({
                       <Input
                         inputSize="lg"
                         type={showSshKeyPassword ? "text" : "password"}
-                        autoComplete="new-password"
+                        aria-label="SSH 临时密码"
+                        spellCheck={false}
+                        autoComplete="off"
                         disabled={locked}
                         value={sshKeyPassword}
                         onChange={(e) => setSshKeyPassword(e.target.value)}
@@ -691,7 +696,7 @@ export function SyncSettingsPanel({
                 {PRIVACY_SWITCHES.map(([key, label]) => (
                   <SyncCheckbox key={key} label={label} checked={draft.privacy[key]} onChange={(e) => changePrivacy({ [key]: e.target.checked })} />
                 ))}
-                <SyncInput label="工作区加密口令" type="password" autoComplete="new-password" placeholder={saved.hasWorkspaceSecret ? "已设置，留空保留" : "未设置"} disabled={draft.clearWorkspaceSecret} value={draft.workspaceSecret} onChange={(e) => change({ workspaceSecret: e.target.value })} />
+                <SyncInput label="工作区加密口令" type="password" placeholder={saved.hasWorkspaceSecret ? "已设置，留空保留" : "未设置"} disabled={draft.clearWorkspaceSecret} value={draft.workspaceSecret} onChange={(e) => change({ workspaceSecret: e.target.value })} />
                 {saved.hasWorkspaceSecret && <SyncCheckbox label="保存时清除工作区口令" checked={draft.clearWorkspaceSecret} onChange={(e) => change({ workspaceSecret: "", clearWorkspaceSecret: e.target.checked })} />}
               </div>
               <p className="t-caption">使用自动模式时，在各设备设置相同口令才能解密对端工作区。</p>

@@ -292,7 +292,7 @@ export function InsightTables({
   return (
     <section className="tp-well overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="num flex flex-wrap items-center gap-2">
           <SegmentedTabs ariaLabel="明细类型" value={tab} onChange={setTab} options={tabOptions} />
           {visiblePage?.pending.size ? (
             <Button
@@ -381,7 +381,7 @@ export function InsightTables({
                 ) : (logsLoading || loading) && rows.length === 0 ? (
                   <tr>
                     <td colSpan={logColCount} className="py-10 text-center text-xs text-muted-foreground">
-                      加载中...
+                      加载中…
                     </td>
                   </tr>
                 ) : rows.length === 0 ? (
@@ -420,7 +420,13 @@ export function InsightTables({
                         className={`cursor-pointer transition-colors hover:bg-secondary/45${isFresh ? " row-fresh-highlight" : ""}`}
                       >
                         <td className={`whitespace-nowrap pl-4 pr-3 text-muted-foreground num ${cellPad}`}>
-                          {fmtShortTime(r.time)}
+                          <button
+                            type="button"
+                            className="rounded focus-visible:ring-2 focus-visible:ring-primary/40"
+                            aria-label={`查看 ${fmtFullTime(r.time)} 的请求详情`}
+                          >
+                            {fmtShortTime(r.time)}
+                          </button>
                         </td>
                         {hasMultiDevice ? (
                           <td className={`whitespace-nowrap px-3 ${cellPad}`}>
@@ -641,9 +647,14 @@ export function InsightTables({
                     <td className={`pl-4 pr-3 ${cellPad}`}>
                       <span className="inline-flex items-center gap-2 font-medium text-foreground">
                         <ModelMark model={m.model} label={m.modelDisplay} size={15} />
-                        <span title={m.modelDisplay && m.model !== m.modelDisplay ? m.model : undefined}>
+                        <button
+                          type="button"
+                          className="rounded text-left focus-visible:ring-2 focus-visible:ring-primary/40"
+                          title={m.modelDisplay && m.model !== m.modelDisplay ? m.model : undefined}
+                          aria-label={`查看 ${m.modelDisplay || m.model} 模型详情`}
+                        >
                           {m.modelDisplay || m.model}
-                        </span>
+                        </button>
                       </span>
                     </td>
                     <td className={`px-3 ${cellPad}`}>
@@ -732,6 +743,7 @@ function SortTh({
   return (
     <th
       title={title}
+      aria-sort={isCurrent ? (active.dir === "desc" ? "descending" : "ascending") : "none"}
       className={`py-2.5 font-medium ${align === "right" ? "text-right" : "text-left"} ${className}`}
     >
       <button

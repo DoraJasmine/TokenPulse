@@ -36,7 +36,7 @@ export function QuotaRemainingBar({
     );
   }
 
-  const clampedUsed = Math.max(0, Math.min(100, usedPercent));
+  const clampedUsed = Math.max(0, Math.min(100, Number.isNaN(usedPercent) ? 0 : usedPercent));
   const remaining = Math.max(0, 100 - clampedUsed);
   const level: QuotaSeverity = resolveQuotaLevel(clampedUsed, expired);
   const fillTone = expired
@@ -60,7 +60,7 @@ export function QuotaRemainingBar({
       aria-valuemax={100}
     >
       <div
-        className={`h-full rounded-full transition-all duration-300 ${fillTone}`}
+        className={`h-full rounded-full transition-[width] duration-300 ${fillTone}`}
         style={{ width: `${remaining}%` }}
       />
       {showPace ? (
@@ -104,7 +104,7 @@ export function QuotaConsumptionBar({
     );
   }
 
-  const effectiveMax = Math.max(100, scaleMax);
+  const effectiveMax = Number.isFinite(scaleMax) ? Math.max(100, scaleMax) : 100;
   const value = Math.max(0, deltaPercent);
   const pctWidth = value > 0 ? Math.max(2, Math.min(100, (value / effectiveMax) * 100)) : 0;
   const isOver = value > 100;
@@ -116,12 +116,12 @@ export function QuotaConsumptionBar({
       className="tp-well-sub relative h-1 w-full rounded-full"
       role="progressbar"
       aria-label={ariaLabel}
-      aria-valuenow={Math.round(value)}
+      aria-valuenow={Math.min(effectiveMax, Math.round(value))}
       aria-valuemin={0}
       aria-valuemax={effectiveMax}
     >
       <div
-        className={`absolute inset-y-0 left-0 rounded-full transition-all duration-300 ${
+        className={`absolute inset-y-0 left-0 rounded-full transition-[width] duration-300 ${
           isOver ? "" : "bg-primary"
         }`}
         style={{

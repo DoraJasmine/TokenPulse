@@ -4,6 +4,7 @@ import { fmtFullTime, fmtInt } from "../lib/format";
 import { Button } from "./Button";
 import { SingleSelect } from "./FilterDropdown";
 import { Input } from "./Input";
+import { Modal } from "./Modal";
 import { SettingRow } from "./SettingRow";
 import { Switch } from "./Switch";
 import { IconClose, IconRefresh } from "./Icons";
@@ -93,17 +94,6 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
     return () => controller.abort();
   }, [loadBridge]);
 
-  useEffect(() => {
-    if (!confirmAction) return undefined;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
-        e.preventDefault();
-        setConfirmAction(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmAction, busy]);
 
   const handleSaveBridgeSettings = async () => {
     const interval = Math.round(Number(bridgeIntervalSec));
@@ -254,7 +244,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
               : "border-success/40 bg-success/10 text-success"
           }`}
         >
-          <span>{notice.text}</span>
+          <span className="num">{notice.text}</span>
           <button
             type="button"
             aria-label="关闭提示"
@@ -314,7 +304,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
               onClick={handleBridgeSync}
             >
               <IconRefresh size={13} className={syncing ? "icon-spin" : ""} />
-              <span>{syncing ? "正在同步..." : "立即同步"}</span>
+              <span>{syncing ? "正在同步…" : "立即同步"}</span>
             </Button>
           </div>
         </div>
@@ -366,11 +356,8 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
         {/* Historical remote_sync info or active conflict protection banner */}
         {bridge?.conflictDetected ? (
           <div
-            className={`rounded-md border px-3 py-2 text-[11px] ${
-              allowCoexist
-                ? "border-border/70 bg-secondary/35 text-muted-foreground"
-                : "border-warning/40 bg-warning/10 text-warning"
-            }`}
+            role="alert"
+            className={`border-t border-border/50 pt-3 text-[11px] ${allowCoexist ? "text-muted-foreground" : "text-warning"}`}
           >
             <div>
               检测到 <code className="font-mono">remote_sync</code> 正在活跃写入（共{" "}
@@ -394,7 +381,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
             ) : null}
           </div>
         ) : (bridge?.remoteSyncRows ?? 0) > 0 ? (
-          <div className="rounded-md border border-border/60 bg-secondary/25 px-3 py-2 text-[11px] text-muted-foreground">
+          <div className="border-t border-border/50 pt-3 text-[11px] text-muted-foreground">
             <div>
               检测到 CC Switch 数据库中存在{" "}
               <span className="font-medium text-foreground num">{fmtInt(bridge?.remoteSyncRows ?? 0)}</span>{" "}
@@ -420,7 +407,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
         {bridgedDevices.length > 0 ? (
           <div className="space-y-2 border-t border-border/50 pt-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-foreground">
+              <span className="num text-xs font-medium text-foreground">
                 CC Switch 中已写入的桥接来源（{bridgedDevices.length}）
               </span>
               <span className="text-[11px] text-muted-foreground">按最近记录时间排序</span>
@@ -466,6 +453,8 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
               mono
               type="text"
               disabled={readOnly || busy}
+              spellCheck={false}
+              autoComplete="off"
               value={bridgeDbPath}
               onChange={(e) => setBridgeDbPath(e.target.value)}
               placeholder="~/.cc-switch/cc-switch.db"
@@ -479,7 +468,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
               value={bridgeIntervalSec}
               onChange={setBridgeIntervalSec}
               options={intervalSelectOptions}
-              className="h-8 w-full"
+              className="num h-8 w-full"
             />
           </div>
         </div>
@@ -536,6 +525,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
           <Button
             variant="ghost"
             size="lg"
+            aria-expanded={showMaintenance}
             onClick={() => setShowMaintenance((v) => !v)}
           >
             {showMaintenance ? "收起维护与重置" : "维护与重置选项"}
@@ -585,18 +575,17 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
       </section>
 
       {confirmAction ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => (!busy ? setConfirmAction(null) : undefined)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+        <Modal
+          labelledBy="bridge-confirm-title"
+          describedBy="bridge-confirm-description"
+          onClose={() => setConfirmAction(null)}
+          closeDisabled={busy}
+          widthClassName="max-w-md"
+          panelClassName="p-5 text-xs"
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-lg border border-border bg-card p-5 text-xs shadow-panel"
-          >
-            <h3 className="text-sm font-semibold text-foreground">{confirmAction.title}</h3>
-            <p className="mt-2 leading-relaxed text-muted-foreground">{confirmAction.desc}</p>
+          <div>
+            <h3 id="bridge-confirm-title" className="text-sm font-semibold text-foreground">{confirmAction.title}</h3>
+            <p id="bridge-confirm-description" className="mt-2 leading-relaxed text-muted-foreground">{confirmAction.desc}</p>
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
@@ -620,7 +609,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
               </button>
             </div>
           </div>
-        </div>
+        </Modal>
       ) : null}
     </div>
   );
