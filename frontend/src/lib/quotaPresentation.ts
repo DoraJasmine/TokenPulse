@@ -67,7 +67,8 @@ export function resolveUnavailableStatus(
   reason: string | null | undefined,
   options?: { tool?: string },
 ) {
-  const key = reason || "unconfigured";
+  const raw = reason || "unconfigured";
+  const key = raw.startsWith("cached_") ? raw.slice("cached_".length) : raw;
   const code: UnavailableReason = Object.hasOwn(unavailableStatuses, key)
     ? key as UnavailableReason
     : "fetch_failed";
@@ -132,10 +133,34 @@ export function resolveWindowFreshness(
   if (Number.isFinite(resetMs) && resetMs <= nowMs) {
     return { expired: true, label: "已过重置时间" };
   }
-  if (provider.reason === "stale") {
+  if (provider.reason === "stale" || provider.reason?.startsWith("cached")) {
     return { expired: false, label: "缓存" };
   }
   return { expired: false, label: "有效" };
+}
+
+/**
+ * Shared reset transition check aligned with backend `same_reset_chain`:
+ * unchanged `resetsAt` (within 2-minute drift) stays in the same reset cycle even if upstream
+ * reconciles percentage slightly downward; only differing timestamps (or major >=20% drop without
+ * timestamps when previous usage > 0.05%) mark a reset boundary.
+ */
+export function isSameQuotaResetWindow(
+  prev: { usedPercent: number; resetsAt: string | null },
+  curr: { usedPercent: number; resetsAt: string | null },
+): boolean {
+  const prevUsed = clampPercent(prev.usedPercent);
+  if (prevUsed <= 0.05) return true;
+  if (prev.resetsAt && curr.resetsAt) {
+    const ta = Date.parse(prev.resetsAt);
+    const tb = Date.parse(curr.resetsAt);
+    if (Number.isFinite(ta) && Number.isFinite(tb)) {
+      return Math.abs(tb - ta) <= 120_000;
+    }
+    return prev.resetsAt === curr.resetsAt;
+  }
+  const currUsed = clampPercent(curr.usedPercent);
+  return !(prevUsed - currUsed >= 20 && currUsed <= 10);
 }
 
 export function isPrimaryQuotaWindow(kind: string): boolean {
@@ -318,25 +343,62 @@ export function groupQuotaConsumption(
   };
 }
 
-const ACCOUNT_GRID = "grid min-w-0 grid-cols-1 gap-4";
+const ACCOUNT_GRID = "grid min-w-0 grid-cols-1 gap-4 items-stretch";
 const TWO_COLUMN_GRID = `${ACCOUNT_GRID} [@container_quota_(min-width:620px)]:grid-cols-2`;
 
-/** Without a timeline, allow a third column unless it would leave the fourth card alone. */
+/** Adaptive bento grid across accounts (and optional reset timeline sibling card) with zero orphaned row gaps. */
 export function quotaCardGridClass(count: number): string {
   if (count <= 1) return `${ACCOUNT_GRID} max-w-2xl`;
-  if (count === 2 || count === 4) return TWO_COLUMN_GRID;
+  if (count === 2 || count === 4) return `${TWO_COLUMN_GRID} [@container_quota_(min-width:1360px)]:grid-cols-4`;
   return `${TWO_COLUMN_GRID} [@container_quota_(min-width:960px)]:grid-cols-3`;
 }
 
-export function quotaPrimaryLayout(count: number, hasResets: boolean) {
-  if (!hasResets || count === 0) {
-    return { layoutClass: "", cardsClass: quotaCardGridClass(count) };
+export function quotaPrimaryLayout(count: number, hasResets: boolean): {
+  layoutClass: string;
+  cardsClass: string;
+  timelineClass: string;
+} {
+  if (count === 0) {
+    return { layoutClass: ACCOUNT_GRID, cardsClass: ACCOUNT_GRID, timelineClass: "" };
   }
-  const columns = count === 1
-    ? "[@container_quota_(min-width:960px)]:grid-cols-[minmax(0,1fr)_316px] [@container_quota_(min-width:960px)]:max-w-4xl"
-    : "[@container_quota_(min-width:1040px)]:grid-cols-[minmax(0,1fr)_316px]";
+  if (!hasResets) {
+    const grid = quotaCardGridClass(count);
+    return { layoutClass: grid, cardsClass: grid, timelineClass: "" };
+  }
+  const total = count + 1;
+  if (total === 2) {
+    return {
+      layoutClass: TWO_COLUMN_GRID,
+      cardsClass: TWO_COLUMN_GRID,
+      timelineClass: "",
+    };
+  }
+  if (total === 3) {
+    return {
+      layoutClass: `${TWO_COLUMN_GRID} [@container_quota_(min-width:980px)]:grid-cols-3`,
+      cardsClass: `${TWO_COLUMN_GRID} [@container_quota_(min-width:980px)]:grid-cols-3`,
+      timelineClass: "[@container_quota_(min-width:620px)]:col-span-2 [@container_quota_(min-width:980px)]:col-span-1",
+    };
+  }
+  if (total === 4) {
+    return {
+      layoutClass: `${TWO_COLUMN_GRID} [@container_quota_(min-width:1360px)]:grid-cols-4`,
+      cardsClass: `${TWO_COLUMN_GRID} [@container_quota_(min-width:1360px)]:grid-cols-4`,
+      timelineClass: "",
+    };
+  }
+  const remainder2 = total % 2;
+  const remainder3 = total % 3;
+  const twoColSpan = remainder2 === 1 ? "[@container_quota_(min-width:620px)]:col-span-2" : "[@container_quota_(min-width:620px)]:col-span-1";
+  const threeColSpan =
+    remainder3 === 1
+      ? "[@container_quota_(min-width:980px)]:col-span-3"
+      : remainder3 === 2
+        ? "[@container_quota_(min-width:980px)]:col-span-2"
+        : "[@container_quota_(min-width:980px)]:col-span-1";
   return {
-    layoutClass: `grid grid-cols-1 items-stretch gap-4 ${columns}`,
-    cardsClass: count === 1 ? ACCOUNT_GRID : TWO_COLUMN_GRID,
+    layoutClass: `${TWO_COLUMN_GRID} [@container_quota_(min-width:980px)]:grid-cols-3`,
+    cardsClass: `${TWO_COLUMN_GRID} [@container_quota_(min-width:980px)]:grid-cols-3`,
+    timelineClass: `${twoColSpan} ${threeColSpan}`,
   };
 }

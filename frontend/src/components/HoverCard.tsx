@@ -102,6 +102,11 @@ export function HoverCard({
     }, closeDelayMs);
   };
 
+  const closeCard = useCallback(() => {
+    clearTimers();
+    setOpen(false);
+  }, [clearTimers]);
+
   useEffect(() => {
     if (!open) {
       setCoords((prev) => (prev.ready ? { ...prev, ready: false } : prev));
@@ -110,14 +115,21 @@ export function HoverCard({
     updatePosition();
     const raf = window.requestAnimationFrame(updatePosition);
     const onScrollOrResize = () => setOpen(false);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        closeCard();
+      }
+    };
     window.addEventListener("scroll", onScrollOrResize, true);
     window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.cancelAnimationFrame(raf);
       window.removeEventListener("scroll", onScrollOrResize, true);
       window.removeEventListener("resize", onScrollOrResize);
+      window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, updatePosition]);
+  }, [open, updatePosition, closeCard]);
 
   useEffect(() => clearTimers, [clearTimers]);
 
@@ -126,6 +138,8 @@ export function HoverCard({
       ref={triggerRef}
       onMouseEnter={scheduleOpen}
       onMouseLeave={scheduleClose}
+      onFocus={scheduleOpen}
+      onBlur={scheduleClose}
       className={className}
     >
       {trigger}
@@ -147,7 +161,7 @@ export function HoverCard({
                 left: `${coords.left}px`,
                 opacity: coords.ready ? 1 : 0,
               }}
-              className={`z-[70] rounded-lg border border-border bg-card/98 px-3.5 py-3 text-left text-xs text-foreground shadow-panel backdrop-blur-md transition-opacity duration-100 select-text ${widthClassName}`}
+              className={`z-[70] max-h-[70vh] overflow-y-auto rounded-lg border border-border bg-card/98 px-3.5 py-3 text-left text-xs text-foreground shadow-panel backdrop-blur-md transition-opacity duration-100 select-text ${widthClassName}`}
             >
               {content}
             </div>,

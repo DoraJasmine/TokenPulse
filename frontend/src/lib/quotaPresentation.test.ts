@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   computeConsumptionScaleMax,
   groupQuotaConsumption,
+  isSameQuotaResetWindow,
   normalizeDeviceLabels,
   partitionProviderWindows,
   quotaCardGridClass,
@@ -166,26 +167,41 @@ test("groupQuotaConsumption respects hiddenQuotaCards and computes comparable sc
   assert.deepEqual(normalizeDeviceLabels(["wsl", "local", "本机", "wsl"]), ["本机", "wsl"]);
 });
 
-test("should place the timeline beside one account when the quota container reaches 960px", () => {
-  const { layoutClass, cardsClass } = quotaPrimaryLayout(1, true);
-  assert.ok(layoutClass.includes("[@container_quota_(min-width:960px)]:grid-cols-[minmax(0,1fr)_316px]"));
-  assert.ok(!cardsClass.includes("grid-cols-2"));
+test("resolveUnavailableStatus unwraps cached fallback codes cleanly", () => {
+  assert.equal(resolveUnavailableStatus("cached_hub_not_running").label, "未运行");
+  assert.equal(resolveUnavailableStatus("cached_timeout").label, "查询超时");
+  assert.equal(resolveUnavailableStatus("cached_credentials_expired").label, "凭证过期");
 });
 
-test("should keep two account columns when a timeline shares the grid at 1040px", () => {
-  for (const count of [2, 3, 4, 5]) {
-    const { layoutClass, cardsClass } = quotaPrimaryLayout(count, true);
-    assert.ok(layoutClass.includes("[@container_quota_(min-width:1040px)]:grid-cols-[minmax(0,1fr)_316px]"));
-    assert.ok(cardsClass.includes("[@container_quota_(min-width:620px)]:grid-cols-2"));
-    assert.ok(!cardsClass.includes("grid-cols-3"));
-  }
+test("isSameQuotaResetWindow aligns with backend same_reset_chain and rejects false dip resets", () => {
+  assert.equal(
+    isSameQuotaResetWindow(
+      { usedPercent: 62.755, resetsAt: "2026-12-18T12:19:26Z" },
+      { usedPercent: 60.755, resetsAt: "2026-12-18T12:19:26Z" },
+    ),
+    true,
+  );
+  assert.equal(
+    isSameQuotaResetWindow(
+      { usedPercent: 60, resetsAt: "2026-12-18T12:19:26Z" },
+      { usedPercent: 1, resetsAt: "2026-12-25T12:19:26Z" },
+    ),
+    false,
+  );
 });
 
-test("should reclaim the timeline column when no resets are due and keep four cards balanced", () => {
+test("quotaPrimaryLayout balances bento grid without orphan gaps", () => {
+  assert.ok(quotaPrimaryLayout(1, true).layoutClass.includes("grid-cols-2"));
+  const threeWithResets = quotaPrimaryLayout(3, true);
+  assert.ok(threeWithResets.layoutClass.includes("grid-cols-2"));
+  assert.ok(threeWithResets.layoutClass.includes("grid-cols-4"));
+  assert.equal(threeWithResets.timelineClass, "");
+  assert.ok(quotaPrimaryLayout(2, true).timelineClass.includes("col-span-2"));
+});
+
+test("quotaCardGridClass adapts gracefully without timeline", () => {
   const { layoutClass, cardsClass } = quotaPrimaryLayout(4, false);
-  assert.ok(!layoutClass.includes("316px"));
-  assert.equal(cardsClass, quotaCardGridClass(4));
-  assert.ok(cardsClass.includes("[@container_quota_(min-width:620px)]:grid-cols-2"));
-  assert.ok(!cardsClass.includes("grid-cols-3"));
-  assert.ok(quotaPrimaryLayout(3, false).cardsClass.includes("[@container_quota_(min-width:960px)]:grid-cols-3"));
+  assert.equal(layoutClass, quotaCardGridClass(4));
+  assert.ok(cardsClass.includes("grid-cols-2"));
+  assert.ok(quotaPrimaryLayout(3, false).cardsClass.includes("grid-cols-3"));
 });
