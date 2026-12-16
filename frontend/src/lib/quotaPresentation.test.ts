@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   computeConsumptionScaleMax,
+  groupProviderWindows,
   groupQuotaConsumption,
   isBurnFasterThanPace,
   isSameQuotaResetWindow,
@@ -203,10 +204,51 @@ test("quotaPrimaryLayout decouples reset sidebar and eliminates col-span stretch
     assert.ok(!withResets.cardsClass.includes("items-stretch"));
   }
   assert.ok(quotaCardGridClass(1).includes("max-w-[520px]"));
-  assert.ok(quotaCardGridClass(4).includes("[@container_accounts_(600px_<=_width_<_1240px)]:grid-cols-2"));
-  assert.ok(quotaCardGridClass(4).includes("[@container_accounts_(min-width:1240px)]:grid-cols-4"));
+  assert.ok(quotaCardGridClass(4).includes("[@container_accounts_(600px_<=_width_<_1632px)]:grid-cols-2"));
+  assert.ok(quotaCardGridClass(4).includes("[@container_accounts_(min-width:1632px)]:grid-cols-4"));
   assert.ok(quotaCardGridClass(3).includes("[@container_accounts_(min-width:1240px)]:grid-cols-3"));
   assert.equal(quotaPrimaryLayout(4, false).timelineClass, "");
+});
+
+test("groupProviderWindows groups Antigravity Gemini+Claude windows cleanly without inventing missing slots", () => {
+  const four = groupProviderWindows("antigravity", [
+    { kind: "session", label: "Gemini · 5 小时", usedPercent: 4, resetsAt: null },
+    { kind: "weekly", label: "Gemini · 每周", usedPercent: 61.7, resetsAt: null },
+    { kind: "bucket:3p-5h", label: "Claude · 5 小时", usedPercent: 100, resetsAt: null },
+    { kind: "bucket:3p-weekly", label: "Claude · 每周", usedPercent: 50, resetsAt: null },
+  ]);
+  assert.equal(four.mode, "grouped");
+  if (four.mode === "grouped") {
+    assert.equal(four.groups.length, 2);
+    assert.equal(four.groups[0]!.slot5h?.usedPercent, 4);
+    assert.equal(four.groups[0]!.slotWeekly?.usedPercent, 61.7);
+    assert.equal(four.groups[1]!.slot5h?.usedPercent, 100);
+    assert.equal(four.groups[1]!.slotWeekly?.usedPercent, 50);
+    assert.equal(four.extraWindows.length, 0);
+  }
+
+  const three = groupProviderWindows("antigravity", [
+    { kind: "session", label: "", usedPercent: 10, resetsAt: null },
+    { kind: "weekly", label: "", usedPercent: 20, resetsAt: null },
+    { kind: "bucket:3p-5h", label: "", usedPercent: 30, resetsAt: null },
+  ]);
+  assert.equal(three.mode, "grouped");
+  if (three.mode === "grouped") {
+    assert.equal(three.groups[1]!.slotWeekly, null);
+  }
+
+  const geminiOnly = groupProviderWindows("antigravity", [
+    { kind: "session", label: "", usedPercent: 10, resetsAt: null },
+    { kind: "weekly", label: "", usedPercent: 20, resetsAt: null },
+  ]);
+  assert.equal(geminiOnly.mode, "grid");
+
+  const nonAntigravity = groupProviderWindows("codex", [
+    { kind: "session", label: "", usedPercent: 10, resetsAt: null },
+    { kind: "weekly", label: "", usedPercent: 20, resetsAt: null },
+    { kind: "bucket:3p-5h", label: "", usedPercent: 30, resetsAt: null },
+  ]);
+  assert.equal(nonAntigravity.mode, "grid");
 });
 
 test("windowPaceRemaining and urgency rank behave deterministically", () => {

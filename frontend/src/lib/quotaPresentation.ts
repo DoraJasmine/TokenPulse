@@ -210,6 +210,73 @@ export function formatShortDeviceSummary(devices: readonly string[]): string {
   return list.join(" / ");
 }
 
+export interface GroupedWindowPair {
+  key: "gemini" | "claude";
+  label: "Gemini" | "Claude";
+  slot5h: QuotaWindow | null;
+  slotWeekly: QuotaWindow | null;
+}
+
+export type ProviderWindowLayout =
+  | {
+      mode: "grouped";
+      groups: GroupedWindowPair[];
+      extraWindows: QuotaWindow[];
+    }
+  | {
+      mode: "grid";
+      windows: QuotaWindow[];
+    };
+
+/**
+ * Group Antigravity primary windows by model family (Gemini vs Claude) when both families
+ * appear together in visible windows. Never invents missing windows or alters collapse rules.
+ */
+export function groupProviderWindows(
+  tool: string,
+  windows: readonly QuotaWindow[],
+): ProviderWindowLayout {
+  if (tool !== "antigravity" || windows.length < 3) {
+    return { mode: "grid", windows: [...windows] };
+  }
+
+  let gemini5h: QuotaWindow | null = null;
+  let geminiWeekly: QuotaWindow | null = null;
+  let claude5h: QuotaWindow | null = null;
+  let claudeWeekly: QuotaWindow | null = null;
+  const extraWindows: QuotaWindow[] = [];
+
+  for (const w of windows) {
+    const k = w.kind.toLowerCase();
+    if ((k === "session" || k === "5h") && !gemini5h) {
+      gemini5h = w;
+    } else if ((k === "weekly" || k === "7d") && !geminiWeekly) {
+      geminiWeekly = w;
+    } else if ((k === "bucket:3p-5h" || k === "bucket:3p_5h") && !claude5h) {
+      claude5h = w;
+    } else if ((k === "bucket:3p-weekly" || k === "bucket:3p_weekly") && !claudeWeekly) {
+      claudeWeekly = w;
+    } else {
+      extraWindows.push(w);
+    }
+  }
+
+  const hasGemini = Boolean(gemini5h || geminiWeekly);
+  const hasClaude = Boolean(claude5h || claudeWeekly);
+  if (!hasGemini || !hasClaude) {
+    return { mode: "grid", windows: [...windows] };
+  }
+
+  return {
+    mode: "grouped",
+    groups: [
+      { key: "gemini", label: "Gemini", slot5h: gemini5h, slotWeekly: geminiWeekly },
+      { key: "claude", label: "Claude", slot5h: claude5h, slotWeekly: claudeWeekly },
+    ],
+    extraWindows,
+  };
+}
+
 /**
  * Partition provider windows into always-visible primary windows and collapsible zero-usage
  * secondary model windows (e.g. 0% Claude buckets) so 2-window and 4-window cards stay balanced.
@@ -449,7 +516,7 @@ export function quotaCardGridClass(count: number): string {
   if (count <= 1) return `${ACCOUNT_GRID} max-w-[520px]`;
   if (count === 2) return TWO_COLUMN_ACCOUNTS;
   if (count === 4) {
-    return `${ACCOUNT_GRID} [@container_accounts_(600px_<=_width_<_1240px)]:grid-cols-2 [@container_accounts_(min-width:1240px)]:grid-cols-4`;
+    return `${ACCOUNT_GRID} [@container_accounts_(600px_<=_width_<_1632px)]:grid-cols-2 [@container_accounts_(min-width:1632px)]:grid-cols-4`;
   }
   return `${ACCOUNT_GRID} [@container_accounts_(600px_<=_width_<_1240px)]:grid-cols-2 [@container_accounts_(min-width:1240px)]:grid-cols-3`;
 }
@@ -469,9 +536,9 @@ export function quotaPrimaryLayout(count: number, hasResets: boolean): {
     };
   }
   return {
-    layoutClass: `${ACCOUNT_GRID} [@container_quota_(min-width:900px)]:grid-cols-[minmax(0,1fr)_clamp(300px,28%,340px)]`,
+    layoutClass: `${ACCOUNT_GRID} [@container_quota_(min-width:920px)]:grid-cols-[minmax(0,1fr)_clamp(300px,28%,340px)]`,
     cardsClass,
     timelineClass:
-      "self-start top-14 [.shell-sidebar_&]:top-0 [@container_quota_(min-width:900px)]:sticky",
+      "self-start top-14 [.shell-sidebar_&]:top-0 [@container_quota_(min-width:920px)]:sticky",
   };
 }

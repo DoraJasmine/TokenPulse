@@ -708,6 +708,114 @@
   }
 }
 
+/* Antigravity 4-window grouped model matrix: 3 mutually exclusive container width tiers */
+@container acard (width >= 576px) {
+  .tp-quota-grouped {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+  .tp-qg-corner,
+  .tp-qg-col-head {
+    display: none;
+  }
+  .tp-qg-row {
+    min-width: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 14px;
+    row-gap: 8px;
+  }
+  .tp-qg-row:first-of-type {
+    padding-right: 16px;
+  }
+  .tp-qg-row-sep {
+    padding-left: 16px;
+    border-left: 1px solid hsl(var(--border) / 0.5);
+  }
+  .tp-qg-name {
+    grid-column: 1 / -1;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+    color: hsl(var(--muted-foreground));
+  }
+  .tp-qg-cell,
+  .tp-qg-cell-r {
+    min-width: 0;
+  }
+}
+@container acard (360px < width < 576px) {
+  .tp-quota-grouped {
+    display: grid;
+    grid-template-columns: 52px minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 12px;
+    row-gap: 10px;
+    align-items: start;
+  }
+  .tp-qg-col-head {
+    font-size: 11px;
+    line-height: 14px;
+    color: hsl(var(--muted-foreground));
+  }
+  .tp-qg-row {
+    display: contents;
+  }
+  .tp-qg-name {
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 24px;
+    color: hsl(var(--muted-foreground));
+  }
+  .tp-qg-row-sep > .tp-qg-name,
+  .tp-qg-row-sep > .tp-qg-cell {
+    padding-top: 12px;
+    border-top: 1px solid hsl(var(--border) / 0.5);
+  }
+  .tp-qg-cell .tp-qg-period {
+    display: none;
+  }
+  .tp-qg-cell {
+    min-width: 0;
+  }
+}
+@container acard (width <= 360px) {
+  .tp-quota-grouped {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .tp-qg-corner,
+  .tp-qg-col-head {
+    display: none;
+  }
+  .tp-qg-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 12px;
+    row-gap: 6px;
+  }
+  .tp-qg-row-sep {
+    padding-top: 12px;
+    border-top: 1px solid hsl(var(--border) / 0.5);
+  }
+  .tp-qg-name {
+    grid-column: 1 / -1;
+    font-size: 12px;
+    font-weight: 600;
+    color: hsl(var(--muted-foreground));
+  }
+  .tp-qg-cell {
+    min-width: 0;
+  }
+}
+@container acard (width <= 260px) {
+  .tp-qg-row {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 10px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -27,6 +27,7 @@ import {
 } from "../lib/api";
 import { fmtFullTime, fmtMoney, fmtShortTime, fmtTokensCompact, toolColor } from "../lib/format";
 import {
+  groupProviderWindows,
   isBurnFasterThanPace,
   isSameQuotaResetWindow,
   normalizeDeviceLabels,
@@ -330,22 +331,26 @@ function WindowBar({
   );
 }
 
-function QuotaWindowTile({
+function QuotaWindowCore({
   window,
   provider,
   now,
   estimate,
   money,
+  labelText,
+  labelClassName,
 }: {
   window: QuotaWindow;
   provider?: Pick<ProviderQuota, "reason">;
   now: number;
   estimate: CapacityTarget | null | undefined;
   money: MoneyDisplay;
+  labelText: string;
+  labelClassName?: string;
 }) {
   const used = clampQuotaPercent(window.usedPercent);
   const remaining = Math.max(0, 100 - used);
-  const label = quotaWindowLabel(window.kind, window.label);
+  const fullLabel = quotaWindowLabel(window.kind, window.label);
   const reset = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
   const freshness = resolveWindowFreshness(window, provider ?? { reason: null }, now);
   const level = resolveQuotaLevel(used, freshness.expired);
@@ -362,11 +367,11 @@ function QuotaWindowTile({
   const eqText = estimate ? estimateLabel(estimate, money) : null;
 
   return (
-    <div className={`tp-quota-window ${freshness.expired ? "opacity-75" : ""}`}>
-      <div className="truncate text-[11.5px] text-muted-foreground" title={label}>
-        {label}
+    <div className={freshness.expired ? "opacity-75" : undefined}>
+      <div className={`truncate text-[11.5px] text-muted-foreground ${labelClassName ?? ""}`} title={fullLabel}>
+        {labelText}
       </div>
-      <div className="mb-[9px] mt-[5px] flex items-baseline gap-1">
+      <div className="mb-[8px] mt-[4px] flex items-baseline gap-1">
         <span
           className={`num text-[24px] font-semibold leading-none tracking-[-0.025em] ${valueTone}`}
         >
@@ -381,10 +386,10 @@ function QuotaWindowTile({
         usedPercent={used}
         expired={freshness.expired}
         paceRemaining={pace}
-        ariaLabel={`${label}剩余额度`}
+        ariaLabel={`${fullLabel}剩余额度`}
       />
       <div
-        className={`num mt-[9px] flex min-w-0 items-center gap-[5px] whitespace-nowrap text-[11.5px] ${
+        className={`num mt-[8px] flex min-w-0 items-center gap-[5px] whitespace-nowrap text-[11.5px] ${
           freshness.expired ? "text-warning" : "text-foreground/80"
         }`}
         title={dateLabel(window.resetsAt)}
@@ -402,8 +407,8 @@ function QuotaWindowTile({
           )}
         </span>
       </div>
-      <div className="t-micro num mt-[3px] truncate pl-[18px]">
-        {burnFast ? (
+      {burnFast ? (
+        <div className="t-micro num mt-[3px] truncate pl-[18px]">
           <span
             className="text-warning"
             title={
@@ -414,12 +419,39 @@ function QuotaWindowTile({
           >
             消耗快于时间进度
           </span>
-        ) : eqText && estimate ? (
+        </div>
+      ) : eqText && estimate ? (
+        <div className="t-micro num mt-[3px] truncate pl-[18px]">
           <span title={`置信度 ${estimate.confidenceScore} 分`}>等效 {eqText}</span>
-        ) : (
-          <span aria-hidden="true">&nbsp;</span>
-        )}
-      </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function QuotaWindowTile({
+  window,
+  provider,
+  now,
+  estimate,
+  money,
+}: {
+  window: QuotaWindow;
+  provider?: Pick<ProviderQuota, "reason">;
+  now: number;
+  estimate: CapacityTarget | null | undefined;
+  money: MoneyDisplay;
+}) {
+  return (
+    <div className="tp-quota-window">
+      <QuotaWindowCore
+        window={window}
+        provider={provider}
+        now={now}
+        estimate={estimate}
+        money={money}
+        labelText={quotaWindowLabel(window.kind, window.label)}
+      />
     </div>
   );
 }
@@ -1148,6 +1180,8 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                     "--tc": toolColor(provider.tool) ?? "var(--tool-fallback)",
                   } as CSSProperties;
 
+                  const windowLayout = groupProviderWindows(provider.tool, visibleWindows);
+
                   return (
                     <article
                       key={cardId}
@@ -1156,7 +1190,7 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                         setSelectedWindowKind(null);
                         setSelectedId((prev) => (prev === cardId ? null : cardId));
                       }}
-                      className={`tp-quota-card tp-quota-card-glow flex min-w-0 cursor-pointer flex-col gap-4 px-[18px] pb-3.5 pt-4 ${
+                      className={`tp-quota-card tp-quota-card-glow flex min-w-0 cursor-pointer flex-col gap-3 px-4 pb-3.5 pt-4 ${
                         active ? "tp-well ring-2 ring-primary/50" : "tp-well-interactive"
                       }`}
                     >
@@ -1174,25 +1208,87 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                         loading={quota.loading}
                         onRetry={() => quota.refresh()}
                       />
-                      <div
-                        className="tp-quota-windows"
-                        data-single={visibleWindows.length === 1 ? "true" : undefined}
-                      >
-                        {visibleWindows.map((window, idx) => {
-                          const estimate = overviewEstimate(provider.tool, window.kind, targets);
-                          return (
-                            <QuotaWindowTile
-                              key={`${window.kind}:${window.label ?? ""}:${idx}`}
-                              window={window}
-                              provider={provider}
-                              now={now}
-                              estimate={estimate}
-                              money={{ currency, fxRate }}
-                            />
-                          );
-                        })}
-                      </div>
-                      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                      {windowLayout.mode === "grouped" ? (
+                        <div className="space-y-3">
+                          <div className="tp-quota-grouped">
+                            <div className="tp-qg-corner" aria-hidden="true" />
+                            <div className="tp-qg-col-head">5 小时</div>
+                            <div className="tp-qg-col-head">每周</div>
+                            {windowLayout.groups.map((grp, gi) => (
+                              <div key={grp.key} className={`tp-qg-row ${gi > 0 ? "tp-qg-row-sep" : ""}`}>
+                                <div className="tp-qg-name">{grp.label}</div>
+                                <div className="tp-qg-cell">
+                                  {grp.slot5h ? (
+                                    <QuotaWindowCore
+                                      window={grp.slot5h}
+                                      provider={provider}
+                                      now={now}
+                                      estimate={overviewEstimate(provider.tool, grp.slot5h.kind, targets)}
+                                      money={{ currency, fxRate }}
+                                      labelText="5 小时"
+                                      labelClassName="tp-qg-period"
+                                    />
+                                  ) : (
+                                    <span className="t-caption">—</span>
+                                  )}
+                                </div>
+                                <div className="tp-qg-cell tp-qg-cell-r">
+                                  {grp.slotWeekly ? (
+                                    <QuotaWindowCore
+                                      window={grp.slotWeekly}
+                                      provider={provider}
+                                      now={now}
+                                      estimate={overviewEstimate(provider.tool, grp.slotWeekly.kind, targets)}
+                                      money={{ currency, fxRate }}
+                                      labelText="每周"
+                                      labelClassName="tp-qg-period"
+                                    />
+                                  ) : (
+                                    <span className="t-caption">—</span>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          {windowLayout.extraWindows.length > 0 ? (
+                            <div
+                              className="tp-quota-windows border-t border-border/50 pt-3"
+                              data-single={windowLayout.extraWindows.length === 1 ? "true" : undefined}
+                            >
+                              {windowLayout.extraWindows.map((window, idx) => (
+                                <QuotaWindowTile
+                                  key={`${window.kind}:${window.label ?? ""}:${idx}`}
+                                  window={window}
+                                  provider={provider}
+                                  now={now}
+                                  estimate={overviewEstimate(provider.tool, window.kind, targets)}
+                                  money={{ currency, fxRate }}
+                                />
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <div
+                          className="tp-quota-windows"
+                          data-single={windowLayout.windows.length === 1 ? "true" : undefined}
+                        >
+                          {windowLayout.windows.map((window, idx) => {
+                            const estimate = overviewEstimate(provider.tool, window.kind, targets);
+                            return (
+                              <QuotaWindowTile
+                                key={`${window.kind}:${window.label ?? ""}:${idx}`}
+                                window={window}
+                                provider={provider}
+                                now={now}
+                                estimate={estimate}
+                                money={{ currency, fxRate }}
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+                      <footer className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                         <div
                           className="num flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-muted-foreground"
                           onClick={(event) => event.stopPropagation()}
@@ -1204,14 +1300,15 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                             </span>
                           ) : null}
                           {secondaryWindows.length > 0 ? (
-                            <button
-                              type="button"
+                            <Button
+                              variant="ghost"
+                              size="sm"
                               aria-expanded={secondaryExpanded}
                               onClick={(event) => {
                                 event.stopPropagation();
                                 toggleSecondaryWindows(cardId);
                               }}
-                              className="inline-flex min-h-6 items-center gap-1 font-medium text-muted-foreground hover:text-foreground"
+                              className="text-[11px] text-muted-foreground hover:text-foreground"
                             >
                               {secondaryExpanded ? (
                                 <IconChevronDown size={12} />
@@ -1219,26 +1316,33 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
                                 <IconChevronRight size={12} />
                               )}
                               <span>
-                                {secondaryExpanded ? "收起" : "另有"} {secondaryWindows.length} 个模型窗口
+                                {secondaryExpanded ? "收起" : "另有"} {secondaryWindows.length} 个窗口
                               </span>
-                            </button>
+                            </Button>
                           ) : null}
                         </div>
-                        <button
-                          type="button"
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          active={active}
                           aria-expanded={active}
                           aria-controls={active ? "quota-account-details" : undefined}
+                          data-quota-detail-trigger={cardId}
                           onClick={(event) => {
                             event.stopPropagation();
                             setSelectedWindowKind(null);
                             setSelectedId((prev) => (prev === cardId ? null : cardId));
                           }}
-                          className={`ml-auto min-h-6 shrink-0 text-[11px] font-medium hover:text-primary ${
-                            active ? "text-primary" : "text-muted-foreground"
+                          className={`ml-auto shrink-0 text-[11px] ${
+                            active ? "text-primary" : "text-muted-foreground/85 hover:text-primary"
                           }`}
                         >
-                          {active ? "已选中 · 收起 ▴" : "展开趋势与测算 →"}
-                        </button>
+                          <span>{active ? "收起测算" : "趋势与测算"}</span>
+                          <IconChevronRight
+                            size={12}
+                            className={`transition-transform ${active ? "rotate-90" : ""}`}
+                          />
+                        </Button>
                       </footer>
                     </article>
                   );
@@ -1478,13 +1582,19 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
           locked={locked || quota.loading || !!quota.error}
           onCalibration={runCalibration}
           onClose={() => {
+            const closingCardId = providerCardId(activeProvider);
             setSelectedId(null);
             setSelectedWindowKind(null);
+            window.requestAnimationFrame(() => {
+              document
+                .querySelector<HTMLButtonElement>(`[data-quota-detail-trigger="${CSS.escape(closingCardId)}"]`)
+                ?.focus();
+            });
           }}
         />
       )}
 
-      <section id="quota-config" className={`${PANEL} space-y-3`} aria-label="额度配置" aria-busy={settings.loading}>
+      <section id="quota-config" className={`${PANEL} mx-auto w-full max-w-[1120px] space-y-4`} aria-label="额度配置" aria-busy={settings.loading}>
         <header>
           <h2 className="text-sm font-semibold">额度配置</h2>
           <p className="t-caption">
