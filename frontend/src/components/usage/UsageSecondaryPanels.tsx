@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { Currency, ToolEventCount, WorkspaceRow } from "../../types";
 import { fetchWorkspaceAliases, saveWorkspaceAliases } from "../../lib/api";
 import {
@@ -16,6 +16,7 @@ import { ProviderMark } from "../ProviderMark";
 const WS_COLLAPSED_COUNT = 6;
 
 interface UsageSecondaryPanelsProps {
+  animate: boolean;
   workspaces: WorkspaceRow[];
   workspacesSel: string[];
   onToggleWorkspace: (wsKey: string) => void;
@@ -27,7 +28,8 @@ interface UsageSecondaryPanelsProps {
   onUiSettingsChanged: () => void;
 }
 
-export function UsageSecondaryPanels({
+export const UsageSecondaryPanels = memo(function UsageSecondaryPanels({
+  animate,
   workspaces,
   workspacesSel,
   onToggleWorkspace,
@@ -238,8 +240,8 @@ export function UsageSecondaryPanels({
                     className="tp-well-sub col-span-full h-1 overflow-hidden rounded-full"
                   >
                     <div
-                      className="h-full rounded-full bg-primary/75"
-                      style={{ width: `${share * 100}%` }}
+                      className="tp-bar-scale h-full rounded-full bg-primary/75"
+                      style={{ transform: `scaleX(${share})`, transition: animate ? undefined : "none" }}
                     />
                   </div>
                 </div>
@@ -279,8 +281,8 @@ export function UsageSecondaryPanels({
                   </div>
                   <div className="tp-well-sub h-1 w-full overflow-hidden rounded-full">
                     <div
-                      className="h-full rounded-full bg-primary/70"
-                      style={{ width: `${Math.max((ev.count / maxCount) * 100, 2)}%` }}
+                      className="tp-bar-scale h-full rounded-full bg-primary/70"
+                      style={{ transform: `scaleX(${Math.max(ev.count / maxCount, 0.02)})`, transition: animate ? undefined : "none" }}
                     />
                   </div>
                 </div>
@@ -291,4 +293,4 @@ export function UsageSecondaryPanels({
       ) : null}
     </div>
   );
-}
+});

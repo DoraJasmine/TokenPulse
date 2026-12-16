@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchQuotaConsumption, type QuotaConsumptionItem } from "../lib/quota";
 import { fetchSettings, registerHiddenCachePruner } from "../lib/api";
 
 export interface QuotaConsumptionParams {
+  boundary: string;
+  commitAux: (signal: AbortSignal, commit: () => void) => void;
   device?: string;
   range?: string;
   day?: string | null;
@@ -27,7 +29,9 @@ registerHiddenCachePruner(
 export function useQuotaConsumption(params: QuotaConsumptionParams): {
   items: QuotaConsumptionItem[];
   hiddenQuotaCards: string[];
-  loading: boolean;
+  animate: boolean;
+  updating: boolean;
+  error: boolean;
 } {
   // Precedence: explicit `day` drill-down overrides custom `from`/`to` and parent `range`.
   const resolved = useMemo(() => {
@@ -50,18 +54,23 @@ export function useQuotaConsumption(params: QuotaConsumptionParams): {
   }, [params.device, params.day, params.range, params.from, params.to]);
 
   const queryKey = JSON.stringify([
-    resolved.device ?? "all",
+    params.boundary,
+    resolved.device,
     resolved.range ?? "",
     resolved.day ?? "",
     resolved.from ?? null,
     resolved.to ?? null,
   ]);
-  const [state, setState] = useState<{ key: string; items: QuotaConsumptionItem[] }>(() => ({
+  const [state, setState] = useState(() => ({
     key: queryKey,
+    boundary: params.boundary,
     items: consumptionCache.get(queryKey) ?? [],
+    animate: false,
   }));
+  const requestSeq = useRef(0);
+  const [updating, setUpdating] = useState(false);
+  const [error, setError] = useState(false);
   const [hiddenQuotaCards, setHiddenQuotaCards] = useState<string[]>(() => cachedHiddenCards);
-  const [loading, setLoading] = useState<boolean>(() => !consumptionCache.has(queryKey));
 
   useEffect(() => {
     mountedCount += 1;
@@ -86,17 +95,14 @@ export function useQuotaConsumption(params: QuotaConsumptionParams): {
   }, [params.revision]);
 
   useEffect(() => {
-    const cached = consumptionCache.get(queryKey);
-    if (cached) {
-      setState({ key: queryKey, items: cached });
-      setLoading(false);
-    } else {
-      setLoading(true);
-    }
+    const seq = ++requestSeq.current;
     const controller = new AbortController();
+    setUpdating(false);
+    setError(false);
+    const hint = window.setTimeout(() => setUpdating(true), 500);
     fetchQuotaConsumption(resolved, controller.signal)
       .then((res) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || seq !== requestSeq.current) return;
         const next = res.items.filter(
           (item) =>
             item.status === "available" ||
@@ -111,18 +117,35 @@ export function useQuotaConsumption(params: QuotaConsumptionParams): {
           if (oldest === undefined) break;
           consumptionCache.delete(oldest);
         }
-        setState({ key: queryKey, items: next });
-        setLoading(false);
+        params.commitAux(controller.signal, () => {
+          window.clearTimeout(hint);
+          const visible = !document.hidden;
+          setState((previous) => ({
+            key: queryKey,
+            boundary: params.boundary,
+            items: next,
+            animate: visible && previous.key !== queryKey && previous.boundary === params.boundary,
+          }));
+          setUpdating(false);
+        });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        if (controller.signal.aborted || seq !== requestSeq.current) return;
+        window.clearTimeout(hint);
+        setUpdating(false);
+        setError(true);
       });
-    return () => controller.abort();
-  }, [queryKey, resolved, params.revision]);
+    return () => {
+      window.clearTimeout(hint);
+      controller.abort();
+    };
+  }, [queryKey, resolved, params.revision, params.boundary, params.commitAux]);
 
   return {
-    items: state.key === queryKey ? state.items : (consumptionCache.get(queryKey) ?? []),
+    items: state.boundary === params.boundary ? state.items : [],
     hiddenQuotaCards,
-    loading,
+    animate: state.animate,
+    updating,
+    error,
   };
 }

@@ -32,6 +32,9 @@ interface UsageSummarySectionProps {
   currency: Currency;
   fxRate: number;
   loading: boolean;
+  animate: boolean;
+  settle: boolean;
+  updating: boolean;
   selectedDay: string | null;
   onSelectDay: (date: string | null) => void;
 }
@@ -93,6 +96,9 @@ export function UsageSummarySection({
   currency,
   fxRate,
   loading,
+  animate,
+  settle,
+  updating,
   selectedDay,
   onSelectDay,
 }: UsageSummarySectionProps) {
@@ -162,6 +168,7 @@ export function UsageSummarySection({
             {showRangeCaption ? (
               <span className="t-caption num truncate">{rangeDisplayLabel}</span>
             ) : null}
+            {updating ? <span className="t-caption" role="status">用量更新中…</span> : null}
           </header>
 
           <div className="tp-summary-head">
@@ -171,7 +178,10 @@ export function UsageSummarySection({
                   <span className="skeleton inline-block h-8 w-40" />
                 ) : (
                   <>
-                    <span className="num text-[32px] font-semibold leading-none tracking-[-0.03em] text-foreground">
+                    <span
+                      key={totalTokens}
+                      className={`num text-[32px] font-semibold leading-none tracking-[-0.03em] text-foreground${settle ? " tp-hero-settle" : ""}`}
+                    >
                       {fmtTokensCompact(totalTokens)}
                     </span>
                     <span className="text-[12px] font-medium text-muted-foreground">Token</span>
@@ -341,6 +351,7 @@ export function UsageSummarySection({
                 {visibleTools.map((row) => (
                   <li key={row.tool}>
                     <ToolLedgerRow
+                      animate={animate}
                       row={row}
                       share={totalTokens > 0 ? row.totalTokens / totalTokens : 0}
                       active={toolsSel.length === 1 && toolsSel[0] === row.tool}
@@ -404,6 +415,7 @@ function TokenPart({ label, value, total }: { label: string; value: number; tota
 }
 
 function ToolLedgerRow({
+  animate,
   row,
   share,
   active,
@@ -414,6 +426,7 @@ function ToolLedgerRow({
   onToggle,
 }: {
   row: ToolRow;
+  animate: boolean;
   share: number;
   active: boolean;
   sessions: number;
@@ -445,10 +458,10 @@ function ToolLedgerRow({
       </span>
       <span className="tp-tool-bar tp-well-sub" aria-hidden="true">
         <span
-          className="block h-full rounded-full transition-[width] duration-300"
+          className="tp-bar-scale block h-full rounded-full"
           style={{
-            width: `${share * 100}%`,
-            minWidth: share > 0 ? "3px" : undefined,
+            transform: `scaleX(${share})`,
+            transition: animate ? undefined : "none",
             backgroundColor: toolColor(row.tool),
           }}
         />

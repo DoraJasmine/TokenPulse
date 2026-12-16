@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { isScrollHoverSuppressed, subscribeScrollStart } from "../lib/scrollHoverGuard";
 import {
   computeWeekendSpans,
   formatLocalYmd,
@@ -21,14 +22,15 @@ interface TrendBarPlotProps {
   rawDates?: string[];
   granularity: "1h" | "2h" | "3h" | "1d";
   visibleSeries: TrendBarSeries[];
-  columnTotals: number[];
   begunHours?: number;
   hourBaseline?: number[];
   dailyAverageLine: number | null;
   peakIndex: number;
   peakValue: number;
   hoverIdx: number | null;
-  onHoverChange: (idx: number | null) => void;
+  motion: PlotMotion;
+  onPointerMove: React.PointerEventHandler<SVGSVGElement>;
+  onPointerLeave: () => void;
   onPointClick?: (index: number, rawDate?: string) => void;
   formatVal: (v: number) => string;
 }
@@ -38,6 +40,160 @@ const PAD_RIGHT = 14;
 const PAD_TOP = 24;
 const PAD_BOTTOM = 24;
 
+export function usePlotHover(count: number, plotW: number, bar: boolean, areaCount: number) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const last = useRef<number | null>(null);
+  const frame = useRef<number | null>(null);
+  const clientX = useRef(0);
+
+  const clear = () => {
+    if (frame.current != null) cancelAnimationFrame(frame.current);
+    frame.current = null;
+    if (last.current == null) return;
+    last.current = null;
+    setHoverIdx(null);
+  };
+
+  useLayoutEffect(() => {
+    clear();
+    const unsubscribe = subscribeScrollStart(clear);
+    return () => {
+      unsubscribe();
+      if (frame.current != null) cancelAnimationFrame(frame.current);
+      frame.current = null;
+    };
+  }, [count, plotW, bar, areaCount]);
+
+  const move = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (!count || isScrollHoverSuppressed()) return;
+    clientX.current = event.clientX;
+    if (frame.current != null) return;
+    const svg = event.currentTarget;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = null;
+      if (isScrollHoverSuppressed()) return;
+      const x = clientX.current - svg.getBoundingClientRect().left - PAD_LEFT;
+      if (bar && (x < 0 || x > plotW)) {
+        clear();
+        return;
+      }
+      const ratio = Math.max(0, Math.min(1, x / plotW));
+      const index = bar
+        ? Math.min(count - 1, Math.floor(ratio * count))
+        : Math.min(areaCount - 1, Math.round(ratio * (count - 1)));
+      if (index === last.current) return;
+      last.current = index;
+      setHoverIdx(index);
+    });
+  };
+  return { hoverIdx, move, clear };
+}
+
+export interface PlotMotion {
+  intent: string;
+  structure: string;
+  aligned: boolean;
+}
+
+// Solve x(t) for cubic-bezier(0.2, 0, 0, 1), then evaluate y(t).
+function ease(progress: number) {
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 12; i++) {
+    const t = (lo + hi) / 2;
+    if (0.6 * t * (1 - t) ** 2 + t ** 3 < progress) lo = t;
+    else hi = t;
+  }
+  const t = (lo + hi) / 2;
+  return t * t * (3 - 2 * t);
+}
+
+export interface PlotSeries {
+  key: string;
+  color: string;
+  pixels: number[];
+}
+
+// Only this SVG group renders animation frames. The last painted geometry is also
+// the starting point of an interrupted tween, never the previous destination.
+export function AnimatedPlot({ target, motion, children }: {
+  target: PlotSeries[];
+  motion: PlotMotion;
+  children: (series: PlotSeries[]) => ReactNode;
+}) {
+  const [painted, setPainted] = useState(target);
+  const previous = useRef({ motion, children });
+  const [outgoing, setOutgoing] = useState<ReactNode>(null);
+  const oldGroup = useRef<SVGGElement>(null);
+
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = { motion, children };
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setOutgoing(null);
+    if (before.motion.intent === motion.intent || document.hidden || reduced.matches) {
+      setPainted(target);
+      return;
+    }
+
+    let frame = 0;
+    const finish = () => {
+      cancelAnimationFrame(frame);
+      setPainted(target);
+      setOutgoing(null);
+    };
+    const onVisibility = () => { if (document.hidden) finish(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    reduced.addEventListener("change", finish);
+    if (!motion.aligned || before.motion.structure !== motion.structure) {
+      setOutgoing(before.children(painted));
+      setPainted(target);
+    } else {
+      const start = performance.now();
+      const tick = (now: number) => {
+        const elapsed = now - start;
+        if (elapsed >= 190) {
+          setPainted(target);
+          return;
+        }
+        const t = ease(Math.max(0, elapsed / 190));
+        setPainted(target.map((row, i) => {
+          const from = painted[i]!.pixels;
+          return {
+            ...row,
+            pixels: row.pixels.map((v, j) => from[j]! + (v - from[j]!) * t),
+          };
+        }));
+        frame = requestAnimationFrame(tick);
+      };
+      frame = requestAnimationFrame(tick);
+    }
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", onVisibility);
+      reduced.removeEventListener("change", finish);
+    };
+  }, [target, motion]);
+
+  useLayoutEffect(() => {
+    if (!outgoing || !oldGroup.current) return;
+    const fade = oldGroup.current.animate([{ opacity: 0.55 }, { opacity: 0 }], {
+      duration: 150, easing: "cubic-bezier(0.2, 0, 0, 1)", fill: "both",
+    });
+    fade.onfinish = () => setOutgoing(null);
+    return () => fade.cancel();
+  }, [outgoing]);
+
+  return (
+    <g pointerEvents="none">
+      {outgoing && <g aria-hidden="true" ref={oldGroup}>{outgoing}</g>}
+      <g key={outgoing ? motion.intent : "stable"} className={outgoing ? "tp-plot-crossfade" : undefined}>
+        {children(painted)}
+      </g>
+    </g>
+  );
+}
+
 export function TrendBarPlot({
   width,
   height,
@@ -45,14 +201,15 @@ export function TrendBarPlot({
   rawDates,
   granularity,
   visibleSeries,
-  columnTotals,
   begunHours,
   hourBaseline,
   dailyAverageLine,
   peakIndex,
   peakValue,
   hoverIdx,
-  onHoverChange,
+  motion,
+  onPointerMove,
+  onPointerLeave,
   onPointClick,
   formatVal,
 }: TrendBarPlotProps) {
@@ -63,7 +220,7 @@ export function TrendBarPlot({
   const barW = Math.max(2, Math.min(slot * 0.68, 22));
   const todayStr = useMemo(() => formatLocalYmd(new Date()), []);
 
-  const { maxVal, ticks, columns } = useMemo(() => {
+  const { maxVal, ticks, bars } = useMemo(() => {
     let rawMax = peakValue;
     if (dailyAverageLine && dailyAverageLine > rawMax) rawMax = dailyAverageLine;
     if (hourBaseline) {
@@ -73,40 +230,13 @@ export function TrendBarPlot({
       }
     }
     const { top, ticks: scaleTicks } = niceChartScale(rawMax);
-    const cols = Array.from({ length: count }, (_, i) => {
-      const colTotal = columnTotals[i] ?? 0;
-      if (colTotal <= 0 || top <= 0) return [];
-      const nonZero = visibleSeries
-        .map((s) => ({ key: s.key, color: s.color, value: Math.max(0, s.data[i] ?? 0) }))
-        .filter((s) => s.value > 0);
-      if (nonZero.length === 0) return [];
-
-      const totalH = Math.min(plotH, Math.max(2.5, (colTotal / top) * plotH));
-      const n = nonZero.length;
-      const gap = totalH > n * 3.5 ? 1.5 : totalH > n * 1.8 ? 0.8 : 0;
-      const usableH = Math.max(1, totalH - gap * (n - 1));
-      const x = PAD_LEFT + i * slot + (slot - barW) / 2;
-
-      let cursorY = PAD_TOP + plotH;
-      return nonZero.map((seg, segIdx) => {
-        const h = (seg.value / colTotal) * usableH;
-        const y = cursorY - h;
-        cursorY = y - gap;
-        const isTop = segIdx === n - 1;
-        return {
-          key: seg.key,
-          color: seg.color,
-          x,
-          y,
-          w: barW,
-          h,
-          isTop,
-          d: isTop ? topRoundedBarPath(x, y, barW, h, Math.min(3, barW / 2)) : "",
-        };
-      });
-    });
-    return { maxVal: top, ticks: scaleTicks, columns: cols };
-  }, [count, peakValue, dailyAverageLine, hourBaseline, columnTotals, visibleSeries, plotH, slot, barW]);
+    const bars = visibleSeries.map(({ key, color, data }) => ({
+      key,
+      color,
+      pixels: Array.from({ length: count }, (_, i) => Math.max(0, data[i] ?? 0) / top * plotH),
+    }));
+    return { maxVal: top, ticks: scaleTicks, bars };
+  }, [count, peakValue, dailyAverageLine, hourBaseline, visibleSeries, plotH]);
 
   const yAt = (v: number) => PAD_TOP + plotH - (v / maxVal) * plotH;
 
@@ -147,18 +277,6 @@ export function TrendBarPlot({
       ? PAD_LEFT + begunHours * slot
       : null;
 
-  const hoverColIdx = (event: React.MouseEvent<SVGSVGElement>) => {
-    if (count === 0) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const relX = event.clientX - rect.left - PAD_LEFT;
-    if (relX < 0 || relX > plotW) {
-      onHoverChange(null);
-      return;
-    }
-    const idx = Math.max(0, Math.min(count - 1, Math.floor(relX / slot)));
-    onHoverChange(idx);
-  };
-
   const peakColCenterX = PAD_LEFT + peakIndex * slot + slot / 2;
   const peakTopY = Math.max(12, yAt(peakValue) - 6);
 
@@ -167,8 +285,8 @@ export function TrendBarPlot({
       width={width}
       height={height}
       className={onPointClick ? "cursor-pointer overflow-visible" : "overflow-visible"}
-      onMouseMove={hoverColIdx}
-      onMouseLeave={() => onHoverChange(null)}
+      onPointerMove={onPointerMove}
+      onPointerLeave={onPointerLeave}
       onClick={() => {
         if (hoverIdx != null && onPointClick) {
           onPointClick(hoverIdx, rawDates?.[hoverIdx]);
@@ -244,26 +362,41 @@ export function TrendBarPlot({
       ) : null}
 
       {/* Stacked rounded bar columns */}
-      {columns.map((segs, colIdx) =>
-        segs.length > 0 ? (
-          <g key={colIdx}>
-            {segs.map((seg) =>
-              seg.isTop ? (
-                <path key={seg.key} d={seg.d} fill={seg.color} />
-              ) : (
-                <rect
-                  key={seg.key}
-                  x={seg.x}
-                  y={seg.y}
-                  width={seg.w}
-                  height={seg.h}
-                  fill={seg.color}
-                />
-              ),
-            )}
-          </g>
-        ) : null,
-      )}
+      <AnimatedPlot target={bars} motion={motion}>
+        {(series) => Array.from({ length: count }, (_, i) => {
+          let total = 0;
+          let n = 0;
+          for (const row of series) {
+            const h = row.pixels[i]!;
+            if (h > 0) {
+              total += h;
+              n++;
+            }
+          }
+          if (!n) return null;
+          const height = Math.min(plotH, Math.max(2.5, total));
+          const gap = height > n * 3.5 ? 1.5 : height > n * 1.8 ? 0.8 : 0;
+          const scale = Math.max(1, height - gap * (n - 1)) / total;
+          const x = PAD_LEFT + i * slot + (slot - barW) / 2;
+          let cursor = PAD_TOP + plotH;
+          return (
+            <g key={i}>
+              {series.map((row) => {
+                const h = row.pixels[i]! * scale;
+                if (h <= 0) return null;
+                const y = cursor - h;
+                cursor = y - gap;
+                n--;
+                return n === 0 ? (
+                  <path key={row.key} d={topRoundedBarPath(x, y, barW, h, Math.min(3, barW / 2))} fill={row.color} />
+                ) : (
+                  <rect key={row.key} x={x} y={y} width={barW} height={h} fill={row.color} />
+                );
+              })}
+            </g>
+          );
+        })}
+      </AnimatedPlot>
 
       {/* 30-day per-hour step baseline ticks (Today view across all 24h slots) */}
       {hourBaseline && hourBaseline.length === count

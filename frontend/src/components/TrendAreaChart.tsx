@@ -10,7 +10,7 @@ import {
   niceChartScale,
 } from "../lib/visualStats";
 import { IconBarChart, IconTrendUp } from "./Icons";
-import { TrendBarPlot } from "./TrendBarPlot";
+import { AnimatedPlot, TrendBarPlot, usePlotHover, type PlotSeries } from "./TrendBarPlot";
 
 interface TrendAreaChartProps {
   title: string;
@@ -18,6 +18,10 @@ interface TrendAreaChartProps {
   headerActions?: ReactNode;
   labels: string[];
   rawDates?: string[];
+  bucketStarts?: number[];
+  scopeKey?: string;
+  range?: string;
+  dimension?: string;
   granularity?: "1h" | "2h" | "3h" | "1d";
   series: SeriesItem[];
   metric: MetricMode;
@@ -136,6 +140,10 @@ export function TrendAreaChart({
   headerActions,
   labels,
   rawDates,
+  bucketStarts,
+  scopeKey,
+  range,
+  dimension,
   granularity = "1d",
   series,
   metric,
@@ -157,7 +165,6 @@ export function TrendAreaChart({
   const [chartType, setChartType] = useState<ChartType>(readInitialChartType);
   const [mode, setMode] = useState<ChartMode>(readInitialMode);
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const todayStr = useMemo(() => formatLocalYmd(new Date()), []);
 
   useEffect(() => {
@@ -187,7 +194,7 @@ export function TrendAreaChart({
 
   const changeChartType = (next: ChartType) => {
     setChartType(next);
-    setHoverIdx(null);
+    hover.clear();
     try {
       localStorage.setItem(CHART_TYPE_STORAGE, next);
     } catch {
@@ -273,62 +280,45 @@ export function TrendAreaChart({
   const areaPlotCount =
     begunHours != null && begunHours > 0 ? Math.min(count, begunHours) : count;
 
+  const hover = usePlotHover(count, plotW, chartType === "bar", areaPlotCount);
+  const { hoverIdx } = hover;
+  const motion = useMemo(() => {
+    const buckets = granularity === "1d" ? rawDates : bucketStarts;
+    const shape = [metric, dimension, chartType, mode];
+    return {
+      intent: JSON.stringify([scopeKey, ...shape, [...hidden]]),
+      structure: JSON.stringify([
+        ...shape, granularity, range, labels, rawDates, bucketStarts, areaPlotCount,
+        visibleSeries.map((s) => s.key),
+      ]),
+      aligned: Boolean(count && buckets?.length === count),
+    };
+  }, [
+    scopeKey, range, dimension, chartType, mode, metric, hidden, granularity,
+    labels, rawDates, bucketStarts, areaPlotCount, visibleSeries, count,
+  ]);
+
   const { maxVal, ticks, layers } = useMemo(() => {
     if (chartType === "bar" || count === 0 || visibleSeries.length === 0) {
       return { maxVal: 1, ticks: [0, 1], layers: [] };
     }
     let peak = 0;
-    const cumulative = new Array<number>(areaPlotCount).fill(0);
-    const stackedTops: number[][] = [];
-    const stackedBottoms: number[][] = [];
-
+    const layers: PlotSeries[] = [];
     for (const s of visibleSeries) {
-      const bottom = [...cumulative];
-      const top = new Array<number>(areaPlotCount);
-      for (let i = 0; i < areaPlotCount; i++) {
-        const val = Math.max(0, s.data[i] ?? 0);
-        if (mode === "stack") {
-          cumulative[i] = cumulative[i]! + val;
-          top[i] = cumulative[i]!;
-          if (top[i]! > peak) peak = top[i]!;
-        } else {
-          top[i] = val;
-          if (val > peak) peak = val;
-        }
-      }
-      stackedBottoms.push(bottom);
-      stackedTops.push(top);
+      const previous = mode === "stack" ? layers.at(-1)?.pixels : undefined;
+      const pixels = Array.from({ length: areaPlotCount }, (_, i) => {
+        const value = Math.max(0, s.data[i] ?? 0) + (previous?.[i] ?? 0);
+        peak = Math.max(peak, value);
+        return value;
+      });
+      layers.push({ key: s.key, color: s.color, pixels });
     }
-
-    const { top, ticks: yTicks } = niceChartScale(peak);
-    const xAt = (i: number) =>
-      count <= 1 ? PAD_LEFT + plotW / 2 : PAD_LEFT + (i / (count - 1)) * plotW;
-    const yAt = (v: number) => PAD_TOP + plotH - (v / top) * plotH;
-    const yZero = PAD_TOP + plotH;
-
-    const computedLayers = visibleSeries.map((s, sIdx) => {
-      const topPts: Point[] = [];
-      const bottomPts: Point[] = [];
-      for (let i = 0; i < areaPlotCount; i++) {
-        const x = xAt(i);
-        topPts.push({ x, y: yAt(stackedTops[sIdx]![i]!) });
-        bottomPts.push({
-          x,
-          y: mode === "stack" ? yAt(stackedBottoms[sIdx]![i]!) : yZero,
-        });
-      }
-      return {
-        key: s.key,
-        label: s.label,
-        color: s.color,
-        values: s.data,
-        topPts,
-        linePath: monotonePath(topPts),
-        areaPath: monotoneBand(topPts, bottomPts),
-      };
-    });
-    return { maxVal: top, ticks: yTicks, layers: computedLayers };
-  }, [chartType, count, areaPlotCount, visibleSeries, mode, plotW, plotH]);
+    const { top, ticks } = niceChartScale(peak);
+    for (const layer of layers) {
+      for (let i = 0; i < areaPlotCount; i++) layer.pixels[i] = layer.pixels[i]! / top * plotH;
+    }
+    return { maxVal: top, ticks, layers };
+  }, [chartType, count, areaPlotCount, visibleSeries, mode, plotH]);
 
   const xAtLine = (i: number) =>
     count <= 1 ? PAD_LEFT + plotW / 2 : PAD_LEFT + (i / (count - 1)) * plotW;
@@ -350,15 +340,6 @@ export function TrendAreaChart({
     if (list[list.length - 1] !== count - 1) list.push(count - 1);
     return list;
   }, [count, granularity, labels, plotW]);
-
-  const handleAreaPointerMove = (event: React.MouseEvent<SVGSVGElement>) => {
-    if (count === 0) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const relX = event.clientX - rect.left - PAD_LEFT;
-    const ratio = Math.max(0, Math.min(1, relX / plotW));
-    const idx = count === 1 ? 0 : Math.round(ratio * (count - 1));
-    setHoverIdx(Math.min(idx, areaPlotCount - 1));
-  };
 
   const hoverDetails = useMemo(() => {
     if (hoverIdx == null || hoverIdx < 0 || hoverIdx >= count) return null;
@@ -483,7 +464,7 @@ export function TrendAreaChart({
         </div>
       </div>
 
-      {loading ? (
+      {loading && count === 0 && series.length === 0 ? (
         <div className="skeleton w-full" style={{ height: plotHeight }} />
       ) : count === 0 || series.length === 0 ? (
         <div
@@ -503,14 +484,15 @@ export function TrendAreaChart({
                 rawDates={rawDates}
                 granularity={granularity}
                 visibleSeries={visibleSeries}
-                columnTotals={columnTotals}
+                motion={motion}
                 begunHours={begunHours}
                 hourBaseline={activeHourBaseline}
                 dailyAverageLine={footerStats.dailyAverageLine}
                 peakIndex={footerStats.peakIndex}
                 peakValue={footerStats.peakValue}
                 hoverIdx={hoverIdx}
-                onHoverChange={setHoverIdx}
+                onPointerMove={hover.move}
+                onPointerLeave={hover.clear}
                 onPointClick={
                   onPointClick
                     ? (idx, raw) => {
@@ -526,8 +508,8 @@ export function TrendAreaChart({
                 width={width}
                 height={plotHeight}
                 className={onPointClick ? "cursor-pointer overflow-visible" : "overflow-visible"}
-                onMouseMove={handleAreaPointerMove}
-                onMouseLeave={() => setHoverIdx(null)}
+                onPointerMove={hover.move}
+                onPointerLeave={hover.clear}
                 onClick={() => {
                   if (hoverIdx != null && onPointClick) {
                     onPointClick(hoverIdx, rawDates?.[hoverIdx]);
@@ -561,24 +543,35 @@ export function TrendAreaChart({
                   );
                 })}
 
-                {layers.map((layer) => (
-                  <path
-                    key={`area-${layer.key}`}
-                    d={layer.areaPath}
-                    fill={layer.color}
-                    fillOpacity={mode === "stack" ? 0.24 : 0.08}
-                  />
-                ))}
-
-                {layers.map((layer) => (
-                  <path
-                    key={`line-${layer.key}`}
-                    d={layer.linePath}
-                    fill="none"
-                    stroke={layer.color}
-                    strokeWidth={1.85}
-                  />
-                ))}
+                <AnimatedPlot target={layers} motion={motion}>
+                  {(rows) => {
+                    const points = rows.map((row) =>
+                      row.pixels.map((h, i) => ({ x: xAtLine(i), y: PAD_TOP + plotH - h })),
+                    );
+                    const baseline = points[0]?.map(({ x }) => ({ x, y: PAD_TOP + plotH })) ?? [];
+                    return (
+                      <>
+                        {rows.map((row, i) => (
+                          <path
+                            key={`area-${row.key}`}
+                            d={monotoneBand(points[i]!, mode === "stack" && i > 0 ? points[i - 1]! : baseline)}
+                            fill={row.color}
+                            fillOpacity={mode === "stack" ? 0.24 : 0.08}
+                          />
+                        ))}
+                        {rows.map((row, i) => (
+                          <path
+                            key={`line-${row.key}`}
+                            d={monotonePath(points[i]!)}
+                            fill="none"
+                            stroke={row.color}
+                            strokeWidth={1.85}
+                          />
+                        ))}
+                      </>
+                    );
+                  }}
+                </AnimatedPlot>
 
                 {areaNowX != null ? (
                   <line
@@ -604,14 +597,14 @@ export function TrendAreaChart({
                       strokeOpacity={0.55}
                       strokeDasharray="3 2"
                     />
-                    {layers.map((layer) => {
-                      const pt = layer.topPts[hoverIdx];
-                      if (!pt || (layer.values[hoverIdx] ?? 0) <= 0) return null;
+                    {layers.map((layer, i) => {
+                      const h = layer.pixels[hoverIdx];
+                      if (h == null || (visibleSeries[i]?.data[hoverIdx] ?? 0) <= 0) return null;
                       return (
                         <circle
                           key={`dot-${layer.key}`}
-                          cx={pt.x}
-                          cy={pt.y}
+                          cx={xAtLine(hoverIdx)}
+                          cy={PAD_TOP + plotH - h}
                           r={3.5}
                           fill={layer.color}
                           stroke="hsl(var(--card))"

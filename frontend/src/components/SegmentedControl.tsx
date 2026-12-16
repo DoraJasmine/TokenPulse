@@ -1,4 +1,4 @@
-﻿import type { ReactNode } from "react";
+﻿﻿import { useLayoutEffect, useRef, type ReactNode } from "react";
 import type { RangePreset } from "../types";
 import { toolColor } from "../lib/format";
 
@@ -22,8 +22,35 @@ export function SegmentedTabs<T extends string>({
   onChange: (next: T) => void;
   options: readonly { value: T; label: ReactNode }[];
 }) {
+  const trayRef = useRef<HTMLDivElement>(null);
+  const indicatorRef = useRef<HTMLSpanElement>(null);
+
+  useLayoutEffect(() => {
+    const tray = trayRef.current;
+    const indicator = indicatorRef.current;
+    if (!tray || !indicator) return;
+    const measure = () => {
+      const active = tray.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+      if (!active || !active.offsetWidth) {
+        indicator.hidden = true;
+        return;
+      }
+      const { offsetLeft, offsetTop, offsetWidth, offsetHeight } = active;
+      indicator.style.transform = `translateX(${offsetLeft}px) translateY(${offsetTop - 2}px)`;
+      indicator.style.width = `${offsetWidth}px`;
+      indicator.style.height = `${offsetHeight}px`;
+      indicator.hidden = false;
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(tray);
+    for (const button of tray.querySelectorAll("button")) observer.observe(button);
+    return () => observer.disconnect();
+  }, [value, options]);
+
   return (
-    <div role="group" aria-label={ariaLabel} className="tp-tray num inline-flex min-h-7 max-w-full flex-wrap items-center gap-0.5">
+    <div ref={trayRef} role="group" aria-label={ariaLabel} className="tp-tray num relative inline-flex min-h-7 max-w-full flex-wrap items-center gap-0.5">
+      <span ref={indicatorRef} className="tp-segmented-indicator" aria-hidden="true" hidden />
       {options.map((opt) => {
         const active = value === opt.value;
         return (
@@ -32,8 +59,8 @@ export function SegmentedTabs<T extends string>({
             type="button"
             aria-pressed={active}
             onClick={() => onChange(opt.value)}
-            className={`inline-flex h-6 max-w-full touch-manipulation items-center gap-1.5 whitespace-nowrap px-2.5 text-xs transition-[color,background-color,box-shadow,transform] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 active:scale-[0.98] ${
-              active ? "tp-tray-thumb font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+            className={`relative inline-flex h-6 max-w-full touch-manipulation items-center gap-1.5 whitespace-nowrap px-2.5 text-xs motion-safe:transition-[color,transform] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 motion-safe:active:scale-[0.98] ${
+              active ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
             }`}
           >
             {opt.label}

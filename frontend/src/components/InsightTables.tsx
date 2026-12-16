@@ -49,6 +49,10 @@ interface InsightTablesProps {
   daily?: DailyRow[];
   totalTokens: number;
   loading?: boolean;
+  staleDetails: boolean;
+  boundary: string;
+  mainFailed: boolean;
+  commitAux: (signal: AbortSignal, commit: () => void) => void;
   focusLogsSignal?: number;
   drilldownChips?: ReactNode;
   onSelectModel: (model: ModelRow) => void;
@@ -68,6 +72,8 @@ const PAGE_SIZE_OPTIONS = [
 const FRESH_ROW_HIGHLIGHT_MS = 4600;
 
 interface LogPage {
+  pageIndex: number;
+  limit: number;
   scope: string;
   page: RecordsPageResponse;
   keys: string[];
@@ -165,6 +171,10 @@ export function InsightTables({
   daily = [],
   totalTokens,
   loading = false,
+  staleDetails,
+  boundary,
+  mainFailed,
+  commitAux,
   focusLogsSignal = 0,
   drilldownChips,
   onSelectModel,
@@ -181,6 +191,9 @@ export function InsightTables({
   }>({ key: queryKey, stack: [undefined] });
   const [records, setRecords] = useState<LogPage | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
+  const [slow, setSlow] = useState(false);
+  const requestSeq = useRef(0);
+  const anchorAfterPage = useRef(false);
   const [logsError, setLogsError] = useState<string | null>(null);
   const [selectedRecord, setSelectedRecord] = useState<PricedRequestRecord | null>(null);
 
@@ -200,9 +213,10 @@ export function InsightTables({
   const activeStack = cursorState.key === queryKey ? cursorState.stack : [undefined];
   const currentAfter = activeStack[activeStack.length - 1];
   const pageIndex = activeStack.length - 1;
-  const scope = `${queryKey}|${currentAfter ?? ""}`;
-  const visiblePage = records?.scope === scope ? records : null;
-  const recordsPage = visiblePage?.page;
+  const scope = `${boundary}|${queryKey}|${currentAfter ?? ""}`;
+  const visiblePage = records?.scope === scope && !loading && !mainFailed ? records : null;
+  const recordsPage = records?.page;
+  const logsLocked = !visiblePage || logsLoading || Boolean(logsError);
   const { containerRef, freshKeys } = useLogHighlights(
     scope,
     tab === "logs" && !logsError ? visiblePage : null,
@@ -211,28 +225,48 @@ export function InsightTables({
 
   useEffect(() => {
     const controller = new AbortController();
+    const seq = ++requestSeq.current;
     setLogsLoading(true);
     setLogsError(null);
+    setSlow(false);
+    const hint = window.setTimeout(() => setSlow(true), 500);
     fetchUsageRecords(filter, { limit, after: currentAfter, signal: controller.signal })
       .then((res) => {
-        if (controller.signal.aborted) return;
-        const { keys, pending } = requestActivity.observePage(
-          scope,
-          res.rows ?? [],
-          !currentAfter,
-          Date.now(),
-        );
-        setRecords({ scope, page: res, keys, pending });
-        setLogsLoading(false);
+        if (seq !== requestSeq.current || controller.signal.aborted) return;
+        commitAux(controller.signal, () => {
+          window.clearTimeout(hint);
+          const { keys, pending } = requestActivity.observePage(
+            scope, res.rows ?? [], !currentAfter, Date.now(),
+          );
+          setRecords({ scope, page: res, pageIndex, limit, keys, pending });
+          setLogsLoading(false);
+          setSlow(false);
+        });
       })
       .catch((err: unknown) => {
-        if (!controller.signal.aborted) {
-          setLogsError(err instanceof Error ? err.message : "加载请求日志失败");
-          setLogsLoading(false);
-        }
+        if (seq !== requestSeq.current || controller.signal.aborted) return;
+        window.clearTimeout(hint);
+        setLogsError(err instanceof Error ? err.message : "加载请求日志失败");
+        setLogsLoading(false);
+        setSlow(false);
       });
-    return () => controller.abort();
-  }, [filterKey, limit, currentAfter, revision, scope]);
+    return () => {
+      window.clearTimeout(hint);
+      controller.abort();
+    };
+  }, [filter, limit, currentAfter, revision, scope, pageIndex, commitAux]);
+
+  useEffect(() => {
+    if (tab !== "logs" || !focusLogsSignal) return;
+    document.getElementById("usage-details")?.scrollIntoView({ block: "start" });
+  }, [focusLogsSignal, tab]);
+
+  useEffect(() => {
+    if (!anchorAfterPage.current || logsLocked) return;
+    anchorAfterPage.current = false;
+    if (containerRef.current) containerRef.current.scrollTop = 0;
+    document.getElementById("usage-details")?.scrollIntoView({ block: "start" });
+  }, [logsLocked, containerRef]);
 
   const toolLabelMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -265,8 +299,10 @@ export function InsightTables({
     rows.some((r) => Boolean(r.device && r.device !== "local"));
   const logColCount = hasMultiDevice ? 10 : 9;
   const logTotal = recordsPage?.total ?? 0;
-  const startIdx = logTotal === 0 ? 0 : pageIndex * limit + 1;
-  const endIdx = Math.min(logTotal, pageIndex * limit + rows.length);
+  const displayedPage = records?.pageIndex ?? 0;
+  const offset = displayedPage * (records?.limit ?? limit);
+  const startIdx = logTotal === 0 ? 0 : offset + 1;
+  const endIdx = Math.min(logTotal, offset + rows.length);
   const cellPad = compact ? "h-8" : "h-10";
 
   const tabOptions: { value: TableTab; label: string }[] = [
@@ -362,19 +398,20 @@ export function InsightTables({
 
   const canExportCsv =
     tab === "logs"
-      ? rows.length > 0
-      : tab === "models"
+      ? !logsLocked && rows.length > 0
+      : staleDetails ? false : tab === "models"
         ? sortedModels.length > 0
         : tab === "tools"
           ? sortedTools.length > 0
           : sortedDaily.length > 0;
 
   return (
-    <section id="usage-details" className="tp-well overflow-hidden scroll-mt-16">
+    <section id="usage-details" className="tp-well overflow-hidden scroll-mt-32 [.shell-sidebar_&]:scroll-mt-20">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
         <div className="num flex flex-wrap items-center gap-2">
           <SegmentedTabs ariaLabel="明细类型" value={tab} onChange={setTab} options={tabOptions} />
           {drilldownChips}
+          {slow && !mainFailed && tab === "logs" ? <span role="status" className="t-caption">日志更新中…</span> : null}
           {visiblePage?.pending.size ? (
             <Button
               size="sm"
@@ -396,6 +433,7 @@ export function InsightTables({
           {tab === "logs" ? (
             <SingleSelect
               ariaLabel="每页条数"
+              disabled={loading || mainFailed}
               value={String(limit)}
               onChange={(v) => setLimit(Number(v) || 20)}
               options={PAGE_SIZE_OPTIONS}
@@ -434,7 +472,18 @@ export function InsightTables({
 
       {tab === "logs" ? (
         <>
-          <div ref={containerRef} className="max-h-[480px] overflow-auto border-y border-border/60">
+          {logsError ? (
+            <p role="alert" className="px-4 py-2 text-xs text-destructive">
+              {logsError}{records ? "。仍显示上次成功的日志。" : null}
+            </p>
+          ) : null}
+          <div
+            ref={containerRef}
+            aria-busy={logsLoading && !mainFailed}
+            className={`border-y border-border/60 ${
+              (records?.limit ?? limit) === 20 ? "overflow-x-auto" : "max-h-[min(65vh,640px)] overflow-auto"
+            }`}
+          >
             <table className="w-full border-collapse text-xs">
               <thead className="sticky top-0 z-10 border-b border-border/70 bg-[hsl(var(--table-head))]">
                 <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
@@ -451,13 +500,7 @@ export function InsightTables({
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/45">
-                {logsError ? (
-                  <tr>
-                    <td role="alert" colSpan={logColCount} className="py-10 text-center text-xs text-destructive">
-                      {logsError}
-                    </td>
-                  </tr>
-                ) : (logsLoading || loading) && rows.length === 0 ? (
+                {(logsError || mainFailed) && !records ? null : (logsLoading || loading) && !records ? (
                   <tr>
                     <td colSpan={logColCount} className="py-10 text-center text-xs text-muted-foreground">
                       加载中…
@@ -489,14 +532,14 @@ export function InsightTables({
                     const speed =
                       rawSpeed != null && rawSpeed <= MAX_PLAUSIBLE_SPEED ? rawSpeed : null;
                     const effort = resolveReasoningEffort(r.reasoningEffort, r.model);
-                    const rowKey = visiblePage!.keys[i];
-                    const isFresh = freshKeys.has(rowKey);
+                    const rowKey = records!.keys[i];
+                    const isFresh = visiblePage && freshKeys.has(rowKey);
                     return (
                       <tr
                         key={rowKey}
                         data-pending={visiblePage?.pending.has(rowKey) ? i : undefined}
                         onClick={() => setSelectedRecord(r)}
-                        className={`cursor-pointer transition-colors hover:bg-secondary/45${isFresh ? " row-fresh-highlight" : ""}`}
+                        className={`cursor-pointer hover:bg-secondary/45${isFresh ? " row-fresh-highlight" : ""}`}
                       >
                         <td className={`whitespace-nowrap pl-4 pr-3 text-muted-foreground num ${cellPad}`}>
                           <button
@@ -579,22 +622,21 @@ export function InsightTables({
             </span>
             <div className="flex items-center gap-1.5">
               <Button
-                disabled={pageIndex === 0 || logsLoading}
-                onClick={() =>
-                  setCursorState((prev) => {
-                    const base = prev.key === queryKey ? prev.stack : [undefined];
-                    return { key: queryKey, stack: base.length > 1 ? base.slice(0, -1) : base };
-                  })
-                }
+                disabled={pageIndex === 0 || logsLocked}
+                onClick={() => {
+                  anchorAfterPage.current = true;
+                  setCursorState({ key: queryKey, stack: activeStack.slice(0, -1) });
+                }}
               >
                 <IconChevronLeft size={13} />
                 <span>上一页</span>
               </Button>
-              <span className="px-2 text-muted-foreground num">第 {pageIndex + 1} 页</span>
+              <span className="px-2 text-muted-foreground num">第 {displayedPage + 1} 页</span>
               <Button
-                disabled={!recordsPage?.nextCursor || logsLoading}
+                disabled={!recordsPage?.nextCursor || logsLocked}
                 onClick={() => {
                   if (recordsPage?.nextCursor) {
+                    anchorAfterPage.current = true;
                     const nextCursor = recordsPage.nextCursor;
                     setCursorState((prev) => {
                       const base = prev.key === queryKey ? prev.stack : [undefined];
@@ -720,8 +762,8 @@ export function InsightTables({
                 sortedModels.map((m) => (
                   <tr
                     key={m.model}
-                    onClick={() => onSelectModel(m)}
-                    className="cursor-pointer transition-colors hover:bg-secondary/45"
+                    onClick={() => { if (!staleDetails) onSelectModel(m); }}
+                    className="cursor-pointer hover:bg-secondary/45"
                   >
                     <td className={`pl-4 pr-3 ${cellPad}`}>
                       <span className="inline-flex items-center gap-2 font-medium text-foreground">
@@ -798,7 +840,7 @@ export function InsightTables({
                       onSelectDay?.(d.date);
                       setTab("logs");
                     }}
-                    className="cursor-pointer transition-colors hover:bg-secondary/45"
+                    className="cursor-pointer hover:bg-secondary/45"
                     title="点击查看当日请求明细"
                   >
                     <td className={`pl-4 pr-3 font-medium text-foreground num ${cellPad}`}>

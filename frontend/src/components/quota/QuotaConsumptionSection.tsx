@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { fmtInt, fmtPct } from "../../lib/format";
 import type { QuotaConsumptionItem } from "../../lib/quota";
 import {
@@ -18,12 +18,16 @@ import { QuotaConsumptionBar } from "./QuotaLinearMeter";
 import { DeviceChipList } from "./quotaShared";
 
 interface QuotaConsumptionSectionProps {
+  animate: boolean;
+  updating: boolean;
   items: QuotaConsumptionItem[];
   hiddenQuotaCards?: string[];
   onOpenQuota?: () => void;
 }
 
-export function QuotaConsumptionSection({
+export const QuotaConsumptionSection = memo(function QuotaConsumptionSection({
+  animate,
+  updating,
   items,
   hiddenQuotaCards,
   onOpenQuota,
@@ -46,6 +50,7 @@ export function QuotaConsumptionSection({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-baseline gap-2">
           <h2 className="text-sm font-semibold text-foreground">本区间官方额度消耗</h2>
+          {updating ? <span role="status" className="t-caption">额度更新中…</span> : null}
           <span className="t-caption num">
             {fmtInt(activeGroups.length)} 个活跃账号 · {fmtInt(groups.length - activeGroups.length)} 个无消耗
           </span>
@@ -69,6 +74,7 @@ export function QuotaConsumptionSection({
         </div>
       </div>
       <QuotaConsumptionGrid
+        animate={animate}
         groups={visibleGroups}
         scaleByFamily={scaleByFamily}
         idleTile={
@@ -83,9 +89,10 @@ export function QuotaConsumptionSection({
       />
     </section>
   );
-}
+});
 
 interface QuotaConsumptionGridProps {
+  animate: boolean;
   groups: ConsumptionAccountGroup[];
   scaleByFamily: ReturnType<typeof groupQuotaConsumption>["scaleByFamily"];
   idleTile?: React.ReactNode;
@@ -110,7 +117,62 @@ function hoverWindowStatus(item: QuotaConsumptionItem): string {
   return tags.join(" · ");
 }
 
+function ConsumptionMeter({ delta, scaleMax, label, animate }: {
+  delta: number | null;
+  scaleMax: number;
+  label: string;
+  animate: boolean;
+}) {
+  if (delta == null || !Number.isFinite(delta)) {
+    return <QuotaConsumptionBar deltaPercent={null} scaleMax={scaleMax} ariaLabel={label} />;
+  }
+  const max = Math.max(100, scaleMax);
+  const value = Math.max(0, Math.min(delta, max));
+  const fraction = value > 0 ? Math.max(0.02, value / max) : 0;
+  const split = (100 / max) * 100;
+  return (
+    <div
+      className="tp-well-sub relative h-1 rounded-full"
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={max}
+      aria-valuenow={Math.round(value)}
+    >
+      <div className="absolute inset-0 overflow-hidden rounded-full">
+        <div
+          className="tp-bar-scale h-full bg-primary"
+          style={{
+            transform: `scaleX(${fraction})`,
+            transition: animate ? undefined : "none",
+          }}
+        />
+        {max > 100 ? (
+          <div className="absolute inset-0" style={{ clipPath: `inset(0 0 0 ${split}%)` }}>
+            <div
+              className="tp-bar-scale h-full bg-warning"
+              style={{
+                transform: `scaleX(${fraction})`,
+                transition: animate ? undefined : "none",
+              }}
+            />
+          </div>
+        ) : null}
+      </div>
+      {max > 100 ? (
+        <span
+          aria-hidden="true"
+          title="100%"
+          className="absolute -inset-y-0.5 w-px bg-foreground/45"
+          style={{ left: `${split}%` }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 export function QuotaConsumptionGrid({
+  animate,
   groups,
   scaleByFamily,
   idleTile,
@@ -200,10 +262,11 @@ export function QuotaConsumptionGrid({
                         {shortLabel}
                       </span>
                       <div className="min-w-0 [@container_qcard_(max-width:220px)]:col-span-2 [@container_qcard_(max-width:220px)]:row-start-2">
-                        <QuotaConsumptionBar
-                          deltaPercent={item.deltaPercent}
+                        <ConsumptionMeter
+                          animate={animate}
+                          delta={item.deltaPercent}
                           scaleMax={scaleMax}
-                          ariaLabel={`${group.label} ${fullLabel} 消耗`}
+                          label={`${group.label} ${fullLabel} 消耗`}
                         />
                       </div>
                       <span

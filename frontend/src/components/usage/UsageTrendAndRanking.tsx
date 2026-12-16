@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import type { Currency, MetricMode, UsageQueryResponse } from "../../types";
 import { SegmentedTabs } from "../SegmentedControl";
 import { TrendAreaChart } from "../TrendAreaChart";
@@ -17,6 +17,8 @@ const METRIC_OPTIONS: readonly { value: MetricMode; label: string }[] = [
 
 interface UsageTrendAndRankingProps {
   data: UsageQueryResponse | null;
+  scopeKey: string;
+  range: string;
   metric: MetricMode;
   onChangeMetric: (next: MetricMode) => void;
   trendDim: TrendDimension;
@@ -28,8 +30,10 @@ interface UsageTrendAndRankingProps {
   onSelectBucket: (bucket: { from: number; to: number; label: string }) => void;
 }
 
-export function UsageTrendAndRanking({
+export const UsageTrendAndRanking = memo(function UsageTrendAndRanking({
   data,
+  scopeKey,
+  range,
   metric,
   onChangeMetric,
   trendDim,
@@ -109,6 +113,10 @@ export function UsageTrendAndRanking({
         }
         labels={trendBundle.labels}
         rawDates={trendBundle.rawDates}
+        bucketStarts={trendBundle.bucketStarts}
+        scopeKey={scopeKey}
+        range={range}
+        dimension={trendDim}
         granularity={trendBundle.granularity}
         begunHours={trendBundle.begunHours}
         hourAverage={trendBundle.hourAverage}
@@ -135,4 +143,4 @@ export function UsageTrendAndRanking({
       />
     </section>
   );
-}
+});

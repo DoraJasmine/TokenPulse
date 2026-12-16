@@ -140,7 +140,7 @@ export function FilterDropdown({
       </FilterTrigger>
 
       {open ? (
-        <div ref={menuRef} className="tp-dropdown">
+        <div ref={menuRef} className="tp-dropdown origin-top">
           {showSearch ? <SearchBox query={query} onChange={setQuery} placeholder={searchPlaceholder} /> : null}
           <div
             id={listId}
@@ -275,7 +275,7 @@ export function SingleSelect({
       </FilterTrigger>
 
       {open && !disabled ? (
-        <div ref={menuRef} className="tp-dropdown">
+        <div ref={menuRef} className="tp-dropdown origin-top">
           {showSearch ? <SearchBox query={query} onChange={setQuery} /> : null}
           <div data-options id={listId} role="listbox" aria-label={ariaLabel} className="tp-options overscroll-contain">
             {filtered.length === 0 ? (

@@ -43,6 +43,7 @@ interface UsageFilterBarProps {
   onClearAllFilters: () => void;
   showSyncButton: boolean;
   syncingNow: boolean;
+  refreshing: boolean;
   onSyncNow: () => void;
   linkCopied: boolean;
   onCopyFilterLink: () => void;
@@ -69,6 +70,7 @@ export function UsageFilterBar({
   onClearAllFilters,
   showSyncButton,
   syncingNow,
+  refreshing,
   onSyncNow,
   linkCopied,
   onCopyFilterLink,
@@ -80,7 +82,8 @@ export function UsageFilterBar({
     range !== "custom" && QUICK_RANGE_PRESETS.includes(range) ? range : null;
 
   return (
-    <div className="sticky top-14 [.shell-sidebar_&]:top-0 z-20 -mx-1 flex flex-wrap items-center gap-2 bg-background/90 px-1 py-2 backdrop-blur-md">
+    <div className="sticky top-14 [.shell-sidebar_&]:top-0 z-20 -mx-1 flex flex-wrap items-center gap-2 border-b border-border/40 bg-background px-1 py-2 [&_[role=dialog]]:motion-safe:animate-[pop-in_140ms_cubic-bezier(0.2,0,0,1)_both]">
+      <div className="tp-filter-progress" data-active={refreshing ? "true" : undefined} aria-hidden="true" />
       <div className="flex flex-wrap items-center gap-2">
         <div className="tp-usage-presets">
           <SegmentedTabs

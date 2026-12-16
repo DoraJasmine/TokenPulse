@@ -1,4 +1,7 @@
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
+  useRef, useState, type ReactNode,
+} from "react";
 import type {
   Currency,
   MetricMode,
@@ -19,6 +22,7 @@ import {
   resolveActiveDevices,
 } from "../lib/api";
 import { formatWorkspaceDevices } from "../lib/format";
+import { formatLocalYmd } from "../lib/visualStats";
 import { Button } from "../components/Button";
 import { HoverCard } from "../components/HoverCard";
 import { IconClose, IconInfo } from "../components/Icons";
@@ -79,13 +83,50 @@ const EMPTY_TOTALS = {
 };
 
 type QueryResult = { key: string; data: UsageQueryResponse };
+interface UsageScope {
+  key: string;
+  filter: UsageFilterParams;
+  facetKey: string;
+  range: RangePreset;
+  customFrom: number | null;
+  customTo: number | null;
+  liveEnd: boolean;
+  tools: string[];
+  rangeDisplayLabel: string;
+}
+type MainSnapshot = QueryResult & { scope: UsageScope; animate: boolean; settle: boolean };
+type Facets = { key: string; tools: ToolRow[]; workspaces: WorkspaceRow[]; models: ModelRow[] };
+const EMPTY_FACETS: Facets = { key: "", tools: [], workspaces: [], models: [] };
 
 const usagePageStore: {
-  main: QueryResult | null;
+  boundary: string;
+  main: MainSnapshot | null;
   heatmap: QueryResult | null;
-  facets: { key: string; tools: ToolRow[]; workspaces: WorkspaceRow[]; models: ModelRow[] } | null;
-} = { main: null, heatmap: null, facets: null };
+  facets: Facets | null;
+} = { boundary: "", main: null, heatmap: null, facets: null };
 let usagePageMounted = 0;
+let syncGeneration = 0;
+
+function useLocalDay() {
+  const [day, setDay] = useState(() => formatLocalYmd(new Date()));
+  useEffect(() => {
+    let timer: number;
+    const update = () => {
+      window.clearTimeout(timer);
+      const now = new Date();
+      setDay(formatLocalYmd(now));
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      timer = window.setTimeout(update, midnight.getTime() - now.getTime());
+    };
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
+  return day;
+}
 
 registerHiddenCachePruner(
   () => usagePageMounted > 0,
@@ -124,7 +165,16 @@ function splitCsvParam(raw?: string | null): string[] {
     .filter(Boolean);
 }
 
-export function UsagePage({
+export function UsagePage(props: UsagePageProps) {
+  // A visibility change must also discard open detail dialogs and in-flight chart frames.
+  const boundary = JSON.stringify([
+    props.device, props.meta?.devices.map((d) => [d.id, d.available]), props.meta?.hiddenTools,
+  ]);
+  return <UsageContent key={boundary} {...props} boundary={boundary} />;
+}
+
+function UsageContent({
+  boundary,
   meta,
   currency,
   fxRate,
@@ -142,7 +192,7 @@ export function UsagePage({
   jumpSection,
   onUiSettingsChanged,
   onOpenQuota,
-}: UsagePageProps) {
+}: UsagePageProps & { boundary: string }) {
   const range = queryScope.range;
   const customFrom = queryScope.customFrom;
   const customTo = queryScope.customTo;
@@ -169,20 +219,32 @@ export function UsagePage({
   const [focusLogsSignal, setFocusLogsSignal] = useState(0);
   const [selectedModel, setSelectedModel] = useState<ModelRow | null>(null);
 
-  const [main, setMain] = useState(usagePageStore.main);
+  const warm = usagePageStore.boundary === boundary;
+  const [main, setMain] = useState(() =>
+    warm && usagePageStore.main ? { ...usagePageStore.main, animate: false, settle: false } : null,
+  );
   const [day, setDay] = useState<QueryResult | null>(null);
-  const [heatmap, setHeatmap] = useState(usagePageStore.heatmap);
-  const [facetResult, setFacetResult] = useState(usagePageStore.facets);
+  const [heatmap, setHeatmap] = useState(warm ? usagePageStore.heatmap : null);
+  const [facetResult, setFacetResult] = useState(warm ? usagePageStore.facets : null);
   const [error, setError] = useState<string | null>(null);
+  const [dayError, setDayError] = useState(false);
+  const [heatmapError, setHeatmapError] = useState(false);
+  const [facetError, setFacetError] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [syncingNow, setSyncingNow] = useState(false);
-  const [manualSyncNonce, setManualSyncNonce] = useState(0);
+  const [manualSyncNonce, setManualSyncNonce] = useState(syncGeneration);
+  const localDay = useLocalDay();
+  const version = JSON.stringify([revision, manualSyncNonce, localDay]);
 
   useEffect(() => {
     usagePageMounted += 1;
+    if (usagePageStore.boundary !== boundary) {
+      Object.assign(usagePageStore, { boundary, main: null, heatmap: null, facets: null });
+    }
     return () => {
       usagePageMounted = Math.max(0, usagePageMounted - 1);
     };
-  }, []);
+  }, [boundary]);
 
   // Sync URL extras (day / ws / model / session) back to App URL serializer
   useEffect(() => {
@@ -253,23 +315,37 @@ export function UsagePage({
     return () => window.clearTimeout(timer);
   }, [jumpSection]);
 
-  const changeMetric = (next: MetricMode) => {
+  const changeMetric = useCallback((next: MetricMode) => {
     setMetric(next);
     try {
       localStorage.setItem("dm_usage_metric", next);
     } catch {
       /* ignore */
     }
-  };
+  }, []);
 
-  const changeTrendDim = (next: TrendDimension) => {
+  const changeTrendDim = useCallback((next: TrendDimension) => {
     setTrendDim(next);
     try {
       localStorage.setItem("dm_trend_dim", next);
     } catch {
       /* ignore */
     }
-  };
+  }, []);
+
+  const selectTrendDay = useCallback((rawDate: string) => {
+    setSelectedBucket(null);
+    setSelectedDay((prev) => (prev === rawDate ? null : rawDate));
+    setFocusLogsSignal((n) => n + 1);
+  }, []);
+
+  const selectTrendBucket = useCallback((bucket: NonNullable<typeof selectedBucket>) => {
+    setSelectedDay(null);
+    setSelectedBucket((prev) =>
+      prev?.from === bucket.from && prev?.to === bucket.to ? null : bucket,
+    );
+    setFocusLogsSignal((n) => n + 1);
+  }, []);
 
   const setRange = (next: Exclude<RangePreset, "custom">) => {
     onUpdateScope({ range: next, customFrom: null, customTo: null, liveEnd: false });
@@ -334,152 +410,190 @@ export function UsagePage({
       : mainFilter;
   }, [mainFilter, selectedDay, selectedBucket]);
 
-  const queryKey = JSON.stringify(mainFilter);
-  const tableKey = JSON.stringify(tableFilter);
-  const heatmapKey = JSON.stringify([effectiveTool, device, wsParam, modelParam]);
-  const facetKey = JSON.stringify([range, customFrom, customTo, liveEnd, device]);
-
-  const data = main?.key === queryKey ? main.data : null;
-  const dayData = day?.key === tableKey ? day.data : null;
-  const heatmapData = heatmap?.key === heatmapKey ? heatmap.data : null;
-  const facets =
-    facetResult?.key === facetKey ? facetResult : { tools: [], workspaces: [], models: [] };
-
-  const quotaConsumption = useQuotaConsumption({
-    device,
-    range: tableFilter.range,
-    day: tableFilter.day,
-    from: tableFilter.from,
-    to: tableFilter.to,
-    revision: `${revision}:${manualSyncNonce}`,
-  });
-
-  const [loading, setLoading] = useState(!data);
-  const totals = data?.totals ?? EMPTY_TOTALS;
-  const rangeSessions = data?.sessions;
-  const sessionLabel = rangeSessions?.includesPeers || !multiDevice ? "会话" : "本机会话";
-
-  const hasUnscopedMain =
-    toolsSel.length === 0 &&
-    workspacesSel.length === 0 &&
-    modelsSel.length === 0 &&
-    !sessionFilter;
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(usagePageStore.main?.key !== queryKey);
-    setError(null);
-    fetchUsageQuery({ ...mainFilter, prev: range !== "all" }, controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted) {
-          usagePageStore.main = { key: queryKey, data: res };
-          setMain(usagePageStore.main);
-          if (hasUnscopedMain) {
-            const nextFacets = {
-              key: facetKey,
-              tools: res.tools,
-              workspaces: res.workspaces,
-              models: res.models,
-            };
-            usagePageStore.facets = nextFacets;
-            setFacetResult(nextFacets);
-          }
-          setLoading(false);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!controller.signal.aborted) {
-          setError(err instanceof Error ? err.message : "加载用量数据失败");
-          setLoading(false);
-        }
-      });
-    return () => controller.abort();
-  }, [mainFilter, queryKey, facetKey, hasUnscopedMain, range, revision, manualSyncNonce]);
-
-  const hasDrilldown = Boolean(selectedDay || selectedBucket);
-
-  useEffect(() => {
-    if (!hasDrilldown) {
-      setDay(null);
-      return undefined;
-    }
-    const controller = new AbortController();
-    fetchUsageQuery(tableFilter, controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted) setDay({ key: tableKey, data: res });
-      })
-      .catch(() => {
-        /* ignore */
-      });
-    return () => controller.abort();
-  }, [hasDrilldown, tableFilter, tableKey, revision, manualSyncNonce]);
-
-  // Fixed 90-day heatmap query: independent of range preset changes to avoid redundant SQLite scans.
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchUsageQuery(
-      {
-        range: "90d",
-        tool: effectiveTool,
-        device,
-        workspace: wsParam,
-        model: modelParam,
-      },
-      controller.signal,
-    )
-      .then((res) => {
-        if (!controller.signal.aborted) {
-          usagePageStore.heatmap = { key: heatmapKey, data: res };
-          setHeatmap(usagePageStore.heatmap);
-        }
-      })
-      .catch(() => {
-        /* ignore */
-      });
-    return () => controller.abort();
-  }, [effectiveTool, device, wsParam, modelParam, heatmapKey, revision, manualSyncNonce]);
-
-  // Only fetch separate unscoped facets when a secondary filter (tool/ws/model/session) is active.
-  useEffect(() => {
-    if (hasUnscopedMain) return undefined;
-    const controller = new AbortController();
-    fetchUsageQuery(
-      {
-        range,
-        from: range === "custom" ? (customFrom ?? undefined) : undefined,
-        to: range === "custom" && !liveEnd ? (customTo ?? undefined) : undefined,
-        device,
-        tool: undefined,
-      },
-      controller.signal,
-    )
-      .then((res) => {
-        if (!controller.signal.aborted) {
-          const nextFacets = {
-            key: facetKey,
-            tools: res.tools,
-            workspaces: res.workspaces,
-            models: res.models,
-          };
-          usagePageStore.facets = nextFacets;
-          setFacetResult(nextFacets);
-        }
-      })
-      .catch(() => {
-        /* ignore */
-      });
-    return () => controller.abort();
-  }, [
-    hasUnscopedMain,
+  const facetKey = JSON.stringify([boundary, range, customFrom, customTo, liveEnd, version]);
+  const requestedScope = useMemo<UsageScope>(() => ({
+    key: JSON.stringify(mainFilter),
+    filter: mainFilter,
+    facetKey,
     range,
     customFrom,
     customTo,
     liveEnd,
+    tools: splitCsvParam(mainFilter.tool),
+    rangeDisplayLabel: range === "custom"
+      ? fmtCustomRangeLabel(customFrom, customTo, liveEnd)
+      : (RANGE_OPTIONS.find((r) => r.value === range)?.label ?? "今天"),
+  }), [mainFilter, facetKey, range, customFrom, customTo, liveEnd]);
+
+  const displayedScope = main?.scope ?? requestedScope;
+  const data = main?.data ?? null;
+  const heatmapData = heatmap?.data ?? null;
+  const facets = facetResult ?? EMPTY_FACETS;
+  const totals = data?.totals ?? EMPTY_TOTALS;
+  const rangeSessions = data?.sessions;
+  const sessionLabel = rangeSessions?.includesPeers || !multiDevice ? "会话" : "本机会话";
+  const hasUnscopedMain = !effectiveTool && !wsParam && !modelParam && !sessionFilter;
+  const hasDrilldown = Boolean(selectedDay || selectedBucket);
+  const tableKey = JSON.stringify([tableFilter, version]);
+  const heatmapKey = JSON.stringify([effectiveTool, device, wsParam, modelParam, version]);
+  const loading = main?.scope !== requestedScope && !error;
+  const [refreshing, setRefreshing] = useState(false);
+  const [slow, setSlow] = useState(false);
+  const requestSeq = useRef(0);
+  const pending = useRef(true);
+  const waiting = useRef(new Map<AbortSignal, () => void>());
+
+  // Independent queries can outlive a main query (e.g. quota ignores tool changes).
+  // Their own abort signals, not the main request's lifetime, own queued commits.
+  const commitAux = useCallback((signal: AbortSignal, commit: () => void) => {
+    if (signal.aborted) return;
+    if (!pending.current) {
+      startTransition(commit);
+      return;
+    }
+    const queue = waiting.current;
+    queue.set(signal, commit);
+    signal.addEventListener("abort", () => queue.delete(signal), { once: true });
+  }, []);
+
+  useLayoutEffect(() => {
+    pending.current = true;
+    requestSeq.current++;
+  }, [requestedScope]);
+
+  const quotaConsumption = useQuotaConsumption({
     device,
-    facetKey,
-    revision,
-    manualSyncNonce,
-  ]);
+    boundary,
+    range: tableFilter.range,
+    day: tableFilter.day,
+    from: tableFilter.from,
+    to: tableFilter.to,
+    revision: version,
+    commitAux,
+  });
+
+  useEffect(() => {
+    setRefreshing(false);
+    setSlow(false);
+    if (!loading) return;
+    const progress = window.setTimeout(() => setRefreshing(true), 150);
+    const hint = window.setTimeout(() => setSlow(true), 500);
+    return () => {
+      window.clearTimeout(progress);
+      window.clearTimeout(hint);
+    };
+  }, [loading, requestedScope]);
+
+  // An unfiltered main scan can still satisfy the options when a tool is picked
+  // mid-flight. Its ownership ends at the range boundary, not the tool boundary.
+  const facetFlight = useRef<{
+    controller: AbortController;
+    result: Promise<UsageQueryResponse>;
+  } | null>(null);
+  useEffect(() => () => {
+    facetFlight.current?.controller.abort();
+    facetFlight.current = null;
+  }, [facetKey]);
+
+  const publishFacets = useCallback((key: string, res: UsageQueryResponse) => {
+    const next = { key, tools: res.tools, workspaces: res.workspaces, models: res.models };
+    usagePageStore.facets = next;
+    setFacetResult(next);
+  }, []);
+
+  useEffect(() => {
+    const seq = requestSeq.current;
+    const controller = new AbortController();
+    setError(null);
+    const result = fetchUsageQuery({ ...requestedScope.filter, prev: range !== "all" }, controller.signal);
+    if (hasUnscopedMain) {
+      facetFlight.current?.controller.abort();
+      facetFlight.current = { controller, result };
+    }
+    result
+      .then((res) => {
+        if (controller.signal.aborted || seq !== requestSeq.current) return;
+        const previous = usagePageStore.main;
+        const animate = Boolean(previous && previous.key !== requestedScope.key && !document.hidden);
+        const snapshot = {
+          scope: requestedScope,
+          key: requestedScope.key,
+          data: res,
+          animate,
+          settle: animate && previous?.data.totals.totalTokens !== res.totals.totalTokens,
+        };
+        usagePageStore.main = snapshot;
+        pending.current = false;
+        startTransition(() => {
+          setMain(snapshot);
+          if (hasUnscopedMain) publishFacets(facetKey, res);
+          for (const [signal, commit] of waiting.current) {
+            if (!signal.aborted) commit();
+          }
+          waiting.current.clear();
+        });
+      })
+      .catch((err: unknown) => {
+        if (facetFlight.current?.controller === controller) facetFlight.current = null;
+        if (controller.signal.aborted || seq !== requestSeq.current) return;
+        setError(err instanceof Error ? err.message : "加载用量数据失败");
+      });
+    return () => {
+      if (!hasUnscopedMain) controller.abort();
+    };
+  }, [requestedScope, facetKey, hasUnscopedMain, range, publishFacets]);
+
+  useEffect(() => {
+    setDayError(false);
+    if (!hasDrilldown) {
+      setDay(null);
+      return;
+    }
+    const controller = new AbortController();
+    fetchUsageQuery(tableFilter, controller.signal)
+      .then((res) => commitAux(controller.signal, () => setDay({ key: tableKey, data: res })))
+      .catch(() => {
+        if (!controller.signal.aborted) setDayError(true);
+      });
+    return () => controller.abort();
+  }, [hasDrilldown, tableFilter, tableKey, commitAux]);
+
+  // Fixed 90-day query: independent of range preset changes.
+  useEffect(() => {
+    const controller = new AbortController();
+    setHeatmapError(false);
+    fetchUsageQuery(
+      { range: "90d", tool: effectiveTool, device, workspace: wsParam, model: modelParam },
+      controller.signal,
+    ).then((res) => {
+      if (controller.signal.aborted) return;
+      const next = { key: heatmapKey, data: res };
+      usagePageStore.heatmap = next;
+      startTransition(() => setHeatmap(next));
+    }).catch(() => {
+      if (!controller.signal.aborted) setHeatmapError(true);
+    });
+    return () => controller.abort();
+  }, [effectiveTool, device, wsParam, modelParam, heatmapKey]);
+
+  // No tool/workspace/model dependency: a scoped-to-scoped change shares the same flight.
+  useEffect(() => {
+    setFacetError(false);
+    if (hasUnscopedMain || usagePageStore.facets?.key === facetKey) return;
+    const controller = new AbortController();
+    const result = facetFlight.current?.result ?? fetchUsageQuery({
+      range,
+      from: range === "custom" ? (customFrom ?? undefined) : undefined,
+      to: range === "custom" && !liveEnd ? (customTo ?? undefined) : undefined,
+      device,
+    }, controller.signal);
+    result.then((res) => {
+      if (!controller.signal.aborted) startTransition(() => publishFacets(facetKey, res));
+    }).catch(() => {
+      if (!controller.signal.aborted) setFacetError(true);
+    });
+    return () => controller.abort();
+  }, [hasUnscopedMain, range, customFrom, customTo, liveEnd, device, facetKey, publishFacets]);
 
   const toolOptions = useMemo(() => {
     const byId = new Map(facets.tools.map((r) => [r.tool, r]));
@@ -555,29 +669,27 @@ export function UsagePage({
 
   const totalSessions = useMemo(() => {
     if (!rangeSessions) return 0;
-    if (toolsSel.length > 0) {
-      return toolsSel.reduce((sum, id) => sum + (rangeSessions.byTool[id] ?? 0), 0);
+    if (displayedScope.tools.length > 0) {
+      return displayedScope.tools.reduce((sum, id) => sum + (rangeSessions.byTool[id] ?? 0), 0);
     }
     return rangeSessions.total;
-  }, [rangeSessions, toolsSel]);
+  }, [rangeSessions, displayedScope]);
 
-  const workspaceRows =
-    effectiveTool || modelParam || sessionFilter ? data?.workspaces : facets.workspaces;
+  const shown = displayedScope.filter;
+  const workspaceRows = shown.workspace && !shown.tool && !shown.model && !shown.session &&
+    facets.key === displayedScope.facetKey ? facets.workspaces : data?.workspaces;
   const sortedWorkspaces = useMemo(
     () => [...(workspaceRows ?? [])].sort((a, b) => b.totalTokens - a.totalTokens),
     [workspaceRows],
   );
 
-  const rangeDisplayLabel =
-    range === "custom"
-      ? fmtCustomRangeLabel(customFrom, customTo, liveEnd)
-      : (RANGE_OPTIONS.find((r) => r.value === range)?.label ?? "今天");
-
-  const activeTableTools = hasDrilldown ? (dayData?.tools ?? []) : (data?.tools ?? []);
-  const activeTableModels = hasDrilldown ? (dayData?.models ?? []) : (data?.models ?? []);
-  const activeTableTokens = hasDrilldown
-    ? (dayData?.totals.totalTokens ?? 0)
-    : totals.totalTokens;
+  const tableData = hasDrilldown ? day?.data ?? data : data;
+  const staleDetails = main?.scope !== requestedScope || (hasDrilldown && day?.key !== tableKey);
+  const toggleWorkspace = useCallback((wsKey: string) => {
+    setWorkspacesSel((selected) =>
+      selected.includes(wsKey) ? selected.filter((key) => key !== wsKey) : [...selected, wsKey],
+    );
+  }, []);
 
   const hasCoverageWarning = Boolean(
     data?.coverage?.status === "aggregate_only" ||
@@ -588,7 +700,7 @@ export function UsagePage({
 
   const handleSyncNow = () => {
     setSyncingNow(true);
-    setError(null);
+    setSyncError(null);
     void (async () => {
       try {
         const remoteRes = await fetchJson<{ peers?: unknown[] }>(
@@ -601,9 +713,9 @@ export function UsagePage({
         } else {
           await fetchJson("/api/sync", { method: "POST" }).catch(() => null);
         }
-        setManualSyncNonce((n) => n + 1);
+        setManualSyncNonce(++syncGeneration);
       } catch (err: unknown) {
-        setError(err instanceof Error ? `触发同步失败：${err.message}` : "触发同步失败");
+        setSyncError(err instanceof Error ? `触发同步失败：${err.message}` : "触发同步失败");
       } finally {
         window.setTimeout(() => setSyncingNow(false), 600);
       }
@@ -701,6 +813,7 @@ export function UsagePage({
       </header>
 
       <UsageFilterBar
+        refreshing={loading && refreshing}
         range={range}
         customFrom={customFrom}
         customTo={customTo}
@@ -726,16 +839,21 @@ export function UsagePage({
         onCopyFilterLink={onCopyFilterLink}
       />
 
-      {error ? (
+      {error || syncError || dayError || heatmapError || facetError || quotaConsumption.error ? (
         <div
           role="alert"
           className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive"
         >
-          查询失败：{error}
+          {error ? `查询失败：${error}${data ? `。仍显示上次成功的「${displayedScope.rangeDisplayLabel}」用量。` : ""}` : null}
+          {syncError}
+          {heatmapError ? " 活动热力图加载失败，未更新热力图。" : null}
+          {facetError ? " 筛选候选项加载失败，未更新候选项。" : null}
+          {dayError ? " 下钻明细加载失败，未更新明细。" : null}
+          {quotaConsumption.error ? " 额度消耗加载失败，未更新额度。" : null}
         </div>
       ) : null}
 
-      {!loading && data && totals.requests === 0 && !hasFilters ? (
+      {data && totals.requests === 0 && !shown.tool && !shown.workspace && !shown.model && !shown.session && !hasDrilldown ? (
         <section className="tp-well p-4 text-xs">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
@@ -774,12 +892,15 @@ export function UsagePage({
 
       <UsageSummarySection
         data={data}
+        animate={main?.animate ?? false}
+        updating={slow && loading}
+        settle={main?.settle ?? false}
         heatmapData={heatmapData}
-        range={range}
-        customFrom={customFrom}
-        customTo={customTo}
-        liveEnd={liveEnd}
-        rangeDisplayLabel={rangeDisplayLabel}
+        range={displayedScope.range}
+        customFrom={displayedScope.customFrom}
+        customTo={displayedScope.customTo}
+        liveEnd={displayedScope.liveEnd}
+        rangeDisplayLabel={displayedScope.rangeDisplayLabel}
         toolsSel={toolsSel}
         onToggleTool={(toolId) => {
           const active = toolsSel.length === 1 && toolsSel[0] === toolId;
@@ -799,12 +920,16 @@ export function UsagePage({
       />
 
       <QuotaConsumptionSection
+        animate={quotaConsumption.animate}
+        updating={quotaConsumption.updating && !error}
         items={quotaConsumption.items}
         hiddenQuotaCards={quotaConsumption.hiddenQuotaCards}
         onOpenQuota={onOpenQuota}
       />
 
       <UsageTrendAndRanking
+        scopeKey={displayedScope.key}
+        range={displayedScope.range}
         data={data}
         metric={metric}
         onChangeMetric={changeMetric}
@@ -813,29 +938,24 @@ export function UsagePage({
         currency={currency}
         fxRate={fxRate}
         loading={loading && !data}
-        onSelectDay={(rawDate) => {
-          setSelectedBucket(null);
-          setSelectedDay((prev) => (prev === rawDate ? null : rawDate));
-        }}
-        onSelectBucket={(bucket) => {
-          setSelectedDay(null);
-          setSelectedBucket((prev) =>
-            prev?.from === bucket.from && prev?.to === bucket.to ? null : bucket,
-          );
-          setFocusLogsSignal((n) => n + 1);
-        }}
+        onSelectDay={selectTrendDay}
+        onSelectBucket={selectTrendBucket}
       />
 
       <InsightTables
+        boundary={boundary}
+        mainFailed={Boolean(error)}
         meta={meta}
         currency={currency}
         fxRate={fxRate}
-        revision={`${revision}:${manualSyncNonce}`}
+        revision={version}
         filter={tableFilter}
-        tools={activeTableTools}
-        models={activeTableModels}
+        commitAux={commitAux}
+        staleDetails={staleDetails}
+        tools={tableData?.tools ?? []}
+        models={tableData?.models ?? []}
         daily={data?.daily ?? []}
-        totalTokens={activeTableTokens}
+        totalTokens={tableData?.totals.totalTokens ?? 0}
         loading={loading}
         focusLogsSignal={focusLogsSignal}
         drilldownChips={drilldownChips}
@@ -848,15 +968,10 @@ export function UsagePage({
       />
 
       <UsageSecondaryPanels
+        animate={main?.animate ?? false}
         workspaces={sortedWorkspaces}
         workspacesSel={workspacesSel}
-        onToggleWorkspace={(wsKey) =>
-          setWorkspacesSel((selected) =>
-            selected.includes(wsKey)
-              ? selected.filter((key) => key !== wsKey)
-              : [...selected, wsKey],
-          )
-        }
+        onToggleWorkspace={toggleWorkspace}
         deviceLabelMap={deviceLabelMap}
         toolEvents={data?.toolEvents}
         currency={currency}
