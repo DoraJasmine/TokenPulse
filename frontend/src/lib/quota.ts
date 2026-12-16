@@ -54,65 +54,10 @@ export interface ProviderQuota {
   accountState?: QuotaAccountState | null;
 }
 
-export interface CapacityTarget {
-  window: string;
-  cacheHitRate: number;
-  confidence?: string;
-  confidenceScore: number;
-  sampleCount: number;
-  outlierCount?: number;
-  percentSpan?: number;
-  method?: string;
-  fullWindowCostCny: number | null;
-  lowCostCny: number | null;
-  highCostCny: number | null;
-  fullWindowTokens: number | null;
-  low: number | null;
-  high: number | null;
-}
-
-export interface CalibrationSession {
-  id: string;
-  provider: string;
-  accountKey: string;
-  window: string;
-  startedAt: string;
-  startUsedPercent: number;
-}
-
-export interface CalibrationHistoryItem {
-  id: string;
-  provider: string;
-  accountKey: string;
-  window: string;
-  startedAt: string;
-  source?: "auto" | "manual-calibration";
-  endedAt: string;
-  startUsedPercent: number;
-  endUsedPercent: number;
-  deltaPercent: number;
-  totalTokens?: number | null;
-}
-
-export interface QuotaToolOption {
-  id: string;
-  label: string;
-}
-
-export interface QuotaEstimationSourceConfig {
-  devices: string[];
-  tools: string[];
-}
-
 export interface QuotaSnapshot {
   providers: ProviderQuota[];
   historicalProviders?: ProviderQuota[];
   devices?: QuotaDevice[];
-  availableTools?: QuotaToolOption[];
-  estimationSources?: Record<string, QuotaEstimationSourceConfig>;
-  deviceScope?: string;
-  capacity: Record<string, { targets: CapacityTarget[] }>;
-  activeCalibrations: CalibrationSession[];
   hiddenQuotaCards: string[];
   hiddenHistoricalQuotaCards?: string[];
   fetchedAt: string;
@@ -160,11 +105,8 @@ export interface QuotaSample {
 }
 
 export type QuotaHours = 6 | 24 | 168 | 720;
-export type CalibrationAction = "start" | "end" | "cancel";
 
 type QuotaWindowIdentity = Pick<ProviderQuota, "provider" | "accountKey"> & { window: string };
-
-export const CACHE_TARGETS = [0.85, 0.9, 0.95, 0.98] as const;
 
 export function providerCardId(provider: Pick<ProviderQuota, "accountKey" | "device">): string {
   return `${provider.device || "local"}::${provider.accountKey}`;
@@ -196,11 +138,10 @@ export function removeHistoricalQuotaAccount(
 export function fetchQuota(
   refresh: boolean,
   signal: AbortSignal,
-  opts?: { device?: string; deviceScope?: string },
+  opts?: { device?: string },
 ): Promise<QuotaSnapshot> {
   const sp = new URLSearchParams();
   if (opts?.device && opts.device !== "all") sp.set("device", opts.device);
-  if (opts?.deviceScope && opts.deviceScope !== "all") sp.set("deviceScope", opts.deviceScope);
   const qs = sp.toString();
   if (refresh) {
     return fetchJson(`/api/quota/refresh${qs ? `?${qs}` : ""}`, { method: "POST", signal });
@@ -276,41 +217,6 @@ export async function fetchQuotaSamples(
   return result.samples;
 }
 
-export async function fetchQuotaHistory(
-  { provider, accountKey, window }: QuotaWindowIdentity,
-  signal: AbortSignal,
-): Promise<CalibrationHistoryItem[]> {
-  const params = new URLSearchParams({ provider, accountKey, window });
-  const result = await fetchJson<{ items: CalibrationHistoryItem[] }>(`/api/quota/capacity/history?${params}`, { signal });
-  return result.items;
-}
-
-export function calibrateQuota(action: CalibrationAction, identity: QuotaWindowIdentity): Promise<{
-  activeCalibrations: CalibrationSession[];
-  capacity: QuotaSnapshot["capacity"];
-}> {
-  return fetchJson("/api/quota/capacity/calibration", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, ...identity }),
-  });
-}
-
-export function saveQuotaEstimationSources(
-  accountKey: string,
-  devices: string[],
-  tools: string[],
-): Promise<{
-  ok: boolean;
-  estimationSources: Record<string, QuotaEstimationSourceConfig>;
-}> {
-  return fetchJson("/api/quota/estimation-sources", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ accountKey, devices, tools }),
-  });
-}
-
 type QuotaCardIdentity = Pick<ProviderQuota, "tool" | "accountKey">;
 
 function accountVisibilityKeys({ tool, accountKey }: QuotaCardIdentity): string[] {
@@ -343,31 +249,6 @@ export function setQuotaCardVisible(
     next.add(provider.accountKey);
   }
   return [...next];
-}
-
-export function overviewEstimate(
-  tool: string,
-  window: string,
-  targets: readonly CapacityTarget[],
-): CapacityTarget | undefined {
-  const threshold = tool === "kimi-code" ? 95 : tool === "codex" || tool === "antigravity" ? 80 : null;
-  if (threshold === null) return undefined;
-  let estimate: CapacityTarget | undefined;
-  for (const candidate of targets) {
-    if (candidate.window !== window || candidate.confidenceScore < threshold) continue;
-    if (candidate.fullWindowCostCny === null && candidate.fullWindowTokens === null) continue;
-    if (!estimate || candidate.cacheHitRate === 0.95 || (
-      estimate.cacheHitRate !== 0.95 && candidate.confidenceScore > estimate.confidenceScore
-    )) estimate = candidate;
-  }
-  return estimate;
-}
-
-export function confidenceBadge(score: number, sampleCount: number): { label: string; tone: string } {
-  if (sampleCount === 0) return { label: "样本不足", tone: "bg-secondary text-muted-foreground" };
-  if (score >= 85) return { label: `高 · ${score} 分`, tone: "bg-success/15 text-success" };
-  if (score >= 60) return { label: `中 · ${score} 分`, tone: "bg-primary/15 text-primary" };
-  return { label: `低 · ${score} 分`, tone: "bg-warning/15 text-warning" };
 }
 
 export function clampQuotaPercent(percent: number): number {

@@ -359,6 +359,12 @@ export function UsagePage({
   const rangeSessions = data?.sessions;
   const sessionLabel = rangeSessions?.includesPeers || !multiDevice ? "会话" : "本机会话";
 
+  const hasUnscopedMain =
+    toolsSel.length === 0 &&
+    workspacesSel.length === 0 &&
+    modelsSel.length === 0 &&
+    !sessionFilter;
+
   useEffect(() => {
     const controller = new AbortController();
     setLoading(usagePageStore.main?.key !== queryKey);
@@ -368,6 +374,16 @@ export function UsagePage({
         if (!controller.signal.aborted) {
           usagePageStore.main = { key: queryKey, data: res };
           setMain(usagePageStore.main);
+          if (hasUnscopedMain) {
+            const nextFacets = {
+              key: facetKey,
+              tools: res.tools,
+              workspaces: res.workspaces,
+              models: res.models,
+            };
+            usagePageStore.facets = nextFacets;
+            setFacetResult(nextFacets);
+          }
           setLoading(false);
         }
       })
@@ -378,7 +394,7 @@ export function UsagePage({
         }
       });
     return () => controller.abort();
-  }, [mainFilter, queryKey, range, revision, manualSyncNonce]);
+  }, [mainFilter, queryKey, facetKey, hasUnscopedMain, range, revision, manualSyncNonce]);
 
   const hasDrilldown = Boolean(selectedDay || selectedBucket);
 
@@ -398,6 +414,7 @@ export function UsagePage({
     return () => controller.abort();
   }, [hasDrilldown, tableFilter, tableKey, revision, manualSyncNonce]);
 
+  // Fixed 90-day heatmap query: independent of range preset changes to avoid redundant SQLite scans.
   useEffect(() => {
     const controller = new AbortController();
     fetchUsageQuery(
@@ -419,7 +436,13 @@ export function UsagePage({
       .catch(() => {
         /* ignore */
       });
+    return () => controller.abort();
+  }, [effectiveTool, device, wsParam, modelParam, heatmapKey, revision, manualSyncNonce]);
 
+  // Only fetch separate unscoped facets when a secondary filter (tool/ws/model/session) is active.
+  useEffect(() => {
+    if (hasUnscopedMain) return undefined;
+    const controller = new AbortController();
     fetchUsageQuery(
       {
         range,
@@ -445,18 +468,14 @@ export function UsagePage({
       .catch(() => {
         /* ignore */
       });
-
     return () => controller.abort();
   }, [
+    hasUnscopedMain,
     range,
     customFrom,
     customTo,
     liveEnd,
-    effectiveTool,
     device,
-    wsParam,
-    modelParam,
-    heatmapKey,
     facetKey,
     revision,
     manualSyncNonce,
@@ -758,9 +777,13 @@ export function UsagePage({
         heatmapData={heatmapData}
         range={range}
         rangeDisplayLabel={rangeDisplayLabel}
-        metric={metric}
-        onChangeMetric={changeMetric}
+        toolsSel={toolsSel}
+        onToggleTool={(toolId) => {
+          const active = toolsSel.length === 1 && toolsSel[0] === toolId;
+          setToolsSel(active ? [] : [toolId]);
+        }}
         totalSessions={totalSessions}
+        sessionByTool={rangeSessions?.byTool}
         sessionLabel={sessionLabel}
         currency={currency}
         fxRate={fxRate}
@@ -780,18 +803,10 @@ export function UsagePage({
 
       <UsageTrendAndRanking
         data={data}
-        totals={totals}
         metric={metric}
+        onChangeMetric={changeMetric}
         trendDim={trendDim}
         onChangeTrendDim={changeTrendDim}
-        toolsSel={toolsSel}
-        onToggleTool={(toolId) => {
-          const active = toolsSel.length === 1 && toolsSel[0] === toolId;
-          setToolsSel(active ? [] : [toolId]);
-        }}
-        onSelectModel={setSelectedModel}
-        sessionByTool={rangeSessions?.byTool}
-        sessionLabel={sessionLabel}
         currency={currency}
         fxRate={fxRate}
         loading={loading && !data}

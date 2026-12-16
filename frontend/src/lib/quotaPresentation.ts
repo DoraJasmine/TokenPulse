@@ -385,7 +385,22 @@ export function groupQuotaConsumption(
       grp.planType = item.planType;
     }
     grp.devices = normalizeDeviceLabels([...grp.devices, ...(item.devices ?? [])]);
-    grp.windows.push(item);
+    const existingIdx = grp.windows.findIndex((w) => w.window === item.window);
+    if (existingIdx >= 0) {
+      const prev = grp.windows[existingIdx]!;
+      const mergedDevices = normalizeDeviceLabels([
+        ...(prev.devices ?? []),
+        ...(item.devices ?? []),
+      ]);
+      const prevScore =
+        (prev.deltaPercent != null ? 1000 : 0) + (prev.inRangeSampleCount ?? prev.sampleCount ?? 0);
+      const nextScore =
+        (item.deltaPercent != null ? 1000 : 0) + (item.inRangeSampleCount ?? item.sampleCount ?? 0);
+      const winner = nextScore > prevScore ? item : prev;
+      grp.windows[existingIdx] = { ...winner, devices: mergedDevices };
+    } else {
+      grp.windows.push(item);
+    }
     const d = item.deltaPercent ?? -1;
     if (d > grp.maxDelta) grp.maxDelta = d;
     if ((item.deltaPercent ?? 0) > 0.05) grp.hasActivity = true;

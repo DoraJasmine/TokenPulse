@@ -173,6 +173,17 @@ test("groupQuotaConsumption respects hiddenQuotaCards and computes comparable sc
   assert.equal(computeConsumptionScaleMax([142]), 150);
   assert.equal(computeConsumptionScaleMax([4, 98]), 100);
   assert.deepEqual(normalizeDeviceLabels(["wsl", "local", "本机", "wsl"]), ["本机", "wsl"]);
+
+  // Defense-in-depth: duplicate (accountKey, window) rows from multiple devices collapse into one row.
+  const deduped = groupQuotaConsumption([
+    mk("kimi-code", "kimi", "kimi:default:419e", "session", 141, ["本机"]),
+    mk("kimi-code", "kimi", "kimi:default:419e", "session", 141, ["wsl"]),
+    mk("kimi-code", "kimi", "kimi:default:419e", "weekly", 28, ["本机"]),
+    mk("kimi-code", "kimi", "kimi:default:419e", "weekly", 28, ["wsl"]),
+  ]);
+  assert.equal(deduped.groups.length, 1);
+  assert.deepEqual(deduped.groups[0]?.devices, ["本机", "wsl"]);
+  assert.deepEqual(deduped.groups[0]?.windows.map((w) => w.window), ["session", "weekly"]);
 });
 
 test("resolveUnavailableStatus unwraps cached fallback codes cleanly", () => {

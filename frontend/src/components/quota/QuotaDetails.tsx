@@ -8,17 +8,12 @@ import { ProviderMark } from "../ProviderMark";
 import {
   fetchQuotaSamples,
   isHistoricalProvider,
-  type CalibrationAction,
   type ProviderQuota,
-  type QuotaDevice,
   type QuotaHours,
   type QuotaSnapshot,
-  type QuotaToolOption,
 } from "../../lib/quota";
 import { deriveChangeEvents, summarizeQuotaSamples } from "../../lib/quotaTrend";
-import { QuotaCalibrationSection } from "./QuotaCalibrationSection";
-import { QuotaCapacityPanel } from "./QuotaCapacityPanel";
-import { CalibrationHistoryDisclosure, QuotaChangeRecordsDisclosure } from "./QuotaRecordsSection";
+import { QuotaChangeRecordsDisclosure } from "./QuotaRecordsSection";
 import {
   DeviceBadge,
   METRIC_MODES,
@@ -28,7 +23,6 @@ import {
   trackQuotaSamplesMount,
   TREND_RANGES,
   useQuotaRequest,
-  type MoneyDisplay,
 } from "./quotaShared";
 import { QuotaTrendPanel } from "./QuotaTrendPanel";
 
@@ -37,30 +31,12 @@ export function QuotaDetails({
   provider,
   initialWindowKind,
   onWindowChange,
-  devices,
-  availableTools,
-  deviceScope,
-  onDeviceScopeChange,
-  onSaveEstimationSources,
-  money,
-  now,
-  locked,
-  onCalibration,
   onClose,
 }: {
   data: QuotaSnapshot;
   provider: ProviderQuota;
   initialWindowKind?: string | null;
   onWindowChange?: (windowKind: string | null) => void;
-  devices: QuotaDevice[];
-  availableTools: QuotaToolOption[];
-  deviceScope: string;
-  onDeviceScopeChange: (scope: string) => void;
-  onSaveEstimationSources: (accountKey: string, devices: string[], tools: string[]) => Promise<boolean>;
-  money: MoneyDisplay;
-  now: number;
-  locked: boolean;
-  onCalibration: (action: CalibrationAction, provider: ProviderQuota, window: string) => void;
   onClose: () => void;
 }) {
   useEffect(() => trackQuotaSamplesMount(), []);
@@ -72,30 +48,9 @@ export function QuotaDetails({
     }
   }, [initialWindowKind]);
 
-  const windows = quotaDetailWindows(data, provider);
+  const windows = quotaDetailWindows(provider);
   const selected = windows.find((item) => item.value === selection) ?? windows[0];
-  const isLocal = !provider.device || provider.device === "local";
   const isHistorical = isHistoricalProvider(provider);
-  const capacity = data.capacity[provider.accountKey]?.targets;
-  const active = isLocal && !isHistorical
-    ? data.activeCalibrations.find(
-        (session) =>
-          session.provider === provider.provider &&
-          session.accountKey === provider.accountKey &&
-          session.window === selected?.value,
-      )
-    : undefined;
-  const liveWindow = provider.windows.find((window) => window.kind === selected?.value);
-  const current =
-    isLocal && !isHistorical && provider.available && provider.reason !== "stale" && Boolean(liveWindow);
-
-  const scopeOptions = useMemo(() => {
-    const out = [{ value: "all", label: "全部已同步设备" }];
-    for (const d of devices) {
-      out.push({ value: d.id, label: d.id === "local" ? "仅本机" : `仅 ${d.label}` });
-    }
-    return out;
-  }, [devices]);
 
   const [range, setRange] = useState<(typeof TREND_RANGES)[number]["value"]>("24");
   const [metric, setMetric] = useState<(typeof METRIC_MODES)[number]["value"]>("remaining");
@@ -138,13 +93,13 @@ export function QuotaDetails({
   return (
     <section
       id="quota-account-details"
-      className="tp-well space-y-5 p-5"
-      aria-label={`${provider.label}额度详情`}
+      className="tp-well space-y-4 p-4"
+      aria-label={`${provider.label}额度变化趋势`}
     >
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3.5">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <ProviderMark tool={provider.tool} size={17} />
-          <h2 className="text-sm font-semibold text-foreground">{provider.label} · 变化趋势与额度测算</h2>
+          <h2 className="text-sm font-semibold text-foreground">{provider.label} · 变化趋势</h2>
           <PlanTierBadge tool={provider.tool} planType={provider.planType} />
           {isHistorical ? (
             <span className="rounded-full bg-foreground/[0.06] px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
@@ -190,7 +145,7 @@ export function QuotaDetails({
               align="right"
             />
           ) : null}
-          <Button variant="surface" size="md" onClick={onClose} title="收起趋势与测算面板">
+          <Button variant="surface" size="md" onClick={onClose} title="收起变化趋势面板">
             <IconClose size={12} />
             <span>收起</span>
           </Button>
@@ -201,66 +156,21 @@ export function QuotaDetails({
 
       {selected ? (
         <Fragment key={`${deviceId}:${selected.value}`}>
-          <div className="tp-qdetail-container">
-            <div className="tp-qdetail-grid">
-              <QuotaTrendPanel
-                metric={metric}
-                onMetricChange={setMetric}
-                range={range}
-                onRangeChange={setRange}
-                hours={hours}
-                samples={rawSamples}
-                fetchedAt={samplesReq.data?.fetchedAt ?? null}
-                summary={summary}
-                loading={samplesReq.loading}
-                error={samplesReq.error}
-                retry={samplesReq.retry}
-              />
-
-              <QuotaCapacityPanel
-                key={provider.accountKey}
-                providerLabel={provider.label}
-                window={selected.label}
-                targets={capacity?.filter((item) => item.window === selected.value)}
-                money={money}
-                devices={devices}
-                availableTools={availableTools}
-                savedSources={data.estimationSources?.[provider.accountKey]}
-                locked={locked}
-                deviceScope={deviceScope}
-                scopeOptions={scopeOptions}
-                onDeviceScopeChange={onDeviceScopeChange}
-                onSaveSources={(nextDevices, nextTools) =>
-                  onSaveEstimationSources(provider.accountKey, nextDevices, nextTools)
-                }
-              />
-            </div>
-          </div>
-
-          <QuotaCalibrationSection
-            provider={provider}
-            selectedWindow={selected.value}
-            isLocal={isLocal}
-            hasCapacity={Boolean(capacity)}
-            active={active}
-            liveWindow={liveWindow}
-            current={current}
-            locked={locked}
-            now={now}
-            onCalibration={onCalibration}
+          <QuotaTrendPanel
+            metric={metric}
+            onMetricChange={setMetric}
+            range={range}
+            onRangeChange={setRange}
+            hours={hours}
+            samples={rawSamples}
+            fetchedAt={samplesReq.data?.fetchedAt ?? null}
+            summary={summary}
+            loading={samplesReq.loading}
+            error={samplesReq.error}
+            retry={samplesReq.retry}
           />
 
           <QuotaChangeRecordsDisclosure samples={rawSamples ?? []} changeEvents={changeEvents} />
-
-          {isLocal ? (
-            <CalibrationHistoryDisclosure
-              provider={provider.provider}
-              accountKey={provider.accountKey}
-              window={selected.value}
-              device="local"
-              revision={data.fetchedAt}
-            />
-          ) : null}
         </Fragment>
       ) : null}
     </section>

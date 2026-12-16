@@ -15,6 +15,7 @@ import { PlanTierBadge } from "../PlanTierBadge";
 import { ProviderMark } from "../ProviderMark";
 import { QuotaIdleTile } from "./QuotaIdleTile";
 import { QuotaConsumptionBar } from "./QuotaLinearMeter";
+import { DeviceChipList } from "./quotaShared";
 
 interface QuotaConsumptionSectionProps {
   items: QuotaConsumptionItem[];
@@ -118,7 +119,6 @@ export function QuotaConsumptionGrid({
     <div className="grid grid-cols-1 items-start gap-4 [@container_usage_(520px_<=_width_<_900px)]:grid-cols-2 [@container_usage_(min-width:900px)]:grid-cols-4">
       {groups.map((group) => {
         const devices = formatShortDeviceSummary(group.devices);
-        const hasMultiDevices = group.devices.length > 1;
         const hasMultipleBuckets = group.windows.some((w) =>
           w.window.toLowerCase().startsWith("bucket:"),
         );
@@ -182,24 +182,8 @@ export function QuotaConsumptionGrid({
                     </span>
                     <PlanTierBadge tool={group.tool} planType={group.planType} compact />
                   </div>
-                  {devices ? (
-                    <span
-                      title={devices}
-                      className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground"
-                    >
-                      {hasMultiDevices ? (
-                        <>
-                          <span className="[@container_qcard_(max-width:220px)]:hidden">
-                            {devices}
-                          </span>
-                          <span className="hidden [@container_qcard_(max-width:220px)]:inline num">
-                            {group.devices.length} 端
-                          </span>
-                        </>
-                      ) : (
-                        devices
-                      )}
-                    </span>
+                  {group.devices.length > 0 ? (
+                    <DeviceChipList devices={group.devices} />
                   ) : null}
                 </div>
 

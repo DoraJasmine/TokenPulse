@@ -95,7 +95,7 @@ export function UsageSecondaryPanels({
             </span>
           </div>
 
-          <div className="space-y-1">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-x-6 gap-y-1.5">
             {visibleWorkspaces.map((ws) => {
               const share = ws.totalTokens / wsTotalTokens;
               const active = workspacesSel.includes(ws.workspaceKey);

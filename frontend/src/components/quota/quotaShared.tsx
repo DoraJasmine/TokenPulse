@@ -4,7 +4,7 @@ import { HoverCard } from "../HoverCard";
 import { IconMonitor, IconServer, IconTerminal } from "../Icons";
 import { registerHiddenCachePruner } from "../../lib/api";
 import { fmtFullTime } from "../../lib/format";
-import { quotaError, quotaWindowLabel, type ProviderQuota, type QuotaSnapshot, type QuotaSample } from "../../lib/quota";
+import { quotaError, quotaWindowLabel, type ProviderQuota, type QuotaSample } from "../../lib/quota";
 import type { Currency } from "../../types";
 
 export type MoneyDisplay = { currency: Currency; fxRate: number };
@@ -249,17 +249,9 @@ export function DeviceBadge({ provider }: { provider: ProviderQuota }) {
   return <DeviceChip label={label} />;
 }
 
-export function quotaDetailWindows(snapshot: QuotaSnapshot, provider: ProviderQuota) {
-  const windows = new Map(
-    provider.windows.map((window) => [window.kind, quotaWindowLabel(window.kind, window.label)]),
-  );
-  for (const target of snapshot.capacity[provider.accountKey]?.targets ?? []) {
-    if (!windows.has(target.window)) windows.set(target.window, quotaWindowLabel(target.window));
-  }
-  for (const session of snapshot.activeCalibrations) {
-    if (session.accountKey === provider.accountKey && !windows.has(session.window)) {
-      windows.set(session.window, quotaWindowLabel(session.window));
-    }
-  }
-  return Array.from(windows, ([value, label]) => ({ value, label }));
+export function quotaDetailWindows(provider: ProviderQuota) {
+  return provider.windows.map((window) => ({
+    value: window.kind,
+    label: quotaWindowLabel(window.kind, window.label),
+  }));
 }

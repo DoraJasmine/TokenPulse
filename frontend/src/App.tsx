@@ -649,7 +649,7 @@ export function App() {
               onOpenQuota={() => handleTabChange("quota")}
             />
           ) : route.tab === "quota" ? (
-            <QuotaPage currency={currency} fxRate={fxRate} readOnly={Boolean(meta?.readOnly)} />
+            <QuotaPage readOnly={Boolean(meta?.readOnly)} />
           ) : route.tab === "sessions" ? (
             <SessionsPage
               meta={meta}
