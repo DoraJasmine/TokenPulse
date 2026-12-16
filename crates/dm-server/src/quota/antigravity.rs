@@ -1394,6 +1394,73 @@ mod tests {
     }
 
     #[test]
+    fn explicit_zero_remaining_fraction_parses_as_fully_used() {
+        for zero in [json!(0), json!(0.0), json!("0"), json!("0.0")] {
+            let bucket =
+                json!({ "bucketId": "gemini-5h", "window": "5h", "remainingFraction": zero });
+            let window = parse_window(&bucket, "session".into(), "Gemini".into())
+                .expect("explicit zero is a real measurement");
+            assert_eq!(window.used_percent, 100.0);
+        }
+        assert_eq!(
+            pick_f64(&json!({ "remainingFraction": 0 }), &["remainingFraction"]),
+            Some(0.0)
+        );
+        assert_eq!(
+            pick_f64(
+                &json!({ "remaining_fraction": 0.0 }),
+                &["remainingFraction", "remaining_fraction"]
+            ),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn missing_remaining_fraction_is_dropped_not_reported_as_exhausted() {
+        for bucket in [
+            json!({ "bucketId": "3p-5h", "window": "5h" }),
+            json!({ "bucketId": "3p-5h", "window": "5h", "remainingFraction": null }),
+            json!({ "bucketId": "3p-5h", "window": "5h", "quotaInfo": {} }),
+        ] {
+            assert!(parse_window(&bucket, "bucket:3p-5h".into(), "Claude".into()).is_none());
+        }
+        let body = json!({
+            "response": {
+                "groups": [{
+                    "displayName": "Claude",
+                    "buckets": [
+                        { "bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0.25 },
+                        { "bucketId": "3p-5h", "window": "5h" }
+                    ]
+                }]
+            }
+        });
+        let windows = parse_windows(&body);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].kind, "bucket:3p-weekly");
+        assert_eq!(windows[0].used_percent, 75.0);
+    }
+
+    #[test]
+    fn disabled_buckets_never_produce_a_window_even_with_a_fraction() {
+        let body = json!({
+            "response": {
+                "groups": [{
+                    "displayName": "Claude",
+                    "buckets": [
+                        { "bucketId": "3p-5h", "window": "5h", "remainingFraction": 0.4, "disabled": true },
+                        { "bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0, "disabled": false }
+                    ]
+                }]
+            }
+        });
+        let windows = parse_windows(&body);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].kind, "bucket:3p-weekly");
+        assert_eq!(windows[0].used_percent, 100.0);
+    }
+
+    #[test]
     fn agy_cli_distinguishes_sign_out_from_malformed_output() {
         assert_eq!(
             parse_agy_cli_usage_json(r#"{"status":"NOT_SIGNED_IN"}"#).err(),

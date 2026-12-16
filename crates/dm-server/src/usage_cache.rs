@@ -24,6 +24,23 @@ pub(crate) struct BaselineKey {
     pub end_day: String,
 }
 
+/// Which projection of `/api/usage/query` a summary cache entry holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum SummaryView {
+    #[default]
+    Full,
+    /// Heatmap-only `daily` rows; must never be served to a full query.
+    Daily,
+}
+
+/// Cache key for a usage summary. The view is part of the key so the
+/// lightweight daily projection and the full response stay separate entries.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SummaryKey {
+    pub sql_filter: Filter,
+    pub view: SummaryView,
+}
+
 /// Averaged 24-hour distribution over up to 30 trailing history days.
 #[derive(Clone, Debug)]
 pub(crate) struct CachedHourlyBaseline {
@@ -143,7 +160,7 @@ impl<K: Clone + Eq, V: Clone, const CAPACITY: usize> LoadCache<K, V, CAPACITY> {
 pub(crate) struct UsageCache {
     generation: AtomicU64,
     pricing_stamp: Mutex<PricingStampState>,
-    summary: LoadCache<Filter, Arc<Value>, SUMMARY_CAPACITY>,
+    summary: LoadCache<SummaryKey, Arc<Value>, SUMMARY_CAPACITY>,
     counts: RwLock<HashMap<Filter, (u64, u64)>>,
     baselines: LoadCache<BaselineKey, CachedHourlyBaseline, BASELINE_CAPACITY>,
 }
@@ -194,15 +211,15 @@ impl UsageCache {
         self.generation.load(Ordering::Acquire)
     }
 
-    /// Return a cached summary for `filter`, or compute it outside the cache lock.
+    /// Return a cached summary for `key`, or compute it outside the cache lock.
     pub fn get_or_load_summary(
         &self,
         generation: u64,
-        filter: &Filter,
+        key: &SummaryKey,
         load: impl FnOnce() -> Result<Value>,
     ) -> Result<Arc<Value>> {
         self.summary
-            .get_or_load(filter, generation, || load().map(Arc::new))
+            .get_or_load(key, generation, || load().map(Arc::new))
     }
 
     /// Look up a cached total count for `filter` at the current generation.
@@ -250,21 +267,25 @@ impl UsageCache {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use dm_store::Filter;
     use serde_json::json;
 
-    use super::UsageCache;
+    use super::{SummaryKey, SummaryView, UsageCache};
 
     #[test]
     fn invalidation_during_load_cannot_publish_stale_summary() {
         let cache = UsageCache::new();
-        let filter = Filter::default();
+        let key = SummaryKey {
+            sql_filter: Filter::default(),
+            view: SummaryView::Full,
+        };
         let loads = AtomicUsize::new(0);
 
         let first = cache
-            .get_or_load_summary(cache.generation(), &filter, || {
+            .get_or_load_summary(cache.generation(), &key, || {
                 loads.fetch_add(1, Ordering::Relaxed);
                 cache.invalidate();
                 Ok(json!({ "version": 1 }))
@@ -273,7 +294,7 @@ mod tests {
         assert_eq!(*first, json!({ "version": 1 }));
 
         let second = cache
-            .get_or_load_summary(cache.generation(), &filter, || {
+            .get_or_load_summary(cache.generation(), &key, || {
                 loads.fetch_add(1, Ordering::Relaxed);
                 Ok(json!({ "version": 2 }))
             })
@@ -282,7 +303,7 @@ mod tests {
         assert_eq!(loads.load(Ordering::Relaxed), 2);
 
         let third = cache
-            .get_or_load_summary(cache.generation(), &filter, || {
+            .get_or_load_summary(cache.generation(), &key, || {
                 loads.fetch_add(1, Ordering::Relaxed);
                 Ok(json!({ "version": 3 }))
             })
@@ -294,22 +315,58 @@ mod tests {
     #[test]
     fn failed_load_is_retried_and_old_completion_cannot_overwrite_fresh_data() {
         let cache = UsageCache::new();
-        let filter = Filter::default();
+        let key = SummaryKey {
+            sql_filter: Filter::default(),
+            view: SummaryView::Full,
+        };
         let old = cache.generation();
-        let error = cache.get_or_load_summary(old, &filter, || anyhow::bail!("busy"));
+        let error = cache.get_or_load_summary(old, &key, || anyhow::bail!("busy"));
         assert!(error.is_err());
         let first = cache
-            .get_or_load_summary(old, &filter, || {
+            .get_or_load_summary(old, &key, || {
                 cache.invalidate();
-                cache.get_or_load_summary(cache.generation(), &filter, || Ok(json!(2)))?;
+                cache.get_or_load_summary(cache.generation(), &key, || Ok(json!(2)))?;
                 Ok(json!(1))
             })
             .expect("retry succeeds");
         assert_eq!(*first, json!(1));
         let current = cache
-            .get_or_load_summary(cache.generation(), &filter, || Ok(json!(3)))
+            .get_or_load_summary(cache.generation(), &key, || Ok(json!(3)))
             .expect("fresh generation retained");
         assert_eq!(*current, json!(2));
+    }
+
+    #[test]
+    fn daily_view_and_full_view_never_share_a_summary_entry() {
+        let cache = UsageCache::new();
+        let full = SummaryKey {
+            sql_filter: Filter::default(),
+            view: SummaryView::Full,
+        };
+        let daily = SummaryKey {
+            sql_filter: Filter::default(),
+            view: SummaryView::Daily,
+        };
+        let generation = cache.generation();
+
+        let first_daily = cache
+            .get_or_load_summary(generation, &daily, || Ok(json!({ "view": "daily" })))
+            .expect("daily load");
+        let first_full = cache
+            .get_or_load_summary(generation, &full, || Ok(json!({ "view": "full" })))
+            .expect("full load");
+        assert_eq!(*first_full, json!({ "view": "full" }));
+
+        let again_daily = cache
+            .get_or_load_summary(generation, &daily, || Ok(json!({ "view": "reloaded" })))
+            .expect("daily hit");
+        let again_full = cache
+            .get_or_load_summary(generation, &full, || Ok(json!({ "view": "reloaded" })))
+            .expect("full hit");
+        assert!(Arc::ptr_eq(&again_daily, &first_daily));
+        assert!(Arc::ptr_eq(&again_full, &first_full));
+        assert_eq!(*again_full, json!({ "view": "full" }));
+        assert_eq!(*again_daily, json!({ "view": "daily" }));
     }
 
     #[test]

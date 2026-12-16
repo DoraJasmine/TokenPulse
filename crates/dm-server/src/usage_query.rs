@@ -18,14 +18,14 @@ use super::device_visibility::DeviceVisibility;
 use super::session_preview;
 use super::sync::{PeerCache, PeerCoverage, PeerView};
 use super::ui_settings::UiSettings;
-use super::usage_cache::{BaselineKey, CachedHourlyBaseline, UsageCache};
+use super::usage_cache::{BaselineKey, CachedHourlyBaseline, SummaryKey, SummaryView, UsageCache};
 use super::usage_paths::{Settings, wsl_device_scopes};
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
 
 /// Local query parameters. All entry points share these filters and defaults.
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct UsageQuery {
     pub tool: Option<String>,
     pub workspace: Option<String>,
@@ -45,6 +45,9 @@ pub struct UsageQuery {
     pub offset: Option<u32>,
     pub after: Option<String>,
     pub prev: Option<String>,
+    /// Optional summary projection. Absent means the full response; `daily`
+    /// returns only the per-day rows the 90-day heatmap needs.
+    pub view: Option<String>,
 }
 
 /// Query parameters for browsing indexed sessions.
@@ -84,6 +87,14 @@ impl fmt::Display for InvalidQuery {
 impl std::error::Error for InvalidQuery {}
 
 impl UsageQuery {
+    fn summary_view(&self) -> Result<SummaryView, InvalidQuery> {
+        match self.view.as_deref().map(str::trim) {
+            None | Some("full") => Ok(SummaryView::Full),
+            Some("daily") => Ok(SummaryView::Daily),
+            Some(_) => Err(InvalidQuery("invalid_view")),
+        }
+    }
+
     fn filter_at(&self, now: DateTime<Local>) -> Result<Filter, InvalidQuery> {
         let today = now.date_naive();
         let range = self.range.as_deref().unwrap_or("all");
@@ -332,6 +343,7 @@ impl LocalUsage {
 
     pub(super) fn shared_summary(&self, params: &UsageQuery) -> Result<Arc<Value>> {
         let now = Local::now();
+        let view = params.summary_view()?;
         let filter = params.filter_at(now)?;
         // Stamp the entire request before reading settings or prices. An
         // invalidation during a long summary must also retire its baseline.
@@ -379,6 +391,9 @@ impl LocalUsage {
         let mut prices = None;
         let mut load = || -> Result<Value> {
             let pricing = prices.insert(self.pricing()?);
+            if view == SummaryView::Daily {
+                return self.compute_daily(&ctx, pricing);
+            }
             let mut val = self.compute_summary(&ctx, subday, include_hourly, pricing)?;
             if is_today_preset {
                 self.attach_today_hourly_baseline(&ctx, pricing, &mut val)?;
@@ -391,11 +406,16 @@ impl LocalUsage {
             && peers.is_none()
             && let Some(cache) = &self.cache
         {
-            cache.get_or_load_summary(generation, &sql_filter, load)?
+            let key = SummaryKey {
+                sql_filter: sql_filter.clone(),
+                view,
+            };
+            cache.get_or_load_summary(generation, &key, load)?
         } else {
             Arc::new(load()?)
         };
-        if want_prev
+        if view == SummaryView::Full
+            && want_prev
             && let Some((prev_query, compare_mode)) = previous_period_query(params, now)
             && let Ok(prev_filter) = prev_query.filter_at(now)
             && let Some(pricing) = prices.or_else(|| self.pricing().ok())
@@ -524,6 +544,20 @@ impl LocalUsage {
             }
         }
         Ok(())
+    }
+
+    /// Heatmap-only projection of the summary: the same per-day ledger, prices,
+    /// device visibility and hidden-tool handling as the full response, with
+    /// every ranking, trend and event aggregation skipped.
+    fn compute_daily(&self, ctx: &SummaryContext<'_>, pricing: &PriceSettings) -> Result<Value> {
+        let mut usage = dm_store::Usage {
+            daily: self.reader.daily_totals(ctx.sql_filter, pricing)?,
+            ..dm_store::Usage::default()
+        };
+        if let Some(peers) = ctx.peers {
+            peers.aggregate(ctx.filter, pricing, &mut usage, None);
+        }
+        Ok(daily_payload(&usage.daily))
     }
 
     fn attach_recent_daily(
@@ -1237,6 +1271,35 @@ fn summary_payload(
     payload["dailyByModel"] = build_daily_model_series(dates, result, pricing);
     payload["toolEvents"]["byName"] = Value::Array(event_by_name);
     payload
+}
+
+/// Build the `view=daily` body: per-day rows limited to the heatmap columns,
+/// with every other summary collection present but empty.
+fn daily_payload(daily: &BTreeMap<String, Totals>) -> Value {
+    let rows: Vec<_> = daily
+        .iter()
+        .map(|(day, totals)| {
+            json!({
+                "date": day,
+                "totalTokens": totals.total_tokens,
+                "requests": totals.requests,
+                "costCny": totals.cost_cny,
+                "inputOther": totals.tokens.input_other,
+                "inputCacheRead": totals.tokens.input_cache_read,
+                "inputCacheCreation": totals.tokens.input_cache_creation,
+            })
+        })
+        .collect();
+    json!({
+        "view": "daily",
+        "daily": rows,
+        "tools": [],
+        "models": [],
+        "workspaces": [],
+        "dailyByTool": { "dates": [], "series": [] },
+        "dailyByModel": { "dates": [], "series": [] },
+        "toolEvents": { "total": 0, "byName": [] },
+    })
 }
 
 fn totals_value(totals: &Totals) -> Value {
@@ -2135,6 +2198,278 @@ mod tests {
         assert_eq!(res["recentDaily"].as_array().map(Vec::len), Some(7));
         assert_eq!(res["recentDaily"][6]["totalTokens"], 250);
         assert_today_ttft(&query, now, &res)
+    }
+
+    const DAILY_COLUMNS: [&str; 7] = [
+        "date",
+        "totalTokens",
+        "requests",
+        "costCny",
+        "inputOther",
+        "inputCacheRead",
+        "inputCacheCreation",
+    ];
+
+    fn assert_daily_matches_full(full: &Value, daily: &Value) {
+        assert_eq!(daily["view"], "daily");
+        let (full_days, daily_days) = (full["daily"].as_array(), daily["daily"].as_array());
+        assert_eq!(daily_days.map(Vec::len), full_days.map(Vec::len));
+        for (full_row, daily_row) in full_days.unwrap().iter().zip(daily_days.unwrap()) {
+            for column in DAILY_COLUMNS {
+                assert_eq!(daily_row[column], full_row[column], "column {column}");
+            }
+            assert_eq!(
+                daily_row.as_object().map(serde_json::Map::len),
+                Some(DAILY_COLUMNS.len())
+            );
+        }
+        for key in ["tools", "models", "workspaces"] {
+            assert_eq!(daily[key], json!([]));
+        }
+        for key in ["dailyByTool", "dailyByModel"] {
+            assert_eq!(daily[key], json!({ "dates": [], "series": [] }));
+        }
+        assert_eq!(daily["toolEvents"], json!({ "total": 0, "byName": [] }));
+        for key in [
+            "totals",
+            "trend",
+            "previousTotals",
+            "recentDaily",
+            "coverage",
+            "sessions",
+        ] {
+            assert!(daily.get(key).is_none(), "{key} must be skipped");
+        }
+    }
+
+    /// Three days of Codex + Claude Code rows with cache tokens across two workspaces.
+    /// Keeps the store directory alive for as long as the queries run.
+    struct DailyFixture {
+        query: LocalUsage,
+        store_path: PathBuf,
+        first_day: String,
+        _dir: tempfile::TempDir,
+    }
+
+    fn daily_fixture() -> Result<DailyFixture> {
+        let dir = tempfile::tempdir()?;
+        let store_path = dir.path();
+        let (mut writer, reader) = dm_store::Writer::open(store_path)?;
+        let today = Local::now().date_naive();
+        let days = [
+            today
+                .checked_sub_days(Days::new(2))
+                .context("two days ago")?,
+            today.checked_sub_days(Days::new(1)).context("yesterday")?,
+            today,
+        ];
+        let day_keys: Vec<String> = days
+            .iter()
+            .map(|day| day.format("%Y-%m-%d").to_string())
+            .collect();
+        let checkpoint = dm_core::CheckpointUpdate {
+            identity: Vec::new(),
+            reset: false,
+            changed: BTreeMap::new(),
+            removed: Vec::new(),
+        };
+        let codex = [
+            daily_row(
+                b"c0",
+                Tool::Codex,
+                &day_keys[0],
+                3,
+                "/proj",
+                (1_000, 4_000, 200),
+            )?,
+            daily_row(b"c1", Tool::Codex, &day_keys[1], 5, "/other", (700, 0, 0))?,
+            daily_row(
+                b"c2",
+                Tool::Codex,
+                &day_keys[2],
+                1,
+                "/proj",
+                (300, 900, 100),
+            )?,
+        ];
+        let claude = [
+            daily_row(
+                b"k0",
+                Tool::ClaudeCode,
+                &day_keys[1],
+                9,
+                "/proj",
+                (2_000, 8_000, 600),
+            )?,
+            daily_row(
+                b"k1",
+                Tool::ClaudeCode,
+                &day_keys[2],
+                2,
+                "/other",
+                (100, 0, 300),
+            )?,
+        ];
+        writer.sync(Tool::Codex, &codex, &[], &[], &checkpoint)?;
+        writer.sync(Tool::ClaudeCode, &claude, &[], &[], &checkpoint)?;
+        drop(writer);
+
+        let query = LocalUsage::with_cache(
+            reader,
+            None,
+            Some(store_path.to_path_buf()),
+            Arc::new(UsageCache::new()),
+        );
+        Ok(DailyFixture {
+            query,
+            store_path: store_path.to_path_buf(),
+            first_day: day_keys[0].clone(),
+            _dir: dir,
+        })
+    }
+
+    /// One stored request at `hour` on `day`, carrying `(input_other, cache_read, cache_creation)`.
+    fn daily_row(
+        key: &[u8],
+        tool: Tool,
+        day: &str,
+        hour: u32,
+        workspace: &str,
+        tokens: (i64, i64, i64),
+    ) -> Result<dm_core::UsageRow> {
+        let (input_other, cache_read, cache_creation) = tokens;
+        let date = NaiveDate::parse_from_str(day, "%Y-%m-%d").context("fixture day")?;
+        let time =
+            local_day_start_ms(date).context("fixture day start")? + i64::from(hour) * HOUR_MS;
+        Ok(dm_core::UsageRow {
+            key: key.to_vec(),
+            record: dm_core::Record {
+                tool,
+                time,
+                day: day.to_owned(),
+                model: "gpt-5".into(),
+                model_display: "GPT-5".into(),
+                model_resolved: "gpt-5".into(),
+                workspace_key: workspace.into(),
+                workspace_name: workspace.into(),
+                session: None,
+                native_id: None,
+                tokens: dm_core::Tokens {
+                    input_other,
+                    output: 50,
+                    input_cache_read: cache_read,
+                    input_cache_creation: cache_creation,
+                },
+                cache_creation_short: None,
+                cache_creation_long: None,
+                requests: 1,
+                metadata: dm_core::RecordMetadata::default(),
+                rate_key: None,
+            },
+            session_key: None,
+        })
+    }
+
+    #[test]
+    fn daily_view_matches_full_daily_and_never_shares_its_cache() -> Result<()> {
+        let fixture = daily_fixture()?;
+        let (query, first_day) = (&fixture.query, fixture.first_day.as_str());
+        let params = UsageQuery {
+            range: Some("90d".into()),
+            prev: Some("1".into()),
+            ..UsageQuery::default()
+        };
+        let daily_params = UsageQuery {
+            view: Some("daily".into()),
+            ..params.clone()
+        };
+
+        // Daily first on a fresh cache: the full entry must still compute in full.
+        let daily = query.shared_summary(&daily_params)?;
+        let full = query.shared_summary(&params)?;
+        assert_eq!(full["daily"].as_array().map(Vec::len), Some(3));
+        assert_eq!(full["models"].as_array().map(Vec::len), Some(1));
+        assert_eq!(full["tools"].as_array().map(Vec::len), Some(2));
+        assert_eq!(full["workspaces"].as_array().map(Vec::len), Some(2));
+        assert!(full["previousTotals"].is_object());
+        assert!(full["trend"].is_object());
+        assert_daily_matches_full(&full, &daily);
+        let rows = daily["daily"].as_array().context("daily rows")?;
+        assert_eq!(rows[0]["date"], first_day);
+        assert_eq!(rows[1]["inputCacheRead"], 8_000);
+        assert_eq!(rows[1]["inputOther"], 2_700);
+        assert_eq!(rows[1]["inputCacheCreation"], 600);
+        assert_eq!(rows[1]["requests"], 2);
+        assert_eq!(rows[2]["inputCacheCreation"], 400);
+
+        // Neither entry may be served for the other view at the same filter.
+        // (`prev` copies the cached full entry to attach `previousTotals`, so the
+        // identity check uses the plain full query.)
+        let plain = UsageQuery {
+            range: Some("90d".into()),
+            ..UsageQuery::default()
+        };
+        let plain_full = query.shared_summary(&plain)?;
+        assert_eq!(plain_full["models"].as_array().map(Vec::len), Some(1));
+        assert!(Arc::ptr_eq(&query.shared_summary(&plain)?, &plain_full));
+        assert!(Arc::ptr_eq(&query.shared_summary(&daily_params)?, &daily));
+        Ok(())
+    }
+
+    #[test]
+    fn daily_view_honors_tool_workspace_and_hidden_tool_filters() -> Result<()> {
+        let fixture = daily_fixture()?;
+        let query = &fixture.query;
+        let params = UsageQuery {
+            range: Some("90d".into()),
+            ..UsageQuery::default()
+        };
+        let daily_params = UsageQuery {
+            view: Some("daily".into()),
+            ..params.clone()
+        };
+
+        // Hidden tools, tool and workspace filters apply identically to both views.
+        let scoped = UsageQuery {
+            tool: Some("codex".into()),
+            workspace: Some("/other".into()),
+            range: Some("90d".into()),
+            ..UsageQuery::default()
+        };
+        let scoped_daily = UsageQuery {
+            view: Some("daily".into()),
+            ..scoped.clone()
+        };
+        let scoped_full = query.shared_summary(&scoped)?;
+        let scoped_daily = query.shared_summary(&scoped_daily)?;
+        assert_eq!(scoped_daily["daily"].as_array().map(Vec::len), Some(1));
+        assert_eq!(scoped_daily["daily"][0]["totalTokens"], 750);
+        assert_daily_matches_full(&scoped_full, &scoped_daily);
+
+        AppSettings::update_in_dir(&fixture.store_path, |app| {
+            app.hidden_tools = vec!["claude-code".into()];
+            Ok(())
+        })?;
+        query.invalidate_cache();
+        let hidden_full = query.shared_summary(&params)?;
+        let hidden_daily = query.shared_summary(&daily_params)?;
+        assert_eq!(hidden_full["tools"].as_array().map(Vec::len), Some(1));
+        assert_eq!(hidden_daily["daily"][1]["requests"], 1);
+        assert_ne!(hidden_daily["daily"][1]["inputCacheRead"], 8_000);
+        assert_daily_matches_full(&hidden_full, &hidden_daily);
+
+        let unknown = UsageQuery {
+            view: Some("weekly".into()),
+            ..UsageQuery::default()
+        };
+        let error = query
+            .shared_summary(&unknown)
+            .expect_err("unknown view is rejected");
+        assert_eq!(
+            error.downcast_ref::<InvalidQuery>().map(|e| e.0),
+            Some("invalid_view")
+        );
+        Ok(())
     }
 
     fn assert_today_ttft(query: &LocalUsage, now: DateTime<Local>, res: &Value) -> Result<()> {
