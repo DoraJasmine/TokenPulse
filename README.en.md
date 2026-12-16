@@ -51,7 +51,7 @@ TokenPulse solves this from the ground up with a native, single-binary Rust arch
 | **Pure Native Rust 2024 + Tauri v2** | Zero Node.js runtime dependency, instant cold start, tiny memory footprint, native system tray integration, and a SQLite WAL incremental ledger. |
 | **Query-Time Live Repricing** | Read-only incremental collectors ingest request-level usage from 8+ tools; queries dynamically apply custom pricing, FX rates, cache read/write discounts, and model aliases so historical costs stay accurate forever. |
 | **One-Click SSH Deploy & Cross-OS Pairing** | Auto-detects `~/.ssh/config` hosts and passphrase-protected keys (auto-authorizing a dedicated passwordless `tokenpulse_ed25519` without touching your personal key). Installs sudo-free to `~/.local/bin/tokenpulse` on Linux with an auto-reconnecting encrypted SSH tunnel, or runs lightweight ~20 MB headless `tokenpulse-cli` on remote Windows machines (no heavy GUI required). |
-| **True Multi-Device Aggregation** | Connection and page visibility are independent per device. Disconnecting keeps saved history. Hidden devices remain available in Settings. Paired remote nodes automatically pull read-only summaries every 15 seconds directly into Overview trends, 90-day heatmaps, workspaces, live quotas, and **multi-device Request Logs (with a dedicated Device column & CSV export)**, plus automatic remote version detection and **1-click remote service upgrades**. |
+| **True Multi-Device Aggregation** | Connection and page visibility are independent per device. Disconnecting keeps saved history. Hidden devices remain available in Settings. Paired remote nodes automatically pull read-only summaries every 15 seconds directly into unified Usage trends & rankings, 90-day heatmaps, workspaces, live quotas, and **multi-device Request Logs (with a dedicated Device column & CSV export)**, plus automatic remote version detection and **1-click remote service upgrades**. |
 | **Live Official Quotas & Custom Capacity Estimation** | Track official 5h / 7d windows for Codex (including read-only reset card counts & expiry breakdown), Kimi Code, and Antigravity with color-coded membership tier badges and strict cross-device account isolation/merging. Invert full-window equivalent token/cost capacity across `85% / 90% / 95% / 98%` cache-hit tiers, with **customizable estimation sources (any combination of devices × tools)**. |
 | **Unified Session Reader & 9-Tool MCP / Skills Matrix** | Browse local and remote sessions with sanitized full-width previews and one-click resume commands; manage global and project-level MCP servers (with JSON-RPC / HTTP health probes) and cross-tool Skills distribution with automatic pre-write backups. |
 | **Full Cross-Platform Packaging & In-App Auto-Updater** | Official GitHub Releases ship Windows NSIS `setup.exe`, Linux `.AppImage`, `.rpm`, `.deb` (desktop & headless), `.tar.gz`, and automated `SHA256SUMS.txt` verification, paired with resumable in-app updates and smooth auto-restart. |
@@ -79,14 +79,14 @@ TokenPulse solves this from the ground up with a native, single-binary Rust arch
 
 ## Visual Tour
 
-### 1. Deep Insights, 90-Day Activity Heatmap & Multi-Device Request Logs
-Drill down by tool, device, workspace, model, or custom date range with a 90-day activity heatmap, official quota consumption attribution, stacked / unstacked model trends, and multi-device request logs with CSV export.
+### 1. Unified Usage Workbench, 90-Day Activity Heatmap & 4-Tab Details
+Drill down by tool, device, workspace, model, or custom date range with a Token/Cost summary hero, 90-day activity heatmap, official quota consumption attribution, linked trend + ranking panels, and a 4-tab details table (**Request Logs / Models / Tools / Daily**) with CSV export.
 When a Kimi Code request omits its reasoning effort, the log uses the agent’s setting at the time of the request. The collector retains that setting across incremental scans and restarts.
 
 <img src="assets/screenshot-insights.png" alt="TokenPulse Insights and 90-Day Heatmap" width="100%" />
 
 ### 2. Multi-Device Live Quotas & Capacity Estimation
-Monitor local and remote official quota windows in a decoupled account grid with a sticky **Upcoming Resets** vertical timeline rail, dual-column remaining meters with expected-pace markers, per-window freshness isolation, urgency-sorted diagnostics (`未运行`, `凭证过期`, timeouts, etc.), Codex reset credit badges & expiry popovers, collapsible zero-usage secondary buckets, and KPI-aligned compact consumption cards in Overview and Insights. The trend/estimation drawer stays collapsed by default so configuration and custom estimation source pickers remain immediately visible.
+Monitor local and remote official quota windows in an equal-height unit-based account grid (with switched historical cards retained inline) paired with a sticky **Upcoming Resets** vertical timeline rail, 4px remaining meters with pace ticks, compact device chips, per-window freshness isolation, urgency-sorted diagnostics, Codex reset credit badges & expiry popovers, collapsible zero-usage secondary buckets, and compact consumption cards in Usage. The trend/estimation drawer stays collapsed by default (toggled via the top-right card chevron) so configuration and custom estimation source pickers remain immediately visible.
 
 <img src="assets/screenshot-quota.png" alt="TokenPulse Live Quota and Estimation" width="100%" />
 
@@ -177,7 +177,7 @@ cargo build --release --locked -p dm-desktop --bin TokenPulse
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl+K` | Open global Command Palette |
-| `Ctrl+1` – `Ctrl+6` | Switch between Overview / Insights / Quota / Sessions / MCP & Skills / Settings |
+| `Ctrl+1` – `Ctrl+4` | Switch between Usage / Quota / Sessions / Extensions (`Ctrl+5` for Skills) |
 | `Ctrl+,` | Open Settings |
 | `Ctrl+R` / `F5` | Refresh data and trigger incremental scan |
 | `Ctrl+B` / `Alt+←` / `Alt+→` | Toggle sidebar / navigate history back & forward |

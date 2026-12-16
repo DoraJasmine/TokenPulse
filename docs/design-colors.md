@@ -6,8 +6,8 @@
 
 | 层级 | 文件 | 用途 |
 |------|------|------|
-| CSS 语义色与表面变量 | `frontend/src/styles.css`（`:root` / `:root.light`）与 `frontend/tailwind.config.cjs` | 画布 `--background`、一级表面及悬停色 `--well` / `--well-strong`、凹槽控件 `--segment-track` / `--segment-thumb`、边框、热力图语义色（`--heat-past-0..4` / `--heat-focus-1..4` / `--heat-focus-ring`）、微光强度（`--glow-a`）、`--tool-*`、`--model-*`、`--chart-1..8`、`--chart-ghost`、`--chart-weekend`、`--chart-hover`、`--ring-tint`、`--ring-passed`、`--token-*` |
-| 表面工具类与字阶 | `frontend/src/styles.css`（`@layer components`） | `.tp-well`、`.tp-well-sub`、`.tp-panel-card`、`.tp-tool-btn`、`.tp-quota-card*`、`.tp-quota-grouped`、`.tp-qdetail-*`、`.tp-qconfig-*`、`.t-display` / `.t-quota-value` / `.t-strong` / `.t-label` / `.t-body` / `.t-caption` / `.t-micro` |
+| CSS 语义色与表面变量 | `frontend/src/styles.css`（`:root` / `:root.light`）与 `frontend/tailwind.config.cjs` | 画布 `--background`、一级表面及悬停色 `--well` / `--well-strong`、凹槽控件 `--segment-track` / `--segment-thumb`、设备微标 `--chip-device*`、边框、热力图语义色（`--heat-past-0..4` / `--heat-focus-1..4` / `--heat-focus-ring`）、微光强度（`--glow-a`）、`--tool-*`、`--model-*`、`--chart-1..8`、`--chart-ghost`、`--chart-weekend`、`--chart-hover`、`--ring-tint`、`--ring-passed`、`--token-*` |
+| 表面工具类与字阶 | `frontend/src/styles.css`（`@layer components`） | `.tp-well`、`.tp-well-sub`、`.tp-panel-card`、`.tp-tool-btn`、`.tp-device-chip`、`.tp-quota-card*`、`.tp-accounts-grid`、`.tp-quota-grouped`、`.tp-qdetail-*`、`.tp-qconfig-*`、`.t-display` / `.t-metric` / `.t-quota-value` / `.t-strong` / `.t-label` / `.t-body` / `.t-caption` / `.t-micro` |
 | 布局与响应式容器 | `frontend/src/pages/usageLayout.css` 与组件级 `@container` | `usage` / `sum` / `quota` / `accounts` / `qcard` / `acard` / `qdetail` / `tl` 容器断点规则 |
 | 前端色板与模型映射 | `frontend/src/lib/format.ts`、`frontend/src/lib/modelIdentity.ts`、`frontend/src/lib/quotaPresentation.ts` 与 `frontend/src/components/Icons.tsx` | `TOOL_COLORS`、`MODEL_VECTORS` / `resolveModelFamily()`、`CHART_FALLBACK_COLORS`、`TOKEN_TYPE_COLORS`、`toolColor()`、`seriesColor()`、套餐徽章映射与矢量图标 |
 
@@ -15,14 +15,14 @@
 
 - 全站主页面板 → `.tp-well`（统一 12px 圆角与极淡描边）
 - 浮层弹窗与下拉 → `--shadow-panel` / `.tp-panel-card`
-- `ProviderMark`、总览排行、洞察工具占比 → `TOOL_COLORS` / `toolColor()`
+- `ProviderMark`、用量页排行与趋势图 → `TOOL_COLORS` / `toolColor()`
 - `ModelMark`（请求日志、模型表与弹窗）→ `--model-*` 成对语义变量 + `resolveModelFamily()` 内联矢量 SVG（与工具色 `--tool-*` 解耦；Gemini 使用四色径向渐变星，Kimi 使用前景深色 `K` + 品牌蓝右上圆点双色矢标）
 - `ActivityHeatmap` → `heat-past-0..4`（历史日灰阶）、`heat-focus-1..4` 与 `heat-focus-ring`（焦点日暖色高亮）
-- 额度账号卡 → `--glow-a` 配合 `toolColor()` 实现左上角微光与 `30×30px` 工具色图标底座
-- `QuotaConsumptionStrip` / `QuotaConsumptionSection` → `QuotaConsumptionBar`（普通 `--primary`，超 100% 溢出段渐变 `--warning`，无采样 `2px` 虚线轨）
+- 额度账号卡 → `--glow-a` 配合 `toolColor()` 实现左上角微光与 `24×24px` 工具色图标底座；设备徽标使用 `--chip-device / --chip-device-fg / --chip-device-ring`（`.tp-device-chip`）
+- `QuotaConsumptionSection` → `QuotaConsumptionBar`（普通 `--primary`，超 100% 溢出段渐变 `--warning`，无采样 `2px` 虚线轨）
 - `TrendAreaChart`（柱状 / 曲线）→ `seriesColor()`、`--chart-ghost`、`--chart-weekend`、`--chart-hover`
-- 总览「来自缓存 / Token 构成」微条 → `TOKEN_TYPE_COLORS`
-- 洞察模型趋势 → `CHART_FALLBACK_COLORS` 序色
+- 用量概况「Token 构成」`4px` 微条 → `TOKEN_TYPE_COLORS`
+- 用量模型趋势 → `CHART_FALLBACK_COLORS` 序色
 
 ## 2. 主题语义色与表面层次（CSS 变量）
 
@@ -49,8 +49,9 @@
 | 热力图焦点日暖色阶 | `--heat-focus-1..4` | `24 92% 87%` → `17 86% 52%` | `24 55% 32%` → `18 94% 60%` |
 | 热力图焦点轮廓环 | `--heat-focus-ring` | `220 14% 12%` | `215 13% 95%` |
 | 额度卡工具色微光强度 | `--glow-a` | `7%` | `11%` |
+| 设备微标表面 / 文字 / 描边 | `--chip-device*` | `220 14% 94%` / `220 12% 38%` / `220 14% 85%` | `220 14% 18%` / `215 14% 72%` / `220 14% 26%` |
 
-筛选菜单展开或筛选条件生效时，触发器使用 `--primary` 描边。分段控件保留凹槽轨道。总览明细的静态表头使用透明背景和底部分隔线，吸顶表头使用不透明的 `--table-head`。
+筛选菜单展开或筛选条件生效时，触发器使用 `--primary` 描边。分段控件保留凹槽轨道。表格吸顶表头使用不透明的 `--table-head`。
 
 菜单、HoverCard、Modal 和 Tooltip 使用 `--shadow-panel`，页面常规区块禁用重阴影。表头固定列沿用表头色，正文固定列沿用一级表面色。减少动态效果时，新请求以静态竖条与浅底提示。图表辅助色使用 `--chart-ghost`、`--chart-weekend`、`--chart-hover`；90 天活动热力图使用 `--heat-past-0..4`（历史灰阶）与 `--heat-focus-1..4` / `--heat-focus-ring`（焦点日暖色高亮）；额度账号卡左上角通过 `color-mix()` 与 `--glow-a` 叠加极淡的工具色微光，并在图标底座以 `15%` 浅底 + `24%` 内描边增强工具辨识度（仍在单一 L1 表面内）。
 

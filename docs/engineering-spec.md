@@ -130,7 +130,7 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 
 ### 4.3 排版、数值、动效与无障碍
 
-- **SHOULD**：严格遵循预定义字阶与对比度分层——标准 KPI 大数字使用 `.t-display`（`24px` 半粗 `-0.02em`），洞察「用量概况」主总量使用 `32px`（`-0.03em`），额度卡剩余百分比使用 `.t-quota-value`（标准双窗口 `18px/22px`、分组四窗口 `17px/21px`、窄卡 `16px/20px`），摘要重数值使用 `.t-strong`（或小指标 `15px`），标题使用 `.t-label`，正文使用 `.t-body`，说明/时间戳使用 `.t-caption` / `.t-micro`。
+- **SHOULD**：严格遵循预定义字阶与对比度分层——标准 KPI 大数字使用 `.t-display`（`24px` 半粗 `-0.02em`），统一「用量」页概况主总量使用 `32px`（`-0.03em`），摘要次级指标使用 `.t-metric`（`15px/20px` 半粗），额度卡剩余百分比使用 `.t-quota-value`（`15px/20px` 半粗 `-0.01em`，窄卡 `<360px` 为 `14px/18px`，`%` 单位 `11px` 弱化基线对齐），摘要重数值使用 `.t-strong`，标题使用 `.t-label`，正文使用 `.t-body`，说明/时间戳使用 `.t-caption` / `.t-micro`。
 - **MUST**：卡片克制留白——次要元信息（完整账号、精确日期时刻、未定价明细、完整路径、跨重置计数、完整套餐名）优先收拢至 `HoverCard`，不在卡片内部平铺冗长提示条。
 - **MUST**：所有动态数值、费用、Token、百分比、耗时、时间戳、计数器必须添加 `.num`（`font-variant-numeric: tabular-nums`），避免实时刷新抖动。
 - **MUST**：加载/刷新旋转图标统一使用 `.icon-spin`（遵循 `prefers-reduced-motion`），禁止使用 Tailwind `animate-spin`；禁止使用 `transition-all` / `transition: all`，必须显式列出合成层友好属性，并为按钮/开关/分段控件提供 `touch-manipulation` 与轻触按压反馈；同时在 `styles.css` 中提供 `prefers-reduced-transparency` 与 `prefers-contrast` 降级样式。
@@ -149,17 +149,18 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 
 ### 4.5 核心业务卡片、热力图与多视口布局规范（第四轮定稿）
 
-1. **官方额度消耗卡（总览 `/` 与洞察 `/usage`）**：
-   - 统一采用样式 B 四列对齐栅格（`@container usage`: `< 520px` 1 列、`520–899px` 2 列、`>= 900px` 4 列，`items-start`），与上方 KPI 四列宽度对齐；未排满行且存在无消耗账号（`activeGroups.length % 4 !== 0`）时，用同级 `QuotaIdleTile` 补位说明无消耗账号与跳转/展开入口。
+1. **官方额度消耗卡（统一用量页 `/usage`，兼容 `/` 规范跳转）**：
+   - 统一采用样式 B 四列对齐栅格（`@container usage`: `< 520px` 1 列、`520–899px` 2 列、`>= 900px` 4 列，`items-start`）；未排满行且存在无消耗账号（`activeGroups.length % 4 !== 0`）时，用同级 `QuotaIdleTile` 补位说明无消耗账号与展开入口；区间内使用过的已验证账号（含已切换历史账号）均完整展示。
    - 卡片内采用 `@container qcard` 与三列紧凑窗口行（`[窗口名] [4px 线性条] [右对齐百分比]`，`<= 220px` 时自动折为两行且多设备缩写为 `N 端`）；同窗口族（`5h` / `weekly` / `other`）按 **50% 步进**拉齐量程；超过 `100%` 时在 `100%` 处画 `1px` 基准刻度并将超出段着 `--warning`；**严禁在消耗卡片或 HoverCard 中展示「跨重置」标记或「累计」前缀**；无采样窗口显示 `2px` 虚线引导轨与 `无采样 / 采样不足` 文案，避免被误读为 `0%`。
-2. **洞察页「用量概况」与「近 90 天活动热力图」（`/usage`）**：
-   - 在单一 `.tp-well` 内于 `usage >= 760px` 时保持左弹性「用量概况」+ 右固定 `336px`「活动热力图」同排（不单开独立宽版热力图）；`usage < 760px` 堆叠且热力图限宽 `440px`。
-   - **用量概况**：左侧按固定 `gap-4` 自然堆叠（禁用 `justify-between` 拉伸留白）；顶部 `32px` 总 Token + `▲/▼` 环比胶囊，右侧同行展示复用 `computeCardPaceMetrics()` 口径的「平均 xxx Token / 请求」；中部 4 等分竖线分隔小指标（`@container sum <= 460px` 切 `2×2`）；紧接 `TokenShareBar`（`variant="compact"`）按 `computeTokenComposition()` **四桶真实比例**绘制 `6px` Token 类型构成条与四段图例（`sum >= 600px` 4 列，`< 600px` 2×2）；下方用 `repeat(auto-fill, minmax(min(100%, 220px), 1fr))` 逐个列出各工具。
-   - **近 90 天活动热力图**：固定近 90 天，纯计算与单测归口 `frontend/src/lib/heatmapStats.ts`；两行头部（第一行 `活动` + 右侧图例或 `已选 MM/DD ×` 清除胶囊；第二行状态副文）；周一优先行序（`周一 / 周三 / 周五`）+ 防碰撞顶部月份轴（至少间隔 2 列）；历史日中性灰阶 `--heat-past-0..4`、焦点日（默认今天，点选后跟随选中日）暖色 `--heat-focus-1..4` + `--heat-focus-ring`（选中历史日时今天仍保留暖色内描边）、末周未来日空框（`aria-hidden`）；底部严格精简为 **3 项**（`活跃 X / 90 天`、`当前连续 N 天`、`日均`）；支持方向键导航与详情浮窗。
-3. **额度页 `/quota`（全设备直呈、解耦侧栏、紧凑账号卡、历史切换账号与全宽双栏配置）**：
-   - 顶部栏不设设备筛选切换，直接呈现全部可见设备的官方额度（同账号跨设备自动合并并在卡片副标题注明设备列表，代表卡按「实时优先 → 最新 `fetchedAt` → 本机」选取）。
-   - 外层 `@container quota >= 920px` 拆为左独立账号区（`[container:accounts/inline-size]`）+ 右吸顶 `clamp(300px, 28%, 340px)` `QuotaResetTimeline`（`< 920px` 退回下方并在自身 `>= 620px` 时按日期双列）；账号区按自身宽度排 `1 / 2 / 3 / 4` 列（`count <= 1` 限宽 `max-w-[760px]`，`count === 2 || 3` 在 `>= 600px` 保持 2 列且当 3 张卡中恰有 1 张 4 窗口分组卡时自动让该 4 窗口卡独占第二行满宽展示，`count === 4` 在 `600px <= width < 1632px` 保持 `2×2`、`>= 1632px` 切 4 列，`count >= 5` 在 `>= 1560px` 切 3 列）。
-   - **账号卡**：`28×28px` 工具色浅底图标底座 + `13px` 标题 + 左上角 `--glow-a` 微光 + 右上角状态胶囊；剩余百分比统一使用 `.t-quota-value`（`18px` / `17px` / `16px`），窗口级容器查询 `qwin <= 155px` 自动隐藏「已用 %」避免碰撞；Antigravity Gemini+Claude 4 窗口卡经 `groupProviderWindows()` 按三档互斥 `acard` 断点自适配排版；`QuotaRemainingBar`（`5px`）对已知时长窗口绘制 `2px` 时间进度竖线并支持超速预警。
+2. **统一「用量」页（`/usage`，合并原总览 `/` 与洞察 `/usage`）**：
+   - 导航统一收敛为 **用量 / 额度 / 会话 / 扩展中心 / 设置**（`Ctrl+1` 用量、`Ctrl+2` 额度、`Ctrl+3` 会话、`Ctrl+4` 扩展中心、`Ctrl+,` 设置）；`/` 自动兼容解析并经 `history.replaceState` 规范至 `/usage`（保留全部筛选参数）。
+   - 页头 `<h1>用量</h1>` + `ⓘ` 覆盖率/多设备口径 `HoverCard`；吸顶筛选栏（`sticky top-14 [.shell-sidebar_&]:top-0`）左侧为 4 预设 `SegmentedTabs`（今天 / 24h / 7 天 / 30 天）+ `RangePicker`（承载近 14 天 / 全部 / 自定义），中间为工具/设备/工作区/模型下拉（`usage < 1100px` 将工作区与模型收进「更多筛选」浮层），右侧为清除/立即同步/复制链接。
+   - **用量概况 + 近 90 天活动热力图**：在单一 `.tp-well` 内于 `usage >= 760px` 保持左弹性「用量概况」+ 右固定 `336px`「活动热力图」同排；左侧顶部 `32px` 主数值（支持头部 `[Token | 费用]` 切换）+ `▲/▼` 环比胶囊，中部 4 等分 `.t-metric`（`15px`）次级指标（各配 `HoverCard` 明细，`sum <= 460px` 切 `2×2`），紧接 `4px` `TokenShareBar`（`variant="compact"`），不再重复罗列工具列表；右侧近 90 天热力图保持周一优先、防碰撞月份轴、灰阶历史日 + 暖色焦点日与 3 项底栏统计。
+   - **趋势 + 单一排行、四联明细表与次要分析**：趋势图（`[按工具 | 按模型]` + `[柱 | 线]`）与右侧单一贡献排行联动去重；下方 `InsightTables` 提供四联标签 `[请求日志 | 模型 | 工具 | 按天]`，表头内置可移除下钻标签、行距密度切换与按当前标签导出 CSV；底部工作区切片与高频工具调用分布宽屏并排 `items-start`。
+3. **额度页 `/quota`（全设备直呈、等高 2/4 单位网格、历史切换卡留主网格、4px 进度条与设备微标）**：
+   - 顶部栏不设设备筛选切换，直接呈现全部可见设备的官方额度（同账号跨设备自动合并，代表卡按「实时优先 → 最新 `fetchedAt` → 本机」选取）。
+   - 外层 `@container quota >= 920px` 拆为左独立账号区（`[container:accounts/inline-size]`）+ 右吸顶 `clamp(300px, 28%, 340px)` `QuotaResetTimeline`；账号区由 `planQuotaGrid(cards, units)` 统一按 2/4 单位编排（`accounts` 4 档互斥单位：`<600: 2`、`600–1179: 4`、`1180–1759: 6`、`>=1760: 8`，`grid-auto-flow: row dense`）：标准 2 窗卡占 2 单位，Antigravity 4 窗卡占 4 单位（`acard >= 640px` 时单行 4 列横排，高度与普通卡齐平）；**历史切换账号卡保留在主网格中**（头部第 2 行右侧放「隐藏 / 移除」轻量按钮），尾行空余 ≥2 单位时由同级 `.tp-well` 补位卡承接。
+   - **账号卡**：`24×24px`（`rounded-[7px]`）工具色浅底图标底座 + `13px` 标题 + 左上角 `--glow-a` 微光 + 右上角状态胶囊与 `24×24px` 轻箭头 `›` 全卡触发按钮（`after:absolute after:inset-0`，取消独立「趋势与测算 >」底栏）；头部第 2 行使用 `16px` 高、`4px` 小圆角矩形 `.tp-device-chip`（`--chip-device*` 语义色 + 线性小图标，最多 2 枚 + `+N` 悬浮卡，去除「同账号 ·」前缀）；剩余百分比使用 `.t-quota-value`（`15px/20px`，`<360px` 为 `14px/18px`），「已用 %」与「等效 ¥」收拢入 `HoverCard` 与 `aria-label`；`QuotaRemainingBar` 收细至 `4px`（`h-1`）并配 `1.5×8px` 时间进度竖线，超速预警缩为重置行尾 `● 偏快`。
    - **历史切换账号（`historicalProviders`）**：后端在 `quota-accounts/{provider}/{hash}.json`（并兼容旧 `antigravity-quota-{hash}.json`）持久化归档已验证账号快照；账号切换后继续在主网格中以只读中性卡展示（`已切换` / `历史缓存` 徽章、`上次采集于 ...`、已过期窗口显示 `—` + `2px` 虚线轨 + `已过重置 · 待切回刷新`，不进入时间线/自动采样/消耗归因），底部提供「查看历史」「隐藏」（`hiddenHistoricalQuotaCards`）与二次确认弹窗的「移除快照」（`POST /api/quota/historical/remove`，仅删快照 JSON）。
    - **双栏零嵌套 `QuotaDetails`（`frontend/src/components/quota/*` + `lib/quotaTrend.ts`）**：所有分析与记录统一收敛进单一 `#quota-account-details.tp-well`；`qdetail >= 960px` 下左侧趋势曲线（`56%–60%`）与右侧等效容量对照表（`44%–40%`）通过 1px 竖线左右并排，内置透明 `<dl>` 指标带、`85%–98%` 真表格与默认折叠的变化/历史记录行；完整 `accountKey` 收纳进 `HoverCard`。查看历史账号时自动禁用实时校准操作并保留趋势与历史记录浏览。
    - **「即将重置」时间线**：仅统计活跃账号（不含历史切换账号），默认紧凑展示前 6 项（行高约 40px），超出项折叠为「展开另外 N 项」/「收起」，保留与账号卡双向点击联动与 HoverCard 详情。
