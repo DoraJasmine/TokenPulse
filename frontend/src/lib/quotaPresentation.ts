@@ -367,62 +367,111 @@ export function groupQuotaConsumption(
   };
 }
 
-const ACCOUNT_GRID = "grid min-w-0 grid-cols-1 gap-4 items-stretch";
-const TWO_COLUMN_GRID = `${ACCOUNT_GRID} [@container_quota_(min-width:620px)]:grid-cols-2`;
+const ACCOUNT_GRID = "grid min-w-0 grid-cols-1 items-start gap-4";
+const TWO_COLUMN_ACCOUNTS = `${ACCOUNT_GRID} [@container_accounts_(min-width:600px)]:grid-cols-2`;
 
-/** Adaptive bento grid across accounts (and optional reset timeline sibling card) with zero orphaned row gaps. */
-export function quotaCardGridClass(count: number): string {
-  if (count <= 1) return `${ACCOUNT_GRID} max-w-2xl`;
-  if (count === 2 || count === 4) return `${TWO_COLUMN_GRID} [@container_quota_(min-width:1360px)]:grid-cols-4`;
-  return `${TWO_COLUMN_GRID} [@container_quota_(min-width:960px)]:grid-cols-3`;
+/**
+ * Duration in milliseconds for known rolling/periodic quota windows.
+ * Unknown window kinds return `null` so pace markers are omitted rather than guessed.
+ */
+export function windowDurationMs(kind: string): number | null {
+  const lower = kind.toLowerCase();
+  if (lower === "session" || lower.includes("5h")) return 5 * 3_600_000;
+  if (lower.includes("week") || lower.includes("7d")) return 7 * 86_400_000;
+  return null;
 }
 
+/**
+ * Expected remaining percentage (0..100) assuming linear consumption across the window.
+ * Returns `null` when duration is unknown, reset timestamp is missing/expired, or reset is
+ * implausibly far beyond the nominal window duration.
+ */
+export function windowPaceRemaining(
+  kind: string,
+  resetsAtIso: string | null | undefined,
+  nowMs: number,
+): number | null {
+  const duration = windowDurationMs(kind);
+  if (duration == null || !resetsAtIso) return null;
+  const resetMs = Date.parse(resetsAtIso);
+  if (!Number.isFinite(resetMs) || resetMs <= nowMs) return null;
+  const pct = ((resetMs - nowMs) / duration) * 100;
+  if (pct > 105) return null;
+  return Math.max(0, Math.min(100, Number(pct.toFixed(1))));
+}
+
+export function isBurnFasterThanPace(
+  remainingPercent: number,
+  paceRemaining: number | null,
+  threshold = 10,
+): boolean {
+  return paceRemaining != null && remainingPercent < paceRemaining - threshold;
+}
+
+/** Urgency sort rank for unavailable/unconfigured quota diagnostics (lower = more urgent). */
+export function unavailableUrgencyRank(code: UnavailableReason): number {
+  switch (code) {
+    case "credentials_expired":
+    case "credentials_corrupted":
+    case "unauthorized":
+    case "http_401":
+    case "http_403":
+      return 0;
+    case "timeout":
+    case "fetch_failed":
+    case "http_429":
+    case "credentials_read_failed":
+    case "refresh_request_failed":
+    case "refresh_http_error":
+    case "refresh_persist_failed":
+    case "rollout_read_failed":
+    case "agy_cli_unavailable":
+    case "hub_quota_unavailable":
+    case "empty":
+      return 1;
+    case "hub_not_running":
+    case "not_signed_in":
+    case "no_auth":
+    case "cli_not_installed":
+    case "oauth_disabled_no_rollout":
+    case "no_rollout":
+    case "rollout_empty":
+      return 2;
+    case "unconfigured":
+    case "no_credentials":
+    default:
+      return 3;
+  }
+}
+
+/** Account grid sized solely by its own `accounts` container width, never stretching orphan rows. */
+export function quotaCardGridClass(count: number): string {
+  if (count <= 1) return `${ACCOUNT_GRID} max-w-[520px]`;
+  if (count === 2) return TWO_COLUMN_ACCOUNTS;
+  if (count === 4) {
+    return `${ACCOUNT_GRID} [@container_accounts_(600px_<=_width_<_1240px)]:grid-cols-2 [@container_accounts_(min-width:1240px)]:grid-cols-4`;
+  }
+  return `${ACCOUNT_GRID} [@container_accounts_(600px_<=_width_<_1240px)]:grid-cols-2 [@container_accounts_(min-width:1240px)]:grid-cols-3`;
+}
+
+/** Decoupled layout: independent account grid on the left + fixed-width sticky timeline sidebar on the right. */
 export function quotaPrimaryLayout(count: number, hasResets: boolean): {
   layoutClass: string;
   cardsClass: string;
   timelineClass: string;
 } {
-  if (count === 0) {
-    return { layoutClass: ACCOUNT_GRID, cardsClass: ACCOUNT_GRID, timelineClass: "" };
-  }
-  if (!hasResets) {
-    const grid = quotaCardGridClass(count);
-    return { layoutClass: grid, cardsClass: grid, timelineClass: "" };
-  }
-  const total = count + 1;
-  if (total === 2) {
+  const cardsClass = quotaCardGridClass(count);
+  if (count === 0 || !hasResets) {
     return {
-      layoutClass: TWO_COLUMN_GRID,
-      cardsClass: TWO_COLUMN_GRID,
+      layoutClass: ACCOUNT_GRID,
+      cardsClass,
       timelineClass: "",
     };
   }
-  if (total === 3) {
-    return {
-      layoutClass: `${TWO_COLUMN_GRID} [@container_quota_(min-width:980px)]:grid-cols-3`,
-      cardsClass: `${TWO_COLUMN_GRID} [@container_quota_(min-width:980px)]:grid-cols-3`,
-      timelineClass: "[@container_quota_(min-width:620px)]:col-span-2 [@container_quota_(min-width:980px)]:col-span-1",
-    };
-  }
-  if (total === 4) {
-    return {
-      layoutClass: `${TWO_COLUMN_GRID} [@container_quota_(min-width:1360px)]:grid-cols-4`,
-      cardsClass: `${TWO_COLUMN_GRID} [@container_quota_(min-width:1360px)]:grid-cols-4`,
-      timelineClass: "",
-    };
-  }
-  const remainder2 = total % 2;
-  const remainder3 = total % 3;
-  const twoColSpan = remainder2 === 1 ? "[@container_quota_(min-width:620px)]:col-span-2" : "[@container_quota_(min-width:620px)]:col-span-1";
-  const threeColSpan =
-    remainder3 === 1
-      ? "[@container_quota_(min-width:980px)]:col-span-3"
-      : remainder3 === 2
-        ? "[@container_quota_(min-width:980px)]:col-span-2"
-        : "[@container_quota_(min-width:980px)]:col-span-1";
   return {
-    layoutClass: `${TWO_COLUMN_GRID} [@container_quota_(min-width:980px)]:grid-cols-3`,
-    cardsClass: `${TWO_COLUMN_GRID} [@container_quota_(min-width:980px)]:grid-cols-3`,
-    timelineClass: `${twoColSpan} ${threeColSpan}`,
+    layoutClass: `${ACCOUNT_GRID} [@container_quota_(min-width:900px)]:grid-cols-[minmax(0,1fr)_clamp(300px,28%,340px)]`,
+    cardsClass,
+    timelineClass:
+      "self-start top-14 [.shell-sidebar_&]:top-0 [@container_quota_(min-width:900px)]:sticky",
   };
 }

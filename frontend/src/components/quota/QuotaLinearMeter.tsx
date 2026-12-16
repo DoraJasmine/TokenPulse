@@ -3,13 +3,15 @@ import { resolveQuotaLevel, type QuotaSeverity } from "../../lib/quotaPresentati
 interface QuotaRemainingBarProps {
   usedPercent: number;
   expired?: boolean;
+  paceRemaining?: number | null;
   ariaLabel: string;
 }
 
-/** Refined 4px linear meter showing remaining capacity (used on `/quota` account cards). */
+/** Refined 6px linear meter showing remaining capacity with optional expected-pace tick. */
 export function QuotaRemainingBar({
   usedPercent,
   expired = false,
+  paceRemaining = null,
   ariaLabel,
 }: QuotaRemainingBarProps) {
   const clampedUsed = Math.max(0, Math.min(100, usedPercent));
@@ -22,10 +24,13 @@ export function QuotaRemainingBar({
       : level === "warn"
         ? "bg-warning"
         : "bg-success";
+  const showPace =
+    !expired && paceRemaining != null && Number.isFinite(paceRemaining);
+  const paceLeft = showPace ? Math.max(0, Math.min(100, paceRemaining)) : 0;
 
   return (
     <div
-      className="tp-well-sub relative h-1 w-full overflow-hidden rounded-full"
+      className="tp-well-sub relative h-1.5 w-full rounded-full shadow-[inset_0_0_0_1px_hsl(var(--border)/0.35)]"
       role="progressbar"
       aria-label={ariaLabel}
       aria-valuenow={Math.round(remaining)}
@@ -36,6 +41,14 @@ export function QuotaRemainingBar({
         className={`h-full rounded-full transition-all duration-300 ${fillTone}`}
         style={{ width: `${remaining}%` }}
       />
+      {showPace ? (
+        <span
+          aria-hidden="true"
+          title={`按时间均匀消耗，此刻应剩余 ${paceLeft.toFixed(1)}%`}
+          className="pointer-events-none absolute -bottom-[3px] -top-[3px] -ml-px w-0.5 rounded-[1px] bg-foreground/60"
+          style={{ left: `${paceLeft}%` }}
+        />
+      ) : null}
     </div>
   );
 }

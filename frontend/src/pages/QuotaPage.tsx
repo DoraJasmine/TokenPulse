@@ -1,10 +1,12 @@
 import { hasQuotaIdentity } from "../lib/quotaIdentity";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { CSSProperties, FormEvent, ReactNode } from "react";
+import { Button } from "../components/Button";
 import {
   IconCheck,
   IconChevronDown,
   IconChevronRight,
+  IconClock,
   IconClose,
   IconRefresh,
   IconSettings,
@@ -23,15 +25,19 @@ import {
   saveAppSettings,
   WAKE_EVENT,
 } from "../lib/api";
-import { fmtFullTime, fmtMoney, fmtShortTime, fmtTokensCompact } from "../lib/format";
+import { fmtFullTime, fmtMoney, fmtShortTime, fmtTokensCompact, toolColor } from "../lib/format";
 import {
+  isBurnFasterThanPace,
   isSameQuotaResetWindow,
   normalizeDeviceLabels,
   partitionProviderWindows,
   quotaPrimaryLayout,
+  resolveQuotaLevel,
   resolveUnavailableStatus,
   resolveWindowFreshness,
   selectFresherResetCredits,
+  unavailableUrgencyRank,
+  windowPaceRemaining,
 } from "../lib/quotaPresentation";
 import { collectResetsAhead, formatCompactCountdown } from "../lib/visualStats";
 import {
@@ -324,6 +330,100 @@ function WindowBar({
   );
 }
 
+function QuotaWindowTile({
+  window,
+  provider,
+  now,
+  estimate,
+  money,
+}: {
+  window: QuotaWindow;
+  provider?: Pick<ProviderQuota, "reason">;
+  now: number;
+  estimate: CapacityTarget | null | undefined;
+  money: MoneyDisplay;
+}) {
+  const used = clampQuotaPercent(window.usedPercent);
+  const remaining = Math.max(0, 100 - used);
+  const label = quotaWindowLabel(window.kind, window.label);
+  const reset = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
+  const freshness = resolveWindowFreshness(window, provider ?? { reason: null }, now);
+  const level = resolveQuotaLevel(used, freshness.expired);
+  const pace = freshness.expired ? null : windowPaceRemaining(window.kind, window.resetsAt, now);
+  const burnFast = !freshness.expired && isBurnFasterThanPace(remaining, pace);
+  const valueTone =
+    freshness.expired
+      ? "text-muted-foreground"
+      : level === "bad"
+        ? "text-destructive"
+        : level === "warn"
+          ? "text-warning"
+          : "text-foreground";
+  const eqText = estimate ? estimateLabel(estimate, money) : null;
+
+  return (
+    <div className={`tp-quota-window ${freshness.expired ? "opacity-75" : ""}`}>
+      <div className="truncate text-[11.5px] text-muted-foreground" title={label}>
+        {label}
+      </div>
+      <div className="mb-[9px] mt-[5px] flex items-baseline gap-1">
+        <span
+          className={`num text-[24px] font-semibold leading-none tracking-[-0.025em] ${valueTone}`}
+        >
+          {quotaPercent(remaining)}
+        </span>
+        <span className="t-caption">剩余</span>
+        <span className="tp-quota-used-label t-micro num ml-auto whitespace-nowrap">
+          已用 {quotaPercent(used)}
+        </span>
+      </div>
+      <QuotaRemainingBar
+        usedPercent={used}
+        expired={freshness.expired}
+        paceRemaining={pace}
+        ariaLabel={`${label}剩余额度`}
+      />
+      <div
+        className={`num mt-[9px] flex min-w-0 items-center gap-[5px] whitespace-nowrap text-[11.5px] ${
+          freshness.expired ? "text-warning" : "text-foreground/80"
+        }`}
+        title={dateLabel(window.resetsAt)}
+      >
+        <IconClock size={13} className="shrink-0 text-muted-foreground" />
+        <span className="truncate">
+          {freshness.expired ? (
+            "已过重置时间"
+          ) : Number.isFinite(reset) ? (
+            <time dateTime={window.resetsAt ?? undefined}>
+              {formatCompactCountdown(reset, now)}后重置
+            </time>
+          ) : (
+            "未提供重置时间"
+          )}
+        </span>
+      </div>
+      <div className="t-micro num mt-[3px] truncate pl-[18px]">
+        {burnFast ? (
+          <span
+            className="text-warning"
+            title={
+              eqText && estimate
+                ? `消耗快于时间进度 · 等效 ${eqText}（置信度 ${estimate.confidenceScore} 分）`
+                : "当前消耗快于时间均匀进度"
+            }
+          >
+            消耗快于时间进度
+          </span>
+        ) : eqText && estimate ? (
+          <span title={`置信度 ${estimate.confidenceScore} 分`}>等效 {eqText}</span>
+        ) : (
+          <span aria-hidden="true">&nbsp;</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 const QUOTA_SOURCES: Record<string, string> = {
   wham: "Codex OAuth",
   rollout: "Codex 会话记录",
@@ -537,24 +637,88 @@ function ProviderHeading({
   provider,
   sharedDevices,
   now,
+  variant = "compact",
 }: {
   provider: ProviderQuota;
   sharedDevices?: readonly string[];
   now: number;
+  variant?: "card" | "compact";
 }) {
   const freshness = resolveQuotaFreshness(provider, now);
   const source = provider.source && (QUOTA_SOURCES[provider.source] ?? provider.source);
   const devices = normalizeDeviceLabels(sharedDevices?.length ? sharedDevices : [provider.deviceLabel || provider.device || "本机"]);
   const deviceSummary = devices.join(" / ");
+  const subtitle = `${devices.length > 1 ? `同账号 · ${deviceSummary}` : deviceSummary}${source ? ` · ${source}` : ""}`;
   const statusTrigger = (
     <span
       tabIndex={0}
-      className={`inline-flex cursor-default items-center gap-1.5 text-[11px] font-medium outline-none focus-visible:underline ${freshness.textTone}`}
+      className={`inline-flex cursor-default items-center gap-1.5 whitespace-nowrap text-[11px] font-medium outline-none focus-visible:underline ${
+        variant === "card" ? "rounded-full bg-foreground/[0.055] px-2 py-0.5" : ""
+      } ${freshness.textTone}`}
     >
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${freshness.dot}`} />
       <span>{freshness.badge}</span>
     </span>
   );
+  const statusCard = (
+    <HoverCard
+      className="inline-flex shrink-0"
+      widthClassName="w-[290px] max-w-[90vw]"
+      trigger={statusTrigger}
+      content={
+        <div className="num space-y-1.5 text-[11px]">
+          <p className="leading-relaxed text-foreground">{freshness.detail}</p>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-border/50 pt-1.5 num">
+            <dt className="text-muted-foreground">设备</dt>
+            <dd className="break-words text-right text-foreground">{deviceSummary}</dd>
+            <dt className="text-muted-foreground">账号</dt>
+            <dd className="break-all text-right font-mono text-foreground">{provider.accountKey}</dd>
+            {source ? (
+              <>
+                <dt className="text-muted-foreground">来源</dt>
+                <dd className="text-right text-foreground">{source}</dd>
+              </>
+            ) : null}
+            {provider.fetchedAt ? (
+              <>
+                <dt className="text-muted-foreground">采集时刻</dt>
+                <dd className="text-right text-foreground">{dateLabel(provider.fetchedAt)}</dd>
+              </>
+            ) : null}
+            {provider.source === "rollout" && !provider.resetCredits ? (
+              <>
+                <dt className="text-muted-foreground">提示</dt>
+                <dd className="text-right text-muted-foreground">开启 Codex OAuth 后可同步余额与重置卡数量</dd>
+              </>
+            ) : null}
+          </dl>
+        </div>
+      }
+    />
+  );
+
+  if (variant === "card") {
+    return (
+      <div className="num grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-[11px]">
+        <span className="tp-quota-icon-tile" aria-hidden="true">
+          <ProviderMark tool={provider.tool} size={17} />
+        </span>
+        <div className="min-w-0">
+          <div className="flex min-h-[18px] flex-wrap items-center gap-x-[7px] gap-y-1">
+            <h3 className="text-sm font-semibold tracking-[-0.01em] text-foreground">
+              {provider.label}
+            </h3>
+            <PlanTierBadge tool={provider.tool} planType={provider.planType} responsiveCompact />
+          </div>
+          <p className="mt-0.5 truncate text-[11px] text-muted-foreground" title={subtitle}>
+            {subtitle}
+          </p>
+        </div>
+        {statusCard}
+      </div>
+    );
+  }
+
   return (
     <div className="num min-w-0 flex-1 space-y-1">
       <div className="flex items-center justify-between gap-2">
@@ -563,44 +727,10 @@ function ProviderHeading({
           <h3 className="truncate text-sm font-semibold text-foreground">{provider.label}</h3>
           <PlanTierBadge tool={provider.tool} planType={provider.planType} />
         </div>
-        <HoverCard
-          className="inline-flex shrink-0"
-          widthClassName="w-[290px] max-w-[90vw]"
-          trigger={statusTrigger}
-          content={
-            <div className="num space-y-1.5 text-[11px]">
-              <p className="leading-relaxed text-foreground">{freshness.detail}</p>
-              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-border/50 pt-1.5 num">
-                <dt className="text-muted-foreground">设备</dt>
-                <dd className="break-words text-right text-foreground">{deviceSummary}</dd>
-                <dt className="text-muted-foreground">账号</dt>
-                <dd className="break-all text-right font-mono text-foreground">{provider.accountKey}</dd>
-                {source ? (
-                  <>
-                    <dt className="text-muted-foreground">来源</dt>
-                    <dd className="text-right text-foreground">{source}</dd>
-                  </>
-                ) : null}
-                {provider.fetchedAt ? (
-                  <>
-                    <dt className="text-muted-foreground">采集时刻</dt>
-                    <dd className="text-right text-foreground">{dateLabel(provider.fetchedAt)}</dd>
-                  </>
-                ) : null}
-                {provider.source === "rollout" && !provider.resetCredits ? (
-                  <>
-                    <dt className="text-muted-foreground">提示</dt>
-                    <dd className="text-right text-muted-foreground">开启 Codex OAuth 后可同步余额与重置卡数量</dd>
-                  </>
-                ) : null}
-              </dl>
-            </div>
-          }
-        />
+        {statusCard}
       </div>
       <p className="truncate pl-[22px] text-[11px] text-muted-foreground">
-        {devices.length > 1 ? `同账号 · ${deviceSummary}` : deviceSummary}
-        {source ? ` · ${source}` : ""}
+        {subtitle}
       </p>
     </div>
   );
@@ -727,6 +857,7 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
   const [selectedWindowKind, setSelectedWindowKind] = useState<string | null>(null);
   const [expandedSecondaryCards, setExpandedSecondaryCards] = useState<Record<string, boolean>>({});
   const [showDuplicateAccounts, setShowDuplicateAccounts] = useState(false);
+  const [showAllUnconfigured, setShowAllUnconfigured] = useState(false);
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -864,7 +995,10 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
     () => collectResetsAhead(primaryConfigured, now, Math.max(6, Math.min(10, primaryConfigured.length * 2 + 2))),
     [primaryConfigured, now],
   );
-  const { layoutClass, timelineClass } = quotaPrimaryLayout(primaryConfigured.length, resetsAheadItems.length > 0);
+  const { layoutClass, cardsClass, timelineClass } = quotaPrimaryLayout(
+    primaryConfigured.length,
+    resetsAheadItems.length > 0,
+  );
 
   async function mutate(operation: () => Promise<void>, success: string, fallback: string) {
     if (locked || pendingRef.current) return false;
@@ -999,112 +1133,128 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
       {data && primaryConfigured.length > 0 && (
         <div className="min-w-0 space-y-4 [container:quota/inline-size]">
           <div className={layoutClass}>
-            {primaryConfigured.map(({ provider, sharedDevices }) => {
-              const cardId = providerCardId(provider);
-              const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
-              const targets = data.capacity[provider.accountKey]?.targets ?? [];
-              const { primary: primaryWindows, secondary: secondaryWindows } = partitionProviderWindows(
-                provider.windows,
-              );
-              const secondaryExpanded = Boolean(expandedSecondaryCards[cardId]);
-              const visibleWindows = secondaryExpanded ? [...primaryWindows, ...secondaryWindows] : primaryWindows;
-              const hasExtrasRow =
-                secondaryWindows.length > 0 ||
-                provider.resetCredits != null ||
-                (provider.creditsBalance != null && provider.creditsBalance > 0);
-              return (
-                <article
-                  key={cardId}
-                  onClick={() => {
-                    setSelectedWindowKind(null);
-                    setSelectedId((prev) => (prev === cardId ? null : cardId));
-                  }}
-                  className={`flex h-full min-w-0 cursor-pointer flex-col gap-3.5 p-4 ${
-                    active ? "tp-well ring-2 ring-primary/45" : "tp-well-interactive"
-                  }`}
-                >
-                  <header className="flex items-start justify-between gap-2.5 border-b border-border/45 pb-2.5">
-                    <ProviderHeading provider={provider} sharedDevices={sharedDevices} now={now} />
-                  </header>
-                  <ProviderStatus provider={provider} now={now} loading={quota.loading} onRetry={() => quota.refresh()} />
-                  <div className="flex flex-1 flex-col justify-evenly gap-3.5">
-                    {visibleWindows.map((window, idx) => {
-                      const estimate = overviewEstimate(provider.tool, window.kind, targets);
-                      return (
-                        <WindowBar
-                          key={`${window.kind}:${window.label ?? ""}:${idx}`}
-                          window={window}
+            <div className="min-w-0 [container:accounts/inline-size]">
+              <div className={cardsClass}>
+                {primaryConfigured.map(({ provider, sharedDevices }) => {
+                  const cardId = providerCardId(provider);
+                  const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
+                  const targets = data.capacity[provider.accountKey]?.targets ?? [];
+                  const { primary: primaryWindows, secondary: secondaryWindows } = partitionProviderWindows(
+                    provider.windows,
+                  );
+                  const secondaryExpanded = Boolean(expandedSecondaryCards[cardId]);
+                  const visibleWindows = secondaryExpanded ? [...primaryWindows, ...secondaryWindows] : primaryWindows;
+                  const cardStyle = {
+                    "--tc": toolColor(provider.tool) ?? "var(--tool-fallback)",
+                  } as CSSProperties;
+
+                  return (
+                    <article
+                      key={cardId}
+                      style={cardStyle}
+                      onClick={() => {
+                        setSelectedWindowKind(null);
+                        setSelectedId((prev) => (prev === cardId ? null : cardId));
+                      }}
+                      className={`tp-quota-card tp-quota-card-glow flex min-w-0 cursor-pointer flex-col gap-4 px-[18px] pb-3.5 pt-4 ${
+                        active ? "tp-well ring-2 ring-primary/50" : "tp-well-interactive"
+                      }`}
+                    >
+                      <header className="flex items-start justify-between gap-2.5">
+                        <ProviderHeading
                           provider={provider}
+                          sharedDevices={sharedDevices}
                           now={now}
-                        >
-                          {estimate && (
-                            <span className="t-caption num ml-auto text-right">
-                              等效 {estimateLabel(estimate, { currency, fxRate })} · {estimate.confidenceScore} 分
-                            </span>
-                          )}
-                        </WindowBar>
-                      );
-                    })}
-                  </div>
-                  <footer className="mt-auto space-y-2 border-t border-border/50 pt-2.5">
-                    {hasExtrasRow ? (
+                          variant="card"
+                        />
+                      </header>
+                      <ProviderStatus
+                        provider={provider}
+                        now={now}
+                        loading={quota.loading}
+                        onRetry={() => quota.refresh()}
+                      />
                       <div
-                        className="num flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-muted-foreground"
-                        onClick={(event) => event.stopPropagation()}
+                        className="tp-quota-windows"
+                        data-single={visibleWindows.length === 1 ? "true" : undefined}
                       >
-                        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+                        {visibleWindows.map((window, idx) => {
+                          const estimate = overviewEstimate(provider.tool, window.kind, targets);
+                          return (
+                            <QuotaWindowTile
+                              key={`${window.kind}:${window.label ?? ""}:${idx}`}
+                              window={window}
+                              provider={provider}
+                              now={now}
+                              estimate={estimate}
+                              money={{ currency, fxRate }}
+                            />
+                          );
+                        })}
+                      </div>
+                      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                        <div
+                          className="num flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-muted-foreground"
+                          onClick={(event) => event.stopPropagation()}
+                        >
                           <ResetCreditsChip provider={provider} />
                           {provider.creditsBalance != null && provider.creditsBalance > 0 ? (
                             <span className="num text-[11px] text-foreground/85">
                               积分余额 {provider.creditsBalance.toLocaleString("zh-CN")}
                             </span>
                           ) : null}
+                          {secondaryWindows.length > 0 ? (
+                            <button
+                              type="button"
+                              aria-expanded={secondaryExpanded}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                toggleSecondaryWindows(cardId);
+                              }}
+                              className="inline-flex min-h-6 items-center gap-1 font-medium text-muted-foreground hover:text-foreground"
+                            >
+                              {secondaryExpanded ? (
+                                <IconChevronDown size={12} />
+                              ) : (
+                                <IconChevronRight size={12} />
+                              )}
+                              <span>
+                                {secondaryExpanded ? "收起" : "另有"} {secondaryWindows.length} 个模型窗口
+                              </span>
+                            </button>
+                          ) : null}
                         </div>
-                        {secondaryWindows.length > 0 ? (
-                          <button
-                            type="button"
-                            aria-expanded={secondaryExpanded}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              toggleSecondaryWindows(cardId);
-                            }}
-                            className="inline-flex min-h-6 items-center gap-1 font-medium text-muted-foreground hover:text-foreground"
-                          >
-                            {secondaryExpanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
-                            <span>{secondaryExpanded ? "收起" : "另有"} {secondaryWindows.length} 个模型窗口</span>
-                          </button>
-                        ) : null}
-                      </div>
-                    ) : null}
-                    <div className="flex items-center justify-end">
-                      <button
-                        type="button"
-                        aria-expanded={active}
-                        aria-controls={active ? "quota-account-details" : undefined}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          setSelectedWindowKind(null);
-                          setSelectedId((prev) => (prev === cardId ? null : cardId));
-                        }}
-                        className={`min-h-6 shrink-0 text-[11px] font-medium hover:text-primary ${
-                          active ? "text-primary" : "text-muted-foreground"
-                        }`}
-                      >
-                        {active ? "已选中 · 收起 ▴" : "展开趋势与测算 →"}
-                      </button>
-                    </div>
-                  </footer>
-                </article>
-              );
-            })}
-            <QuotaResetTimeline
-              items={resetsAheadItems}
-              now={now}
-              className={timelineClass}
-              selectedCardId={selectedId}
-              selectedWindowKind={selectedWindowKind}
-              onSelectWindow={handleSelectTimelineWindow}
-            />
+                        <button
+                          type="button"
+                          aria-expanded={active}
+                          aria-controls={active ? "quota-account-details" : undefined}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setSelectedWindowKind(null);
+                            setSelectedId((prev) => (prev === cardId ? null : cardId));
+                          }}
+                          className={`ml-auto min-h-6 shrink-0 text-[11px] font-medium hover:text-primary ${
+                            active ? "text-primary" : "text-muted-foreground"
+                          }`}
+                        >
+                          {active ? "已选中 · 收起 ▴" : "展开趋势与测算 →"}
+                        </button>
+                      </footer>
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
+            {resetsAheadItems.length > 0 ? (
+              <QuotaResetTimeline
+                items={resetsAheadItems}
+                now={now}
+                className={timelineClass}
+                selectedCardId={selectedId}
+                selectedWindowKind={selectedWindowKind}
+                onSelectWindow={handleSelectTimelineWindow}
+              />
+            ) : null}
           </div>
 
           {duplicateConfigured.length > 0 ? (
@@ -1162,69 +1312,154 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
         </div>
       )}
 
-      {data && unconfiguredProviders.length > 0 && (
-        <section className="space-y-2" aria-label="暂不可用或未配置额度工具">
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {unconfiguredProviders.map((provider) => {
-              const cardId = providerCardId(provider);
-              const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
-              const status = resolveUnavailableStatus(provider.reason, { tool: provider.tool });
-              const reasonHint = provider.reason ? quotaMessage(provider.reason) : status.hint;
-              const badgeTone =
-                status.tone === "warning"
-                  ? "bg-warning/15 text-warning"
-                  : "bg-secondary text-muted-foreground";
-              return (
-                <article
-                  key={cardId}
-                  onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
-                  className={`flex min-w-0 cursor-pointer flex-col gap-1.5 px-3.5 py-3 transition-colors ${
-                    active ? "tp-well ring-2 ring-primary/45" : "tp-well-interactive"
-                  }`}
+      {data && unconfiguredProviders.length > 0 && (() => {
+        const ranked = unconfiguredProviders
+          .map((provider) => {
+            const status = resolveUnavailableStatus(provider.reason, { tool: provider.tool });
+            return {
+              provider,
+              status,
+              rank: unavailableUrgencyRank(status.code),
+            };
+          })
+          .sort(
+            (a, b) =>
+              a.rank - b.rank ||
+              a.provider.label.localeCompare(b.provider.label),
+          );
+        const urgentRows = ranked.filter((r) => r.rank < 3);
+        const unconfiguredRows = ranked.filter((r) => r.rank >= 3);
+        const hiddenUnconfiguredCount =
+          !showAllUnconfigured && unconfiguredRows.length > 3
+            ? unconfiguredRows.length - 3
+            : 0;
+        const visibleRows = [
+          ...urgentRows,
+          ...(hiddenUnconfiguredCount > 0 ? unconfiguredRows.slice(0, 3) : unconfiguredRows),
+        ];
+
+        return (
+          <section
+            className="tp-well px-4 py-1"
+            aria-label="未就绪的额度来源"
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-2 pb-1.5 pt-2.5">
+              <div className="flex flex-wrap items-baseline gap-2">
+                <h2 className="t-label">未就绪的额度来源</h2>
+                <span className="t-caption num">
+                  {ranked.length} 项 · 按紧迫度排序
+                </span>
+              </div>
+              {unconfiguredRows.length > 3 && showAllUnconfigured ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllUnconfigured(false)}
+                  className="text-[11px] font-medium text-muted-foreground hover:text-foreground"
                 >
-                  <div className="flex min-w-0 items-center justify-between gap-2.5">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <ProviderMark tool={provider.tool} size={15} />
-                      <span className="truncate text-xs font-semibold text-foreground">{provider.label}</span>
-                      {devices.length > 1 ? <DeviceBadge provider={provider} /> : null}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <HoverCard
-                        widthClassName="w-[260px] max-w-[90vw]"
-                        trigger={
-                          <span tabIndex={0} className={`rounded px-1.5 py-0.5 text-[10px] font-medium outline-none ${badgeTone}`}>
-                            {status.label}
-                          </span>
-                        }
-                        content={
-                          <div className="space-y-1 text-[11px]">
-                            <p className="font-semibold text-foreground">{provider.label} · {status.label}</p>
-                            <p className="leading-relaxed text-muted-foreground">{reasonHint}</p>
-                          </div>
-                        }
-                      />
-                      <button
-                        type="button"
-                        disabled={quota.loading}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          quota.refresh();
-                        }}
-                        className="text-[11px] font-medium text-primary hover:underline disabled:opacity-45"
+                  收起未配置项
+                </button>
+              ) : null}
+            </div>
+
+            <div className="divide-y divide-border/50">
+              {visibleRows.map(({ provider, status, rank }) => {
+                const cardId = providerCardId(provider);
+                const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
+                const reasonHint = provider.reason ? quotaMessage(provider.reason) : status.hint;
+                const badgeTone =
+                  rank === 0
+                    ? "bg-destructive/15 text-destructive"
+                    : rank === 1 || status.tone === "warning"
+                      ? "bg-warning/15 text-warning"
+                      : "bg-foreground/[0.07] text-muted-foreground";
+                const isUnconfigured = rank >= 3;
+
+                return (
+                  <div
+                    key={cardId}
+                    onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
+                    className={`-mx-2 grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-2 py-2.5 transition-colors ${
+                      active ? "bg-primary/5" : "hover:bg-foreground/[0.035]"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex min-w-0 flex-wrap items-center gap-[7px]">
+                        <ProviderMark tool={provider.tool} size={15} />
+                        <span className="truncate text-[12.5px] font-medium text-foreground">
+                          {provider.label}
+                        </span>
+                        {devices.length > 1 ? <DeviceBadge provider={provider} /> : null}
+                        <HoverCard
+                          widthClassName="w-[260px] max-w-[90vw]"
+                          trigger={
+                            <span
+                              tabIndex={0}
+                              onClick={(e) => e.stopPropagation()}
+                              className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium outline-none ${badgeTone}`}
+                            >
+                              {status.label}
+                            </span>
+                          }
+                          content={
+                            <div className="space-y-1 text-[11px]">
+                              <p className="font-semibold text-foreground">
+                                {provider.label} · {status.label}
+                              </p>
+                              <p className="leading-relaxed text-muted-foreground">{reasonHint}</p>
+                            </div>
+                          }
+                        />
+                      </div>
+                      <p
+                        className="t-caption mt-0.5 truncate pl-[22px]"
+                        title={reasonHint}
                       >
-                        重试
-                      </button>
+                        {status.hint}
+                      </p>
+                    </div>
+                    <div onClick={(e) => e.stopPropagation()}>
+                      {isUnconfigured ? (
+                        <Button
+                          size="sm"
+                          variant="surface"
+                          onClick={() => {
+                            document
+                              .getElementById("quota-config")
+                              ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                          }}
+                        >
+                          去配置
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="surface"
+                          disabled={quota.loading}
+                          onClick={() => quota.refresh()}
+                        >
+                          重试
+                        </Button>
+                      )}
                     </div>
                   </div>
-                  <p className="truncate pl-[23px] text-[11px] text-muted-foreground" title={status.hint}>
-                    {status.hint}
-                  </p>
-                </article>
-              );
-            })}
-          </div>
-        </section>
-      )}
+                );
+              })}
+            </div>
+
+            {hiddenUnconfiguredCount > 0 ? (
+              <div className="border-t border-border/50 py-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAllUnconfigured(true)}
+                  className="num text-[11px] font-medium text-primary hover:underline"
+                >
+                  展开其余 {hiddenUnconfiguredCount} 个未配置来源
+                </button>
+              </div>
+            ) : null}
+          </section>
+        );
+      })()}
 
       {data && activeProvider && (
         <QuotaDetails
@@ -1249,7 +1484,7 @@ export function QuotaPage({ currency, fxRate, readOnly }: QuotaProps) {
         />
       )}
 
-      <section className={`${PANEL} space-y-3`} aria-label="额度配置" aria-busy={settings.loading}>
+      <section id="quota-config" className={`${PANEL} space-y-3`} aria-label="额度配置" aria-busy={settings.loading}>
         <header>
           <h2 className="text-sm font-semibold">额度配置</h2>
           <p className="t-caption">

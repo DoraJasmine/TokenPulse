@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   computeConsumptionScaleMax,
   groupQuotaConsumption,
+  isBurnFasterThanPace,
   isSameQuotaResetWindow,
   normalizeDeviceLabels,
   partitionProviderWindows,
@@ -12,6 +13,8 @@ import {
   resolveUnavailableStatus,
   resolveWindowFreshness,
   selectFresherResetCredits,
+  unavailableUrgencyRank,
+  windowPaceRemaining,
 } from "./quotaPresentation.ts";
 import type { ProviderQuota, QuotaConsumptionItem, QuotaWindow, ResetCredits } from "./quota.ts";
 
@@ -191,18 +194,37 @@ test("isSameQuotaResetWindow aligns with backend same_reset_chain and rejects fa
   );
 });
 
-test("quotaPrimaryLayout balances bento grid without orphan gaps", () => {
-  assert.ok(quotaPrimaryLayout(1, true).layoutClass.includes("grid-cols-2"));
-  const threeWithResets = quotaPrimaryLayout(3, true);
-  assert.ok(threeWithResets.layoutClass.includes("grid-cols-2"));
-  assert.ok(threeWithResets.layoutClass.includes("grid-cols-4"));
-  assert.equal(threeWithResets.timelineClass, "");
-  assert.ok(quotaPrimaryLayout(2, true).timelineClass.includes("col-span-2"));
+test("quotaPrimaryLayout decouples reset sidebar and eliminates col-span stretching", () => {
+  for (const n of [1, 2, 3, 4, 5, 6]) {
+    const withResets = quotaPrimaryLayout(n, true);
+    assert.ok(withResets.layoutClass.includes("items-start"));
+    assert.ok(withResets.layoutClass.includes("clamp(300px,28%,340px)"));
+    assert.ok(!withResets.timelineClass.includes("col-span"));
+    assert.ok(!withResets.cardsClass.includes("items-stretch"));
+  }
+  assert.ok(quotaCardGridClass(1).includes("max-w-[520px]"));
+  assert.ok(quotaCardGridClass(4).includes("[@container_accounts_(600px_<=_width_<_1240px)]:grid-cols-2"));
+  assert.ok(quotaCardGridClass(4).includes("[@container_accounts_(min-width:1240px)]:grid-cols-4"));
+  assert.ok(quotaCardGridClass(3).includes("[@container_accounts_(min-width:1240px)]:grid-cols-3"));
+  assert.equal(quotaPrimaryLayout(4, false).timelineClass, "");
 });
 
-test("quotaCardGridClass adapts gracefully without timeline", () => {
-  const { layoutClass, cardsClass } = quotaPrimaryLayout(4, false);
-  assert.equal(layoutClass, quotaCardGridClass(4));
-  assert.ok(cardsClass.includes("grid-cols-2"));
-  assert.ok(quotaPrimaryLayout(3, false).cardsClass.includes("grid-cols-3"));
+test("windowPaceRemaining and urgency rank behave deterministically", () => {
+  const now = Date.parse("2026-12-16T09:00:00Z");
+  // 1h 44m remaining in 5h window = 104 / 300 = 34.7%
+  const fiveHourReset = new Date(now + (60 + 44) * 60_000).toISOString();
+  assert.equal(windowPaceRemaining("5h", fiveHourReset, now), 34.7);
+  // 6d 6h remaining in 7d window = 150 / 168 = 89.3%
+  const weeklyReset = new Date(now + (6 * 24 + 6) * 3_600_000).toISOString();
+  assert.equal(windowPaceRemaining("weekly", weeklyReset, now), 89.3);
+  assert.equal(windowPaceRemaining("monthly", weeklyReset, now), null);
+  assert.equal(windowPaceRemaining("5h", new Date(now - 1000).toISOString(), now), null);
+
+  assert.equal(isBurnFasterThanPace(69, 89.3), true);
+  assert.equal(isBurnFasterThanPace(88.5, 94.7), false);
+  assert.equal(isBurnFasterThanPace(20, null), false);
+
+  assert.ok(unavailableUrgencyRank("credentials_expired") < unavailableUrgencyRank("timeout"));
+  assert.ok(unavailableUrgencyRank("timeout") < unavailableUrgencyRank("hub_not_running"));
+  assert.ok(unavailableUrgencyRank("hub_not_running") < unavailableUrgencyRank("unconfigured"));
 });
