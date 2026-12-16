@@ -29,7 +29,7 @@ TokenPulse 本地 HTTP 服务由 `crates/dm-server`（Axum）提供，默认监�
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /api/usage/meta` | 页面壳层轻量元数据：已探测工具、设备列表（本机 / WSL / 同步与 RemoteNode 对端）、会话数、汇率、隐藏工具与扫描修订号 |
-| `GET /api/usage/query` | 多维用量聚合：支持 `range`（`today`/`24h`/`7d`/`14d`/`30d`/`all`）、`from`/`to`、`start`/`end`、`day`、`tool`、`device`、`workspace`、`model`、`resolved`；返回 `totals`、`previousTotals`、`compareMode`（`sameTime`/`period`）、`compareUntil`、`recentDaily`（`today` 下近 7 日滚动汇总）、`tools[]`、`models[]`、`workspaces[]`（含 `devices`/`tools` 归属）、`trend`（含 `today` 全天 24 小时槽位 `begunHours` 与 30 天分时基准 `hourAverage`/`hourAverageCost`）、`dailyByTool`、`hourlyByTool`、`dailyByModel`、`toolEvents` 等 |
+| `GET /api/usage/query` | 多维用量聚合：支持 `range`（`today`/`24h`/`7d`/`14d`/`30d`/`90d`/`all`）、`from`/`to`、`start`/`end`、`day`、`tool`、`device`、`workspace`、`model`、`resolved`、`view`（`full` 默认 / `daily` 轻量投影；非法值返回 HTTP 400 `invalid_view`）。`view=daily` 仅计算并返回热力图所需的每日 `daily[]`（含 `date`/`totalTokens`/`requests`/`costCny`/`inputOther`/`inputCacheRead`/`inputCacheCreation`）且使用独立缓存键；完整模式返回 `totals`、`previousTotals`、`compareMode`（`sameTime`/`period`）、`compareUntil`、`recentDaily`（`today` 下近 7 日滚动汇总）、`tools[]`、`models[]`、`workspaces[]`（含 `devices`/`tools` 归属）、`trend`（含 `today` 全天 24 小时槽位 `begunHours` 与 30 天分时基准 `hourAverage`/`hourAverageCost`）、`dailyByTool`、`hourlyByTool`、`dailyByModel`、`toolEvents` 等 |
 | `GET /api/usage/records` | 多设备逐笔请求分页查询（合并本机 SQLite 与已选对端近 7 天逐笔明细，返回 `device` 来源标注）；支持 `limit`（1–500）、`offset` 或稳定游标 `after`（合并模式为 `m:<offset>`） |
 | `POST /api/usage/refresh` | 触发一次本机增量重扫并同时唤醒远程节点摘要拉取，完成后经 SSE 广播更新 |
 

@@ -563,7 +563,7 @@ function UsageContent({
     const controller = new AbortController();
     setHeatmapError(false);
     fetchUsageQuery(
-      { range: "90d", tool: effectiveTool, device, workspace: wsParam, model: modelParam },
+      { range: "90d", view: "daily", tool: effectiveTool, device, workspace: wsParam, model: modelParam },
       controller.signal,
     ).then((res) => {
       if (controller.signal.aborted) return;

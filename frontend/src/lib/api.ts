@@ -38,6 +38,7 @@ export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> 
 
 type UsageQueryFilter = Omit<UsageFilterParams, "range"> & {
   range: UsageFilterParams["range"] | "90d";
+  view?: "full" | "daily";
 };
 
 export function buildUsageSearchParams(filter: UsageQueryFilter): URLSearchParams {
@@ -62,6 +63,7 @@ export function buildUsageSearchParams(filter: UsageQueryFilter): URLSearchParam
   if (filter.session) params.set("session", filter.session);
   if (filter.sessionScope) params.set("sessionScope", filter.sessionScope);
   if (filter.prev) params.set("prev", "1");
+  if (filter.view) params.set("view", filter.view);
   return params;
 }
 
