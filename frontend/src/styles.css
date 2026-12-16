@@ -194,6 +194,10 @@
 
     /* 模型图标语义色（与工具色解耦，亮暗主题各自满足图形对比度） */
     --model-gemini: var(--tool-gemini);
+    --model-gemini-blue: #3186ff;
+    --model-gemini-red: #fc413d;
+    --model-gemini-yellow: #fbbc04;
+    --model-gemini-green: #00b95c;
     --model-claude: #d97757;
     --model-openai: #10a37f;
     --model-grok: hsl(var(--foreground));
@@ -288,11 +292,15 @@
     --tool-kimi-code: #0095da;
     --tool-fallback: #64748b;
     --model-gemini: var(--tool-gemini);
+    --model-gemini-blue: #3186ff;
+    --model-gemini-red: #fc413d;
+    --model-gemini-yellow: #fbbc04;
+    --model-gemini-green: #00b95c;
     --model-claude: #c75d38;
     --model-openai: #08785e;
     --model-grok: hsl(var(--foreground));
     --model-cursor: #c56006;
-    --model-kimi: #006ea7;
+    --model-kimi: #0095da;
     --model-deepseek: #4d6bfe;
     --model-qwen: #6643c4;
     --model-glm: #155da9;
