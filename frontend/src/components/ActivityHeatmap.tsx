@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Currency, DailyRow } from "../types";
-import { computeCacheHitRate, fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "../lib/format";
+import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "../lib/format";
+import { buildHeatGrid, type HeatDayData, type HeatLevel } from "../lib/heatmapStats";
 
 interface ActivityHeatmapProps {
   daily: DailyRow[];
@@ -11,30 +12,32 @@ interface ActivityHeatmapProps {
   onSelectDate: (date: string | null) => void;
 }
 
-interface HeatCellData {
-  date: string;
-  totalTokens: number;
-  requests: number;
-  costCny: number;
-  cacheHitRate: number;
-  level: 0 | 1 | 2 | 3 | 4;
-}
-
-const LEVEL_CLASSES: Record<0 | 1 | 2 | 3 | 4, string> = {
-  0: "bg-heat-0",
-  1: "bg-heat-1",
-  2: "bg-heat-2",
-  3: "bg-heat-3",
-  4: "bg-heat-4",
+const PAST_LEVEL_CLASSES: Record<HeatLevel, string> = {
+  0: "bg-heat-past-0",
+  1: "bg-heat-past-1",
+  2: "bg-heat-past-2",
+  3: "bg-heat-past-3",
+  4: "bg-heat-past-4",
 };
 
-const DOW_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
+const FOCUS_LEVEL_CLASSES: Record<HeatLevel, string> = {
+  0: "bg-heat-past-0",
+  1: "bg-heat-focus-1",
+  2: "bg-heat-focus-2",
+  3: "bg-heat-focus-3",
+  4: "bg-heat-focus-4",
+};
 
-function formatLocalDate(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+const DOW_SHORT: readonly [number, string][] = [
+  [0, "周一"],
+  [2, "周三"],
+  [4, "周五"],
+];
+
+const DOW_FULL = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"] as const;
+
+function formatMonthDay(dateStr: string): string {
+  return dateStr.length >= 10 ? `${dateStr.slice(5, 7)}/${dateStr.slice(8, 10)}` : dateStr;
 }
 
 export function ActivityHeatmap({
@@ -45,155 +48,220 @@ export function ActivityHeatmap({
   selectedDate,
   onSelectDate,
 }: ActivityHeatmapProps) {
-  const [hover, setHover] = useState<{ cell: HeatCellData; x: number; y: number } | null>(null);
+  const [hover, setHover] = useState<{ cell: HeatDayData; x: number; y: number } | null>(null);
+  const buttonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
-  const { columns, startDate, endDate, activeDays } = useMemo(() => {
-    const byDate = new Map<string, DailyRow>();
-    for (const row of daily) byDate.set(row.date, row);
+  const grid = useMemo(() => buildHeatGrid(daily, days), [daily, days]);
+  const focusDate = selectedDate ?? grid.todayDate;
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const rawCells: Omit<HeatCellData, "level">[] = [];
-    for (let offset = days - 1; offset >= 0; offset--) {
-      const d = new Date(today);
-      d.setDate(today.getDate() - offset);
-      const dateStr = formatLocalDate(d);
-      const row = byDate.get(dateStr);
-      rawCells.push({
-        date: dateStr,
-        totalTokens: row?.totalTokens ?? 0,
-        requests: row?.requests ?? 0,
-        costCny: row?.costCny ?? 0,
-        cacheHitRate: row ? computeCacheHitRate(row) : 0,
-      });
-    }
+  const dayIndexByDate = useMemo(() => {
+    const map = new Map<string, number>();
+    grid.daysList.forEach((d, idx) => map.set(d.date, idx));
+    return map;
+  }, [grid.daysList]);
 
-    const positive = rawCells
-      .map((c) => c.totalTokens)
-      .filter((v) => v > 0)
-      .sort((a, b) => a - b);
-    const quantile = (q: number) =>
-      positive.length ? positive[Math.min(positive.length - 1, Math.floor(positive.length * q))]! : 0;
-    const q1 = quantile(0.25);
-    const q2 = quantile(0.5);
-    const q3 = quantile(0.75);
-
-    const leveled: HeatCellData[] = rawCells.map((c) => {
-      let level: 0 | 1 | 2 | 3 | 4 = 0;
-      if (c.totalTokens > 0) {
-        if (c.totalTokens >= q3 && q3 > 0) level = 4;
-        else if (c.totalTokens >= q2 && q2 > 0) level = 3;
-        else if (c.totalTokens >= q1 && q1 > 0) level = 2;
-        else level = 1;
-      }
-      return { ...c, level };
+  const showTooltipFor = (el: HTMLElement, cell: HeatDayData) => {
+    const rect = el.getBoundingClientRect();
+    setHover({
+      cell,
+      x: rect.left + rect.width / 2,
+      y: rect.top,
     });
+  };
 
-    const firstDate = new Date(`${leveled[0]!.date}T00:00:00`);
-    const leadingBlanks = firstDate.getDay();
-    const padded: (HeatCellData | null)[] = [
-      ...Array.from({ length: leadingBlanks }, () => null),
-      ...leveled,
-    ];
-    const cols: (HeatCellData | null)[][] = [];
-    for (let i = 0; i < padded.length; i += 7) {
-      const col = padded.slice(i, i + 7);
-      while (col.length < 7) col.push(null);
-      cols.push(col);
-    }
+  const handleCellKeyDown = (event: KeyboardEvent<HTMLButtonElement>, date: string) => {
+    const idx = dayIndexByDate.get(date);
+    if (idx == null) return;
+    let delta = 0;
+    if (event.key === "ArrowUp") delta = -1;
+    else if (event.key === "ArrowDown") delta = 1;
+    else if (event.key === "ArrowLeft") delta = -7;
+    else if (event.key === "ArrowRight") delta = 7;
+    else return;
 
-    return {
-      columns: cols,
-      startDate: leveled[0]?.date ?? "",
-      endDate: leveled[leveled.length - 1]?.date ?? "",
-      activeDays: positive.length,
-    };
-  }, [daily, days]);
+    event.preventDefault();
+    const targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= grid.daysList.length) return;
+    const targetDate = grid.daysList[targetIdx]?.date;
+    if (!targetDate) return;
+    const btn = buttonRefs.current.get(targetDate);
+    btn?.focus();
+  };
+
+  const subtitle = selectedDate
+    ? `近 ${grid.days} 天 · 选中日以外显示为灰色`
+    : `近 ${grid.days} 天 · 今天以外的日子显示为灰色`;
 
   return (
-    <div className="relative flex flex-col justify-between gap-3">
+    <div className="relative flex min-w-0 flex-col">
       <div className="flex items-center justify-between gap-2">
-        <span className="t-label">近 {days} 天活跃热力图</span>
-        <span className="t-caption num">活跃 {activeDays} / {days} 天</span>
+        <span className="text-[13px] font-semibold text-foreground">活动</span>
+        {selectedDate ? (
+          <button
+            type="button"
+            onClick={() => onSelectDate(null)}
+            className="num inline-flex items-center gap-1 rounded-full bg-primary/15 px-2 py-0.5 text-[10.5px] font-medium text-accent-foreground transition-colors hover:bg-primary/25"
+            aria-label={`清除已选日期 ${selectedDate}`}
+          >
+            <span>已选 {formatMonthDay(selectedDate)}</span>
+            <span aria-hidden="true">×</span>
+          </button>
+        ) : (
+          <div className="flex shrink-0 items-center gap-[3px] text-[10px] text-muted-foreground">
+            <span className="mr-0.5">少</span>
+            <span className="inline-block h-2.5 w-2.5 rounded-[2.5px] bg-heat-past-0" />
+            <span className="inline-block h-2.5 w-2.5 rounded-[2.5px] bg-heat-focus-1" />
+            <span className="inline-block h-2.5 w-2.5 rounded-[2.5px] bg-heat-focus-2" />
+            <span className="inline-block h-2.5 w-2.5 rounded-[2.5px] bg-heat-focus-3" />
+            <span className="inline-block h-2.5 w-2.5 rounded-[2.5px] bg-heat-focus-4" />
+            <span className="ml-0.5">多</span>
+          </div>
+        )}
       </div>
 
-      <div className="overflow-x-auto pb-1">
-        <div className="inline-flex gap-1.5">
-          <div className="flex flex-col justify-between py-0.5 text-[10px] text-muted-foreground/75">
-            {DOW_LABELS.map((d, idx) => (
-              <span key={d} className={idx % 2 === 1 ? "h-3.5 leading-[14px]" : "h-3.5 opacity-0"}>
-                {d}
-              </span>
-            ))}
-          </div>
-          <div className="flex gap-1">
-            {columns.map((col, colIdx) => (
-              <div key={colIdx} className="flex flex-col gap-1">
-                {col.map((cell, rowIdx) => {
-                  if (!cell) {
-                    return <div key={`empty-${rowIdx}`} className="h-3.5 w-3.5" aria-hidden />;
-                  }
-                  const selected = selectedDate === cell.date;
-                  return (
-                    <button
-                      key={cell.date}
-                      type="button"
-                      aria-label={`${cell.date} · ${fmtTokensCompact(cell.totalTokens)} Token`}
-                      aria-pressed={selected}
-                      onClick={() => onSelectDate(selected ? null : cell.date)}
-                      onMouseEnter={(e) => {
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        setHover({ cell, x: rect.left + rect.width / 2, y: rect.top });
-                      }}
-                      onMouseLeave={() => setHover(null)}
-                      className={`h-3.5 w-3.5 rounded-[3px] ring-1 ring-inset ring-black/10 transition-transform duration-100 hover:scale-125 ${LEVEL_CLASSES[cell.level]} ${
-                        selected ? "ring-2 ring-primary ring-offset-1 ring-offset-background" : ""
-                      }`}
-                    />
-                  );
-                })}
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
+      <p className="t-caption mb-2.5 mt-0.5 truncate" title={subtitle}>
+        {subtitle}
+      </p>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 t-caption">
-        <span className="num">
-          {startDate} → {endDate}
-        </span>
-        <div className="flex items-center gap-1.5">
-          <span>少</span>
-          {([0, 1, 2, 3, 4] as const).map((lv) => (
-            <span
-              key={lv}
-              className={`inline-block h-3 w-3 rounded-[3px] ring-1 ring-inset ring-black/10 ${LEVEL_CLASSES[lv]}`}
+      <div
+        className="grid gap-[3px]"
+        style={{
+          gridTemplateColumns: `26px repeat(${grid.cols}, minmax(0, 1fr))`,
+        }}
+        role="grid"
+        aria-label={`近 ${grid.days} 天活动热力图`}
+      >
+        {grid.monthLabels.map((m) => (
+          <span
+            key={`${m.col}-${m.label}`}
+            className="h-3.5 whitespace-nowrap text-[10px] leading-[14px] text-muted-foreground"
+            style={{ gridColumn: m.col + 2, gridRow: 1 }}
+          >
+            {m.label}
+          </span>
+        ))}
+
+        {DOW_SHORT.map(([rowIdx, label]) => (
+          <span
+            key={label}
+            className="self-center whitespace-nowrap text-[10px] leading-none text-muted-foreground"
+            style={{ gridColumn: 1, gridRow: rowIdx + 2 }}
+          >
+            {label}
+          </span>
+        ))}
+
+        {grid.cells.map((cell) => {
+          const gridStyle = { gridColumn: cell.col + 2, gridRow: cell.row + 2 };
+          if (cell.kind === "void") {
+            return (
+              <span
+                key={`v-${cell.col}-${cell.row}`}
+                className="invisible aspect-square rounded-[3px]"
+                style={gridStyle}
+                aria-hidden="true"
+              />
+            );
+          }
+          if (cell.kind === "future") {
+            return (
+              <span
+                key={`f-${cell.date}`}
+                className="aspect-square rounded-[3px] bg-transparent shadow-[inset_0_0_0_1px_hsl(var(--border))]"
+                style={gridStyle}
+                aria-hidden="true"
+              />
+            );
+          }
+
+          const { data } = cell;
+          const isFocus = data.date === focusDate;
+          const isSelected = selectedDate === data.date;
+          const isTodayUnfocused =
+            selectedDate != null &&
+            selectedDate !== grid.todayDate &&
+            data.date === grid.todayDate;
+
+          const toneClass = isFocus
+            ? FOCUS_LEVEL_CLASSES[data.level]
+            : PAST_LEVEL_CLASSES[data.level];
+          const ringClass = isFocus
+            ? "relative z-[1] shadow-[0_0_0_1.5px_hsl(var(--heat-focus-ring))]"
+            : isTodayUnfocused
+              ? "shadow-[inset_0_0_0_1.5px_hsl(var(--heat-focus-3))]"
+              : "";
+          const selectedClass = isSelected
+            ? "outline outline-2 outline-offset-1 outline-primary"
+            : "";
+
+          return (
+            <button
+              key={data.date}
+              ref={(node) => {
+                if (node) buttonRefs.current.set(data.date, node);
+                else buttonRefs.current.delete(data.date);
+              }}
+              type="button"
+              style={gridStyle}
+              aria-label={`${data.date} ${DOW_FULL[data.dow]} · ${fmtTokensCompact(data.totalTokens)} Token`}
+              aria-pressed={isSelected}
+              onClick={() => onSelectDate(isSelected ? null : data.date)}
+              onKeyDown={(e) => handleCellKeyDown(e, data.date)}
+              onMouseEnter={(e) => showTooltipFor(e.currentTarget, data)}
+              onMouseLeave={() => setHover(null)}
+              onFocus={(e) => showTooltipFor(e.currentTarget, data)}
+              onBlur={() => setHover(null)}
+              className={`aspect-square rounded-[3px] p-0 transition-opacity focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary ${toneClass} ${ringClass} ${selectedClass}`}
             />
-          ))}
-          <span>多</span>
-        </div>
+          );
+        })}
+      </div>
+
+      <div className="num mt-3 flex items-center justify-between gap-2 whitespace-nowrap border-t border-border/50 pt-2.5 text-[11.5px] text-muted-foreground">
+        <span>
+          活跃 <strong className="font-semibold text-foreground">{fmtInt(grid.summary.activeDays)}</strong> /{" "}
+          {fmtInt(grid.days)} 天
+        </span>
+        <span>
+          当前连续 <strong className="font-semibold text-foreground">{fmtInt(grid.summary.streakDays)}</strong> 天
+        </span>
+        <span>
+          日均{" "}
+          <strong className="font-semibold text-foreground">
+            {fmtTokensCompact(grid.summary.avgActiveTokens)}
+          </strong>
+        </span>
       </div>
 
       {hover ? (
         <div
           role="tooltip"
-          className="pointer-events-none fixed z-50 min-w-[165px] rounded-md border border-border bg-card px-3 py-2 text-xs shadow-panel"
+          className="pointer-events-none fixed z-50 min-w-[164px] rounded-lg bg-well px-3 py-2 text-[11px] shadow-panel"
           style={{
-            left: Math.min(hover.x, window.innerWidth - 190),
-            top: Math.max(8, hover.y - 108),
+            left: Math.max(8, Math.min(hover.x - 82, window.innerWidth - 178)),
+            top: hover.y - 108 < 8 ? hover.y + 24 : hover.y - 108,
           }}
         >
-          <div className="mb-1 font-medium text-foreground num">{hover.cell.date}</div>
-          <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
-            <span>Token</span>
-            <span className="num text-right text-foreground">{fmtTokensCompact(hover.cell.totalTokens)}</span>
-            <span>请求</span>
-            <span className="num text-right text-foreground">{fmtInt(hover.cell.requests)}</span>
-            <span>费用</span>
-            <span className="num text-right text-foreground">{fmtMoney(hover.cell.costCny, currency, fxRate)}</span>
-            <span>缓存命中</span>
-            <span className="num text-right text-foreground">{fmtPct(hover.cell.cacheHitRate)}</span>
+          <div className="num font-semibold text-foreground">
+            {formatMonthDay(hover.cell.date)} {DOW_FULL[hover.cell.dow]}
+            {hover.cell.date === grid.todayDate ? " · 今天" : ""}
           </div>
+          {hover.cell.totalTokens > 0 ? (
+            <dl className="num mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-muted-foreground">
+              <dt>Token</dt>
+              <dd className="text-right text-foreground">{fmtTokensCompact(hover.cell.totalTokens)}</dd>
+              <dt>请求</dt>
+              <dd className="text-right text-foreground">{fmtInt(hover.cell.requests)}</dd>
+              <dt>费用</dt>
+              <dd className="text-right text-foreground">
+                {fmtMoney(hover.cell.costCny, currency, fxRate)}
+              </dd>
+              <dt>缓存命中</dt>
+              <dd className="text-right text-foreground">{fmtPct(hover.cell.cacheHitRate)}</dd>
+            </dl>
+          ) : (
+            <div className="t-caption mt-1">无用量</div>
+          )}
         </div>
       ) : null}
     </div>

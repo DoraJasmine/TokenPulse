@@ -46,11 +46,20 @@ module.exports = {
         warning: "hsl(var(--warning))",
         success: "hsl(var(--success))",
         heat: {
-          0: "hsl(var(--heat-0))",
-          1: "hsl(var(--heat-1))",
-          2: "hsl(var(--heat-2))",
-          3: "hsl(var(--heat-3))",
-          4: "hsl(var(--heat-4))",
+          past: {
+            0: "hsl(var(--heat-past-0))",
+            1: "hsl(var(--heat-past-1))",
+            2: "hsl(var(--heat-past-2))",
+            3: "hsl(var(--heat-past-3))",
+            4: "hsl(var(--heat-past-4))",
+          },
+          focus: {
+            1: "hsl(var(--heat-focus-1))",
+            2: "hsl(var(--heat-focus-2))",
+            3: "hsl(var(--heat-focus-3))",
+            4: "hsl(var(--heat-focus-4))",
+            ring: "hsl(var(--heat-focus-ring))",
+          },
         },
       },
       borderRadius: {

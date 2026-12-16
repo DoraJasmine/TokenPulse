@@ -167,12 +167,18 @@
     --ring-tint: 0.16;
     --ring-passed: 0.32;
 
-    /* Heatmap levels（暗色：灰蓝底 → 亮蓝递进） */
-    --heat-0: 220 11% 17%;
-    --heat-1: 221 81% 68%;
-    --heat-2: 217 100% 74%;
-    --heat-3: 211 100% 78%;
-    --heat-4: 200 100% 82%;
+    /* Heatmap levels（暗色：历史日中性灰阶 + 焦点日暖色阶） */
+    --heat-past-0: 220 11% 17%;
+    --heat-past-1: 220 8% 25%;
+    --heat-past-2: 220 7% 34%;
+    --heat-past-3: 220 6% 45%;
+    --heat-past-4: 220 6% 58%;
+    --heat-focus-1: 24 55% 32%;
+    --heat-focus-2: 22 72% 43%;
+    --heat-focus-3: 20 84% 53%;
+    --heat-focus-4: 18 94% 60%;
+    --heat-focus-ring: 215 13% 95%;
+    --glow-a: 11%;
 
     /* 工具 / 图表 / Token 类型色（lib/palette.js 通过 var() 读取；两套主题各自满足 3:1 图形对比度） */
     --tool-kimi-code: #00a0e9;
@@ -253,12 +259,18 @@
     --ring-tint: 0.14;
     --ring-passed: 0.28;
 
-    /* Heatmap levels（亮色：浅灰底 → 深蓝递进） */
-    --heat-0: 215 20% 94%;
-    --heat-1: 213 100% 86%;
-    --heat-2: 220 100% 75%;
-    --heat-3: 222 68% 53%;
-    --heat-4: 224 83% 41%;
+    /* Heatmap levels（亮色：历史日中性灰阶 + 焦点日暖色阶） */
+    --heat-past-0: 220 16% 93%;
+    --heat-past-1: 220 10% 84%;
+    --heat-past-2: 220 8% 72%;
+    --heat-past-3: 220 7% 59%;
+    --heat-past-4: 220 8% 45%;
+    --heat-focus-1: 24 92% 87%;
+    --heat-focus-2: 21 90% 75%;
+    --heat-focus-3: 19 86% 63%;
+    --heat-focus-4: 17 86% 52%;
+    --heat-focus-ring: 220 14% 12%;
+    --glow-a: 7%;
 
     /* 亮色下压暗这几色，才能在白卡与柔灰底上达到 3:1 图形对比度 */
     --tool-kimi-code: #0095da;
