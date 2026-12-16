@@ -1,0 +1,302 @@
+//! Strong account identities and the only wire `account_key` codec used by Phase 1.
+
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Provider {
+    OpenAi,
+    Kimi,
+    Antigravity,
+}
+
+impl Provider {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::Kimi => "kimi",
+            Self::Antigravity => "antigravity",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "openai" => Some(Self::OpenAi),
+            "kimi" => Some(Self::Kimi),
+            "antigravity" => Some(Self::Antigravity),
+            _ => None,
+        }
+    }
+}
+
+fn valid_hash(value: &str) -> bool {
+    value.len() == 16 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn valid_slug(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 120
+        && value.trim() == value
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_namespace(value: &str) -> bool {
+    valid_slug(value)
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":@_-.".contains(&b))
+}
+
+macro_rules! identity_component {
+    ($name:ident, $validator:ident) => {
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub(crate) struct $name(String);
+
+        impl $name {
+            fn parse(value: &str) -> Option<Self> {
+                $validator(value).then(|| Self(value.to_owned()))
+            }
+
+            pub(crate) fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+    };
+}
+
+identity_component!(SubjectHash, valid_hash);
+identity_component!(AccountSlug, valid_slug);
+identity_component!(CredentialFingerprint, valid_hash);
+identity_component!(LocalNamespace, valid_namespace);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum AccountIdentity {
+    Verified {
+        provider: Provider,
+        subject: SubjectHash,
+    },
+    Named {
+        provider: Provider,
+        slug: AccountSlug,
+    },
+    Credential {
+        provider: Provider,
+        fingerprint: CredentialFingerprint,
+    },
+    DeviceLocal {
+        provider: Provider,
+        namespace: LocalNamespace,
+    },
+}
+
+impl AccountIdentity {
+    pub(crate) fn provider(&self) -> Provider {
+        match self {
+            Self::Verified { provider, .. }
+            | Self::Named { provider, .. }
+            | Self::Credential { provider, .. }
+            | Self::DeviceLocal { provider, .. } => *provider,
+        }
+    }
+
+    pub(crate) fn is_verified(&self) -> bool {
+        matches!(self, Self::Verified { .. })
+    }
+
+    pub(crate) fn is_legacy_default(&self) -> bool {
+        matches!(
+            self,
+            Self::DeviceLocal { namespace, .. }
+                if namespace.as_str() == "default"
+                    || namespace.as_str().starts_with("default@")
+        )
+    }
+
+    /// Encode the existing external representation without changing the JSON contract.
+    pub(crate) fn to_wire(&self) -> String {
+        match self {
+            Self::Verified { provider, subject } => {
+                format!("{}:{}", provider.as_str(), subject.as_str())
+            }
+            Self::Named { provider, slug } => {
+                format!("{}:{}", provider.as_str(), slug.as_str())
+            }
+            Self::Credential {
+                provider,
+                fingerprint,
+            } => format!("{}:default:{}", provider.as_str(), fingerprint.as_str()),
+            Self::DeviceLocal {
+                provider,
+                namespace,
+            } => format!("{}:{}", provider.as_str(), namespace.as_str()),
+        }
+    }
+
+    /// Decode a legacy wire key. Source is required where Kimi's credential and
+    /// device-local OAuth fallback intentionally share the same legacy shape.
+    pub(crate) fn decode(
+        provider: &str,
+        account_key: &str,
+        source: Option<&str>,
+    ) -> Result<Self, IdentityError> {
+        let provider = Provider::parse(provider).ok_or(IdentityError::UnknownProvider)?;
+        let suffix = account_key
+            .strip_prefix(provider.as_str())
+            .and_then(|rest| rest.strip_prefix(':'))
+            .ok_or(IdentityError::InvalidAccountKey)?;
+
+        if let Some(subject) = SubjectHash::parse(suffix) {
+            return Ok(Self::Verified { provider, subject });
+        }
+        if suffix == "default" || suffix.starts_with("default@") {
+            return Ok(Self::DeviceLocal {
+                provider,
+                namespace: LocalNamespace::parse(suffix).ok_or(IdentityError::InvalidAccountKey)?,
+            });
+        }
+        if provider == Provider::Antigravity
+            && (suffix == "cli" || suffix.strip_prefix("cli:").is_some_and(valid_hash))
+        {
+            return Ok(Self::DeviceLocal {
+                provider,
+                namespace: LocalNamespace::parse(suffix).ok_or(IdentityError::InvalidAccountKey)?,
+            });
+        }
+        if provider == Provider::Kimi
+            && let Some(hash) = suffix.strip_prefix("default:")
+            && let Some(fingerprint) = CredentialFingerprint::parse(hash)
+        {
+            if source == Some("oauth-login") {
+                return Ok(Self::DeviceLocal {
+                    provider,
+                    namespace: LocalNamespace::parse(suffix)
+                        .ok_or(IdentityError::InvalidAccountKey)?,
+                });
+            }
+            return Ok(Self::Credential {
+                provider,
+                fingerprint,
+            });
+        }
+        if provider == Provider::Kimi
+            && let Some(slug) = AccountSlug::parse(suffix)
+        {
+            return Ok(Self::Named { provider, slug });
+        }
+        Err(IdentityError::InvalidAccountKey)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct AccountRef {
+    pub(crate) device: String,
+    pub(crate) identity: AccountIdentity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IdentityError {
+    UnknownProvider,
+    InvalidAccountKey,
+    VerifiedIdentityRequired,
+}
+
+impl fmt::Display for IdentityError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownProvider => f.write_str("unknown quota provider"),
+            Self::InvalidAccountKey => f.write_str("invalid quota account key"),
+            Self::VerifiedIdentityRequired => {
+                f.write_str("quota source requires a verified account identity")
+            }
+        }
+    }
+}
+
+pub(crate) fn source_requires_verified(source: Option<&str>) -> bool {
+    matches!(
+        source,
+        Some("hub-rpc" | "wsl-ide-hub-rpc" | "cli-hub-rpc" | "wham")
+    )
+}
+
+/// Phase 1 ingest gate. Anonymous local sources remain supported, while an
+/// official source that should have established identity cannot emit a fallback.
+pub(crate) fn ingest_account(
+    device: &str,
+    provider: &str,
+    account_key: &str,
+    source: Option<&str>,
+) -> Result<AccountRef, IdentityError> {
+    let identity = AccountIdentity::decode(provider, account_key, source)?;
+    debug_assert_eq!(identity.provider().as_str(), provider);
+    if source_requires_verified(source) && !identity.is_verified() {
+        return Err(IdentityError::VerifiedIdentityRequired);
+    }
+    Ok(AccountRef {
+        device: device.to_owned(),
+        identity,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_codec_preserves_all_existing_identity_shapes() {
+        let cases = [
+            (
+                "antigravity",
+                "antigravity:aaaa1111aaaa1111",
+                Some("hub-rpc"),
+            ),
+            ("openai", "openai:1111222233334444", Some("wham")),
+            ("kimi", "kimi:alpha", Some("api-key")),
+            ("kimi", "kimi:default:1111222233334444", Some("api-key")),
+            ("kimi", "kimi:default:1111222233334444", Some("oauth-login")),
+            ("openai", "openai:default", Some("rollout")),
+            (
+                "antigravity",
+                "antigravity:cli:1111222233334444",
+                Some("agy-cli"),
+            ),
+        ];
+        for (provider, key, source) in cases {
+            let identity = AccountIdentity::decode(provider, key, source).expect("decode");
+            assert_eq!(identity.to_wire(), key);
+            assert_eq!(identity.provider().as_str(), provider);
+        }
+        assert!(matches!(
+            AccountIdentity::decode("kimi", "kimi:alpha", Some("api-key")),
+            Ok(AccountIdentity::Named { .. })
+        ));
+        assert!(matches!(
+            AccountIdentity::decode("kimi", "kimi:default:1111222233334444", Some("api-key")),
+            Ok(AccountIdentity::Credential { .. })
+        ));
+    }
+
+    #[test]
+    fn verified_sources_reject_anonymous_fallbacks_but_local_sources_remain_supported() {
+        for (provider, key, source) in [
+            ("antigravity", "antigravity:default", "hub-rpc"),
+            ("antigravity", "antigravity:default", "wsl-ide-hub-rpc"),
+            ("antigravity", "antigravity:default", "cli-hub-rpc"),
+            ("openai", "openai:default", "wham"),
+        ] {
+            assert_eq!(
+                ingest_account("local", provider, key, Some(source)),
+                Err(IdentityError::VerifiedIdentityRequired)
+            );
+        }
+        assert!(ingest_account("local", "openai", "openai:default", Some("rollout")).is_ok());
+        assert!(
+            ingest_account(
+                "local",
+                "antigravity",
+                "antigravity:cli:1111222233334444",
+                Some("agy-cli")
+            )
+            .is_ok()
+        );
+    }
+}

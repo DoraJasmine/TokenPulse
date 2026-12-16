@@ -8,12 +8,16 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex as AsyncMutex;
 
+use super::identity::{AccountIdentity, Provider};
+use super::probe::{
+    MetadataPatch, Origin, ProbeFailure, ProbeOutcome, QuotaPayload, UnavailableReason, ValidProbe,
+};
 use super::{ProviderQuota, QuotaWindow, parse_epoch_iso, pick_f64, write_cached_provider};
 
 const SERVICE: &str = "exa.language_server_pb.LanguageServerService";
@@ -48,8 +52,9 @@ struct HubCandidate {
 struct HubProbeResult {
     windows: Vec<QuotaWindow>,
     plan: Option<String>,
-    account_key: Option<String>,
+    account_key: String,
     is_cli: bool,
+    fetched_at: DateTime<Utc>,
 }
 
 #[cfg(windows)]
@@ -320,11 +325,51 @@ fn default_unavailable_quota(reason: &str, source: &str, account_key: &str) -> P
     }
 }
 
-async fn probe_single_hub(
+fn hub_origin(hub: &HubCandidate) -> Origin {
+    Origin {
+        device: "local".to_owned(),
+        lane: super::probe::LaneId {
+            provider: Provider::Antigravity,
+            id: format!(
+                "{}:{}:{}",
+                if hub.is_cli { "cli-hub" } else { "ide-hub" },
+                hub.http_port,
+                hub.https_port
+            ),
+        },
+    }
+}
+
+fn credentials_rejected(error: &reqwest::Error) -> bool {
+    error.status().is_some_and(|status| {
+        matches!(
+            status,
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+        )
+    })
+}
+
+async fn retry_get_user_status(
     client: &reqwest::Client,
-    hub: &HubCandidate,
-    timed_out: &mut bool,
-) -> Option<HubProbeResult> {
+    address: &str,
+    token: &str,
+    origin: Origin,
+) -> Result<Value, ProbeFailure> {
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    local_call(client, address, token, "GetUserStatus")
+        .await
+        .map_err(|error| ProbeFailure {
+            origin,
+            reason: if credentials_rejected(&error) {
+                UnavailableReason::CredentialsRejected
+            } else {
+                UnavailableReason::IdentityUnavailable
+            },
+        })
+}
+
+async fn probe_single_hub(client: &reqwest::Client, hub: &HubCandidate) -> ProbeOutcome {
+    let mut last_reason = UnavailableReason::HubNotRunning;
     for (scheme, port) in [("http", hub.http_port), ("https", hub.https_port)] {
         if port == 0 {
             continue;
@@ -339,31 +384,68 @@ async fn probe_single_hub(
             ),
             local_call(client, &address, &hub.csrf_token, "GetUserStatus"),
         );
-        *timed_out |= [&summary, &status]
-            .iter()
-            .any(|r| r.as_ref().is_err_and(reqwest::Error::is_timeout));
-        let windows = summary
-            .iter()
-            .chain(status.iter())
-            .map(parse_windows)
-            .find(|w| !w.is_empty());
-        if let Some(windows) = windows {
-            let plan = status.as_ref().ok().and_then(extract_antigravity_plan);
-            let account_key = status
-                .as_ref()
-                .ok()
-                .and_then(|value| value.pointer("/userStatus/email"))
-                .and_then(Value::as_str)
-                .and_then(identity::account_key);
-            return Some(HubProbeResult {
-                windows,
-                plan,
-                account_key,
-                is_cli: hub.is_cli,
+        let summary = match summary {
+            Ok(summary) => summary,
+            Err(error) => {
+                if credentials_rejected(&error) {
+                    last_reason = UnavailableReason::CredentialsRejected;
+                } else if error.is_timeout() {
+                    last_reason = UnavailableReason::Timeout;
+                } else {
+                    last_reason = UnavailableReason::QuotaUnavailable;
+                }
+                continue;
+            }
+        };
+        let status = if let Ok(status) = status {
+            status
+        } else {
+            // Quota succeeded, so only retry identity. Never reclassify the
+            // already returned windows as an anonymous valid snapshot.
+            match retry_get_user_status(client, &address, &hub.csrf_token, hub_origin(hub)).await {
+                Ok(status) => status,
+                Err(failure) => return ProbeOutcome::Unavailable(failure),
+            }
+        };
+        let Some(account_key) = status
+            .pointer("/userStatus/email")
+            .and_then(Value::as_str)
+            .and_then(identity::account_key)
+        else {
+            return ProbeOutcome::Unavailable(ProbeFailure {
+                origin: hub_origin(hub),
+                reason: UnavailableReason::IdentityUnavailable,
             });
+        };
+        let source = if hub.is_cli { "cli-hub-rpc" } else { "hub-rpc" };
+        let Ok(identity) = AccountIdentity::decode("antigravity", &account_key, Some(source))
+        else {
+            return ProbeOutcome::Unavailable(ProbeFailure {
+                origin: hub_origin(hub),
+                reason: UnavailableReason::IdentityUnavailable,
+            });
+        };
+        let windows = parse_windows(&summary);
+        if windows.is_empty() {
+            last_reason = UnavailableReason::InvalidResponse;
+            continue;
         }
+        return ProbeOutcome::Valid(ValidProbe {
+            origin: hub_origin(hub),
+            identity,
+            quota: Some(QuotaPayload {
+                windows,
+                fetched_at: Utc::now(),
+            }),
+            metadata: MetadataPatch {
+                plan_type: extract_antigravity_plan(&status),
+            },
+        });
     }
-    None
+    ProbeOutcome::Unavailable(ProbeFailure {
+        origin: hub_origin(hub),
+        reason: last_reason,
+    })
 }
 
 /// Deduplicate probed hubs by account identity.
@@ -371,21 +453,14 @@ async fn probe_single_hub(
 /// - If IDE and `agy` CLI hubs share the same email hash, keep only the IDE hub.
 /// - If IDE and `agy` CLI hubs are logged into different accounts, return both independently.
 fn dedup_hub_probes(probes: Vec<HubProbeResult>) -> Vec<HubProbeResult> {
-    let has_identified = probes.iter().any(|p| p.account_key.is_some());
     let mut by_key: BTreeMap<String, HubProbeResult> = BTreeMap::new();
     for probe in probes {
-        if has_identified && probe.account_key.is_none() {
-            continue;
-        }
-        let key = probe
-            .account_key
-            .clone()
-            .unwrap_or_else(|| "antigravity:default".to_owned());
+        let key = probe.account_key.clone();
         if let Some(existing) = by_key.get_mut(&key) {
             if existing.is_cli && !probe.is_cli {
                 let plan = probe.plan.or_else(|| existing.plan.take());
                 *existing = HubProbeResult { plan, ..probe };
-            } else if existing.plan.is_none() && probe.account_key.is_some() {
+            } else if existing.plan.is_none() {
                 existing.plan = probe.plan;
             }
         } else {
@@ -406,9 +481,7 @@ fn build_provider_from_probe(
     ide_index: usize,
     cli_index: usize,
 ) -> (ProviderQuota, String) {
-    let account_key = probe
-        .account_key
-        .unwrap_or_else(|| "antigravity:default".to_owned());
+    let account_key = probe.account_key;
     let suffix: String = account_key
         .strip_prefix("antigravity:")
         .unwrap_or("default")
@@ -456,7 +529,7 @@ fn build_provider_from_probe(
         credits_balance: None,
         reset_credits: None,
         account_key,
-        fetched_at: Some(Utc::now().to_rfc3339()),
+        fetched_at: Some(probe.fetched_at.to_rfc3339()),
         windows: probe.windows,
         device: "local".to_owned(),
         device_label: "本机".to_owned(),
@@ -740,14 +813,15 @@ fn cache_probes(
     let mut cli_index = 0;
     let mut out = Vec::with_capacity(probes.len());
     for mut probe in probes {
-        if probe.plan.is_none()
-            && let Some(key) = &probe.account_key
-        {
-            probe.plan = cached
-                .iter()
-                .find(|q| &q.account_key == key)
-                .and_then(|q| q.plan_type.clone());
+        let mut plan = cached
+            .iter()
+            .find(|q| q.account_key == probe.account_key)
+            .and_then(|q| q.plan_type.clone());
+        MetadataPatch {
+            plan_type: probe.plan.take(),
         }
+        .merge_plan(&mut plan);
+        probe.plan = plan;
         let is_cli = probe.is_cli;
         let (quota, cache_file) = build_provider_from_probe(probe, ide_index, cli_index);
         if is_cli {
@@ -773,6 +847,18 @@ fn cache_probes(
     out
 }
 
+fn append_stale_missing_accounts(providers: &mut Vec<ProviderQuota>, cached: Vec<ProviderQuota>) {
+    for mut quota in cached {
+        if !providers
+            .iter()
+            .any(|provider| provider.account_key == quota.account_key)
+        {
+            quota.reason = Some("stale".into());
+            providers.push(quota);
+        }
+    }
+}
+
 async fn fetch_from_hubs(
     data_dir: &Path,
     hubs: &[HubCandidate],
@@ -787,6 +873,8 @@ async fn fetch_from_hubs(
         return cached;
     }
     let mut timed_out = false;
+    let mut probe_errors = false;
+    let mut identity_unavailable = false;
     let mut probed = Vec::new();
     if !hubs.is_empty() {
         // The hub uses a local self-signed certificate. Never use this client for external URLs.
@@ -804,8 +892,35 @@ async fn fetch_from_hubs(
                     if !seen_ports.insert((hub.http_port, hub.https_port)) {
                         continue;
                     }
-                    if let Some(res) = probe_single_hub(&client, hub, &mut timed_out).await {
-                        probed.push(res);
+                    match probe_single_hub(&client, hub).await {
+                        ProbeOutcome::Valid(valid) => {
+                            debug_assert_eq!(valid.origin.device, "local");
+                            debug_assert_eq!(valid.origin.lane.provider, Provider::Antigravity);
+                            let is_cli = valid.origin.lane.id.starts_with("cli-hub");
+                            if let Some(quota) = valid.quota {
+                                probed.push(HubProbeResult {
+                                    windows: quota.windows,
+                                    plan: valid.metadata.plan_type,
+                                    account_key: valid.identity.to_wire(),
+                                    is_cli,
+                                    fetched_at: quota.fetched_at,
+                                });
+                            } else {
+                                probe_errors = true;
+                            }
+                        }
+                        ProbeOutcome::SignedOut(evidence) => {
+                            probe_errors = true;
+                            identity_unavailable |=
+                                evidence.origin.lane.provider == Provider::Antigravity;
+                        }
+                        ProbeOutcome::Unavailable(failure) => {
+                            debug_assert_eq!(failure.origin.lane.provider, Provider::Antigravity);
+                            probe_errors = true;
+                            timed_out |= failure.reason == UnavailableReason::Timeout;
+                            identity_unavailable |=
+                                failure.reason == UnavailableReason::IdentityUnavailable;
+                        }
                     }
                 }
             })
@@ -816,11 +931,17 @@ async fn fetch_from_hubs(
 
     let deduped = dedup_hub_probes(probed);
     if !deduped.is_empty() {
-        return cache_probes(data_dir, deduped, &cached);
+        let mut providers = cache_probes(data_dir, deduped, &cached);
+        if probe_errors {
+            append_stale_missing_accounts(&mut providers, cached);
+        }
+        return providers;
     }
 
     let mut reason = if hubs.is_empty() {
         "hub_not_running"
+    } else if identity_unavailable {
+        "identity_unavailable"
     } else if timed_out {
         "timeout"
     } else {
@@ -1040,7 +1161,7 @@ mod tests {
 
     fn trial_probe(key: &str) -> HubProbeResult {
         HubProbeResult {
-            account_key: Some(key.into()),
+            account_key: key.into(),
             is_cli: true,
             plan: Some("Google AI Pro · Trial".into()),
             windows: vec![QuotaWindow {
@@ -1049,6 +1170,7 @@ mod tests {
                 used_percent: 12.0,
                 resets_at: None,
             }],
+            fetched_at: Utc::now(),
         }
     }
 
@@ -1117,6 +1239,79 @@ mod tests {
         let saved = read_all_antigravity_caches(dir);
         assert_eq!(saved[0].plan_type, cards[0].plan_type);
         assert!((saved[0].windows[0].used_percent - 47.0).abs() < f64::EPSILON);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hub_quota_success_status_timeout_preserves_verified_record_and_writes_nothing()
+    -> anyhow::Result<()> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let data = tempfile::tempdir()?;
+        let dir = data.path();
+        let key = "antigravity:1111222233334444";
+        let mut cached_probe = trial_probe(key);
+        cached_probe.is_cli = false;
+        cache_probes(dir, vec![cached_probe], &[]);
+        let cache_path = dir.join("antigravity-quota.json");
+        let before = fs::read(&cache_path)?;
+
+        let status_calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&status_calls);
+        let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let counter = Arc::clone(&counter);
+            async move {
+                if request.uri().path().ends_with("RetrieveUserQuotaSummary") {
+                    return (
+                        axum::http::StatusCode::OK,
+                        axum::Json(json!({
+                            "response": {"groups": [{
+                                "displayName": "Gemini",
+                                "buckets": [{
+                                    "bucketId": "gemini-5h",
+                                    "window": "5h",
+                                    "remainingFraction": 0.42
+                                }]
+                            }]}
+                        })),
+                    );
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+                (
+                    axum::http::StatusCode::GATEWAY_TIMEOUT,
+                    axum::Json(json!({})),
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let candidate = HubCandidate {
+            http_port: port,
+            https_port: 0,
+            csrf_token: "test".into(),
+            is_cli: false,
+            modified: SystemTime::now(),
+        };
+        let cards = fetch_from_hubs(
+            dir,
+            &[candidate],
+            read_all_antigravity_caches(dir),
+            false,
+            false,
+        )
+        .await;
+        server.abort();
+
+        assert_eq!(status_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].account_key, key);
+        assert_eq!(cards[0].plan_type.as_deref(), Some("Google AI Pro · Trial"));
+        assert_eq!(cards[0].reason.as_deref(), Some("stale"));
+        assert_eq!(fs::read(&cache_path)?, before);
+        assert_eq!(super::super::record_auto_samples(dir, &cards)?, 0);
+        assert!(!dir.join("quota-estimator/samples.jsonl").exists());
         Ok(())
     }
 
@@ -1254,13 +1449,15 @@ mod tests {
             HubProbeResult {
                 windows: win(12.0),
                 plan: Some("Pro".into()),
-                account_key: Some("antigravity:aaaa1111aaaa1111".into()),
+                fetched_at: Utc::now(),
+                account_key: "antigravity:aaaa1111aaaa1111".into(),
                 is_cli: true,
             },
             HubProbeResult {
                 windows: win(12.5),
                 plan: Some("Pro".into()),
-                account_key: Some("antigravity:aaaa1111aaaa1111".into()),
+                fetched_at: Utc::now(),
+                account_key: "antigravity:aaaa1111aaaa1111".into(),
                 is_cli: false,
             },
         ]);
@@ -1273,27 +1470,23 @@ mod tests {
             HubProbeResult {
                 windows: win(40.0),
                 plan: None,
-                account_key: Some("antigravity:bbbb2222bbbb2222".into()),
+                fetched_at: Utc::now(),
+                account_key: "antigravity:bbbb2222bbbb2222".into(),
                 is_cli: true,
             },
             HubProbeResult {
                 windows: win(10.0),
                 plan: Some("Pro".into()),
-                account_key: Some("antigravity:aaaa1111aaaa1111".into()),
+                fetched_at: Utc::now(),
+                account_key: "antigravity:aaaa1111aaaa1111".into(),
                 is_cli: false,
             },
         ]);
         assert_eq!(diff.len(), 2);
         assert!(!diff[0].is_cli);
-        assert_eq!(
-            diff[0].account_key.as_deref(),
-            Some("antigravity:aaaa1111aaaa1111")
-        );
+        assert_eq!(diff[0].account_key.as_str(), "antigravity:aaaa1111aaaa1111");
         assert!(diff[1].is_cli);
-        assert_eq!(
-            diff[1].account_key.as_deref(),
-            Some("antigravity:bbbb2222bbbb2222")
-        );
+        assert_eq!(diff[1].account_key.as_str(), "antigravity:bbbb2222bbbb2222");
     }
 
     #[test]

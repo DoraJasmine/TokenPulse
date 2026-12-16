@@ -2,7 +2,9 @@
 
 pub(crate) mod antigravity;
 pub mod estimator;
+mod identity;
 mod kimi_auth;
+mod probe;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
@@ -32,6 +34,7 @@ use self::estimator::{
     ALGORITHM_VERSION, CapacitySnapshot, QuotaConsumptionItem, QuotaConsumptionQuery, QuotaSample,
     UsageEntry, compute_quota_consumption, estimate_capacity_with_tools,
 };
+use self::identity::{AccountIdentity, ingest_account};
 use crate::app_settings::{AppSettings, QuotaEstimationSourceConfig};
 use crate::routes::AppState;
 use crate::usage::UsageState;
@@ -2181,15 +2184,15 @@ fn sanitize_sample_error(err: &anyhow::Error) -> String {
     format!("quota_sample_write_failed: {short}")
 }
 
-fn sample_identity(p: &ProviderQuota) -> &'static str {
-    if p.account_key.starts_with("antigravity:cli") || p.account_key.ends_with(":default") {
+fn sample_identity(identity: &AccountIdentity, source: Option<&str>) -> &'static str {
+    if matches!(identity, AccountIdentity::DeviceLocal { .. }) {
         "device-fallback"
+    } else if identity::source_requires_verified(source) {
+        "verified-account"
+    } else if source.is_some() {
+        "observed-account"
     } else {
-        match p.source.as_deref() {
-            Some("hub-rpc" | "cli-hub-rpc" | "wsl-ide-hub-rpc" | "wham") => "verified-account",
-            Some(_) => "observed-account",
-            None => "legacy-unknown",
-        }
+        "legacy-unknown"
     }
 }
 
@@ -2209,6 +2212,10 @@ fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) -> Result<u
             continue;
         }
         let Some(observed_at) = p.fetched_at.as_ref() else {
+            continue;
+        };
+        let Ok(account) = ingest_account("local", &p.provider, &p.account_key, p.source.as_deref())
+        else {
             continue;
         };
         let observed_ms = sample_time(observed_at);
@@ -2238,11 +2245,13 @@ fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) -> Result<u
                     sampled_at: observed_at.clone(),
                     used_percent: w.used_percent,
                     resets_at: w.resets_at.clone(),
-                    account_key: p.account_key.clone(),
+                    account_key: account.identity.to_wire(),
                     source: "auto".to_owned(),
                     capture_source: Some(p.source.as_deref().unwrap_or("unknown").to_owned()),
-                    identity_kind: Some(sample_identity(p).to_owned()),
-                    device: Some("local".to_owned()),
+                    identity_kind: Some(
+                        sample_identity(&account.identity, p.source.as_deref()).to_owned(),
+                    ),
+                    device: Some(account.device.clone()),
                 };
                 append_sample(data_dir, &sample)?;
                 written += 1;
@@ -2804,10 +2813,15 @@ fn push_device_label(
 struct DeviceAccounts {
     observed: BTreeMap<(String, String), BTreeSet<String>>,
     configured: BTreeMap<(String, String), BTreeSet<String>>,
+    verified: BTreeSet<(String, String)>,
 }
 
 impl DeviceAccounts {
     fn note(&mut self, device: &str, provider: &str, key: &str, observed: bool) {
+        if AccountIdentity::decode(provider, key, None).is_ok_and(|id| id.is_verified()) {
+            self.verified
+                .insert((device.to_owned(), provider.to_owned()));
+        }
         if key.is_empty()
             || key.starts_with("antigravity:cli")
             || key.ends_with(":default")
@@ -2823,6 +2837,11 @@ impl DeviceAccounts {
         map.entry((device.to_owned(), provider.to_owned()))
             .or_default()
             .insert(key.to_owned());
+    }
+
+    fn has_verified(&self, device: &str, provider: &str) -> bool {
+        self.verified
+            .contains(&(device.to_owned(), provider.to_owned()))
     }
 
     fn resolve(&self, device: &str, provider: &str, key: &str) -> String {
@@ -2878,6 +2897,21 @@ fn build_consumption_items(
             true,
         );
     }
+    // A sourced anonymous Hub observation is always invalid. A legacy anonymous
+    // observation remains readable only when no verified identity exists on
+    // that device/provider; otherwise it can subtract across switched accounts.
+    samples.retain(|s| {
+        let device = s.device.as_deref().unwrap_or("local");
+        let Ok(identity) =
+            AccountIdentity::decode(&s.provider, &s.account_key, s.capture_source.as_deref())
+        else {
+            return true;
+        };
+        !identity.is_legacy_default()
+            || (!accounts.has_verified(device, &s.provider)
+                && s.capture_source.is_none()
+                && s.identity_kind.is_none())
+    });
     for s in &mut samples {
         s.account_key = accounts.resolve(
             s.device.as_deref().unwrap_or("local"),
@@ -3547,17 +3581,26 @@ fn update_calibration(
         .iter()
         .find(|w| w.kind == action.window)
         .ok_or("window_not_found")?;
+    let account = ingest_account(
+        "local",
+        &provider.provider,
+        &provider.account_key,
+        provider.source.as_deref(),
+    )
+    .map_err(|_| "quota_unavailable")?;
     let sample = QuotaSample {
         provider: provider.provider.clone(),
         window: window.kind.clone(),
         sampled_at: provider.fetched_at.clone().ok_or("quota_unavailable")?,
         used_percent: window.used_percent,
         resets_at: window.resets_at.clone(),
-        account_key: provider.account_key.clone(),
+        account_key: account.identity.to_wire(),
         source: "manual-calibration".to_owned(),
         capture_source: Some(provider.source.as_deref().unwrap_or("unknown").to_owned()),
-        identity_kind: Some(sample_identity(provider).to_owned()),
-        device: Some("local".to_owned()),
+        identity_kind: Some(
+            sample_identity(&account.identity, provider.source.as_deref()).to_owned(),
+        ),
+        device: Some(account.device),
     };
     let end = sample_time(&sample.sampled_at);
     if end == 0 || Utc::now().timestamp_millis() - end > 5 * 60_000 {
@@ -3942,6 +3985,17 @@ mod tests {
         let items =
             build_consumption_items(&merged, &[], &[], vec![], &[], 0, i64::MAX, None, None);
         assert_eq!(items[0].plan_type, disk.plan_type);
+        Ok(())
+    }
+
+    #[test]
+    fn hub_missing_identity_never_persists_default_sample() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let mut card = antigravity_card("antigravity:default", "Antigravity", "local");
+        card.fetched_at = Some(Utc::now().to_rfc3339());
+        assert_eq!(record_auto_samples(data.path(), &[card])?, 0);
+        assert!(load_samples(data.path()).is_empty());
+        assert!(!estimator_dir(data.path()).join("samples.jsonl").exists());
         Ok(())
     }
 
@@ -4506,6 +4560,67 @@ mod tests {
     }
 
     #[test]
+    fn pro_ultra_and_polluted_default_project_exactly_two_accounts() {
+        let pro = "antigravity:a4c8ac0a5f1979d6";
+        let ultra = "antigravity:2b4f892c984933f1";
+        let mut pro_card = antigravity_card(pro, "Antigravity Pro", "local");
+        pro_card.plan_type = Some("Google AI Pro · Trial".into());
+        pro_card.account_state = Some("switched".into());
+        let mut ultra_card = antigravity_card(ultra, "Antigravity Ultra", "local");
+        ultra_card.plan_type = Some("Google AI Ultra 5x".into());
+        let sourced = |key: &str, sampled_at: &str, used_percent: f64| QuotaSample {
+            sampled_at: sampled_at.into(),
+            used_percent,
+            capture_source: Some("hub-rpc".into()),
+            identity_kind: Some("verified-account".into()),
+            ..legacy_antigravity_sample(key)
+        };
+        let polluted = |sampled_at: &str, used_percent: f64| QuotaSample {
+            sampled_at: sampled_at.into(),
+            used_percent,
+            capture_source: Some("hub-rpc".into()),
+            identity_kind: Some("device-fallback".into()),
+            ..legacy_antigravity_sample("antigravity:default")
+        };
+        let items = build_consumption_items(
+            &[pro_card, ultra_card],
+            &[],
+            &[],
+            vec![
+                sourced(pro, "2026-12-14T00:30:00Z", 10.0),
+                sourced(pro, "2026-12-14T01:30:00Z", 20.0),
+                sourced(ultra, "2026-12-14T00:30:00Z", 30.0),
+                sourced(ultra, "2026-12-14T01:30:00Z", 40.0),
+                polluted("2026-12-14T00:45:00Z", 50.0),
+                polluted("2026-12-14T01:45:00Z", 90.0),
+            ],
+            &[],
+            0,
+            i64::MAX,
+            None,
+            None,
+        );
+        assert_eq!(items.len(), 2);
+        let pro_item = items
+            .iter()
+            .find(|item| item.account_key == pro)
+            .expect("Pro");
+        assert_eq!(pro_item.plan_type.as_deref(), Some("Google AI Pro · Trial"));
+        assert_eq!(pro_item.delta_percent, Some(10.0));
+        let ultra_item = items
+            .iter()
+            .find(|item| item.account_key == ultra)
+            .expect("Ultra");
+        assert_eq!(ultra_item.plan_type.as_deref(), Some("Google AI Ultra 5x"));
+        assert_eq!(ultra_item.delta_percent, Some(10.0));
+        assert!(
+            !items
+                .iter()
+                .any(|item| item.account_key.contains("default"))
+        );
+    }
+
+    #[test]
     fn consumption_keeps_anonymous_history_on_a_device_without_active_accounts() {
         let peer = antigravity_card("antigravity:a4c8ac0a5f1979d6", "Antigravity", "wsl");
         let items = build_consumption_items(
@@ -4523,6 +4638,22 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].account_key, "antigravity:default@local");
         assert_eq!(items[0].devices, ["本机"]);
+    }
+
+    #[test]
+    fn legacy_single_account_history_still_computes_consumption() {
+        let samples = vec![
+            legacy_antigravity_sample("antigravity:default"),
+            QuotaSample {
+                sampled_at: "2026-12-14T01:30:00Z".into(),
+                used_percent: 12.0,
+                ..legacy_antigravity_sample("antigravity:default")
+            },
+        ];
+        let items = build_consumption_items(&[], &[], &[], samples, &[], 0, i64::MAX, None, None);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].account_key, "antigravity:default@local");
+        assert_eq!(items[0].delta_percent, Some(7.0));
     }
 
     #[test]
@@ -4555,7 +4686,7 @@ mod tests {
     }
 
     #[test]
-    fn consumption_deduplicates_legacy_antigravity_default_and_merges_peer_devices() {
+    fn consumption_quarantines_legacy_default_and_merges_peer_devices() {
         let local_ide = antigravity_card("antigravity:1111222233334444", "Antigravity", "local");
         let local_cli =
             antigravity_card("antigravity:9999888877776666", "Antigravity CLI", "local");
@@ -4595,7 +4726,8 @@ mod tests {
             .iter()
             .find(|i| i.account_key == "antigravity:1111222233334444")
             .expect("ide item");
-        assert_eq!(ide_item.delta_percent, Some(15.0));
+        assert_eq!(ide_item.delta_percent, None);
+        assert_eq!(ide_item.sample_count, 1);
         assert_eq!(ide_item.devices, vec!["本机".to_owned(), "wsl".to_owned()]);
 
         // Secondary CLI account must NOT inherit legacy `antigravity:default` samples.
