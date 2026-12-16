@@ -3,25 +3,50 @@
   container: usage / inline-size;
 }
 
+/* ---------------------------------------------------------------------------
+ * 用量概况（左）+ 90 天活动（右）
+ * 左栏：标题 → Hero 与 4 项指标（宽时同一行、底线对齐）→ 工具贡献台账（贴底，
+ * 与右侧热力图页脚统计共用同一条底线）。两栏高度由较高者决定，避免垂直空洞。
+ * ------------------------------------------------------------------------- */
 .tp-usage-summary {
   display: grid;
-  gap: 16px;
+  gap: 20px;
 }
 
 .tp-usage-heatmap {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   max-width: 440px;
   padding-top: 16px;
   border-top: 1px solid hsl(var(--border) / 0.6);
 }
 
+.tp-usage-heatmap > * {
+  flex: 1 1 auto;
+}
+
 .tp-summary-left {
   container: sum / inline-size;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.tp-summary-head {
+  display: grid;
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.tp-summary-hero {
+  min-width: 0;
 }
 
 .tp-summary-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
 }
 
 .tp-summary-stat {
@@ -37,6 +62,153 @@
   border-left: 1px solid hsl(var(--border) / 0.5);
 }
 
+/* 工具贡献台账：透明行 + 细分隔线，宽时为对齐列，窄时折叠为两行摘要。 */
+.tp-tool-ledger {
+  margin-top: auto;
+  min-width: 0;
+}
+
+.tp-tool-ledger::before {
+  content: "";
+  display: block;
+  height: 1px;
+  margin: 16px 0 8px;
+  background: hsl(var(--border) / 0.5);
+}
+
+.tp-tool-row {
+  display: grid;
+  align-items: center;
+  column-gap: 16px;
+  row-gap: 6px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "name tok"
+    "bar bar"
+    "cap cap";
+  width: calc(100% + 16px);
+  margin: 0 -8px;
+  padding: 6px 8px;
+  border-radius: var(--control-radius);
+  text-align: left;
+}
+
+.tp-tool-row-head {
+  grid-template-areas: "name tok";
+  padding-top: 0;
+  padding-bottom: 2px;
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+}
+
+.tp-tool-row-btn {
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.tp-tool-row-btn:hover {
+  background-color: hsl(var(--foreground) / 0.045);
+}
+
+.tp-tool-row-btn:active {
+  background-color: hsl(var(--foreground) / 0.07);
+}
+
+.tp-tool-row-btn[data-active="true"] {
+  background-color: hsl(var(--accent));
+  box-shadow: inset 0 0 0 1px hsl(var(--primary) / 0.35);
+}
+
+.tp-tool-row-btn:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -2px;
+}
+
+.tp-tool-name {
+  grid-area: name;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.tp-tool-bar {
+  grid-area: bar;
+  display: block;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+}
+
+.tp-tool-tok {
+  grid-area: tok;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: hsl(var(--foreground));
+}
+
+.tp-tool-c {
+  display: none;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 12px;
+  color: hsl(var(--foreground) / 0.8);
+}
+
+.tp-tool-cap {
+  grid-area: cap;
+  min-width: 0;
+}
+
+.tp-tool-row-head :is(.tp-tool-c, .tp-tool-tok) {
+  font-size: 11px;
+  font-weight: 400;
+  color: hsl(var(--muted-foreground));
+}
+
+@container sum (min-width: 640px) {
+  .tp-tool-row,
+  .tp-tool-row-head {
+    grid-template-columns:
+      minmax(150px, 1.25fr) minmax(64px, 1.6fr) 48px minmax(64px, 84px) 52px 60px 68px;
+    grid-template-areas: "name bar share cost req cache tok";
+    row-gap: 0;
+  }
+
+  .tp-tool-c {
+    display: block;
+  }
+
+  .tp-tool-c[data-col="share"] { grid-area: share; }
+  .tp-tool-c[data-col="cost"] { grid-area: cost; }
+  .tp-tool-c[data-col="req"] { grid-area: req; }
+  .tp-tool-c[data-col="cache"] { grid-area: cache; }
+
+  .tp-tool-cap {
+    display: none;
+  }
+}
+
+@container sum (min-width: 760px) {
+  .tp-summary-head {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: end;
+    gap: 0;
+  }
+
+  .tp-summary-hero {
+    padding-right: 24px;
+  }
+
+  .tp-summary-stats {
+    padding-left: 24px;
+    border-left: 1px solid hsl(var(--border) / 0.5);
+  }
+}
+
 .tp-composition-legend {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -50,7 +222,7 @@
   }
 }
 
-@container sum (max-width: 460px) {
+@container sum (width < 460px) {
   .tp-summary-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     row-gap: 12px;
@@ -62,12 +234,21 @@
   }
 }
 
-@container usage (min-width: 760px) {
+@container usage (760px <= width < 1280px) {
   .tp-usage-summary {
     grid-template-columns: minmax(0, 1fr) 336px;
     gap: 24px;
   }
+}
 
+@container usage (min-width: 1280px) {
+  .tp-usage-summary {
+    grid-template-columns: minmax(0, 1fr) 368px;
+    gap: 28px;
+  }
+}
+
+@container usage (min-width: 760px) {
   .tp-usage-heatmap {
     max-width: none;
     border-top: 0;

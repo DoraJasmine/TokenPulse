@@ -54,6 +54,7 @@ module.exports = {
             4: "hsl(var(--heat-past-4))",
           },
           focus: {
+            0: "hsl(var(--heat-focus-0))",
             1: "hsl(var(--heat-focus-1))",
             2: "hsl(var(--heat-focus-2))",
             3: "hsl(var(--heat-focus-3))",

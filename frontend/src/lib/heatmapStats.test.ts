@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildHeatGrid, computeHeatSummary, currentStreak, formatLocalDate } from "./heatmapStats.ts";
+import {
+  buildHeatGrid,
+  computeHeatSummary,
+  currentStreak,
+  formatLocalDate,
+  isHeatHighlighted,
+  resolveHeatHighlight,
+} from "./heatmapStats.ts";
 
 test("buildHeatGrid aligns Monday-first rows and classifies void/day/future cells", () => {
   // 2026-12-16 is a Wednesday (dow = 2), so Thu..Sun (rows 3..6) in the last week are future cells.
@@ -80,4 +87,79 @@ test("currentStreak and computeHeatSummary handle zero today and broken streaks"
   const emptySummary = computeHeatSummary([{ totalTokens: 0 }, { totalTokens: 0 }]);
   assert.deepEqual(emptySummary, { activeDays: 0, streakDays: 0, avgActiveTokens: 0 });
   assert.equal(formatLocalDate(new Date(2026, 0, 5)), "2026-01-05");
+});
+
+// 2026-12-16 19:24 local time
+const NOW = new Date(2026, 11, 16, 19, 24);
+
+test("resolveHeatHighlight follows range presets with calendar-day semantics", () => {
+  const today = resolveHeatHighlight({ range: "today" }, 90, NOW);
+  assert.deepEqual([today.from, today.to, today.dayCount], ["2026-12-16", "2026-12-16", 1]);
+  assert.equal(today.subtitle, "近 90 天 · 今天以外的日子显示为灰色");
+
+  const rolling = resolveHeatHighlight({ range: "24h" }, 90, NOW);
+  assert.deepEqual([rolling.from, rolling.to, rolling.dayCount], ["2026-12-15", "2026-12-16", 2]);
+  assert.equal(rolling.subtitle, "近 90 天 · 近 24 小时以外的日子显示为灰色");
+
+  const week = resolveHeatHighlight({ range: "7d" }, 90, NOW);
+  assert.deepEqual([week.from, week.to, week.dayCount], ["2026-12-10", "2026-12-16", 7]);
+  assert.equal(week.subtitle, "近 90 天 · 近 7 天以外的日子显示为灰色");
+  assert.ok(isHeatHighlighted("2026-12-10", week));
+  assert.ok(!isHeatHighlighted("2026-12-09", week));
+
+  const month = resolveHeatHighlight({ range: "30d" }, 90, NOW);
+  assert.deepEqual([month.from, month.dayCount], ["2026-11-17", 30]);
+
+  const all = resolveHeatHighlight({ range: "all" }, 90, NOW);
+  assert.equal(all.dayCount, 90);
+  assert.equal(all.from, "2026-09-18");
+});
+
+test("resolveHeatHighlight prefers the selected day over the range preset", () => {
+  const picked = resolveHeatHighlight({ range: "30d", selectedDate: "2026-12-01" }, 90, NOW);
+  assert.equal(picked.kind, "selected");
+  assert.deepEqual([picked.from, picked.to, picked.dayCount], ["2026-12-01", "2026-12-01", 1]);
+  assert.equal(picked.subtitle, "近 90 天 · 选中日以外显示为灰色");
+});
+
+test("resolveHeatHighlight maps custom bounds with an exclusive end and clamps to the window", () => {
+  const custom = resolveHeatHighlight(
+    {
+      range: "custom",
+      customFrom: new Date(2026, 11, 1).getTime(),
+      customTo: new Date(2026, 11, 5).getTime(), // exclusive midnight -> ends on 12-04
+    },
+    90,
+    NOW,
+  );
+  assert.deepEqual([custom.from, custom.to, custom.dayCount], ["2026-12-01", "2026-12-04", 4]);
+  assert.equal(custom.subtitle, "近 90 天 · 所选区间以外的日子显示为灰色");
+
+  const live = resolveHeatHighlight(
+    { range: "custom", customFrom: new Date(2026, 11, 14, 9).getTime(), liveEnd: true },
+    90,
+    NOW,
+  );
+  assert.deepEqual([live.from, live.to], ["2026-12-14", "2026-12-16"]);
+
+  const clipped = resolveHeatHighlight(
+    { range: "custom", customFrom: new Date(2026, 0, 1).getTime(), liveEnd: true },
+    90,
+    NOW,
+  );
+  assert.equal(clipped.from, "2026-09-18");
+  assert.equal(clipped.dayCount, 90);
+
+  const outside = resolveHeatHighlight(
+    {
+      range: "custom",
+      customFrom: new Date(2026, 0, 1).getTime(),
+      customTo: new Date(2026, 1, 1).getTime(),
+    },
+    90,
+    NOW,
+  );
+  assert.equal(outside.from, null);
+  assert.equal(outside.dayCount, 0);
+  assert.ok(!isHeatHighlighted("2026-12-16", outside));
 });

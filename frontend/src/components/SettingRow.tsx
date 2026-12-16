@@ -8,7 +8,11 @@ interface SettingRowProps {
   className?: string;
 }
 
-/** Standard horizontal setting row (label/description left up to 640px, control right). */
+/**
+ * Standard transparent setting row: label + description on the left (comfortable measure),
+ * control on the right. Rows sit inside a `SettingsCard` body and are separated by hairlines
+ * from the parent's `divide-y`; they never draw their own surface.
+ */
 export function SettingRow({
   title,
   description,
@@ -18,21 +22,21 @@ export function SettingRow({
 }: SettingRowProps) {
   return (
     <div
-      className={`flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6 ${className}`}
+      className={`flex flex-col gap-2.5 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-8 ${className}`}
     >
-      <div className="min-w-0 max-w-[640px] space-y-0.5">
+      <div className="min-w-0 max-w-[560px] space-y-0.5">
         {htmlFor ? (
-          <label htmlFor={htmlFor} className="block text-xs font-medium text-foreground">
+          <label htmlFor={htmlFor} className="block text-[13px] font-medium leading-5 text-foreground">
             {title}
           </label>
         ) : (
-          <div className="text-xs font-medium text-foreground">{title}</div>
+          <div className="text-[13px] font-medium leading-5 text-foreground">{title}</div>
         )}
         {description ? (
-          <p className="text-[11px] leading-[17px] text-muted-foreground">{description}</p>
+          <p className="text-[12px] leading-[18px] text-muted-foreground">{description}</p>
         ) : null}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">{control}</div>
+      <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">{control}</div>
     </div>
   );
 }

@@ -512,8 +512,8 @@ export function SyncSettingsPanel({
     <section className="tp-well space-y-4 p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h2 className="text-base font-semibold text-foreground">多设备同步</h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">将用量摘要同步到共享存储，不上传会话正文。每台设备须使用不同的名称。</p>
+          <h2 className="t-set-group">多设备同步</h2>
+          <p className="t-set-desc mt-0.5">将用量摘要同步到共享存储，不上传会话正文。每台设备须使用不同的名称。</p>
         </div>
         {edited ? (
           <span className="rounded bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">

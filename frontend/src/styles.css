@@ -20,6 +20,10 @@
   .t-strong  { @apply text-sm font-semibold text-foreground; }
   .t-metric  { font-size: 15px; line-height: 20px; font-weight: 600; letter-spacing: -0.01em; }
   .t-display  { @apply text-[24px] leading-[1.15] font-semibold tracking-[-0.02em] text-foreground num; }
+  /* 设置页字阶：分区标题 18px / 分组标题 13px 半黑 / 说明 12px 浅色（舒适行长） */
+  .t-set-title { font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -0.012em; color: hsl(var(--foreground)); text-wrap: balance; }
+  .t-set-group { font-size: 13px; line-height: 20px; font-weight: 600; color: hsl(var(--foreground)); }
+  .t-set-desc  { font-size: 12px; line-height: 18px; color: hsl(var(--muted-foreground)); max-width: 72ch; text-wrap: pretty; }
   /* 骨架屏：两种主题下都要看得见，所以用前景色低透明度而不是 secondary */
   .skeleton  { @apply animate-pulse rounded-md bg-muted-foreground/15; }
 
@@ -174,17 +178,18 @@
     --ring-tint: 0.16;
     --ring-passed: 0.32;
 
-    /* Heatmap levels（暗色：历史日中性灰阶 + 焦点日暖色阶） */
-    --heat-past-0: 220 11% 17%;
-    --heat-past-1: 220 8% 25%;
-    --heat-past-2: 220 7% 34%;
-    --heat-past-3: 220 6% 45%;
-    --heat-past-4: 220 6% 58%;
-    --heat-focus-1: 24 55% 32%;
-    --heat-focus-2: 22 72% 43%;
-    --heat-focus-3: 20 84% 53%;
-    --heat-focus-4: 18 94% 60%;
-    --heat-focus-ring: 215 13% 95%;
+    /* Heatmap levels（暗色：区间外为近中性灰阶，区间内为暖橙色阶；focus-0 = 区间内无用量） */
+    --heat-past-0: 220 7% 16.5%;
+    --heat-past-1: 220 4% 24%;
+    --heat-past-2: 220 3% 32%;
+    --heat-past-3: 220 3% 42%;
+    --heat-past-4: 220 3% 54%;
+    --heat-focus-0: 22 30% 17.5%;
+    --heat-focus-1: 22 48% 29%;
+    --heat-focus-2: 21 64% 40%;
+    --heat-focus-3: 20 78% 51%;
+    --heat-focus-4: 20 90% 61%;
+    --heat-focus-ring: 30 25% 92% / 0.85;
     --glow-a: 11%;
     --chip-device: 220 13% 17.5%;
     --chip-device-fg: 217 10% 74%;
@@ -288,17 +293,18 @@
     --ring-tint: 0.14;
     --ring-passed: 0.28;
 
-    /* Heatmap levels（亮色：历史日中性灰阶 + 焦点日暖色阶） */
-    --heat-past-0: 220 16% 93%;
-    --heat-past-1: 220 10% 84%;
-    --heat-past-2: 220 8% 72%;
-    --heat-past-3: 220 7% 59%;
-    --heat-past-4: 220 8% 45%;
-    --heat-focus-1: 24 92% 87%;
-    --heat-focus-2: 21 90% 75%;
-    --heat-focus-3: 19 86% 63%;
-    --heat-focus-4: 17 86% 52%;
-    --heat-focus-ring: 220 14% 12%;
+    /* Heatmap levels（亮色：区间外为清爽近中性灰阶，区间内为通透暖橙色阶；描边为细腻暖褐） */
+    --heat-past-0: 220 8% 94%;
+    --heat-past-1: 220 5% 86%;
+    --heat-past-2: 220 4% 77%;
+    --heat-past-3: 220 3% 67%;
+    --heat-past-4: 220 3% 57%;
+    --heat-focus-0: 25 70% 95%;
+    --heat-focus-1: 24 92% 89%;
+    --heat-focus-2: 22 90% 79%;
+    --heat-focus-3: 20 88% 67%;
+    --heat-focus-4: 18 84% 56%;
+    --heat-focus-ring: 18 30% 24% / 0.7;
     --glow-a: 7%;
     --chip-device: 220 16% 95%;
     --chip-device-fg: 220 9% 36%;
@@ -981,23 +987,62 @@
   }
 }
 
-/* QuotaDetails transparent two-column breakdown and KPI strip */
-.tp-qdetail-container {
+/* ---------------------------------------------------------------------------
+ * QuotaDetails（额度趋势展开卡）：单行工具条 → 主图 + 侧栏（摘要 + 近期变化）。
+ * 宽容器下主图与侧栏并排，侧栏宽度随容器缓慢增长，主图高度按宽度比例取值，
+ * 避免 1600px 下被拉成扁平细带；窄容器下自然堆叠。全部为透明分栏与细分隔线。
+ * ------------------------------------------------------------------------- */
+.tp-qdetail {
   container: qdetail / inline-size;
 }
-.tp-qdetail-grid {
+.tp-qdetail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid hsl(var(--border) / 0.5);
+}
+.tp-qdetail-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.tp-qdetail-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 20px;
-  align-items: start;
+  gap: 16px;
+  padding-top: 16px;
+}
+.tp-qdetail-side {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 16px;
+  border-top: 1px solid hsl(var(--border) / 0.5);
+}
+.tp-qdetail-recent-wrap {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+.tp-qdetail-recent {
+  max-height: 224px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 .tp-qdetail-kpis {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
 }
 .tp-qdetail-kpi {
   min-width: 0;
-  padding: 2px 12px;
+  padding: 0 16px;
 }
 .tp-qdetail-kpi:first-child {
   padding-left: 0;
@@ -1005,43 +1050,55 @@
 .tp-qdetail-kpi + .tp-qdetail-kpi {
   border-left: 1px solid hsl(var(--border) / 0.5);
 }
-@container qdetail (max-width: 519px) {
+.tp-qtrend {
+  container: qtrend / inline-size;
+}
+.tp-qtrend-plot {
+  height: clamp(168px, 24cqi, 264px);
+}
+.tp-qtrend-empty {
+  min-height: 200px;
+}
+@container qdetail (width < 520px) {
   .tp-qdetail-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    row-gap: 10px;
+    row-gap: 12px;
   }
   .tp-qdetail-kpi:nth-child(3) {
     padding-left: 0;
     border-left: 0;
   }
 }
-@container qdetail (960px <= width < 1280px) {
-  .tp-qdetail-grid {
-    grid-template-columns: minmax(0, 56fr) minmax(0, 44fr);
-    gap: 24px;
+@container qdetail (width >= 1040px) {
+  .tp-qdetail-body {
+    grid-template-columns: minmax(0, 1fr) clamp(300px, 25cqi, 380px);
+    gap: 0;
+  }
+  .tp-qdetail-main {
+    padding-right: 24px;
   }
   .tp-qdetail-side {
-    min-width: 0;
-    padding-left: 24px;
+    padding: 0 0 0 24px;
+    border-top: 0;
     border-left: 1px solid hsl(var(--border) / 0.5);
   }
-}
-@container qdetail (width >= 1280px) {
-  .tp-qdetail-grid {
-    grid-template-columns: minmax(0, 60fr) minmax(0, 40fr);
-    gap: 28px;
+  .tp-qdetail-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 14px;
   }
-  .tp-qdetail-side {
-    min-width: 0;
-    padding-left: 28px;
-    border-left: 1px solid hsl(var(--border) / 0.5);
+  .tp-qdetail-kpi:nth-child(3) {
+    padding-left: 0;
+    border-left: 0;
   }
-}
-@container qdetail (max-width: 959px) {
-  .tp-qdetail-side {
-    min-width: 0;
-    padding-top: 20px;
-    border-top: 1px solid hsl(var(--border) / 0.5);
+  /* The list fills whatever height the chart defines, then scrolls. */
+  .tp-qdetail-recent-wrap {
+    flex: 1 1 0;
+    min-height: 140px;
+  }
+  .tp-qdetail-recent {
+    max-height: none;
+    flex: 1 1 0;
+    min-height: 0;
   }
 }
 
@@ -1071,6 +1128,125 @@
     min-width: 0;
     padding-top: 20px;
     border-top: 1px solid hsl(var(--border) / 0.5);
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 设置页骨架：内容列固定舒适阅读宽度（≤ 880px）。页面自带分区导航时，
+ * 宽屏下「导航 + 内容」作为一个整体居中（类似系统设置），窄屏下导航收为单行。
+ * 每个分组是一个 .tp-well，内部只用透明行与细分隔线。
+ * ------------------------------------------------------------------------- */
+.tp-settings {
+  container: settings / inline-size;
+}
+.tp-settings-frame {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 880px;
+  margin-inline: auto;
+}
+.tp-settings-content {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 16px;
+}
+.tp-set-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding: 4px 0;
+}
+.tp-set-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 14px 16px 2px;
+}
+.tp-set-card-body {
+  min-width: 0;
+  padding: 0 16px 4px;
+}
+.tp-set-card-body[data-headless="true"] {
+  padding-top: 4px;
+}
+.tp-set-card-flush {
+  min-width: 0;
+  margin-top: 12px;
+  border-top: 1px solid hsl(var(--border) / 0.6);
+  overflow: hidden;
+  border-bottom-left-radius: var(--radius);
+  border-bottom-right-radius: var(--radius);
+}
+.tp-settings-nav-list {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding: 2px;
+  margin: -2px;
+}
+.tp-settings-nav-item {
+  display: flex;
+  width: 100%;
+  height: 30px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-radius: var(--control-radius);
+  font-size: 12.5px;
+  white-space: nowrap;
+  color: hsl(var(--muted-foreground));
+  transition: background-color 140ms ease, color 140ms ease;
+  touch-action: manipulation;
+}
+.tp-settings-nav-item:hover {
+  color: hsl(var(--foreground));
+  background-color: hsl(var(--foreground) / 0.05);
+}
+.tp-settings-nav-item:active {
+  background-color: hsl(var(--foreground) / 0.08);
+}
+.tp-settings-nav-item[data-active="true"] {
+  font-weight: 500;
+  color: hsl(var(--accent-foreground));
+  background-color: hsl(var(--accent));
+}
+.tp-settings-nav-item:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -2px;
+}
+@container settings (min-width: 960px) {
+  .tp-settings-frame[data-nav="true"] {
+    display: grid;
+    grid-template-columns: 184px minmax(0, 880px);
+    column-gap: 40px;
+    max-width: 1104px;
+    align-items: start;
+  }
+  .tp-settings-nav {
+    position: sticky;
+    top: 72px;
+  }
+  .shell-sidebar .tp-settings-nav {
+    top: 16px;
+  }
+  .tp-settings-nav-list {
+    flex-direction: column;
+    overflow: visible;
+  }
+}
+@container settings (width < 960px) {
+  .tp-settings-nav {
+    padding-bottom: 12px;
+    border-bottom: 1px solid hsl(var(--border) / 0.6);
   }
 }
 

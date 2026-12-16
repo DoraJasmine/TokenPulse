@@ -257,11 +257,11 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
       ) : null}
 
       {/* Status Overview Card */}
-      <section className="tp-well space-y-4 p-5 text-xs">
+      <section className="tp-well space-y-4 p-4 text-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm font-semibold text-foreground">数据库与同步状态</h2>
+              <h2 className="t-set-group">数据库与同步状态</h2>
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
                   bridge?.dbExists
@@ -435,9 +435,9 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
       </section>
 
       {/* Bridge Configuration Card */}
-      <section className="tp-well space-y-4 p-5 text-xs">
+      <section className="tp-well space-y-4 p-4 text-xs">
         <div>
-          <h2 className="text-sm font-semibold text-foreground">桥接策略与配置</h2>
+          <h2 className="t-set-group">桥接策略与配置</h2>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
             近 7 天远程设备用量按单次请求明细写入（保留完整时间戳、延迟、TTFT 与思考强度）；更早历史按日汇总补齐，均采用非缓存净输入语义与 CC Switch 原生记录保持一致。
           </p>
@@ -591,7 +591,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
                 type="button"
                 disabled={busy}
                 onClick={() => setConfirmAction(null)}
-                className="h-8 rounded-md border border-border bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
+                className="tp-tool-btn tp-tool-btn-surface h-8 px-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
               >
                 取消
               </button>

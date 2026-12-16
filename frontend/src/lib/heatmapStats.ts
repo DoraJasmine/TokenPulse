@@ -106,6 +106,138 @@ export function computeHeatSummary(
   };
 }
 
+export type HeatRangePreset = "today" | "24h" | "7d" | "14d" | "30d" | "all" | "custom";
+
+export interface HeatHighlightInput {
+  range: HeatRangePreset;
+  /** Custom range start (epoch ms), only used when `range === "custom"`. */
+  customFrom?: number | null;
+  /** Custom range end (epoch ms, exclusive), only used when `range === "custom"`. */
+  customTo?: number | null;
+  liveEnd?: boolean;
+  /** A single drilled-down day (YYYY-MM-DD) always wins over the range preset. */
+  selectedDate?: string | null;
+}
+
+export interface HeatHighlight {
+  kind: "selected" | "range";
+  /** Inclusive local date bounds (YYYY-MM-DD). `null` when nothing intersects the window. */
+  from: string | null;
+  to: string | null;
+  /** Number of highlighted days inside the heatmap window. */
+  dayCount: number;
+  /** Full caption shown under the heatmap title. */
+  subtitle: string;
+}
+
+const PRESET_DAYS_BACK: Partial<Record<HeatRangePreset, number>> = {
+  today: 0,
+  "7d": 6,
+  "14d": 13,
+  "30d": 29,
+};
+
+const PRESET_SCOPE_LABEL: Partial<Record<HeatRangePreset, string>> = {
+  today: "今天",
+  "24h": "近 24 小时",
+  "7d": "近 7 天",
+  "14d": "近 14 天",
+  "30d": "近 30 天",
+};
+
+function daysBetween(fromDate: string, toDate: string): number {
+  const [fy, fm, fd] = fromDate.split("-").map(Number);
+  const [ty, tm, td] = toDate.split("-").map(Number);
+  const a = new Date(fy ?? 0, (fm ?? 1) - 1, fd ?? 1);
+  const b = new Date(ty ?? 0, (tm ?? 1) - 1, td ?? 1);
+  return Math.round((b.getTime() - a.getTime()) / 86_400_000) + 1;
+}
+
+/**
+ * Resolves which heatmap days are highlighted (warm scale) for the page's active time scope.
+ * Mirrors the backend preset semantics: `7d` = today and the previous 6 calendar days,
+ * `24h` = the rolling 24 hours (usually yesterday + today), `custom` = the picked bounds.
+ */
+export function resolveHeatHighlight(
+  input: HeatHighlightInput,
+  days = 90,
+  nowInput?: Date,
+): HeatHighlight {
+  const safeDays = Math.max(1, Math.floor(days));
+  const now = nowInput ?? new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const windowStart = formatLocalDate(addLocalDays(today, -(safeDays - 1)));
+  const windowEnd = formatLocalDate(today);
+  const prefix = `近 ${safeDays} 天`;
+
+  const clamp = (from: string, to: string) => {
+    const a = from < windowStart ? windowStart : from;
+    const b = to > windowEnd ? windowEnd : to;
+    return a <= b ? { from: a, to: b, dayCount: daysBetween(a, b) } : null;
+  };
+
+  if (input.selectedDate) {
+    const hit = clamp(input.selectedDate, input.selectedDate);
+    return {
+      kind: "selected",
+      from: hit?.from ?? null,
+      to: hit?.to ?? null,
+      dayCount: hit?.dayCount ?? 0,
+      subtitle: `${prefix} · 选中日以外显示为灰色`,
+    };
+  }
+
+  if (input.range === "all") {
+    const hit = clamp(windowStart, windowEnd);
+    return {
+      kind: "range",
+      from: hit?.from ?? null,
+      to: hit?.to ?? null,
+      dayCount: hit?.dayCount ?? 0,
+      subtitle: `${prefix} · 全部时间，均在所选范围内`,
+    };
+  }
+
+  let from: string;
+  let to: string = windowEnd;
+  let scope: string;
+  if (input.range === "custom") {
+    if (input.customFrom == null) {
+      from = windowEnd;
+      scope = "今天";
+    } else {
+      from = formatLocalDate(new Date(input.customFrom));
+      if (!input.liveEnd && input.customTo != null) {
+        // `customTo` is an exclusive bound; step back 1 ms so a midnight end stays on the prior day.
+        to = formatLocalDate(new Date(Math.max(input.customFrom, input.customTo - 1)));
+      }
+      scope = "所选区间";
+    }
+  } else if (input.range === "24h") {
+    from = formatLocalDate(new Date(now.getTime() - 86_400_000));
+    scope = PRESET_SCOPE_LABEL["24h"] ?? "近 24 小时";
+  } else {
+    const back = PRESET_DAYS_BACK[input.range] ?? 0;
+    from = formatLocalDate(addLocalDays(today, -back));
+    scope = PRESET_SCOPE_LABEL[input.range] ?? "今天";
+  }
+
+  const hit = clamp(from, to);
+  return {
+    kind: "range",
+    from: hit?.from ?? null,
+    to: hit?.to ?? null,
+    dayCount: hit?.dayCount ?? 0,
+    subtitle: hit
+      ? `${prefix} · ${scope}以外的日子显示为灰色`
+      : `${prefix} · ${scope}不在此范围内，全部显示为灰色`,
+  };
+}
+
+export function isHeatHighlighted(date: string, highlight: HeatHighlight): boolean {
+  return highlight.from != null && highlight.to != null && date >= highlight.from && date <= highlight.to;
+}
+
 export function buildHeatGrid(
   daily: readonly HeatDailyInput[],
   days = 90,

@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchJson } from "../lib/api";
 import { SingleSelect } from "./FilterDropdown";
 import { Switch } from "./Switch";
@@ -1401,7 +1401,7 @@ export function RemoteNodePanel({
   };
 
   const inputClass =
-    "num h-9 w-full rounded-md border border-border/80 bg-input px-3 text-xs text-foreground transition-colors focus:border-primary focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-50";
+    "num h-8 w-full rounded-[var(--control-radius)] border border-border/80 bg-input px-3 text-xs text-foreground transition-colors focus:border-primary focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-50";
 
   const peers = status?.peers ?? [];
   const localVersion = status?.localVersion ?? "";
@@ -1452,7 +1452,7 @@ export function RemoteNodePanel({
   };
 
   return (
-    <div className="space-y-5 text-xs">
+    <div className="space-y-4 text-xs">
       {loadError ? (
         <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
           {loadError}
@@ -1481,16 +1481,16 @@ export function RemoteNodePanel({
       ) : null}
 
       {/* Card 1: Remote devices this machine connects TO */}
-      <section className="tp-well p-5">
+      <section className="tp-well p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-base font-semibold text-foreground">远程设备</h2>
+              <h2 className="t-set-group">远程设备</h2>
               <span className="num rounded-full bg-secondary px-2 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
                 已配置 {peers.length} 台 · 已启用 {enabledPeers.length} 台 · 在线 {onlineCount} 台
               </span>
             </div>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            <p className="t-set-desc mt-0.5">
               可通过 SSH 安装并连接远程节点。关闭连接会停止轮询并保留历史。关闭显示会从各页面和后续 CC Switch 写入中排除该设备，已写入的记录会保留。
             </p>
           </div>
@@ -1670,7 +1670,7 @@ aria-pressed={composerMode === tab.id}
                       value={selectedSshConfigAlias}
                       onChange={applySshConfigHost}
                       placeholder="选择 ~/.ssh/config 中的主机自动填入（可留空手动填写）"
-                      className="h-9 w-full bg-background hover:bg-secondary/40"
+                      className="h-8 w-full bg-background hover:bg-secondary/40"
                       searchable
                       options={[
                         ...(selectedSshConfigAlias
@@ -1794,7 +1794,7 @@ autoComplete="off"
                           if (sshAuthType !== "key") clearComposerSecrets();
                           setSshAuthType("key");
                         }}
-                        className={`h-9 flex-1 rounded-md border text-xs font-medium transition-colors ${
+                        className={`h-8 flex-1 rounded-[var(--control-radius)] border text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                           sshAuthType === "key"
                             ? "border-primary bg-primary/10 text-primary"
                             : "border-border/80 bg-background text-muted-foreground hover:text-foreground"
@@ -1810,7 +1810,7 @@ autoComplete="off"
                           if (sshAuthType !== "password") clearComposerSecrets();
                           setSshAuthType("password");
                         }}
-                        className={`h-9 flex-1 rounded-md border text-xs font-medium transition-colors ${
+                        className={`h-8 flex-1 rounded-[var(--control-radius)] border text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                           sshAuthType === "password"
                             ? "border-primary bg-primary/10 text-primary"
                             : "border-border/80 bg-background text-muted-foreground hover:text-foreground"
@@ -1889,7 +1889,7 @@ spellCheck={false}
                           <button
                             type="button"
                             onClick={() => setShowSshKeyPassphrase((v) => !v)}
-                            className="h-9 shrink-0 rounded-md border border-border/80 bg-card px-3 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                            className="tp-tool-btn tp-tool-btn-surface h-8 shrink-0 px-3 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                           >
                             {showSshKeyPassphrase ? "隐藏" : "显示"}
                           </button>
@@ -1898,7 +1898,7 @@ spellCheck={false}
                               type="button"
                               disabled={busy || isDeploying || keySetupBusy || !sshHost.trim()}
                               onClick={() => void handleInstallSshKeyOnly("passphrase")}
-                              className="h-9 shrink-0 rounded-md border border-primary/40 bg-primary/10 px-3 text-xs font-medium text-primary hover:bg-primary/15 disabled:opacity-45"
+                              className="h-8 shrink-0 rounded-[var(--control-radius)] bg-primary/10 px-3 text-xs font-medium text-primary shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.35)] transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
                             >
                               {keySetupBusy ? "正在授权专用密钥…" : "仅配置专用免密密钥"}
                             </button>
@@ -1945,7 +1945,7 @@ spellCheck={false}
                         <button
                           type="button"
                           onClick={() => setShowSshPassword((v) => !v)}
-                          className="h-9 shrink-0 rounded-md border border-border/80 bg-card px-3 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                          className="tp-tool-btn tp-tool-btn-surface h-8 shrink-0 px-3 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                         >
                           {showSshPassword ? "隐藏" : "显示"}
                         </button>
@@ -1953,7 +1953,7 @@ spellCheck={false}
                           type="button"
                           disabled={busy || isDeploying || keySetupBusy || !sshHost.trim() || !sshPassword.trim()}
                           onClick={() => void handleInstallSshKeyOnly()}
-                          className="h-9 shrink-0 rounded-md border border-primary/40 bg-primary/10 px-3 text-xs font-medium text-primary hover:bg-primary/15 disabled:opacity-45"
+                          className="h-8 shrink-0 rounded-[var(--control-radius)] bg-primary/10 px-3 text-xs font-medium text-primary shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.35)] transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
                         >
                           {keySetupBusy ? "正在配置密钥…" : "仅配置免密密钥"}
                         </button>
@@ -2187,7 +2187,7 @@ autoComplete="off"
                                 <button
                                   type="button"
                                   onClick={switchToPasswordAutoKey}
-                                  className="inline-flex h-7 items-center rounded-md border border-primary/40 bg-primary/10 px-2.5 text-[11px] font-medium text-primary hover:bg-primary/15"
+                                  className="inline-flex h-7 items-center rounded-[var(--control-radius)] bg-primary/10 px-2.5 text-[11px] font-medium text-primary shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.35)] transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                                 >
                                   改用密码登录并自动配置免密密钥
                                 </button>
@@ -2402,7 +2402,7 @@ aria-label="远程节点访问令牌（Token）"
                     <button
                       type="button"
                       onClick={() => setShowPeerToken((v) => !v)}
-                      className="h-9 shrink-0 rounded-md border border-border/80 bg-card px-3 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                      className="tp-tool-btn tp-tool-btn-surface h-8 shrink-0 px-3 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                     >
                       {showPeerToken ? "隐藏" : "显示"}
                     </button>
@@ -2481,7 +2481,7 @@ aria-label="远程节点访问令牌（Token）"
                       !peerUrl.trim()
                     }
                     onClick={() => void handleSavePeer(false)}
-                    className="h-8 rounded-md border border-border/80 bg-card px-3 text-xs text-foreground hover:bg-secondary disabled:opacity-45"
+                    className="tp-tool-btn tp-tool-btn-surface h-8 px-3 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
                   >
                     仅保存
                   </button>
@@ -2677,7 +2677,7 @@ aria-label="远程节点访问令牌（Token）"
                             ? "inline-flex h-7 items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2.5 text-[11px] font-medium text-primary"
                             : p.updateAvailable
                               ? "inline-flex h-7 items-center gap-1 rounded-md bg-primary px-2.5 text-[11px] font-medium text-primary-foreground shadow-sm hover:opacity-90 disabled:opacity-45"
-                              : "inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-secondary disabled:opacity-45"
+                              : "tp-tool-btn tp-tool-btn-surface inline-flex h-7 items-center gap-1 px-2.5 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
                         }
                       >
                         {isThisUpgrading && inlineUpgradeJob?.running ? (
@@ -2703,7 +2703,7 @@ aria-label="远程节点访问令牌（Token）"
                         type="button"
                         disabled={busy || probe?.state === "testing"}
                         onClick={() => void handleProbePeer(p.device)}
-                        className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-secondary disabled:opacity-45"
+                        className="tp-tool-btn tp-tool-btn-surface inline-flex h-7 items-center gap-1 px-2.5 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
                       >
                         <IconRefresh size={11} />
                         <span>测试连接</span>
@@ -2715,7 +2715,7 @@ aria-label="远程节点访问令牌（Token）"
                           type="button"
                           disabled={busy}
                           onClick={() => openEditComposer(p)}
-                          className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-[11px] text-foreground hover:bg-secondary disabled:opacity-45"
+                          className="tp-tool-btn tp-tool-btn-surface inline-flex h-7 items-center gap-1 px-2.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
                         >
                           <IconEdit size={11} />
                           <span>编辑</span>
@@ -2734,7 +2734,7 @@ aria-label="远程节点访问令牌（Token）"
                               type="button"
                               disabled={busy}
                               onClick={() => setConfirmRemoveDevice(null)}
-                              className="h-7 rounded-md border border-border px-2 text-[11px] text-muted-foreground hover:bg-secondary"
+                              className="tp-tool-btn tp-tool-btn-surface h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                             >
                               取消
                             </button>
@@ -2744,7 +2744,7 @@ aria-label="远程节点访问令牌（Token）"
                             type="button"
                             disabled={busy}
                             onClick={() => setConfirmRemoveDevice(p.device)}
-                            className="inline-flex h-7 items-center gap-1 rounded-md border border-destructive/35 px-2 text-[11px] text-destructive hover:bg-destructive/10 disabled:opacity-45"
+                            className="inline-flex h-7 items-center gap-1 rounded-[var(--control-radius)] px-2 text-[11px] text-destructive shadow-[inset_0_0_0_1px_hsl(var(--destructive)/0.35)] transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
                           >
                             <IconTrash size={11} />
                             <span>移除</span>
@@ -2897,14 +2897,14 @@ aria-label="远程节点访问令牌（Token）"
                 <button
                   type="button"
                   onClick={() => openAddComposer("pair")}
-                  className="h-8 rounded-md border border-border bg-card px-3 text-xs text-foreground hover:bg-secondary"
+                  className="tp-tool-btn tp-tool-btn-surface h-8 px-3 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                 >
                   粘贴配对码
                 </button>
                 <button
                   type="button"
                   onClick={() => openAddComposer("manual")}
-                  className="h-8 rounded-md border border-border bg-card px-3 text-xs text-foreground hover:bg-secondary"
+                  className="tp-tool-btn tp-tool-btn-surface h-8 px-3 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                 >
                   手动填写
                 </button>
@@ -2915,8 +2915,8 @@ aria-label="远程节点访问令牌（Token）"
       </section>
 
       {status?.otherDevices?.length ? (
-        <section className="tp-well divide-y divide-border/60 px-5">
-          <h2 className="py-3 text-sm font-semibold">其他设备与历史数据</h2>
+        <section className="tp-well divide-y divide-border/50 px-4">
+          <h2 className="t-set-group py-3">其他设备与历史数据</h2>
           {status.otherDevices.map(({ device, label, visible }) => (
             <div key={device} className="flex items-center justify-between gap-3 py-3 text-sm">
               <span className="truncate">{label}</span>
@@ -2935,11 +2935,11 @@ aria-label="远程节点访问令牌（Token）"
       ) : null}
 
       {/* Card 2: Expose THIS machine as a read-only node */}
-      <section className="tp-well p-5">
+      <section className="tp-well p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold text-foreground">共享本机给其他设备</h2>
+              <h2 className="t-set-group">共享本机给其他设备</h2>
               <span
                 className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
                   status?.running
@@ -3071,7 +3071,7 @@ autoComplete="off"
                 type="button"
                 disabled={readOnly || busy}
                 onClick={() => void handleRotateToken()}
-                className="h-8 rounded-md border border-border/80 bg-card px-3 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-45"
+                className="tp-tool-btn tp-tool-btn-surface h-8 px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
               >
                 {status?.hasToken ? "② 轮换配对令牌（吊销旧令牌）" : "② 生成配对令牌"}
               </button>
@@ -3104,7 +3104,7 @@ autoComplete="off"
                         setNotice({ kind: "error", text: "复制令牌失败，请手动选中复制" });
                       }
                     }}
-                    className="h-8 shrink-0 rounded-md border border-border bg-card px-2.5 text-xs text-foreground hover:bg-secondary"
+                    className="tp-tool-btn tp-tool-btn-surface h-8 shrink-0 px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                   >
                     {tokenCopied === "token" ? "✓ 已复制" : "仅复制令牌"}
                   </button>

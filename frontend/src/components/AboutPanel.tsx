@@ -2,6 +2,7 @@
 import { getDesktopVersion } from "../lib/desktop";
 import { Button } from "./Button";
 import { BrandMark, IconCheck } from "./Icons";
+import { SettingsSectionHeader } from "./settings/SettingsLayout";
 import { UpdatePanel } from "./UpdatePanel";
 
 const REPO_URL = "https://github.com/DoraJasmine/TokenPulse";
@@ -40,23 +41,20 @@ export function AboutPanel({
   };
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-lg font-semibold tracking-tight text-foreground">关于</h1>
-        <p className="mt-1 text-sm text-muted-foreground">版本信息、软件更新与项目链接</p>
-      </div>
+    <div className="flex flex-col gap-4">
+      <SettingsSectionHeader title="关于" description="版本信息、软件更新与项目链接。" />
 
       {/* Compact Brand Header */}
       <section className="tp-well overflow-hidden">
-        <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3.5">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-border/70 bg-secondary/40">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-foreground/[0.04]">
               <BrandMark size={38} />
             </div>
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg font-bold tracking-tight text-foreground">TokenPulse</h2>
-                <span className="num rounded-full bg-primary/12 px-2 py-0.5 font-mono text-xs font-semibold text-primary">
+                <h2 className="text-[17px] font-semibold tracking-[-0.01em] text-foreground" translate="no">TokenPulse</h2>
+                <span className="num rounded-full bg-primary/12 px-2 py-0.5 font-mono text-[11px] font-semibold text-primary">
                   v{version}
                 </span>
               </div>
@@ -86,7 +84,7 @@ export function AboutPanel({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border/50 px-5 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border/50 px-4 py-2.5 text-xs">
           <a
             href={`${REPO_URL}/releases`}
             target="_blank"
@@ -128,7 +126,7 @@ export function AboutPanel({
       </section>
 
       {/* Essential Info */}
-      <section className="tp-well px-5 py-1">
+      <section className="tp-well px-4 py-1" aria-label="基本信息">
         <dl className="divide-y divide-border/50 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 py-3">
             <dt className="text-muted-foreground">当前版本</dt>

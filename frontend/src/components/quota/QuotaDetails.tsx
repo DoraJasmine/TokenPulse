@@ -1,10 +1,11 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+﻿import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "../Button";
 import { SingleSelect } from "../FilterDropdown";
 import { HoverCard } from "../HoverCard";
 import { IconClose } from "../Icons";
 import { PlanTierBadge } from "../PlanTierBadge";
 import { ProviderMark } from "../ProviderMark";
+import { SegmentedTabs } from "../SegmentedControl";
 import {
   fetchQuotaSamples,
   isHistoricalProvider,
@@ -25,6 +26,14 @@ import {
   useQuotaRequest,
 } from "./quotaShared";
 import { QuotaTrendPanel } from "./QuotaTrendPanel";
+
+/** Compact range labels for the single-row card toolbar (same values as TREND_RANGES). */
+const RANGE_TABS: readonly { value: (typeof TREND_RANGES)[number]["value"]; label: string }[] = [
+  { value: "6", label: "6h" },
+  { value: "24", label: "24h" },
+  { value: "168", label: "7 天" },
+  { value: "720", label: "30 天" },
+];
 
 export function QuotaDetails({
   data,
@@ -54,6 +63,7 @@ export function QuotaDetails({
 
   const [range, setRange] = useState<(typeof TREND_RANGES)[number]["value"]>("24");
   const [metric, setMetric] = useState<(typeof METRIC_MODES)[number]["value"]>("remaining");
+  const [recordsOpen, setRecordsOpen] = useState(false);
   const hours: QuotaHours = range === "6" ? 6 : range === "24" ? 24 : range === "168" ? 168 : 720;
 
   const deviceId = provider.device || "local";
@@ -90,16 +100,25 @@ export function QuotaDetails({
     [rawSamples, changeEvents],
   );
 
+  const shortKey =
+    provider.accountKey.length > 18
+      ? `${provider.accountKey.slice(0, 8)}…${provider.accountKey.slice(-6)}`
+      : provider.accountKey;
+
   return (
     <section
       id="quota-account-details"
-      className="tp-well space-y-4 p-4"
+      className="tp-well tp-qdetail p-4"
       aria-label={`${provider.label}额度变化趋势`}
     >
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <ProviderMark tool={provider.tool} size={17} />
-          <h2 className="text-sm font-semibold text-foreground">{provider.label} · 变化趋势</h2>
+      {/* One toolbar row: identity on the left, every view control + collapse on the right. */}
+      <header className="tp-qdetail-head">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <ProviderMark tool={provider.tool} size={16} />
+          <h2 className="flex items-baseline gap-1.5 whitespace-nowrap text-[13px] font-semibold text-foreground">
+            {provider.label}
+            <span className="font-normal text-muted-foreground">额度趋势</span>
+          </h2>
           <PlanTierBadge tool={provider.tool} planType={provider.planType} />
           {isHistorical ? (
             <span className="rounded-full bg-foreground/[0.06] px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
@@ -108,16 +127,14 @@ export function QuotaDetails({
           ) : null}
           <DeviceBadge provider={provider} />
           <HoverCard
-            className="inline-flex"
+            className="inline-flex min-w-0"
             widthClassName="w-[300px] max-w-[90vw]"
             trigger={
               <span
                 tabIndex={0}
-                className="cursor-default truncate rounded bg-secondary px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
+                className="cursor-default truncate rounded px-1 font-mono text-[10.5px] text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
               >
-                {provider.accountKey.length > 18
-                  ? `${provider.accountKey.slice(0, 8)}…${provider.accountKey.slice(-6)}`
-                  : provider.accountKey}
+                {shortKey}
               </span>
             }
             content={
@@ -131,7 +148,7 @@ export function QuotaDetails({
           />
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="tp-qdetail-controls">
           {selected && windows.length > 1 ? (
             <SingleSelect
               ariaLabel="额度窗口"
@@ -141,36 +158,53 @@ export function QuotaDetails({
                 onWindowChange?.(next);
               }}
               options={windows}
-              className="min-w-[100px]"
+              className="min-w-[112px]"
               align="right"
             />
           ) : null}
-          <Button variant="surface" size="md" onClick={onClose} title="收起变化趋势面板">
+          {selected ? (
+            <>
+              <SegmentedTabs
+                ariaLabel="显示比例"
+                value={metric}
+                onChange={setMetric}
+                options={METRIC_MODES}
+              />
+              <SegmentedTabs ariaLabel="时间范围" value={range} onChange={setRange} options={RANGE_TABS} />
+            </>
+          ) : null}
+          <span className="mx-0.5 hidden h-4 w-px bg-border sm:block" aria-hidden="true" />
+          <Button variant="ghost" size="md" onClick={onClose} title="收起变化趋势面板">
             <IconClose size={12} />
             <span>收起</span>
           </Button>
         </div>
       </header>
 
-      {!selected ? <p className="t-caption">没有可查看的额度窗口。</p> : null}
+      {!selected ? <p className="t-caption pt-4">没有可查看的额度窗口。</p> : null}
 
       {selected ? (
         <Fragment key={`${deviceId}:${selected.value}`}>
           <QuotaTrendPanel
             metric={metric}
-            onMetricChange={setMetric}
-            range={range}
-            onRangeChange={setRange}
             hours={hours}
             samples={rawSamples}
             fetchedAt={samplesReq.data?.fetchedAt ?? null}
             summary={summary}
+            changeEvents={changeEvents}
+            recordsOpen={recordsOpen}
+            onToggleRecords={() => setRecordsOpen((v) => !v)}
             loading={samplesReq.loading}
             error={samplesReq.error}
             retry={samplesReq.retry}
           />
 
-          <QuotaChangeRecordsDisclosure samples={rawSamples ?? []} changeEvents={changeEvents} />
+          <QuotaChangeRecordsDisclosure
+            samples={rawSamples ?? []}
+            changeEvents={changeEvents}
+            open={recordsOpen}
+            onClose={() => setRecordsOpen(false)}
+          />
         </Fragment>
       ) : null}
     </section>

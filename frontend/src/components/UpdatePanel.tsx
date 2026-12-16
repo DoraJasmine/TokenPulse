@@ -251,34 +251,34 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
   const currentVer = info?.currentVersion || getDesktopVersion();
 
   return (
-    <div className="space-y-4 p-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="space-y-1">
+    <div className="space-y-4 p-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="space-y-0.5">
           <div className="flex items-center gap-2">
-            <span className="text-sm font-medium text-foreground">软件更新</span>
+            <h2 className="t-set-group">软件更新</h2>
             <span className="num rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
               当前 v{currentVer}
             </span>
           </div>
-          <p className="text-xs text-muted-foreground">
-            从官方 GitHub Releases 检查更新，支持软件内一键下载、SHA-256 强制校验并自动安装重启
+          <p className="t-set-desc">
+            从官方 GitHub Releases 检查更新，支持软件内一键下载、SHA-256 强制校验并自动安装重启。
           </p>
         </div>
         <button
           type="button"
           disabled={checking || isUpdating}
           onClick={() => void checkNow()}
-          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-45"
+          className="tp-tool-btn tp-tool-btn-surface inline-flex h-8 shrink-0 items-center gap-1.5 px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
         >
           <IconRefresh size={13} className={checking ? "icon-spin" : ""} />
           <span>{checking ? "检查中…" : "检查更新"}</span>
         </button>
       </div>
 
-      <div className="flex items-center justify-between gap-4 border-t border-border/60 pt-4">
+      <div className="flex items-center justify-between gap-4 border-t border-border/50 pt-3">
         <div className="space-y-0.5">
-          <div className="text-xs font-medium text-foreground">启动时自动检查更新</div>
-          <div className="text-[11px] text-muted-foreground">
+          <div className="text-[13px] font-medium leading-5 text-foreground">启动时自动检查更新</div>
+          <div className="text-[12px] leading-[18px] text-muted-foreground">
             每 6 小时最多静默探测一次 GitHub Releases；如需完全离线运行可关闭此开关
           </div>
         </div>
@@ -478,7 +478,7 @@ export function UpdateModal({
               type="button"
               disabled={closeDisabled}
               onClick={onClose}
-              className="h-8 rounded-md border border-border bg-card px-3 text-xs text-foreground hover:bg-secondary disabled:opacity-40"
+              className="tp-tool-btn tp-tool-btn-surface h-8 px-3 text-xs text-foreground disabled:opacity-40"
             >
               {stalled ? "关闭" : "稍后再说"}
             </button>

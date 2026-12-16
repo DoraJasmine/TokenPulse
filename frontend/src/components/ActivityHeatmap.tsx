@@ -1,7 +1,14 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Currency, DailyRow } from "../types";
 import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "../lib/format";
-import { buildHeatGrid, type HeatDayData, type HeatLevel } from "../lib/heatmapStats";
+import {
+  buildHeatGrid,
+  isHeatHighlighted,
+  resolveHeatHighlight,
+  type HeatDayData,
+  type HeatHighlight,
+  type HeatLevel,
+} from "../lib/heatmapStats";
 
 interface ActivityHeatmapProps {
   daily: DailyRow[];
@@ -10,6 +17,8 @@ interface ActivityHeatmapProps {
   fxRate: number;
   selectedDate: string | null;
   onSelectDate: (date: string | null) => void;
+  /** Days drawn in the warm scale. Defaults to the selected day, otherwise today. */
+  highlight?: HeatHighlight;
 }
 
 const PAST_LEVEL_CLASSES: Record<HeatLevel, string> = {
@@ -21,7 +30,7 @@ const PAST_LEVEL_CLASSES: Record<HeatLevel, string> = {
 };
 
 const FOCUS_LEVEL_CLASSES: Record<HeatLevel, string> = {
-  0: "bg-heat-past-0",
+  0: "bg-heat-focus-0",
   1: "bg-heat-focus-1",
   2: "bg-heat-focus-2",
   3: "bg-heat-focus-3",
@@ -47,12 +56,18 @@ export function ActivityHeatmap({
   fxRate,
   selectedDate,
   onSelectDate,
+  highlight: highlightProp,
 }: ActivityHeatmapProps) {
   const [hover, setHover] = useState<{ cell: HeatDayData; x: number; y: number } | null>(null);
   const buttonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const grid = useMemo(() => buildHeatGrid(daily, days), [daily, days]);
-  const focusDate = selectedDate ?? grid.todayDate;
+  const highlight = useMemo(
+    () => highlightProp ?? resolveHeatHighlight({ range: "today", selectedDate }, grid.days),
+    [highlightProp, selectedDate, grid.days],
+  );
+  // The anchor cell carries the 1px ring: the drilled-down day, otherwise today.
+  const anchorDate = selectedDate ?? grid.todayDate;
 
   const dayIndexByDate = useMemo(() => {
     const map = new Map<string, number>();
@@ -88,28 +103,29 @@ export function ActivityHeatmap({
     btn?.focus();
   };
 
-  const subtitle = selectedDate
-    ? `近 ${grid.days} 天 · 选中日以外显示为灰色`
-    : `近 ${grid.days} 天 · 今天以外的日子显示为灰色`;
+  const subtitle = highlight.subtitle;
 
   return (
-    <div className="relative flex min-w-0 flex-col">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[13px] font-semibold text-foreground">活动</span>
+    <div className="relative flex h-full min-w-0 flex-col">
+      <div className="flex h-5 items-center justify-between gap-2">
+        <h2 className="text-[13px] font-semibold text-foreground">活动</h2>
         {selectedDate ? (
           <button
             type="button"
             onClick={() => onSelectDate(null)}
-            className="num inline-flex items-center gap-1 rounded-full bg-primary/15 px-2 py-0.5 text-[10.5px] font-medium text-accent-foreground transition-colors hover:bg-primary/25"
+            className="num inline-flex h-5 items-center gap-1 rounded-full bg-accent px-2 text-[10.5px] font-medium text-accent-foreground transition-colors hover:bg-primary/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
             aria-label={`清除已选日期 ${selectedDate}`}
           >
             <span>已选 {formatMonthDay(selectedDate)}</span>
             <span aria-hidden="true">×</span>
           </button>
         ) : (
-          <div className="flex shrink-0 items-center gap-[3px] text-[10px] text-muted-foreground">
+          <div
+            className="flex shrink-0 items-center gap-[3px] text-[10px] text-muted-foreground"
+            aria-hidden="true"
+          >
             <span className="mr-0.5">少</span>
-            <span className="inline-block h-2.5 w-2.5 rounded-[2.5px] bg-heat-past-0" />
+            <span className="inline-block h-2.5 w-2.5 rounded-[2.5px] bg-heat-focus-0" />
             <span className="inline-block h-2.5 w-2.5 rounded-[2.5px] bg-heat-focus-1" />
             <span className="inline-block h-2.5 w-2.5 rounded-[2.5px] bg-heat-focus-2" />
             <span className="inline-block h-2.5 w-2.5 rounded-[2.5px] bg-heat-focus-3" />
@@ -119,7 +135,7 @@ export function ActivityHeatmap({
         )}
       </div>
 
-      <p className="t-caption mb-2.5 mt-0.5 truncate" title={subtitle}>
+      <p className="t-caption mb-3 mt-1 truncate" title={subtitle} aria-live="polite">
         {subtitle}
       </p>
 
@@ -175,23 +191,15 @@ export function ActivityHeatmap({
           }
 
           const { data } = cell;
-          const isFocus = data.date === focusDate;
+          const inRange = isHeatHighlighted(data.date, highlight);
           const isSelected = selectedDate === data.date;
-          const isTodayUnfocused =
-            selectedDate != null &&
-            selectedDate !== grid.todayDate &&
-            data.date === grid.todayDate;
+          const isAnchor = data.date === anchorDate;
 
-          const toneClass = isFocus
+          const toneClass = inRange
             ? FOCUS_LEVEL_CLASSES[data.level]
             : PAST_LEVEL_CLASSES[data.level];
-          const ringClass = isFocus
-            ? "relative z-[1] shadow-[0_0_0_1.5px_hsl(var(--heat-focus-ring))]"
-            : isTodayUnfocused
-              ? "shadow-[inset_0_0_0_1.5px_hsl(var(--heat-focus-3))]"
-              : "";
-          const selectedClass = isSelected
-            ? "outline outline-2 outline-offset-1 outline-primary"
+          const ringClass = isAnchor
+            ? "relative z-[1] shadow-[0_0_0_1px_hsl(var(--heat-focus-ring))]"
             : "";
 
           return (
@@ -211,25 +219,27 @@ export function ActivityHeatmap({
               onMouseLeave={() => setHover(null)}
               onFocus={(e) => showTooltipFor(e.currentTarget, data)}
               onBlur={() => setHover(null)}
-              className={`aspect-square rounded-[3px] p-0 transition-opacity focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary ${toneClass} ${ringClass} ${selectedClass}`}
+              className={`aspect-square rounded-[3px] p-0 transition-[background-color,box-shadow,filter] duration-200 hover:brightness-[0.92] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary ${toneClass} ${ringClass}`}
             />
           );
         })}
       </div>
 
-      <div className="num mt-3 flex items-center justify-between gap-2 whitespace-nowrap border-t border-border/50 pt-2.5 text-[11.5px] text-muted-foreground">
-        <span>
-          活跃 <strong className="font-semibold text-foreground">{fmtInt(grid.summary.activeDays)}</strong> /{" "}
-          {fmtInt(grid.days)} 天
-        </span>
-        <span>
-          当前连续 <strong className="font-semibold text-foreground">{fmtInt(grid.summary.streakDays)}</strong> 天
-        </span>
-        <span>
-          日均{" "}
-          <strong className="font-semibold text-foreground">
-            {fmtTokensCompact(grid.summary.avgActiveTokens)}
-          </strong>
+      <div className="num mt-auto flex items-center justify-between gap-2 whitespace-nowrap pt-3 text-[11.5px] text-muted-foreground">
+        <span className="flex w-full items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+          <span>
+            活跃 <strong className="font-semibold text-foreground">{fmtInt(grid.summary.activeDays)}</strong> /{" "}
+            {fmtInt(grid.days)} 天
+          </span>
+          <span>
+            当前连续 <strong className="font-semibold text-foreground">{fmtInt(grid.summary.streakDays)}</strong> 天
+          </span>
+          <span>
+            日均{" "}
+            <strong className="font-semibold text-foreground">
+              {fmtTokensCompact(grid.summary.avgActiveTokens)}
+            </strong>
+          </span>
         </span>
       </div>
 

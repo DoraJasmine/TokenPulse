@@ -1,5 +1,5 @@
-import { useMemo } from "react";
-import type { Currency, RangePreset, UsageQueryResponse } from "../../types";
+import { useMemo, useState, type ReactNode } from "react";
+import type { Currency, RangePreset, ToolRow, UsageQueryResponse } from "../../types";
 import {
   computeCacheHitRate,
   fmtInt,
@@ -10,16 +10,19 @@ import {
   fmtTokensCompact,
   toolColor,
 } from "../../lib/format";
+import { resolveHeatHighlight } from "../../lib/heatmapStats";
 import { computeCardPaceMetrics, computeComparison } from "../../lib/visualStats";
 import { ActivityHeatmap } from "../ActivityHeatmap";
 import { HoverCard } from "../HoverCard";
 import { ProviderMark } from "../ProviderMark";
-import { TokenShareBar } from "../TokenShareBar";
 
 interface UsageSummarySectionProps {
   data: UsageQueryResponse | null;
   heatmapData: UsageQueryResponse | null;
   range: RangePreset;
+  customFrom: number | null;
+  customTo: number | null;
+  liveEnd: boolean;
   rangeDisplayLabel: string;
   toolsSel: string[];
   onToggleTool: (toolId: string) => void;
@@ -33,10 +36,54 @@ interface UsageSummarySectionProps {
   onSelectDay: (date: string | null) => void;
 }
 
+/** Tool rows shown before the ledger folds the long tail behind a toggle. */
+const TOOL_ROWS_VISIBLE = 5;
+const HEATMAP_DAYS = 90;
+
+function DetailList({ children }: { children: ReactNode }) {
+  return (
+    <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
+      {children}
+    </dl>
+  );
+}
+
+function SummaryStat({
+  label,
+  value,
+  suffix,
+  detail,
+}: {
+  label: string;
+  value: ReactNode;
+  suffix?: ReactNode;
+  detail: ReactNode;
+}) {
+  return (
+    <div className="tp-summary-stat">
+      <HoverCard
+        trigger={
+          <div className="min-w-0 cursor-default">
+            <dt className="t-caption">{label}</dt>
+            <dd className="t-metric num mt-0.5 truncate text-foreground">
+              {value}
+              {suffix}
+            </dd>
+          </div>
+        }
+        content={detail}
+      />
+    </div>
+  );
+}
+
 export function UsageSummarySection({
   data,
   heatmapData,
   range,
+  customFrom,
+  customTo,
+  liveEnd,
   rangeDisplayLabel,
   toolsSel,
   onToggleTool,
@@ -49,6 +96,7 @@ export function UsageSummarySection({
   selectedDay,
   onSelectDay,
 }: UsageSummarySectionProps) {
+  const [showAllTools, setShowAllTools] = useState(false);
   const totals = data?.totals;
   const totalTokens = totals?.totalTokens ?? 0;
   const costCny = totals?.costCny ?? 0;
@@ -88,78 +136,92 @@ export function UsageSummarySection({
     [data?.tools],
   );
 
+  // Heatmap warm cells follow the page scope: a drilled day wins, otherwise the active range.
+  const highlight = useMemo(
+    () =>
+      resolveHeatHighlight(
+        { range, customFrom, customTo, liveEnd, selectedDate: selectedDay },
+        HEATMAP_DAYS,
+      ),
+    [range, customFrom, customTo, liveEnd, selectedDay],
+  );
+
   const showRangeCaption =
     range === "7d" || range === "14d" || range === "30d" || range === "all" || range === "custom";
+
+  const hiddenToolCount = Math.max(0, rankedTools.length - TOOL_ROWS_VISIBLE);
+  const visibleTools = showAllTools ? rankedTools : rankedTools.slice(0, TOOL_ROWS_VISIBLE);
+  const hasPace = Boolean(pace && pace.activeCount > 0);
 
   return (
     <section className="tp-well p-4" aria-label="用量概况与 90 天活动">
       <div className="tp-usage-summary">
-        <div className="tp-summary-left flex min-w-0 flex-col gap-4">
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-baseline gap-2">
-                <h2 className="text-[13px] font-semibold text-foreground">用量概况</h2>
-                {showRangeCaption ? (
-                  <span className="t-caption num">{rangeDisplayLabel}</span>
+        <div className="tp-summary-left">
+          <header className="flex h-5 min-w-0 items-baseline gap-2">
+            <h2 className="text-[13px] font-semibold text-foreground">用量概况</h2>
+            {showRangeCaption ? (
+              <span className="t-caption num truncate">{rangeDisplayLabel}</span>
+            ) : null}
+          </header>
+
+          <div className="tp-summary-head">
+            <div className="tp-summary-hero">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                {loading && !data ? (
+                  <span className="skeleton inline-block h-8 w-40" />
+                ) : (
+                  <>
+                    <span className="num text-[32px] font-semibold leading-none tracking-[-0.03em] text-foreground">
+                      {fmtTokensCompact(totalTokens)}
+                    </span>
+                    <span className="text-[12px] font-medium text-muted-foreground">Token</span>
+                  </>
+                )}
+                {comparison && comparison.deltaText ? (
+                  <span
+                    title={comparison.detail ?? comparison.prefix}
+                    className={`num self-center rounded-full px-[7px] py-[2px] text-[11px] font-semibold ${
+                      comparison.direction === "up"
+                        ? "bg-warning/15 text-warning"
+                        : comparison.direction === "down"
+                          ? "bg-success/15 text-success"
+                          : "bg-secondary text-muted-foreground"
+                    }`}
+                  >
+                    <span aria-hidden="true">
+                      {comparison.direction === "up"
+                        ? "▲"
+                        : comparison.direction === "down"
+                          ? "▼"
+                          : "—"}
+                    </span>{" "}
+                    {comparison.deltaText.replace(/^[+-]/, "")}
+                  </span>
                 ) : null}
               </div>
-              {pace && pace.activeCount > 0 ? (
-                <span className="t-caption num">
-                  {pace.unitLabel}均值{" "}
-                  <strong className="font-medium text-foreground">
-                    {pace.tokensPerActive != null ? fmtTokensCompact(pace.tokensPerActive) : "—"}
-                  </strong>
-                </span>
-              ) : null}
+              <p className="t-caption num mt-1.5 truncate">
+                {hasPace && pace ? (
+                  <>
+                    {pace.unitLabel}均值{" "}
+                    <strong className="font-medium text-foreground">
+                      {pace.tokensPerActive != null ? fmtTokensCompact(pace.tokensPerActive) : "—"}
+                    </strong>
+                    {comparison?.prefix ? (
+                      <span className="text-muted-foreground"> · {comparison.prefix}</span>
+                    ) : null}
+                  </>
+                ) : (
+                  (comparison?.prefix ?? "所选范围合计")
+                )}
+              </p>
             </div>
 
-            <div className="mt-2.5 flex flex-wrap items-baseline gap-2">
-              {loading && !data ? (
-                <span className="skeleton inline-block h-8 w-40" />
-              ) : (
-                <>
-                  <span className="num text-[32px] font-semibold leading-none tracking-[-0.03em] text-foreground">
-                    {fmtTokensCompact(totalTokens)}
-                  </span>
-                  <span className="text-[12px] font-medium text-muted-foreground">Token</span>
-                </>
-              )}
-
-              {comparison && comparison.deltaText ? (
-                <span
-                  title={comparison.detail ?? comparison.prefix}
-                  className={`num self-center rounded-full px-[7px] py-[2px] text-[11px] font-semibold ${
-                    comparison.direction === "up"
-                      ? "bg-warning/15 text-warning"
-                      : comparison.direction === "down"
-                        ? "bg-success/15 text-success"
-                        : "bg-secondary text-muted-foreground"
-                  }`}
-                >
-                  {comparison.direction === "up"
-                    ? "▲"
-                    : comparison.direction === "down"
-                      ? "▼"
-                      : "—"}{" "}
-                  {comparison.deltaText.replace(/^[+-]/, "")}
-                </span>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="tp-summary-stats">
-            <div className="tp-summary-stat">
-              <HoverCard
-                trigger={
-                  <div className="min-w-0 cursor-default">
-                    <div className="t-caption">估算费用</div>
-                    <div className="t-metric num mt-0.5 truncate text-foreground">
-                      {fmtMoney(costCny, currency, fxRate)}
-                    </div>
-                  </div>
-                }
-                content={
-                  <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
+            <dl className="tp-summary-stats">
+              <SummaryStat
+                label="估算费用"
+                value={fmtMoney(costCny, currency, fxRate)}
+                detail={
+                  <DetailList>
                     <dt className="text-muted-foreground">估算费用</dt>
                     <dd className="text-right font-medium text-foreground">
                       {fmtMoney(costCny, currency, fxRate)}
@@ -170,7 +232,7 @@ export function UsageSummarySection({
                     </dd>
                     <dt className="text-muted-foreground">总 Token</dt>
                     <dd className="text-right text-foreground">{fmtInt(totalTokens)}</dd>
-                    {pace && pace.activeCount > 0 ? (
+                    {hasPace && pace ? (
                       <>
                         <dt className="text-muted-foreground">{pace.unitLabel}费用</dt>
                         <dd className="text-right text-foreground">
@@ -178,28 +240,21 @@ export function UsageSummarySection({
                         </dd>
                       </>
                     ) : null}
-                  </dl>
+                  </DetailList>
                 }
               />
-            </div>
-
-            <div className="tp-summary-stat">
-              <HoverCard
-                trigger={
-                  <div className="min-w-0 cursor-default">
-                    <div className="t-caption">请求</div>
-                    <div className="t-metric num mt-0.5 truncate text-foreground">
-                      {fmtInt(requests)}
-                      {totalSessions > 0 ? (
-                        <span className="t-micro ml-1 font-normal">
-                          {fmtInt(totalSessions)} {sessionLabel}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
+              <SummaryStat
+                label="请求"
+                value={fmtInt(requests)}
+                suffix={
+                  totalSessions > 0 ? (
+                    <span className="t-micro ml-1 font-normal">
+                      {fmtInt(totalSessions)} {sessionLabel}
+                    </span>
+                  ) : null
                 }
-                content={
-                  <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
+                detail={
+                  <DetailList>
                     <dt className="text-muted-foreground">请求次数</dt>
                     <dd className="text-right font-medium text-foreground">{fmtInt(requests)}</dd>
                     <dt className="text-muted-foreground">{sessionLabel}数</dt>
@@ -210,71 +265,50 @@ export function UsageSummarySection({
                     <dd className="text-right text-foreground">
                       {fmtLatency(totals?.avgTtftMs, totals?.avgTtftApprox)}
                     </dd>
-                  </dl>
+                  </DetailList>
                 }
               />
-            </div>
-
-            <div className="tp-summary-stat">
-              <HoverCard
-                trigger={
-                  <div className="min-w-0 cursor-default">
-                    <div className="t-caption">缓存命中</div>
-                    <div className="t-metric num mt-0.5 truncate text-foreground">
-                      {fmtPct(cacheRate)}
-                      {cacheSavedCny > 0 ? (
-                        <span className="t-micro ml-1 font-normal text-success">
-                          省 {fmtMoney(cacheSavedCny, currency, fxRate)}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
+              <SummaryStat
+                label="缓存命中"
+                value={fmtPct(cacheRate)}
+                suffix={
+                  cacheSavedCny > 0 ? (
+                    <span className="t-micro ml-1 font-normal text-success">
+                      省 {fmtMoney(cacheSavedCny, currency, fxRate)}
+                    </span>
+                  ) : null
                 }
-                content={
-                  <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
+                detail={
+                  <DetailList>
                     <dt className="text-muted-foreground">缓存命中率</dt>
                     <dd className="text-right font-medium text-foreground">{fmtPct(cacheRate)}</dd>
                     <dt className="text-muted-foreground">缓存节省</dt>
                     <dd className="text-right font-medium text-success">
                       {fmtMoney(cacheSavedCny, currency, fxRate)}
                     </dd>
-                    <dt className="text-muted-foreground">缓存读取</dt>
-                    <dd className="text-right text-foreground">
-                      {fmtTokensCompact(totals?.inputCacheRead ?? 0)}
-                    </dd>
-                    <dt className="text-muted-foreground">缓存写入</dt>
-                    <dd className="text-right text-foreground">
-                      {fmtTokensCompact(totals?.inputCacheCreation ?? 0)}
-                    </dd>
-                    <dt className="text-muted-foreground">新增输入</dt>
-                    <dd className="text-right text-foreground">
-                      {fmtTokensCompact(totals?.inputOther ?? 0)}
-                    </dd>
-                  </dl>
+                    <dt className="col-span-2 mt-1 border-t border-border/60 pt-1.5 text-muted-foreground">
+                      Token 构成
+                    </dt>
+                    <TokenPart label="缓存读取" value={totals?.inputCacheRead ?? 0} total={totalTokens} />
+                    <TokenPart
+                      label="缓存写入"
+                      value={totals?.inputCacheCreation ?? 0}
+                      total={totalTokens}
+                    />
+                    <TokenPart label="新增输入" value={totals?.inputOther ?? 0} total={totalTokens} />
+                    <TokenPart label="模型输出" value={totals?.output ?? 0} total={totalTokens} />
+                  </DetailList>
                 }
               />
-            </div>
-
-            <div className="tp-summary-stat">
-              <HoverCard
-                trigger={
-                  <div className="min-w-0 cursor-default">
-                    <div className="t-caption">单次均值</div>
-                    <div className="t-metric num mt-0.5 truncate text-foreground">
-                      {pace?.tokensPerRequest != null
-                        ? fmtTokensCompact(pace.tokensPerRequest)
-                        : "—"}
-                      <span className="t-micro ml-1 font-normal">/ 请求</span>
-                    </div>
-                  </div>
-                }
-                content={
-                  <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
+              <SummaryStat
+                label="单次均值"
+                value={pace?.tokensPerRequest != null ? fmtTokensCompact(pace.tokensPerRequest) : "—"}
+                suffix={<span className="t-micro ml-1 font-normal">/ 请求</span>}
+                detail={
+                  <DetailList>
                     <dt className="text-muted-foreground">平均 Token / 请求</dt>
                     <dd className="text-right font-medium text-foreground">
-                      {pace?.tokensPerRequest != null
-                        ? fmtTokensCompact(pace.tokensPerRequest)
-                        : "—"}
+                      {pace?.tokensPerRequest != null ? fmtTokensCompact(pace.tokensPerRequest) : "—"}
                     </dd>
                     <dt className="text-muted-foreground">总输出 Token</dt>
                     <dd className="text-right text-foreground">
@@ -284,75 +318,57 @@ export function UsageSummarySection({
                     <dd className="text-right text-foreground">
                       {totalTokens > 0 ? fmtPct((totals?.output ?? 0) / totalTokens) : "—"}
                     </dd>
-                  </dl>
+                  </DetailList>
                 }
               />
-            </div>
+            </dl>
           </div>
 
-          {totals ? <TokenShareBar totals={totals} variant="compact" /> : null}
-
           {rankedTools.length > 0 ? (
-            <div className="min-w-0 border-t border-border/50 pt-3">
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <span className="t-label text-[12px]">各工具贡献</span>
-                <span className="t-micro">点击筛选单个工具</span>
+            <div className="tp-tool-ledger">
+              <div className="tp-tool-row tp-tool-row-head" aria-hidden="true">
+                <span className="tp-tool-name">
+                  <span className="t-label">各工具贡献</span>
+                  <span className="t-micro ml-1.5 font-normal">点击筛选</span>
+                </span>
+                <span className="tp-tool-c" data-col="share">占比</span>
+                <span className="tp-tool-c" data-col="cost">费用</span>
+                <span className="tp-tool-c" data-col="req">请求</span>
+                <span className="tp-tool-c" data-col="cache">缓存命中</span>
+                <span className="tp-tool-tok">Token</span>
               </div>
-              <div className="-mx-2 grid grid-cols-[repeat(auto-fill,minmax(min(100%,215px),1fr))] gap-x-5 gap-y-1">
-                {rankedTools.map((row) => {
-                  const share = totalTokens > 0 ? row.totalTokens / totalTokens : 0;
-                  const active = toolsSel.length === 1 && toolsSel[0] === row.tool;
-                  const toolSessions = sessionByTool?.[row.tool] ?? 0;
-                  const caption = `${fmtPct(share)} · ${fmtMoney(row.costCny, currency, fxRate)} · ${fmtInt(row.requests)} 请求 · 缓存 ${fmtPct(computeCacheHitRate(row))}`;
-                  return (
-                    <button
-                      key={row.tool}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => onToggleTool(row.tool)}
-                      className={`min-w-0 rounded-lg px-2 py-1.5 text-left transition-colors ${
-                        active
-                          ? "bg-primary/[0.12] ring-1 ring-inset ring-primary/40"
-                          : "hover:bg-foreground/[0.045]"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <ProviderMark tool={row.tool} label={row.label} size={15} />
-                          <span className="truncate text-[12.5px] font-medium text-foreground">
-                            {row.label}
-                          </span>
-                          {toolSessions > 0 ? (
-                            <span className="num whitespace-nowrap text-[11px] text-muted-foreground">
-                              {fmtInt(toolSessions)} {sessionLabel}
-                            </span>
-                          ) : null}
-                        </div>
-                        <span className="num whitespace-nowrap text-[12.5px] font-semibold text-foreground">
-                          {fmtTokensCompact(row.totalTokens)}
-                        </span>
-                      </div>
-                      <div className="tp-well-sub my-1.5 h-[3px] w-full overflow-hidden rounded-full">
-                        <div
-                          className="h-full rounded-full transition-[width] duration-300"
-                          style={{
-                            width: `${share * 100}%`,
-                            minWidth: share > 0 ? "3px" : undefined,
-                            backgroundColor: toolColor(row.tool),
-                          }}
-                        />
-                      </div>
-                      <div className="t-micro num truncate" title={caption}>
-                        {caption}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+              <ul className="flex flex-col" aria-label="各工具贡献，点击筛选单个工具">
+                {visibleTools.map((row) => (
+                  <li key={row.tool}>
+                    <ToolLedgerRow
+                      row={row}
+                      share={totalTokens > 0 ? row.totalTokens / totalTokens : 0}
+                      active={toolsSel.length === 1 && toolsSel[0] === row.tool}
+                      sessions={sessionByTool?.[row.tool] ?? 0}
+                      sessionLabel={sessionLabel}
+                      currency={currency}
+                      fxRate={fxRate}
+                      onToggle={onToggleTool}
+                    />
+                  </li>
+                ))}
+              </ul>
+              {hiddenToolCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllTools((v) => !v)}
+                  aria-expanded={showAllTools}
+                  className="num mt-1 rounded-md px-2 py-1 text-[11px] font-medium text-accent-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                >
+                  {showAllTools ? "收起" : `显示其余 ${hiddenToolCount} 个工具`}
+                </button>
+              ) : null}
             </div>
           ) : !loading ? (
-            <div className="py-4 text-center text-xs text-muted-foreground">
-              所选范围内暂无工具用量记录
+            <div className="tp-tool-ledger">
+              <p className="py-3 text-center text-xs text-muted-foreground">
+                所选范围内暂无工具用量记录
+              </p>
             </div>
           ) : null}
         </div>
@@ -360,14 +376,89 @@ export function UsageSummarySection({
         <div id="usage-heatmap" className="tp-usage-heatmap scroll-mt-16">
           <ActivityHeatmap
             daily={heatmapData?.daily ?? []}
-            days={90}
+            days={HEATMAP_DAYS}
             currency={currency}
             fxRate={fxRate}
             selectedDate={selectedDay}
             onSelectDate={onSelectDay}
+            highlight={highlight}
           />
         </div>
       </div>
     </section>
+  );
+}
+
+function TokenPart({ label, value, total }: { label: string; value: number; total: number }) {
+  return (
+    <>
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="text-right text-foreground">
+        {fmtTokensCompact(value)}
+        <span className="ml-1.5 inline-block w-11 text-muted-foreground">
+          {total > 0 ? fmtPct(value / total) : "—"}
+        </span>
+      </dd>
+    </>
+  );
+}
+
+function ToolLedgerRow({
+  row,
+  share,
+  active,
+  sessions,
+  sessionLabel,
+  currency,
+  fxRate,
+  onToggle,
+}: {
+  row: ToolRow;
+  share: number;
+  active: boolean;
+  sessions: number;
+  sessionLabel: string;
+  currency: Currency;
+  fxRate: number;
+  onToggle: (toolId: string) => void;
+}) {
+  const cost = fmtMoney(row.costCny, currency, fxRate);
+  const cache = fmtPct(computeCacheHitRate(row));
+  const caption = `${fmtPct(share)} · ${cost} · ${fmtInt(row.requests)} 请求 · 缓存 ${cache}`;
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      data-active={active || undefined}
+      onClick={() => onToggle(row.tool)}
+      title={active ? "再次点击取消筛选" : `仅看 ${row.label}`}
+      className="tp-tool-row tp-tool-row-btn num"
+    >
+      <span className="tp-tool-name">
+        <ProviderMark tool={row.tool} label={row.label} size={15} />
+        <span className="truncate text-[12.5px] font-medium text-foreground">{row.label}</span>
+        {sessions > 0 ? (
+          <span className="whitespace-nowrap text-[11px] text-muted-foreground">
+            {fmtInt(sessions)} {sessionLabel}
+          </span>
+        ) : null}
+      </span>
+      <span className="tp-tool-bar tp-well-sub" aria-hidden="true">
+        <span
+          className="block h-full rounded-full transition-[width] duration-300"
+          style={{
+            width: `${share * 100}%`,
+            minWidth: share > 0 ? "3px" : undefined,
+            backgroundColor: toolColor(row.tool),
+          }}
+        />
+      </span>
+      <span className="tp-tool-c" data-col="share">{fmtPct(share)}</span>
+      <span className="tp-tool-c" data-col="cost">{cost}</span>
+      <span className="tp-tool-c" data-col="req">{fmtInt(row.requests)}</span>
+      <span className="tp-tool-c" data-col="cache">{cache}</span>
+      <span className="tp-tool-tok">{fmtTokensCompact(row.totalTokens)}</span>
+      <span className="tp-tool-cap t-micro truncate">{caption}</span>
+    </button>
   );
 }

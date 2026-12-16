@@ -17,11 +17,11 @@
 - 浮层弹窗与下拉 → `--shadow-panel` / `.tp-panel-card`
 - `ProviderMark`、用量页排行与趋势图 → `TOOL_COLORS` / `toolColor()`
 - `ModelMark`（请求日志、模型表与弹窗）→ `--model-*` 成对语义变量 + `resolveModelFamily()` 内联矢量 SVG（与工具色 `--tool-*` 解耦；Gemini 使用四色径向渐变星，Kimi 使用前景深色 `K` + 品牌蓝右上圆点双色矢标）
-- `ActivityHeatmap` → `heat-past-0..4`（历史日灰阶）、`heat-focus-1..4` 与 `heat-focus-ring`（焦点日暖色高亮）
+- `ActivityHeatmap` → `heat-past-0..4`（区间外灰阶）、`heat-focus-0..4`（当前时间范围 / 选中日暖色阶，`0` 为区间内无用量）与 `heat-focus-ring`（锚点日 1px 细描边）
 - 额度账号卡 → `--glow-a` 配合 `toolColor()` 实现左上角微光与 `24×24px` 工具色图标底座；设备徽标使用 `--chip-device / --chip-device-fg / --chip-device-ring`（`.tp-device-chip`）
 - `QuotaConsumptionSection` → `QuotaConsumptionBar`（普通 `--primary`，超 100% 溢出段渐变 `--warning`，无采样 `2px` 虚线轨）
 - `TrendAreaChart`（柱状 / 曲线）→ `seriesColor()`、`--chart-ghost`、`--chart-weekend`、`--chart-hover`
-- 用量概况「Token 构成」`4px` 微条 → `TOKEN_TYPE_COLORS`
+- 用量概况「各工具贡献」台账 `4px` 占比条 → `toolColor()`；Token 构成仅在「缓存命中」`HoverCard` 中以数值列出
 - 用量模型趋势 → `CHART_FALLBACK_COLORS` 序色
 
 ## 2. 主题语义色与表面层次（CSS 变量）
@@ -45,15 +45,15 @@
 | 分段轨道 | `--segment-track` | `220 16% 93.5%` | `220 20% 6% / 0.72` |
 | 分段滑块 | `--segment-thumb` | `0 0% 100%` | `222 14% 18%` |
 | 主色与焦点环 | `--primary` / `--ring` | `222 77% 56%` | `222 91% 63%` |
-| 热力图历史日灰阶 | `--heat-past-0..4` | `220 16% 93%` → `220 8% 45%` | `220 11% 17%` → `220 6% 58%` |
-| 热力图焦点日暖色阶 | `--heat-focus-1..4` | `24 92% 87%` → `17 86% 52%` | `24 55% 32%` → `18 94% 60%` |
-| 热力图焦点轮廓环 | `--heat-focus-ring` | `220 14% 12%` | `215 13% 95%` |
+| 热力图区间外灰阶 | `--heat-past-0..4` | `220 8% 94%` → `220 3% 57%` | `220 7% 16.5%` → `220 3% 54%` |
+| 热力图区间内暖色阶 | `--heat-focus-0..4` | `25 70% 95%` → `18 84% 56%` | `22 30% 17.5%` → `20 90% 61%` |
+| 热力图锚点日描边 | `--heat-focus-ring` | `18 30% 24% / 0.7` | `30 25% 92% / 0.85` |
 | 额度卡工具色微光强度 | `--glow-a` | `7%` | `11%` |
 | 设备微标表面 / 文字 / 描边 | `--chip-device*` | `220 14% 94%` / `220 12% 38%` / `220 14% 85%` | `220 14% 18%` / `215 14% 72%` / `220 14% 26%` |
 
 筛选菜单展开或筛选条件生效时，触发器使用 `--primary` 描边。分段控件保留凹槽轨道。表格吸顶表头使用不透明的 `--table-head`。
 
-菜单、HoverCard、Modal 和 Tooltip 使用 `--shadow-panel`，页面常规区块禁用重阴影。表头固定列沿用表头色，正文固定列沿用一级表面色。减少动态效果时，新请求以静态竖条与浅底提示。图表辅助色使用 `--chart-ghost`、`--chart-weekend`、`--chart-hover`；90 天活动热力图使用 `--heat-past-0..4`（历史灰阶）与 `--heat-focus-1..4` / `--heat-focus-ring`（焦点日暖色高亮）；额度账号卡左上角通过 `color-mix()` 与 `--glow-a` 叠加极淡的工具色微光，并在图标底座以 `15%` 浅底 + `24%` 内描边增强工具辨识度（仍在单一 L1 表面内）。
+菜单、HoverCard、Modal 和 Tooltip 使用 `--shadow-panel`，页面常规区块禁用重阴影。表头固定列沿用表头色，正文固定列沿用一级表面色。减少动态效果时，新请求以静态竖条与浅底提示。图表辅助色使用 `--chart-ghost`、`--chart-weekend`、`--chart-hover`；90 天活动热力图使用 `--heat-past-0..4`（区间外近中性灰阶）与 `--heat-focus-0..4` / `--heat-focus-ring`（当前时间范围或选中日的暖橙色阶与锚点日 1px 描边）；额度账号卡左上角通过 `color-mix()` 与 `--glow-a` 叠加极淡的工具色微光，并在图标底座以 `15%` 浅底 + `24%` 内描边增强工具辨识度（仍在单一 L1 表面内）。
 
 ## 3. 工具与模型语义品牌色
 

@@ -578,7 +578,11 @@ export function ExtensionsPage({
                 ...sk,
                 device: dev.id,
                 deviceLabel: dev.label,
-                readOnly: dev.source !== "local" || dev.readOnly || sk.readOnly,
+                readOnly:
+                  dev.source !== "local" ||
+                  dev.readOnly ||
+                  sk.readOnly ||
+                  sk.scope === "project",
               });
             }
           }
@@ -890,7 +894,7 @@ export function ExtensionsPage({
             description: sk.description ?? null,
             device: devId,
             deviceLabel: devLabel,
-            isLocal: false,
+            isLocal,
             sample: sk,
             byTool: {},
           };

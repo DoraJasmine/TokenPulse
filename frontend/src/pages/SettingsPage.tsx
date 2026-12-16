@@ -39,6 +39,13 @@ import type { SettingsSection } from "../lib/routing";
 import { SyncSettingsPanel } from "../components/SyncSettingsPanel";
 import { KimiAndBridgePanel } from "../components/KimiAndBridgePanel";
 import { AboutPanel } from "../components/AboutPanel";
+import { SettingRow } from "../components/SettingRow";
+import {
+  SettingsCard,
+  SettingsNav,
+  SettingsSectionHeader,
+  type SettingsNavItem,
+} from "../components/settings/SettingsLayout";
 
 interface SettingsPageProps {
   devices: DeviceOptionMeta[];
@@ -611,268 +618,281 @@ export function SettingsPage({
     );
   }
 
+  const navItems: SettingsNavItem[] = SECTION_NAV.map(({ id, label, icon }) => ({
+    id,
+    label,
+    icon,
+    badge:
+      id === "sync" && outdatedRemoteCount > 0 ? (
+        <span className="num rounded bg-warning/15 px-1.5 py-px text-[10px] font-medium text-warning">
+          {outdatedRemoteCount}
+        </span>
+      ) : undefined,
+  }));
+
+  const pricingSaveButton = (
+    <Button
+      variant="primary"
+      size="lg"
+      disabled={saving || locked}
+      onClick={() => void handleSavePricing()}
+    >
+      <IconCheck size={13} />
+      <span>{saving ? "保存中…" : "保存定价"}</span>
+    </Button>
+  );
+
+  const tableHeadCls =
+    "border-b border-border/60 bg-[hsl(var(--table-head))] text-left text-[11px] text-muted-foreground";
+
   return (
-    <div className="flex flex-col gap-4 pb-8">
-      {/* Navigation for the collapsed sidebar and topbar layouts. */}
-      {!hideSideNav ? (
-        <nav aria-label="设置分区" className="mx-auto w-full max-w-[1120px]">
-          <SegmentedTabs<SettingsSection>
+    <div className="tp-settings pb-10">
+      <div className="tp-settings-frame" data-nav={!hideSideNav || undefined}>
+        {/* In-page navigation only when the app shell does not already list the sections. */}
+        {!hideSideNav ? (
+          <SettingsNav
+            items={navItems}
             value={section}
             onChange={(next) => {
               setSection(next);
               setSaveFeedback(null);
             }}
-            options={SECTION_NAV.map(({ id, label, icon: Icon }) => ({
-              value: id,
-              label: (
-                <>
-                  <Icon size={13} className="shrink-0" />
-                  {label}
-                  {id === "sync" && outdatedRemoteCount > 0 ? (
-                    <span className="num rounded bg-warning/15 px-1.5 py-0.5 text-[10px] text-warning">
-                      {outdatedRemoteCount} 待更新
-                    </span>
-                  ) : null}
-                </>
-              ),
-            }))}
           />
-        </nav>
-      ) : null}
-
-      {/* Main Content Column */}
-      <div className="min-w-0 mx-auto w-full max-w-[1120px] space-y-4">
-        {settings?.readOnly ? (
-          <div className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-xs text-warning">
-            当前连接处于只读模式（旧版兼容账本或只读实例），所有写入与配置修改均已禁用。
-          </div>
         ) : null}
 
-        {saveFeedback ? (
-          <div
-            role={saveFeedback.kind === "ok" ? "status" : "alert"}
-            className={`sticky top-14 z-20 flex items-center justify-between gap-2 rounded-lg px-4 py-2.5 text-xs shadow-sm backdrop-blur-sm [.shell-sidebar_&]:top-0 ${
-              saveFeedback.kind === "ok"
-                ? "border border-success/40 bg-success/15 text-success"
-                : "border border-destructive/40 bg-destructive/15 text-destructive"
-            }`}
-          >
-            <span className="num">{saveFeedback.text}</span>
-            <button
-              type="button"
-              aria-label="关闭提示"
-              onClick={() => setSaveFeedback(null)}
-              className="shrink-0 opacity-75 hover:opacity-100"
-            >
-              <IconClose size={12} />
-            </button>
-          </div>
-        ) : null}
-
-        {/* Section 1: General & Appearance */}
-        {section === "general" ? (
-          <div className="space-y-4">
-            <div>
-              <h1 className="text-lg font-semibold tracking-tight text-foreground">通用与外观</h1>
-              <p className="mt-1 text-sm text-muted-foreground">
-                配置客户端布局形态、后台巡检频率与本地数据目录，所有设置即时生效
-              </p>
+        <div className="tp-settings-content">
+          {settings?.readOnly ? (
+            <div className="rounded-lg bg-warning/10 px-4 py-2.5 text-xs text-warning">
+              当前连接处于只读模式（旧版兼容账本或只读实例），所有写入与配置修改均已禁用。
             </div>
+          ) : null}
 
-            <section className="tp-well divide-y divide-border/50">
+          {saveFeedback ? (
+            <div
+              role={saveFeedback.kind === "ok" ? "status" : "alert"}
+              className="sticky top-14 z-20 flex items-center justify-between gap-3 rounded-lg bg-popover px-3.5 py-2.5 text-xs shadow-panel [.shell-sidebar_&]:top-2"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    saveFeedback.kind === "ok" ? "bg-success" : "bg-destructive"
+                  }`}
+                />
+                <span
+                  className={`num ${saveFeedback.kind === "ok" ? "text-foreground" : "text-destructive"}`}
+                >
+                  {saveFeedback.text}
+                </span>
+              </span>
+              <button
+                type="button"
+                aria-label="关闭提示"
+                onClick={() => setSaveFeedback(null)}
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+              >
+                <IconClose size={12} />
+              </button>
+            </div>
+          ) : null}
+
+          {/* Section 1: General & Appearance */}
+          {section === "general" ? (
+            <>
+              <SettingsSectionHeader
+                title="通用与外观"
+                description="客户端布局、后台巡检频率与本地数据位置。修改后即时生效。"
+              />
+
               {onLayoutPreferenceChange ? (
-                <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="space-y-1">
-                    <div className="text-sm font-medium text-foreground">界面布局模式</div>
-                    <p className="text-xs text-muted-foreground">
-                      桌面客户端默认使用左侧分组侧边栏与自定义标题栏，浏览器默认使用顶栏导航
-                    </p>
-                  </div>
-                  <div className="shrink-0">
-                    <SegmentedTabs<LayoutPreference>
-                      ariaLabel="界面布局模式"
-                      value={layoutPreference}
-                      onChange={onLayoutPreferenceChange}
-                      options={[
-                        { value: "auto", label: "自动适配" },
-                        { value: "sidebar", label: "桌面侧边栏" },
-                        { value: "topbar", label: "Web 顶栏" },
-                      ]}
-                    />
-                  </div>
-                </div>
+                <SettingsCard title="外观">
+                  <SettingRow
+                    title="界面布局"
+                    description="桌面客户端默认使用左侧分组侧边栏，浏览器默认使用顶栏导航。"
+                    control={
+                      <SegmentedTabs<LayoutPreference>
+                        ariaLabel="界面布局"
+                        value={layoutPreference}
+                        onChange={onLayoutPreferenceChange}
+                        options={[
+                          { value: "auto", label: "自动适配" },
+                          { value: "sidebar", label: "桌面侧边栏" },
+                          { value: "topbar", label: "Web 顶栏" },
+                        ]}
+                      />
+                    }
+                  />
+                </SettingsCard>
               ) : null}
 
-              <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="space-y-1">
-                  <label className="text-sm font-medium text-foreground" htmlFor="dm-scan-interval">
-                    兜底全量巡检间隔（秒）
-                  </label>
-                  <p className="text-xs text-muted-foreground">
-                    日常依赖文件系统监听实时增量采集；此间隔仅作周期性兜底校验（15 ~ 3600 秒）
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <Input
-                    inputSize="lg"
-                    {...fieldProps("dm-scan-interval")}
-                    type="number"
-                    step="15"
-                    min="15"
-                    max="3600"
-                    value={scanIntervalInput}
-                    disabled={locked}
-                    onChange={(e) => setScanIntervalInput(e.target.value)}
-                    className="w-24"
+              <SettingsCard title="数据采集">
+                <div className="divide-y divide-border/50">
+                  <SettingRow
+                    title="兜底全量巡检间隔"
+                    htmlFor="dm-scan-interval"
+                    description="日常依靠文件监听实时增量采集；此间隔只用于周期性兜底校验，范围 15–3600 秒。"
+                    control={
+                      <>
+                        <div className="relative">
+                          <Input
+                            inputSize="lg"
+                            {...fieldProps("dm-scan-interval")}
+                            type="number"
+                            inputMode="numeric"
+                            step="15"
+                            min="15"
+                            max="3600"
+                            value={scanIntervalInput}
+                            disabled={locked}
+                            onChange={(e) => setScanIntervalInput(e.target.value)}
+                            className="w-28 pr-8"
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-muted-foreground"
+                          >
+                            秒
+                          </span>
+                        </div>
+                        <Button
+                          variant="primary"
+                          size="lg"
+                          disabled={saving || locked}
+                          onClick={() => void handleSaveGeneral()}
+                        >
+                          <span>{saving ? "保存中…" : "保存"}</span>
+                        </Button>
+                      </>
+                    }
                   />
-                  <Button variant="primary" size="lg"
-                    type="button"
-                    disabled={saving || locked}
-                    onClick={() => void handleSaveGeneral()}
-                  >
-                    <IconCheck size={13} />
-                    <span>{saving ? "保存中…" : "保存"}</span>
-                  </Button>
+                  <SettingRow
+                    title="本地数据目录"
+                    description={
+                      <>
+                        <span className="block">SQLite 账本与本地配置的存放位置。</span>
+                        <span className="mt-0.5 block break-all font-mono text-[11px] text-foreground/80">
+                          {settings?.dataDir || "—"}
+                        </span>
+                      </>
+                    }
+                    control={
+                      settings?.dataDir ? (
+                        <>
+                          <span aria-live="polite" className="text-[11px] text-muted-foreground">
+                            {copyFeedback}
+                          </span>
+                          <Button
+                            variant="surface"
+                            size="lg"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(settings.dataDir);
+                                setCopyFeedback("已复制");
+                              } catch {
+                                setCopyFeedback("复制失败，请手动复制路径");
+                              }
+                              window.setTimeout(() => setCopyFeedback(""), 2500);
+                            }}
+                          >
+                            复制路径
+                          </Button>
+                        </>
+                      ) : null
+                    }
+                  />
                 </div>
-              </div>
+              </SettingsCard>
+            </>
+          ) : null}
 
-              <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0 space-y-1">
-                  <div className="text-sm font-medium text-foreground">本地数据目录</div>
-                  <p className="break-all font-mono text-xs text-muted-foreground">
-                    {settings?.dataDir || "—"}
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  {settings?.dataDir ? (
-                  <>
-                    <span aria-live="polite" className="text-xs text-muted-foreground">{copyFeedback}</span>
-                    <Button
-                      onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(settings.dataDir);
-                          setCopyFeedback("已复制路径");
-                        } catch {
-                          setCopyFeedback("复制失败，请手动复制路径");
-                        }
-                        window.setTimeout(() => setCopyFeedback(""), 2500);
-                      }}
-                    >
-                      复制路径
-                    </Button>
-                  </>
-                  ) : null}
-                  <span className="rounded-md bg-secondary px-2.5 py-1 text-[11px] text-muted-foreground">
-                    SQLite 账本与本地配置
-                  </span>
-                </div>
-              </div>
-            </section>
-          </div>
-        ) : null}
+          {/* Section 2: Pricing */}
+          {section === "prices" ? (
+            <>
+              <SettingsSectionHeader
+                title="模型定价与汇率"
+                description="费用在查询时按账本实时重算；修改汇率或单价后立即生效。单价单位为每百万 Token。"
+                actions={pricingSaveButton}
+              />
 
-        {/* Section 2: Pricing (dedicated roomy view matching legacy PricesPage) */}
-        {section === "prices" ? (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h1 className="text-lg font-semibold tracking-tight text-foreground">模型定价与汇率</h1>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  费用在查询时实时按账本重算，修改汇率或自定义单价后立即生效（单位：每百万 Token）
-                </p>
-              </div>
-              <Button variant="primary" size="lg"
-                type="button"
-                disabled={saving || locked}
-                onClick={() => void handleSavePricing()}
-              >
-                <IconCheck size={14} />
-                <span>{saving ? "保存中…" : "保存定价"}</span>
-              </Button>
-            </div>
-
-            <section className="tp-well p-4 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-4">
-                <div>
-                  <label className="text-sm font-medium text-foreground" htmlFor="dm-fx-rate">
-                    参考汇率（1 USD = CNY）
-                  </label>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    用于将美元计价模型的费用换算为人民币展示
-                  </p>
-                </div>
-                <Input
-                  inputSize="lg"
-                  {...fieldProps("dm-fx-rate")}
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  value={fxRateInput}
-                  disabled={locked}
-                  onChange={(e) => setFxRateInput(e.target.value)}
-                  className="w-28 text-sm"
+              <SettingsCard title="汇率">
+                <SettingRow
+                  title="参考汇率"
+                  htmlFor="dm-fx-rate"
+                  description="把美元计价模型的费用换算为人民币展示（1 USD = ? CNY）。"
+                  control={
+                    <Input
+                      inputSize="lg"
+                      {...fieldProps("dm-fx-rate")}
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      min="0.01"
+                      value={fxRateInput}
+                      disabled={locked}
+                      onChange={(e) => setFxRateInput(e.target.value)}
+                      className="w-28 text-right"
+                    />
+                  }
                 />
-              </div>
+              </SettingsCard>
 
-              <div>
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm font-medium text-foreground">
-                      自定义价格覆盖（<span className="num">{rows.length}</span> 条）
-                    </h2>
-                    <p className="text-xs text-muted-foreground">
-                      高于内置价目表优先级，支持精确模型 ID 或规则前缀
-                    </p>
-                  </div>
-                  <Button
-                    variant="surface"
-                    disabled={locked}
-                    onClick={addEmptyRow}
-                  >
+              <SettingsCard
+                title={
+                  <>
+                    自定义价格覆盖
+                    <span className="num ml-1.5 font-normal text-muted-foreground">{rows.length}</span>
+                  </>
+                }
+                description="优先级高于内置价目表，支持精确模型 ID 或规则前缀。"
+                actions={
+                  <Button variant="surface" disabled={locked} onClick={addEmptyRow}>
                     <IconPlus size={13} />
                     <span>新增一行</span>
                   </Button>
-                </div>
-
+                }
+                flush={rows.length > 0}
+              >
                 {rows.length === 0 ? (
-                  <div className="py-8 text-center text-xs text-muted-foreground">
-                    当前全部使用内置参考价目表；可点击右上角「新增一行」或从下方一键覆盖 / 导入。
-                  </div>
+                  <p className="py-6 text-center text-xs text-muted-foreground">
+                    当前全部使用内置参考价。可点击「新增一行」，或从下方目录一键覆盖 / 导入。
+                  </p>
                 ) : (
                   <div className="overflow-x-auto has-[[aria-expanded=true]]:pb-20">
                     <table className="w-full border-collapse text-xs">
-                      <thead className="border-b border-border/70 bg-[hsl(var(--table-head))]">
-                        <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
-                          <th className="py-2 pl-3 pr-2 font-medium">模型名 / 规则 ID</th>
-                          <th className="w-20 py-2 px-1.5 font-medium">币种</th>
-                          <th className="w-20 py-2 px-1.5 text-right font-medium">输入 /M</th>
-                          <th className="w-20 py-2 px-1.5 text-right font-medium">输出 /M</th>
-                          <th className="w-20 py-2 px-1.5 text-right font-medium">缓存读 /M</th>
-                          <th className="w-20 py-2 px-1.5 text-right font-medium">缓存写 /M</th>
-                          <th className="w-20 py-2 px-1.5 text-right font-medium">长缓存 /M</th>
-                          <th className="w-10 py-2 pl-1.5 pr-2 text-right font-medium" />
+                      <thead className={tableHeadCls}>
+                        <tr>
+                          <th className="py-2 pl-4 pr-2 font-medium">模型名 / 规则 ID</th>
+                          <th className="w-20 px-1.5 py-2 font-medium">币种</th>
+                          <th className="w-20 px-1.5 py-2 text-right font-medium">输入 /M</th>
+                          <th className="w-20 px-1.5 py-2 text-right font-medium">输出 /M</th>
+                          <th className="w-20 px-1.5 py-2 text-right font-medium">缓存读 /M</th>
+                          <th className="w-20 px-1.5 py-2 text-right font-medium">缓存写 /M</th>
+                          <th className="w-20 px-1.5 py-2 text-right font-medium">长缓存 /M</th>
+                          <th className="w-10 py-2 pl-1.5 pr-3">
+                            <span className="sr-only">操作</span>
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border/50">
                         {rows.map((row, idx) => (
                           <tr key={row.rowId}>
-                            <td className="py-1.5 pl-3 pr-2">
+                            <td className="py-1.5 pl-4 pr-2">
                               <Input
                                 inputSize="md"
                                 mono
                                 type="text"
                                 disabled={locked}
-                              {...fieldProps(`${row.rowId}-model`)}
-                              aria-label={`自定义价格第 ${idx + 1} 行 模型名 / 规则 ID`}
-                              spellCheck={false}
-                              autoComplete="off"
+                                {...fieldProps(`${row.rowId}-model`)}
+                                aria-label={`自定义价格第 ${idx + 1} 行 模型名 / 规则 ID`}
+                                spellCheck={false}
+                                autoComplete="off"
                                 value={row.model}
-                                placeholder="如 claude-sonnet-4-5"
+                                placeholder="如 claude-sonnet-4-5…"
                                 onChange={(e) => updateRow(idx, { model: e.target.value })}
                                 className="w-full"
                               />
                             </td>
-                            <td className="py-1.5 px-1.5">
+                            <td className="px-1.5 py-1.5">
                               <SingleSelect
                                 ariaLabel={`自定义价格第 ${idx + 1} 行 币种`}
                                 disabled={locked}
@@ -889,16 +909,17 @@ export function SettingsPage({
                                 ]}
                               />
                             </td>
-                          {rateFields.map((field) => (
-                              <td key={field} className="py-1.5 px-1.5">
+                            {rateFields.map((field) => (
+                              <td key={field} className="px-1.5 py-1.5">
                                 <Input
                                   inputSize="md"
                                   type="number"
+                                  inputMode="decimal"
                                   step="0.01"
                                   min="0"
                                   disabled={locked}
-                                {...fieldProps(`${row.rowId}-${field}`)}
-                                aria-label={`自定义价格第 ${idx + 1} 行 ${rateLabels[field]} /M`}
+                                  {...fieldProps(`${row.rowId}-${field}`)}
+                                  aria-label={`自定义价格第 ${idx + 1} 行 ${rateLabels[field]} /M`}
                                   value={row[field]}
                                   placeholder="—"
                                   onChange={(e) => updateRow(idx, { [field]: e.target.value })}
@@ -906,13 +927,13 @@ export function SettingsPage({
                                 />
                               </td>
                             ))}
-                            <td className="py-1.5 pl-1.5 pr-2 text-right">
+                            <td className="py-1.5 pl-1.5 pr-3 text-right">
                               <button
                                 type="button"
-                                aria-label="删除此行"
+                                aria-label={`删除第 ${idx + 1} 行`}
                                 disabled={locked}
                                 onClick={() => removeRow(idx)}
-                                className="rounded p-1.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive disabled:opacity-40"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-40"
                               >
                                 <IconTrash size={13} />
                               </button>
@@ -923,636 +944,629 @@ export function SettingsPage({
                     </table>
                   </div>
                 )}
-              </div>
-            </section>
+              </SettingsCard>
 
-            {/* Model Display Aliases */}
-            <section className="tp-well space-y-4 p-4">
-              <div>
-                <h2 className="text-sm font-medium text-foreground">
-                  模型显示别名（<span className="num">{Object.keys(modelAliases).length}</span> 条）
-                </h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  将冗长或内部模型 ID 映射为更易读的展示名称；编辑后点击上方「保存定价」统一落盘
-                </p>
-              </div>
-              <div className="grid gap-2.5 sm:grid-cols-[1.3fr_1fr_auto]">
-                <Input
-                  inputSize="lg"
-                  mono
-                  type="text"
-                  aria-label="原始模型 ID"
-spellCheck={false}
-autoComplete="off"
-                  disabled={locked}
-                  value={newAliasKey}
-                  onChange={(e) => setNewAliasKey(e.target.value)}
-                  placeholder="原始模型 ID（如 claude-sonnet-4-5-20250929）"
-                />
-                <Input
-                  inputSize="lg"
-                  type="text"
-                  aria-label="模型显示名称"
-spellCheck={false}
-autoComplete="off"
-                  disabled={locked}
-                  value={newAliasTarget}
-                  onChange={(e) => setNewAliasTarget(e.target.value)}
-                  placeholder="显示名称（如 Sonnet 4.5）"
-                />
-                <Button
-                  variant="surface"
-                  disabled={locked || !newAliasKey.trim() || !newAliasTarget.trim()}
-                  onClick={addModelAliasDraft}
-                  size="lg"
-                >
-                  添加别名
-                </Button>
-              </div>
-              {Object.keys(modelAliases).length > 0 ? (
-                <ul className="divide-y divide-border/50 border-t border-border/60">
-                  {Object.entries(modelAliases).map(([modelKey, display]) => (
-                    <li
-                      key={modelKey}
-                      className="flex items-center justify-between gap-3 py-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <span className="font-medium text-foreground">{display}</span>
-                        <span className="ml-2 break-all font-mono text-[11px] text-muted-foreground">
-                          {modelKey}
-                        </span>
-                      </div>
-                      {!settings?.readOnly ? (
-                        <button
-                          type="button"
-                          aria-label={`移除模型别名 ${modelKey}`}
-                          onClick={() => removeModelAliasDraft(modelKey)}
-                          className="rounded p-1 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
-                        >
-                          <IconTrash size={13} />
-                        </button>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </section>
-
-            {/* models.dev Price Catalog */}
-            <section className="tp-well p-4">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-medium text-foreground">models.dev 价格目录检索</h2>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    从本地缓存的 models.dev 目录检索美元参考价，一键导入自定义价格表
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
+              <SettingsCard
+                title={
+                  <>
+                    模型显示别名
+                    <span className="num ml-1.5 font-normal text-muted-foreground">
+                      {Object.keys(modelAliases).length}
+                    </span>
+                  </>
+                }
+                description="把冗长或内部模型 ID 映射为易读的展示名；与定价一起通过「保存定价」落盘。"
+              >
+                <div className="grid gap-2 py-3 sm:grid-cols-[1.3fr_1fr_auto]">
                   <Input
-                    inputSize="md"
-                    leadingIcon={<IconSearch size={13} />}
-                    wrapperClassName="w-56"
+                    inputSize="lg"
+                    mono
                     type="text"
-                    value={modelsDevQuery}
-                    onChange={(e) => setModelsDevQuery(e.target.value)}
-                    aria-label="搜索模型或提供商"
-spellCheck={false}
-autoComplete="off"
-placeholder="搜索模型或提供商…"
+                    aria-label="原始模型 ID"
+                    spellCheck={false}
+                    autoComplete="off"
+                    disabled={locked}
+                    value={newAliasKey}
+                    onChange={(e) => setNewAliasKey(e.target.value)}
+                    placeholder="原始模型 ID，如 claude-sonnet-4-5-20250929…"
+                  />
+                  <Input
+                    inputSize="lg"
+                    type="text"
+                    aria-label="模型显示名称"
+                    spellCheck={false}
+                    autoComplete="off"
+                    disabled={locked}
+                    value={newAliasTarget}
+                    onChange={(e) => setNewAliasTarget(e.target.value)}
+                    placeholder="显示名称，如 Sonnet 4.5…"
                   />
                   <Button
                     variant="surface"
-                    disabled={locked}
-                    onClick={async () => {
-                      try {
-                        await fetchJson("/api/kimi-config/catalog/refresh", { method: "POST" });
-                        setModelsDevNonce((n) => n + 1);
-                        setSaveFeedback({ kind: "ok", text: "已刷新 models.dev 模型价格目录" });
-                      } catch (err: unknown) {
-                        setSaveFeedback({
-                          kind: "err",
-                          text: `刷新目录失败：${err instanceof Error ? err.message : "网络不可达"}`,
-                        });
-                      }
-                    }}
+                    size="lg"
+                    disabled={locked || !newAliasKey.trim() || !newAliasTarget.trim()}
+                    onClick={addModelAliasDraft}
                   >
-                    刷新目录
+                    <IconPlus size={13} />
+                    <span>添加别名</span>
                   </Button>
                 </div>
-              </div>
-              {modelsDevPrices.length === 0 ? (
-                <div className="py-4 text-center text-xs text-muted-foreground">
-                  暂无匹配条目，可点击右上角「刷新目录」同步最新 models.dev 价目
-                </div>
-              ) : (
-                <div className="max-h-56 overflow-auto">
+                {Object.keys(modelAliases).length > 0 ? (
+                  <ul className="divide-y divide-border/50 border-t border-border/50">
+                    {Object.entries(modelAliases).map(([modelKey, display]) => (
+                      <AliasRow
+                        key={modelKey}
+                        primary={display}
+                        secondary={modelKey}
+                        removeLabel={`移除模型别名 ${modelKey}`}
+                        onRemove={settings?.readOnly ? undefined : () => removeModelAliasDraft(modelKey)}
+                      />
+                    ))}
+                  </ul>
+                ) : null}
+              </SettingsCard>
+
+              <SettingsCard
+                title="models.dev 价格目录"
+                description="检索本地缓存的 models.dev 美元参考价，一键导入到自定义价格。"
+                actions={
+                  <>
+                    <Input
+                      inputSize="md"
+                      leadingIcon={<IconSearch size={13} />}
+                      wrapperClassName="w-52"
+                      type="search"
+                      value={modelsDevQuery}
+                      onChange={(e) => setModelsDevQuery(e.target.value)}
+                      aria-label="搜索模型或提供商"
+                      spellCheck={false}
+                      autoComplete="off"
+                      placeholder="搜索模型或提供商…"
+                    />
+                    <Button
+                      variant="surface"
+                      disabled={locked}
+                      onClick={async () => {
+                        try {
+                          await fetchJson("/api/kimi-config/catalog/refresh", { method: "POST" });
+                          setModelsDevNonce((n) => n + 1);
+                          setSaveFeedback({ kind: "ok", text: "已刷新 models.dev 模型价格目录" });
+                        } catch (err: unknown) {
+                          setSaveFeedback({
+                            kind: "err",
+                            text: `刷新目录失败：${err instanceof Error ? err.message : "网络不可达"}`,
+                          });
+                        }
+                      }}
+                    >
+                      <IconRefresh size={13} />
+                      <span>刷新目录</span>
+                    </Button>
+                  </>
+                }
+                flush={modelsDevPrices.length > 0}
+              >
+                {modelsDevPrices.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-muted-foreground">
+                    暂无匹配条目。点击「刷新目录」同步最新 models.dev 价目。
+                  </p>
+                ) : (
+                  <div className="max-h-60 overflow-auto overscroll-contain">
+                    <table className="w-full border-collapse text-xs">
+                      <thead className={`sticky top-0 ${tableHeadCls}`}>
+                        <tr>
+                          <th className="py-2 pl-4 pr-2 font-medium">模型 ID</th>
+                          <th className="px-2 py-2 font-medium">提供商</th>
+                          <th className="px-2 py-2 text-right font-medium">输入 ($/M)</th>
+                          <th className="px-2 py-2 text-right font-medium">输出 ($/M)</th>
+                          <th className="py-2 pl-2 pr-4 text-right font-medium">
+                            <span className="sr-only">操作</span>
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/50">
+                        {modelsDevPrices.map((item) => (
+                          <tr key={`${item.provider}:${item.id}`} className="h-9 hover:bg-foreground/[0.03]">
+                            <td className="py-1 pl-4 pr-2 font-mono text-foreground" translate="no">
+                              {item.id}
+                            </td>
+                            <td className="px-2 py-1 text-muted-foreground">{item.providerName}</td>
+                            <td className="num px-2 py-1 text-right text-foreground">
+                              {item.inputUsd ?? "—"}
+                            </td>
+                            <td className="num px-2 py-1 text-right text-foreground">
+                              {item.outputUsd ?? "—"}
+                            </td>
+                            <td className="py-1 pl-2 pr-4 text-right">
+                              <Button
+                                size="sm"
+                                disabled={locked}
+                                onClick={() => importModelsDevPrice(item)}
+                              >
+                                导入
+                              </Button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </SettingsCard>
+
+              <SettingsCard
+                title={
+                  <>
+                    内置参考价目表
+                    <span className="num ml-1.5 font-normal text-muted-foreground">
+                      {settings?.catalog.length ?? 0}
+                    </span>
+                  </>
+                }
+                description="随版本内置的定价规则；点击「覆盖」复制到自定义价格后再修改。"
+                actions={
+                  <Input
+                    inputSize="md"
+                    leadingIcon={<IconSearch size={13} />}
+                    wrapperClassName="w-52"
+                    type="search"
+                    value={catalogSearch}
+                    onChange={(e) => setCatalogSearch(e.target.value)}
+                    aria-label="筛选模型 ID"
+                    spellCheck={false}
+                    autoComplete="off"
+                    placeholder="筛选模型 ID…"
+                  />
+                }
+                flush
+              >
+                <div className="max-h-80 overflow-auto overscroll-contain">
                   <table className="w-full border-collapse text-xs">
-                    <thead className="sticky top-0 border-b border-border/70 bg-[hsl(var(--table-head))]">
-                      <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
-                        <th className="py-2 pl-3 pr-2 font-medium">模型 ID</th>
-                        <th className="py-2 px-2 font-medium">提供商</th>
-                        <th className="py-2 px-2 text-right font-medium">输入 ($/M)</th>
-                        <th className="py-2 px-2 text-right font-medium">输出 ($/M)</th>
-                        <th className="py-2 pl-2 pr-3 text-right font-medium">操作</th>
+                    <thead className={`sticky top-0 ${tableHeadCls}`}>
+                      <tr>
+                        <th className="py-2 pl-4 pr-2 font-medium">定价规则 ID</th>
+                        <th className="px-2 py-2 font-medium">币种</th>
+                        <th className="px-2 py-2 text-right font-medium">输入 /M</th>
+                        <th className="px-2 py-2 text-right font-medium">输出 /M</th>
+                        <th className="px-2 py-2 text-right font-medium">缓存读 /M</th>
+                        <th className="px-2 py-2 text-right font-medium">缓存写 /M</th>
+                        <th className="py-2 pl-2 pr-4 text-right font-medium">
+                          <span className="sr-only">操作</span>
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border/50">
-                      {modelsDevPrices.map((item) => (
-                        <tr key={`${item.provider}:${item.id}`} className="h-10 hover:bg-secondary/35">
-                          <td className="py-1 pl-3 pr-2 font-mono text-foreground">{item.id}</td>
-                          <td className="py-1 px-2 text-muted-foreground">{item.providerName}</td>
-                          <td className="py-1 px-2 text-right num text-foreground">
-                            {item.inputUsd ?? "—"}
+                      {filteredCatalog.map((entry) => (
+                        <tr key={entry.id} className="h-9 hover:bg-foreground/[0.03]">
+                          <td className="py-1 pl-4 pr-2 font-mono text-foreground" translate="no">
+                            <span>{entry.id}</span>
+                            {entry.estimated ? (
+                              <span className="ml-1.5 rounded bg-warning/15 px-1 py-0.5 font-sans text-[10px] text-warning">
+                                估算
+                              </span>
+                            ) : null}
                           </td>
-                          <td className="py-1 px-2 text-right num text-foreground">
-                            {item.outputUsd ?? "—"}
+                          <td className="px-2 py-1 text-muted-foreground">{entry.currency}</td>
+                          <td className="num px-2 py-1 text-right text-foreground">{entry.input}</td>
+                          <td className="num px-2 py-1 text-right text-foreground">{entry.output}</td>
+                          <td className="num px-2 py-1 text-right text-muted-foreground">
+                            {entry.cacheHit}
                           </td>
-                          <td className="py-1 pl-2 pr-3 text-right">
+                          <td className="num px-2 py-1 text-right text-muted-foreground">
+                            {entry.cacheWrite ?? "—"}
+                          </td>
+                          <td className="py-1 pl-2 pr-4 text-right">
                             <Button
-                              disabled={locked}
-                              onClick={() => importModelsDevPrice(item)}
                               size="sm"
+                              disabled={locked}
+                              onClick={() => overrideCatalogEntry(entry)}
                             >
-                              导入
+                              覆盖
                             </Button>
                           </td>
                         </tr>
                       ))}
+                      {filteredCatalog.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="py-6 text-center text-muted-foreground">
+                            没有匹配「{catalogSearch.trim()}」的定价规则
+                          </td>
+                        </tr>
+                      ) : null}
                     </tbody>
                   </table>
                 </div>
-              )}
-            </section>
+              </SettingsCard>
+            </>
+          ) : null}
 
-            {/* Built-in Reference Catalog */}
-            <section className="tp-well p-4">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-medium text-foreground">内置参考价目表</h2>
-                  <p className="mt-0.5 text-xs text-muted-foreground num">
-                    共 <span className="num">{settings?.catalog.length ?? 0}</span> 条内置定价规则
-                  </p>
-                </div>
-                <Input
-                  inputSize="md"
-                  leadingIcon={<IconSearch size={13} />}
-                  wrapperClassName="w-52"
-                  type="text"
-                  value={catalogSearch}
-                  onChange={(e) => setCatalogSearch(e.target.value)}
-                  aria-label="筛选模型 ID"
-spellCheck={false}
-autoComplete="off"
-placeholder="筛选模型 ID…"
-                />
-              </div>
-              <div className="max-h-72 overflow-auto">
-                <table className="w-full border-collapse text-xs">
-                  <thead className="sticky top-0 border-b border-border/70 bg-[hsl(var(--table-head))]">
-                    <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
-                      <th className="py-2 pl-3 pr-2 font-medium">定价规则 ID</th>
-                      <th className="py-2 px-2 font-medium">币种</th>
-                      <th className="py-2 px-2 text-right font-medium">输入 /M</th>
-                      <th className="py-2 px-2 text-right font-medium">输出 /M</th>
-                      <th className="py-2 px-2 text-right font-medium">缓存读 /M</th>
-                      <th className="py-2 px-2 text-right font-medium">缓存写 /M</th>
-                      <th className="py-2 pl-2 pr-3 text-right font-medium">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/50">
-                    {filteredCatalog.map((entry) => (
-                      <tr key={entry.id} className="h-10 hover:bg-secondary/35">
-                        <td className="py-1 pl-3 pr-2 font-mono text-foreground">
-                          <span>{entry.id}</span>
-                          {entry.estimated ? (
-                            <span className="ml-1.5 rounded bg-warning/15 px-1 py-0.5 font-sans text-[10px] text-warning">
-                              估算
-                            </span>
-                          ) : null}
-                        </td>
-                        <td className="py-1 px-2 text-muted-foreground">{entry.currency}</td>
-                        <td className="py-1 px-2 text-right text-foreground num">{entry.input}</td>
-                        <td className="py-1 px-2 text-right text-foreground num">{entry.output}</td>
-                        <td className="py-1 px-2 text-right text-muted-foreground num">
-                          {entry.cacheHit}
-                        </td>
-                        <td className="py-1 px-2 text-right text-muted-foreground num">
-                          {entry.cacheWrite ?? "—"}
-                        </td>
-                        <td className="py-1 pl-2 pr-3 text-right">
-                          <Button
-                            disabled={locked}
-                            onClick={() => overrideCatalogEntry(entry)}
-                            size="sm"
-                          >
-                            覆盖
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          </div>
-        ) : null}
-
-        {/* Section 3: Tools, WSL & Workspaces (matches legacy ToolsSettingsPage) */}
-        {section === "tools" ? (
-          <div className="space-y-4">
-            <div>
-              <h1 className="text-lg font-semibold tracking-tight text-foreground">工具与数据源</h1>
-              <p className="mt-1 text-sm text-muted-foreground">
-                管理各设备上显示的 AI 编程工具、WSL 子系统扫描以及工作区友好别名
-              </p>
-            </div>
-
-            {/* Device tabs */}
-            {deviceList.length > 1 ? (
-              <SegmentedTabs
-                ariaLabel="设置工具可见性的设备"
-                value={activeVisibilityDevice}
-                onChange={setVisibilityDevice}
-                options={deviceList.map(({ id, label }) => ({
-                  value: id,
-                  label: <span className="truncate">{label}</span>,
-                }))}
+          {/* Section 3: Tools, WSL & Workspaces */}
+          {section === "tools" ? (
+            <>
+              <SettingsSectionHeader
+                title="工具与数据源"
+                description="控制各设备视图中显示哪些 AI 编程工具、WSL 子系统扫描与工作区别名。"
+                actions={
+                  deviceList.length > 1 ? (
+                    <SegmentedTabs
+                      ariaLabel="设置工具可见性的设备"
+                      value={activeVisibilityDevice}
+                      onChange={setVisibilityDevice}
+                      options={deviceList.map(({ id, label }) => ({
+                        value: id,
+                        label: <span className="max-w-[120px] truncate">{label}</span>,
+                      }))}
+                    />
+                  ) : null
+                }
               />
-            ) : null}
 
-            {/* Tool visibility card with Switches (legacy ToolsSettingsPage layout) */}
-            <section className="tp-well overflow-hidden">
-              <div className="border-b border-border/60 px-4 py-4">
-                <h2 className="text-base font-semibold text-foreground">已接入工具列表</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  关闭开关仅在图表和筛选项中隐藏对应工具，不会删除任何本地账本数据
-                </p>
-              </div>
-              <ul className="divide-y divide-border/50">
-                {(settings?.sources ?? []).map((src) => {
-                  const hidden = isToolHiddenForDevice(hiddenTools, src.id, activeVisibilityDevice);
-                  const visible = !hidden;
-                  const installed = src.installed ?? src.roots.length > 0;
-                  const isLocalDevice = activeVisibilityDevice === "local";
-                  return (
-                    <li
-                      key={src.id}
-                      className="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
-                    >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center gap-2">
-                          <ProviderMark tool={src.id} label={src.label} size={16} />
-                          <span className="text-sm font-semibold text-foreground">{src.label}</span>
-                          {isLocalDevice ? (
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                installed
-                                  ? "bg-success/15 text-success"
-                                  : "bg-secondary text-muted-foreground"
-                              }`}
+              <SettingsCard
+                title="已接入工具"
+                description="关闭后仅在图表和筛选项中隐藏对应工具，不会删除任何本地账本数据。"
+              >
+                <ul className="divide-y divide-border/50">
+                  {(settings?.sources ?? []).map((src) => {
+                    const hidden = isToolHiddenForDevice(hiddenTools, src.id, activeVisibilityDevice);
+                    const installed = src.installed ?? src.roots.length > 0;
+                    const isLocalDevice = activeVisibilityDevice === "local";
+                    return (
+                      <li key={src.id} className="flex items-center justify-between gap-4 py-2.5">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <ProviderMark tool={src.id} label={src.label} size={18} />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[13px] font-medium text-foreground">{src.label}</span>
+                              {isLocalDevice ? (
+                                <span
+                                  className={`inline-flex items-center gap-1 text-[11px] ${
+                                    installed ? "text-success" : "text-muted-foreground"
+                                  }`}
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className={`h-1.5 w-1.5 rounded-full ${
+                                      installed ? "bg-success" : "bg-muted-foreground/45"
+                                    }`}
+                                  />
+                                  {installed ? "已检测到" : "未找到"}
+                                </span>
+                              ) : null}
+                            </div>
+                            <p
+                              className="truncate font-mono text-[11px] text-muted-foreground"
+                              title={isLocalDevice ? src.roots.join(" ; ") : undefined}
                             >
-                              {installed ? "已检测到" : "未找到"}
-                            </span>
-                          ) : null}
+                              {isLocalDevice
+                                ? src.roots.length > 0
+                                  ? src.roots.join(" · ")
+                                  : "未发现默认日志目录"
+                                : "控制该工具在所选设备视图中的可见性"}
+                            </p>
+                          </div>
                         </div>
-                        {isLocalDevice ? (
-                          <p
-                            className="truncate font-mono text-[11px] text-muted-foreground"
-                            title={src.roots.join(" ; ")}
-                          >
-                            {src.roots.length > 0 ? src.roots.join(" · ") : "未发现默认日志目录"}
-                          </p>
-                        ) : (
-                          <p className="text-[11px] text-muted-foreground">
-                            控制该工具在所选设备视图中的可见性
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2.5">
-                        <span className="text-xs text-muted-foreground">在界面中显示</span>
                         <Switch
-                          checked={visible}
+                          checked={!hidden}
                           disabled={locked}
                           onCheckedChange={(on) => void toggleHiddenTool(src.id, on)}
                           aria-label={`${src.label} 在界面中显示`}
                         />
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </SettingsCard>
 
-            {/* WSL Scanning Card */}
-            <section className="tp-well p-4 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-semibold text-foreground">
-                    WSL 跨子系统直扫（轻量备选）
-                  </h2>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    无需在 WSL 内安装服务，直接从 Windows 读取 \\wsl.localhost 日志（仅统计基础用量）。若已在「多设备与远程」接入该 WSL 节点，系统会自动以远端节点为准并跳过本地直扫，不会重复统计或出现重复设备。
-                  </p>
+              <SettingsCard
+                title="WSL 子系统直扫"
+                description="无需在 WSL 内安装服务，直接从 Windows 读取 \\wsl.localhost 下的日志（仅统计基础用量）。已在「多设备与远程」接入的 WSL 节点会自动以远端为准，不会重复统计。"
+                actions={
+                  <Button variant="surface" disabled={wslProbing} onClick={() => void probeWsl()}>
+                    <IconRefresh size={13} className={wslProbing ? "icon-spin text-primary" : ""} />
+                    <span>{wslProbing ? "探测中…" : "探测发行版"}</span>
+                  </Button>
+                }
+              >
+                <div className="divide-y divide-border/50">
+                  {wslInfo?.distros.some((d) => Boolean(d.coveredByPeer || d.coveredByPeerLabel)) ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs">
+                      <span className="min-w-0 text-foreground/85">
+                        <strong className="font-medium text-foreground">
+                          {wslInfo.distros
+                            .filter((d) => Boolean(d.coveredByPeer || d.coveredByPeerLabel))
+                            .map((d) =>
+                              d.coveredByPeerLabel ? `${d.name}（→ ${d.coveredByPeerLabel}）` : d.name,
+                            )
+                            .join("、")}
+                        </strong>{" "}
+                        已通过「多设备与远程」连接并接管用量、额度、会话与扩展，无需开启直扫。
+                      </span>
+                      <Button size="sm" variant="surface" onClick={() => setSection("sync")}>
+                        管理远端节点
+                      </Button>
+                    </div>
+                  ) : null}
+
+                  {wslError ? (
+                    <p role="alert" className="py-3 text-xs text-destructive">
+                      {wslError}
+                    </p>
+                  ) : null}
+
+                  {wslInfo && !wslInfo.supported ? (
+                    <p className="py-3 text-xs text-muted-foreground">
+                      当前系统不是 Windows，WSL 跨子系统扫描仅在 Windows 主机上可用。
+                    </p>
+                  ) : (
+                    <>
+                      <SettingRow
+                        title="启用 WSL 日志采集"
+                        description="自动发现并增量扫描 WSL2 发行版内的本地日志目录。"
+                        control={
+                          <Switch
+                            checked={includeWsl}
+                            disabled={wslSaving || locked}
+                            onCheckedChange={(on) => void handleApplyWsl(on, selectedDistros)}
+                            aria-label="启用 WSL 日志采集"
+                          />
+                        }
+                      />
+                      {includeWsl ? (
+                        <SettingRow
+                          title="跳过已同步的发行版"
+                          description="若发行版已配置多设备同步，则自动跳过本地直扫，避免重复统计。"
+                          control={
+                            <Switch
+                              checked={skipSyncedDistros}
+                              disabled={wslSaving || locked}
+                              onCheckedChange={(on) =>
+                                void handleApplyWsl(
+                                  includeWsl,
+                                  selectedDistros,
+                                  on,
+                                  on ? "已开启跳过已同步的 WSL 发行版" : "已关闭跳过已同步的 WSL 发行版",
+                                )
+                              }
+                              aria-label="跳过已同步的发行版"
+                            />
+                          }
+                        />
+                      ) : null}
+                      {includeWsl && wslInfo ? (
+                        <div className="py-3">
+                          <div className="text-[13px] font-medium text-foreground">扫描范围</div>
+                          <p className="mt-0.5 text-[12px] leading-[18px] text-muted-foreground">
+                            选择要扫描的发行版；全部不选表示扫描所有发行版。
+                          </p>
+                          {wslInfo.distros.length > 0 ? (
+                            <div className="mt-2.5 flex flex-wrap gap-2">
+                              {wslInfo.distros.map((d) => {
+                                const active = selectedDistros.includes(d.name);
+                                const covered = Boolean(d.coveredByPeer || d.coveredByPeerLabel);
+                                return (
+                                  <Button
+                                    variant="surface"
+                                    key={d.name}
+                                    disabled={wslSaving || locked}
+                                    onClick={() => {
+                                      const next = active
+                                        ? selectedDistros.filter((n) => n !== d.name)
+                                        : [...selectedDistros, d.name];
+                                      void handleApplyWsl(
+                                        includeWsl,
+                                        next,
+                                        skipSyncedDistros,
+                                        next.length > 0
+                                          ? `已更新 WSL 发行版白名单（${next.join(", ")}）`
+                                          : "已恢复扫描全部 WSL 发行版",
+                                      );
+                                    }}
+                                    active={active}
+                                    aria-pressed={active}
+                                    title={
+                                      covered
+                                        ? `已由远端「${d.coveredByPeerLabel || "WSL 节点"}」接管，本地直扫自动跳过`
+                                        : undefined
+                                    }
+                                    className="max-w-full"
+                                  >
+                                    <span
+                                      aria-hidden="true"
+                                      className={`h-1.5 w-1.5 rounded-full ${
+                                        d.reachable ? "bg-success" : "bg-muted-foreground/45"
+                                      }`}
+                                    />
+                                    <span className="truncate">{d.name}</span>
+                                    {covered ? (
+                                      <span className="text-[10.5px] text-muted-foreground">· 远端接管</span>
+                                    ) : null}
+                                  </Button>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <p className="mt-2 text-xs text-muted-foreground">
+                              未探测到可访问的发行版。确认 WSL2 已启动后点击「探测发行版」。
+                            </p>
+                          )}
+                        </div>
+                      ) : null}
+                    </>
+                  )}
                 </div>
-                <Button
-                  variant="surface"
-                  disabled={wslProbing}
-                  onClick={() => void probeWsl()}
-                >
-                  <IconRefresh size={13} className={wslProbing ? "icon-spin text-primary" : ""} />
-                  <span>探测发行版</span>
-                </Button>
-              </div>
+              </SettingsCard>
 
-              {wslInfo?.distros.some((d) => Boolean(d.coveredByPeer || d.coveredByPeerLabel)) ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 py-1 text-xs">
-                  <span className="text-foreground">
-                    检测到{" "}
-                    <strong>
-                      {wslInfo.distros
-                        .filter((d) => Boolean(d.coveredByPeer || d.coveredByPeerLabel))
-                        .map((d) =>
-                          d.coveredByPeerLabel ? `${d.name}（→ ${d.coveredByPeerLabel}）` : d.name,
-                        )
-                        .join("、")}
-                    </strong>{" "}
-                    已通过「多设备与远程」连接，已自动接管用量、额度、会话与扩展，无需重复开启直扫。
-                  </span>
+              <SettingsCard
+                title={
+                  <>
+                    工作区显示别名
+                    <span className="num ml-1.5 font-normal text-muted-foreground">
+                      {Object.keys(workspaceAliases).length}
+                    </span>
+                  </>
+                }
+                description="为长路径或难记的项目目录指定简短名称，仅保存在本机。"
+              >
+                <div className="grid gap-2 py-3 sm:grid-cols-[1.4fr_1fr_auto]">
+                  <Input
+                    inputSize="lg"
+                    mono
+                    type="text"
+                    disabled={locked}
+                    aria-label="工作区原始 key / 路径"
+                    spellCheck={false}
+                    autoComplete="off"
+                    value={newWsKey}
+                    onChange={(e) => setNewWsKey(e.target.value)}
+                    placeholder="工作区原始 key / 路径…"
+                  />
+                  <Input
+                    inputSize="lg"
+                    type="text"
+                    disabled={locked}
+                    aria-label="工作区显示别名"
+                    spellCheck={false}
+                    autoComplete="off"
+                    value={newWsAlias}
+                    onChange={(e) => setNewWsAlias(e.target.value)}
+                    placeholder="显示别名，如 TokenPulse…"
+                  />
                   <Button
-                    onClick={() => setSection("sync")}
-                    size="sm" active
+                    variant="primary"
+                    size="lg"
+                    disabled={locked || !newWsKey.trim() || !newWsAlias.trim()}
+                    onClick={() => void addWorkspaceAlias()}
                   >
-                    管理远端节点
+                    <IconPlus size={13} />
+                    <span>添加别名</span>
                   </Button>
                 </div>
-              ) : null}
+                {Object.keys(workspaceAliases).length > 0 ? (
+                  <ul className="divide-y divide-border/50 border-t border-border/50">
+                    {Object.entries(workspaceAliases).map(([key, alias]) => (
+                      <AliasRow
+                        key={key}
+                        primary={alias}
+                        secondary={key}
+                        removeLabel={`移除工作区别名 ${key}`}
+                        onRemove={settings?.readOnly ? undefined : () => void removeWorkspaceAlias(key)}
+                      />
+                    ))}
+                  </ul>
+                ) : null}
+              </SettingsCard>
+            </>
+          ) : null}
 
-              {wslError ? (
-                <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                  {wslError}
-                </div>
-              ) : null}
+          {/* Section 4: Remote Devices & Sync */}
+          {section === "sync" ? (
+            <>
+              <SettingsSectionHeader
+                title="多设备与远程"
+                description="直连远程设备查看实时额度与只读会话，或通过 Local / WebDAV / SSH 定时同步汇总数据。"
+              />
 
-              {wslInfo && !wslInfo.supported ? (
-                <div className="border-t border-border/60 pt-3 text-xs text-muted-foreground">
-                  当前操作系统不是 Windows，WSL 跨子系统扫描仅在 Windows 主机上可用。
-                </div>
-              ) : (
-                <div className="space-y-3 border-t border-border/60 pt-4">
-                  <div className="flex items-center justify-between gap-4">
-                    <div className="space-y-0.5">
-                      <div className="text-sm font-medium text-foreground">启用 WSL 日志采集</div>
-                      <p className="text-xs text-muted-foreground">
-                        自动发现并增量扫描 WSL2 发行版内的本地日志目录
-                      </p>
-                    </div>
-                    <Switch
-                      checked={includeWsl}
-                      disabled={wslSaving || locked}
-                      onCheckedChange={(on) => void handleApplyWsl(on, selectedDistros)}
-                      aria-label="启用 WSL 日志采集"
-                    />
-                  </div>
+              <SyncSettingsPanel
+                readOnly={locked}
+                onChanged={onPricingSaved}
+                onOutdatedCountChange={setOutdatedRemoteCount}
+              />
 
-                  {includeWsl ? (
-                    <div className="flex items-center justify-between gap-4">
-                      <div className="space-y-0.5">
-                        <div className="text-sm font-medium text-foreground">
-                          跳过已同步的对端发行版（防重复统计）
-                        </div>
-                        <p className="text-xs text-muted-foreground">
-                          若该 WSL 发行版已配置多设备同步，则自动跳过本地直扫避免双计
+              <SettingsCard
+                title="本机安全边界"
+                description="以下策略由后端强制执行，用于保护本地日志与凭据。"
+              >
+                <ul className="grid gap-x-8 sm:grid-cols-2">
+                  {SECURITY_ITEMS.map((item) => (
+                    <li key={item.title} className="flex gap-2.5 border-t border-border/50 py-3 first:border-t-0 sm:[&:nth-child(2)]:border-t-0">
+                      <span aria-hidden="true" className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-success" />
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-medium text-foreground">{item.title}</div>
+                        <p className="mt-0.5 text-[11.5px] leading-[17px] text-muted-foreground">
+                          {item.desc}
                         </p>
                       </div>
-                      <Switch
-                        checked={skipSyncedDistros}
-                        disabled={wslSaving || locked}
-                        onCheckedChange={(on) =>
-                          void handleApplyWsl(
-                            includeWsl,
-                            selectedDistros,
-                            on,
-                            on ? "已开启跳过已同步的 WSL 发行版" : "已关闭跳过已同步的 WSL 发行版",
-                          )
-                        }
-                        aria-label="跳过已同步的对端发行版"
-                      />
-                    </div>
-                  ) : null}
-
-                  {includeWsl && wslInfo ? (
-                    wslInfo.distros.length > 0 ? (
-                      <div className="border-t border-border/60 pt-3">
-                        <div className="mb-2 text-xs font-medium text-foreground">
-                          选择要扫描的发行版（留空表示扫描全部）：
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {wslInfo.distros.map((d) => {
-                            const active = selectedDistros.includes(d.name);
-                            return (
-                              <Button
-                                variant="surface"
-                                key={d.name}
-                                disabled={wslSaving || locked}
-                                onClick={() => {
-                                  const next = active
-                                    ? selectedDistros.filter((n) => n !== d.name)
-                                    : [...selectedDistros, d.name];
-                                  void handleApplyWsl(
-                                    includeWsl,
-                                    next,
-                                    skipSyncedDistros,
-                                    next.length > 0
-                                      ? `已更新 WSL 发行版白名单（${next.join(", ")}）`
-                                      : "已恢复扫描全部 WSL 发行版",
-                                  );
-                                }}
-                                active={active}
-                                aria-pressed={active}
-                                className="max-w-full"
-                              >
-                                <span
-                                  className={`h-1.5 w-1.5 rounded-full ${
-                                    d.reachable ? "bg-success" : "bg-muted-foreground/45"
-                                  }`}
-                                />
-                                <span className="truncate">{d.name}</span>
-                                {d.coveredByPeer || d.coveredByPeerLabel ? (
-                                  <span className="truncate rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                                    已由远端「{d.coveredByPeerLabel || "WSL 节点"}」接管 · 自动跳过
-                                  </span>
-                                ) : null}
-                              </Button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="py-2 text-xs text-muted-foreground">
-                        未探测到可访问的 WSL 发行版，请确认 WSL2 已启动后点击右上角「探测发行版」。
-                      </div>
-                    )
-                  ) : null}
-                </div>
-              )}
-            </section>
-
-            {/* Workspace Aliases Card */}
-            <section className="tp-well p-4 space-y-4">
-              <div>
-                <h2 className="text-base font-semibold text-foreground">工作区显示别名</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  为长路径或难记的项目目录 key 指定简短友好的名称，仅保存在本机
-                </p>
-              </div>
-              <div className="grid gap-2.5 sm:grid-cols-[1.4fr_1fr_auto]">
-                <Input
-                  inputSize="lg"
-                  mono
-                  type="text"
-                  disabled={locked}
-aria-label="工作区原始 key / 路径"
-spellCheck={false}
-autoComplete="off"
-                  value={newWsKey}
-                  onChange={(e) => setNewWsKey(e.target.value)}
-                  placeholder="工作区原始 key / 路径"
-                />
-                <Input
-                  inputSize="lg"
-                  type="text"
-                  disabled={locked}
-aria-label="工作区显示别名"
-spellCheck={false}
-autoComplete="off"
-                  value={newWsAlias}
-                  onChange={(e) => setNewWsAlias(e.target.value)}
-                  placeholder="显示别名（如 TokenPulse）"
-                />
-                <Button variant="primary" size="lg"
-                  type="button"
-                  disabled={locked || !newWsKey.trim() || !newWsAlias.trim()}
-                  onClick={() => void addWorkspaceAlias()}
-                >
-                  添加别名
-                </Button>
-              </div>
-              {Object.keys(workspaceAliases).length > 0 ? (
-                <ul className="divide-y divide-border/50 border-t border-border/60">
-                  {Object.entries(workspaceAliases).map(([key, alias]) => (
-                    <li
-                      key={key}
-                      className="flex items-center justify-between gap-3 py-2.5 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <span className="font-medium text-foreground">{alias}</span>
-                        <span className="ml-2 break-all font-mono text-[11px] text-muted-foreground">
-                          {key}
-                        </span>
-                      </div>
-                      {!settings?.readOnly ? (
-                        <button
-                          type="button"
-                          aria-label={`移除工作区别名 ${key}`}
-                          title="移除别名"
-                          onClick={() => void removeWorkspaceAlias(key)}
-                          className="rounded p-1 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
-                        >
-                          <IconTrash size={13} />
-                        </button>
-                      ) : null}
                     </li>
                   ))}
                 </ul>
-              ) : null}
-            </section>
-          </div>
-        ) : null}
+              </SettingsCard>
+            </>
+          ) : null}
 
-        {/* Section 4: Remote Devices & Sync */}
-        {section === "sync" ? (
-          <div className="space-y-4">
-            <div>
-              <h1 className="text-lg font-semibold tracking-tight text-foreground">
-                多设备与远程
-              </h1>
-              <p className="mt-1 text-sm text-muted-foreground">
-                管理远程直连设备（查看实时额度与只读会话），或配置 Local / WebDAV / SSH 定时汇总同步与隐私策略
-              </p>
-            </div>
+          {/* Section 5: CC Switch Bridge */}
+          {section === "integrations" ? (
+            <>
+              <SettingsSectionHeader
+                title="CC Switch 桥接"
+                description="把已连接远程设备（及可选本机）的用量逐笔、幂等地写入 CC Switch 本地数据库。"
+              />
+              <KimiAndBridgePanel readOnly={locked} />
+            </>
+          ) : null}
 
-            <SyncSettingsPanel
+          {/* Section 6: About */}
+          {section === "about" ? (
+            <AboutPanel
+              dataDir={settings?.dataDir}
+              deviceCount={deviceList.length}
               readOnly={locked}
-              onChanged={onPricingSaved}
-              onOutdatedCountChange={setOutdatedRemoteCount}
             />
-
-            <section className="tp-well p-4">
-              <h2 className="text-base font-semibold text-foreground">本机安全边界</h2>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                以下安全策略由 Rust 后端强制执行，保障本地日志与凭据安全
-              </p>
-              <div className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
-                {[
-                  {
-                    title: "纯回环监听（127.0.0.1）",
-                    desc: "主服务仅绑定本机 IPv4 Loopback，拒绝任何非本机 Host 请求（HTTP 421）。",
-                  },
-                  {
-                    title: "写接口 Origin 同源校验",
-                    desc: "所有 POST / PUT / DELETE 写请求校验 Origin 头，防止跨站伪造。",
-                  },
-                  {
-                    title: "会话正文零落库 + 密钥脱敏",
-                    desc: "SQLite 不保存对话正文；按需预览时自动抹除 PEM 私钥、API Key 与 Bearer Token。",
-                  },
-                  {
-                    title: "接口零明文秘密回显",
-                    desc: "所有密钥与同步口令仅落盘本机，HTTP GET 仅返回 has* 状态布尔值。",
-                  },
-                ].map((item) => (
-                  <div
-                    key={item.title}
-                    className="border-t border-border/60 pt-3"
-                  >
-                    <div className="flex items-center gap-2 font-medium text-foreground">
-                      <span className="h-2 w-2 rounded-full bg-success" />
-                      <span>{item.title}</span>
-                    </div>
-                    <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                      {item.desc}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </section>
-          </div>
-        ) : null}
-
-        {/* Section 5: CC Switch Bridge */}
-        {section === "integrations" ? (
-          <div className="space-y-4">
-            <div>
-              <h1 className="text-lg font-semibold tracking-tight text-foreground">
-                CC Switch 桥接
-              </h1>
-              <p className="mt-1 text-sm text-muted-foreground">
-                将已连接的远程设备（及可选本机）用量逐笔幂等桥接至 CC Switch 本地数据库
-              </p>
-            </div>
-            <KimiAndBridgePanel readOnly={locked} />
-          </div>
-        ) : null}
-
-        {/* Section 6: About */}
-        {section === "about" ? (
-          <AboutPanel
-            dataDir={settings?.dataDir}
-            deviceCount={deviceList.length}
-            readOnly={locked}
-          />
-        ) : null}
+          ) : null}
+        </div>
       </div>
     </div>
+  );
+}
+
+const SECURITY_ITEMS = [
+  {
+    title: "仅本机回环监听",
+    desc: "主服务只绑定 127.0.0.1，拒绝任何非本机 Host 的请求（HTTP 421）。",
+  },
+  {
+    title: "写接口同源校验",
+    desc: "所有 POST / PUT / DELETE 请求都会校验 Origin，防止跨站伪造。",
+  },
+  {
+    title: "会话正文不落库、密钥自动脱敏",
+    desc: "SQLite 不保存对话正文；预览时自动抹除 PEM 私钥、API Key 与 Bearer Token。",
+  },
+  {
+    title: "接口不回显明文秘密",
+    desc: "密钥与同步口令只保存在本机，读取接口仅返回是否已配置。",
+  },
+] as const;
+
+function AliasRow({
+  primary,
+  secondary,
+  removeLabel,
+  onRemove,
+}: {
+  primary: string;
+  secondary: string;
+  removeLabel: string;
+  onRemove?: () => void;
+}) {
+  return (
+    <li className="flex items-center justify-between gap-3 py-2 text-xs">
+      <div className="flex min-w-0 items-baseline gap-2">
+        <span className="shrink-0 font-medium text-foreground">{primary}</span>
+        <span className="truncate font-mono text-[11px] text-muted-foreground" title={secondary} translate="no">
+          {secondary}
+        </span>
+      </div>
+      {onRemove ? (
+        <button
+          type="button"
+          aria-label={removeLabel}
+          title="移除"
+          onClick={onRemove}
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+        >
+          <IconTrash size={13} />
+        </button>
+      ) : null}
+    </li>
   );
 }

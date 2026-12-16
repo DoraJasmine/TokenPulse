@@ -55,6 +55,36 @@ const fullDateTimeFmt = new Intl.DateTimeFormat("zh-CN", {
   second: "2-digit",
   hour12: false,
 });
+const axisClockFmt = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+const axisDayFmt = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit",
+  day: "2-digit",
+});
+const axisDayClockFmt = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+/** Compact chart-axis / list timestamp: clock time for spans up to a day, date beyond that. */
+export function fmtAxisTime(epochMs: number, spanHours: number): string {
+  if (!epochMs || epochMs <= 0) return "—";
+  if (spanHours <= 24) return axisClockFmt.format(epochMs);
+  if (spanHours <= 7 * 24) return axisDayClockFmt.format(epochMs);
+  return axisDayFmt.format(epochMs);
+}
+
+/** Minute-precision month/day timestamp for dense lists (no seconds, no year). */
+export function fmtDayClock(epochMs: number): string {
+  if (!epochMs || epochMs <= 0) return "—";
+  return axisDayClockFmt.format(epochMs);
+}
 
 export function fmtInt(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return "0";

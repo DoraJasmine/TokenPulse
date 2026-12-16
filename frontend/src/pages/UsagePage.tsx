@@ -776,6 +776,9 @@ export function UsagePage({
         data={data}
         heatmapData={heatmapData}
         range={range}
+        customFrom={customFrom}
+        customTo={customTo}
+        liveEnd={liveEnd}
         rangeDisplayLabel={rangeDisplayLabel}
         toolsSel={toolsSel}
         onToggleTool={(toolId) => {
