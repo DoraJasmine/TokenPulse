@@ -125,17 +125,18 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 | 多选筛选 | 手写下拉 / 原生控件 | `FilterDropdown`（计数右对齐，无括号拼接） | 选项高 `28–30px` |
 | 布尔开关 | 原生 `<input type="checkbox">` / `<input type="radio">` | `Switch`（`components/Switch.tsx`） | 禁用系统默认选框 |
 | 分段切换 | 手写按钮条（背景/边框不统一） | `SegmentedTabs`（`SegmentedControl.tsx`） | 凹槽 `--segment-track` + `--segment-thumb` |
-| 弹窗 / 确认框 | `window.confirm/alert/prompt`；无 `role="dialog"` 手写浮层 | 统一抽象 `<Modal>` / `createPortal` 规范（`role="dialog"`、`aria-modal="true"`、`Escape` 关闭、`onMouseDown` 遮罩防误关、`rounded-xl shadow-panel`） | `UpdatePanel` / 详情弹窗已补齐无障碍属性 |
-| 富信息悬停提示 | 原生 `title="..."` 承载多行、路径、时间戳或完整模型名 | `HoverCard`（Portal + 视口防裁切）；原生 `title=` 仅限简短单行补充说明 | 完整账号、采样明细与完整套餐名收纳至 `HoverCard` |
+| 弹窗 / 确认框 | `window.confirm/alert/prompt`；无 `role="dialog"` 手写浮层；原始 `bg-black/*` 遮罩 | 统一复用 `Modal`（`frontend/src/components/Modal.tsx`，`createPortal` + 栈式 `inert` 背景隔离 + Tab 焦点闭环与恢复 + 顶层 `Escape` 独占 + `onMouseDown` 防拖选误关 + `max-h-[90dvh] overflow-y-auto overscroll-contain` + 语义遮罩 `--overlay-scrim`） | 全站 13 处业务/确认/详情弹窗与命令面板均已统一收敛，全局快捷键由 `hasOpenModal()` 自动让位 |
+| 富信息悬停提示 | 原生 `title="..."` 承载多行、路径、时间戳或完整模型名 | `HoverCard`（Portal + `aria-describedby` + 视口防裁切 + 内部可滚动不误关）；原生 `title=` 仅限简短单行补充说明 | 完整账号、采样明细与完整套餐名收纳至 `HoverCard` |
 
 ### 4.3 排版、数值、动效与无障碍
 
 - **SHOULD**：严格遵循预定义字阶与对比度分层——标准 KPI 大数字使用 `.t-display`（`24px` 半粗 `-0.02em`），洞察「用量概况」主总量使用 `32px`（`-0.03em`），额度卡剩余百分比使用 `.t-quota-value`（标准双窗口 `18px/22px`、分组四窗口 `17px/21px`、窄卡 `16px/20px`），摘要重数值使用 `.t-strong`（或小指标 `15px`），标题使用 `.t-label`，正文使用 `.t-body`，说明/时间戳使用 `.t-caption` / `.t-micro`。
 - **MUST**：卡片克制留白——次要元信息（完整账号、精确日期时刻、未定价明细、完整路径、跨重置计数、完整套餐名）优先收拢至 `HoverCard`，不在卡片内部平铺冗长提示条。
 - **MUST**：所有动态数值、费用、Token、百分比、耗时、时间戳、计数器必须添加 `.num`（`font-variant-numeric: tabular-nums`），避免实时刷新抖动。
-- **MUST**：加载/刷新旋转图标统一使用 `.icon-spin`（遵循 `prefers-reduced-motion`），禁止使用 Tailwind `animate-spin`。
-- **MUST**：页面级 `sticky` 操作条/反馈条（含右侧吸顶时间线侧栏）必须同时适配双壳布局：`sticky top-14 [.shell-sidebar_&]:top-0`。
-- **MUST**：所有错误横幅声明 `role="alert"`，所有折叠按钮声明 `aria-expanded`，主区块加载态使用 `.skeleton` 骨架屏而非纯文本。
+- **MUST**：加载/刷新旋转图标统一使用 `.icon-spin`（遵循 `prefers-reduced-motion`），禁止使用 Tailwind `animate-spin`；禁止使用 `transition-all` / `transition: all`，必须显式列出合成层友好属性，并为按钮/开关/分段控件提供 `touch-manipulation` 与轻触按压反馈；同时在 `styles.css` 中提供 `prefers-reduced-transparency` 与 `prefers-contrast` 降级样式。
+- **MUST**：全站强制键盘无障碍——双壳顶部提供「跳至主内容」跳过链接（`<main id="main-content" tabIndex={-1}>`），激活导航标记 `aria-current="page"`，排序表头标记 `aria-sort`，禁止无 `focus-visible:ring-*` 替代的裸 `outline-none`，可点击表格行/卡片必须支持键盘触发，破坏性操作（清理工作区、清除密钥、删除账号/扩展/快照）必须经 `Modal` 二次确认。
+- **MUST**：页面级 `sticky` 操作条/反馈条（含右侧吸顶时间线侧栏与会话大纲）必须同时适配双壳布局：`sticky top-14 [.shell-sidebar_&]:top-0`。
+- **MUST**：所有错误横幅声明 `role="alert"`，异步复制/状态提示声明 `aria-live="polite"`，所有折叠按钮声明 `aria-expanded`，主区块加载态使用 `.skeleton` 骨架屏而非纯文本；技术字段（路径/URL/主机/标识符）关闭 `spellCheck`，非认证字段使用 `autoComplete="off"`，省略号统一使用 `…`。
 
 ### 4.4 前台可见性门控、跨页持久化与数据格式
 
