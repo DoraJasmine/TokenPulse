@@ -51,7 +51,7 @@
 | --- | --- |
 | `crates/dm-core` | 核心领域模型（`Tool`、`UsageRecord`、定价引擎、CNY 账本、模型身份解析、Token 四分项与安全脱敏工具） |
 | `crates/dm-collect` | 8 款 AI 工具的只读采集器、共享只读 SQLite 快照封装（`sqlite.rs`）、多帧 zstd 解压、16 MiB 单行防 OOM 守卫、会话扫描与安全文本预览重建 |
-| `crates/dm-store` | 基于 `rusqlite`（bundled SQLite WAL，受控页缓存与双读连接池）的行存账本 `usage.sqlite3`、Schema 迁移、CTE 先分页后关联查询与对端合并 |
+| `crates/dm-store` | 基于 `rusqlite`（bundled SQLite WAL，受控页缓存与双读连接池）的行存账本 `usage.sqlite3`、独立额度仓储 `quota.sqlite3`（`quota_db/`，原子 Lane 状态机 + 幂等迁移 + 异常隔离表）、Schema 迁移、CTE 先分页后关联查询与对端合并 |
 | `crates/dm-server` | Axum HTTP/SSE 服务、内嵌静态资源（`rust-embed`）、原生文件监听（`watcher.rs`）、额度采样与测算、多设备目录同步、`remote_node.rs`（只读节点与共享连接池并发摘要拉取）、`remote_provision.rs`（SSH 一键免 sudo 部署/升级与 `TunnelManager`）、`updater.rs` + `http_download.rs`（软件内自更新）、9 工具 MCP/Skills 托管与 CC Switch 桥接 |
 | `crates/dm-cli` | 原生 CLI 入口（有界 Tokio 运行时；Windows 为 `tokenpulse-cli.exe` / `tokenpulse.cmd`，Linux 为 `tokenpulse`，兼容 `doramonitor` 别名）：Web 启停、状态行、离线账本查询、同步与 CC Switch 子命令 |
 | `src-tauri` | Tauri v2 桌面壳（Windows `TokenPulse.exe` / Linux `TokenPulse`）：内置 `dm-server`、轻量缓存系统托盘（实时显示今日消费与快捷跳转）、关闭最小化到托盘、窗口几何记忆（`window_state.rs`）、开机自启（`autostart.rs`）、Windows 单实例互斥锁唤醒与 WebView2 内存/休眠管理（`webview_memory.rs`） |
@@ -82,7 +82,7 @@ TokenPulse 的 `PeerCache`（`sync/cache.rs`）维护两份独立持久化且自
 
 1. **RemoteNode 实时直连与 SSH 隧道（推荐，`remote-cache/remote-peers-v7.json`）**：
    - 在「设置 → 多设备与远程」通过 **SSH 一键部署**（免 `sudo`，支持直连模式与内置 `ssh -N -L` 加密隧道，远端服务器无需访问 GitHub）或配对码接入远程设备。
-   - 本地后台任务按配置间隔（默认 **15 秒**，以及配对、编辑、手动刷新时）经共享 `reqwest::Client` 连接池以受控并发（`buffer_unordered(3)`）拉取对端 `GET /api/remote/summary` 与 `GET /api/remote/health`，基于确定性内容哈希去重写入缓存（排除 AES-GCM 随机密文避免无效落盘）并经 SSE 推送刷新——**无需配置任何共享目录或网盘**，远程设备即自动汇入总览、洞察、工作区、额度测算与近 7 天逐笔请求日志。
+   - 本地后台任务按配置间隔（默认 **15 秒**，以及配对、编辑、手动刷新时）经共享 `reqwest::Client` 连接池以受控并发（`buffer_unordered(3)`）拉取对端 `GET /api/remote/summary` 与 `GET /api/remote/health`，基于确定性内容哈希去重写入缓存（排除 AES-GCM 随机密文避免无效落盘）并经 SSE 推送刷新——**无需配置任何共享目录或网盘**，远程设备即自动汇入统一「用量」页（趋势、90 天热力图、工作区、近 7 天逐笔请求日志）与实时额度测算。
    - 同时通过点对点代理实时查看对端的会话全文预览、官方额度与 MCP/Skills，并自动比对远端版本号支持一键升级远端服务。
 2. **目录摘要同步（可选，`remote-cache/peers-v7.json`）**：
    - 适合离线或单向共享存储场景，通过本地共享目录、SSH/SCP 或 WebDAV 交换 `<device>.json` 聚合摘要与 `<device>.mcp-skills.json` 脱敏清单，支持标准 / 严格隐私 / 自定义 7 项隐私开关和工作区 `scrypt + AES-256-GCM` 加密。
@@ -99,7 +99,7 @@ TokenPulse 的 `PeerCache`（`sync/cache.rs`）维护两份独立持久化且自
 - **Windows WebView2 内存与休眠生命周期（不销毁窗口）**：`src-tauri/src/webview_memory.rs` 在创建主窗口时通过 `additional_browser_args` 保留默认特性禁用（`msWebOOUI`、`msPdfOOUI`、`msSmartScreenProtection`）并关闭本地仪表盘无需的后台浏览器子系统，同时限制 `--renderer-process-limit=1`、`--disk-cache-size=10485760` 与 `--js-flags=--max-old-space-size=128`。最小化时将 WebView2 设为低内存模式（`SetMemoryUsageTargetLevel(LOW)`）；关闭/点击托盘退至后台时保留窗口现场，先设为不可见与低内存模式，在持续隐藏 2 秒后调用 `ICoreWebView2_3::TrySuspend` 冻结渲染进程，唤醒时优先 `Resume` 恢复，实现 0ms 秒开且不丢页面状态。
 - **SQLite 内存与查询优化**：`dm-store` 将 Writer 页缓存限制为 `-8192`（8 MiB）、Reader 页缓存限制为 `-4096`（4 MiB）且读连接池上限为 `2`（总页缓存预算约 16 MiB）；会话列表查询采用 CTE 先分页再关联详情并按批定价，避免大库全表扫描。
 - **采集器与缓存有界化**：第三方工具 SQLite（`zcode` / `antigravity`）共享 `dm-collect/src/sqlite.rs` 只读快照封装（`busy_timeout(5s)` + 锁/WSL 9P 临时副本回退）；文本/JSONL 读取强制 16 MiB 单行防 OOM 守卫与惰性游标解码；后端缓存统一采用 `Arc<Summary>` / `Arc<Value>` 零拷贝共享、`UsageCache` 上限 `32`、远端会话缓存 LRU 上限 `16` 与 `BufWriter` 流式落盘；WSL 发行版列表与托盘今日摘要均走短 TTL 缓存。
-- **前端按需加载与隐藏态缓存释放**：6 个主页面均通过 `React.lazy` + `Suspense` 实现路由级代码分割（首屏入口 JS 压缩至 ~318 KB）；额度页前端缓存限制为 12 份快照 / 24 份采样；洞察页热力图使用 90 天专用轻查询（纯逻辑抽离于 `heatmapStats.ts`），避免全量拉取；页面各卡片网格采用按内容定高的 CSS `@container` 响应式容器（`usage`、`sum`、`quota`、`accounts`、`qcard`、`acard`、`tl`）适配 1440 / 1280 / 960 / 390px 视口；当页面隐藏超过 1.5 秒时自动通过 `dm:prune-caches` 释放非当前页的模块级快照及大列表采样缓存（保留当前页视图状态与新请求高亮基线 `seenLogsByScope`），便于挂起前由 V8 回收。
+- **前端按需加载与隐藏态缓存释放**：5 个主页面（用量 / 额度 / 会话 / 扩展中心 / 设置）均通过 `React.lazy` + `Suspense` 实现路由级代码分割（首屏入口 JS 压缩至 ~322 KB）；额度页前端缓存限制为 12 份快照 / 24 份采样；用量页热力图使用 90 天专用轻查询（纯逻辑抽离于 `heatmapStats.ts`），避免全量拉取；页面各卡片网格采用按内容定高的 CSS `@container` 响应式容器（`usage`、`sum`、`quota`、`accounts`、`qcard`、`acard`、`tl`）适配 1920 / 1440 / 1280 / 960 / 390px 视口；当页面隐藏超过 1.5 秒时自动通过 `dm:prune-caches` 释放非当前页的模块级快照及大列表采样缓存（保留当前页视图状态与新请求高亮基线 `seenLogsByScope`），便于挂起前由 V8 回收。
 - **产物体积控制**：根目录 `Cargo.toml` 统一启用 `[profile.release]`（`opt-level = "s"`、`lto = "thin"`、`codegen-units = 1`、`strip = "symbols"`），Windows NSIS 安装包启用 `SetCompressorDictSize 64`。
 
 ## 4. 目录结构速查
@@ -111,14 +111,14 @@ TokenPulse/
 ├─ crates/
 │  ├─ dm-core/               # 领域模型、价目表、CNY 账本、模型身份解析
 │  ├─ dm-collect/            # 8 款 AI 工具增量采集器与会话解析/脱敏预览
-│  ├─ dm-store/              # SQLite WAL 账本、聚合查询、迁移与游标分页
-│  ├─ dm-server/             # Axum HTTP/SSE、Watcher、Quota、Sync、RemoteNode、RemoteProvision、Updater、MCP/Skills、Kimi/CCSwitch
+│  ├─ dm-store/              # usage.sqlite3 账本 + quota.sqlite3 独立额度仓储、迁移与游标分页
+│  ├─ dm-server/             # Axum HTTP/SSE、Watcher、模块化 quota/*（identity/probe/index/consumption/capacity/project/collect/store/legacy）、Sync、RemoteNode、RemoteProvision、Updater、MCP/Skills、Kimi/CCSwitch
 │  └─ dm-cli/                # tokenpulse CLI 入口
 ├─ src-tauri/                # Tauri v2 桌面端（Windows / Linux、托盘、窗口记忆、自启）
 ├─ frontend/                 # React 19 + TypeScript + Vite 6 + Tailwind CSS SPA
 │  ├─ src/App.tsx            # 应用壳、桌面侧栏/顶栏、SSE 订阅、路由同步
-│  ├─ src/pages/             # OverviewPage / InsightsPage / QuotaPage / SessionsPage / ExtensionsPage / SettingsPage + usageLayout.css
-│  ├─ src/components/        # DesktopShell / CommandPalette / TrendAreaChart / ActivityHeatmap / InsightTables / quota/{QuotaConsumptionStrip,QuotaConsumptionSection,QuotaIdleTile,QuotaLinearMeter,QuotaResetTimeline} / RemoteNodePanel / SyncSettingsPanel / UpdatePanel / AboutPanel 等
+│  ├─ src/pages/             # UsagePage / QuotaPage / SessionsPage / ExtensionsPage / SettingsPage + usageLayout.css
+│  ├─ src/components/        # DesktopShell / CommandPalette / TrendAreaChart / ActivityHeatmap / InsightTables / usage/* / quota/{QuotaConsumptionSection,QuotaIdleTile,QuotaLinearMeter,QuotaResetTimeline,QuotaDetails} / RemoteNodePanel / SyncSettingsPanel / UpdatePanel / AboutPanel 等
 │  └─ src/lib/               # api.ts / routing.ts / format.ts / quota.ts / quotaPresentation.ts / heatmapStats.ts / updater.ts / desktop.ts
 ├─ scripts/                  # Windows (NSIS/安装/启动) 与 Linux (.deb/.rpm/.AppImage/.tar.gz/安装/启动) 脚本
 └─ docs/                     # 本文档中心

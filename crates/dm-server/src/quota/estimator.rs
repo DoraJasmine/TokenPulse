@@ -10,6 +10,8 @@ use chrono::{DateTime, Utc};
 use dm_core::{PriceSettings, Pricer, Record, RecordMetadata, Tokens, Tool};
 use serde::{Deserialize, Serialize};
 
+use crate::quota::index::{ResolvedSampleIndex, SampleBucket};
+
 pub const ALGORITHM_VERSION: u32 = 12;
 pub const CACHE_TARGETS: [f64; 4] = [0.85, 0.90, 0.95, 0.98];
 const DAY_MS: f64 = 86_400_000.0;
@@ -153,6 +155,7 @@ pub struct QuotaConsumptionQuery<'a> {
     pub tool: &'a str,
     pub label: &'a str,
     pub account_key: &'a str,
+    pub bucket: &'a SampleBucket,
     pub window: &'a str,
     pub from_ms: i64,
     pub to_ms: i64,
@@ -188,32 +191,14 @@ pub struct QuotaConsumptionItem {
     pub plan_type: Option<String>,
 }
 
-/// Antigravity defaults require per-device context and are resolved before estimation.
-#[must_use]
-pub(crate) fn account_key_matches(provider: &str, sample_key: &str, query_key: &str) -> bool {
-    if sample_key == query_key {
-        return true;
-    }
-    if provider == "openai" && (sample_key == "openai:default" || query_key == "openai:default") {
-        return true;
-    }
-    if provider == "kimi" && (sample_key == "kimi:default" || query_key == "kimi:default") {
-        return sample_key.starts_with("kimi:default") && query_key.starts_with("kimi:default");
-    }
-    false
-}
-
 fn collect_window_observations<'a>(
     query: &QuotaConsumptionQuery<'_>,
-    samples: &'a [QuotaSample],
+    samples: &'a ResolvedSampleIndex,
 ) -> Vec<(i64, &'a QuotaSample)> {
     let mut series: Vec<(i64, &QuotaSample)> = samples
-        .iter()
+        .samples_for(query.bucket)
         .filter(|s| {
-            s.provider == query.provider
-                && account_key_matches(query.provider, &s.account_key, query.account_key)
-                && s.window == query.window
-                && s.used_percent.is_finite()
+            s.provider == query.provider && s.window == query.window && s.used_percent.is_finite()
         })
         .map(|s| (parse_iso_ms(&s.sampled_at), s))
         .filter(|(t, _)| *t > 0)
@@ -298,7 +283,7 @@ fn empty_consumption_item(
 #[allow(clippy::cast_possible_truncation)]
 pub fn compute_quota_consumption<'a>(
     query: &QuotaConsumptionQuery<'_>,
-    samples: &[QuotaSample],
+    samples: &ResolvedSampleIndex,
     records: impl IntoIterator<Item = &'a UsageEntry>,
 ) -> QuotaConsumptionItem {
     let usage = if query.attribution_supported {
@@ -562,25 +547,47 @@ pub fn build_intervals(
     window: &str,
     account_key: Option<&str>,
 ) -> Vec<QuotaInterval> {
-    build_intervals_with_tools(samples, records, provider, window, account_key, None)
+    let index = ResolvedSampleIndex::new(samples.to_vec());
+    let bucket = account_key.and_then(|key| index.bucket_for_key(provider, key));
+    build_intervals_with_tools(&index, records, provider, window, bucket.as_ref(), None)
 }
 
 #[must_use]
 pub fn build_intervals_with_tools(
-    samples: &[QuotaSample],
+    samples: &ResolvedSampleIndex,
     records: &[UsageEntry],
     provider: &str,
     window: &str,
-    account_key: Option<&str>,
+    bucket: Option<&SampleBucket>,
+    allowed_tools: Option<&[Tool]>,
+) -> Vec<QuotaInterval> {
+    match bucket {
+        Some(bucket) => build_intervals_from_samples(
+            samples.samples_for(bucket),
+            records,
+            provider,
+            window,
+            allowed_tools,
+        ),
+        None => build_intervals_from_samples(
+            samples.samples().map(|resolved| &resolved.sample),
+            records,
+            provider,
+            window,
+            allowed_tools,
+        ),
+    }
+}
+
+fn build_intervals_from_samples<'a>(
+    samples: impl Iterator<Item = &'a QuotaSample>,
+    records: &[UsageEntry],
+    provider: &str,
+    window: &str,
     allowed_tools: Option<&[Tool]>,
 ) -> Vec<QuotaInterval> {
     let mut filtered: Vec<_> = samples
-        .iter()
-        .filter(|s| {
-            s.provider == provider
-                && s.window == window
-                && account_key.is_none_or(|k| account_key_matches(provider, &s.account_key, k))
-        })
+        .filter(|s| s.provider == provider && s.window == window)
         .map(|s| (parse_iso_ms(&s.sampled_at), s))
         .filter(|(t, s)| *t > 0 && (0.0..=100.0).contains(&s.used_percent))
         .collect();
@@ -1083,11 +1090,13 @@ pub fn estimate_capacity(
     now_ms: i64,
     pricing: &PriceSettings,
 ) -> CapacitySnapshot {
+    let index = ResolvedSampleIndex::new(samples.to_vec());
+    let bucket = account_key.and_then(|key| index.bucket_for_key(provider, key));
     estimate_capacity_with_tools(
         provider,
-        samples,
+        &index,
         records,
-        account_key,
+        bucket.as_ref(),
         now_ms,
         pricing,
         None,
@@ -1097,9 +1106,9 @@ pub fn estimate_capacity(
 #[must_use]
 pub fn estimate_capacity_with_tools(
     provider: &str,
-    samples: &[QuotaSample],
+    samples: &ResolvedSampleIndex,
     records: &[UsageEntry],
-    account_key: Option<&str>,
+    bucket: Option<&SampleBucket>,
     now_ms: i64,
     pricing: &PriceSettings,
     allowed_tools: Option<&[Tool]>,
@@ -1113,21 +1122,9 @@ pub fn estimate_capacity_with_tools(
     } else {
         Tool::Codex
     };
-    let auto_samples: Vec<QuotaSample> = samples
-        .iter()
-        .filter(|s| s.source != "manual-calibration")
-        .cloned()
-        .collect();
-
     for window in ["session", "weekly"] {
-        let intervals = build_intervals_with_tools(
-            samples,
-            records,
-            provider,
-            window,
-            account_key,
-            allowed_tools,
-        );
+        let intervals =
+            build_intervals_with_tools(samples, records, provider, window, bucket, allowed_tools);
         targets.extend(estimate_window(
             tool, window, "standard", intervals, now_ms, pricing,
         ));
@@ -1137,17 +1134,28 @@ pub fn estimate_capacity_with_tools(
         } else {
             6 * 3_600_000
         };
-        let long_intervals = merge_long_intervals(
-            build_intervals_with_tools(
-                &auto_samples,
+        let auto_intervals = match bucket {
+            Some(bucket) => build_intervals_from_samples(
+                samples
+                    .samples_for(bucket)
+                    .filter(|sample| sample.source != "manual-calibration"),
                 records,
                 provider,
                 window,
-                account_key,
                 allowed_tools,
             ),
-            min_dur,
-        );
+            None => build_intervals_from_samples(
+                samples
+                    .samples()
+                    .map(|resolved| &resolved.sample)
+                    .filter(|sample| sample.source != "manual-calibration"),
+                records,
+                provider,
+                window,
+                allowed_tools,
+            ),
+        };
+        let long_intervals = merge_long_intervals(auto_intervals, min_dur);
         long_term_targets.extend(estimate_window(
             tool,
             window,
@@ -1276,6 +1284,10 @@ mod tests {
             mk_usage("2026-06-01T10:15:00Z", 5_000.0, 20_000.0, 1_000.0, 0.5),
             mk_usage("2026-06-01T16:00:00Z", 4_000.0, 10_000.0, 500.0, 0.3),
         ];
+        let index = ResolvedSampleIndex::new(samples.clone());
+        let bucket = index
+            .bucket_for_key("openai", "openai:default")
+            .expect("default bucket");
 
         // 1. Stable window using pre-range anchor (10% -> 22.5% = +12.5%)
         let stable = compute_quota_consumption(
@@ -1284,12 +1296,13 @@ mod tests {
                 tool: "codex",
                 label: "Codex",
                 account_key: "openai:default",
+                bucket: &bucket,
                 window: "session",
                 from_ms: parse_iso_ms("2026-06-01T10:00:00Z"),
                 to_ms: parse_iso_ms("2026-06-01T11:00:00Z"),
                 attribution_supported: true,
             },
-            &samples,
+            &index,
             &records,
         );
         assert_eq!(stable.status, "available");
@@ -1305,12 +1318,13 @@ mod tests {
                 tool: "codex",
                 label: "Codex",
                 account_key: "openai:default",
+                bucket: &bucket,
                 window: "session",
                 from_ms: parse_iso_ms("2026-06-01T10:30:00Z"),
                 to_ms: parse_iso_ms("2026-06-01T12:00:00Z"),
                 attribution_supported: true,
             },
-            &samples,
+            &index,
             &records,
         );
         assert_eq!(zero.status, "available");
@@ -1323,12 +1337,13 @@ mod tests {
                 tool: "codex",
                 label: "Codex",
                 account_key: "openai:default",
+                bucket: &bucket,
                 window: "session",
                 from_ms: parse_iso_ms("2026-06-01T10:00:00Z"),
                 to_ms: parse_iso_ms("2026-06-01T17:00:00Z"),
                 attribution_supported: false,
             },
-            &samples,
+            &index,
             &records,
         );
         assert_eq!(crossed.status, "reset");
@@ -1347,12 +1362,13 @@ mod tests {
                 tool: "codex",
                 label: "Codex",
                 account_key: "openai:default",
+                bucket: &bucket,
                 window: "session",
                 from_ms: parse_iso_ms("2026-05-01T00:00:00Z"),
                 to_ms: parse_iso_ms("2026-05-02T00:00:00Z"),
                 attribution_supported: true,
             },
-            &samples,
+            &index,
             &records,
         );
         assert_eq!(empty.status, "no_samples");
@@ -1366,7 +1382,7 @@ mod tests {
             QuotaSample {
                 provider: "kimi".into(),
                 window: "session".into(),
-                account_key: "kimi:default:abc".into(),
+                account_key: "kimi:default:1111222233334444".into(),
                 used_percent: 10.0,
                 resets_at: Some(reset.into()),
                 sampled_at: "2026-06-01T10:00:00Z".into(),
@@ -1378,7 +1394,7 @@ mod tests {
             QuotaSample {
                 provider: "kimi".into(),
                 window: "session".into(),
-                account_key: "kimi:default:abc".into(),
+                account_key: "kimi:default:1111222233334444".into(),
                 used_percent: 30.0,
                 resets_at: Some(reset.into()),
                 sampled_at: "2026-06-01T11:00:00Z".into(),
@@ -1424,24 +1440,22 @@ mod tests {
             },
         ];
         // Default kimi attribution excludes non-kimi model on Omp & Codex -> 105K tokens.
-        let default_iv = build_intervals_with_tools(
-            &samples,
-            &records,
-            "kimi",
-            "session",
-            Some("kimi:default:abc"),
-            None,
-        );
+        let index = ResolvedSampleIndex::new(samples);
+        let bucket = index
+            .bucket_for_key("kimi", "kimi:default:1111222233334444")
+            .expect("credential bucket");
+        let default_iv =
+            build_intervals_with_tools(&index, &records, "kimi", "session", Some(&bucket), None);
         assert_eq!(default_iv.len(), 1);
         assert!((default_iv[0].total_tokens - 105_000.0).abs() < 1.0);
 
         // Custom tools [KimiCode, Omp] combines both KimiCode & Omp -> 210K tokens, excluding Codex.
         let custom_iv = build_intervals_with_tools(
-            &samples,
+            &index,
             &records,
             "kimi",
             "session",
-            Some("kimi:default:abc"),
+            Some(&bucket),
             Some(&[Tool::KimiCode, Tool::Omp]),
         );
         assert_eq!(custom_iv.len(), 1);
@@ -1537,18 +1551,23 @@ mod tests {
                 identity_kind: None,
             },
         ];
+        let index = ResolvedSampleIndex::new(samples);
+        let bucket = index
+            .bucket_for_key("antigravity", "antigravity:default")
+            .expect("device-local bucket");
         let res = compute_quota_consumption(
             &QuotaConsumptionQuery {
                 provider: "antigravity",
                 tool: "antigravity",
                 label: "Antigravity",
                 account_key: "antigravity:default",
+                bucket: &bucket,
                 window: "session",
                 from_ms: parse_iso_ms("2026-12-13T00:00:00Z"),
                 to_ms: parse_iso_ms("2026-12-13T15:00:00Z"),
                 attribution_supported: false,
             },
-            &samples,
+            &index,
             &[],
         );
         assert_eq!(res.reset_count, 1);
@@ -1582,18 +1601,23 @@ mod tests {
                 identity_kind: None,
             },
         ];
+        let offline_index = ResolvedSampleIndex::new(offline_samples);
+        let offline_bucket = offline_index
+            .bucket_for_key("kimi", "kimi:default")
+            .expect("device-local bucket");
         let offline = compute_quota_consumption(
             &QuotaConsumptionQuery {
                 provider: "kimi",
                 tool: "kimi-code",
                 label: "Kimi",
                 account_key: "kimi:default",
+                bucket: &offline_bucket,
                 window: "session",
                 from_ms: parse_iso_ms("2026-12-13T00:00:00Z"),
                 to_ms: parse_iso_ms("2026-12-13T12:00:00Z"),
                 attribution_supported: false,
             },
-            &offline_samples,
+            &offline_index,
             &[],
         );
         assert_eq!(offline.sample_coverage, "partial");
@@ -1609,29 +1633,45 @@ mod tests {
             .enumerate()
             .map(|(hour, used)| QuotaSample {
                 provider: "antigravity".into(),
-                account_key: "antigravity:ultra".into(),
+                account_key: "antigravity:aaaa1111aaaa1111".into(),
                 window: "weekly".into(),
                 ..mk_sample(&format!("2026-12-14T0{hour}:00:00Z"), used, reset)
             })
             .collect::<Vec<_>>();
+        let index = ResolvedSampleIndex::new(samples.clone());
+        let bucket = index
+            .bucket_for_key("antigravity", "antigravity:aaaa1111aaaa1111")
+            .expect("device-local bucket");
         let query = QuotaConsumptionQuery {
             provider: "antigravity",
             tool: "antigravity",
             label: "Ultra",
-            account_key: "antigravity:ultra",
+            account_key: "antigravity:aaaa1111aaaa1111",
+            bucket: &bucket,
             window: "weekly",
             from_ms: parse_iso_ms(&samples[0].sampled_at),
             to_ms: parse_iso_ms(&samples[3].sampled_at),
             attribution_supported: true,
         };
-        let item = compute_quota_consumption(&query, &samples, &[]);
+        let item = compute_quota_consumption(&query, &index, &[]);
         assert_eq!(item.reset_count, 0);
         assert_eq!(item.delta_percent, Some(7.79));
         assert_eq!(item.end_used_percent, Some(60.755));
         assert_eq!(item.status, "available");
         assert!(!item.crossed_reset && !item.has_offline_gap);
         assert_eq!(item.sample_coverage, "full");
-        let drop_only = compute_quota_consumption(&query, &samples[1..], &[]);
+        let drop_index = ResolvedSampleIndex::new(samples[1..].to_vec());
+        let drop_bucket = drop_index
+            .bucket_for_key("antigravity", "antigravity:aaaa1111aaaa1111")
+            .expect("device-local bucket");
+        let drop_only = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                bucket: &drop_bucket,
+                ..query
+            },
+            &drop_index,
+            &[],
+        );
         assert_eq!(drop_only.delta_percent, Some(0.0));
     }
 
@@ -1660,7 +1700,7 @@ mod tests {
             .enumerate()
             .map(|(hour, used)| QuotaSample {
                 provider: "antigravity".into(),
-                account_key: "antigravity:ultra".into(),
+                account_key: "antigravity:aaaa1111aaaa1111".into(),
                 window: "bucket:3p-5h".into(),
                 ..mk_sample(&format!("2026-12-14T0{hour}:00:00Z"), used, reset)
             })
@@ -1671,17 +1711,24 @@ mod tests {
             ..mk_usage("2026-12-14T01:30:00Z", tokens, 0.0, 0.0, 1.0)
         };
         let records = [usage("claude", 123.0), usage("gemini", 456.0)];
+        let from_ms = parse_iso_ms(&samples[0].sampled_at);
+        let to_ms = parse_iso_ms(&samples[2].sampled_at);
+        let index = ResolvedSampleIndex::new(samples.clone());
+        let bucket = index
+            .bucket_for_key("antigravity", "antigravity:aaaa1111aaaa1111")
+            .expect("device-local bucket");
         let query = QuotaConsumptionQuery {
             provider: "antigravity",
             tool: "antigravity",
             label: "Ultra",
-            account_key: "antigravity:ultra",
+            account_key: "antigravity:aaaa1111aaaa1111",
+            bucket: &bucket,
             window: "bucket:3p-5h",
-            from_ms: parse_iso_ms(&samples[0].sampled_at),
-            to_ms: parse_iso_ms(&samples[2].sampled_at),
+            from_ms,
+            to_ms,
             attribution_supported: true,
         };
-        let item = compute_quota_consumption(&query, &samples, &records);
+        let item = compute_quota_consumption(&query, &index, &records);
         assert_eq!(item.reset_count, 0);
         assert_eq!(item.usage_tokens, Some(123));
         let gemini = compute_quota_consumption(
@@ -1689,16 +1736,16 @@ mod tests {
                 window: "session",
                 ..query
             },
-            &samples,
+            &index,
             &records,
         );
         assert_eq!(gemini.usage_tokens, Some(456));
         let intervals = build_intervals_with_tools(
-            &samples,
+            &index,
             &records,
             "antigravity",
             "bucket:3p-5h",
-            None,
+            Some(&bucket),
             Some(&[Tool::Antigravity]),
         );
         assert_eq!(intervals.len(), 1);
@@ -1733,18 +1780,23 @@ mod tests {
             mk("2026-12-14T09:00:00Z", 44.5),
             mk("2026-12-14T09:04:00Z", 44.3), // slight rollback (-0.2)
         ];
+        let index = ResolvedSampleIndex::new(samples);
+        let bucket = index
+            .bucket_for_key("antigravity", "antigravity:2b4f892c984933f1")
+            .expect("verified bucket");
         let res = compute_quota_consumption(
             &QuotaConsumptionQuery {
                 provider: "antigravity",
                 tool: "antigravity",
                 label: "Antigravity",
                 account_key: "antigravity:2b4f892c984933f1",
+                bucket: &bucket,
                 window: "weekly",
                 from_ms: parse_iso_ms("2026-12-14T00:00:00Z"),
                 to_ms: parse_iso_ms("2026-12-14T10:00:00Z"),
                 attribution_supported: false,
             },
-            &samples,
+            &index,
             &[],
         );
         assert_eq!(res.reset_count, 0);
@@ -1760,7 +1812,7 @@ mod tests {
             sampled_at: at.into(),
             used_percent: used,
             resets_at: Some(reset.into()),
-            account_key: "openai:acct1".into(),
+            account_key: "openai:1111222233334444".into(),
             source: "auto".into(),
             device: Some("local".into()),
             capture_source: Some("wham".into()),
@@ -1774,18 +1826,23 @@ mod tests {
             mk("2026-12-14T02:30:00Z", 20.0, "2026-12-14T07:00:00Z"),
             mk("2026-12-14T03:30:00Z", 35.0, "2026-12-14T07:00:00Z"),
         ];
+        let index = ResolvedSampleIndex::new(samples);
+        let bucket = index
+            .bucket_for_key("openai", "openai:1111222233334444")
+            .expect("verified bucket");
         let res = compute_quota_consumption(
             &QuotaConsumptionQuery {
                 provider: "openai",
                 tool: "codex",
                 label: "Codex",
-                account_key: "openai:acct1",
+                account_key: "openai:1111222233334444",
+                bucket: &bucket,
                 window: "session",
                 from_ms: parse_iso_ms("2026-12-14T01:00:00Z"),
                 to_ms: parse_iso_ms("2026-12-14T04:00:00Z"),
                 attribution_supported: false,
             },
-            &samples,
+            &index,
             &[],
         );
         assert!(res.crossed_reset);
@@ -1793,5 +1850,76 @@ mod tests {
         assert_eq!(res.sample_count, 4);
         assert_eq!(res.in_range_sample_count, 3);
         assert_eq!(res.delta_percent, Some(65.0));
+    }
+
+    #[test]
+    fn verified_bucket_merges_devices_but_excludes_other_accounts_and_sourced_defaults() {
+        let sample =
+            |at: &str, used_percent: f64, account_key: &str, device: &str, verified: bool| {
+                QuotaSample {
+                    provider: "antigravity".into(),
+                    window: "session".into(),
+                    sampled_at: at.into(),
+                    used_percent,
+                    resets_at: Some("2026-12-14T05:00:00Z".into()),
+                    account_key: account_key.into(),
+                    source: "auto".into(),
+                    device: Some(device.into()),
+                    capture_source: Some("hub-rpc".into()),
+                    identity_kind: verified.then(|| "verified-account".into()),
+                }
+            };
+        let account = "antigravity:1111222233334444";
+        let samples = vec![
+            sample("2026-12-14T00:00:00Z", 10.0, account, "device-a", true),
+            sample(
+                "2026-12-14T00:20:00Z",
+                95.0,
+                "antigravity:default",
+                "device-a",
+                false,
+            ),
+            sample(
+                "2026-12-14T00:40:00Z",
+                90.0,
+                "antigravity:5555666677778888",
+                "device-a",
+                true,
+            ),
+            sample("2026-12-14T01:00:00Z", 25.0, account, "device-b", true),
+        ];
+        let index = ResolvedSampleIndex::new(samples);
+        assert_eq!(index.quarantined(), 1);
+        assert!(
+            index
+                .bucket_for_key("antigravity", "antigravity:default")
+                .is_none()
+        );
+        let bucket = index
+            .bucket_for_key("antigravity", account)
+            .expect("verified bucket");
+        let item = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: "antigravity",
+                tool: "antigravity",
+                label: "Antigravity",
+                account_key: account,
+                bucket: &bucket,
+                window: "session",
+                from_ms: parse_iso_ms("2026-12-14T00:00:00Z"),
+                to_ms: parse_iso_ms("2026-12-14T01:00:00Z"),
+                attribution_supported: false,
+            },
+            &index,
+            &[],
+        );
+        assert_eq!(item.sample_count, 2);
+        assert_eq!(item.delta_percent, Some(15.0));
+        assert_eq!(item.reset_count, 0);
+
+        let intervals =
+            build_intervals_with_tools(&index, &[], "antigravity", "session", Some(&bucket), None);
+        assert_eq!(intervals.len(), 1);
+        assert_eq!(intervals[0].dp, 15.0);
     }
 }

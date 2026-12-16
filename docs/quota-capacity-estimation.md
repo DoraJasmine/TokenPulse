@@ -19,8 +19,8 @@
 
 ## 1. 数据来源
 
-- **额度采样**：`dm-server` 后台任务每 60 秒拉取 Kimi 官方额度接口、Codex rate-limit 快照与 Antigravity 本机 hub 额度，按窗口（`session` 5 小时 / `weekly` 7 天等）写入 `~/.tokenpulse/quota-estimator/`（`samples.jsonl`、`history.jsonl`），去重按规范化毫秒时间戳比较，保留 **90 天**；磁盘缓存恢复卡片（`cached_*` / `stale`）不伪造新的实时采样点。`usedPercent` 以 JSON 数值保存，代码不会强制取整；Kimi 官方目前提供整数百分比，因此精度主要受上游粒度限制。
-- **账号与设备隔离**：`compute_quota_consumption` 与容量测算会在计算前剔除与活跃账号冲突的旧版默认采样，并按活跃设备归属匹配用量记录（避免同厂商不同设备账号，如本机 Pro 与 WSL Ultra，交叉混算 Token/成本）。同一复位时间（2 分钟漂移容限内）的百分比微小回调保留在同一重置周期内，不会误计为满窗重置。
+- **额度采样与独立持久化仓储**：`dm-server` 后台任务每 60 秒经强类型 `AccountIdentity`（`Verified / Named / Credential / DeviceLocal`）与 `ProbeOutcome` 门禁拉取 Kimi 官方额度接口、Codex rate-limit 快照与 Antigravity 本机 hub 额度，通过 `dm-store::quota_db` 单事务 `TransactionBehavior::Immediate` 原子写入 `~/.tokenpulse/quota.sqlite3`（WAL、`busy_timeout(5s)`，保留 **90 天**；首次启动一次性幂等导入旧版 `quota-estimator/` 与缓存 JSON，原文件保留备份不再双写）；身份暂不可用或磁盘缓存恢复卡片绝不生成匿名 `default` 样本，亦不会以空 `planType` 覆写已有会员等级。
+- **统一索引与账号/设备隔离**：`consumption` 与等效容量测算共用同一 `ResolvedSampleIndex`（按强类型账号桶与设备边界索引并去重，自动隔离被污染的匿名 `default` 样本，确保同设备曾切换过的多个已验证账号——如本机已切换 Pro 与当前 Ultra——各自独立归因且永不串号）。同一复位时间（2 分钟漂移容限内）的百分比微小回调保留在同一重置周期内，不会误计为满窗重置。
 - **Codex 重置卡（只读观测）**：启用 Codex OAuth 查询时，会随 `/wham/usage` 解析可用重置卡总数（`rate_limit_reset_credits.available_count`），并在可用数大于 0 时按账号缓存 15 分钟拉取只读明细 `/wham/rate-limit-reset-credits`（仅汇总分组到期时间与 7 日内过期数量，不透传明细 ID、不触发消耗接口）；多端同账号只选取最新观测，绝不跨端累加。
 - **用量记录**：本地 SQLite 账本（`usage.sqlite3`）+ RemoteNode 自动拉取的远端摘要（`/api/remote/summary`）+ 可选目录同步对端（Local / WebDAV / SSH）。
   每条用量带 `tool`、模型、四种 token 类型、成本及 `device` 归属。
