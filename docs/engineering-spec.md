@@ -160,9 +160,9 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 3. **额度页 `/quota`（全设备直呈、等高 2/4 单位网格、历史切换卡留主网格、4px 进度条与设备微标）**：
    - 顶部栏不设设备筛选切换，直接呈现全部可见设备的官方额度（同账号跨设备自动合并，代表卡按「实时优先 → 最新 `fetchedAt` → 本机」选取）。
    - 外层 `@container quota >= 920px` 拆为左独立账号区（`[container:accounts/inline-size]`）+ 右吸顶 `clamp(300px, 28%, 340px)` `QuotaResetTimeline`；账号区由 `planQuotaGrid(cards, units)` 统一按 2/4 单位编排（`accounts` 4 档互斥单位：`<600: 2`、`600–1179: 4`、`1180–1759: 6`、`>=1760: 8`，`grid-auto-flow: row dense`）：标准 2 窗卡占 2 单位，Antigravity 4 窗卡占 4 单位（`acard >= 640px` 时单行 4 列横排，高度与普通卡齐平）；**历史切换账号卡保留在主网格中**（头部第 2 行右侧放「隐藏 / 移除」轻量按钮），尾行空余 ≥2 单位时由同级 `.tp-well` 补位卡承接。
-   - **账号卡**：`24×24px`（`rounded-[7px]`）工具色浅底图标底座 + `13px` 标题 + 左上角 `--glow-a` 微光 + 右上角状态胶囊与 `24×24px` 轻箭头 `›` 全卡触发按钮（`after:absolute after:inset-0`，取消独立「趋势与测算 >」底栏）；头部第 2 行使用 `16px` 高、`4px` 小圆角矩形 `.tp-device-chip`（`--chip-device*` 语义色 + 线性小图标，最多 2 枚 + `+N` 悬浮卡，去除「同账号 ·」前缀）；剩余百分比使用 `.t-quota-value`（`15px/20px`，`<360px` 为 `14px/18px`），「已用 %」与「等效 ¥」收拢入 `HoverCard` 与 `aria-label`；`QuotaRemainingBar` 收细至 `4px`（`h-1`）并配 `1.5×8px` 时间进度竖线，超速预警缩为重置行尾 `● 偏快`。
+   - **账号卡**：`24×24px`（`rounded-[7px]`）工具色浅底图标底座 + `13px` 标题 + 左上角 `--glow-a` 微光 + 右上角状态胶囊与 `24×24px` 轻箭头 `›` 全卡触发按钮（`after:absolute after:inset-0`，取消独立「趋势 >」底栏）；头部第 2 行使用 `16px` 高、`4px` 小圆角矩形 `.tp-device-chip`（`--chip-device*` 语义色 + 线性小图标，最多 2 枚 + `+N` 悬浮卡，去除「同账号 ·」前缀）；剩余百分比使用 `.t-quota-value`（`15px/20px`，`<360px` 为 `14px/18px`），「已用 %」收拢入 `HoverCard` 与 `aria-label`；`QuotaRemainingBar` 收细至 `4px`（`h-1`）并配 `1.5×8px` 时间进度竖线，超速预警缩为重置行尾 `● 偏快`。
    - **历史切换账号（`historicalProviders`）**：后端在 `quota-accounts/{provider}/{hash}.json`（并兼容旧 `antigravity-quota-{hash}.json`）持久化归档已验证账号快照；账号切换后继续在主网格中以只读中性卡展示（`已切换` / `历史缓存` 徽章、`上次采集于 ...`、已过期窗口显示 `—` + `2px` 虚线轨 + `已过重置 · 待切回刷新`，不进入时间线/自动采样/消耗归因），底部提供「查看历史」「隐藏」（`hiddenHistoricalQuotaCards`）与二次确认弹窗的「移除快照」（`POST /api/quota/historical/remove`，仅删快照 JSON）。
-   - **双栏零嵌套 `QuotaDetails`（`frontend/src/components/quota/*` + `lib/quotaTrend.ts`）**：所有分析与记录统一收敛进单一 `#quota-account-details.tp-well`；`qdetail >= 960px` 下左侧趋势曲线（`56%–60%`）与右侧等效容量对照表（`44%–40%`）通过 1px 竖线左右并排，内置透明 `<dl>` 指标带、`85%–98%` 真表格与默认折叠的变化/历史记录行；完整 `accountKey` 收纳进 `HoverCard`。查看历史账号时自动禁用实时校准操作并保留趋势与历史记录浏览。
+   - **双栏零嵌套 `QuotaDetails`（`frontend/src/components/quota/*` + `lib/quotaTrend.ts`）**：所有分析与记录统一收敛进单一 `#quota-account-details.tp-well`；`qdetail >= 960px` 下趋势曲线占满面板主体，内置透明 `<dl>` 指标带与默认折叠的变化/历史记录行；完整 `accountKey` 收纳进 `HoverCard`。查看历史账号时保留趋势与历史记录浏览。
    - **「即将重置」时间线**：仅统计活跃账号（不含历史切换账号），默认紧凑展示前 6 项（行高约 40px），超出项折叠为「展开另外 N 项」/「收起」，保留与账号卡双向点击联动与 HoverCard 详情。
    - **未就绪诊断区与全宽 `#quota-config`**：所有暂不可用或未配置来源收敛为单一 `.tp-well` 透明行列表「未就绪的额度来源」；下方 `#quota-config` 保持全宽对齐，标题行右侧提供「配置设备」切换（仅作用于配置表单），内部通过 `@container qconfig >= 1080px` 拆为左栏「官方额度采集」（Codex OAuth + agy CLI）与右栏「Kimi Code 账号与密钥」（默认密钥 + 命名账号）。
 4. **多视口与桌面缩窄基线**：全站卡片布局须在 `1920px`、`1440px`、`1280px`、`960px`、`390px` 视口及侧栏/顶栏双外壳下保持零横向溢出与元素零裁切。
@@ -183,7 +183,7 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 - **MUST**：`GET /api/quota` 永远保持纯本地缓存只读，严禁触发外部 HTTP 或 CLI 子进程；实验性高风控采集开关（`codex_quota_oauth`、`enable_agy_cli_quota`）默认必须为 `false`。
 - **MUST**：所有外部额度探针（包括 Codex WHAM API、Kimi API、Antigravity CLI）必须具备请求冷却、失败退避与 HTTP `429 Retry-After` 处理（补齐 Codex WHAM 与 Kimi 缺失的退避机制）；macOS 上 Antigravity 进程存活检测不得依赖 `/proc`（修复 `quota/antigravity.rs:84-94` 永远返回 `true`）。
 - **MUST**：标准化 `account_key`（`openai:<hash>`、`kimi:default:<hash>`、`antigravity:<hash>`）及 `is_default_account_key` 判定必须收口为单一后端辅助函数（修复 `quota/mod.rs:827` 将无后缀 `"kimi:default"` 误判为命名账号的 bug）。
-- **MUST**：多设备口径一致——洞察页「本区间官方额度消耗」（`quota_consumption_get`）与额度页「等效容量测算」（`compute_capacities`）必须采用完全相同的多设备样本与用量合并规则（修复 `quota/mod.rs:2130-2133` 仅统计本机却打上远端设备标签的 bug）。
+- **MUST**：多设备口径一致——洞察页「本区间官方额度消耗」（`quota_consumption_get`）必须采用统一的多设备样本与用量合并规则（修复 `quota/mod.rs:2130-2133` 仅统计本机却打上远端设备标签的 bug）。
 
 ### 5.3 MCP 与 Skills 发现与编辑
 
@@ -235,7 +235,7 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
   - `routes.rs` / `remote_node.rs` → `docs/api.md`、`docs/privacy.md`、`docs/sync.md`
   - `app_settings.rs` → `docs/configuration.md`、`docs/privacy.md`
   - `dm-cli/src/main.rs` → `docs/cli.md`、`README.md`、`README.en.md`
-  - 采集器/额度/UI 重大能力变化 → `docs/tools.md`、`docs/features.md`、`docs/quota-capacity-estimation.md`
+  - 采集器/额度/UI 重大能力变化 → `docs/tools.md`、`docs/features.md`
 - **MUST**：仓库行尾规范统一在 `.gitattributes`（代码/Markdown/Shell 一律 `eol=lf`，Windows `.bat/.cmd/.ps1` 明确 `eol=crlf`）；建议在仓库根目录补充 `AGENTS.md`（沉淀本规范的高频红线供 AI 协作自动遵循）与 `rust-toolchain.toml`。
 
 ### 6.3 测试门禁与最低覆盖标准

@@ -12,7 +12,6 @@ TokenPulse 是本地优先、隐私优先的 AI 编程工具全链路观测与�
 | [当前架构总览](./architecture.md) | Rust Workspace 分层、SQLite WAL 账本、文件监听、RemoteNode、自动更新与 Tauri 桌面端 | 想理解项目如何运转的人 |
 | [用量统计与数据源](./tools.md) | 8 款工具采集器的数据目录、Token 口径、去重规则与 WSL 探测 | 关心数字准确性的用户与开发者 |
 | [计价体系](./pricing.md) | CNY 账本、内置官方价目、峰谷价、长上下文、自定义价格与模型别名 | 关心费用估算的用户 |
-| [额度估算](./quota-capacity-estimation.md) | 多设备官方额度、变化曲线、四档缓存命中推算、自定义测算来源与手动校准 | 使用额度测算的用户与维护者 |
 | [HTTP API](./api.md) | 本地、自动更新、RemoteNode 与 SSH 远程部署全部端点、SSE 事件与错误码 | 二次开发者 |
 | [配置与设置](./configuration.md) | `~/.tokenpulse/` 配置文件、环境变量、Kimi `config.toml` 与 CC Switch | 需要精细调整的用户 |
 | [会话管理](./sessions.md) | 多工具工作区、本机/远端跨设备浏览、安全脱敏预览与 Kimi 归档/删除 | 使用会话功能的人 |

@@ -75,18 +75,15 @@ TokenPulse 本地 HTTP 服务由 `crates/dm-server`（Axum）提供，默认监�
 
 ---
 
-## 5. 官方额度与等效容量测算
+## 5. 官方额度
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/quota` | 获取本机及对端（RemoteNode 实时与同步缓存）的 Kimi / Codex / Antigravity 官方额度窗口快照（含 Codex 只读 `resetCredits` 重置卡数量与脱敏到期分布、`creditsBalance` 余额及细粒度 `reason` 诊断码）、已切换历史账号归档 `historicalProviders`、隐藏列表 `hiddenHistoricalQuotaCards`、设备列表、等效容量估算及自定义测算来源配置（支持 `tool`、`device`、`deviceScope`） |
+| `GET /api/quota` | 获取本机及对端（RemoteNode 实时与同步缓存）的 Kimi / Codex / Antigravity 官方额度窗口快照（含 Codex 只读 `resetCredits` 重置卡数量与脱敏到期分布、`creditsBalance` 余额及细粒度 `reason` 诊断码）、已切换历史账号归档 `historicalProviders`、隐藏列表 `hiddenHistoricalQuotaCards` 与设备列表 |
 | `POST /api/quota/refresh` | 强制刷新本机及已配对 RemoteNode 对端的官方额度窗口（含 15 分钟账号级重置卡到期明细刷新，同步返回 `historicalProviders`） |
 | `POST /api/quota/historical/remove` | 安全移除指定历史切换账号（`provider` + `accountKey`）的本地归档快照 JSON，绝不删除历史采样、会话或登录凭据（拒绝移除当前活跃账号，受 `is_legacy()` 只读与 CSRF 保护） |
 | `GET /api/quota/consumption` | 查询指定时间窗与模型族的额度消耗明细（含 `inRangeSampleCount`、`hasOfflineGap`、`crossedReset` 与会员等级 `planType`）。已按账号归属过滤矛盾历史采样并隔离跨设备用量归因；`device` 支持逗号分隔的用量设备 ID，省略或 `all` 表示全部可见设备 |
 | `GET /api/quota/samples` | 获取历史额度百分比采样点（默认本机，支持 `device=local`、`all`、对端名或逗号分隔设备 ID、`hours`、`changesOnly=1` 及分页） |
-| `GET /api/quota/capacity/history` | 分页获取历史等效容量测算批次 |
-| `POST /api/quota/capacity/calibration` | 手动校准控制：`action = "start" \| "end" \| "cancel"` |
-| `PUT /api/quota/estimation-sources` | 为指定 `accountKey` 保存自定义测算来源（`devices[]` 与 `tools[]`），持久化于 `app-settings.json` |
 
 ---
 

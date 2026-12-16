@@ -4,7 +4,7 @@ TokenPulse 提供两条互补、缓存完全隔离的多设备协同通道：
 
 1. **远程设备直连 / 内置 SSH 隧道（RemoteNode，推荐）**：
    - 在「设置 → 多设备与远程」中直接通过 **SSH 一键部署**（免 `sudo`，远端主机无需访问 GitHub）将 TokenPulse 服务端安装并启动到远程 Linux 主机或 WSL2，支持**局域网直连**与**内置 SSH 加密隧道（无需开放防火墙端口）**两种模式；
-   - 连接后，本机自动定时拉取远端只读用量摘要（`/api/remote/summary`），**无需开启任何共享目录或网盘同步**即可将远端设备汇入**总览、洞察、热力图、工作区、额度测算与逐笔请求日志**，同时实时浏览其**官方额度、只读会话全文与 MCP / Skills**；
+   - 连接后，本机自动定时拉取远端只读用量摘要（`/api/remote/summary`），**无需开启任何共享目录或网盘同步**即可将远端设备汇入**总览、洞察、热力图、工作区、额度观测与逐笔请求日志**，同时实时浏览其**官方额度、只读会话全文与 MCP / Skills**；
    - 本机客户端升级后，自动检测远端服务版本号并提供单台 / 批量 **「一键更新远端服务」**。
 2. **用量摘要目录同步（Sync，可选）**：
    - 适合离线或单向共享存储环境，通过本地共享目录、SSH/SCP 或 WebDAV 交换聚合用量摘要（`<device>.json`）与脱敏扩展清单（`<device>.mcp-skills.json`），**不包含任何提示词、会话正文或明文密钥**。
@@ -74,7 +74,7 @@ TokenPulse 提供两条互补、缓存完全隔离的多设备协同通道：
 - `shareRequestDetails`：上传最近 7 天逐笔请求明细（不含正文）。
 - `workspaceMode`：`auto`（设置工作区口令 `workspaceSecret` 时，使用 `scrypt(N=16384, r=8, p=1)` 派生密钥 + `AES-256-GCM` 输出 `v1.<base64url>` 加密路径；未设口令时仅共享目录basename）/ `hashed`（不可逆 HMAC 哈希）/ `none`（不上传工作区信息）。
 - `shareToolPaths`：是否上传本机各工具数据目录路径。
-- `shareQuotas`：是否上传官方额度快照与测算样本。
+- `shareQuotas`：是否上传官方额度快照与额度变化样本。
 - `shareConfigManifest`：是否同步脱敏后的 MCP / Skills 清单（`env`/`headers` 值全部替换为 `***`）。
 - `advertiseSessionNode`：是否在清单中广播本机 RemoteNode 地址（永不含 Token）。
 

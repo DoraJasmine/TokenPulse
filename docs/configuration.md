@@ -17,7 +17,7 @@ TokenPulse 的配置分为三类：**自身配置目录**（默认 `~/.tokenpuls
 | `window-state.json` | 桌面客户端上次关闭时的窗口位置与尺寸记忆 | Tauri 桌面端自动维护 |
 | `sync.state` | 目录同步最近尝试/成功时间与错误状态 | `GET /api/sync` |
 | `remote-cache/` | 对端设备摘要本地缓存：`remote-peers-v7.json`（RemoteNode 实时拉取）与 `peers-v7.json`（目录同步），互不覆盖 | 多设备合并视图 |
-| `quota-estimator/` | 官方额度采样（`samples.jsonl`）与测算历史（`history.jsonl`） | `/quota` |
+| `quota-estimator/` | 官方额度采样（`samples.jsonl`），供额度变化趋势曲线与消耗归因 | `/quota` |
 | `updates/` | 软件内更新与 SSH 远程部署的已下载安装包缓存（含 SHA-256 校验与日志） | 自动更新 / 远程部署 |
 | `cc-switch-bridge-state.db` | CC Switch 桥接侧车水位线账本 | `/settings?section=integrations` |
 | `models-dev-catalog.json` | `models.dev` 模型与价目目录本地缓存 | 模型定价 / Kimi 配置 |

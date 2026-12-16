@@ -25,7 +25,6 @@
 | 设备身份 | deviceName / deviceId | 同步用的设备名与随机安装 ID，二者共同防止同名安装覆盖 |
 | Token 四分项 | token quadrants | 普通输入 / 模型输出 / 缓存读取 / 缓存创建（`inputOther` / `output` / `inputCacheRead` / `inputCacheCreation`） |
 | 缓存命中率 | cache hit rate | `inputCacheRead / (inputOther + inputCacheRead + inputCacheCreation)` |
-| 等效额度估算 | quota capacity estimation | 由官方额度百分比与本地用量反推的推测值，须标注置信度 |
 | 额度样本 | quota sample | 按窗口（5h/7d）采样的额度百分比记录，保留 90 天 |
 | 峰谷分时价 | peak / off-peak pricing | DeepSeek 等按时段区分的计价规则 |
 | 回退价 | fallback price | 无法识别模型时按 K2.6 标价估算的 `FALLBACK_PRICE` |
@@ -42,7 +41,7 @@
 | 聚合桶 | 首次出现写"按日聚合桶（简称日桶）"，后文可用"日桶"；不再混用"聚合桶/日聚合桶"等变体 |
 | 口语词替换 | 兜底→回退/降级；落盘/落库→持久化；跑→执行；走→经由；拿到→获得；卡住→阻塞；臆测/瞎猜→无依据推断 |
 | 密码学术语 | "哈希""加盐""HMAC"保留原样 |
-| 额度体系用语 | "等效额度估算""测算区间""置信度"等保留既有用法 |
+| 额度体系用语 | 额度观测统一写"官方额度观测"，样本写作"额度变化样本"，消耗写作"本区间官方额度消耗"；不再使用"等效额度估算""测算区间""手动校准"等已下线功能术语 |
 
 ## 3. 相关文档
 

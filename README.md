@@ -44,7 +44,7 @@
 
 当你同时在桌面端、WSL 与多台远程 Linux 开发机上切换使用 Claude Code、Codex、Kimi Code、Antigravity、ZCode 等工具时，用量分散、费用难算、额度摸黑、会话散落、MCP/Skills 反复复制是最常见的痛点。
 
-TokenPulse 从底层原生架构出发，把「本地观测、多机协同、额度测算与扩展管理」做成开箱即用的单一工作台：
+TokenPulse 从底层原生架构出发，把「本地观测、多机协同、官方额度与扩展管理」做成开箱即用的单一工作台：
 
 | 核心能力 | TokenPulse 的实现方式 |
 | :--- | :--- |
@@ -52,7 +52,7 @@ TokenPulse 从底层原生架构出发，把「本地观测、多机协同、额
 | **实时重算精准账本** | 只读增量解析 8+ 工具原生日志，按请求级元数据入库；查询时动态套用最新单价、汇率、缓存读写折算与模型别名，**历史账本永不因改价失真**。 |
 | **SSH 一键远程部署与多端配对** | 支持自动读取本机 `~/.ssh/config` 主机与带口令加密私钥（自动授权专用无口令密钥 `tokenpulse_ed25519`，不改原私钥）；对 Linux 自动探测架构、免 sudo 部署至 `~/.local/bin/tokenpulse` 并建立**内置加密隧道**，对 Windows 仅启动约 20 MB 内存的轻量无头 `tokenpulse-cli`（无需常驻重型桌面端）。 |
 | **真·多设备自动汇总** | 每台设备可分别控制「连接与同步」和「在各页面显示」。断连保留历史，隐藏可在设置中恢复。已连接的远程设备默认每 15 秒自动拉取只读摘要，直接汇入统一「用量」页的趋势与排行、90 天热力图、工作区切片、实时额度与**带「设备」来源列的请求日志**；支持版本比对与**一键升级远端服务**。 |
-| **官方额度 + 容量反推** | 原生追踪 Codex（含官方重置卡数量与到期分布）/ Kimi Code / Antigravity 5h 与 7d 窗口，自动识别会员等级徽章（Ultra 5x/20x、Pro、Trial、Allegretto 等）并按验证账号严格隔离或合并跨设备同账号；按 `85% / 90% / 95% / 98%` 四档缓存命中率反推满窗等效容量，支持**自定义测算来源（任意设备 × 工具组合）**。 |
+| **官方额度观测** | 原生追踪 Codex（含官方重置卡数量与到期分布）/ Kimi Code / Antigravity 5h 与 7d 窗口，自动识别会员等级徽章（Ultra 5x/20x、Pro、Trial、Allegretto 等）并按验证账号严格隔离或合并跨设备同账号。 |
 | **统一会话与 9 工具扩展矩阵** | 跨设备浏览会话记录、脱敏全文阅读与一键复制恢复命令；矩阵化管理全局 / 项目级 MCP（含 JSON-RPC / HTTP 连通性探测）与跨工具 Skills 分发，写入前自动备份。 |
 | **全平台打包与软件内自更新** | 覆盖 Windows NSIS 安装包、Linux `.AppImage` / `.rpm` / `.deb`（桌面版 + 无头版）与 `.tar.gz`，全量校验 `SHA256SUMS.txt`；内置断点续传更新器与平滑自动重启。 |
 | **默认零泄露安全边界** | 主服务仅绑定 `127.0.0.1`、强制 `Host` 与写接口 `Origin` 校验、绝不向前端明文回显 API Key / 密码、不落盘完整提示词，远端只读端口物理隔离且强制 `X-Dora-Session-Token` HMAC 鉴权。 |
@@ -85,10 +85,10 @@ Kimi Code 请求未标明思考等级时，日志会按请求发生时对应 age
 
 <img src="assets/screenshot-insights.png" alt="TokenPulse 深度洞察与热力图" width="100%" />
 
-### 2. 多设备官方额度观测与等效容量测算
-聚合本机与远程节点的实时官方额度卡片（等高 2/4 单位账号网格 + 历史切换账号留存 + 右侧吸顶「即将重置」竖向时间轨、`4px` 剩余进度条与时间进度线、`.tp-device-chip` 设备微标、按窗口独立新鲜度、按紧迫度排序的「未就绪的额度来源」诊断面板、Codex 重置卡与到期分布悬停详情、零占用二级窗口折叠），并在「用量」页同步提供紧凑线性额度消耗视图；变化趋势曲线与容量测算面板默认折叠（点击卡片右上角轻箭头展开），让下方的「额度配置」与自定义测算来源触手可及。
+### 2. 多设备官方额度观测
+聚合本机与远程节点的实时官方额度卡片（等高 2/4 单位账号网格 + 历史切换账号留存 + 右侧吸顶「即将重置」竖向时间轨、`4px` 剩余进度条与时间进度线、`.tp-device-chip` 设备微标、按窗口独立新鲜度、按紧迫度排序的「未就绪的额度来源」诊断面板、Codex 重置卡与到期分布悬停详情、零占用二级窗口折叠），并在「用量」页同步提供紧凑线性额度消耗视图；变化趋势曲线默认折叠（点击卡片右上角轻箭头展开），让下方的「额度配置」触手可及。
 
-<img src="assets/screenshot-quota.png" alt="TokenPulse 官方额度观测与测算" width="100%" />
+<img src="assets/screenshot-quota.png" alt="TokenPulse 官方额度观测" width="100%" />
 
 ### 3. SSH 一键免 sudo 远程部署与远端服务一键升级
 在「设置 → 多设备与远程」中直接添加任意 Linux / WSL 开发机，自动完成探测、免 sudo 安装、内置 SSH 隧道保活与用量摘要汇总；当本机升级新版本时，界面自动识别旧版本远端节点并支持单台或批量一键升级。
@@ -223,7 +223,7 @@ flowchart LR
 | `crates/dm-core` | 领域模型、内置官方价目表、峰谷价与长上下文计价、模型别名与路径规范化 |
 | `crates/dm-collect` | 8+ 工具只读增量采集器、动态子目录发现与会话解析 |
 | `crates/dm-store` | SQLite WAL 全量账本、增量游标、分页聚合查询、会话索引与自动迁移 |
-| `crates/dm-server` | Loopback Axum HTTP/SSE 服务、官方额度与容量测算、9 工具 MCP/Skills 管理、多设备摘要同步、RemoteNode、SSH 部署/隧道与跨平台自更新器 |
+| `crates/dm-server` | Loopback Axum HTTP/SSE 服务、官方额度观测、9 工具 MCP/Skills 管理、多设备摘要同步、RemoteNode、SSH 部署/隧道与跨平台自更新器 |
 | `crates/dm-cli` | `tokenpulse-cli` 无头单二进制 CLI（Web 服务、后台守护、状态栏、同步、CC Switch 桥接与用量查询） |
 | `src-tauri/` | Tauri v2 桌面入口、系统托盘、单实例锁、原生标题栏、窗口记忆与无头守护自动接管 |
 | `frontend/` | React 19 + TypeScript + Tailwind CSS v3 + 零重依赖原生 SVG 图表桌面界面 |
@@ -251,7 +251,7 @@ tokenpulse usage summary --range 7d         # 离线查询最近 7 天聚合统�
 所有文档均已按最新 TokenPulse 架构完整维护：
 
 - [文档总目录](docs/README.md) · [功能全景说明](docs/features.md) · [术语说明](docs/terminology.md)
-- [系统架构设计](docs/architecture.md) · [多设备同步与 SSH 远程部署](docs/sync.md) · [官方额度与等效容量测算](docs/quota-capacity-estimation.md)
+- [系统架构设计](docs/architecture.md) · [多设备同步与 SSH 远程部署](docs/sync.md)
 - [支持工具与路径对照](docs/tools.md) · [模型定价与实时重算](docs/pricing.md) · [会话阅读与恢复机制](docs/sessions.md)
 - [部署与打包说明](docs/deployment.md) · [版本发布与校验流程](docs/release.md) · [本地开发指南](docs/development.md)
 - [配置与环境变量](docs/configuration.md) · [HTTP / SSE API 参考](docs/api.md) · [CLI 命令参考](docs/cli.md)

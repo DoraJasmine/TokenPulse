@@ -52,7 +52,7 @@ TokenPulse solves this from the ground up with a native, single-binary Rust arch
 | **Query-Time Live Repricing** | Read-only incremental collectors ingest request-level usage from 8+ tools; queries dynamically apply custom pricing, FX rates, cache read/write discounts, and model aliases so historical costs stay accurate forever. |
 | **One-Click SSH Deploy & Cross-OS Pairing** | Auto-detects `~/.ssh/config` hosts and passphrase-protected keys (auto-authorizing a dedicated passwordless `tokenpulse_ed25519` without touching your personal key). Installs sudo-free to `~/.local/bin/tokenpulse` on Linux with an auto-reconnecting encrypted SSH tunnel, or runs lightweight ~20 MB headless `tokenpulse-cli` on remote Windows machines (no heavy GUI required). |
 | **True Multi-Device Aggregation** | Connection and page visibility are independent per device. Disconnecting keeps saved history. Hidden devices remain available in Settings. Paired remote nodes automatically pull read-only summaries every 15 seconds directly into unified Usage trends & rankings, 90-day heatmaps, workspaces, live quotas, and **multi-device Request Logs (with a dedicated Device column & CSV export)**, plus automatic remote version detection and **1-click remote service upgrades**. |
-| **Live Official Quotas & Custom Capacity Estimation** | Track official 5h / 7d windows for Codex (including read-only reset card counts & expiry breakdown), Kimi Code, and Antigravity with color-coded membership tier badges and strict cross-device account isolation/merging. Invert full-window equivalent token/cost capacity across `85% / 90% / 95% / 98%` cache-hit tiers, with **customizable estimation sources (any combination of devices × tools)**. |
+| **Live Official Quotas** | Track official 5h / 7d windows for Codex (including read-only reset card counts & expiry breakdown), Kimi Code, and Antigravity with color-coded membership tier badges and strict cross-device account isolation/merging. |
 | **Unified Session Reader & 9-Tool MCP / Skills Matrix** | Browse local and remote sessions with sanitized full-width previews and one-click resume commands; manage global and project-level MCP servers (with JSON-RPC / HTTP health probes) and cross-tool Skills distribution with automatic pre-write backups. |
 | **Full Cross-Platform Packaging & In-App Auto-Updater** | Official GitHub Releases ship Windows NSIS `setup.exe`, Linux `.AppImage`, `.rpm`, `.deb` (desktop & headless), `.tar.gz`, and automated `SHA256SUMS.txt` verification, paired with resumable in-app updates and smooth auto-restart. |
 | **Privacy & Security by Design** | Main server binds strictly to `127.0.0.1` with `Host` and write-`Origin` enforcement, zero plaintext secret responses on GET, zero full-prompt persistence, and physically isolated `X-Dora-Session-Token` HMAC-authenticated remote ports. |
@@ -85,10 +85,10 @@ When a Kimi Code request omits its reasoning effort, the log uses the agent’s 
 
 <img src="assets/screenshot-insights.png" alt="TokenPulse Insights and 90-Day Heatmap" width="100%" />
 
-### 2. Multi-Device Live Quotas & Capacity Estimation
-Monitor local and remote official quota windows in an equal-height unit-based account grid (with switched historical cards retained inline) paired with a sticky **Upcoming Resets** vertical timeline rail, 4px remaining meters with pace ticks, compact device chips, per-window freshness isolation, urgency-sorted diagnostics, Codex reset credit badges & expiry popovers, collapsible zero-usage secondary buckets, and compact consumption cards in Usage. The trend/estimation drawer stays collapsed by default (toggled via the top-right card chevron) so configuration and custom estimation source pickers remain immediately visible.
+### 2. Multi-Device Live Quotas
+Monitor local and remote official quota windows in an equal-height unit-based account grid (with switched historical cards retained inline) paired with a sticky **Upcoming Resets** vertical timeline rail, 4px remaining meters with pace ticks, compact device chips, per-window freshness isolation, urgency-sorted diagnostics, Codex reset credit badges & expiry popovers, collapsible zero-usage secondary buckets, and compact consumption cards in Usage. The trend drawer stays collapsed by default (toggled via the top-right card chevron) so the configuration panel remains immediately visible.
 
-<img src="assets/screenshot-quota.png" alt="TokenPulse Live Quota and Estimation" width="100%" />
+<img src="assets/screenshot-quota.png" alt="TokenPulse Live Quota" width="100%" />
 
 ### 3. Sudo-Free SSH Provisioning, Built-In Tunnels & One-Click Remote Upgrades
 Connect Linux and WSL machines right from **Settings → Multi-Device & Remote** with automatic architecture detection, managed SSH tunnels, 60-second overview aggregation, and one-click upgrades whenever remote nodes trail the local client version.
@@ -239,7 +239,7 @@ tokenpulse usage summary --range 7d         # Query 7-day usage summary offline 
 Comprehensive Chinese documentation covering every subsystem is maintained under [`docs/`](docs/README.md):
 
 - [Documentation Index](docs/README.md) · [Feature Overview](docs/features.md) · [Architecture](docs/architecture.md)
-- [Multi-Device Sync & SSH Remote Deploy](docs/sync.md) · [Quota & Capacity Estimation](docs/quota-capacity-estimation.md)
+- [Multi-Device Sync & SSH Remote Deploy](docs/sync.md)
 - [Supported Tools](docs/tools.md) · [Pricing & Live Repricing](docs/pricing.md) · [Sessions](docs/sessions.md)
 - [Deployment & Packaging](docs/deployment.md) · [Release Process](docs/release.md) · [Development Guide](docs/development.md)
 - [Configuration](docs/configuration.md) · [HTTP / SSE API](docs/api.md) · [CLI Reference](docs/cli.md)
