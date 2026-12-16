@@ -144,7 +144,7 @@ export function UsageSummarySection({
                       : comparison.direction === "down"
                         ? "▼"
                         : "—"}{" "}
-                    {comparison.deltaText}
+                    {comparison.deltaText.replace(/^[+-]/, "")}
                   </span>
                 ) : null}
               </div>

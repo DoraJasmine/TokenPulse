@@ -180,8 +180,9 @@ export function DeviceChipList({
   fetchedLabel?: string | null;
   historical?: boolean;
 }) {
-  const visible = devices.slice(0, 2);
-  const overflow = devices.length - visible.length;
+  const uniqueDevices = Array.from(new Set(devices.filter(Boolean)));
+  const visible = uniqueDevices.slice(0, 2);
+  const overflow = uniqueDevices.length - visible.length;
 
   const trigger = (
     <span
@@ -191,15 +192,17 @@ export function DeviceChipList({
       {visible.map((dev, idx) => (
         <span
           key={dev}
-          className={idx === 1 ? "inline-flex [@container_acard_(max-width:340px)]:hidden" : "inline-flex"}
+          className={idx === 1 ? "inline-flex [@container_acard_(max-width:320px)]:hidden" : "inline-flex"}
         >
           <DeviceChip label={dev} offline={historical} />
         </span>
       ))}
       {overflow > 0 ? (
         <span className="tp-device-chip num">+{overflow}</span>
-      ) : devices.length === 2 ? (
-        <span className="tp-device-chip num hidden [@container_acard_(max-width:340px)]:inline-flex">+1</span>
+      ) : uniqueDevices.length === 2 ? (
+        <span className="hidden [@container_acard_(max-width:320px)]:inline-flex">
+          <span className="tp-device-chip num">+1</span>
+        </span>
       ) : null}
     </span>
   );
