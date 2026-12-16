@@ -684,103 +684,127 @@ export function InsightsPage({
         </div>
       ) : null}
 
-      <section className="tp-well p-4">
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <h2 className="t-label">用量概况</h2>
-          <span className="t-caption num">{rangeDisplayLabel}</span>
-        </div>
+      <section className="tp-well px-5 py-[18px]">
         <div className="tp-usage-summary">
-          <div className="flex min-w-0 flex-col">
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <div className="t-display num">
-                {loading && !data ? (
-                  <span className="skeleton inline-block h-8 w-36" />
-                ) : (
-                  <>{fmtTokensCompact(totalTokens)} Token</>
-                )}
+          <div className="tp-summary-left flex min-w-0 flex-col justify-between gap-[18px]">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[13px] font-semibold text-foreground">用量概况</h2>
+                <span className="t-caption num">{rangeDisplayLabel}</span>
               </div>
-              {data?.previousTotals && data.previousTotals.totalTokens > 0 ? (
-                <span
-                  title="对比上一等长周期 Token 总量"
-                  className={`rounded px-1.5 py-0.5 text-[11px] font-medium num ${
-                    totalTokens > data.previousTotals.totalTokens
-                      ? "bg-warning/15 text-warning"
-                      : "bg-success/15 text-success"
-                  }`}
-                >
-                  {totalTokens >= data.previousTotals.totalTokens ? "+" : ""}
-                  {(
-                    ((totalTokens - data.previousTotals.totalTokens) /
-                      data.previousTotals.totalTokens) *
-                    100
-                  ).toFixed(1)}
-                  % 环比
-                </span>
-              ) : null}
-              <span className="t-caption num">
-                {fmtMoney(data?.totals.costCny, currency, fxRate)}
-                {(data?.totals.cacheSavedCny ?? 0) > 0
-                  ? ` · 缓存省 ${fmtMoney(data?.totals.cacheSavedCny, currency, fxRate)}`
-                  : ""}
-              </span>
-            </div>
-            <div className="mt-1 text-xs text-muted-foreground num">
-              {rangeSessions && totalSessions > 0 ? `${fmtInt(totalSessions)} ${sessionLabel} · ` : ""}
-              {fmtInt(data?.totals.requests ?? 0)} 请求 · 缓存命中{" "}
-              {fmtPct(data ? computeCacheHitRate(data.totals) : 0)}
+              <div className="mt-3 flex flex-wrap items-baseline gap-2">
+                {loading && !data ? (
+                  <span className="skeleton inline-block h-8 w-40" />
+                ) : (
+                  <>
+                    <span className="num text-[32px] font-semibold leading-none tracking-[-0.03em] text-foreground">
+                      {fmtTokensCompact(totalTokens)}
+                    </span>
+                    <span className="text-[13px] font-medium text-muted-foreground">Token</span>
+                  </>
+                )}
+                {data?.previousTotals && data.previousTotals.totalTokens > 0
+                  ? (() => {
+                      const prevTokens = data.previousTotals.totalTokens;
+                      const diffPct = ((totalTokens - prevTokens) / prevTokens) * 100;
+                      const isUp = diffPct >= 0;
+                      return (
+                        <span
+                          title="对比上一等长周期 Token 总量"
+                          className={`num self-center rounded-full px-[7px] py-[2px] text-[11px] font-semibold ${
+                            isUp
+                              ? "bg-warning/15 text-warning"
+                              : "bg-success/15 text-success"
+                          }`}
+                        >
+                          {isUp ? "▲" : "▼"} {Math.abs(diffPct).toFixed(1)}%
+                        </span>
+                      );
+                    })()
+                  : null}
+              </div>
             </div>
 
-            <div className="mt-3 min-w-0 flex-1">
+            <div className="tp-summary-stats">
+              <div className="tp-summary-stat">
+                <div className="t-caption">估算费用</div>
+                <div className="num mt-0.5 truncate text-[15px] font-semibold text-foreground">
+                  {fmtMoney(data?.totals.costCny, currency, fxRate)}
+                </div>
+              </div>
+              <div className="tp-summary-stat">
+                <div className="t-caption">缓存节省</div>
+                <div className="num mt-0.5 truncate text-[15px] font-semibold text-foreground">
+                  {fmtMoney(data?.totals.cacheSavedCny, currency, fxRate)}
+                </div>
+              </div>
+              <div className="tp-summary-stat">
+                <div className="t-caption">请求</div>
+                <div className="num mt-0.5 truncate text-[15px] font-semibold text-foreground">
+                  {fmtInt(data?.totals.requests ?? 0)}
+                  {rangeSessions && totalSessions > 0 ? (
+                    <span className="t-micro ml-1 font-normal">
+                      {fmtInt(totalSessions)} {sessionLabel}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              <div className="tp-summary-stat">
+                <div className="t-caption">缓存命中</div>
+                <div className="num mt-0.5 truncate text-[15px] font-semibold text-foreground">
+                  {fmtPct(data ? computeCacheHitRate(data.totals) : 0)}
+                </div>
+              </div>
+            </div>
+
+            <div className="min-w-0">
               {rankedTools.length > 0 ? (
-                <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,250px),1fr))] gap-x-6 gap-y-1">
+                <div className="-mx-2 grid grid-cols-[repeat(auto-fill,minmax(min(100%,220px),1fr))] gap-x-6 gap-y-0.5">
                   {rankedTools.map((row) => {
                     const share = totalTokens > 0 ? row.totalTokens / totalTokens : 0;
                     const toolSessions = rangeSessions?.byTool?.[row.tool] ?? 0;
-                    const caption = `占 ${fmtPct(share)} · ${fmtMoney(row.costCny, currency, fxRate)} · 缓存 ${fmtPct(computeCacheHitRate(row))}`;
+                    const caption = `${fmtPct(share)} · ${fmtMoney(row.costCny, currency, fxRate)} · 缓存 ${fmtPct(computeCacheHitRate(row))}`;
                     return (
                       <div
                         key={row.tool}
-                        className="-mx-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-secondary/50"
+                        tabIndex={0}
+                        className="min-w-0 rounded-lg px-2 py-[7px] transition-colors hover:bg-foreground/[0.045] focus-visible:bg-foreground/[0.045] focus-visible:outline-none"
                       >
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center gap-2">
-                              <ProviderMark tool={row.tool} label={row.label} size={16} />
-                              <span className="truncate text-xs font-medium text-foreground">
-                                {row.label}
+                        <div className="flex items-center justify-between gap-2.5">
+                          <div className="flex min-w-0 items-center gap-[7px]">
+                            <ProviderMark tool={row.tool} label={row.label} size={15} />
+                            <span className="truncate text-[12.5px] font-medium text-foreground">
+                              {row.label}
+                            </span>
+                            {toolSessions > 0 ? (
+                              <span className="num whitespace-nowrap text-[11px] text-muted-foreground">
+                                {fmtInt(toolSessions)} {sessionLabel}
                               </span>
-                              {toolSessions > 0 ? (
-                                <span className="whitespace-nowrap text-[11px] text-muted-foreground num">
-                                  {fmtInt(toolSessions)} {sessionLabel}
-                                </span>
-                              ) : null}
-                            </div>
-                            <div
-                              className="truncate pl-[24px] text-[11px] text-muted-foreground num"
-                              title={caption}
-                            >
-                              {caption}
-                            </div>
+                            ) : null}
                           </div>
-                          <span className="num whitespace-nowrap text-xs font-semibold text-foreground">
+                          <span className="num whitespace-nowrap text-[13px] font-semibold text-foreground">
                             {fmtTokensCompact(row.totalTokens)}
                           </span>
                         </div>
-                        <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-secondary/60">
+                        <div className="tp-well-sub mb-[5px] mt-[7px] h-[3px] w-full overflow-hidden rounded-full">
                           <div
                             className="h-full rounded-full"
                             style={{
-                              width: `${Math.max(share * 100, 1.5)}%`,
+                              width: `${share * 100}%`,
+                              minWidth: share > 0 ? "3px" : undefined,
                               backgroundColor: toolColor(row.tool),
                             }}
                           />
+                        </div>
+                        <div className="t-micro num truncate" title={caption}>
+                          {caption}
                         </div>
                       </div>
                     );
                   })}
                 </div>
               ) : !loading ? (
-                <div className="py-8 text-center text-xs text-muted-foreground">
+                <div className="py-6 text-center text-xs text-muted-foreground">
                   所选范围内暂无用量记录
                 </div>
               ) : null}

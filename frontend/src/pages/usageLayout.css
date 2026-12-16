@@ -22,8 +22,43 @@
 
 .tp-usage-heatmap {
   min-width: 0;
+  max-width: 440px;
   padding-top: 16px;
   border-top: 1px solid hsl(var(--border) / 0.6);
+}
+
+.tp-summary-left {
+  container: sum / inline-size;
+}
+
+.tp-summary-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.tp-summary-stat {
+  min-width: 0;
+  padding: 0 16px;
+}
+
+.tp-summary-stat:first-child {
+  padding-left: 0;
+}
+
+.tp-summary-stat + .tp-summary-stat {
+  border-left: 1px solid hsl(var(--border) / 0.5);
+}
+
+@container sum (max-width: 460px) {
+  .tp-summary-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 12px;
+  }
+
+  .tp-summary-stat:nth-child(3) {
+    padding-left: 0;
+    border-left: 0;
+  }
 }
 
 @container usage (min-width: 700px) {
@@ -34,13 +69,16 @@
   .tp-usage-layout .tp-usage-analysis {
     grid-template-columns: minmax(270px, 36%) minmax(0, 1fr);
   }
+}
 
+@container usage (min-width: 760px) {
   .tp-usage-summary {
-    grid-template-columns: minmax(0, 1fr) 316px;
+    grid-template-columns: minmax(0, 1fr) 336px;
     gap: 24px;
   }
 
   .tp-usage-heatmap {
+    max-width: none;
     border-top: 0;
     border-left: 1px solid hsl(var(--border) / 0.6);
     padding: 0 0 0 24px;
