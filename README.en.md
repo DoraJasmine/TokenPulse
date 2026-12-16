@@ -86,7 +86,7 @@ When a Kimi Code request omits its reasoning effort, the log uses the agent’s 
 <img src="assets/screenshot-insights.png" alt="TokenPulse Insights and 90-Day Heatmap" width="100%" />
 
 ### 2. Multi-Device Live Quotas & Capacity Estimation
-Monitor local and remote official quota windows alongside the day-grouped **Upcoming Resets** card in an adaptive Bento grid featuring per-window freshness isolation, granular unavailability diagnostics (`未运行`, `凭证过期`, timeouts, etc.), Codex reset credit badges & expiry popovers, collapsible zero-usage secondary buckets, and comparable linear consumption bars in Overview and Insights. The trend/estimation drawer stays collapsed by default so configuration and custom estimation source pickers remain immediately visible.
+Monitor local and remote official quota windows in a decoupled account grid with a sticky **Upcoming Resets** vertical timeline rail, dual-column remaining meters with expected-pace markers, per-window freshness isolation, urgency-sorted diagnostics (`未运行`, `凭证过期`, timeouts, etc.), Codex reset credit badges & expiry popovers, collapsible zero-usage secondary buckets, and KPI-aligned compact consumption cards in Overview and Insights. The trend/estimation drawer stays collapsed by default so configuration and custom estimation source pickers remain immediately visible.
 
 <img src="assets/screenshot-quota.png" alt="TokenPulse Live Quota and Estimation" width="100%" />
 
