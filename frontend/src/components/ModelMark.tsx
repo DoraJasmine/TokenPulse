@@ -1,4 +1,3 @@
-import { useId } from "react";
 import { resolveModelFamily, type ModelFamilyId } from "../lib/modelIdentity";
 
 const MODEL_VECTORS: Partial<Record<ModelFamilyId, readonly string[]>> = {
@@ -19,9 +18,6 @@ const MODEL_VECTORS: Partial<Record<ModelFamilyId, readonly string[]>> = {
   ],
 };
 
-const GEMINI_SPARKLE_PATH =
-  "M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68q.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58a12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68q-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96q2.19.93 3.81 2.55t2.55 3.81";
-
 const KIMI_DOT_PATH =
   "M21.846 0a1.923 1.923 0 110 3.846H20.15a.226.226 0 01-.227-.226V1.923C19.923.861 20.784 0 21.846 0z";
 
@@ -29,50 +25,16 @@ const KIMI_BODY_PATH =
   "M11.065 11.199l7.257-7.2c.137-.136.06-.41-.116-.41H14.3a.164.164 0 00-.117.051l-7.82 7.756c-.122.12-.302.013-.302-.179V3.82c0-.127-.083-.23-.185-.23H3.186c-.103 0-.186.103-.186.23V19.77c0 .128.083.23.186.23h2.69c.103 0 .186-.102.186-.23v-3.25c0-.069.025-.135.069-.178l2.424-2.406a.158.158 0 01.205-.023l6.484 4.772a7.677 7.677 0 003.453 1.283c.108.012.2-.095.2-.23v-3.06c0-.117-.07-.212-.164-.227a5.028 5.028 0 01-2.027-.807l-5.613-4.064c-.117-.078-.132-.279-.028-.381z";
 
 function GeminiFourColorMark({ size, className }: { size: number; className: string }) {
-  const uid = useId();
-  const clipId = `gem-clip-${uid}`;
-  const redId = `gem-red-${uid}`;
-  const yellowId = `gem-yellow-${uid}`;
-  const greenId = `gem-green-${uid}`;
-  const blueId = `gem-blue-${uid}`;
-
   return (
-    <svg
-      viewBox="0 0 24 24"
+    <img
+      src="/models/gemini-sparkle.svg"
+      alt=""
       width={size}
       height={size}
+      draggable={false}
       className={`shrink-0 ${className}`}
       aria-hidden
-    >
-      <defs>
-        <clipPath id={clipId}>
-          <path d={GEMINI_SPARKLE_PATH} />
-        </clipPath>
-        <radialGradient id={redId} cx="0.5" cy="0.06" r="0.65">
-          <stop offset="0%" stopColor="var(--model-gemini-red)" stopOpacity="1" />
-          <stop offset="100%" stopColor="var(--model-gemini-red)" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient id={yellowId} cx="0.08" cy="0.52" r="0.62">
-          <stop offset="0%" stopColor="var(--model-gemini-yellow)" stopOpacity="1" />
-          <stop offset="100%" stopColor="var(--model-gemini-yellow)" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient id={greenId} cx="0.5" cy="0.94" r="0.65">
-          <stop offset="0%" stopColor="var(--model-gemini-green)" stopOpacity="1" />
-          <stop offset="100%" stopColor="var(--model-gemini-green)" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient id={blueId} cx="0.9" cy="0.5" r="0.7">
-          <stop offset="0%" stopColor="var(--model-gemini-blue)" stopOpacity="1" />
-          <stop offset="100%" stopColor="var(--model-gemini-blue)" stopOpacity="0" />
-        </radialGradient>
-      </defs>
-      <g clipPath={`url(#${clipId})`}>
-        <rect x="0" y="0" width="24" height="24" fill="var(--model-gemini-blue)" />
-        <rect x="0" y="0" width="24" height="24" fill={`url(#${redId})`} />
-        <rect x="0" y="0" width="24" height="24" fill={`url(#${yellowId})`} />
-        <rect x="0" y="0" width="24" height="24" fill={`url(#${greenId})`} />
-        <rect x="0" y="0" width="24" height="24" fill={`url(#${blueId})`} />
-      </g>
-    </svg>
+    />
   );
 }
 

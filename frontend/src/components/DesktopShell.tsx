@@ -241,7 +241,7 @@ export function DesktopShell({
       <header
         data-tauri-drag-region
         onMouseDown={handleTitlebarMouseDown}
-        className="flex h-[38px] shrink-0 items-center justify-between border-b border-border/55 bg-sidebar/90 backdrop-blur-md"
+        className="flex h-[38px] shrink-0 items-center justify-between border-b border-border/55 bg-sidebar"
       >
         <div
           className={`flex min-w-0 items-center gap-1.5 ${isMacDesktop ? "pl-[76px]" : "pl-2.5"}`}

@@ -114,6 +114,20 @@ test("resolveWindowFreshness isolates expired 5h window from valid weekly window
   assert.equal(resolveWindowFreshness(weekly, { reason: null }, now).expired, false);
 });
 
+test("partitionProviderWindows keeps both 3p windows primary when either family window is active", () => {
+  const { primary, secondary } = partitionProviderWindows([
+    { kind: "session", label: "Gemini · 5小时", usedPercent: 30, resetsAt: null },
+    { kind: "weekly", label: "Gemini · 每周", usedPercent: 18, resetsAt: null },
+    { kind: "bucket:3p-5h", label: "Claude · 5小时", usedPercent: 0, resetsAt: null },
+    { kind: "bucket:3p-weekly", label: "Claude · 每周", usedPercent: 100, resetsAt: null },
+  ]);
+  assert.deepEqual(
+    primary.map((w) => w.kind),
+    ["session", "weekly", "bucket:3p-5h", "bucket:3p-weekly"],
+  );
+  assert.equal(secondary.length, 0);
+});
+
 test("partitionProviderWindows collapses zero-usage 3p buckets", () => {
   const windows: QuotaWindow[] = [
     { kind: "session", label: "Gemini · 5小时", usedPercent: 30, resetsAt: null },

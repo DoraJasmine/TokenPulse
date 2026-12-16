@@ -389,6 +389,43 @@ function QuotaWindowCore({
   );
 }
 
+function MissingQuotaSlot({
+  labelText,
+  fullLabelText,
+}: {
+  labelText: string;
+  fullLabelText: string;
+}) {
+  const explanation = `${fullLabelText}：数据源未返回该窗口；暂未上报不代表 0%，也不影响其他窗口的额度状态。`;
+  return (
+    <div role="group" aria-label={explanation} title={explanation}>
+      <div
+        className="truncate text-[11px] font-medium leading-4 tracking-[0.01em] text-muted-foreground"
+        title={fullLabelText}
+      >
+        <span className="tp-qg-full-label">{fullLabelText}</span>
+        <span className="tp-qg-short-label">{labelText}</span>
+      </div>
+      <div className="mb-1.5 mt-0.5 flex h-5 items-center">
+        <span className="text-[11px] font-medium leading-5 text-muted-foreground">暂未上报</span>
+      </div>
+      <div className="flex h-1 w-full items-center">
+        <div
+          aria-hidden="true"
+          className="tp-quota-track-dashed h-[2px] w-full rounded-full"
+          style={{
+            backgroundImage:
+              "repeating-linear-gradient(90deg, hsl(var(--border)) 0 4px, transparent 4px 7px)",
+          }}
+        />
+      </div>
+      <div className="mt-1.5 truncate text-[11px] leading-4 text-muted-foreground">
+        数据源未返回该窗口
+      </div>
+    </div>
+  );
+}
+
 function QuotaWindowTile({
   window,
   provider,
@@ -690,7 +727,7 @@ function ProviderHeading({
     return (
       <div className="num flex min-w-0 flex-1 items-center gap-2.5">
         <span className="tp-quota-icon-tile" aria-hidden="true">
-          <ProviderMark tool={provider.tool} size={18} />
+          <ProviderMark tool={provider.tool} size={20} />
         </span>
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex min-h-[18px] items-center justify-between gap-2">
@@ -1285,7 +1322,10 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                               historical={historical}
                             />
                           ) : (
-                            <span className="t-caption">—</span>
+                            <MissingQuotaSlot
+                              labelText="5 小时"
+                              fullLabelText={`${grp.label} · 5 小时`}
+                            />
                           )}
                         </div>
                         <div className="tp-qg-cell tp-qg-cell-r">
@@ -1300,7 +1340,10 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                               historical={historical}
                             />
                           ) : (
-                            <span className="t-caption">—</span>
+                            <MissingQuotaSlot
+                              labelText="每周"
+                              fullLabelText={`${grp.label} · 每周`}
+                            />
                           )}
                         </div>
                       </div>

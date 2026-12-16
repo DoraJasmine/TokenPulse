@@ -168,6 +168,16 @@ export function isPrimaryQuotaWindow(kind: string): boolean {
   return lower === "session" || lower === "5h" || lower === "weekly" || lower === "7d";
 }
 
+function isThirdPartyQuotaWindow(kind: string): boolean {
+  const lower = kind.toLowerCase();
+  return (
+    lower === "bucket:3p-5h" ||
+    lower === "bucket:3p_5h" ||
+    lower === "bucket:3p-weekly" ||
+    lower === "bucket:3p_weekly"
+  );
+}
+
 export function quotaWindowSortRank(kind: string): number {
   const lower = kind.toLowerCase();
   if (lower === "session" || lower === "5h") return 0;
@@ -278,8 +288,9 @@ export function groupProviderWindows(
 }
 
 /**
- * Partition provider windows into always-visible primary windows and collapsible zero-usage
- * secondary model windows (e.g. 0% Claude buckets) so 2-window and 4-window cards stay balanced.
+ * Partition provider windows into always-visible primary windows and collapsible secondary windows.
+ * Claude 3p windows collapse as one family: activity in either window keeps both visible, including
+ * a freshly reset 0% 5h window, so the grouped four-slot card never develops a one-sided hole.
  */
 export function partitionProviderWindows(windows: readonly QuotaWindow[]): {
   primary: QuotaWindow[];
@@ -288,10 +299,16 @@ export function partitionProviderWindows(windows: readonly QuotaWindow[]): {
   const sorted = [...windows].sort(
     (a, b) => quotaWindowSortRank(a.kind) - quotaWindowSortRank(b.kind),
   );
+  const thirdPartyFamilyActive = sorted.some(
+    (w) => isThirdPartyQuotaWindow(w.kind) && clampPercent(w.usedPercent) > 0.05,
+  );
   const primary: QuotaWindow[] = [];
   const secondary: QuotaWindow[] = [];
   for (const w of sorted) {
-    if (isPrimaryQuotaWindow(w.kind) || clampPercent(w.usedPercent) > 0.05) {
+    const visible = isThirdPartyQuotaWindow(w.kind)
+      ? thirdPartyFamilyActive
+      : isPrimaryQuotaWindow(w.kind) || clampPercent(w.usedPercent) > 0.05;
+    if (visible) {
       primary.push(w);
     } else {
       secondary.push(w);

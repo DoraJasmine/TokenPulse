@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { isScrollHoverSuppressed, subscribeScrollStart } from "../lib/scrollHoverGuard";
 
 interface HoverCardProps {
   trigger: ReactNode;
@@ -88,8 +89,8 @@ export function HoverCard({
     setCoords({ top, left, ready: true });
   }, []);
 
-  const scheduleOpen = () => {
-    if (disabled) return;
+  const scheduleOpen = (pointerTriggered = false) => {
+    if (disabled || (pointerTriggered && isScrollHoverSuppressed())) return;
     clearTimers();
     openTimerRef.current = window.setTimeout(() => {
       setOpen(true);
@@ -124,7 +125,7 @@ export function HoverCard({
         closeCard();
       }
     };
-    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("scroll", onScrollOrResize, { capture: true, passive: true });
     window.addEventListener("resize", onScrollOrResize);
     window.addEventListener("keydown", onKeyDown);
     return () => {
@@ -135,15 +136,17 @@ export function HoverCard({
     };
   }, [open, updatePosition, closeCard]);
 
+  useEffect(() => subscribeScrollStart(closeCard), [closeCard]);
+
   useEffect(() => clearTimers, [clearTimers]);
 
   return (
     <div
       ref={triggerRef}
       aria-describedby={open ? id : undefined}
-      onMouseEnter={scheduleOpen}
+      onMouseEnter={() => scheduleOpen(true)}
       onMouseLeave={scheduleClose}
-      onFocus={scheduleOpen}
+      onFocus={() => scheduleOpen()}
       onBlur={scheduleClose}
       className={className}
     >
