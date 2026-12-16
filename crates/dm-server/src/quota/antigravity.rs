@@ -316,6 +316,7 @@ fn default_unavailable_quota(reason: &str, source: &str, account_key: &str) -> P
         windows: Vec::new(),
         device: "local".to_owned(),
         device_label: "本机".to_owned(),
+        account_state: None,
     }
 }
 
@@ -459,6 +460,7 @@ fn build_provider_from_probe(
         windows: probe.windows,
         device: "local".to_owned(),
         device_label: "本机".to_owned(),
+        account_state: None,
     };
     (quota, cache_file)
 }
@@ -633,6 +635,7 @@ async fn probe_agy_cli(
             windows,
             device: "local".to_owned(),
             device_label: "本机".to_owned(),
+            account_state: None,
         },
     };
     quota.plan_type = acp::membership(data_dir, ctx, force)
@@ -649,6 +652,7 @@ async fn probe_agy_cli(
                 fingerprint: ctx.fingerprint.clone(),
             },
         );
+        super::archive_verified_provider(data_dir, &quota);
     }
     Ok(quota)
 }
@@ -760,8 +764,10 @@ fn cache_probes(
             && let Some(hash) = identity::account_hash(&old.account_key)
         {
             write_cached_provider(&data.join(format!("antigravity-quota-{hash}.json")), old);
+            super::archive_verified_provider(data, old);
         }
         write_cached_provider(&data.join(cache_file), &quota);
+        super::archive_verified_provider(data, &quota);
         out.push(quota);
     }
     out

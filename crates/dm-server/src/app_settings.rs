@@ -267,6 +267,7 @@ pub struct AppSettings {
     pub hidden_devices: Vec<String>,
     pub hidden_tools: Vec<String>,
     pub hidden_quota_cards: Vec<String>,
+    pub hidden_historical_quota_cards: Vec<String>,
     pub quota_estimation_sources: BTreeMap<String, QuotaEstimationSourceConfig>,
     pub workspace_aliases: BTreeMap<String, String>,
     pub kimi_api_key: String,
@@ -275,6 +276,17 @@ pub struct AppSettings {
     pub enable_agy_cli_quota: bool,
     pub sync: SyncSettings,
     pub ccswitch: CcSwitchSettings,
+}
+
+fn sanitize_string_list(items: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = items
+        .iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 fn sanitize_hidden_devices(ids: &[String]) -> Vec<String> {
@@ -300,6 +312,7 @@ impl Default for AppSettings {
             hidden_devices: Vec::new(),
             hidden_tools: Vec::new(),
             hidden_quota_cards: Vec::new(),
+            hidden_historical_quota_cards: Vec::new(),
             quota_estimation_sources: BTreeMap::new(),
             workspace_aliases: BTreeMap::new(),
             kimi_api_key: String::new(),
@@ -340,6 +353,7 @@ pub struct AppSettingsPatch {
     pub skip_synced_distros: Option<bool>,
     pub hidden_tools: Option<Vec<String>>,
     pub hidden_quota_cards: Option<Vec<String>>,
+    pub hidden_historical_quota_cards: Option<Vec<String>>,
     pub workspace_aliases: Option<BTreeMap<String, String>>,
     pub kimi_api_key: Option<String>,
     pub clear_kimi_api_key: Option<bool>,
@@ -448,6 +462,9 @@ impl AppSettings {
         if let Some(cards) = patch.hidden_quota_cards {
             self.hidden_quota_cards = cards;
         }
+        if let Some(cards) = patch.hidden_historical_quota_cards {
+            self.hidden_historical_quota_cards = cards;
+        }
         if let Some(aliases) = patch.workspace_aliases {
             self.workspace_aliases = aliases;
         }
@@ -492,25 +509,11 @@ impl AppSettings {
             "CNY".to_owned()
         };
         let scan_interval_sec = self.scan_interval_sec.clamp(15, 3600);
-        let mut wsl_distros: Vec<String> = self
-            .wsl_distros
-            .iter()
-            .map(|d| d.trim().to_owned())
-            .filter(|d| !d.is_empty())
-            .collect();
-        wsl_distros.sort();
-        wsl_distros.dedup();
-
+        let wsl_distros = sanitize_string_list(&self.wsl_distros);
         let hidden_tools = sanitize_hidden_tools(&self.hidden_tools);
-
-        let mut hidden_quota_cards: Vec<String> = self
-            .hidden_quota_cards
-            .iter()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .collect();
-        hidden_quota_cards.sort();
-        hidden_quota_cards.dedup();
+        let hidden_quota_cards = sanitize_string_list(&self.hidden_quota_cards);
+        let hidden_historical_quota_cards =
+            sanitize_string_list(&self.hidden_historical_quota_cards);
 
         let workspace_aliases = self
             .workspace_aliases
@@ -556,6 +559,7 @@ impl AppSettings {
             hidden_devices: sanitize_hidden_devices(&self.hidden_devices),
             hidden_tools,
             hidden_quota_cards,
+            hidden_historical_quota_cards,
             quota_estimation_sources: self.quota_estimation_sources.clone(),
             workspace_aliases,
             kimi_api_key: self.kimi_api_key.trim().to_owned(),
@@ -604,6 +608,7 @@ impl AppSettings {
             "hiddenDevices": self.hidden_devices,
             "hiddenTools": self.hidden_tools,
             "hiddenQuotaCards": self.hidden_quota_cards,
+            "hiddenHistoricalQuotaCards": self.hidden_historical_quota_cards,
             "workspaceAliases": self.workspace_aliases,
             "hasKimiApiKey": !self.kimi_api_key.is_empty(),
             "kimiQuotaAccounts": self.kimi_quota_accounts.iter().map(|(key, account)| json!({

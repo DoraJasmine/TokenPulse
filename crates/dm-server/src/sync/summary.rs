@@ -1971,6 +1971,7 @@ impl Summary {
                 windows,
                 device: self.device.clone(),
                 device_label: self.device.clone(),
+                account_state: None,
             });
         }
         if let Some(codex) = self.codex_quota.as_ref() {
@@ -2006,6 +2007,7 @@ impl Summary {
                         .collect(),
                     device: self.device.clone(),
                     device_label: self.device.clone(),
+                    account_state: None,
                 });
             }
         }

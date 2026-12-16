@@ -121,6 +121,8 @@ pub struct ProviderQuota {
     pub device: String,
     #[serde(default = "default_local_device_label")]
     pub device_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_state: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -603,6 +605,7 @@ impl QuotaService {
             windows: Vec::new(),
             device: default_local_device(),
             device_label: default_local_device_label(),
+            account_state: None,
         }
     }
 
@@ -652,6 +655,7 @@ impl QuotaService {
             .await;
         }
         write_cached_provider(&data_dir.join("codex-quota.json"), &quota);
+        archive_verified_provider(data_dir, &quota);
         Ok(quota)
     }
 
@@ -835,6 +839,7 @@ impl QuotaService {
         };
         if quota.available {
             write_cached_provider(&cache, &quota);
+            archive_verified_provider(data_dir, &quota);
             quota
         } else {
             read_cached_provider(&cache, &quota.account_key).unwrap_or(quota)
@@ -864,6 +869,7 @@ impl QuotaService {
         }
         if quota.available {
             write_cached_provider(&cache, &quota);
+            archive_verified_provider(data_dir, &quota);
             quota
         } else {
             read_cached_provider(&cache, &account_key).unwrap_or(quota)
@@ -1185,6 +1191,7 @@ fn unavailable_kimi(
         windows: Vec::new(),
         device: default_local_device(),
         device_label: default_local_device_label(),
+        account_state: None,
     }
 }
 
@@ -1502,6 +1509,7 @@ fn parse_codex_wham_at(
         windows,
         device: default_local_device(),
         device_label: default_local_device_label(),
+        account_state: None,
     })
 }
 
@@ -1537,6 +1545,7 @@ fn scan_codex_rollout_quota(
                 windows,
                 device: default_local_device(),
                 device_label: default_local_device_label(),
+                account_state: None,
             });
         }
     }
@@ -1820,6 +1829,253 @@ fn write_cached_provider(path: &Path, quota: &ProviderQuota) {
     write_cache(path, quota);
 }
 
+const QUOTA_ACCOUNTS_DIR: &str = "quota-accounts";
+
+/// Validates `(provider, account_key)` for the verified historical account archive.
+/// Rejects default/unverified keys and any path-traversal characters.
+fn verified_archive_slot(provider: &str, account_key: &str) -> Option<(&'static str, String)> {
+    let key = account_key.trim();
+    match provider.trim() {
+        "antigravity" => {
+            let suffix = key.strip_prefix("antigravity:")?;
+            if suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+                Some(("antigravity", suffix.to_ascii_lowercase()))
+            } else {
+                None
+            }
+        }
+        "openai" => {
+            let suffix = key.strip_prefix("openai:")?;
+            if !suffix.is_empty()
+                && suffix.len() <= 64
+                && suffix != "default"
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                Some(("openai", suffix.to_ascii_lowercase()))
+            } else {
+                None
+            }
+        }
+        "kimi" => {
+            let suffix = key.strip_prefix("kimi:")?;
+            if !suffix.is_empty()
+                && suffix.len() <= 64
+                && suffix != "default"
+                && !suffix.contains("..")
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                Some(("kimi", suffix.to_ascii_lowercase()))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn archive_path(data_dir: &Path, provider: &str, account_key: &str) -> Option<PathBuf> {
+    let (prov, suffix) = verified_archive_slot(provider, account_key)?;
+    Some(
+        data_dir
+            .join(QUOTA_ACCOUNTS_DIR)
+            .join(prov)
+            .join(format!("{suffix}.json")),
+    )
+}
+
+/// Persists a verified live provider snapshot into `quota-accounts/{provider}/{hash}.json`
+/// so previously observed accounts survive account switches as read-only historical cards.
+pub(super) fn archive_verified_provider(data_dir: &Path, quota: &ProviderQuota) {
+    if !quota.available || quota.windows.is_empty() {
+        return;
+    }
+    match quota.provider.as_str() {
+        "antigravity" => {
+            if !antigravity::trusted_cache(quota.source.as_deref()) {
+                return;
+            }
+        }
+        "openai" => {
+            if quota.source.as_deref() != Some("wham") {
+                return;
+            }
+        }
+        "kimi" => {}
+        _ => return,
+    }
+    let Some(path) = archive_path(data_dir, &quota.provider, &quota.account_key) else {
+        return;
+    };
+    let mut clean = quota.clone();
+    clean.reason = None;
+    clean.account_state = None;
+    clean.device = default_local_device();
+    clean.device_label = default_local_device_label();
+    write_cache(&path, &clean);
+}
+
+fn read_archived_providers(data_dir: &Path) -> Vec<ProviderQuota> {
+    let mut out = Vec::new();
+    let root = data_dir.join(QUOTA_ACCOUNTS_DIR);
+    for provider in ["antigravity", "openai", "kimi"] {
+        let dir = root.join(provider);
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            })
+            .collect();
+        paths.sort();
+        for path in paths {
+            let Ok(bytes) = fs::read(path) else {
+                continue;
+            };
+            let Ok(mut quota) = serde_json::from_slice::<ProviderQuota>(&bytes) else {
+                continue;
+            };
+            if quota.provider != provider
+                || verified_archive_slot(&quota.provider, &quota.account_key).is_none()
+                || !quota.available
+                || quota.windows.is_empty()
+            {
+                continue;
+            }
+            if quota.provider == "antigravity"
+                && !antigravity::trusted_cache(quota.source.as_deref())
+            {
+                continue;
+            }
+            quota.device = default_local_device();
+            quota.device_label = default_local_device_label();
+            out.push(quota);
+        }
+    }
+    out
+}
+
+fn collect_historical_providers(
+    data_dir: &Path,
+    active_providers: &[ProviderQuota],
+    device_filter: Option<&str>,
+    provider_filter: Option<&str>,
+    account_key_filter: Option<&str>,
+) -> Vec<ProviderQuota> {
+    // Historical archives belong to local disk; respect explicit non-local device filters.
+    if let Some(dev) = device_filter
+        && dev != "local"
+    {
+        return Vec::new();
+    }
+
+    let mut active_accounts = BTreeSet::new();
+    let mut active_providers_present = BTreeSet::new();
+    for p in active_providers {
+        if p.available {
+            active_accounts.insert((p.provider.clone(), p.account_key.clone()));
+            if p.device == "local" {
+                active_providers_present.insert(p.provider.clone());
+            }
+        }
+    }
+
+    let mut merged: Vec<ProviderQuota> = Vec::new();
+    let mut candidates = read_archived_providers(data_dir);
+    candidates.extend(antigravity::read_all_antigravity_caches(data_dir));
+
+    for mut candidate in candidates {
+        if verified_archive_slot(&candidate.provider, &candidate.account_key).is_none()
+            || !candidate.available
+            || candidate.windows.is_empty()
+        {
+            continue;
+        }
+        candidate.device = default_local_device();
+        candidate.device_label = default_local_device_label();
+
+        if provider_filter.is_some_and(|tool| !quota_path_matches(&candidate.provider, tool)) {
+            continue;
+        }
+        if account_key_filter.is_some_and(|key| {
+            !estimator::account_key_matches(&candidate.provider, &candidate.account_key, key)
+        }) {
+            continue;
+        }
+        if active_accounts.contains(&(candidate.provider.clone(), candidate.account_key.clone())) {
+            continue;
+        }
+
+        if let Some(existing) = merged.iter_mut().find(|old| {
+            old.provider == candidate.provider && old.account_key == candidate.account_key
+        }) {
+            if candidate.fetched_at > existing.fetched_at {
+                let fallback_plan = existing.plan_type.clone();
+                *existing = candidate;
+                if existing.plan_type.is_none() {
+                    existing.plan_type = fallback_plan;
+                }
+            } else if existing.plan_type.is_none() {
+                existing.plan_type = candidate.plan_type;
+            }
+        } else {
+            merged.push(candidate);
+        }
+    }
+
+    for item in &mut merged {
+        if active_providers_present.contains(&item.provider) {
+            item.account_state = Some("switched".to_owned());
+            item.reason = Some("historical_switched".to_owned());
+        } else {
+            item.account_state = Some("cached".to_owned());
+            item.reason = Some("stale".to_owned());
+        }
+    }
+
+    merged.sort_by(|a, b| {
+        b.fetched_at
+            .cmp(&a.fetched_at)
+            .then_with(|| a.provider.cmp(&b.provider))
+            .then_with(|| a.account_key.cmp(&b.account_key))
+    });
+    merged
+}
+
+fn remove_archived_provider(data_dir: &Path, provider: &str, account_key: &str) -> usize {
+    let mut removed = 0_usize;
+    if let Some(path) = archive_path(data_dir, provider, account_key)
+        && path.is_file()
+        && fs::remove_file(&path).is_ok()
+    {
+        removed += 1;
+    }
+    if provider == "antigravity" {
+        for path in antigravity::hub_cache_paths(data_dir) {
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let Ok(quota) = serde_json::from_slice::<ProviderQuota>(&bytes) else {
+                continue;
+            };
+            if quota.provider == "antigravity"
+                && quota.account_key == account_key
+                && fs::remove_file(&path).is_ok()
+            {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
 fn write_cache(path: &Path, quota: &impl Serialize) {
     let Some(parent) = path.parent() else {
         return;
@@ -1943,8 +2199,13 @@ fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) -> Result<u
     let mut written = 0_usize;
 
     for p in providers {
-        // All annotated snapshots (including cached_* and stale) are replays.
-        if !p.available || p.reason.is_some() {
+        // All annotated snapshots (including cached_*, stale, and historical) are replays.
+        if !p.available
+            || p.reason.is_some()
+            || p.account_state
+                .as_deref()
+                .is_some_and(|state| state != "current")
+        {
             continue;
         }
         let Some(observed_at) = p.fetched_at.as_ref() else {
@@ -2264,6 +2525,13 @@ async fn build_quota_response(
                 })
         });
 
+        let historical_providers = collect_historical_providers(
+            &data_dir,
+            &providers,
+            device_filter.as_deref(),
+            params.provider.as_deref(),
+            params.account_key.as_deref(),
+        );
         let capacity = svc.compute_capacities(&providers, &device_scope);
         let calibrations = load_calibrations(&data_dir);
         let mut app = AppSettings::load_from_dir(&data_dir).unwrap_or_default();
@@ -2297,9 +2565,11 @@ async fn build_quota_response(
             "estimationSources": app.quota_estimation_sources,
             "deviceScope": device_scope,
             "providers": providers,
+            "historicalProviders": historical_providers,
             "capacity": capacity,
             "activeCalibrations": calibrations,
             "hiddenQuotaCards": app.hidden_quota_cards,
+            "hiddenHistoricalQuotaCards": app.hidden_historical_quota_cards,
         })
     })
     .await
@@ -2332,6 +2602,64 @@ pub async fn quota_refresh_post(
     }
     let providers = state.quota.sample_once(true).await;
     build_quota_response(state, providers, params, true).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveHistoricalQuotaRequest {
+    pub provider: String,
+    pub account_key: String,
+}
+
+/// Deletes an archived historical account snapshot JSON without touching samples, sessions, or credentials.
+pub async fn quota_historical_remove_post(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RemoveHistoricalQuotaRequest>,
+) -> Response {
+    if state.usage.is_legacy() {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
+    }
+    let Some((canonical_provider, _)) = verified_archive_slot(&req.provider, &req.account_key)
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_historical_account" })),
+        )
+            .into_response();
+    };
+    let account_key = req.account_key.trim().to_owned();
+    let active_providers = state.quota.read_cached_providers().await;
+    if active_providers
+        .iter()
+        .any(|p| p.available && p.provider == canonical_provider && p.account_key == account_key)
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "account_currently_active" })),
+        )
+            .into_response();
+    }
+
+    let data_dir = state.usage.snapshot().data_dir;
+    let card_id = format!("{canonical_provider}::{account_key}");
+    match tokio::task::spawn_blocking(move || {
+        let removed = remove_archived_provider(&data_dir, canonical_provider, &account_key);
+        let _ = AppSettings::update_in_dir(&data_dir, |app| {
+            app.hidden_historical_quota_cards
+                .retain(|entry| entry != &card_id);
+            Ok(())
+        });
+        removed
+    })
+    .await
+    {
+        Ok(removed) => Json(json!({ "ok": true, "removed": removed > 0 })).into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "remove_failed" })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -3564,6 +3892,7 @@ mod tests {
             }],
             device: device.into(),
             device_label: device.into(),
+            account_state: None,
         }
     }
 
@@ -4308,5 +4637,54 @@ mod tests {
         }));
         assert_eq!(me.user_id.as_deref(), Some("cq8ge8mcp7f486k60lpg"));
         assert_eq!(me.user_level_name.as_deref(), Some("Allegretto"));
+    }
+
+    #[test]
+    fn historical_provider_archive_retains_switched_accounts_and_removes_safely() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+
+        let mut pro = antigravity_card("antigravity:1111222233334444", "Antigravity", "local");
+        pro.plan_type = Some("Google AI Pro".into());
+        pro.fetched_at = Some("2026-12-15T08:00:00Z".into());
+
+        let mut ultra = antigravity_card("antigravity:aaaa222233334444", "Antigravity", "local");
+        ultra.plan_type = Some("Google AI Ultra 5x".into());
+        ultra.fetched_at = Some("2026-12-16T08:00:00Z".into());
+
+        // Legacy displaced cache file (existing disk format) + unified archive.
+        write_cached_provider(&dir.join("antigravity-quota-1111222233334444.json"), &pro);
+        archive_verified_provider(dir, &pro);
+        archive_verified_provider(dir, &ultra);
+
+        // Unverified default accounts must never be archived.
+        let default_card = antigravity_card("antigravity:default", "Antigravity", "local");
+        archive_verified_provider(dir, &default_card);
+        assert!(verified_archive_slot("antigravity", "antigravity:default").is_none());
+        assert!(verified_archive_slot("antigravity", "antigravity:../escape").is_none());
+
+        // When Ultra is active, Pro appears in historicalProviders with account_state="switched".
+        let historical =
+            collect_historical_providers(dir, std::slice::from_ref(&ultra), None, None, None);
+        assert_eq!(historical.len(), 1);
+        assert_eq!(historical[0].account_key, "antigravity:1111222233334444");
+        assert_eq!(historical[0].plan_type.as_deref(), Some("Google AI Pro"));
+        assert_eq!(historical[0].account_state.as_deref(), Some("switched"));
+        assert_eq!(historical[0].reason.as_deref(), Some("historical_switched"));
+
+        // Historical snapshots must never write auto samples.
+        let written = record_auto_samples(dir, &historical).expect("auto samples");
+        assert_eq!(written, 0);
+
+        // Switching back to Pro moves Pro out of historicalProviders and puts Ultra into it.
+        let switched_back = collect_historical_providers(dir, &[pro], None, None, None);
+        assert_eq!(switched_back.len(), 1);
+        assert_eq!(switched_back[0].account_key, "antigravity:aaaa222233334444");
+
+        // Removing Pro deletes both unified archive and legacy hash cache without touching Ultra.
+        let removed = remove_archived_provider(dir, "antigravity", "antigravity:1111222233334444");
+        assert_eq!(removed, 2);
+        let after_remove = collect_historical_providers(dir, &[ultra], None, None, None);
+        assert!(after_remove.is_empty());
     }
 }
