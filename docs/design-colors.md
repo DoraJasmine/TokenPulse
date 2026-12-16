@@ -6,16 +6,17 @@
 
 | 层级 | 文件 | 用途 |
 |------|------|------|
-| CSS 语义色与表面变量 | `frontend/src/styles.css`（`:root` / `:root.light`）与 `frontend/tailwind.config.cjs` | 画布 `--background`、一级表面及悬停色 `--well` / `--well-strong`、凹槽控件 `--segment-track` / `--segment-thumb`、边框、热力图语义色（`--heat-past-0..4` / `--heat-focus-1..4` / `--heat-focus-ring`）、微光强度（`--glow-a`）、`--tool-*`、`--chart-1..8`、`--chart-ghost`、`--chart-weekend`、`--chart-hover`、`--ring-tint`、`--ring-passed`、`--token-*` |
-| 表面工具类与字阶 | `frontend/src/styles.css`（`@layer components`） | `.tp-well`、`.tp-well-sub`、`.tp-panel-card`、`.tp-tool-btn`、`.tp-quota-card*`、`.t-display` / `.t-strong` / `.t-label` / `.t-body` / `.t-caption` / `.t-micro` |
-| 布局与响应式容器 | `frontend/src/pages/usageLayout.css` 与组件级 `@container` | `usage` / `sum` / `quota` / `accounts` / `qcard` / `acard` / `tl` 容器断点规则 |
-| 前端色板映射 | `frontend/src/lib/format.ts`、`frontend/src/lib/quotaPresentation.ts` 与 `frontend/src/components/Icons.tsx` | `TOOL_COLORS`、`CHART_FALLBACK_COLORS`、`TOKEN_TYPE_COLORS`、`toolColor()`、`seriesColor()`、套餐徽章映射与矢量图标 |
+| CSS 语义色与表面变量 | `frontend/src/styles.css`（`:root` / `:root.light`）与 `frontend/tailwind.config.cjs` | 画布 `--background`、一级表面及悬停色 `--well` / `--well-strong`、凹槽控件 `--segment-track` / `--segment-thumb`、边框、热力图语义色（`--heat-past-0..4` / `--heat-focus-1..4` / `--heat-focus-ring`）、微光强度（`--glow-a`）、`--tool-*`、`--model-*`、`--chart-1..8`、`--chart-ghost`、`--chart-weekend`、`--chart-hover`、`--ring-tint`、`--ring-passed`、`--token-*` |
+| 表面工具类与字阶 | `frontend/src/styles.css`（`@layer components`） | `.tp-well`、`.tp-well-sub`、`.tp-panel-card`、`.tp-tool-btn`、`.tp-quota-card*`、`.tp-quota-grouped`、`.tp-qdetail-*`、`.t-display` / `.t-strong` / `.t-label` / `.t-body` / `.t-caption` / `.t-micro` |
+| 布局与响应式容器 | `frontend/src/pages/usageLayout.css` 与组件级 `@container` | `usage` / `sum` / `quota` / `accounts` / `qcard` / `acard` / `qdetail` / `tl` 容器断点规则 |
+| 前端色板与模型映射 | `frontend/src/lib/format.ts`、`frontend/src/lib/modelIdentity.ts`、`frontend/src/lib/quotaPresentation.ts` 与 `frontend/src/components/Icons.tsx` | `TOOL_COLORS`、`MODEL_VECTORS` / `resolveModelFamily()`、`CHART_FALLBACK_COLORS`、`TOKEN_TYPE_COLORS`、`toolColor()`、`seriesColor()`、套餐徽章映射与矢量图标 |
 
 前端引用：
 
 - 全站主页面板 → `.tp-well`（统一 12px 圆角与极淡描边）
 - 浮层弹窗与下拉 → `--shadow-panel` / `.tp-panel-card`
 - `ProviderMark`、总览排行、洞察工具占比 → `TOOL_COLORS` / `toolColor()`
+- `ModelMark`（请求日志、模型表与弹窗）→ `--model-*` 成对语义变量 + `resolveModelFamily()` 内联单色矢量 SVG（与工具色 `--tool-*` 解耦）
 - `ActivityHeatmap` → `heat-past-0..4`（历史日灰阶）、`heat-focus-1..4` 与 `heat-focus-ring`（焦点日暖色高亮）
 - 额度账号卡 → `--glow-a` 配合 `toolColor()` 实现左上角微光与 `30×30px` 工具色图标底座
 - `QuotaConsumptionStrip` / `QuotaConsumptionSection` → `QuotaConsumptionBar`（普通 `--primary`，超 100% 溢出段渐变 `--warning`，无采样 `2px` 虚线轨）
@@ -53,7 +54,9 @@
 
 菜单、HoverCard、Modal 和 Tooltip 使用 `--shadow-panel`，页面常规区块禁用重阴影。表头固定列沿用表头色，正文固定列沿用一级表面色。减少动态效果时，新请求以静态竖条与浅底提示。图表辅助色使用 `--chart-ghost`、`--chart-weekend`、`--chart-hover`；90 天活动热力图使用 `--heat-past-0..4`（历史灰阶）与 `--heat-focus-1..4` / `--heat-focus-ring`（焦点日暖色高亮）；额度账号卡左上角通过 `color-mix()` 与 `--glow-a` 叠加极淡的工具色微光，并在图标底座以 `15%` 浅底 + `24%` 内描边增强工具辨识度（仍在单一 L1 表面内）。
 
-## 3. 工具品牌色（hex）
+## 3. 工具与模型语义品牌色
+
+### 3.1 工具品牌色（`--tool-*`）
 
 与 `frontend/src/styles.css` 及 `frontend/src/lib/format.ts` 中的 `TOOL_COLORS` 一致：
 
@@ -70,6 +73,23 @@
 | `gemini` | `#4285F4` | 仅 MCP / Skills 页面图标使用 |
 
 总览 / 洞察折线：**图例色 = 面积/描边色**；非堆叠默认、堆叠可选。
+
+### 3.2 模型图标语义色（`--model-*`）
+
+与 `frontend/src/styles.css` 及 `frontend/src/lib/modelIdentity.ts` 一致；全部 `ModelMark` 品牌图标采用内联 `fill="currentColor"` SVG 渲染，亮暗双主题各自满足图形对比度：
+
+| 模型族 | 暗色 `:root` | 亮色 `:root.light` | 备注 |
+| --- | --- | --- | --- |
+| Gemini / Gemma / Neon / Hydrogen / Argon | `var(--tool-gemini)` (`#4285F4`) | `var(--tool-gemini)` (`#4285F4`) | 复用 Gemini 品牌蓝 |
+| Claude / Anthropic / Fable | `#D97757` | `#C75D38` | 内联矢量星芒 |
+| GPT / Codex / o1 / o3 / o4 | `#10A37F` | `#08785E` | OpenAI 矢量 |
+| Grok（含 `grok-build` 变体） | `hsl(var(--foreground))` | `hsl(var(--foreground))` | 单色高对比轮廓 |
+| Cursor / Composer / `auto` | `#E8710A` | `#C56006` | 内联单色立方矢标 |
+| Kimi / Moonshot / `k2` / `k3` | `#00A0E9` | `#006EA7` | 内联 K 标识 |
+| DeepSeek | `#859AFF` | `#4D6BFE` | 内联矢量标 |
+| Qwen / QwQ | `#AFA0FF` | `#6643C4` | 柔tint首字母 `Q` |
+| GLM / ChatGLM / Zhipu | `#86B9FF` | `#155DA9` | 柔tint首字母 `Z` |
+| 未知模型 | `#97ACBE` | `#4F657C` | 柔tint中性首字母 |
 
 ## 4. 模型趋势回退色
 

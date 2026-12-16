@@ -105,7 +105,7 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 - **MUST NOT**：禁止在 `.tp-well` 内套用第二个 well、带边框的 `bg-card` 或 `bg-secondary/*` 分组。内部列表用透明行、留白和分割线组织。具有独立操作的业务模块拆成同级 L1。仅浮层使用 `--shadow-panel`。
 - **MUST（按内容定尺寸与响应式容器纪律）**：
   - 所有账号/消费/概况网格容器**必须**使用 `items-start` 并由内容自然定高，**严禁**使用 `items-stretch` + `h-full` + `flex-1 justify-evenly` 强行拉齐不同内容高度的卡片；
-  - 优先采用 CSS Container Queries（如 `usage` / `sum` / `quota` / `accounts` / `qcard` / `acard` / `tl`）按自身容器宽度排布列数，区间条件**必须**严格互斥（如 `(520px <= width < 900px)` 与 `(min-width: 900px)`），避免 Tailwind 任意变体排序覆盖；
+  - 优先采用 CSS Container Queries（如 `usage` / `sum` / `quota` / `accounts` / `qcard` / `acard` / `qdetail` / `tl`）按自身容器宽度排布列数，区间条件**必须**严格互斥（如 `(520px <= width < 900px)` 与 `(min-width: 900px)`），避免 Tailwind 任意变体排序覆盖；
   - **严禁**按卡片数余数（`total % 3`）添加 `col-span-*` 强行拉宽单张卡片；不足一行的留白应自然留空或使用同级 `.tp-well` 补位卡（如 `QuotaIdleTile`）清晰说明无消耗账号；列表类容器在工具/项数较少时统一采用 `auto-fill`（避免 `auto-fit` 在少量条目下无限拉宽留白）。
 - **MUST**：间距以 4px 为基准。主区左右留白 20–24px，模块间距与内边距各 16px，紧凑条形内边距 12px，控件间距 8px。表面圆角 12px、控件 8px、徽章及轨道 4–6px。
 - **MUST**：表格直接置于单一 L1 内，粘滞表头及首列交叉处使用不透明 `--table-head` 与细底线，正文固定列使用 `--well`。舒适行高 38–40px，紧凑行高 30–32px。数值列使用 `text-right num`。微型轨道允许使用 `--well-sub`，分段控件使用 `--segment-track` 和 `--segment-thumb`。
@@ -115,7 +115,7 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 
 ### 4.2 强制组件原语（零原生丑控件）
 
-按钮与筛选触发器共用 `Button` / `FilterTrigger`。行内操作用 sm（24px），工具栏默认用 md（28px），弹窗和设置表单主提交用 lg（32px）。桌面工具栏保持单行，筛选器在 104–168px 间伸缩，次要操作可收纳至更多菜单。多选项使用方形勾选标记，全选放在首行。单选项仅在右侧标出当前值。选项高 28–30px，计数右对齐。
+按钮、输入框与筛选触发器共用 `Button` / `Input` / `FilterTrigger` / `SettingRow`。行内操作与紧凑表格控件用 `sm`（`24px`）/`md`（`28px`），表单输入框与主提交按钮用 `lg`（`32px`）。桌面工具栏保持单行，筛选器在 104–168px 间伸缩，次要操作可收纳至更多菜单。设置页（`/settings`）与额度页配置区（`#quota-config`）统一采用 **`max-w-[1120px]`** 居中基线（导航条、反馈条与表单区边线一致），行间采用 `divide-y` 与 `SettingRow`（左侧限宽 `640px`），严禁各面板各自手写 `INPUT`/`BUTTON` 与嵌套底色开关盒。多选项使用方形勾选标记，全选放在首行。单选项仅在右侧标出当前值。选项高 28–30px，计数右对齐。
 
 为杜绝 Windows WebView2 下系统原生控件与桌面工作台视觉割裂（如原生 `<select>` 弹出黑条直角菜单），全项目强制执行：
 
@@ -146,21 +146,22 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 - **MUST**：所有外部链接统一封装 `<ExternalLink>`（`rel="noopener noreferrer"` + Tauri 下调用 `desktopOpenExternal`，覆盖键盘回车与左键点击）。
 - **SHOULD**：保持 `useI18n()` 与 `format.ts` 语言口径一致，新增页面文案按现有简体中文主规范编写。
 
-### 4.5 核心业务卡片、热力图与多视口布局规范（第三轮定稿）
+### 4.5 核心业务卡片、热力图与多视口布局规范（第四轮定稿）
 
 1. **官方额度消耗卡（总览 `/` 与洞察 `/usage`）**：
    - 统一采用样式 B 四列对齐栅格（`@container usage`: `< 520px` 1 列、`520–899px` 2 列、`>= 900px` 4 列，`items-start`），与上方 KPI 四列宽度对齐；未排满行且存在无消耗账号（`activeGroups.length % 4 !== 0`）时，用同级 `QuotaIdleTile` 补位说明无消耗账号与跳转/展开入口。
    - 卡片内采用 `@container qcard` 与三列紧凑窗口行（`[窗口名] [4px 线性条] [右对齐百分比]`，`<= 220px` 时自动折为两行且多设备缩写为 `N 端`）；同窗口族（`5h` / `weekly` / `other`）按 **50% 步进**拉齐量程；超过 `100%` 时在 `100%` 处画 `1px` 基准刻度并将超出段着 `--warning`；**严禁在消耗卡片或 HoverCard 中展示「跨重置」标记或「累计」前缀**；无采样窗口显示 `2px` 虚线引导轨与 `无采样 / 采样不足` 文案，避免被误读为 `0%`。
 2. **洞察页「用量概况」与「近 90 天活动热力图」（`/usage`）**：
    - 在单一 `.tp-well` 内于 `usage >= 760px` 时保持左弹性「用量概况」+ 右固定 `336px`「活动热力图」同排（不单开独立宽版热力图）；`usage < 760px` 堆叠且热力图限宽 `440px`。
-   - **用量概况**：顶部 `32px` 总 Token + `▲/▼` 环比胶囊，中部 4 等分竖线分隔小指标（估算费用 / 缓存节省 / 请求+会话 / 缓存命中，`@container sum <= 460px` 切 `2×2`），下方用 `repeat(auto-fill, minmax(min(100%, 220px), 1fr))` 逐个列出各工具（图标+名称+会话+Token / `3px` 按真实占比线性条 / 单行微字）。
+   - **用量概况**：左侧按固定 `gap-4` 自然堆叠（禁用 `justify-between` 拉伸留白）；顶部 `32px` 总 Token + `▲/▼` 环比胶囊，右侧同行展示复用 `computeCardPaceMetrics()` 口径的「平均 xxx Token / 请求」；中部 4 等分竖线分隔小指标（`@container sum <= 460px` 切 `2×2`）；紧接 `TokenShareBar`（`variant="compact"`）按 `computeTokenComposition()` **四桶真实比例**绘制 `6px` Token 类型构成条与四段图例（`sum >= 600px` 4 列，`< 600px` 2×2）；下方用 `repeat(auto-fill, minmax(min(100%, 220px), 1fr))` 逐个列出各工具。
    - **近 90 天活动热力图**：固定近 90 天，纯计算与单测归口 `frontend/src/lib/heatmapStats.ts`；两行头部（第一行 `活动` + 右侧图例或 `已选 MM/DD ×` 清除胶囊；第二行状态副文）；周一优先行序（`周一 / 周三 / 周五`）+ 防碰撞顶部月份轴（至少间隔 2 列）；历史日中性灰阶 `--heat-past-0..4`、焦点日（默认今天，点选后跟随选中日）暖色 `--heat-focus-1..4` + `--heat-focus-ring`（选中历史日时今天仍保留暖色内描边）、末周未来日空框（`aria-hidden`）；底部严格精简为 **3 项**（`活跃 X / 90 天`、`当前连续 N 天`、`日均`）；支持方向键导航与详情浮窗。
-3. **额度页 `/quota`（解耦侧栏、账号卡与诊断面板）**：
-   - 外层 `@container quota >= 900px` 拆为左独立账号区（`[container:accounts/inline-size]`）+ 右吸顶 `clamp(300px, 28%, 340px)` `QuotaResetTimeline`（`< 900px` 退回下方并在自身 `>= 620px` 时按日期双列）；账号区按自身宽度排 `1 / 2 / 3 / 4` 列（`count <= 1` 限宽 `max-w-[520px]`、`count === 4` 在 `600–1239px` 呈 `2×2`）。
-   - **账号卡**：`30×30px` 工具色浅底图标底座 + 左上角 `--glow-a` 微光 + 右上角状态胶囊 + 双栏 `24px` 剩余大字窗口网格（`@container acard <= 360px` 隐去次要已用小字与长前缀，`<= 260px` 退回单列）。`QuotaRemainingBar`（6px）对已知时长窗口（`5h/session`、`weekly/7d`）通过 `windowPaceRemaining()` 绘制 `2px` 时间进度竖线，当剩余低于时间进度 10 个百分点以上时标注「消耗快于时间进度」警告。
+3. **额度页 `/quota`（解耦侧栏、账号卡、双栏详情与配置收口）**：
+   - 外层 `@container quota >= 920px` 拆为左独立账号区（`[container:accounts/inline-size]`）+ 右吸顶 `clamp(300px, 28%, 340px)` `QuotaResetTimeline`（`< 920px` 退回下方并在自身 `>= 620px` 时按日期双列）；账号区按自身宽度排 `1 / 2 / 3 / 4` 列（`count <= 1` 限宽 `max-w-[520px]`、`count === 4` 在 `600px <= width < 1632px` 保持 **`2×2`**、仅 `>= 1632px` 切换 4 列，确保 1920px+ 全屏带侧栏/时间线时每张卡均有充裕宽度而不触发窄卡降级）。
+   - **账号卡**：`30×30px` 工具色浅底图标底座 + 左上角 `--glow-a` 微光 + 右上角状态胶囊；常规窗口用双栏 `24px` 剩余大字窗口网格，Antigravity Gemini+Claude 4 窗口卡经 `groupProviderWindows()` 按三档互斥 `acard` 断点自适配排版（`>= 576px` 双模型左右并排 4 窗口、`360px < width < 576px` 共享 `5 小时`/`每周` 表头矩阵、`<= 360px` 上下堆叠）；底部取消永久分隔线，改用轻量 `24px` `Button`（「趋势与测算」/「收起测算」）。`QuotaRemainingBar`（6px）对已知时长窗口绘制 `2px` 时间进度竖线并支持超速预警。
+   - **双栏零嵌套 `QuotaDetails`（`frontend/src/components/quota/*` + `lib/quotaTrend.ts`）**：所有分析与记录统一收敛进单一 `#quota-account-details.tp-well`；`qdetail >= 960px` 下左侧趋势曲线（`56%–60%`）与右侧等效容量对照表（`44%–40%`）通过 1px 竖线左右并排，内置透明 `<dl>` 指标带、`85%–98%` 真表格与默认折叠的变化/历史记录行；完整 `accountKey` 收纳进 `HoverCard`。
    - **「即将重置」时间线**：竖向 `1px` 时间轨串联双行事件项（倒计时+已用% / 工具图标+窗口+设备），保留与账号卡双向点击联动与 HoverCard 详情。
-   - **未就绪诊断区**：所有暂不可用或未配置来源收敛为单一 `.tp-well` 透明行列表「未就绪的额度来源」，按紧迫度（凭证过期 > 查询异常/超时 > 未运行 > 未配置）排序，超 3 项未配置支持折叠，右侧统一使用 24px `Button`（`重试` / 平滑跳转 `去配置`）。
-4. **多视口与桌面缩窄基线**：全站卡片布局须在 `1440px`、`1280px`、`960px`、`390px` 四档视口及侧栏/顶栏双外壳下保持零横向溢出与元素零裁切。
+   - **未就绪诊断区与 `#quota-config`**：所有暂不可用或未配置来源收敛为单一 `.tp-well` 透明行列表「未就绪的额度来源」；下方 `#quota-config` 统一限宽 `max-w-[1120px]` 居中并采用 `SettingRow` + `SegmentedTabs` + `Input` + `Button`。
+4. **多视口与桌面缩窄基线**：全站卡片布局须在 `1920px`、`1440px`、`1280px`、`960px`、`390px` 视口及侧栏/顶栏双外壳下保持零横向溢出与元素零裁切。
 
 ---
 
