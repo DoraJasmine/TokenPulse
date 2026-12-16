@@ -8,28 +8,27 @@ interface SafeMarkdownProps {
 
 type Block =
   | { kind: "code"; lang: string; content: string }
-  | { kind: "heading"; level: 1 | 2 | 3; content: string }
+  | { kind: "heading"; level: 1 | 2 | 3 | 4; content: string }
   | { kind: "quote"; lines: string[] }
   | { kind: "list"; ordered: boolean; items: string[] }
   | { kind: "paragraph"; lines: string[] };
 
-function parseBlocks(text: string): Block[] {
+const headingTags = ["h3", "h4", "h5", "h6"] as const;
+
+export function parseBlocks(text: string): Block[] {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const blocks: Block[] = [];
   let i = 0;
 
   while (i < lines.length) {
-    const line = lines[i];
-    if (line.trim() === "") {
-      i += 1;
-      continue;
-    }
+    // Consume the first line even if no block matcher recognizes it.
+    const line = lines[i++];
+    if (!line.trim()) continue;
 
-    const fence = line.match(/^```([A-Za-z0-9_+-]*)\s*$/);
+    const fence = line.match(/^```([^\n]*)$/);
     if (fence) {
-      const lang = fence[1] || "";
+      const lang = fence[1].trim().split(/\s+/, 1)[0];
       const codeLines: string[] = [];
-      i += 1;
       while (i < lines.length && !lines[i].startsWith("```")) {
         codeLines.push(lines[i]);
         i += 1;
@@ -39,19 +38,18 @@ function parseBlocks(text: string): Block[] {
       continue;
     }
 
-    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    const heading = line.match(/^(#{1,4})\s+(.+)$/);
     if (heading) {
       blocks.push({
         kind: "heading",
-        level: heading[1].length as 1 | 2 | 3,
+        level: heading[1].length as 1 | 2 | 3 | 4,
         content: heading[2].trim(),
       });
-      i += 1;
       continue;
     }
 
     if (line.startsWith(">")) {
-      const quoteLines: string[] = [];
+      const quoteLines = [line.replace(/^>\s?/, "")];
       while (i < lines.length && lines[i].startsWith(">")) {
         quoteLines.push(lines[i].replace(/^>\s?/, ""));
         i += 1;
@@ -60,32 +58,23 @@ function parseBlocks(text: string): Block[] {
       continue;
     }
 
-    if (/^\s*[-*+]\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*[-*+]\s+/, ""));
-        i += 1;
+    const ordered = /^\s*\d+\.\s+/.test(line);
+    const marker = ordered ? /^\s*\d+\.\s+/ : /^\s*[-*+]\s+/;
+    if (ordered || marker.test(line)) {
+      const items = [line.replace(marker, "")];
+      while (i < lines.length && marker.test(lines[i])) {
+        items.push(lines[i++].replace(marker, ""));
       }
-      blocks.push({ kind: "list", ordered: false, items });
+      blocks.push({ kind: "list", ordered, items });
       continue;
     }
 
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*\d+\.\s+/, ""));
-        i += 1;
-      }
-      blocks.push({ kind: "list", ordered: true, items });
-      continue;
-    }
-
-    const paraLines: string[] = [];
+    const paraLines = [line];
     while (
       i < lines.length &&
       lines[i].trim() !== "" &&
       !lines[i].startsWith("```") &&
-      !/^#{1,3}\s+/.test(lines[i]) &&
+      !/^#{1,4}\s+/.test(lines[i]) &&
       !lines[i].startsWith(">") &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i])
@@ -191,9 +180,9 @@ function CodeBlock({
   };
 
   return (
-    <div className="my-2 overflow-hidden rounded-md border border-border/70 bg-background/80">
-      <div className="flex items-center justify-between border-b border-border/50 bg-secondary/40 px-2.5 py-1 text-[10px] text-muted-foreground">
-        <span className="font-mono">{lang || "text"}</span>
+    <div className="my-2 min-w-0 border-l-2 border-primary/30 pl-3">
+      <div className="flex items-center justify-between gap-2 py-1 text-[10px] text-muted-foreground">
+        <span className="truncate font-mono">{lang || "text"}</span>
         <button
           type="button"
           onClick={handleCopy}
@@ -202,7 +191,7 @@ function CodeBlock({
           {copied ? "已复制" : "复制代码"}
         </button>
       </div>
-      <pre className="overflow-x-auto p-2.5 font-mono text-[11px] leading-relaxed text-foreground">
+      <pre className="overflow-x-auto pb-1 font-mono text-[11px] leading-relaxed text-foreground">
         {highlightPlain(content, highlight)}
       </pre>
     </div>
@@ -225,6 +214,7 @@ export function SafeMarkdown({ text, highlight = "" }: SafeMarkdownProps) {
               />
             );
           case "heading": {
+            const Heading = headingTags[block.level - 1];
             const cls =
               block.level === 1
                 ? "text-sm font-semibold text-foreground"
@@ -232,9 +222,9 @@ export function SafeMarkdown({ text, highlight = "" }: SafeMarkdownProps) {
                   ? "text-xs font-semibold text-foreground"
                   : "text-xs font-medium text-foreground";
             return (
-              <div key={idx} className={cls}>
+              <Heading key={idx} className={cls}>
                 {renderInline(block.content, highlight)}
-              </div>
+              </Heading>
             );
           }
           case "quote":

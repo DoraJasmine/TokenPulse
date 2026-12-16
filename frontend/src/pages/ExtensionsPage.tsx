@@ -26,6 +26,7 @@ import {
 } from "../lib/api";
 import { FilterDropdown, SingleSelect, type FilterOption } from "../components/FilterDropdown";
 import { HoverCard } from "../components/HoverCard";
+import { Modal } from "../components/Modal";
 import { ProviderMark } from "../components/ProviderMark";
 import { Switch } from "../components/Switch";
 import {
@@ -254,6 +255,27 @@ function projectBaseName(p: string): string {
   return parts[parts.length - 1] || cleaned;
 }
 
+function filterGroups<T, G extends { items: T[] }>(groups: G[], matches: (item: T) => boolean) {
+  return groups
+    .map((group) => ({ ...group, items: group.items.filter(matches) }))
+    .filter((group) => group.items.length > 0);
+}
+
+function useGroupExpansion(query: string) {
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const isOpen = (key: string) => query ? !collapsed.has(key) : expanded.has(key);
+  const toggle = (key: string) => {
+    const update = query ? setCollapsed : setExpanded;
+    update((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  };
+  return { isOpen, toggle };
+}
+
 function ExtensionMatrix({ children }: { children: ReactNode }) {
   return (
     <div className="max-w-full overflow-x-auto border-t border-border/60">
@@ -303,9 +325,6 @@ export function ExtensionsPage({
   const [search, setSearch] = useState("");
   const [mcpScope, setMcpScope] = useState<McpScopeFilter>("all");
   const [skillScope, setSkillScope] = useState<SkillScopeFilter>("all");
-  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set());
-  const [expandedSkillProjects, setExpandedSkillProjects] = useState<Set<string>>(() => new Set());
-  const [expandedSkillGroups, setExpandedSkillGroups] = useState<Set<string>>(() => new Set());
   const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
   const [availableDevices, setAvailableDevices] = useState<ExtensionDeviceOption[]>(
     () => extensionsPageStore.availableDevices,
@@ -328,6 +347,9 @@ export function ExtensionsPage({
 
   const [mcpEditor, setMcpEditor] = useState<McpEditorState | null>(null);
   const [mcpSaving, setMcpSaving] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const mcpFocus = useRef<HTMLInputElement>(null);
+  const skillFocus = useRef<HTMLTextAreaElement>(null);
   const [confirmDeleteMcp, setConfirmDeleteMcp] = useState<McpMatrixRow | null>(null);
 
   const [skillEditor, setSkillEditor] = useState<{
@@ -364,37 +386,9 @@ export function ExtensionsPage({
     setTabState(initialSection);
   }, [initialSection]);
 
-  useEffect(() => {
-    const hasModal =
-      Boolean(mcpEditor) ||
-      Boolean(confirmDeleteMcp) ||
-      Boolean(skillEditor) ||
-      Boolean(importSkillModal) ||
-      Boolean(peerDiffDraft) ||
-      Boolean(confirmDeleteSkill);
-    if (!hasModal) return undefined;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      if (confirmDeleteMcp) setConfirmDeleteMcp(null);
-      else if (confirmDeleteSkill) setConfirmDeleteSkill(null);
-      else if (peerDiffDraft) setPeerDiffDraft(null);
-      else if (importSkillModal) setImportSkillModal(null);
-      else if (mcpEditor && !mcpSaving) setMcpEditor(null);
-      else if (skillEditor && !skillSaving) setSkillEditor(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    mcpEditor,
-    mcpSaving,
-    confirmDeleteMcp,
-    skillEditor,
-    skillSaving,
-    importSkillModal,
-    peerDiffDraft,
-    confirmDeleteSkill,
-  ]);
+  const dialogError = notice?.kind === "error" ? (
+    <p role="alert" className="break-words py-2 text-destructive">{notice.text}</p>
+  ) : null;
 
   const setTab = (next: ExtTab) => {
     setTabState(next);
@@ -712,9 +706,12 @@ export function ExtensionsPage({
   const authorizedProjects = data?.authorizedProjects ?? [];
 
   const q = search.trim().toLowerCase();
+  const mcpProjects = useGroupExpansion(q);
+  const skillProjects = useGroupExpansion(q);
+  const skillBundles = useGroupExpansion(q);
 
   // Build deduplicated MCP rows separated into Global vs Project-scoped (partitioned by device)
-  const { globalMcpRows, projectMcpGroups, totalProjectMcp } = useMemo(() => {
+  const mcpInventory = useMemo(() => {
     const globalMap = new Map<string, McpMatrixRow>();
     const projectMap = new Map<
       string,
@@ -733,15 +730,6 @@ export function ExtensionsPage({
       const devLabel = srv.deviceLabel || "本机";
       const isLocal = devId === "local";
       const isProject = srv.scope === "project" && Boolean(srv.projectPath);
-      if (q) {
-        const hit =
-          srv.name.toLowerCase().includes(q) ||
-          srv.target.toLowerCase().includes(q) ||
-          srv.toolLabel.toLowerCase().includes(q) ||
-          devLabel.toLowerCase().includes(q) ||
-          (srv.projectPath ?? "").toLowerCase().includes(q);
-        if (!hit) continue;
-      }
       if (isProject) {
         const pPath = stripVerbatimPrefix(srv.projectPath!);
         const bucketKey = `${devId}::${pPath}`;
@@ -773,6 +761,7 @@ export function ExtensionsPage({
           };
           bucket.rows.set(rowId, row);
         }
+        if (row.sample.writable === false && srv.writable !== false) row.sample = srv;
         row.byTool[srv.tool] = srv;
       } else {
         const rowId = `${devId}:${srv.name}`;
@@ -791,6 +780,7 @@ export function ExtensionsPage({
           };
           globalMap.set(rowId, row);
         }
+        if (row.sample.writable === false && srv.writable !== false) row.sample = srv;
         row.byTool[srv.tool] = srv;
       }
     }
@@ -817,18 +807,30 @@ export function ExtensionsPage({
           a.projectName.localeCompare(b.projectName) ||
           a.deviceLabel.localeCompare(b.deviceLabel),
       );
-    const totalProj = groups.reduce((sum, g) => sum + g.items.length, 0);
-    return { globalMcpRows: globalRows, projectMcpGroups: groups, totalProjectMcp: totalProj };
-  }, [data, q]);
+    return { globalRows, groups };
+  }, [data]);
+
+  // Search selects whole rows, never the installations used by write actions.
+  const { globalMcpRows, projectMcpGroups, totalProjectMcp } = useMemo(() => {
+    const matches = (row: McpMatrixRow) =>
+      row.name.toLowerCase().includes(q) ||
+      row.deviceLabel.toLowerCase().includes(q) ||
+      Object.values(row.byTool).some((srv) =>
+        srv.target.toLowerCase().includes(q) ||
+        srv.toolLabel.toLowerCase().includes(q) ||
+        srv.projectPath?.toLowerCase().includes(q),
+      );
+    const { globalRows, groups } = mcpInventory;
+    const projectMcpGroups = q ? filterGroups(groups, matches) : groups;
+    return {
+      globalMcpRows: q ? globalRows.filter(matches) : globalRows,
+      projectMcpGroups,
+      totalProjectMcp: projectMcpGroups.reduce((sum, g) => sum + g.items.length, 0),
+    };
+  }, [mcpInventory, q]);
 
   // Build deduplicated Skills rows separated into Global Matrix, Project-scoped groups, and Bundled Plugin/Nested/Command groups
-  const {
-    globalSkillRows,
-    projectSkillGroups,
-    totalProjectSkills,
-    pluginSkillGroups,
-    totalPluginSkills,
-  } = useMemo(() => {
+  const skillInventory = useMemo(() => {
     const globalMap = new Map<string, SkillMatrixRow>();
     const projectMap = new Map<
       string,
@@ -861,17 +863,6 @@ export function ExtensionsPage({
       const devLabel = sk.deviceLabel || "本机";
       const isLocal = devId === "local";
       const isProject = sk.scope === "project" && Boolean(sk.projectPath);
-      if (q) {
-        const hit =
-          sk.name.toLowerCase().includes(q) ||
-          (sk.dirName ?? "").toLowerCase().includes(q) ||
-          (sk.description ?? "").toLowerCase().includes(q) ||
-          (sk.groupName ?? "").toLowerCase().includes(q) ||
-          (sk.projectPath ?? "").toLowerCase().includes(q) ||
-          sk.toolLabel.toLowerCase().includes(q) ||
-          devLabel.toLowerCase().includes(q);
-        if (!hit) continue;
-      }
 
       if (isProject) {
         const pPath = stripVerbatimPrefix(sk.projectPath!);
@@ -956,6 +947,7 @@ export function ExtensionsPage({
         globalMap.set(rowKey, row);
       }
       if (!row.description && sk.description) row.description = sk.description;
+      if (row.sample.readOnly && !sk.readOnly) row.sample = sk;
       row.byTool[sk.tool] = sk;
     }
 
@@ -994,15 +986,42 @@ export function ExtensionsPage({
       );
 
     return {
-      globalSkillRows: [...globalMap.values()].sort(sortSkillRows),
-      projectSkillGroups: projGroups,
-      totalProjectSkills: projGroups.reduce((s, g) => s + g.items.length, 0),
-      pluginSkillGroups: bGroups,
-      totalPluginSkills: bGroups.reduce((s, g) => s + g.items.length, 0),
+      rows: [...globalMap.values()].sort(sortSkillRows),
+      projGroups,
+      bGroups,
     };
-  }, [data, q]);
+  }, [data]);
+
+  const {
+    globalSkillRows,
+    projectSkillGroups,
+    totalProjectSkills,
+    pluginSkillGroups,
+    totalPluginSkills,
+  } = useMemo(() => {
+    const matchesSkill = (sk: SkillEntry) =>
+      sk.name.toLowerCase().includes(q) ||
+      sk.dirName?.toLowerCase().includes(q) ||
+      sk.description?.toLowerCase().includes(q) ||
+      sk.groupName?.toLowerCase().includes(q) ||
+      sk.projectPath?.toLowerCase().includes(q) ||
+      sk.toolLabel.toLowerCase().includes(q) ||
+      (sk.deviceLabel || "本机").toLowerCase().includes(q);
+    const matchesRow = (row: SkillMatrixRow) => Object.values(row.byTool).some(matchesSkill);
+    const { rows, projGroups, bGroups } = skillInventory;
+    const projectSkillGroups = q ? filterGroups(projGroups, matchesRow) : projGroups;
+    const pluginSkillGroups = q ? filterGroups(bGroups, matchesSkill) : bGroups;
+    return {
+      globalSkillRows: q ? rows.filter(matchesRow) : rows,
+      projectSkillGroups,
+      totalProjectSkills: projectSkillGroups.reduce((s, g) => s + g.items.length, 0),
+      pluginSkillGroups,
+      totalPluginSkills: pluginSkillGroups.reduce((s, g) => s + g.items.length, 0),
+    };
+  }, [skillInventory, q]);
 
   const openNewMcp = (scope: "global" | "project" = "global", projectPath = "") => {
+    setNotice(null);
     const defaultTool = writableMcpTools.find((t) => t.installed)?.id ?? "claude-code";
     setMcpEditor({
       isNew: true,
@@ -1022,6 +1041,7 @@ export function ExtensionsPage({
 
   const openEditMcp = (srv: McpServerEntry) => {
     if (effectiveReadOnly || srv.writable === false) return;
+    setNotice(null);
     setMcpEditor({
       isNew: false,
       tool: srv.tool,
@@ -1040,9 +1060,7 @@ export function ExtensionsPage({
   };
 
   const handleSaveMcp = async () => {
-    if (!mcpEditor || mcpSaving) return;
-    setMcpEditor({ ...mcpEditor, kvLines: "" });
-    if (effectiveReadOnly) return;
+    if (!mcpEditor || mcpSaving || effectiveReadOnly) return;
     setMcpSaving(true);
     setNotice(null);
     try {
@@ -1133,12 +1151,17 @@ export function ExtensionsPage({
     }
   };
 
+  const deleteTargets = useMemo(() => confirmDeleteMcp
+    ? Object.values(confirmDeleteMcp.byTool).filter((srv) => srv.writable !== false)
+    : [], [confirmDeleteMcp]);
+
   const handleDeleteMcpRow = async () => {
-    if (!confirmDeleteMcp || effectiveReadOnly || !confirmDeleteMcp.isLocal) return;
+    if (!confirmDeleteMcp?.isLocal || effectiveReadOnly || submitting || !deleteTargets.length) return;
+    setSubmitting(true);
     setNotice(null);
-    const targets = Object.values(confirmDeleteMcp.byTool).filter((s) => s.writable !== false);
+    let removed = 0;
     try {
-      for (const srv of targets) {
+      for (const srv of deleteTargets) {
         await deleteMcpServer({
           tool: srv.tool,
           name: srv.name,
@@ -1146,15 +1169,24 @@ export function ExtensionsPage({
           projectPath: srv.projectPath,
           confirm: true,
         });
+        removed++;
       }
-      setNotice({ kind: "ok", text: `已从 ${targets.length} 个工具移除 MCP「${confirmDeleteMcp.name}」` });
+      setNotice({ kind: "ok", text: `已从 ${removed} 个工具移除 MCP「${confirmDeleteMcp.name}」` });
       setConfirmDeleteMcp(null);
       load();
     } catch (err: unknown) {
+      if (removed) {
+        const byTool = { ...confirmDeleteMcp.byTool };
+        for (let i = 0; i < removed; i++) delete byTool[deleteTargets[i].tool];
+        setConfirmDeleteMcp({ ...confirmDeleteMcp, byTool });
+        load();
+      }
       setNotice({
         kind: "error",
         text: `删除失败：${err instanceof Error ? err.message : "未知错误"}`,
       });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -1198,6 +1230,7 @@ export function ExtensionsPage({
     const existing = row.byTool[targetToolId];
     if (!nextChecked) {
       if (existing && !existing.readOnly) {
+        setNotice(null);
         setConfirmDeleteSkill(existing);
       }
       return;
@@ -1285,7 +1318,8 @@ export function ExtensionsPage({
   };
 
   const handleDeleteSkill = async () => {
-    if (!confirmDeleteSkill || effectiveReadOnly || confirmDeleteSkill.readOnly) return;
+    if (submitting || !confirmDeleteSkill || effectiveReadOnly || confirmDeleteSkill.readOnly) return;
+    setSubmitting(true);
     setNotice(null);
     try {
       await deleteSkill({
@@ -1304,11 +1338,14 @@ export function ExtensionsPage({
         kind: "error",
         text: `删除失败：${err instanceof Error ? err.message : "未知错误"}`,
       });
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleImportSkillDir = async () => {
-    if (effectiveReadOnly || !importSkillModal || !importSkillModal.sourcePath.trim()) return;
+    if (submitting || effectiveReadOnly || !importSkillModal?.sourcePath.trim()) return;
+    setSubmitting(true);
     setNotice(null);
     try {
       const res = await importSkillFromDir({
@@ -1325,6 +1362,8 @@ export function ExtensionsPage({
         kind: "error",
         text: `导入失败：${err instanceof Error ? err.message : "请确认目录存在且包含 SKILL.md"}`,
       });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -1469,7 +1508,7 @@ export function ExtensionsPage({
                       {health ? (
                         <>
                           <dt className="text-muted-foreground">连通探测</dt>
-                          <dd className={health.ok ? "text-success" : "text-destructive"}>
+                          <dd className={health.ok ? "num text-success" : "text-destructive"}>
                             {health.ok
                               ? `正常 (${health.latencyMs}ms${health.toolCount != null ? ` · ${health.toolCount} tools` : ""})`
                               : health.detail || "不可达"}
@@ -1547,7 +1586,7 @@ export function ExtensionsPage({
                     {writableMcpTools.map((c) => {
                       const entry = row.byTool[c.id];
                       const checked = Boolean(entry && !entry.disabled);
-                      const supports = c.mcpTransports.includes(row.sample.transport);
+                          const supports = c.mcpTransports.includes(entry?.transport ?? row.sample.transport);
                       const cellBusy = busyKey === `${row.key}:${c.id}`;
                       return (
                         <td
@@ -1586,6 +1625,7 @@ export function ExtensionsPage({
                             disabled={probingKey === probeKey}
                             onClick={() => void handleProbeMcp(row.sample)}
                             title="探测真实连通性 (JSON-RPC / HTTP)"
+                            aria-label={`探测 ${row.name} 连通性`}
                             className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
                           >
                             <IconRefresh
@@ -1607,7 +1647,10 @@ export function ExtensionsPage({
                             </button>
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteMcp(row)}
+                              onClick={() => {
+                                setNotice(null);
+                                setConfirmDeleteMcp(row);
+                              }}
                               title="删除此 MCP"
                               aria-label={`删除 ${row.name}`}
                               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-destructive/80 transition-colors hover:bg-destructive/15 hover:text-destructive"
@@ -1808,7 +1851,10 @@ export function ExtensionsPage({
                         {!rowReadOnly ? (
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteSkill(row.sample)}
+                            onClick={() => {
+                              setNotice(null);
+                              setConfirmDeleteSkill(row.sample);
+                            }}
                             title="删除主副本"
                             aria-label={`删除 ${row.name}`}
                             className="inline-flex h-7 w-7 items-center justify-center rounded-md text-destructive/80 transition-colors hover:bg-destructive/15 hover:text-destructive"
@@ -1871,14 +1917,15 @@ export function ExtensionsPage({
             {!effectiveReadOnly && tab === "skills" ? (
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  setNotice(null);
                   setImportSkillModal({
                     sourcePath: "",
                     targetTool: "shared",
                     dirName: "",
                     overwrite: false,
-                  })
-                }
+                  });
+                }}
                 className="inline-flex h-8 items-center gap-1 rounded-md border border-border/80 bg-card px-3 text-xs text-foreground transition-colors hover:bg-secondary"
               >
                 <span>从目录导入</span>
@@ -1892,6 +1939,7 @@ export function ExtensionsPage({
                     openNewMcp(mcpScope === "project" ? "project" : "global");
                   } else {
                     skillSeq.current++;
+                    setNotice(null);
                     setSkillEditor({
                       isNew: true,
                       tool: "shared",
@@ -1914,7 +1962,7 @@ export function ExtensionsPage({
         <div className="flex flex-col gap-4 p-4">
           {/* Device bar + Search + HubScopeTabs */}
           <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="num flex flex-wrap items-center gap-2.5">
               {availableDevices.length > 1 ? (
                 <FilterDropdown
                   ariaLabel="切换设备"
@@ -1934,12 +1982,15 @@ export function ExtensionsPage({
                 />
                 <input
                   type="text"
+                  aria-label={tab === "mcp" ? "搜索 MCP 名称、命令或项目" : "搜索 Skill 名称、描述或目录"}
+                  autoComplete="off"
+                  spellCheck={false}
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder={
-                    tab === "mcp" ? "搜索 MCP 名称、命令或项目..." : "搜索 Skill 名称、描述或目录..."
+                    tab === "mcp" ? "搜索 MCP 名称、命令或项目…" : "搜索 Skill 名称、描述或目录…"
                   }
-                  className="h-8 w-full rounded-md border border-border/80 bg-transparent pl-8 pr-7 text-xs text-foreground outline-none focus:border-primary"
+                  className="h-8 w-full rounded-md border border-border/80 bg-transparent pl-8 pr-7 text-xs text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
                 />
                 {search ? (
                   <button
@@ -1987,22 +2038,21 @@ export function ExtensionsPage({
           </div>
 
           {deviceWarnings.length > 0 ? (
-            <div className="rounded-md border border-warning/40 bg-warning/10 px-3.5 py-2 text-xs text-warning">
+            <div className="border-t border-border/60 py-2 text-xs text-warning">
               部分设备扩展暂不可达（已显示其余设备）：{deviceWarnings.join("、")}
             </div>
           ) : null}
 
           {notice ? (
             <div
-              className={`flex items-center justify-between rounded-md border px-3.5 py-2 text-xs ${
-                notice.kind === "error"
-                  ? "border-destructive/40 bg-destructive/10 text-destructive"
-                  : "border-primary/40 bg-primary/10 text-foreground"
+              className={`num flex items-center justify-between gap-2 border-t border-border/60 py-2 text-xs ${
+                notice.kind === "error" ? "text-destructive" : "text-foreground"
               }`}
             >
               <span>{notice.text}</span>
               <button
                 type="button"
+                aria-label="关闭操作提示"
                 onClick={() => setNotice(null)}
                 className="text-muted-foreground hover:text-foreground"
               >
@@ -2012,7 +2062,7 @@ export function ExtensionsPage({
           ) : null}
 
           {error ? (
-            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+            <div role="alert" className="border-t border-border/60 py-2.5 text-xs text-destructive">
               {error}
             </div>
           ) : null}
@@ -2033,7 +2083,7 @@ export function ExtensionsPage({
                 <div className="tp-well min-w-0 overflow-hidden">
                   <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                     <div className="flex items-center gap-2">
-                      <span className="text-sm font-medium text-foreground">全局 MCP 配置</span>
+                      <h2 className="text-sm font-medium text-foreground">全局 MCP 配置</h2>
                       <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                         Global
                       </span>
@@ -2062,7 +2112,7 @@ export function ExtensionsPage({
                   <div className="flex flex-wrap items-center justify-between gap-2 px-4">
                     <div className="flex items-center gap-2">
                       <IconFolder size={15} className="text-muted-foreground" />
-                      <span className="text-sm font-medium text-foreground">项目级 MCP 配置</span>
+                      <h2 className="text-sm font-medium text-foreground">项目级 MCP 配置</h2>
                       <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                         Project
                       </span>
@@ -2087,26 +2137,19 @@ export function ExtensionsPage({
                       暂无项目级 MCP 配置（已扫描授权工作区下的 .mcp.json 等配置文件）
                     </div>
                   ) : (
-                    <div className="flex flex-col gap-2.5">
+                    <div className="divide-y divide-border/60 border-t border-border/60">
                       {projectMcpGroups.map((group) => {
-                        const isOpen = q.length > 0 || expandedProjects.has(group.key);
+                        const isOpen = mcpProjects.isOpen(group.key);
                         return (
                           <div
                             key={group.key}
-                            className="min-w-0 border-t border-border/60"
+                            className="min-w-0"
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-2 bg-secondary/30 px-3.5 py-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
                               <button
                                 type="button"
                                 aria-expanded={isOpen}
-                                onClick={() =>
-                                  setExpandedProjects((prev) => {
-                                    const next = new Set(prev);
-                                    if (next.has(group.key)) next.delete(group.key);
-                                    else next.add(group.key);
-                                    return next;
-                                  })
-                                }
+                                onClick={() => mcpProjects.toggle(group.key)}
                                 className="flex min-w-0 flex-1 items-center gap-2 text-left hover:opacity-85"
                               >
                                 {isOpen ? (
@@ -2166,7 +2209,7 @@ export function ExtensionsPage({
                 <div className="tp-well min-w-0 overflow-hidden">
                   <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                     <div className="flex items-center gap-2">
-                      <span className="text-sm font-medium text-foreground">全局 Skills 矩阵</span>
+                      <h2 className="text-sm font-medium text-foreground">全局 Skills 矩阵</h2>
                       <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                         Global
                       </span>
@@ -2186,7 +2229,7 @@ export function ExtensionsPage({
                   <div className="flex flex-wrap items-center justify-between gap-2 px-4">
                     <div className="flex items-center gap-2">
                       <IconFolder size={15} className="text-muted-foreground" />
-                      <span className="text-sm font-medium text-foreground">项目级 Skills 配置</span>
+                      <h2 className="text-sm font-medium text-foreground">项目级 Skills 配置</h2>
                       <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                         Project
                       </span>
@@ -2201,26 +2244,19 @@ export function ExtensionsPage({
                       暂无项目级 Skills（已扫描授权工作区下的 .agents/skills、.claude/skills、.codex/skills 等目录）
                     </div>
                   ) : (
-                    <div className="flex flex-col gap-2.5">
+                    <div className="divide-y divide-border/60 border-t border-border/60">
                       {projectSkillGroups.map((group) => {
-                        const isOpen = q.length > 0 || expandedSkillProjects.has(group.key);
+                        const isOpen = skillProjects.isOpen(group.key);
                         return (
                           <div
                             key={group.key}
-                            className="min-w-0 border-t border-border/60"
+                            className="min-w-0"
                           >
                             <button
                               type="button"
                               aria-expanded={isOpen}
-                              onClick={() =>
-                                setExpandedSkillProjects((prev) => {
-                                  const next = new Set(prev);
-                                  if (next.has(group.key)) next.delete(group.key);
-                                  else next.add(group.key);
-                                  return next;
-                                })
-                              }
-                              className="flex w-full items-center gap-2 bg-secondary/30 px-3.5 py-2.5 text-left transition-colors hover:bg-secondary/45"
+                              onClick={() => skillProjects.toggle(group.key)}
+                              className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-secondary/45"
                             >
                               {isOpen ? (
                                 <IconChevronDown size={14} className="shrink-0 text-muted-foreground" />
@@ -2266,9 +2302,9 @@ export function ExtensionsPage({
                 <div className="tp-well flex min-w-0 flex-col gap-2.5 overflow-hidden py-3">
                   <div className="flex items-center justify-between px-4">
                     <div>
-                      <span className="text-sm font-medium text-foreground">
+                      <h2 className="text-sm font-medium text-foreground">
                         插件、技能包与斜杠命令（只读 · 按来源分组）
-                      </span>
+                      </h2>
                       <p className="t-caption mt-0.5">
                         已自动过滤 Agent 内置与禁用插件；同属一个插件或技能目录的子技能已按包折叠归组
                       </p>
@@ -2282,9 +2318,9 @@ export function ExtensionsPage({
                       未发现匹配的外部插件、技能包或斜杠命令
                     </div>
                   ) : (
-                    <div className="flex flex-col gap-2">
+                    <div className="divide-y divide-border/60 border-t border-border/60">
                       {pluginSkillGroups.map((grp) => {
-                        const isOpen = q.length > 0 || expandedSkillGroups.has(grp.key);
+                        const isOpen = skillBundles.isOpen(grp.key);
                         const kindBadge =
                           grp.kind === "command"
                             ? "斜杠命令"
@@ -2294,20 +2330,13 @@ export function ExtensionsPage({
                         return (
                           <div
                             key={grp.key}
-                            className="min-w-0 border-t border-border/60"
+                            className="min-w-0"
                           >
                             <button
                               type="button"
                               aria-expanded={isOpen}
-                              onClick={() =>
-                                setExpandedSkillGroups((prev) => {
-                                  const next = new Set(prev);
-                                  if (next.has(grp.key)) next.delete(grp.key);
-                                  else next.add(grp.key);
-                                  return next;
-                                })
-                              }
-                              className="flex w-full items-center gap-2 bg-secondary/30 px-3.5 py-2.5 text-left transition-colors hover:bg-secondary/45"
+                              onClick={() => skillBundles.toggle(grp.key)}
+                              className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-secondary/45"
                             >
                               {isOpen ? (
                                 <IconChevronDown size={14} className="shrink-0 text-muted-foreground" />
@@ -2434,24 +2463,24 @@ export function ExtensionsPage({
             </div>
             <span className="t-caption num">{peerManifests?.manifests.length ?? 0} 台对端</span>
           </div>
-          <div className="space-y-3">
+          <div className="divide-y divide-border/60 border-t border-border/60">
             {peerManifests?.manifests.map((peer) => (
               <div
                 key={peer.device}
-                className="border-t border-border/60 py-3 text-xs"
+                className="py-3 text-xs"
               >
                 <div className="mb-2 flex items-center justify-between">
                   <span className="font-semibold text-foreground">{peer.device}</span>
-                  <span className="t-caption">
+                  <span className="num t-caption">
                     {peer.mcpServers.length} 个 MCP · {peer.skills.length} 个 Skills
                   </span>
                 </div>
                 {peer.mcpServers.length > 0 ? (
-                  <div className="grid gap-2 md:grid-cols-2">
+                  <div className="divide-y divide-border/60">
                     {peer.mcpServers.map((srv) => (
                       <div
                         key={`${peer.device}-${srv.tool}-${srv.name}`}
-                        className="flex items-center justify-between gap-2 rounded border border-border/50 bg-secondary/25 px-2.5 py-2"
+                        className="flex items-center justify-between gap-2 py-2"
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
@@ -2472,6 +2501,7 @@ export function ExtensionsPage({
                                 (data?.mcpServers ?? []).find(
                                   (m) => m.device === "local" && m.scope === "global" && m.tool === srv.tool && m.name === srv.name,
                                 ) ?? null;
+                              setNotice(null);
                               setPeerDiffDraft({
                                 peerDevice: peer.device,
                                 incoming: srv,
@@ -2495,23 +2525,21 @@ export function ExtensionsPage({
 
       {/* MCP Editor Modal */}
       {mcpEditor ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => (!mcpSaving ? setMcpEditor(null) : undefined)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+        <Modal
+          labelledBy="mcp-editor-title"
+          onClose={() => setMcpEditor(null)}
+          closeDisabled={mcpSaving}
+          initialFocusRef={mcpFocus}
+          panelClassName="p-5 text-xs"
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg space-y-3 rounded-lg border border-border bg-card p-5 text-xs shadow-panel"
-          >
+          <fieldset disabled={mcpSaving} className="min-w-0 space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-foreground">
+              <h2 id="mcp-editor-title" className="break-all text-sm font-semibold text-foreground">
                 {mcpEditor.isNew ? "新增 MCP 服务器" : `编辑 MCP：${mcpEditor.name}`}
-              </h3>
+              </h2>
               <button
                 type="button"
-                disabled={mcpSaving}
+                aria-label="关闭 MCP 编辑器"
                 onClick={() => setMcpEditor(null)}
                 className="text-muted-foreground hover:text-foreground"
               >
@@ -2552,12 +2580,15 @@ export function ExtensionsPage({
                 <input
                   type="text"
                   disabled={!mcpEditor.isNew}
+                  ref={mcpEditor.isNew ? mcpFocus : undefined}
+                  spellCheck={false}
+                  autoComplete="off"
                   value={mcpEditor.name}
                   onChange={(e) =>
                     setMcpEditor((p) => (p ? { ...p, name: e.target.value } : p))
                   }
                   placeholder="如 context7"
-                  className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary disabled:opacity-60"
+                  className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-60"
                 />
               </label>
 
@@ -2612,12 +2643,14 @@ export function ExtensionsPage({
                 <span className="text-muted-foreground">授权项目路径</span>
                 <input
                   type="text"
+                  spellCheck={false}
+                  autoComplete="off"
                   value={mcpEditor.projectPath}
                   onChange={(e) =>
                     setMcpEditor((p) => (p ? { ...p, projectPath: e.target.value } : p))
                   }
                   placeholder="已索引工作区的绝对路径"
-                  className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                  className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
                 />
               </label>
             ) : null}
@@ -2628,12 +2661,15 @@ export function ExtensionsPage({
               </span>
               <input
                 type="text"
+                ref={mcpEditor.isNew ? undefined : mcpFocus}
+                spellCheck={false}
+                autoComplete="off"
                 value={mcpEditor.target}
                 onChange={(e) =>
                   setMcpEditor((p) => (p ? { ...p, target: e.target.value } : p))
                 }
                 placeholder={mcpEditor.transport === "stdio" ? "npx" : "https://example.com/mcp"}
-                className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
               />
             </label>
 
@@ -2642,12 +2678,15 @@ export function ExtensionsPage({
                 <span className="text-muted-foreground">命令行参数（每行一个，保留空格）</span>
                 <textarea
                   rows={3}
+                  aria-label="命令行参数（每行一个，保留空格）"
+                  spellCheck={false}
+                  autoComplete="off"
                   value={mcpEditor.argsText}
                   onChange={(e) =>
                     setMcpEditor((p) => (p ? { ...p, argsText: e.target.value } : p))
                   }
                   placeholder={"-y\n@modelcontextprotocol/server-filesystem"}
-                  className="py-1.5 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                  className="py-1.5 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
                 />
               </label>
             ) : null}
@@ -2661,18 +2700,23 @@ export function ExtensionsPage({
               <textarea
                 rows={3}
                 disabled={mcpSaving || effectiveReadOnly}
+                aria-label={mcpEditor.transport === "stdio" ? "新增或覆盖环境变量" : "新增或覆盖请求头"}
+                spellCheck={false}
+                autoComplete="off"
                 value={mcpEditor.kvLines}
                 onChange={(e) =>
                   setMcpEditor((p) => (p ? { ...p, kvLines: e.target.value } : p))
                 }
-                placeholder="API_KEY=..."
-                className="rounded-md border border-border/80 bg-background p-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                placeholder="API_KEY=…"
+                className="rounded-md border border-border/80 bg-background p-2 font-mono text-xs text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
               />
             </label>
 
-            <div className="flex items-center justify-between pt-2">
+            {dialogError}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
               <div className="flex items-center gap-2">
                 <Switch
+                  aria-label="保存后启用 MCP 服务器"
                   checked={!mcpEditor.disabled}
                   onCheckedChange={(on) =>
                     setMcpEditor((p) => (p ? { ...p, disabled: !on } : p))
@@ -2702,32 +2746,32 @@ export function ExtensionsPage({
                   onClick={() => void handleSaveMcp()}
                   className="h-8 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
                 >
-                  {mcpSaving ? "保存中..." : "备份并保存"}
+                  {mcpSaving ? "保存中…" : "备份并保存"}
                 </button>
               </div>
             </div>
-          </div>
-        </div>
+          </fieldset>
+        </Modal>
       ) : null}
 
       {/* Confirm Delete MCP Modal */}
       {confirmDeleteMcp ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setConfirmDeleteMcp(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+        <Modal
+          labelledBy="mcp-delete-title"
+          describedBy="mcp-delete-description"
+          onClose={() => setConfirmDeleteMcp(null)}
+          closeDisabled={submitting}
+          widthClassName="max-w-md"
+          panelClassName="p-5 text-xs"
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-lg border border-border bg-card p-5 text-xs shadow-panel"
-          >
-            <h3 className="text-sm font-semibold text-foreground">确认删除 MCP 服务器？</h3>
-            <p className="mt-2 text-muted-foreground">
-              将从已配置的 {Object.keys(confirmDeleteMcp.byTool).length} 个工具中移除{" "}
+          <fieldset disabled={submitting} className="min-w-0">
+            <h2 id="mcp-delete-title" className="text-sm font-semibold text-foreground">确认删除 MCP 服务器？</h2>
+            <p id="mcp-delete-description" className="mt-2 break-words text-muted-foreground">
+              将从 <span className="num">{deleteTargets.length}</span> 个可写工具中移除{" "}
               <span className="font-mono font-medium text-foreground">{confirmDeleteMcp.name}</span>
               （写入前自动备份原配置文件）。
             </p>
+            {dialogError}
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
@@ -2738,38 +2782,39 @@ export function ExtensionsPage({
               </button>
               <button
                 type="button"
+                disabled={submitting || effectiveReadOnly || !deleteTargets.length}
                 onClick={() => void handleDeleteMcpRow()}
-                className="h-8 rounded-md bg-destructive px-3 font-medium text-destructive-foreground hover:opacity-90"
+                className="h-8 rounded-md bg-destructive px-3 font-medium text-destructive-foreground hover:opacity-90 disabled:opacity-45"
               >
-                确认删除
+                {submitting ? "删除中…" : "确认删除"}
               </button>
             </div>
-          </div>
-        </div>
+          </fieldset>
+        </Modal>
       ) : null}
 
       {/* Skill Editor Modal */}
       {skillEditor ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => (!skillSaving ? setSkillEditor(null) : undefined)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+        <Modal
+          labelledBy="skill-editor-title"
+          onClose={() => setSkillEditor(null)}
+          closeDisabled={skillSaving}
+          initialFocusRef={skillEditor.isNew ? undefined : skillFocus}
+          widthClassName="max-w-2xl"
+          panelClassName="p-5 text-xs"
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="flex w-full max-w-2xl flex-col gap-3 rounded-lg border border-border bg-card p-5 text-xs shadow-panel"
-          >
+          <fieldset disabled={skillSaving} className="flex min-w-0 flex-col gap-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-foreground">
+              <h2 id="skill-editor-title" className="break-all text-sm font-semibold text-foreground">
                 {skillEditor.isNew
                   ? "新建 Skill"
                   : skillEditor.readOnly
                     ? `查看 Skill：${skillEditor.dirName}`
                     : `编辑 Skill：${skillEditor.dirName}`}
-              </h3>
+              </h2>
               <button
                 type="button"
+                aria-label="关闭 Skill 编辑器"
                 onClick={() => setSkillEditor(null)}
                 className="text-muted-foreground hover:text-foreground"
               >
@@ -2798,25 +2843,32 @@ export function ExtensionsPage({
                   <span className="text-muted-foreground">目录名 (dirName)</span>
                   <input
                     type="text"
+                    spellCheck={false}
+                    autoComplete="off"
                     value={skillEditor.dirName}
                     onChange={(e) =>
                       setSkillEditor((p) => (p ? { ...p, dirName: e.target.value } : p))
                     }
                     placeholder="my-skill"
-                    className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                    className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
                   />
                 </label>
               </div>
             ) : null}
             <textarea
+              ref={skillFocus}
+              aria-label="SKILL.md 内容"
+              spellCheck={false}
+              autoComplete="off"
               rows={15}
               readOnly={effectiveReadOnly || skillEditor.readOnly}
               value={skillEditor.content}
               onChange={(e) =>
                 setSkillEditor((p) => (p ? { ...p, content: e.target.value } : p))
               }
-              className="rounded-md border border-border/80 bg-background p-3 font-mono text-xs leading-relaxed text-foreground outline-none focus:border-primary"
+              className="rounded-md border border-border/80 bg-background p-3 font-mono text-xs leading-relaxed text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
             />
+            {dialogError}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -2832,27 +2884,25 @@ export function ExtensionsPage({
                   onClick={() => void handleSaveSkill()}
                   className="h-8 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
                 >
-                  {skillSaving ? "保存中..." : "保存 SKILL.md"}
+                  {skillSaving ? "保存中…" : "保存 SKILL.md"}
                 </button>
               ) : null}
             </div>
-          </div>
-        </div>
+          </fieldset>
+        </Modal>
       ) : null}
 
       {/* Import Local Skill Directory Modal */}
       {importSkillModal ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setImportSkillModal(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+        <Modal
+          labelledBy="skill-import-title"
+          onClose={() => setImportSkillModal(null)}
+          closeDisabled={submitting}
+          widthClassName="max-w-md"
+          panelClassName="p-5 text-xs"
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md space-y-3 rounded-lg border border-border bg-card p-5 text-xs shadow-panel"
-          >
-            <h3 className="text-sm font-semibold text-foreground">从本地目录导入 Skill</h3>
+          <fieldset disabled={submitting} className="min-w-0 space-y-3">
+            <h2 id="skill-import-title" className="text-sm font-semibold text-foreground">从本地目录导入 Skill</h2>
             <p className="text-muted-foreground">
               输入包含 <code className="font-mono">SKILL.md</code> 的本地目录绝对路径，将安全复制到目标技能库。
             </p>
@@ -2860,12 +2910,14 @@ export function ExtensionsPage({
               <span className="text-muted-foreground">源目录绝对路径</span>
               <input
                 type="text"
+                spellCheck={false}
+                autoComplete="off"
                 value={importSkillModal.sourcePath}
                 onChange={(e) =>
                   setImportSkillModal((p) => (p ? { ...p, sourcePath: e.target.value } : p))
                 }
                 placeholder="如 D:\skills\my-skill"
-                className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                className="h-8 rounded-md border border-border/80 bg-background px-2.5 font-mono text-xs text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
               />
             </label>
             <div className="grid gap-2 sm:grid-cols-2">
@@ -2889,16 +2941,19 @@ export function ExtensionsPage({
                 <span className="text-muted-foreground">自定义目录名（可选）</span>
                 <input
                   type="text"
+                  spellCheck={false}
+                  autoComplete="off"
                   value={importSkillModal.dirName}
                   onChange={(e) =>
                     setImportSkillModal((p) => (p ? { ...p, dirName: e.target.value } : p))
                   }
-                  className="h-8 rounded-md border border-border/80 bg-background px-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                  className="h-8 rounded-md border border-border/80 bg-background px-2 font-mono text-xs text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
                 />
               </label>
             </div>
             <div className="flex items-center gap-2 pt-1">
               <Switch
+                aria-label="若目标已存在则备份并覆盖"
                 checked={importSkillModal.overwrite}
                 onCheckedChange={(v) =>
                   setImportSkillModal((p) => (p ? { ...p, overwrite: v } : p))
@@ -2906,6 +2961,7 @@ export function ExtensionsPage({
               />
               <span className="text-muted-foreground">若目标已存在则备份并覆盖</span>
             </div>
+            {dialogError}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -2916,43 +2972,41 @@ export function ExtensionsPage({
               </button>
               <button
                 type="button"
-                disabled={!importSkillModal.sourcePath.trim()}
+                disabled={submitting || effectiveReadOnly || !importSkillModal.sourcePath.trim()}
                 onClick={() => void handleImportSkillDir()}
                 className="h-8 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
               >
-                确认导入
+                {submitting ? "导入中…" : "确认导入"}
               </button>
             </div>
-          </div>
-        </div>
+          </fieldset>
+        </Modal>
       ) : null}
 
       {/* Peer Manifest Diff Preview Modal */}
       {peerDiffDraft ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setPeerDiffDraft(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+        <Modal
+          labelledBy="peer-diff-title"
+          onClose={() => setPeerDiffDraft(null)}
+          widthClassName="max-w-2xl"
+          panelClassName="p-5 text-xs"
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl space-y-3 rounded-lg border border-border bg-card p-5 text-xs shadow-panel"
-          >
+          <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-foreground">
+              <h2 id="peer-diff-title" className="break-all text-sm font-semibold text-foreground">
                 对端清单 Diff 预览：{peerDiffDraft.incoming.name}（来自 {peerDiffDraft.peerDevice}）
-              </h3>
+              </h2>
               <button
                 type="button"
+                aria-label="关闭对端清单预览"
                 onClick={() => setPeerDiffDraft(null)}
                 className="text-muted-foreground hover:text-foreground"
               >
                 <IconClose size={14} />
               </button>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="rounded-md border border-border/70 bg-secondary/25 p-3">
+            <div className="grid divide-y divide-border/60 border-y border-border/60 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+              <div className="min-w-0 py-3 sm:pr-3">
                 <div className="mb-1.5 font-medium text-muted-foreground">本机当前配置</div>
                 {peerDiffDraft.existing ? (
                   <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11px] text-foreground">
@@ -2976,7 +3030,7 @@ export function ExtensionsPage({
                   </div>
                 )}
               </div>
-              <div className="rounded-md border border-primary/40 bg-primary/[0.08] p-3">
+              <div className="min-w-0 py-3 sm:pl-3">
                 <div className="mb-1.5 font-medium text-primary">对端即将导入（脱敏）</div>
                 <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11px] text-foreground">
                   {JSON.stringify(
@@ -3037,23 +3091,22 @@ export function ExtensionsPage({
               </button>
             </div>
           </div>
-        </div>
+        </Modal>
       ) : null}
 
       {/* Confirm Delete Skill Modal */}
       {confirmDeleteSkill ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setConfirmDeleteSkill(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+        <Modal
+          labelledBy="skill-delete-title"
+          describedBy="skill-delete-description"
+          onClose={() => setConfirmDeleteSkill(null)}
+          closeDisabled={submitting}
+          widthClassName="max-w-md"
+          panelClassName="p-5 text-xs"
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-lg border border-border bg-card p-5 text-xs shadow-panel"
-          >
-            <h3 className="text-sm font-semibold text-foreground">确认移除 Skill？</h3>
-            <p className="mt-2 text-muted-foreground">
+          <fieldset disabled={submitting} className="min-w-0">
+            <h2 id="skill-delete-title" className="text-sm font-semibold text-foreground">确认移除 Skill？</h2>
+            <p id="skill-delete-description" className="mt-2 break-words text-muted-foreground">
               将从{" "}
               <span className="font-semibold text-foreground">{confirmDeleteSkill.toolLabel}</span>{" "}
               移除{" "}
@@ -3062,6 +3115,7 @@ export function ExtensionsPage({
               </span>
               （移除前自动备份 SKILL.md）。
             </p>
+            {dialogError}
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
@@ -3072,14 +3126,15 @@ export function ExtensionsPage({
               </button>
               <button
                 type="button"
+                disabled={submitting || effectiveReadOnly}
                 onClick={() => void handleDeleteSkill()}
-                className="h-8 rounded-md bg-destructive px-3 font-medium text-destructive-foreground hover:opacity-90"
+                className="h-8 rounded-md bg-destructive px-3 font-medium text-destructive-foreground hover:opacity-90 disabled:opacity-45"
               >
-                确认移除
+                {submitting ? "移除中…" : "确认移除"}
               </button>
             </div>
-          </div>
-        </div>
+          </fieldset>
+        </Modal>
       ) : null}
     </div>
   );

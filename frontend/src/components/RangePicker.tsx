@@ -1,4 +1,4 @@
-﻿import { useMemo, useState } from "react";
+﻿import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Button, FilterTrigger } from "./Button";
 import { useDropdownMenu } from "./useDropdownMenu";
 import type { RangePreset } from "../types";
@@ -28,6 +28,8 @@ interface RangePickerProps {
 
 const DOW_ZH = ["日", "一", "二", "三", "四", "五", "六"];
 const MIN_YEAR = 2000;
+const MIN_DAY = midnightOf(MIN_YEAR, 0, 1);
+const daySteps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
@@ -145,11 +147,12 @@ function buildMonthGrid(year: number, month: number) {
   const firstDow = new Date(year, month, 1).getDay();
   const days = new Date(year, month + 1, 0).getDate();
   const total = Math.ceil((firstDow + days) / 7) * 7;
-  const cells: { d: number; ms: number; inMonth: boolean }[] = [];
+  const cells: { d: number; label: string; ms: number; inMonth: boolean }[] = [];
   for (let i = 0; i < total; i++) {
     const dt = new Date(year, month, 1 - firstDow + i);
     cells.push({
       d: dt.getDate(),
+      label: `${dt.getFullYear()}年${dt.getMonth() + 1}月${dt.getDate()}日`,
       ms: midnightOf(dt.getFullYear(), dt.getMonth(), dt.getDate()),
       inMonth: dt.getMonth() === month,
     });
@@ -193,7 +196,7 @@ export function RangePicker({
           role="dialog"
           aria-label="时间范围"
           ref={menuRef}
-          className="absolute z-50 max-h-[min(75vh,var(--menu-height,75vh))] w-[580px] max-w-[var(--menu-available)] overflow-auto rounded-[var(--control-radius)] border border-border bg-card p-4 shadow-panel"
+          className="tp-well absolute z-50 max-h-[min(75vh,var(--menu-height,75vh))] w-[580px] max-w-[var(--menu-available)] overflow-auto overscroll-contain p-4 shadow-panel"
         >
           <RangeForm
             range={range}
@@ -263,7 +266,8 @@ function RangeForm({
   const [edited, setEdited] = useState(range === "custom");
   const [touched, setTouched] = useState(false);
   const [hoverDay, setHoverDay] = useState<number | null>(null);
-  const [cal, setCal] = useState(() => {
+  const dayRef = useRef<HTMLButtonElement>(null);
+  const [cal, setCal] = useState<{ y: number; m: number; focusDay?: number }>(() => {
     const parsed = parseDateStr(draft.toDate) ?? parseDateStr(draft.fromDate);
     const base = parsed ? new Date(parsed.y, parsed.m, 1) : new Date();
     return { y: base.getFullYear(), m: base.getMonth() };
@@ -293,7 +297,7 @@ function RangeForm({
     setTouched(true);
     setEdited(true);
     const dt = new Date(dayMs);
-    setCal({ y: dt.getFullYear(), m: dt.getMonth() });
+    setCal({ y: dt.getFullYear(), m: dt.getMonth(), focusDay: dayMs });
     if (draft.liveEnd) {
       setDraft((d) => ({ ...d, fromDate: dayStr }));
       return;
@@ -326,6 +330,25 @@ function RangeForm({
   };
 
   const cells = useMemo(() => buildMonthGrid(cal.y, cal.m), [cal.y, cal.m]);
+  const tabDay = cal.focusDay ?? cells.find((cell) =>
+    cell.inMonth && (cell.ms === fromDay || cell.ms === toDay || cell.ms === todayMs),
+  )?.ms ?? midnightOf(cal.y, cal.m, 1);
+
+  useLayoutEffect(() => {
+    if (cal.focusDay != null) dayRef.current?.focus();
+  }, [cal]);
+
+  const moveDay = (event: KeyboardEvent<HTMLButtonElement>, ms: number) => {
+    const step = daySteps[event.key];
+    if (!step) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const next = new Date(ms);
+    next.setDate(next.getDate() + step);
+    if (next.getTime() > todayMs || next.getFullYear() < MIN_YEAR) return;
+    setHoverDay(null);
+    setCal({ y: next.getFullYear(), m: next.getMonth(), focusDay: next.getTime() });
+  };
   const atCurrentMonth = (() => {
     const n = new Date(todayMs);
     return cal.y > n.getFullYear() || (cal.y === n.getFullYear() && cal.m >= n.getMonth());
@@ -433,11 +456,12 @@ function RangeForm({
         </div>
 
         {/* Month calendar */}
-        <div className="min-w-0 flex-1 basis-[244px] select-none rounded-lg bg-secondary/35 p-3">
+        <div className="min-w-0 flex-1 basis-[244px] select-none py-2">
           <div className="mb-2 flex items-center justify-between px-1">
             <button
               type="button"
               aria-label="上个月"
+              disabled={cal.y === MIN_YEAR && cal.m === 0}
               onClick={() =>
                 setCal((c) => {
                   const dt = new Date(c.y, c.m - 1, 1);
@@ -477,7 +501,8 @@ function RangeForm({
               const future = cell.ms > todayMs;
               const isFrom = fromDay === cell.ms;
               const isTo = toDay === cell.ms;
-              const isEndpoint = isFrom || isTo || (activeHover === cell.ms && !future);
+              const selected = isFrom || isTo;
+              const isEndpoint = selected || (activeHover === cell.ms && !future);
               const inSpan =
                 spanLo != null &&
                 spanHi != null &&
@@ -489,11 +514,17 @@ function RangeForm({
                 <button
                   key={cell.ms}
                   type="button"
-                  disabled={future}
+                  ref={cell.ms === tabDay ? dayRef : undefined}
+                  tabIndex={cell.ms === tabDay ? 0 : -1}
+                  aria-label={cell.label}
+                  aria-pressed={selected}
+                  aria-current={isToday ? "date" : undefined}
+                  disabled={future || cell.ms < MIN_DAY}
+                  onKeyDown={(event) => moveDay(event, cell.ms)}
                   onClick={() => onPickDay(cell.ms)}
                   onMouseEnter={() => !future && setHoverDay(cell.ms)}
                   onMouseLeave={() => setHoverDay(null)}
-                  className={`num h-8 w-full rounded-md text-center text-xs transition-colors ${
+                  className={`num h-8 w-full rounded-md text-center text-xs transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
                     isEndpoint
                       ? "bg-primary font-semibold text-primary-foreground"
                       : inSpan
@@ -536,19 +567,12 @@ function DateTimeInputCard({
   onTime: (v: string) => void;
 }) {
   return (
-    <div
-      onClick={() => !disabled && onActivate()}
-      className={`w-full rounded-md border px-2.5 py-2 text-left text-xs transition-colors ${
-        disabled
-          ? "cursor-not-allowed border-border bg-secondary/30 opacity-60"
-          : active
-            ? "cursor-text border-primary bg-accent/25 ring-1 ring-primary/40"
-            : "cursor-text border-border hover:border-muted-foreground/60"
-      }`}
-    >
-      <div className="mb-1 text-[11px] text-muted-foreground">{label}</div>
+    <fieldset disabled={disabled} className="min-w-0 border-b border-border/60 py-2 disabled:opacity-60">
+      <legend className={`text-[11px] ${active ? "font-medium text-primary" : "text-muted-foreground"}`}>
+        {label}
+      </legend>
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <label className="flex items-center gap-1.5">
           <input
             aria-label={`${label} 日期`}
             value={dateVal}
@@ -557,11 +581,11 @@ function DateTimeInputCard({
             placeholder="YYYY/MM/DD"
             onFocus={onActivate}
             onChange={(e) => onDate(e.target.value)}
-            className="num w-[5.5rem] bg-transparent text-xs text-foreground outline-none disabled:cursor-not-allowed"
+            className="num w-[5.5rem] rounded bg-transparent text-xs text-foreground focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed"
           />
           <IconCalendar size={12} className="shrink-0 text-muted-foreground" />
-        </div>
-        <div className="flex items-center gap-1">
+        </label>
+        <label className="flex items-center gap-1">
           <input
             aria-label={`${label} 时间`}
             value={timeVal}
@@ -570,11 +594,11 @@ function DateTimeInputCard({
             placeholder="HH:MM"
             onFocus={onActivate}
             onChange={(e) => onTime(e.target.value)}
-            className="num w-[2.8rem] bg-transparent text-xs text-foreground outline-none disabled:cursor-not-allowed"
+            className="num w-[2.8rem] rounded bg-transparent text-xs text-foreground focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed"
           />
           <IconClock size={12} className="shrink-0 text-muted-foreground" />
-        </div>
+        </label>
       </div>
-    </div>
+    </fieldset>
   );
 }

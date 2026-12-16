@@ -17,6 +17,7 @@ import {
 import { ProviderMark } from "./ProviderMark";
 import { SegmentedTabs } from "./SegmentedControl";
 import { SafeMarkdown } from "./SafeMarkdown";
+import { hasOpenModal } from "./Modal";
 import { IconChevronLeft, IconClose, IconSearch } from "./Icons";
 
 export interface SessionDetailTarget {
@@ -57,6 +58,8 @@ export function SessionDetailView({
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [olderError, setOlderError] = useState<string | null>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
 
   const [viewMode, setViewMode] = useState<"markdown" | "plain">("markdown");
   const [roleFilter, setRoleFilter] = useState<"all" | "user">("all");
@@ -76,6 +79,8 @@ export function SessionDetailView({
     const controller = new AbortController();
     setLoading(true);
     setError(null);
+    setPreview(null);
+    setOlderError(null);
     setMessages([]);
     setStartIndex(0);
     setHasMoreBefore(false);
@@ -113,6 +118,7 @@ export function SessionDetailView({
     const controller = new AbortController();
     olderAbortRef.current = controller;
     setLoadingOlder(true);
+    setOlderError(null);
     fetchSessionPreview(target.tool, target.sessionId, {
       limit: PAGE_LIMIT,
       before: startIndex,
@@ -127,8 +133,9 @@ export function SessionDetailView({
         setHasMoreBefore(Boolean(res.hasMoreBefore));
         setLoadingOlder(false);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (!controller.signal.aborted) {
+          setOlderError(err instanceof Error && err.message ? err.message : "请稍后重试");
           setLoadingOlder(false);
         }
       });
@@ -184,7 +191,7 @@ export function SessionDetailView({
   useEffect(() => {
     if (embedded) return undefined;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented || hasOpenModal()) return;
       const el = e.target;
       if (
         el instanceof HTMLElement &&
@@ -235,6 +242,19 @@ export function SessionDetailView({
   const item = target.item;
   const totalCount = preview?.totalMessages ?? preview?.messageCount ?? messages.length;
   const hasTranscript = Boolean(preview?.available && messages.length > 0);
+  const Title = embedded ? "h2" : "h1";
+
+  // The search controls wrap as the shell narrows or the match count appears.
+  useEffect(() => {
+    const toolbar = toolbarRef.current;
+    const container = toolbar?.parentElement;
+    if (!toolbar || !container) return;
+    const observer = new ResizeObserver(() => {
+      container.style.setProperty("--transcript-toolbar", `${toolbar.offsetHeight}px`);
+    });
+    observer.observe(toolbar);
+    return () => observer.disconnect();
+  }, [hasTranscript]);
   const canManageKimi =
     !readOnly && target.tool === "kimi-code" && Boolean(item) && (item?.isLocal ?? true) && Boolean(onKimiAction);
 
@@ -242,7 +262,7 @@ export function SessionDetailView({
     <div className="space-y-4">
       {/* Header & breadcrumbs */}
       <div className="tp-well flex flex-wrap items-start justify-between gap-3 px-4 py-3.5">
-        <div className="min-w-0 flex-1 space-y-1">
+        <div className="min-w-0 flex-[1_1_22rem] space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             {!embedded ? (
               <button
@@ -288,12 +308,12 @@ export function SessionDetailView({
             ) : null}
           </div>
 
-          <h2 className="truncate text-base font-semibold text-foreground">
+          <Title className="break-words text-base font-semibold text-foreground">
             {item?.title || target.sessionId}
-          </h2>
+          </Title>
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground num">
-            <span className="font-mono">ID: {target.sessionId}</span>
+            <span className="break-all font-mono">ID: {target.sessionId}</span>
             {item ? (
               item.hostOnly ? (
                 <>
@@ -381,7 +401,7 @@ export function SessionDetailView({
 
       {/* Sticky Controls: only shown when readable transcript messages exist */}
       {hasTranscript ? (
-        <div className="sticky top-14 z-20 -mx-5 flex flex-wrap items-center justify-between gap-2.5 border-y border-border/70 bg-background/95 px-5 py-2.5 shadow-sm backdrop-blur-md [.shell-sidebar_&]:top-0">
+        <div ref={toolbarRef} className="sticky top-14 z-20 flex flex-wrap items-center justify-between gap-2.5 border-y border-border/70 bg-[hsl(var(--table-head))] px-3 py-2.5 [.shell-sidebar_&]:top-0">
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
               <IconSearch
@@ -398,8 +418,9 @@ export function SessionDetailView({
                     jumpMatch(e.shiftKey ? -1 : 1);
                   }
                 }}
-                placeholder="在已加载正文中搜索（Enter 跳转）..."
-                className="h-8 w-64 rounded-md border border-border/80 bg-card pl-8 pr-7 text-xs text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary"
+                aria-label="搜索已加载的会话正文"
+                placeholder="在已加载正文中搜索（Enter 跳转）…"
+                className="h-8 w-64 max-w-full rounded-md border border-border/80 bg-card pl-8 pr-7 text-xs text-foreground transition-colors placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-primary/40"
               />
               {searchQuery ? (
                 <button
@@ -479,12 +500,6 @@ export function SessionDetailView({
         </div>
       ) : null}
 
-      {error ? (
-        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
-          加载失败：{error}
-        </div>
-      ) : null}
-
       {/* Main transcript + outline */}
       <div className={`grid gap-4 ${hasTranscript && showToc ? "lg:grid-cols-[minmax(0,1fr)_240px]" : ""}`}>
         <div className="min-w-0 space-y-3">
@@ -494,8 +509,12 @@ export function SessionDetailView({
               <div className="skeleton ml-auto h-24 w-4/5" />
               <div className="skeleton h-20 w-3/4" />
             </div>
-          ) : !preview || !preview.available ? (
-            <div className="rounded-lg border border-dashed border-border/70 bg-card/60 p-8 text-center text-xs text-muted-foreground">
+          ) : error ? (
+            <div role="alert" className="tp-well px-4 py-3 text-xs text-destructive">
+              加载失败：{error}
+            </div>
+          ) : !preview?.available ? (
+            <div className="tp-well p-8 text-center text-xs text-muted-foreground">
               <p className="font-medium text-foreground">当前会话暂不支持正文文本预览</p>
               <p className="mt-1">
                 {preview?.reason === "summary_only_no_transcript"
@@ -513,31 +532,29 @@ export function SessionDetailView({
               ) : null}
             </div>
           ) : messages.length === 0 ? (
-            <div className="rounded-lg border border-border/70 bg-card/60 py-14 text-center text-xs text-muted-foreground">
+            <div className="tp-well py-14 text-center text-xs text-muted-foreground">
               日志中未提取到可显示的文本消息
             </div>
           ) : (
-            <>
+            <section className="tp-well divide-y divide-border/60">
+              <h2 className="sr-only">会话正文</h2>
               {hasMoreBefore ? (
-                <div className="flex justify-center">
+                <div className="flex flex-wrap items-center justify-center gap-2 p-3">
+                  {olderError ? <span role="alert" className="text-xs text-destructive">加载更早消息失败：{olderError}</span> : null}
                   <button
                     type="button"
                     disabled={loadingOlder}
                     onClick={handleLoadOlder}
-                    className="h-8 rounded-md border border-border/80 bg-card px-4 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:opacity-50"
+                    className="num h-8 rounded-md border border-border/80 px-4 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:opacity-50"
                   >
-                    {loadingOlder
-                      ? "正在加载更早消息..."
-                      : `加载更早消息（前方还有 ${fmtInt(startIndex)} 条）`}
+                    {loadingOlder ? "正在加载更早消息…" : olderError ? "重试" : `加载更早消息（前方还有 ${fmtInt(startIndex)} 条）`}
                   </button>
                 </div>
               ) : null}
 
               {visibleEntries.map(({ msg, key: msgKey }) => {
                 const isUser = msg.role === "user";
-                const isHit = normalizedQuery.length > 0 && matchedIndices.includes(msgKey);
-                const isActiveHit =
-                  isHit && matchedIndices[activeMatchPos] === msgKey;
+                const isActiveHit = matchedIndices[activeMatchPos] === msgKey;
                 return (
                   <div
                     key={msgKey}
@@ -545,58 +562,50 @@ export function SessionDetailView({
                       if (node) msgRefs.current.set(msgKey, node);
                       else msgRefs.current.delete(msgKey);
                     }}
-                    className={`rounded-lg border px-4 py-3 text-xs transition-colors ${
-                      isActiveHit
-                        ? "border-warning bg-warning/10"
-                        : isUser
-                          ? "border-primary/30 bg-primary/[0.08]"
-                          : "border-border/70 bg-card/90"
-                    }`}
+                    className="px-4 py-4 text-xs"
                   >
-                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                      <div className="flex items-center gap-2">
-                        <span className="rounded bg-secondary/70 px-1.5 py-0.5 font-mono text-[10px]">
-                          #{msgKey + 1}
-                        </span>
-                        <span className="font-semibold uppercase tracking-wide text-foreground">
-                          {isUser
-                            ? "User"
-                            : msg.role === "tool"
-                              ? "Tool"
-                              : msg.role === "system"
-                                ? "System"
-                                : "Assistant"}
-                        </span>
+                    <div className={`mx-auto max-w-[78ch] border-l-2 pl-3 [overflow-wrap:anywhere] ${
+                      isActiveHit ? "border-warning" : isUser ? "border-primary/50" : "border-transparent"
+                    }`}>
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                        <div className="flex items-center gap-2">
+                          <span className="num font-mono">#{msgKey + 1}</span>
+                          <span className={`rounded px-1.5 py-0.5 font-semibold uppercase tracking-wide ${
+                            isUser ? "bg-primary/10 text-primary" : "bg-secondary text-foreground"
+                          }`}>
+                            {isUser ? "User" : msg.role === "tool" ? "Tool" : msg.role === "system" ? "System" : "Assistant"}
+                          </span>
+                        </div>
+                        {msg.time > 0 ? <span className="num">{fmtFullTime(msg.time)}</span> : null}
                       </div>
-                      {msg.time > 0 ? <span className="num">{fmtFullTime(msg.time)}</span> : null}
+                      {viewMode === "markdown" ? (
+                        <SafeMarkdown text={msg.text} highlight={searchQuery} />
+                      ) : (
+                        <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-foreground">
+                          {msg.text}
+                        </pre>
+                      )}
                     </div>
-                    {viewMode === "markdown" ? (
-                      <SafeMarkdown text={msg.text} highlight={searchQuery} />
-                    ) : (
-                      <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-foreground">
-                        {msg.text}
-                      </pre>
-                    )}
                   </div>
                 );
               })}
               <div ref={bottomRef} />
-            </>
+            </section>
           )}
         </div>
 
         {/* Right sticky message outline */}
         {hasTranscript && showToc ? (
           <aside className="hidden lg:block">
-            <div className="tp-well sticky top-4 p-3">
+            <div className="tp-well sticky top-[calc(3.5rem+var(--transcript-toolbar,0px)+1rem)] p-3 [.shell-sidebar_&]:top-[calc(var(--transcript-toolbar,0px)+1rem)]">
               <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
-                <span>消息大纲</span>
+                <h2>消息大纲</h2>
                 <span className="num">{fmtInt(allEntries.length)} 条</span>
               </div>
               {allEntries.length === 0 ? (
                 <p className="py-4 text-center text-[11px] text-muted-foreground">暂无消息</p>
               ) : (
-                <div className="max-h-[68vh] space-y-1 overflow-y-auto pr-1">
+                <div className="max-h-[calc(100dvh-var(--transcript-toolbar,0px)-9rem)] space-y-1 overflow-y-auto overscroll-contain pr-1">
                   {allEntries.map(({ msg, key: msgKey }) => {
                     const isUser = msg.role === "user";
                     const isHit = normalizedQuery.length > 0 && matchedIndices.includes(msgKey);
@@ -616,7 +625,7 @@ export function SessionDetailView({
                           }`}
                         />
                         <span className="min-w-0 flex-1 truncate">
-                          <span className="mr-1 font-mono text-[10px] opacity-75">#{msgKey + 1}</span>
+                          <span className="num mr-1 font-mono text-[10px] opacity-75">#{msgKey + 1}</span>
                           {snippet || "(空)"}
                         </span>
                       </button>

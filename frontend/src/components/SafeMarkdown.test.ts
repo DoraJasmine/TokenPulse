@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+
+// Node strips types from .ts, but needs the project's JSX transform for .tsx.
+const vite = await createServer({
+  root: fileURLToPath(new URL("../../", import.meta.url)),
+  configFile: false,
+  server: { middlewareMode: true, hmr: false, watch: null },
+  optimizeDeps: { noDiscovery: true },
+});
+const { parseBlocks, SafeMarkdown } = await vite.ssrLoadModule("/src/components/SafeMarkdown.tsx")
+  .finally(() => vite.close()) as typeof import("./SafeMarkdown.tsx");
+
+test("metadata fences consume the entire block and resume parsing", () => {
+  const markdown = 'before\n```js title="demo"\nconst n = 1;\n```\n```ts:foo\n# literal\n```\nafter';
+  // A synchronous parser loop would also block a timer-based test timeout.
+  const blocks = runInNewContext("parseBlocks(markdown)", { parseBlocks, markdown }, { timeout: 1000 });
+  assert.deepEqual(blocks, [
+    { kind: "paragraph", lines: ["before"] },
+    { kind: "code", lang: "js", content: "const n = 1;" },
+    { kind: "code", lang: "ts:foo", content: "# literal" },
+    { kind: "paragraph", lines: ["after"] },
+  ]);
+});
+
+test("unclosed fences preserve remaining lines as code", () => {
+  assert.deepEqual(parseBlocks("```  ts extra\r\n  const a = 1;\r\n- literal"), [
+    { kind: "code", lang: "ts", content: "  const a = 1;\n- literal" },
+  ]);
+});
+
+test("heading levels one through four render below the session and section headings", () => {
+  const text = "# One\n## Two\n### Three\n#### Four";
+  const html = renderToStaticMarkup(createElement(SafeMarkdown, { text }));
+  assert.match(html, /<h3[^>]*>One<\/h3><h4[^>]*>Two<\/h4><h5[^>]*>Three<\/h5><h6[^>]*>Four<\/h6>/);
+});
+
+test("paragraphs, lists and quotes keep their first line and separate adjacent blocks", () => {
+  assert.deepEqual(parseBlocks("first\nsecond\n- a\n* b\n1. c\n2. d\n> note\n\nend\n#### title\n# "), [
+    { kind: "paragraph", lines: ["first", "second"] },
+    { kind: "list", ordered: false, items: ["a", "b"] },
+    { kind: "list", ordered: true, items: ["c", "d"] },
+    { kind: "quote", lines: ["note"] },
+    { kind: "paragraph", lines: ["end"] },
+    { kind: "heading", level: 4, content: "title" },
+    { kind: "paragraph", lines: ["# "] },
+  ]);
+});

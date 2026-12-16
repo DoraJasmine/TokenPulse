@@ -25,6 +25,7 @@ import {
 } from "../lib/format";
 import { FilterDropdown, SingleSelect, type FilterOption } from "../components/FilterDropdown";
 import { HoverCard } from "../components/HoverCard";
+import { Modal } from "../components/Modal";
 import { ProviderMark } from "../components/ProviderMark";
 import type { SessionDetailTarget } from "../components/SessionDetailView";
 import {
@@ -60,9 +61,31 @@ type ArchiveFilter = "active" | "archived" | "all";
 type ViewMode = "time" | "project";
 type SortField = "updatedAt" | "createdAt" | "tokens";
 type SortOrder = "desc" | "asc";
-type KimiPendingAction = {
-  action: "archive" | "unarchive" | "delete";
-  item: SessionListItem;
+type KimiPendingAction =
+  | { action: "archive" | "unarchive" | "delete"; item: SessionListItem }
+  | { action: "cleanup"; workspaceId: string };
+
+const kimiActions = {
+  cleanup: {
+    title: "确认清理空 Kimi 工作区？",
+    description: "将删除本地空工作区目录并清理索引。若工作区非空，将停止清理。",
+    confirm: "确认清理",
+  },
+  delete: {
+    title: "确认永久删除 Kimi 会话？",
+    description: "此操作会直接删除本地 Kimi 会话目录并清理索引，删除后无法撤销。",
+    confirm: "确认永久删除",
+  },
+  archive: {
+    title: "确认归档 Kimi 会话？",
+    description: "会将该会话移动到 Kimi 归档目录（.kcd-archive），可随时取消归档恢复。",
+    confirm: "确认归档",
+  },
+  unarchive: {
+    title: "确认取消归档 Kimi 会话？",
+    description: "会将该会话从归档目录恢复到活跃会话目录。",
+    confirm: "确认恢复",
+  },
 };
 
 const STATUS_OPTIONS: { value: ArchiveFilter; label: string }[] = [
@@ -245,17 +268,10 @@ export function SessionsPage({
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
-  useEffect(() => {
-    if (!pendingKimi) return undefined;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !kimiBusy) {
-        e.preventDefault();
-        setPendingKimi(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pendingKimi, kimiBusy]);
+  const requestKimiAction = (action: KimiPendingAction) => {
+    setKimiNotice(null);
+    setPendingKimi(action);
+  };
 
   const deviceOptions = useMemo<FilterOption[]>(() => {
     return [
@@ -539,36 +555,27 @@ export function SessionsPage({
   };
 
   const confirmKimiAction = async () => {
-    if (!pendingKimi || kimiBusy) return;
+    if (!pendingKimi || kimiBusy || readOnly) return;
     setKimiBusy(true);
     setKimiNotice(null);
-    const { action, item } = pendingKimi;
     try {
-      if (action === "archive") {
-        await archiveKimiSession({
-          sessionId: item.sessionId,
-          workspaceId: item.kimiWorkspaceId,
-          confirm: true,
-        });
-        setKimiNotice({ kind: "ok", text: `已归档 Kimi 会话「${item.title || item.sessionId}」` });
-      } else if (action === "unarchive") {
-        await unarchiveKimiSession({
-          sessionId: item.sessionId,
-          workspaceId: item.kimiWorkspaceId,
-          confirm: true,
-        });
-        setKimiNotice({ kind: "ok", text: `已恢复 Kimi 会话「${item.title || item.sessionId}」` });
+      if (pendingKimi.action === "cleanup") {
+        const { workspaceId } = pendingKimi;
+        await deleteKimiWorkspace({ workspaceId, force: false, confirm: true });
+        setKimiNotice({ kind: "ok", text: `已清理空 Kimi 工作区「${workspaceId}」` });
       } else {
-        await deleteKimiSession({
-          sessionId: item.sessionId,
-          workspaceId: item.kimiWorkspaceId,
-          status: item.archived ? "archived" : "active",
-          confirm: true,
-        });
-        setKimiNotice({ kind: "ok", text: `已永久删除 Kimi 会话「${item.title || item.sessionId}」` });
-        if (activeDetail && activeDetail.sessionId === item.sessionId) {
-          onCloseDetail();
+        const { action, item } = pendingKimi;
+        const params = { sessionId: item.sessionId, workspaceId: item.kimiWorkspaceId, confirm: true } as const;
+        if (action === "archive") {
+          await archiveKimiSession(params);
+        } else if (action === "unarchive") {
+          await unarchiveKimiSession(params);
+        } else {
+          await deleteKimiSession({ ...params, status: item.archived ? "archived" : "active" });
+          if (activeDetail?.sessionId === item.sessionId) onCloseDetail();
         }
+        const verb = action === "delete" ? "永久删除" : action === "archive" ? "归档" : "恢复";
+        setKimiNotice({ kind: "ok", text: `已${verb} Kimi 会话「${item.title || item.sessionId}」` });
       }
       setPendingKimi(null);
       setRefreshNonce((n) => n + 1);
@@ -577,25 +584,6 @@ export function SessionsPage({
       setKimiNotice({
         kind: "error",
         text: `操作失败：${err instanceof Error ? err.message : "未知错误"}`,
-      });
-    } finally {
-      setKimiBusy(false);
-    }
-  };
-
-  const handleDeleteEmptyKimiWorkspace = async (workspaceId: string) => {
-    if (readOnly || kimiBusy) return;
-    setKimiBusy(true);
-    setKimiNotice(null);
-    try {
-      await deleteKimiWorkspace({ workspaceId, force: false, confirm: true });
-      setKimiNotice({ kind: "ok", text: `已清理空 Kimi 工作区「${workspaceId}」` });
-      setRefreshNonce((n) => n + 1);
-      onSessionsMutated?.();
-    } catch (err: unknown) {
-      setKimiNotice({
-        kind: "error",
-        text: `清理工作区失败：${err instanceof Error ? err.message : "工作区非空或权限不足"}`,
       });
     } finally {
       setKimiBusy(false);
@@ -616,91 +604,83 @@ export function SessionsPage({
   }, [activeDetail, items]);
 
   const confirmModal = pendingKimi ? (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="确认 Kimi 会话操作"
-      onClick={() => (!kimiBusy ? setPendingKimi(null) : undefined)}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+    <Modal
+      labelledBy="kimi-confirm-title"
+      describedBy="kimi-confirm-description"
+      onClose={() => setPendingKimi(null)}
+      closeDisabled={kimiBusy}
+      widthClassName="max-w-md"
+      panelClassName="p-5 text-xs"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-lg border border-border bg-card p-5 shadow-panel"
-      >
-        <h3 className="text-sm font-semibold text-foreground">
-          {pendingKimi.action === "delete"
-            ? "确认永久删除 Kimi 会话？"
-            : pendingKimi.action === "archive"
-              ? "确认归档 Kimi 会话？"
-              : "确认取消归档 Kimi 会话？"}
-        </h3>
-        <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-          {pendingKimi.action === "delete"
-            ? "此操作会直接删除本地 Kimi 会话目录并清理索引，删除后无法撤销。"
-            : pendingKimi.action === "archive"
-              ? "会将该会话移动到 Kimi 归档目录（.kcd-archive），可随时取消归档恢复。"
-              : "会将该会话从归档目录恢复到活跃会话目录。"}
-        </p>
-        <div className="mt-3 rounded-md border border-border/70 bg-secondary/35 px-3 py-2 text-[11px] text-muted-foreground">
-          <div className="truncate font-medium text-foreground">
-            {pendingKimi.item.title || "未命名会话"}
-          </div>
-          <div className="mt-0.5 truncate font-mono">Session: {pendingKimi.item.sessionId}</div>
-        </div>
-        <div className="mt-4 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            disabled={kimiBusy}
-            onClick={() => setPendingKimi(null)}
-            className="h-8 rounded-md border border-border/80 bg-card px-3 text-xs text-foreground hover:bg-secondary disabled:opacity-50"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            disabled={kimiBusy}
-            onClick={() => void confirmKimiAction()}
-            className={`h-8 rounded-md px-3 text-xs font-medium transition-opacity disabled:opacity-50 ${
-              pendingKimi.action === "delete"
-                ? "bg-destructive text-destructive-foreground hover:opacity-90"
-                : "bg-primary text-primary-foreground hover:opacity-90"
-            }`}
-          >
-            {kimiBusy
-              ? "执行中..."
-              : pendingKimi.action === "delete"
-                ? "确认永久删除"
-                : pendingKimi.action === "archive"
-                  ? "确认归档"
-                  : "确认恢复"}
-          </button>
-        </div>
+      <h2 id="kimi-confirm-title" className="text-sm font-semibold text-foreground">
+        {kimiActions[pendingKimi.action].title}
+      </h2>
+      <p id="kimi-confirm-description" className="mt-2 leading-relaxed text-muted-foreground">
+        {kimiActions[pendingKimi.action].description}
+      </p>
+      <div className="mt-3 divide-y divide-border/60 border-y border-border/60 text-[11px] text-muted-foreground">
+        {pendingKimi.action === "cleanup" ? (
+          <div className="break-all py-2 font-mono">工作区：{pendingKimi.workspaceId}</div>
+        ) : (
+          <>
+            <div className="break-words py-2 font-medium text-foreground">
+              {pendingKimi.item.title || "未命名会话"}
+            </div>
+            <div className="break-all py-2 font-mono">Session: {pendingKimi.item.sessionId}</div>
+          </>
+        )}
       </div>
+      {kimiNotice?.kind === "error" ? (
+        <p role="alert" className="mt-3 text-destructive">{kimiNotice.text}</p>
+      ) : null}
+      <div className="mt-4 flex items-center justify-end gap-2">
+        <button
+          type="button"
+          disabled={kimiBusy}
+          onClick={() => setPendingKimi(null)}
+          className="h-8 rounded-md border border-border/80 px-3 text-foreground hover:bg-secondary disabled:opacity-50"
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          disabled={kimiBusy || readOnly}
+          onClick={() => void confirmKimiAction()}
+          className={`h-8 rounded-md px-3 font-medium transition-opacity hover:opacity-90 disabled:opacity-50 ${
+            pendingKimi.action === "delete" || pendingKimi.action === "cleanup"
+              ? "bg-destructive text-destructive-foreground"
+              : "bg-primary text-primary-foreground"
+          }`}
+        >
+          {kimiBusy ? "执行中…" : kimiActions[pendingKimi.action].confirm}
+        </button>
+      </div>
+    </Modal>
+  ) : null;
+
+  const notice = !pendingKimi && kimiNotice ? (
+    <div
+      role={kimiNotice.kind === "error" ? "alert" : "status"}
+      className={`flex items-center justify-between gap-2 border-b border-border/60 py-2 text-xs ${
+        kimiNotice.kind === "error" ? "text-destructive" : "text-foreground"
+      }`}
+    >
+      <span>{kimiNotice.text}</span>
+      <button
+        type="button"
+        aria-label="关闭操作提示"
+        onClick={() => setKimiNotice(null)}
+        className="text-muted-foreground hover:text-foreground"
+      >
+        <IconClose size={12} />
+      </button>
     </div>
   ) : null;
 
-  // Detail view (full width, legacy style: click any session -> dedicated detail page)
   if (enrichedDetail) {
     return (
       <>
-        {kimiNotice ? (
-          <div
-            className={`mb-3 flex items-center justify-between rounded-lg border px-4 py-2.5 text-xs ${
-              kimiNotice.kind === "error"
-                ? "border-destructive/40 bg-destructive/10 text-destructive"
-                : "border-primary/40 bg-primary/10 text-foreground"
-            }`}
-          >
-            <span>{kimiNotice.text}</span>
-            <button
-              type="button"
-              onClick={() => setKimiNotice(null)}
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <IconClose size={12} />
-            </button>
-          </div>
-        ) : null}
+        {notice}
         <Suspense fallback={<div role="status" className="p-4 text-xs text-muted-foreground">加载中…</div>}>
           <SessionDetailView
             key={JSON.stringify([enrichedDetail.peerDevice, enrichedDetail.tool, enrichedDetail.sessionId, enrichedDetail.sessionScope])}
@@ -710,7 +690,7 @@ export function SessionsPage({
             readOnly={readOnly || Boolean(enrichedDetail.peerDevice)}
             onBack={onCloseDetail}
             onInspectRequests={onInspectRequests}
-            onKimiAction={(action, item) => setPendingKimi({ action, item })}
+            onKimiAction={(action, item) => requestKimiAction({ action, item })}
           />
         </Suspense>
         {confirmModal}
@@ -849,7 +829,7 @@ export function SessionsPage({
     return (
       <li key={rowKey} className="list-none">
         <div
-          className={`flex items-center justify-between gap-3 py-3 transition-colors hover:bg-secondary/45 ${
+          className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 py-3 transition-colors hover:bg-secondary/45 ${
             isSubthread
               ? indented
                 ? "pl-16 pr-4"
@@ -860,7 +840,7 @@ export function SessionsPage({
           }`}
         >
           <HoverCard
-            className="min-w-0 flex-1"
+            className="min-w-0 flex-[1_1_32rem]"
             widthClassName="w-[380px] max-w-[92vw]"
             content={hoverDetail}
             trigger={
@@ -869,12 +849,14 @@ export function SessionsPage({
                 onClick={() => openFullDetail(row)}
                 className="flex w-full min-w-0 flex-col gap-1 text-left"
               >
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className="inline-flex min-w-0 items-center gap-2">
+                <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <span className="inline-flex min-w-0 flex-[1_1_22rem] items-center gap-2">
                     <ProviderMark tool={row.tool} label={row.toolLabel} size={15} />
                     <span className="truncate text-sm font-medium text-foreground">
                       {row.title || row.sessionId}
                     </span>
+                  </span>
+                  <span className="num flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 pl-[23px] sm:pl-0">
                     {originBadge ? (
                       <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                         {originBadge}
@@ -898,8 +880,6 @@ export function SessionsPage({
                         已归档
                       </span>
                     ) : null}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-2.5 num">
                     {row.hostOnly ? (
                       <span className="rounded bg-secondary/60 px-1.5 py-0.5 text-[10px] text-muted-foreground">
                         暂无可关联用量
@@ -912,10 +892,10 @@ export function SessionsPage({
                     <span className="text-[11px] text-muted-foreground">
                       {stamp ? fmtShortTime(stamp) : "—"}
                     </span>
-                  </div>
+                  </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-[23px] text-[11px] text-muted-foreground">
+                <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-[23px] text-[11px] text-muted-foreground">
                   <span>{row.toolLabel}</span>
                   {!indented && row.workspaceName ? (
                     <span className="truncate font-mono opacity-85">{row.workspaceName}</span>
@@ -949,7 +929,7 @@ export function SessionsPage({
                 type="button"
                 disabled={kimiBusy}
                 onClick={() =>
-                  setPendingKimi({ action: row.archived ? "unarchive" : "archive", item: row })
+                  requestKimiAction({ action: row.archived ? "unarchive" : "archive", item: row })
                 }
                 title={row.archived ? "取消归档" : "归档"}
                 className="rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
@@ -959,7 +939,7 @@ export function SessionsPage({
               <button
                 type="button"
                 disabled={kimiBusy}
-                onClick={() => setPendingKimi({ action: "delete", item: row })}
+                onClick={() => requestKimiAction({ action: "delete", item: row })}
                 title="删除会话"
                 aria-label="删除会话"
                 className="inline-flex h-7 w-7 items-center justify-center rounded-md text-destructive/80 transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-45"
@@ -970,7 +950,7 @@ export function SessionsPage({
           ) : null}
         </div>
         {parentExpanded ? (
-          <ul className="divide-y divide-border/40 border-t border-border/40 bg-secondary/10">
+          <ul className="divide-y divide-border/40 border-t border-border/40">
             {childSessions.map((child) =>
               renderSessionListItem(child, indented, { isSubthread: true }),
             )}
@@ -1063,6 +1043,7 @@ export function SessionsPage({
                   type="button"
                   onClick={() => setOrder((d) => (d === "desc" ? "asc" : "desc"))}
                   title={order === "desc" ? "降序（点击切升序）" : "升序（点击切降序）"}
+                  aria-label={order === "desc" ? "切换为升序" : "切换为降序"}
                   className="h-8 rounded-md border border-border/80 bg-card px-2 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
                 >
                   {order === "desc" ? "↓" : "↑"}
@@ -1078,8 +1059,9 @@ export function SessionsPage({
                   type="text"
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="搜索会话标题、ID 或项目路径..."
-                  className="h-8 w-full rounded-md border border-border/80 bg-transparent pl-8 pr-7 text-xs text-foreground outline-none placeholder:text-muted-foreground/70 focus:border-primary"
+                  aria-label="搜索会话标题、ID 或项目路径"
+                  placeholder="搜索会话标题、ID 或项目路径…"
+                  className="h-8 w-full rounded-md border border-border/80 bg-transparent pl-8 pr-7 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-primary/40"
                 />
                 {searchInput ? (
                   <button
@@ -1103,32 +1085,15 @@ export function SessionsPage({
           </div>
 
           {peerWarnings.length > 0 ? (
-            <div className="rounded-md border border-warning/40 bg-warning/10 px-3.5 py-2 text-xs text-warning">
+            <div className="border-b border-border/60 py-2 text-xs text-warning">
               部分远程设备暂不可达（已展示其余设备会话）：{peerWarnings.join("、")}
             </div>
           ) : null}
 
-          {kimiNotice ? (
-            <div
-              className={`flex items-center justify-between rounded-md border px-3.5 py-2 text-xs ${
-                kimiNotice.kind === "error"
-                  ? "border-destructive/40 bg-destructive/10 text-destructive"
-                  : "border-primary/40 bg-primary/10 text-foreground"
-              }`}
-            >
-              <span>{kimiNotice.text}</span>
-              <button
-                type="button"
-                onClick={() => setKimiNotice(null)}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                <IconClose size={12} />
-              </button>
-            </div>
-          ) : null}
+          {notice}
 
           {error ? (
-            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+            <div role="alert" className="border-b border-border/60 py-2.5 text-xs text-destructive">
               查询失败：{error}
             </div>
           ) : null}
@@ -1155,26 +1120,28 @@ export function SessionsPage({
                       (r) =>
                         !r.peerDevice &&
                         r.tool === "kimi-code" &&
+                        r.isLocal !== false &&
                         Boolean(r.kimiWorkspaceId) &&
+                        r.kimiWorkspaceId === group.sessions[0].kimiWorkspaceId &&
                         r.archived,
                     );
                   return (
                     <li key={group.key}>
-                      <div className="flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-secondary/40">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 transition-colors hover:bg-secondary/40">
                         <button
                           type="button"
                           onClick={() => toggleGroup(group.key)}
                           aria-expanded={isOpen}
-                          className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
+                          className="flex min-w-0 flex-[1_1_32rem] flex-wrap items-center justify-between gap-2 text-left"
                         >
-                          <div className="flex min-w-0 items-center gap-2">
+                          <div className="flex min-w-0 flex-[1_1_22rem] flex-wrap items-center gap-2">
                             {isOpen ? (
                               <IconChevronDown size={14} className="shrink-0 text-muted-foreground" />
                             ) : (
                               <IconChevronRight size={14} className="shrink-0 text-muted-foreground" />
                             )}
                             <IconFolder size={14} className="shrink-0 text-muted-foreground/80" />
-                            <span className="truncate text-sm font-medium text-foreground">
+                            <span className="min-w-0 flex-[1_1_10rem] truncate text-sm font-medium text-foreground">
                               {group.name}
                             </span>
                             {group.devices.map((devLabel) => (
@@ -1200,7 +1167,7 @@ export function SessionsPage({
                               </span>
                             ) : null}
                           </div>
-                          <div className="flex shrink-0 items-center gap-2.5 num">
+                          <div className="num flex flex-wrap items-center gap-2.5">
                             {group.totalTokens > 0 ? (
                               <span className="rounded bg-secondary px-1.5 py-0.5 text-[11px] text-foreground/85">
                                 {fmtTokensCompact(group.totalTokens)} tok
@@ -1214,9 +1181,10 @@ export function SessionsPage({
                         {canCleanEmptyKimi ? (
                           <button
                             type="button"
+                            disabled={kimiBusy}
                             onClick={() => {
-                              const wsId = group.sessions[0]?.kimiWorkspaceId;
-                              if (wsId) void handleDeleteEmptyKimiWorkspace(wsId);
+                              const workspaceId = group.sessions[0].kimiWorkspaceId;
+                              if (workspaceId) requestKimiAction({ action: "cleanup", workspaceId });
                             }}
                             className="shrink-0 rounded border border-border/70 px-2 py-0.5 text-[10px] text-muted-foreground hover:border-destructive/40 hover:text-destructive"
                           >
@@ -1226,7 +1194,7 @@ export function SessionsPage({
                       </div>
 
                       {isOpen ? (
-                        <ul className="divide-y divide-border/50 bg-secondary/15 pl-3">
+                        <ul className="divide-y divide-border/50 border-t border-border/50 pl-3">
                           {buildThreadedSessionEntries(group.sessions)
                             .slice(0, groupVisibleCounts[group.key] ?? 50)
                             .map((entry) =>
@@ -1244,7 +1212,7 @@ export function SessionsPage({
                                     [group.key]: (prev[group.key] ?? 50) + 100,
                                   }))
                                 }
-                                className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-3 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                                className="num inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-3 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                               >
                                 展开更多（还有{" "}
                                 {fmtInt(
