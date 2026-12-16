@@ -311,6 +311,7 @@ export interface AppSettingsRedacted {
   wslDistros: string[];
   hiddenTools: string[];
   hiddenQuotaCards: string[];
+  hiddenHistoricalQuotaCards?: string[];
   workspaceAliases: Record<string, string>;
   hasKimiApiKey: boolean;
   kimiQuotaAccounts: { accountKey: string; label: string; hasApiKey: boolean }[];
@@ -326,6 +327,7 @@ export interface AppSettingsPatchPayload {
   wslDistros?: string[];
   hiddenTools?: string[];
   hiddenQuotaCards?: string[];
+  hiddenHistoricalQuotaCards?: string[];
   workspaceAliases?: Record<string, string>;
   kimiApiKey?: string;
   clearKimiApiKey?: boolean;

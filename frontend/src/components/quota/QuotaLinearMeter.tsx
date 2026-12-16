@@ -3,17 +3,39 @@ import { resolveQuotaLevel, type QuotaSeverity } from "../../lib/quotaPresentati
 interface QuotaRemainingBarProps {
   usedPercent: number;
   expired?: boolean;
+  empty?: boolean;
   paceRemaining?: number | null;
   ariaLabel: string;
 }
 
-/** Refined 6px linear meter showing remaining capacity with optional expected-pace tick. */
+/** Refined 5px linear meter showing remaining capacity with optional expected-pace tick. */
 export function QuotaRemainingBar({
   usedPercent,
   expired = false,
+  empty = false,
   paceRemaining = null,
   ariaLabel,
 }: QuotaRemainingBarProps) {
+  if (empty) {
+    return (
+      <div
+        role="progressbar"
+        aria-label={ariaLabel}
+        aria-valuetext="已过重置，待切回刷新"
+        className="flex h-[5px] w-full items-center"
+      >
+        <div
+          aria-hidden="true"
+          className="h-[2px] w-full rounded-full"
+          style={{
+            backgroundImage:
+              "repeating-linear-gradient(90deg, hsl(var(--border)) 0 4px, transparent 4px 7px)",
+          }}
+        />
+      </div>
+    );
+  }
+
   const clampedUsed = Math.max(0, Math.min(100, usedPercent));
   const remaining = Math.max(0, 100 - clampedUsed);
   const level: QuotaSeverity = resolveQuotaLevel(clampedUsed, expired);
@@ -30,7 +52,7 @@ export function QuotaRemainingBar({
 
   return (
     <div
-      className="tp-well-sub relative h-1.5 w-full rounded-full shadow-[inset_0_0_0_1px_hsl(var(--border)/0.35)]"
+      className="tp-well-sub relative h-[5px] w-full rounded-full shadow-[inset_0_0_0_1px_hsl(var(--border)/0.35)]"
       role="progressbar"
       aria-label={ariaLabel}
       aria-valuenow={Math.round(remaining)}
@@ -45,7 +67,7 @@ export function QuotaRemainingBar({
         <span
           aria-hidden="true"
           title={`按时间均匀消耗，此刻应剩余 ${paceLeft.toFixed(1)}%`}
-          className="pointer-events-none absolute -bottom-[3px] -top-[3px] -ml-px w-0.5 rounded-[1px] bg-foreground/60"
+          className="pointer-events-none absolute -bottom-[2.5px] -top-[2.5px] -ml-px w-0.5 rounded-[1px] bg-foreground/60"
           style={{ left: `${paceLeft}%` }}
         />
       ) : null}

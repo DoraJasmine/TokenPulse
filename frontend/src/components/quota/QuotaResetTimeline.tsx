@@ -1,8 +1,11 @@
+import { useState } from "react";
 import { fmtFullTime } from "../../lib/format";
 import { clampQuotaPercent, quotaPercent } from "../../lib/quota";
 import { formatCompactCountdown, type ResetAheadItem } from "../../lib/visualStats";
 import { HoverCard } from "../HoverCard";
 import { ProviderMark } from "../ProviderMark";
+
+const DEFAULT_VISIBLE_ITEMS = 6;
 
 interface QuotaResetTimelineProps {
   items: ResetAheadItem[];
@@ -42,10 +45,16 @@ export function QuotaResetTimeline({
   selectedWindowKind,
   onSelectWindow,
 }: QuotaResetTimelineProps) {
+  const [expanded, setExpanded] = useState(false);
+
   if (items.length === 0) return null;
 
+  const canCollapse = items.length > DEFAULT_VISIBLE_ITEMS;
+  const visibleItems = expanded || !canCollapse ? items : items.slice(0, DEFAULT_VISIBLE_ITEMS);
+  const hiddenCount = Math.max(0, items.length - visibleItems.length);
+
   const groups: ResetDayGroup[] = [];
-  for (const item of items) {
+  for (const item of visibleItems) {
     const bucket = resetDayBucket(item.resetAtMs, now);
     let group = groups.find((g) => g.key === bucket.key);
     if (!group) {
@@ -58,11 +67,11 @@ export function QuotaResetTimeline({
 
   return (
     <aside
-      className={`tp-well min-w-0 px-4 py-3.5 [container:tl/inline-size] ${className}`}
+      className={`tp-well min-w-0 px-3.5 py-3 [container:tl/inline-size] ${className}`}
       aria-label="即将重置时间线"
     >
-      <header className="mb-1 flex items-baseline justify-between gap-2 border-b border-border/50 pb-2.5">
-        <h2 className="text-[13.5px] font-semibold text-foreground">即将重置</h2>
+      <header className="mb-0.5 flex items-baseline justify-between gap-2 border-b border-border/50 pb-2">
+        <h2 className="text-[13px] font-semibold text-foreground">即将重置</h2>
         <span className="t-caption num shrink-0">未来 7 天 · {items.length} 项</span>
       </header>
 
@@ -74,7 +83,7 @@ export function QuotaResetTimeline({
         }
       >
         {groups.map((group) => (
-          <div key={group.key} className="pt-2">
+          <div key={group.key} className="pt-1.5">
             {showBucketHeaders ? (
               <div className="mb-0.5 flex items-center gap-2">
                 <span className="text-[10.5px] font-semibold tracking-[0.04em] text-muted-foreground">
@@ -84,7 +93,7 @@ export function QuotaResetTimeline({
               </div>
             ) : null}
 
-            <ol className="relative before:pointer-events-none before:absolute before:bottom-3.5 before:left-[4px] before:top-3.5 before:w-px before:bg-muted-foreground/30">
+            <ol className="relative before:pointer-events-none before:absolute before:bottom-3 before:left-[3.5px] before:top-3 before:w-px before:bg-muted-foreground/30">
               {group.items.map((item) => {
                 const isSelected =
                   selectedCardId === item.cardId &&
@@ -111,28 +120,28 @@ export function QuotaResetTimeline({
                     type="button"
                     aria-pressed={isSelected}
                     onClick={() => onSelectWindow?.(item.cardId, item.windowKind)}
-                    className={`relative -mr-1.5 grid w-full min-w-0 grid-cols-[9px_minmax(0,1fr)] gap-x-2.5 rounded-md py-1.5 pr-1.5 text-left transition-colors ${
+                    className={`relative -mr-1.5 grid w-full min-w-0 grid-cols-[8px_minmax(0,1fr)] gap-x-2.5 rounded-md py-1 pr-1.5 text-left transition-colors ${
                       isSelected ? "bg-primary/10" : "hover:bg-foreground/[0.04]"
                     }`}
                   >
                     <span
                       aria-hidden="true"
-                      className={`relative z-[1] mt-1 h-[9px] w-[9px] rounded-full border-2 ${pinTone}`}
+                      className={`relative z-[1] mt-[3.5px] h-[8px] w-[8px] rounded-full border-2 ${pinTone}`}
                     />
                     <span className="min-w-0">
                       <span className="flex items-baseline justify-between gap-2">
                         <time
                           dateTime={item.resetsAtIso}
-                          className="num whitespace-nowrap text-[12.5px] font-semibold text-foreground"
+                          className="num whitespace-nowrap text-[12px] font-semibold leading-4 text-foreground"
                         >
                           {formatCompactCountdown(item.resetAtMs, now)}
                         </time>
-                        <span className={`num whitespace-nowrap text-[11px] ${pctTone}`}>
+                        <span className={`num whitespace-nowrap text-[10.5px] leading-4 ${pctTone}`}>
                           已用 {quotaPercent(used)}
                         </span>
                       </span>
-                      <span className="mt-0.5 flex min-w-0 items-center gap-[5px] text-[11px] text-foreground/80">
-                        <ProviderMark tool={item.tool} label={item.toolLabel} size={13} />
+                      <span className="mt-0.5 flex min-w-0 items-center gap-[5px] text-[10.5px] leading-[15px] text-foreground/80">
+                        <ProviderMark tool={item.tool} label={item.toolLabel} size={12} />
                         <span className="truncate">
                           {item.toolLabel} · {item.windowLabel}
                         </span>
@@ -192,6 +201,18 @@ export function QuotaResetTimeline({
           </div>
         ))}
       </div>
+      {canCollapse ? (
+        <div className="mt-1.5 border-t border-border/50 pt-2">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+            className="num w-full text-center text-[11px] font-medium text-primary hover:underline"
+          >
+            {expanded ? "收起" : `展开另外 ${hiddenCount} 项`}
+          </button>
+        </div>
+      ) : null}
     </aside>
   );
 }

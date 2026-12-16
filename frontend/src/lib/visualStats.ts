@@ -503,13 +503,21 @@ export function formatCompactCountdown(targetMs: number, nowMs: number): string 
 export function collectResetsAhead(
   entries: readonly { provider: ProviderQuota; sharedDevices: readonly string[] }[],
   nowMs: number,
-  limit = 5,
+  limit = Number.POSITIVE_INFINITY,
 ): ResetAheadItem[] {
   const raw: Omit<ResetAheadItem, "showDevice">[] = [];
   const signatureCounts = new Map<string, number>();
 
   for (const { provider, sharedDevices } of entries) {
-    if (!provider.available || provider.windows.length === 0) continue;
+    if (
+      !provider.available ||
+      provider.windows.length === 0 ||
+      provider.accountState === "switched" ||
+      provider.accountState === "signed-out" ||
+      provider.accountState === "cached"
+    ) {
+      continue;
+    }
     const cardId = `${provider.device || "local"}::${provider.accountKey}`;
     const deviceLabel =
       provider.deviceLabel || (provider.device === "local" || !provider.device ? "本机" : provider.device);
@@ -549,7 +557,8 @@ export function collectResetsAhead(
   }
 
   raw.sort((a, b) => a.resetAtMs - b.resetAtMs || b.usedPercent - a.usedPercent);
-  return raw.slice(0, limit).map((item) => ({
+  const sliced = Number.isFinite(limit) ? raw.slice(0, limit) : raw;
+  return sliced.map((item) => ({
     ...item,
     showDevice: (signatureCounts.get(`${item.tool}::${item.windowLabel}`) ?? 0) > 1,
   }));

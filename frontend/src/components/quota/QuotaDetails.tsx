@@ -5,7 +5,16 @@ import { HoverCard } from "../HoverCard";
 import { IconClose } from "../Icons";
 import { PlanTierBadge } from "../PlanTierBadge";
 import { ProviderMark } from "../ProviderMark";
-import { fetchQuotaSamples, type CalibrationAction, type ProviderQuota, type QuotaDevice, type QuotaHours, type QuotaSnapshot, type QuotaToolOption } from "../../lib/quota";
+import {
+  fetchQuotaSamples,
+  isHistoricalProvider,
+  type CalibrationAction,
+  type ProviderQuota,
+  type QuotaDevice,
+  type QuotaHours,
+  type QuotaSnapshot,
+  type QuotaToolOption,
+} from "../../lib/quota";
 import { deriveChangeEvents, summarizeQuotaSamples } from "../../lib/quotaTrend";
 import { QuotaCalibrationSection } from "./QuotaCalibrationSection";
 import { QuotaCapacityPanel } from "./QuotaCapacityPanel";
@@ -66,8 +75,9 @@ export function QuotaDetails({
   const windows = quotaDetailWindows(data, provider);
   const selected = windows.find((item) => item.value === selection) ?? windows[0];
   const isLocal = !provider.device || provider.device === "local";
+  const isHistorical = isHistoricalProvider(provider);
   const capacity = data.capacity[provider.accountKey]?.targets;
-  const active = isLocal
+  const active = isLocal && !isHistorical
     ? data.activeCalibrations.find(
         (session) =>
           session.provider === provider.provider &&
@@ -76,7 +86,8 @@ export function QuotaDetails({
       )
     : undefined;
   const liveWindow = provider.windows.find((window) => window.kind === selected?.value);
-  const current = isLocal && provider.available && provider.reason !== "stale" && Boolean(liveWindow);
+  const current =
+    isLocal && !isHistorical && provider.available && provider.reason !== "stale" && Boolean(liveWindow);
 
   const scopeOptions = useMemo(() => {
     const out = [{ value: "all", label: "全部已同步设备" }];
@@ -135,6 +146,11 @@ export function QuotaDetails({
           <ProviderMark tool={provider.tool} size={17} />
           <h2 className="text-sm font-semibold text-foreground">{provider.label} · 变化趋势与额度测算</h2>
           <PlanTierBadge tool={provider.tool} planType={provider.planType} />
+          {isHistorical ? (
+            <span className="rounded-full bg-foreground/[0.06] px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+              {provider.accountState === "switched" ? "已切换 · 只读历史" : "历史缓存"}
+            </span>
+          ) : null}
           <DeviceBadge provider={provider} />
           <HoverCard
             className="inline-flex"

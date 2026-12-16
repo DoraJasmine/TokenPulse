@@ -14,6 +14,7 @@ import {
   resolveUnavailableStatus,
   resolveWindowFreshness,
   selectFresherResetCredits,
+  splitGroupedOverflowRow,
   unavailableUrgencyRank,
   windowPaceRemaining,
 } from "./quotaPresentation.ts";
@@ -203,11 +204,41 @@ test("quotaPrimaryLayout decouples reset sidebar and eliminates col-span stretch
     assert.ok(!withResets.timelineClass.includes("col-span"));
     assert.ok(!withResets.cardsClass.includes("items-stretch"));
   }
-  assert.ok(quotaCardGridClass(1).includes("max-w-[520px]"));
+  assert.ok(quotaCardGridClass(1).includes("max-w-[760px]"));
+  assert.ok(quotaCardGridClass(2).includes("[@container_accounts_(min-width:600px)]:grid-cols-2"));
+  assert.ok(quotaCardGridClass(3).includes("[@container_accounts_(min-width:600px)]:grid-cols-2"));
+  assert.ok(!quotaCardGridClass(3).includes("grid-cols-3"));
   assert.ok(quotaCardGridClass(4).includes("[@container_accounts_(600px_<=_width_<_1632px)]:grid-cols-2"));
   assert.ok(quotaCardGridClass(4).includes("[@container_accounts_(min-width:1632px)]:grid-cols-4"));
-  assert.ok(quotaCardGridClass(3).includes("[@container_accounts_(min-width:1240px)]:grid-cols-3"));
+  assert.ok(quotaCardGridClass(5).includes("[@container_accounts_(600px_<=_width_<_1560px)]:grid-cols-2"));
+  assert.ok(quotaCardGridClass(5).includes("[@container_accounts_(min-width:1560px)]:grid-cols-3"));
   assert.equal(quotaPrimaryLayout(4, false).timelineClass, "");
+
+  const split3 = splitGroupedOverflowRow(
+    [
+      { id: "codex", grouped: false },
+      { id: "kimi", grouped: false },
+      { id: "ag", grouped: true },
+    ],
+    (item) => item.grouped,
+  );
+  assert.deepEqual(
+    split3.gridEntries.map((item) => item.id),
+    ["codex", "kimi"],
+  );
+  assert.equal(split3.fullWidthEntry?.id, "ag");
+
+  const split4 = splitGroupedOverflowRow(
+    [
+      { id: "codex", grouped: false },
+      { id: "kimi", grouped: false },
+      { id: "ag-ultra", grouped: true },
+      { id: "ag-pro", grouped: false },
+    ],
+    (item) => item.grouped,
+  );
+  assert.equal(split4.gridEntries.length, 4);
+  assert.equal(split4.fullWidthEntry, null);
 });
 
 test("groupProviderWindows groups Antigravity Gemini+Claude windows cleanly without inventing missing slots", () => {

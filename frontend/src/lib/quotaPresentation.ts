@@ -511,14 +511,42 @@ export function unavailableUrgencyRank(code: UnavailableReason): number {
   }
 }
 
-/** Account grid sized solely by its own `accounts` container width, never stretching orphan rows. */
+/**
+ * Account grid sized solely by its own `accounts` container width, keeping 2/3/4 cards
+ * in comfortable 2-column rhythm across 600px..1560px instead of squashing 3 cards into 1x3.
+ */
 export function quotaCardGridClass(count: number): string {
-  if (count <= 1) return `${ACCOUNT_GRID} max-w-[520px]`;
-  if (count === 2) return TWO_COLUMN_ACCOUNTS;
+  if (count <= 1) return `${ACCOUNT_GRID} max-w-[760px]`;
+  if (count === 2 || count === 3) return TWO_COLUMN_ACCOUNTS;
   if (count === 4) {
     return `${ACCOUNT_GRID} [@container_accounts_(600px_<=_width_<_1632px)]:grid-cols-2 [@container_accounts_(min-width:1632px)]:grid-cols-4`;
   }
-  return `${ACCOUNT_GRID} [@container_accounts_(600px_<=_width_<_1240px)]:grid-cols-2 [@container_accounts_(min-width:1240px)]:grid-cols-3`;
+  return `${ACCOUNT_GRID} [@container_accounts_(600px_<=_width_<_1560px)]:grid-cols-2 [@container_accounts_(min-width:1560px)]:grid-cols-3`;
+}
+
+/**
+ * Semantic layout helper for 3-card grids containing exactly one grouped 4-window card
+ * (e.g. Antigravity Gemini + Claude): renders the 2 standard cards in row 1 (2-col) and
+ * gives the 4-window matrix full row width below so all 4 windows breathe side-by-side.
+ */
+export function splitGroupedOverflowRow<T>(
+  entries: readonly T[],
+  isGrouped: (entry: T) => boolean,
+): { gridEntries: T[]; fullWidthEntry: T | null } {
+  if (entries.length === 3) {
+    const groupedIndices: number[] = [];
+    entries.forEach((entry, idx) => {
+      if (isGrouped(entry)) groupedIndices.push(idx);
+    });
+    if (groupedIndices.length === 1) {
+      const idx = groupedIndices[0]!;
+      return {
+        gridEntries: entries.filter((_, i) => i !== idx),
+        fullWidthEntry: entries[idx] ?? null,
+      };
+    }
+  }
+  return { gridEntries: [...entries], fullWidthEntry: null };
 }
 
 /** Decoupled layout: independent account grid on the left + fixed-width sticky timeline sidebar on the right. */

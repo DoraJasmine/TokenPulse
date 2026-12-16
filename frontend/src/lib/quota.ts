@@ -34,6 +34,8 @@ export interface ResetCredits {
   expires?: ResetCreditExpiry[] | null;
 }
 
+export type QuotaAccountState = "current" | "switched" | "signed-out" | "cached";
+
 export interface ProviderQuota {
   provider: string;
   tool: string;
@@ -49,6 +51,7 @@ export interface ProviderQuota {
   windows: QuotaWindow[];
   device?: string;
   deviceLabel?: string;
+  accountState?: QuotaAccountState | null;
 }
 
 export interface CapacityTarget {
@@ -103,6 +106,7 @@ export interface QuotaEstimationSourceConfig {
 
 export interface QuotaSnapshot {
   providers: ProviderQuota[];
+  historicalProviders?: ProviderQuota[];
   devices?: QuotaDevice[];
   availableTools?: QuotaToolOption[];
   estimationSources?: Record<string, QuotaEstimationSourceConfig>;
@@ -110,6 +114,7 @@ export interface QuotaSnapshot {
   capacity: Record<string, { targets: CapacityTarget[] }>;
   activeCalibrations: CalibrationSession[];
   hiddenQuotaCards: string[];
+  hiddenHistoricalQuotaCards?: string[];
   fetchedAt: string;
   lastSampledAt?: string | null;
   sampleError?: string | null;
@@ -163,6 +168,29 @@ export const CACHE_TARGETS = [0.85, 0.9, 0.95, 0.98] as const;
 
 export function providerCardId(provider: Pick<ProviderQuota, "accountKey" | "device">): string {
   return `${provider.device || "local"}::${provider.accountKey}`;
+}
+
+export function isHistoricalProvider(provider: Pick<ProviderQuota, "accountState">): boolean {
+  return (
+    provider.accountState === "switched" ||
+    provider.accountState === "signed-out" ||
+    provider.accountState === "cached"
+  );
+}
+
+export function historicalCardKey(provider: Pick<ProviderQuota, "provider" | "accountKey">): string {
+  return `${provider.provider}::${provider.accountKey}`;
+}
+
+export function removeHistoricalQuotaAccount(
+  provider: string,
+  accountKey: string,
+): Promise<{ ok: boolean; removed: boolean }> {
+  return fetchJson("/api/quota/historical/remove", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider, accountKey }),
+  });
 }
 
 export function fetchQuota(
