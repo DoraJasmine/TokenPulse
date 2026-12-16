@@ -382,6 +382,33 @@ fn snapshot_upsert_and_sample_batches_preserve_current_state() -> Result<()> {
 }
 
 #[test]
+fn sampler_reads_only_the_latest_local_window_and_tracks_late_writes() -> Result<()> {
+    let (_directory, store) = open_store()?;
+    let mut legacy = sample("kimi:a", 200);
+    legacy.device_id = None;
+    let mut remote = sample("kimi:a", 300);
+    remote.device_id = Some("wsl".into());
+    let mut other = sample("kimi:a", 400);
+    other.window_key = "session".into();
+    store.append_samples(&[sample("kimi:a", 100), legacy, remote, other])?;
+    let last = store.latest_local_sample("kimi", "kimi:a", "weekly", 0)?;
+    assert_eq!(last.expect("local legacy").sampled_at_ms, 200);
+    assert!(
+        store
+            .latest_local_sample("kimi", "kimi:a", "weekly", 201)?
+            .is_none()
+    );
+    let (revision, first) = store.sample_span(100)?;
+    assert_eq!(first, Some(100));
+    assert_eq!(store.sample_span(101)?, (revision, Some(200)));
+    store.append_samples(&[sample("kimi:a", 150)])?;
+    let (next, first) = store.sample_span(101)?;
+    assert!(next > revision);
+    assert_eq!(first, Some(150));
+    Ok(())
+}
+
+#[test]
 fn range_queries_and_settings_round_trip() -> Result<()> {
     let (_directory, store) = open_store()?;
     store.append_samples(&[sample("kimi:a", 100), sample("kimi:a", 200)])?;
@@ -389,9 +416,9 @@ fn range_queries_and_settings_round_trip() -> Result<()> {
     assert_eq!(ranged.len(), 1);
     assert_eq!(ranged[0].sampled_at_ms, 100);
 
-    store.set_setting("calibration", "{\"version\":1}")?;
+    store.set_setting("snapshot", "{\"version\":1}")?;
     assert_eq!(
-        store.get_setting("calibration")?.as_deref(),
+        store.get_setting("snapshot")?.as_deref(),
         Some("{\"version\":1}")
     );
     assert_eq!(store.get_setting("missing")?, None);

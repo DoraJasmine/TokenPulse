@@ -16,6 +16,9 @@ use super::identity::{AccountIdentity, ingest_account};
 use super::{ProviderQuota, QuotaSample, antigravity};
 
 pub(super) fn migrate(store: &QuotaStore, data_dir: &Path) -> Result<bool> {
+    if store.legacy_imported()? {
+        return Ok(false);
+    }
     let batch = read_legacy(data_dir);
     let imported = store.import_legacy_once(&batch)?;
     if imported {
@@ -224,7 +227,7 @@ fn read_legacy(data_dir: &Path) -> LegacyImport {
     let verified: BTreeSet<(String, String)> = accounts
         .values()
         .filter_map(|account| {
-            AccountIdentity::decode(&account.provider, &account.canonical_key, None)
+            AccountIdentity::decode(&account.provider, &account.canonical_key)
                 .ok()
                 .filter(AccountIdentity::is_verified)
                 .map(|_| ("local".to_owned(), account.provider.clone()))
@@ -250,11 +253,7 @@ fn read_legacy(data_dir: &Path) -> LegacyImport {
                 continue;
             };
             let device = sample.device.as_deref().unwrap_or("local");
-            let identity = AccountIdentity::decode(
-                &sample.provider,
-                &sample.account_key,
-                sample.capture_source.as_deref(),
-            );
+            let identity = AccountIdentity::decode(&sample.provider, &sample.account_key);
             let anonymous = identity
                 .as_ref()
                 .is_ok_and(AccountIdentity::is_legacy_default);
@@ -296,26 +295,11 @@ fn read_legacy(data_dir: &Path) -> LegacyImport {
 }
 
 fn import_settings(store: &QuotaStore, data_dir: &Path) -> Result<()> {
-    let estimator = data_dir.join("quota-estimator");
-    if let Ok(raw) = fs::read_to_string(estimator.join("calibration.json")) {
-        if serde_json::from_str::<Value>(&raw).is_ok() {
-            store.set_setting("calibrations", &raw)?;
-        }
-    }
     if let Ok(raw) = fs::read_to_string(data_dir.join(antigravity::AGY_CLI_CACHE_FILE)) {
         if serde_json::from_str::<Value>(&raw).is_ok() {
             store.set_setting("agy-cli-snapshot", &raw)?;
         }
     }
-    let mut history = Vec::new();
-    if let Ok(file) = fs::File::open(estimator.join("history.jsonl")) {
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
-            if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                history.push(value);
-            }
-        }
-    }
-    store.set_setting("history", &serde_json::to_string(&history)?)?;
     Ok(())
 }
 
@@ -460,21 +444,11 @@ mod tests {
         assert!(ultra_account.dismissed);
         assert_eq!(store.query_all_samples()?.len(), 1);
         assert_eq!(store.quarantine_count()?, 1);
-        assert_eq!(store.get_setting("calibrations")?.as_deref(), Some("[]"));
-        assert!(
-            store
-                .get_setting("history")?
-                .is_some_and(|raw| raw.contains("legacy"))
-        );
-
-        store.set_setting("calibrations", "[{\"id\":\"new\"}]")?;
+        assert_eq!(store.get_setting("calibrations")?, None);
+        assert_eq!(store.get_setting("history")?, None);
         assert!(!migrate(&store, dir)?);
         assert_eq!(store.query_all_samples()?.len(), 1);
         assert_eq!(store.quarantine_count()?, 1);
-        assert_eq!(
-            store.get_setting("calibrations")?.as_deref(),
-            Some("[{\"id\":\"new\"}]")
-        );
         for (path, original) in files.iter().zip(before) {
             assert_eq!(fs::read(path)?, original, "legacy file changed: {path:?}");
         }

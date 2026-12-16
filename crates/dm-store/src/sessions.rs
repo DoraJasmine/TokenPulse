@@ -5,7 +5,8 @@ use dm_core::{
     IndexedSession, PriceSettings, Pricer, Record, RecordMetadata, SessionKey,
     SessionObservationRow, Tokens, Tool, Workspace,
 };
-use rusqlite::{OptionalExtension, Transaction, params, params_from_iter, types::Value};
+use rusqlite::types::{ToSqlOutput, Value, ValueRef};
+use rusqlite::{OptionalExtension, Transaction, params, params_from_iter};
 
 use super::{Reader, delete_absent, delta};
 
@@ -97,6 +98,16 @@ pub struct SessionListFilter<'a> {
     pub order: Option<&'a str>,
     pub limit: usize,
     pub offset: usize,
+}
+
+impl SessionListFilter<'_> {
+    fn includes_tool(&self, id: &str) -> bool {
+        if self.tools.is_empty() {
+            self.tool.is_none_or(|tool| tool.id() == id)
+        } else {
+            self.tools.iter().any(|tool| tool.id() == id)
+        }
+    }
 }
 
 /// A paginated session row with exact usage totals and query-time cost.
@@ -363,7 +374,8 @@ impl Reader {
         filter: &SessionListFilter<'_>,
         pricing: &PriceSettings,
     ) -> Result<SessionListPage> {
-        let connection = self.connection()?;
+        let mut reader = self.connection()?;
+        let connection = reader.transaction()?;
         if !connection.table_exists(None, "session_index")? {
             return Ok(SessionListPage {
                 items: Vec::new(),
@@ -372,14 +384,17 @@ impl Reader {
             });
         }
         let table = session_table(&connection)?;
-        let has_links = connection.table_exists(None, "session_links")?;
+        let has_links = connection.table_exists(None, "session_links")?
+            && connection.query_row("SELECT EXISTS(SELECT 1 FROM session_links)", [], |row| {
+                row.get::<_, bool>(0)
+            })?;
         let mut tool_counts = query_tool_counts(&connection, filter, table, has_links)?;
-        let (where_sql, bound) = build_session_where(filter, has_links);
-
-        let count_sql = format!("SELECT COUNT(*) FROM {table} s{where_sql}");
-        let native_total: i64 =
-            connection.query_row(&count_sql, params_from_iter(&bound), |row| row.get(0))?;
-        let native_total = usize::try_from(native_total.max(0)).unwrap_or(0);
+        // The facets already apply every predicate except tool selection.
+        let native_total: usize = tool_counts
+            .iter()
+            .filter(|(tool, _)| filter.includes_tool(tool))
+            .map(|(_, count)| count)
+            .sum();
 
         let (host_only_items, host_counts) = if has_links {
             host_links::load_host_only_items(&connection, filter, table)?
@@ -390,56 +405,49 @@ impl Reader {
             *tool_counts.entry(tool_id).or_default() += count;
         }
         let total = native_total.saturating_add(host_only_items.len());
-        if total == 0 {
+        if filter.offset >= total {
             return Ok(SessionListPage {
                 items: Vec::new(),
-                total: 0,
+                total,
                 tool_counts,
             });
         }
 
         let limit = filter.limit.clamp(1, 2000);
-        let items = if host_only_items.is_empty() {
-            let mut items = query_native_session_page(
+        // Even if every host-only row comes first, these native rows precede the page.
+        let native_offset = filter.offset.saturating_sub(host_only_items.len());
+        let skip = filter.offset - native_offset;
+        let mut items = if native_offset < native_total {
+            let (where_sql, bound) = build_session_where(filter, has_links);
+            query_native_session_page(
                 &connection,
                 filter,
                 &where_sql,
                 &bound,
                 table,
-                limit,
-                filter.offset,
-            )?;
-            price_session_items(&connection, &mut items, pricing)?;
-            if has_links {
-                host_links::enrich_native_items(&connection, &mut items)?;
-            }
-            items
+                skip.saturating_add(limit),
+                native_offset,
+            )?
         } else {
-            let fetch_limit = filter.offset.saturating_add(limit).min(2000);
-            let mut combined = if native_total > 0 {
-                let mut native = query_native_session_page(
-                    &connection,
-                    filter,
-                    &where_sql,
-                    &bound,
-                    table,
-                    fetch_limit,
-                    0,
-                )?;
-                price_session_items(&connection, &mut native, pricing)?;
-                host_links::enrich_native_items(&connection, &mut native)?;
-                native
-            } else {
-                Vec::new()
-            };
-            combined.extend(host_only_items);
-            sort_session_items(&mut combined, filter.sort_by, filter.order);
-            combined
-                .into_iter()
-                .skip(filter.offset)
-                .take(limit)
-                .collect()
+            Vec::new()
         };
+        if !host_only_items.is_empty() {
+            items.extend(host_only_items);
+            sort_session_items(&mut items, filter.sort_by, filter.order);
+            items.drain(..skip);
+            items.truncate(limit);
+        }
+        let mut native: Vec<_> = items.iter_mut().filter(|item| !item.host_only).collect();
+        price_session_items(
+            &connection,
+            &mut native,
+            pricing,
+            filter.sort_by == Some("tokens"),
+        )?;
+        if has_links {
+            native.retain(|item| !host_links::is_wsl_unc_scope(&item.session.key.scope));
+            host_links::enrich_native_items(&connection, &mut native)?;
+        }
         Ok(SessionListPage {
             items,
             total,
@@ -472,14 +480,14 @@ fn query_native_session_page(
     limit: usize,
     offset: usize,
 ) -> Result<Vec<SessionListItem>> {
-    let mut page_params = bound.to_vec();
-    page_params.push(Value::Integer(i64::try_from(limit).unwrap_or(200)));
-    page_params.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
-
+    let pagination = [
+        Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)),
+        Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)),
+    ];
     let page_sql = session_page_sql(filter, where_sql, table);
-    let mut stmt = connection.prepare(&page_sql)?;
+    let mut stmt = connection.prepare_cached(&page_sql)?;
     let items: Vec<SessionListItem> = stmt
-        .query_map(params_from_iter(&page_params), |row| {
+        .query_map(params_from_iter(bound.iter().chain(&pagination)), |row| {
             let tool_id: String = row.get(0)?;
             let tool = Tool::from_id(&tool_id).unwrap_or(Tool::Codex);
             Ok(SessionListItem {
@@ -497,15 +505,19 @@ fn query_native_session_page(
                     created_at: row.get(6)?,
                     updated_at: row.get(7)?,
                     archived: row.get(8)?,
-                    relation: read_relation(row, 14)?,
+                    relation: read_relation(row, 9)?,
                 },
-                tokens: Tokens {
-                    input_other: row.get(9)?,
-                    output: row.get(10)?,
-                    input_cache_read: row.get(11)?,
-                    input_cache_creation: row.get(12)?,
+                tokens: if filter.sort_by == Some("tokens") {
+                    Tokens {
+                        input_other: row.get(12)?,
+                        output: row.get(13)?,
+                        input_cache_read: row.get(14)?,
+                        input_cache_creation: row.get(15)?,
+                    }
+                } else {
+                    Tokens::default()
                 },
-                requests: row.get(13)?,
+                requests: 0,
                 cost_cny: 0.0,
                 primary_model: None,
                 host_linked: false,
@@ -556,26 +568,21 @@ fn session_page_sql(filter: &SessionListFilter<'_>, where_sql: &str, table: &str
         _ => "COALESCE(s.updated_at,s.created_at,0)",
     };
     let order = format!("ORDER BY {sort} {direction},s.tool,s.session_id,s.scope");
-    let aggregate = "SELECT s.tool,s.scope,s.session_id,s.workspace_key,s.workspace_name,s.title,
-                    s.created_at,s.updated_at,s.archived,
-                    COALESCE(SUM(u.i),0),COALESCE(SUM(u.o),0),
-                    COALESCE(SUM(u.cr),0),COALESCE(SUM(u.cc),0),COALESCE(SUM(u.req),0),
-                    s.parent_session_id,s.session_origin,s.thread_source";
-    let join = "LEFT JOIN usage_records u ON u.tool = s.tool AND u.session_scope = s.scope
-                AND u.session_id = s.session_id";
+    let fields = "s.tool,s.scope,s.session_id,s.workspace_key,s.workspace_name,s.title,
+                  s.created_at,s.updated_at,s.archived,
+                  s.parent_session_id,s.session_origin,s.thread_source";
     if filter.sort_by == Some("tokens") {
         return format!(
-            "{aggregate} FROM {table} s {join} {where_sql}
+            "SELECT {fields}, COALESCE(SUM(u.i),0),COALESCE(SUM(u.o),0),
+                    COALESCE(SUM(u.cr),0),COALESCE(SUM(u.cc),0)
+             FROM {table} s
+             LEFT JOIN usage_records u ON u.tool = s.tool AND u.session_scope = s.scope
+                AND u.session_id = s.session_id {where_sql}
              GROUP BY s.tool,s.scope,s.session_id {order} LIMIT ? OFFSET ?"
         );
     }
-    format!(
-        "WITH page AS MATERIALIZED (
-            SELECT s.* FROM {table} s {where_sql} {order} LIMIT ? OFFSET ?
-         )
-         {aggregate} FROM page s {join}
-         GROUP BY s.tool,s.scope,s.session_id {order}"
-    )
+    // Timestamp order needs no usage join. Fold the page's totals while pricing it.
+    format!("SELECT {fields} FROM {table} s {where_sql} {order} LIMIT ? OFFSET ?")
 }
 
 fn query_tool_counts(
@@ -598,7 +605,7 @@ fn query_tool_counts(
     };
     let (tc_where, tc_bound) = build_session_where(&count_filter, has_links);
     let tc_sql = format!("SELECT s.tool, COUNT(*) FROM {table} s{tc_where} GROUP BY s.tool");
-    let mut tc_stmt = connection.prepare(&tc_sql)?;
+    let mut tc_stmt = connection.prepare_cached(&tc_sql)?;
     let tc_rows = tc_stmt.query_map(params_from_iter(&tc_bound), |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
     })?;
@@ -676,38 +683,42 @@ pub(super) fn build_session_where(
     (where_sql, bound)
 }
 
+// Four parameters per item, under SQLite's historical limit of 999 parameters.
+const SESSION_BATCH: usize = 240;
+
+fn session_params<'a>(batch: &'a [&mut SessionListItem]) -> impl Iterator<Item = ToSqlOutput<'a>> {
+    batch.iter().enumerate().flat_map(|(idx, item)| {
+        [
+            ValueRef::Integer(i64::try_from(idx).expect("bounded batch index")),
+            ValueRef::Text(item.tool.id().as_bytes()),
+            ValueRef::Blob(&item.session.key.scope),
+            ValueRef::Text(item.session.key.id.as_bytes()),
+        ]
+        .map(ToSqlOutput::Borrowed)
+    })
+}
+
 fn price_session_items(
     connection: &rusqlite::Connection,
-    items: &mut [SessionListItem],
+    native: &mut [&mut SessionListItem],
     pricing: &PriceSettings,
+    tokens_aggregated: bool,
 ) -> Result<()> {
     let mut pricer = Pricer::new(pricing);
-    // Keep each batch below SQLite's historical limit of 999 parameters.
-    for batch in items.chunks_mut(240) {
+    for batch in native.chunks_mut(SESSION_BATCH) {
         let values = vec!["(?,?,?,?)"; batch.len()].join(",");
-        let mut stmt = connection.prepare(&format!(
+        let mut stmt = connection.prepare_cached(&format!(
             "WITH page(idx,tool,scope,session_id) AS (VALUES {values})
              SELECT u.time,u.day,u.model,u.model_display,u.model_resolved,u.rate_key,
-                    u.i,u.o,u.cr,u.cc,u.cs,u.cl,u.req,p.idx
+                    u.i,u.o,u.cr,u.cc,u.cs,u.cl,u.req,p.idx,u.credits
              FROM page p CROSS JOIN usage_records u
              ON u.tool = p.tool AND u.session_scope = p.scope AND u.session_id = p.session_id"
         ))?;
-        let params = batch.iter().enumerate().flat_map(|(idx, item)| {
-            [
-                Value::Integer(i64::try_from(idx).expect("bounded batch index")),
-                Value::Text(item.tool.id().to_owned()),
-                Value::Blob(item.session.key.scope.clone()),
-                Value::Text(item.session.key.id.clone()),
-            ]
-        });
-        let mut rows = stmt.query(params_from_iter(params))?;
+        let mut rows = stmt.query(params_from_iter(session_params(batch)))?;
         let mut models = vec![HashMap::<String, i64>::new(); batch.len()];
         while let Some(row) = rows.next()? {
             let idx: usize = row.get(13)?;
-            let item = &mut batch[idx];
-            if item.tokens.total() == 0 && item.requests == 0 {
-                continue;
-            }
+            let item = &mut *batch[idx];
             let model: String = row
                 .get::<_, Option<String>>(2)?
                 .unwrap_or_else(|| "unknown".to_owned());
@@ -723,7 +734,19 @@ fn price_session_items(
                 input_cache_read: row.get(8)?,
                 input_cache_creation: row.get(9)?,
             };
-            *models[idx].entry(model_display.clone()).or_default() += tokens.total();
+            if !tokens_aggregated {
+                let total = &mut item.tokens;
+                total.input_other = total.input_other.saturating_add(tokens.input_other);
+                total.output = total.output.saturating_add(tokens.output);
+                total.input_cache_read = total
+                    .input_cache_read
+                    .saturating_add(tokens.input_cache_read);
+                total.input_cache_creation = total
+                    .input_cache_creation
+                    .saturating_add(tokens.input_cache_creation);
+            }
+            let requests = row.get(12)?;
+            item.requests = item.requests.saturating_add(requests);
             let record = Record {
                 tool: item.tool,
                 time: row.get(0)?,
@@ -739,12 +762,19 @@ fn price_session_items(
                 tokens,
                 cache_creation_short: row.get(10)?,
                 cache_creation_long: row.get(11)?,
-                requests: row.get(12)?,
-                metadata: RecordMetadata::default(),
+                requests,
+                metadata: RecordMetadata {
+                    credits: row.get(14)?,
+                    ..RecordMetadata::default()
+                },
             };
             item.cost_cny += pricer.quote(&record).cost_cny;
+            *models[idx].entry(record.model_display).or_default() += tokens.total();
         }
         for (item, model_tokens) in batch.iter_mut().zip(models) {
+            if item.tokens.total() == 0 && item.requests == 0 {
+                continue;
+            }
             item.primary_model = model_tokens
                 .into_iter()
                 .max_by_key(|(_, total)| *total)

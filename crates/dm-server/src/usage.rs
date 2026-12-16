@@ -927,8 +927,10 @@ pub(super) async fn pricing_put(
 async fn blocking<T: serde::Serialize + Send + 'static>(
     run: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Response {
-    match tokio::task::spawn_blocking(run).await {
-        Ok(Ok(body)) => Json(body).into_response(),
+    // Serialize large usage pages on the blocking pool as well as querying
+    // them, so chart and session payloads do not stall async network tasks.
+    match tokio::task::spawn_blocking(move || run().map(|body| Json(body).into_response())).await {
+        Ok(Ok(response)) => response,
         Ok(Err(error)) if error.is::<InvalidQuery>() => {
             let code = error
                 .downcast_ref::<InvalidQuery>()

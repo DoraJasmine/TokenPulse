@@ -20,12 +20,16 @@ use super::estimator::{
 };
 use super::identity::{AccountIdentity, ingest_account};
 use super::index::{ResolvedSampleIndex, SampleBucket};
+#[cfg(test)]
+use super::sample_time;
 use super::{
-    ProviderQuota, RETENTION_MS, load_samples, quota_path_matches, sample_time,
-    spawn_background_peer_quota_refresh,
+    ProviderQuota, QuotaService, RETENTION_MS, load_samples, quota_path_matches,
+    spawn_background_peer_quota_refresh, store,
 };
 use crate::app_settings::AppSettings;
 use crate::routes::AppState;
+use crate::usage_cache::LoadCache;
+use dm_store::Filter;
 
 #[derive(Default, Deserialize)]
 pub struct ConsumptionQuery {
@@ -162,11 +166,6 @@ fn push_device_label(
     }
 }
 
-fn is_legacy_default(provider: &str, key: &str, source: Option<&str>) -> bool {
-    AccountIdentity::decode(provider, key, source)
-        .is_ok_and(|identity| identity.is_legacy_default())
-}
-
 fn has_verified_card(
     devices: &BTreeMap<String, BTreeSet<String>>,
     device: &str,
@@ -196,14 +195,6 @@ fn provider_bucket(
         })?;
     let key = bucket.account_key();
     Some((bucket, key))
-}
-
-fn attribution_supported(provider: &str, key: &str, source: Option<&str>) -> bool {
-    matches!(provider, "openai" | "kimi" | "antigravity")
-        && !matches!(
-            AccountIdentity::decode(provider, key, source),
-            Ok(AccountIdentity::Named { .. })
-        )
 }
 
 #[derive(Clone)]
@@ -240,8 +231,7 @@ fn note_provider(
     if quota.available && !quota.windows.is_empty() {
         push_device_label(devices_by_bucket, &bucket, device_label(device));
     }
-    let attribution =
-        attribution_supported(&quota.provider, &quota.account_key, quota.source.as_deref());
+    let attribution = !matches!(bucket, SampleBucket::Named { .. });
     for window in &quota.windows {
         identities
             .entry((bucket.clone(), window.kind.clone()))
@@ -255,73 +245,78 @@ fn note_provider(
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-pub(super) fn build_consumption_items(
+pub(super) fn build_consumption_items<'a>(
     cached_providers: &[ProviderQuota],
     remote_peers: &[(String, Vec<ProviderQuota>)],
     peer_summaries: &[Arc<crate::sync::Summary>],
-    samples: Vec<QuotaSample>,
-    records: &[UsageEntry],
+    index: &ResolvedSampleIndex,
+    records: impl IntoIterator<Item = &'a UsageEntry, IntoIter: Clone>,
     from_ms: i64,
     to_ms: i64,
     filter_provider: Option<&str>,
     filter_account_key: Option<&str>,
 ) -> Vec<QuotaConsumptionItem> {
-    let index = ResolvedSampleIndex::new(samples);
-
     // The index quarantines polluted observations itself. A verified card additionally proves
     // that a pure legacy default on the same device is stale, even before its first new sample.
     let mut verified_card_devices: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut note_verified = |device: &str, quota: &ProviderQuota| {
-        if AccountIdentity::decode(&quota.provider, &quota.account_key, quota.source.as_deref())
-            .is_ok_and(|identity| identity.is_verified())
-        {
-            verified_card_devices
-                .entry(device.to_owned())
-                .or_default()
-                .insert(quota.provider.clone());
+    let summary_cards: Vec<_> = peer_summaries
+        .iter()
+        .map(|summary| (summary.device.as_str(), summary.peer_provider_quotas()))
+        .collect();
+    let cards =
+        cached_providers
+            .iter()
+            .map(|quota| ("local", quota))
+            .chain(remote_peers.iter().flat_map(|(device, cards)| {
+                cards.iter().map(move |quota| (device.as_str(), quota))
+            }))
+            .chain(
+                summary_cards
+                    .iter()
+                    .flat_map(|(device, cards)| cards.iter().map(move |quota| (*device, quota))),
+            );
+    let mut kimi_defaults = BTreeMap::<&str, BTreeSet<&str>>::new();
+    let mut active_kimi = BTreeSet::new();
+    for (device, quota) in cards.clone() {
+        match AccountIdentity::decode(&quota.provider, &quota.account_key) {
+            Ok(AccountIdentity::Verified { .. }) => {
+                verified_card_devices
+                    .entry(device.to_owned())
+                    .or_default()
+                    .insert(quota.provider.clone());
+            }
+            Ok(AccountIdentity::Credential { .. }) => {
+                let key = quota.account_key.as_str();
+                kimi_defaults.entry(key).or_default().insert(device);
+                if quota.available
+                    && !quota.windows.is_empty()
+                    && quota
+                        .account_state
+                        .as_deref()
+                        .is_none_or(|s| s == "current")
+                {
+                    active_kimi.insert((device, key));
+                }
+            }
+            _ => {}
         }
-    };
-    for quota in cached_providers {
-        note_verified("local", quota);
     }
-    for (device, providers) in remote_peers {
-        for quota in providers {
-            note_verified(device, quota);
-        }
-    }
-    for summary in peer_summaries {
-        for quota in summary.peer_provider_quotas() {
-            note_verified(&summary.device, &quota);
-        }
-    }
+    let mut sampled_kimi = BTreeSet::new();
     let mut suppressed_buckets = BTreeSet::new();
-    for resolved in index.samples() {
-        let sample = &resolved.sample;
-        let device = sample.device.as_deref().unwrap_or("local");
-        if is_legacy_default(
-            &sample.provider,
-            &sample.account_key,
-            sample.capture_source.as_deref(),
-        ) && has_verified_card(&verified_card_devices, device, &sample.provider)
-        {
-            suppressed_buckets.insert(resolved.bucket.clone());
-        }
-    }
-
     let mut account_keys = BTreeMap::new();
     let mut devices_by_bucket = BTreeMap::new();
     let mut plan_type_by_bucket = BTreeMap::new();
     let mut identities = BTreeMap::new();
 
-    for quota in cached_providers {
-        let device = "local";
-        if is_legacy_default(&quota.provider, &quota.account_key, quota.source.as_deref())
-            && has_verified_card(&verified_card_devices, device, &quota.provider)
+    for (device, quota) in cards {
+        if has_verified_card(&verified_card_devices, device, &quota.provider)
+            && AccountIdentity::decode(&quota.provider, &quota.account_key)
+                .is_ok_and(|identity| identity.is_legacy_default())
         {
             continue;
         }
         note_provider(
-            &index,
+            index,
             quota,
             device,
             &mut account_keys,
@@ -330,59 +325,24 @@ pub(super) fn build_consumption_items(
             &mut identities,
         );
     }
-    for (device, providers) in remote_peers {
-        for quota in providers {
-            if is_legacy_default(&quota.provider, &quota.account_key, quota.source.as_deref())
-                && has_verified_card(&verified_card_devices, device, &quota.provider)
-            {
-                continue;
-            }
-            note_provider(
-                &index,
-                quota,
-                device,
-                &mut account_keys,
-                &mut devices_by_bucket,
-                &mut plan_type_by_bucket,
-                &mut identities,
-            );
-        }
-    }
-    for summary in peer_summaries {
-        for quota in summary.peer_provider_quotas() {
-            if is_legacy_default(&quota.provider, &quota.account_key, quota.source.as_deref())
-                && has_verified_card(&verified_card_devices, &summary.device, &quota.provider)
-            {
-                continue;
-            }
-            note_provider(
-                &index,
-                &quota,
-                &summary.device,
-                &mut account_keys,
-                &mut devices_by_bucket,
-                &mut plan_type_by_bucket,
-                &mut identities,
-            );
-        }
-    }
 
-    // Historical verified samples create their own identities when no live card remains.
-    for resolved in index.samples() {
-        if suppressed_buckets.contains(&resolved.bucket) {
+    for resolved in index.series_heads() {
+        let sample = &resolved.sample;
+        let device = sample.device.as_deref().unwrap_or("local");
+        if resolved.bucket.is_legacy_default()
+            && has_verified_card(&verified_card_devices, device, &sample.provider)
+        {
+            suppressed_buckets.insert(resolved.bucket.clone());
             continue;
         }
-        let sample = &resolved.sample;
         account_keys
             .entry(resolved.bucket.clone())
             .or_insert_with(|| sample.account_key.clone());
-        let timestamp = sample_time(&sample.sampled_at);
-        if timestamp >= from_ms && timestamp <= to_ms {
-            push_device_label(
-                &mut devices_by_bucket,
-                &resolved.bucket,
-                sample_device_label(sample),
-            );
+        if matches!(resolved.bucket, SampleBucket::Credential { .. }) {
+            kimi_defaults
+                .entry(sample.account_key.as_str())
+                .or_default()
+                .insert(device);
         }
         identities
             .entry((resolved.bucket.clone(), sample.window.clone()))
@@ -392,15 +352,30 @@ pub(super) fn build_consumption_items(
                     provider: sample.provider.clone(),
                     tool: tool.to_owned(),
                     label,
-                    attribution_supported: attribution_supported(
-                        &sample.provider,
-                        &sample.account_key,
-                        sample.capture_source.as_deref(),
-                    ),
+                    attribution_supported: !matches!(resolved.bucket, SampleBucket::Named { .. }),
                 }
             });
     }
 
+    for resolved in index.in_range(from_ms, to_ms) {
+        let sample = &resolved.sample;
+        if matches!(resolved.bucket, SampleBucket::Credential { .. }) {
+            let pair = (
+                sample.device.as_deref().unwrap_or("local"),
+                sample.account_key.as_str(),
+            );
+            if active_kimi.contains(&pair) {
+                sampled_kimi.insert(pair);
+            }
+        }
+        push_device_label(
+            &mut devices_by_bucket,
+            &resolved.bucket,
+            sample_device_label(sample),
+        );
+    }
+
+    let records = records.into_iter();
     let mut items = Vec::new();
     for ((bucket, window), identity) in identities {
         if suppressed_buckets.contains(&bucket)
@@ -431,16 +406,138 @@ pub(super) fn build_consumption_items(
                 to_ms,
                 attribution_supported: identity.attribution_supported,
             },
-            &index,
+            index,
             records
-                .iter()
+                .clone()
                 .filter(|entry| matches_account_device(entry.device.as_deref(), devices)),
         );
+        // An old fallback hash may survive a successful /me lookup. Never hide a
+        // sampled window, or an empty account still needed on another device.
+        if item.status == "no_samples"
+            && kimi_defaults
+                .get(account_key.as_str())
+                .is_some_and(|origins| {
+                    origins.iter().all(|device| {
+                        sampled_kimi.iter().any(|(active_device, key)| {
+                            active_device == device && *key != account_key
+                        })
+                    })
+                })
+        {
+            continue;
+        }
         item.devices = devices.to_vec();
         item.plan_type = plan_type_by_bucket.get(&bucket).cloned();
         items.push(item);
     }
     items
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub(super) struct SampleKey {
+    device: Option<String>,
+    visibility: u64,
+    disabled: Vec<String>,
+    peers: Vec<String>,
+    peer_generation: u64,
+}
+
+// One retained history, not one copy per range or account. Range-dependent
+// anchors, coverage, card metadata and device labels are always recomputed.
+pub(super) type SampleIndexCache = LoadCache<(SampleKey, Option<i64>), Arc<ResolvedSampleIndex>, 1>;
+pub(super) type AttributionCache = LoadCache<Filter, Arc<Vec<UsageEntry>>, 8>;
+
+impl QuotaService {
+    fn consumption_index(
+        &self,
+        data_dir: &Path,
+        peers: &[Arc<crate::sync::Summary>],
+        selected: impl Fn(&str) -> bool,
+        key: SampleKey,
+    ) -> anyhow::Result<Arc<ResolvedSampleIndex>> {
+        let cutoff = Utc::now().timestamp_millis() - RETENTION_MS;
+        let (revision, first_retained) = self.store.sample_span(cutoff)?;
+        self.sample_index
+            .get_or_load(&(key, first_retained), revision, || {
+                let mut samples = store::samples_since(data_dir, cutoff)?;
+                samples.retain(|sample| selected(sample.device.as_deref().unwrap_or("local")));
+                for peer in peers {
+                    samples.extend(peer.peer_quota_samples());
+                }
+                Ok(Arc::new(ResolvedSampleIndex::new(samples)))
+            })
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "usage attribution uses floating point totals"
+    )]
+    fn local_attribution(
+        &self,
+        from: i64,
+        to: i64,
+        allowed: Option<Vec<String>>,
+    ) -> anyhow::Result<Arc<Vec<UsageEntry>>> {
+        let query = self.usage.query();
+        let generation = query.cache_generation();
+        let reader = query.reader();
+        let Some((first, last)) = reader.usage_span(from, to)? else {
+            return Ok(Arc::default());
+        };
+        let filter = Filter {
+            empty: allowed.as_ref().is_some_and(Vec::is_empty),
+            local_device: allowed.unwrap_or_default(),
+            from: Some(first),
+            to: last.checked_add(1),
+            ..Filter::default()
+        };
+        let load = || {
+            let pricing = query.current_pricing()?;
+            let mut groups = BTreeMap::new();
+            reader.stream_quota_usage(&filter, &pricing, |row, cost| {
+                let device = row
+                    .metadata
+                    .device
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(super::default_local_device);
+                let key = (device, row.tool, row.model_resolved);
+                let entry = groups
+                    .entry(key)
+                    .or_insert_with_key(|(device, tool, model)| UsageEntry {
+                        device: Some(device.clone()),
+                        time: row.time,
+                        tool: *tool,
+                        model_resolved: model.clone(),
+                        input_other: 0.0,
+                        input_cache_read: 0.0,
+                        input_cache_creation: 0.0,
+                        output: 0.0,
+                        cost_cny: 0.0,
+                    });
+                entry.input_other += row.tokens.input_other as f64;
+                entry.input_cache_read += row.tokens.input_cache_read as f64;
+                entry.input_cache_creation += row.tokens.input_cache_creation as f64;
+                entry.output += row.tokens.output as f64;
+                entry.cost_cny += cost;
+            })?;
+            Ok(Arc::new(groups.into_values().collect()))
+        };
+        if let Some(generation) = generation.filter(|_| !self.usage.is_legacy()) {
+            self.attributed_usage.get_or_load(&filter, generation, load)
+        } else {
+            load()
+        }
+    }
+}
+
+// Historical snapshots can supply plan metadata but never active device labels.
+fn restore_plans(items: &mut [QuotaConsumptionItem], disk: &[ProviderQuota]) {
+    for item in items.iter_mut().filter(|item| item.plan_type.is_none()) {
+        item.plan_type = disk
+            .iter()
+            .find(|quota| quota.provider == item.provider && quota.account_key == item.account_key)
+            .and_then(|quota| quota.plan_type.clone());
+    }
 }
 
 /// Pure read-only interval quota consumption endpoint for Insights and Quota drilldowns.
@@ -464,6 +561,11 @@ pub async fn quota_consumption_get(
     let data_dir = state.usage.snapshot().data_dir;
     match tokio::task::spawn_blocking(move || {
         let app = AppSettings::load_from_dir(&data_dir).unwrap_or_default();
+        let peer_generation = svc
+            .usage
+            .query()
+            .peer_cache()
+            .map_or(0, crate::sync::PeerCache::generation);
         let visibility = svc.usage.query().visibility_for(&app);
         let selected = |device: &str| {
             visibility.matches(device, params.device.as_deref())
@@ -473,60 +575,62 @@ pub async fn quota_consumption_get(
         remote_peers.retain(|(device, _)| {
             selected(device) && session_peer_enabled(&app, device) == Some(true)
         });
-        let mut samples = load_samples(&data_dir);
-        samples.retain(|sample| selected(sample.device.as_deref().unwrap_or("local")));
         let peer_summaries: Vec<_> = visibility
             .summaries
             .iter()
             .filter(|peer| selected(&peer.device))
             .cloned()
             .collect();
-        for peer in &peer_summaries {
-            samples.extend(peer.peer_quota_samples());
-        }
-        let pricing = svc.usage.query().current_pricing().unwrap_or_default();
-        let mut records: Vec<_> = svc
-            .load_usage_entries_tagged(from_ms, to_ms.saturating_add(1), &pricing)
-            .into_iter()
-            .filter(|entry| entry.device.as_deref().is_none_or(selected))
+        let key = SampleKey {
+            device: params.device.clone(),
+            visibility: visibility.visibility_version(),
+            disabled: app
+                .sync
+                .session_peers
+                .iter()
+                .filter(|peer| !peer.enabled)
+                .map(|peer| peer.device.clone())
+                .collect(),
+            peers: peer_summaries
+                .iter()
+                .map(|peer| peer.device.clone())
+                .collect(),
+            peer_generation,
+        };
+        let index = svc.consumption_index(&data_dir, &peer_summaries, selected, key)?;
+        let local = svc.local_attribution(from_ms, to_ms, visibility.visible_sql_devices())?;
+        let peers: Vec<_> = peer_summaries
+            .iter()
+            .flat_map(|peer| peer.peer_quota_usage_entries(from_ms, to_ms.saturating_add(1)))
             .collect();
-        for peer in &peer_summaries {
-            records.extend(peer.peer_quota_usage_entries(from_ms, to_ms.saturating_add(1)));
-        }
-        records.sort_unstable_by_key(|record| record.time);
+        let records = local
+            .iter()
+            .filter(|entry| entry.device.as_deref().is_none_or(selected))
+            .chain(&peers);
         let mut items = build_consumption_items(
             &cached_providers,
             &remote_peers,
             &peer_summaries,
-            samples,
-            &records,
+            &index,
+            records,
             from_ms,
             to_ms,
             params.provider.as_deref(),
             params.account_key.as_deref(),
         );
-        // Historical verified accounts may no longer have a live card. Only recover metadata
-        // here so old snapshots cannot introduce active devices.
         if selected("local") {
-            for item in items.iter_mut().filter(|item| item.plan_type.is_none()) {
-                item.plan_type = disk
-                    .iter()
-                    .find(|quota| {
-                        quota.provider == item.provider && quota.account_key == item.account_key
-                    })
-                    .and_then(|quota| quota.plan_type.clone());
-            }
+            restore_plans(&mut items, &disk);
         }
-        json!({
+        Ok::<_, anyhow::Error>(json!({
             "from": from_ms,
             "to": to_ms,
             "items": items,
-        })
+        }))
     })
     .await
     {
-        Ok(body) => Json(body).into_response(),
-        Err(_) => (
+        Ok(Ok(body)) => Json(body).into_response(),
+        Ok(Err(_)) | Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "consumption_unavailable" })),
         )
@@ -573,18 +677,14 @@ fn filter_and_page_samples(
         .clamp(1, 24 * 90);
     let cutoff = Utc::now().timestamp_millis() - hours * 3_600_000;
     let index = ResolvedSampleIndex::new(samples);
-    let mut resolved: Vec<_> = index.samples().collect();
-    resolved.sort_unstable_by_key(|entry| sample_time(&entry.sample.sampled_at));
-
     let mut last_values = BTreeMap::new();
     let mut filtered = Vec::new();
-    for entry in resolved {
+    for entry in index.in_range(cutoff, i64::MAX) {
         let sample = &entry.sample;
-        if sample_time(&sample.sampled_at) < cutoff
-            || !params
-                .provider
-                .as_deref()
-                .is_none_or(|provider| quota_path_matches(&sample.provider, provider))
+        if !params
+            .provider
+            .as_deref()
+            .is_none_or(|provider| quota_path_matches(&sample.provider, provider))
             || params
                 .account_key
                 .as_deref()
@@ -605,7 +705,7 @@ fn filter_and_page_samples(
                 continue;
             }
         }
-        filtered.push(sample.clone());
+        filtered.push(sample);
     }
 
     let total = filtered.len();
@@ -617,7 +717,7 @@ fn filter_and_page_samples(
             .take(limit.clamp(1, 500))
             .collect();
     }
-    (filtered, total)
+    (filtered.into_iter().cloned().collect(), total)
 }
 
 pub(crate) fn query_local_samples(
@@ -754,28 +854,6 @@ pub async fn quota_samples_get(
     }
 }
 
-// History entries are already normalized when written; unlike raw samples, they need only the
-// provider/window predicates and exact normalized-key selection here.
-pub(super) fn quota_matches(
-    params: &SamplesQuery,
-    provider: &str,
-    account_key: &str,
-    window: &str,
-) -> bool {
-    params
-        .provider
-        .as_deref()
-        .is_none_or(|tool| quota_path_matches(provider, tool))
-        && params
-            .account_key
-            .as_deref()
-            .is_none_or(|key| key == account_key)
-        && params
-            .window
-            .as_deref()
-            .is_none_or(|kind| matches!(kind, "" | "all") || kind == window)
-}
-
 #[cfg(test)]
 mod tests {
     use dm_core::Tool;
@@ -837,6 +915,72 @@ mod tests {
     }
 
     #[test]
+    fn kimi_defaults_merge_across_devices_and_only_hide_superseded_empty_hashes() {
+        let key = "kimi:default:419e080a99cf0338";
+        let old = "kimi:default:bc1004b1d150497c";
+        let kimi = |key, device| {
+            let mut quota = card(key, "Kimi", device);
+            quota.provider = "kimi".into();
+            quota.tool = "kimi-code".into();
+            quota.source = Some("api-key".into());
+            let mut weekly = quota.windows[0].clone();
+            weekly.kind = "weekly".into();
+            quota.windows.push(weekly);
+            quota
+        };
+        let mut samples = Vec::new();
+        for (device, source) in [("local", "api-key"), ("wsl", "oauth-login")] {
+            for (window, end) in [("session", 32.0), ("weekly", 14.0)] {
+                for (time, used) in [
+                    ("2026-12-14T00:30:00Z", 10.0),
+                    ("2026-12-14T01:30:00Z", end),
+                ] {
+                    samples.push(QuotaSample {
+                        provider: "kimi".into(),
+                        device: Some(device.into()),
+                        capture_source: Some(source.into()),
+                        window: window.into(),
+                        ..sample(key, time, used)
+                    });
+                }
+            }
+        }
+        let local = [kimi(old, "local"), kimi(key, "local")];
+        let remote = [("wsl".into(), vec![kimi(key, "wsl")])];
+        let items = build_consumption_items(
+            &local,
+            &remote,
+            &[],
+            &ResolvedSampleIndex::new(samples),
+            &[],
+            0,
+            i64::MAX,
+            None,
+            None,
+        );
+        assert_eq!(items.len(), 2);
+        for (item, (window, delta)) in items.iter().zip([("session", 22.0), ("weekly", 4.0)]) {
+            assert_eq!(item.account_key, key);
+            assert_eq!(item.window, window);
+            assert_eq!(item.devices, ["本机", "wsl"]);
+            assert_eq!(item.delta_percent, Some(delta));
+        }
+        let empty = build_consumption_items(
+            &local,
+            &remote,
+            &[],
+            &ResolvedSampleIndex::new(vec![]),
+            &[],
+            0,
+            i64::MAX,
+            None,
+            Some(old),
+        );
+        assert_eq!(empty.len(), 2);
+        assert!(empty.iter().all(|item| item.status == "no_samples"));
+    }
+
+    #[test]
     fn pro_ultra_and_polluted_default_project_exactly_two_accounts() {
         let pro = "antigravity:a4c8ac0a5f1979d6";
         let ultra = "antigravity:2b4f892c984933f1";
@@ -855,14 +999,14 @@ mod tests {
             &[pro_card, ultra_card],
             &[],
             &[],
-            vec![
+            &ResolvedSampleIndex::new(vec![
                 verified_sample(pro, "2026-12-14T00:30:00Z", 10.0, "local"),
                 verified_sample(pro, "2026-12-14T01:30:00Z", 20.0, "local"),
                 verified_sample(ultra, "2026-12-14T00:30:00Z", 30.0, "local"),
                 verified_sample(ultra, "2026-12-14T01:30:00Z", 40.0, "local"),
                 polluted("2026-12-14T00:45:00Z", 50.0),
                 polluted("2026-12-14T01:45:00Z", 90.0),
-            ],
+            ]),
             &[],
             0,
             i64::MAX,
@@ -896,10 +1040,10 @@ mod tests {
             &[],
             &[],
             &[],
-            vec![
+            &ResolvedSampleIndex::new(vec![
                 sample("antigravity:default", "2026-12-14T00:30:00Z", 5.0),
                 sample("antigravity:default", "2026-12-14T01:30:00Z", 12.0),
-            ],
+            ]),
             &[],
             0,
             i64::MAX,
@@ -944,10 +1088,10 @@ mod tests {
             &[local],
             &[("wsl".into(), vec![wsl])],
             &[],
-            vec![
+            &ResolvedSampleIndex::new(vec![
                 verified_sample(account, "2026-12-14T00:30:00Z", 10.0, "local"),
                 verified_sample(account, "2026-12-14T01:30:00Z", 20.0, "wsl"),
-            ],
+            ]),
             &records,
             0,
             i64::MAX,

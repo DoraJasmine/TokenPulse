@@ -376,17 +376,23 @@ impl Cache {
             .disk
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut peers = self
-            .remote
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let before = peers.len();
-        peers.retain(|name, _| active_devices.contains(name));
-        if peers.len() == before {
-            return Ok(false);
-        }
-        self.save_remote(data_dir, peers)?;
+        // Serialize with a pending save before checking membership: the in-memory
+        // map isn't replaced until that save has successfully reached disk.
+        let retained = {
+            let peers = self
+                .remote
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if peers.keys().all(|name| active_devices.contains(name)) {
+                return Ok(false);
+            }
+            peers
+                .iter()
+                .filter(|(name, _)| active_devices.contains(*name))
+                .map(|(name, summary)| (name.clone(), Arc::clone(summary)))
+                .collect()
+        };
+        self.save_remote(data_dir, retained)?;
         Ok(true)
     }
 }
@@ -537,8 +543,15 @@ mod tests {
         let reopened = Cache::open(dir.path());
         assert_eq!(reopened.snapshot(&sync).len(), 2);
 
-        // Removing remote peer prunes cache cleanly.
-        assert!(reopened.retain_remote_peers(dir.path(), &BTreeSet::new())?);
+        // An unchanged configuration must not invalidate cached snapshots. A
+        // same-size peer replacement must still remove the stale device.
+        let generation = reopened.generation();
+        let active = BTreeSet::from(["xiaoxin".to_owned()]);
+        assert!(!reopened.retain_remote_peers(dir.path(), &active)?);
+        assert_eq!(reopened.generation(), generation);
+        let replaced = BTreeSet::from(["another-device".to_owned()]);
+        assert!(reopened.retain_remote_peers(dir.path(), &replaced)?);
+        assert_eq!(Cache::open(dir.path()).snapshot(&sync).len(), 1);
         sync.session_peers.clear();
         assert_eq!(reopened.snapshot(&sync).len(), 1);
         assert_eq!(reopened.snapshot(&sync)[0].device, "wsl");

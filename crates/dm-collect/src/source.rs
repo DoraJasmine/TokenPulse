@@ -278,9 +278,9 @@ impl Source {
             }
         }
         for (priority, home) in locations.homes.iter().enumerate() {
-            if !path.starts_with(home) {
+            let Ok(relative) = path.strip_prefix(home) else {
                 continue;
-            }
+            };
             if matches!(self.parse, Parser::Kimi)
                 && path
                     .file_name()
@@ -290,7 +290,10 @@ impl Source {
                 return DirtyPath::RescanAll;
             }
             if path.is_dir() {
-                return DirtyPath::RescanAll;
+                if self.tracks_directory(home, relative) {
+                    return DirtyPath::RescanAll;
+                }
+                continue;
             }
             match self.layout {
                 Layout::Transcripts(directories, matches) => {
@@ -356,6 +359,30 @@ impl Source {
         DirtyPath::Ignore
     }
 
+    // Some sources watch an entire tool home for a config file or database.
+    // Unrelated cache directories under those roots cannot introduce usage logs.
+    fn tracks_directory(&self, home: &Path, relative: &Path) -> bool {
+        let mut parts = relative.components();
+        let roots = match self.layout {
+            Layout::Transcripts(directories, _) => directories,
+            Layout::Conversations => {
+                if is_agy_sessions_container(home) {
+                    // A new session home can already contain a populated database.
+                    let _ = parts.next();
+                }
+                &["brain", "conversations"]
+            }
+            Layout::UsageDb | Layout::Grok => return true,
+        };
+        let Some(root) = parts.next() else {
+            return true;
+        };
+        // Watchers can report the on-disk spelling on case-insensitive volumes.
+        root.as_os_str()
+            .to_str()
+            .is_some_and(|name| roots.iter().any(|dir| name.eq_ignore_ascii_case(dir)))
+    }
+
     pub(super) fn discover(&self, locations: &Locations) -> Result<DiscoveredFiles> {
         let mut files = HashMap::new();
         let mut found_root = false;
@@ -376,9 +403,8 @@ impl Source {
                 }
                 Layout::UsageDb => {
                     let path = home.join("cli/db/db.sqlite");
-                    if path_exists_accessible(&path)? {
-                        let stamp = self.stamp(locations, &path, priority)?;
-                        files.insert(path, DiscoveredFile::current(stamp));
+                    if let Some(file) = self.optional_file(locations, &path, priority)? {
+                        files.insert(path, file);
                         found_root = true;
                     }
                     continue;
@@ -386,9 +412,8 @@ impl Source {
                 Layout::Conversations => {
                     for conv_home in expand_conversation_homes(home)? {
                         let summary = conv_home.join("conversation_summaries.db");
-                        if path_exists_accessible(&summary)? {
-                            let stamp = self.stamp(locations, &summary, priority)?;
-                            files.insert(summary, DiscoveredFile::current(stamp));
+                        if let Some(file) = self.optional_file(locations, &summary, priority)? {
+                            files.insert(summary, file);
                             found_root = true;
                         }
                         found_root |= walk_antigravity_brain(&conv_home, priority, &mut files)?;
@@ -411,17 +436,29 @@ impl Source {
             };
             found_root |= self.walk(locations, &paths.0, paths.1, paths.2, priority, &mut files)?;
         }
-        if let Some(path) = &locations.account_cache {
-            if path_exists_accessible(path)? {
-                let stamp = self.stamp(locations, path, 0)?;
-                files.insert(path.clone(), DiscoveredFile::current(stamp));
-                found_root = true;
-            }
+        if let Some(path) = &locations.account_cache
+            && let Some(file) = self.optional_file(locations, path, 0)?
+        {
+            files.insert(path.clone(), file);
+            found_root = true;
         }
         if !found_root {
             return Err(SourceUnavailable.into());
         }
         Ok(files)
+    }
+
+    fn optional_file(
+        &self,
+        locations: &Locations,
+        path: &Path,
+        priority: usize,
+    ) -> Result<Option<DiscoveredFile>> {
+        let Some(file) = optional_stamp(path)? else {
+            return Ok(None);
+        };
+        let stamp = self.stamp_with_file(locations, path, priority, file)?;
+        Ok(Some(DiscoveredFile::current(stamp)))
     }
 
     fn walk(
@@ -739,14 +776,6 @@ pub(super) fn is_missing(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound
 }
 
-fn path_exists_accessible(path: &Path) -> Result<bool> {
-    match path.metadata() {
-        Ok(_) => Ok(true),
-        Err(error) if is_missing(&error) => Ok(false),
-        Err(error) => Err(error).with_context(|| format!("checking {}", path.display())),
-    }
-}
-
 fn optional_stamp(path: &Path) -> Result<Option<FileStamp>> {
     match path.metadata() {
         Ok(metadata) => Ok(Some(FileStamp::from_metadata(&metadata)?)),
@@ -866,6 +895,60 @@ mod tests {
     }
 
     #[test]
+    fn broad_home_watches_ignore_cache_directories_but_detect_new_logs() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let locations = Locations::new(temp.path().to_path_buf());
+        let cache = temp.path().join("cache/entries");
+        fs::create_dir_all(&cache)?;
+        for (tool, subdir) in [
+            (Tool::KimiCode, "sessions/project"),
+            (Tool::Antigravity, "brain/new-session"),
+        ] {
+            let source = SOURCES
+                .iter()
+                .find(|s| s.tool == tool)
+                .expect("registered source");
+            let log_dir = temp.path().join(subdir);
+            fs::create_dir_all(&log_dir)?;
+            assert!(matches!(
+                source.classify_dirty_path(&locations, &cache),
+                DirtyPath::Ignore
+            ));
+            assert!(matches!(
+                source.classify_dirty_path(&locations, &log_dir),
+                DirtyPath::RescanAll
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn optional_database_discovery_tracks_wal_changes_and_missing_roots() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let source = SOURCES
+            .iter()
+            .find(|s| s.tool == Tool::Zcode)
+            .expect("zcode source");
+        let locations = Locations::new(temp.path().to_path_buf());
+        let db = temp.path().join("cli/db/db.sqlite");
+        fs::create_dir_all(db.parent().expect("database directory"))?;
+        fs::write(&db, b"db")?;
+        let first = source.discover(&locations)?;
+        assert_eq!(first[&db].stamp.dependencies, [None]);
+        fs::write(wal(&db), b"wal")?;
+        let next = source.discover(&locations)?;
+        assert_eq!(next[&db].stamp.file, first[&db].stamp.file);
+        assert_eq!(
+            next[&db].stamp.dependencies[0].as_ref().map(|s| s.size),
+            Some(3)
+        );
+
+        fs::remove_file(&db)?;
+        assert!(source.discover(&locations).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn dynamically_discovers_new_orca_agy_sessions_subdirectories() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let agy_sessions = temp.path().join(".orca").join("agy-sessions");
@@ -884,6 +967,10 @@ mod tests {
         fs::create_dir_all(conv_db.parent().unwrap())?;
         fs::write(&conv_db, b"")?;
 
+        assert!(matches!(
+            source.classify_dirty_path(&locations, &session_dir),
+            DirtyPath::RescanAll
+        ));
         let discovered = source.discover(&locations)?;
         assert!(discovered.contains_key(&conv_db));
         assert!(matches!(

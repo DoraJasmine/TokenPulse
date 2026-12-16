@@ -131,13 +131,8 @@ impl AccountIdentity {
         }
     }
 
-    /// Decode a legacy wire key. Source is required where Kimi's credential and
-    /// device-local OAuth fallback intentionally share the same legacy shape.
-    pub(crate) fn decode(
-        provider: &str,
-        account_key: &str,
-        source: Option<&str>,
-    ) -> Result<Self, IdentityError> {
+    /// The wire key determines identity; capture source only affects ingest validation.
+    pub(crate) fn decode(provider: &str, account_key: &str) -> Result<Self, IdentityError> {
         let provider = Provider::parse(provider).ok_or(IdentityError::UnknownProvider)?;
         let suffix = account_key
             .strip_prefix(provider.as_str())
@@ -165,13 +160,6 @@ impl AccountIdentity {
             && let Some(hash) = suffix.strip_prefix("default:")
             && let Some(fingerprint) = CredentialFingerprint::parse(hash)
         {
-            if source == Some("oauth-login") {
-                return Ok(Self::DeviceLocal {
-                    provider,
-                    namespace: LocalNamespace::parse(suffix)
-                        .ok_or(IdentityError::InvalidAccountKey)?,
-                });
-            }
             return Ok(Self::Credential {
                 provider,
                 fingerprint,
@@ -226,7 +214,7 @@ pub(crate) fn ingest_account(
     account_key: &str,
     source: Option<&str>,
 ) -> Result<AccountRef, IdentityError> {
-    let identity = AccountIdentity::decode(provider, account_key, source)?;
+    let identity = AccountIdentity::decode(provider, account_key)?;
     debug_assert_eq!(identity.provider().as_str(), provider);
     if source_requires_verified(source) && !identity.is_verified() {
         return Err(IdentityError::VerifiedIdentityRequired);
@@ -261,16 +249,18 @@ mod tests {
             ),
         ];
         for (provider, key, source) in cases {
-            let identity = AccountIdentity::decode(provider, key, source).expect("decode");
+            let identity = ingest_account("local", provider, key, source)
+                .expect("decode")
+                .identity;
             assert_eq!(identity.to_wire(), key);
             assert_eq!(identity.provider().as_str(), provider);
         }
         assert!(matches!(
-            AccountIdentity::decode("kimi", "kimi:alpha", Some("api-key")),
+            AccountIdentity::decode("kimi", "kimi:alpha"),
             Ok(AccountIdentity::Named { .. })
         ));
         assert!(matches!(
-            AccountIdentity::decode("kimi", "kimi:default:1111222233334444", Some("api-key")),
+            AccountIdentity::decode("kimi", "kimi:default:1111222233334444"),
             Ok(AccountIdentity::Credential { .. })
         ));
     }

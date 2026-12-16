@@ -1798,10 +1798,14 @@ impl RemoteNodeService {
         if self.usage.is_legacy() {
             return false;
         }
-        let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
-        let active: BTreeSet<String> = app
-            .sync
-            .session_peers
+        let Ok(app) = AppSettings::load_from_dir(&self.data_dir) else {
+            return false;
+        };
+        self.retain_peer_summaries(&app.sync.session_peers)
+    }
+
+    fn retain_peer_summaries(&self, peers: &[SessionPeerEntry]) -> bool {
+        let active: BTreeSet<String> = peers
             .iter()
             .map(|p| p.device.trim().to_owned())
             .filter(|d| !d.is_empty())
@@ -2070,23 +2074,36 @@ impl RemoteNodeService {
     }
 
     pub(crate) async fn sync_all_peer_summaries_with_refresh(&self, force_refresh: bool) -> bool {
-        use futures_util::stream::{self, StreamExt};
+        let (_, peers) = self.summary_targets();
+        self.pull_peer_summaries(peers, force_refresh).await
+    }
+
+    fn summary_targets(&self) -> (u64, Vec<SessionPeerEntry>) {
+        let Ok(app) = AppSettings::load_from_dir(&self.data_dir) else {
+            // An unreadable settings file is not evidence that peers were removed.
+            return (15, Vec::new());
+        };
+        let interval = app.sync.remote_poll_interval_sec;
         if self.usage.is_legacy() {
-            return false;
+            return (interval, Vec::new());
         }
-        self.prune_removed_remote_summaries();
-        let app = AppSettings::load_from_dir(&self.data_dir).unwrap_or_default();
-        let peers = app.sync.session_peers;
+        let mut peers = app.sync.session_peers;
+        self.retain_peer_summaries(&peers);
+        peers.retain(|peer| peer.enabled);
+        (interval, peers)
+    }
+
+    async fn pull_peer_summaries(&self, peers: Vec<SessionPeerEntry>, force_refresh: bool) -> bool {
+        use futures_util::stream::{self, StreamExt};
         if peers.is_empty() {
             return false;
         }
-        let enabled_peers: Vec<_> = peers.into_iter().filter(|peer| peer.enabled).collect();
-        let results: Vec<bool> = stream::iter(enabled_peers)
+        // Fold rather than short-circuit: every enabled peer must finish its pull.
+        let any_changed = stream::iter(peers)
             .map(|peer| async move { self.pull_peer_summary(&peer, force_refresh).await })
             .buffer_unordered(3)
-            .collect()
+            .fold(false, |any, changed| std::future::ready(any || changed))
             .await;
-        let any_changed = results.into_iter().any(|c| c);
         if any_changed {
             self.usage.sync_updated();
         }
@@ -2238,24 +2255,54 @@ impl RemoteNodeService {
             self.sync_all_peer_summaries().await;
         }
 
+        let mut idle_interval = None;
         loop {
-            let poll_sec = AppSettings::load_from_dir(&self.data_dir)
-                .map_or(15, |a| a.sync.remote_poll_interval_sec)
+            // Re-read the interval after potentially long network pulls, but not
+            // when the previous settings read found no enabled peers.
+            let poll_sec = idle_interval
+                .take()
+                .unwrap_or_else(|| {
+                    AppSettings::load_from_dir(&self.data_dir)
+                        .map_or(15, |a| a.sync.remote_poll_interval_sec)
+                })
                 .clamp(MIN_REMOTE_POLL_INTERVAL_SEC, MAX_REMOTE_POLL_INTERVAL_SEC);
-            tokio::select! {
-                () = self.shutdown.cancelled() => break,
-                () = tokio::time::sleep(Duration::from_secs(poll_sec)) => {
-                    self.sync_all_peer_summaries().await;
-                }
-                () = self.summary_wake.notified() => {
-                    tokio::select! {
-                        () = self.shutdown.cancelled() => break,
-                        () = tokio::time::sleep(Duration::from_millis(150)) => {},
-                    }
-                    self.sync_all_peer_summaries().await;
+            if !self
+                .wait_for_summary_poll(Duration::from_secs(poll_sec))
+                .await
+            {
+                break;
+            }
+            let service = Arc::clone(&self);
+            let Ok((interval, peers)) =
+                tokio::task::spawn_blocking(move || service.summary_targets()).await
+            else {
+                continue;
+            };
+            if peers.is_empty() {
+                idle_interval = Some(interval);
+            } else {
+                self.pull_peer_summaries(peers, false).await;
+            }
+        }
+    }
+
+    async fn wait_for_summary_poll(&self, interval: Duration) -> bool {
+        use futures_util::FutureExt;
+
+        tokio::select! {
+            () = self.shutdown.cancelled() => return false,
+            () = tokio::time::sleep(interval) => {},
+            () = self.summary_wake.notified() => {
+                tokio::select! {
+                    () = self.shutdown.cancelled() => return false,
+                    () = tokio::time::sleep(Duration::from_millis(150)) => {},
                 }
             }
         }
+        // Notify stores at most one permit. Absorb a burst only before reading
+        // settings; a wake during the read or any network pull must survive.
+        let _ = self.summary_wake.notified().now_or_never();
+        !self.shutdown.is_cancelled()
     }
 }
 
@@ -2435,6 +2482,30 @@ mod tests {
         assert_eq!(node.status_json()["running"], false);
 
         shutdown.cancel();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn summary_wakes_coalesce_before_but_not_during_a_pull() -> anyhow::Result<()> {
+        use futures_util::FutureExt;
+
+        let dir = tempfile::tempdir()?;
+        let usage = test_usage(dir.path())?;
+        let quota = QuotaService::new(usage.clone());
+        let shutdown = CancellationToken::new();
+        let node = RemoteNodeService::new(usage, quota, shutdown.clone());
+        let poll = node.wait_for_summary_poll(Duration::from_secs(60));
+        tokio::pin!(poll);
+        node.wake_summary_sync();
+        assert!(futures_util::poll!(&mut poll).is_pending());
+        node.wake_summary_sync();
+        assert!(poll.await);
+        assert!(node.summary_wake.notified().now_or_never().is_none());
+
+        node.wake_summary_sync();
+        assert!(node.summary_wake.notified().now_or_never().is_some());
+        shutdown.cancel();
+        assert!(!node.wait_for_summary_poll(Duration::from_secs(60)).await);
         Ok(())
     }
 

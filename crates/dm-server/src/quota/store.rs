@@ -24,6 +24,7 @@ pub(super) fn try_for_dir(data_dir: &Path) -> Result<Arc<QuotaStore>> {
     if let Some(store) = guard.get(data_dir).and_then(Weak::upgrade) {
         return Ok(store);
     }
+    guard.retain(|_, store| store.strong_count() != 0);
     let store = Arc::new(QuotaStore::open(data_dir)?);
     super::legacy::migrate(&store, data_dir)?;
     guard.insert(data_dir.to_owned(), Arc::downgrade(&store));
@@ -77,11 +78,10 @@ pub(super) fn lane_for_provider(store: &QuotaStore, quota: &ProviderQuota) -> La
 }
 
 fn identity_kind(quota: &ProviderQuota) -> String {
-    AccountIdentity::decode(&quota.provider, &quota.account_key, quota.source.as_deref())
-        .map_or_else(
-            |_| "legacy-unknown".to_owned(),
-            |identity| sample_identity(&identity, quota.source.as_deref()).to_owned(),
-        )
+    AccountIdentity::decode(&quota.provider, &quota.account_key).map_or_else(
+        |_| "legacy-unknown".to_owned(),
+        |identity| sample_identity(&identity, quota.source.as_deref()).to_owned(),
+    )
 }
 
 pub(super) fn account_from_provider(
@@ -319,18 +319,24 @@ pub(super) fn providers(data_dir: &Path) -> Vec<ProviderQuota> {
     query_providers(data_dir).unwrap_or_default()
 }
 
-pub(super) fn query_samples(data_dir: &Path) -> Result<Vec<QuotaSample>> {
+pub(super) fn samples_since(data_dir: &Path, cutoff: i64) -> Result<Vec<QuotaSample>> {
     Ok(try_for_dir(data_dir)?
-        .query_all_samples()?
+        .query_samples_in_range(cutoff, i64::MAX)?
         .into_iter()
+        .filter(|sample| {
+            sample.provider != "antigravity"
+                || super::antigravity::trusted_cache(sample.capture_source.as_deref())
+        })
         .map(sample_from_record)
         .collect())
 }
 
+#[cfg(test)]
 pub(super) fn samples(data_dir: &Path) -> Vec<QuotaSample> {
-    query_samples(data_dir).unwrap_or_default()
+    samples_since(data_dir, i64::MIN).expect("read samples")
 }
 
+#[cfg(test)]
 pub(super) fn append_sample(data_dir: &Path, sample: &QuotaSample) -> Result<usize> {
     try_for_dir(data_dir)?.append_samples(&[sample_to_record(sample)])
 }

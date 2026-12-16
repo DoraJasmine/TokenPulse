@@ -173,15 +173,6 @@ pub(super) fn router(
         )
         .route("/api/quota/consumption", get(quota::quota_consumption_get))
         .route("/api/quota/samples", get(quota::quota_samples_get))
-        .route("/api/quota/capacity/history", get(quota::quota_history_get))
-        .route(
-            "/api/quota/capacity/calibration",
-            post(quota::quota_calibration_post),
-        )
-        .route(
-            "/api/quota/estimation-sources",
-            put(quota::quota_estimation_sources_put),
-        )
         .route("/api/sync", get(sync::get).post(sync::start))
         .route("/api/sync/settings", put(sync::put))
         .route("/api/sync/cancel", post(sync::cancel))

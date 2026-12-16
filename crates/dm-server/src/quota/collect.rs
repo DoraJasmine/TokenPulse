@@ -370,31 +370,9 @@ impl QuotaService {
     }
 }
 
-pub(super) fn matches_selected_local_device(device_id: &str, selected: Option<&[String]>) -> bool {
-    let Some(devs) = selected else {
-        return true;
-    };
-    if device_id.is_empty() {
-        return devs.iter().any(|d| d == "local");
-    }
-    let lower = device_id.to_ascii_lowercase();
-    devs.iter().any(|d| {
-        let dl = d.to_ascii_lowercase();
-        dl == lower
-            || (lower.starts_with("wsl:")
-                && (dl == "wsl" || lower.starts_with(&format!("wsl:{dl}:"))))
-    })
-}
-
 fn private_account_key(provider: &str, identifier: &[u8]) -> String {
     let digest = hex::encode(Sha256::digest(identifier));
     format!("{provider}:default:{digest:.16}")
-}
-
-pub(super) fn is_named_kimi(quota: &ProviderQuota) -> bool {
-    quota.provider == "kimi"
-        && quota.account_key != "kimi:default"
-        && !quota.account_key.starts_with("kimi:default:")
 }
 
 fn request_reason(error: &reqwest::Error) -> String {

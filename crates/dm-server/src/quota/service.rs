@@ -1,10 +1,10 @@
 use super::{
-    AppSettings, Arc, AsyncMutex, BTreeMap, CachedSnapshot, CancellationToken, CapacityCache,
-    Duration, FETCH_CACHE_TTL, HTTP_TIMEOUT, Instant, MissedTickBehavior, Mutex,
-    PEER_QUOTAS_STALE_SECS, PEER_SAMPLES_STALE_SECS, PathBuf, ProviderQuota, QuotaSample,
-    QuotaService, RemotePeersState, Result, SAMPLE_INTERVAL, SampleStatus, Tool, UsageState, Utc,
-    antigravity, interval, load_disk_cached_providers, load_remote_peers_cache,
-    persist_remote_peers_cache, record_auto_samples, sanitize_sample_error, store,
+    AppSettings, Arc, AsyncMutex, BTreeMap, CachedSnapshot, CancellationToken, Duration,
+    FETCH_CACHE_TTL, HTTP_TIMEOUT, Instant, MissedTickBehavior, Mutex, PEER_QUOTAS_STALE_SECS,
+    PEER_SAMPLES_STALE_SECS, PathBuf, ProviderQuota, QuotaSample, QuotaService, RemotePeersState,
+    Result, SAMPLE_INTERVAL, SampleStatus, Tool, UsageState, Utc, antigravity, interval,
+    load_disk_cached_providers, load_remote_peers_cache, persist_remote_peers_cache,
+    record_auto_samples, sanitize_sample_error, store,
 };
 
 impl QuotaService {
@@ -24,12 +24,13 @@ impl QuotaService {
             cache: Mutex::new(CachedSnapshot::default()),
             storage: Mutex::new(()),
             sample_status: Mutex::new(SampleStatus::default()),
-            capacity_cache: Mutex::new(CapacityCache::default()),
             remote_peers_cache: Mutex::new(RemotePeersState::default()),
             remote_samples_cache: Mutex::new(BTreeMap::new()),
             kimi_me_cache: Mutex::new(BTreeMap::new()),
             reset_credits_cache: Mutex::new(BTreeMap::new()),
-            _store: store,
+            store,
+            sample_index: crate::usage_cache::LoadCache::new(),
+            attributed_usage: crate::usage_cache::LoadCache::new(),
         })
     }
 
@@ -46,11 +47,6 @@ impl QuotaService {
     }
 
     pub(crate) fn invalidate_device_cache(&self) {
-        self.capacity_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .key
-            .clear();
         self.remote_peers_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -63,7 +59,7 @@ impl QuotaService {
 
     pub(crate) fn store_remote_peers(&self, peers: &[(String, Vec<ProviderQuota>)]) {
         let data_dir = self.usage.snapshot().data_dir;
-        let to_persist = {
+        {
             let mut guard = self
                 .remote_peers_cache
                 .lock()
@@ -72,9 +68,8 @@ impl QuotaService {
             guard.verified_since_boot = true;
             guard.updated_at = Some(Instant::now());
             guard.peers = peers.to_vec();
-            guard.peers.clone()
-        };
-        persist_remote_peers_cache(&data_dir, &to_persist);
+        }
+        persist_remote_peers_cache(&data_dir, peers);
     }
 
     /// Return cached remote peer quotas immediately (`(peers, needs_background_refresh)`),
@@ -148,21 +143,7 @@ impl QuotaService {
             () = tokio::time::sleep(Duration::from_secs(2)) => {}
         }
         loop {
-            let providers = self.sample_once(false).await;
-            // Pre-warm capacity estimation cache in the background so opening QuotaPage is instant.
-            let svc = Arc::clone(&self);
-            let _ = tokio::task::spawn_blocking(move || {
-                let (remote_peers, _) = svc.read_cached_remote_peers();
-                let mut all = providers;
-                let visibility = svc.usage.query().device_visibility();
-                for (name, list) in remote_peers {
-                    if visibility.is_peer_visible(&name) {
-                        all.extend(list);
-                    }
-                }
-                let _ = svc.compute_capacities(&all, "all");
-            })
-            .await;
+            self.sample_once(false).await;
             tokio::select! {
                 () = shutdown.cancelled() => break,
                 _ = ticker.tick() => {}
@@ -262,12 +243,9 @@ impl QuotaService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match result {
-            Ok(written) => {
+            Ok(_) => {
                 status.last_sampled_at = Some(Utc::now().to_rfc3339());
                 status.last_error = None;
-                if written > 0 {
-                    status.sample_generation = status.sample_generation.saturating_add(1);
-                }
             }
             Err(err) => {
                 status.last_error = Some(sanitize_sample_error(&err));

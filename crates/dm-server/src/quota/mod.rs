@@ -1,7 +1,6 @@
 //! Quota monitoring service, shared DTOs, and module wiring.
 
 pub(crate) mod antigravity;
-mod capacity;
 mod collect;
 mod consumption;
 pub mod estimator;
@@ -33,7 +32,6 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Days, Utc};
 use dm_core::Tool;
-use dm_store::{Filter, RecordPage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -41,17 +39,12 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
-use self::estimator::{
-    ALGORITHM_VERSION, CapacitySnapshot, QuotaSample, UsageEntry, estimate_capacity_with_tools,
-};
-use crate::app_settings::{AppSettings, QuotaEstimationSourceConfig};
+use self::estimator::QuotaSample;
+use crate::app_settings::AppSettings;
 use crate::routes::AppState;
 use crate::usage::UsageState;
 
-use collect::{
-    is_named_kimi, matches_selected_local_device, parse_epoch_iso, pick_f64, quota_path_matches,
-};
-use consumption::{matches_account_device, quota_matches, session_peer_enabled};
+use collect::{parse_epoch_iso, pick_f64, quota_path_matches};
 use identity::{AccountIdentity, ingest_account};
 use project::{
     archive_verified_provider, estimator_dir, load_remote_peers_cache, persist_remote_peers_cache,
@@ -59,15 +52,14 @@ use project::{
     write_cached_provider_with_lane,
 };
 use samples::{
-    load_calibrations, load_disk_cached_providers, load_samples, named_kimi_cache_path,
-    record_auto_samples, sample_identity, sanitize_sample_error,
+    load_disk_cached_providers, load_samples, named_kimi_cache_path, record_auto_samples,
+    sample_identity, sanitize_sample_error,
 };
 
 pub(crate) use consumption::query_local_samples;
 pub use consumption::{SamplesQuery, quota_consumption_get, quota_samples_get};
 pub use project::{quota_get, quota_historical_remove_post, quota_refresh_post};
 pub(crate) use samples::{providers_for_sync, samples_for_sync};
-pub use samples::{quota_calibration_post, quota_estimation_sources_put, quota_history_get};
 
 #[cfg(test)]
 use chrono::Local;
@@ -86,8 +78,6 @@ use project::{
 };
 #[cfg(test)]
 pub(crate) use samples::append_sample;
-#[cfg(test)]
-use samples::calibration_delta;
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
 const FETCH_CACHE_TTL: Duration = Duration::from_secs(60);
@@ -178,18 +168,6 @@ pub struct ProviderQuota {
     pub account_state: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CalibrationSession {
-    pub id: String,
-    pub provider: String,
-    pub window: String,
-    pub started_at: String,
-    pub start_used_percent: f64,
-    pub start_resets_at: Option<String>,
-    pub account_key: String,
-}
-
 #[derive(Default)]
 pub(super) struct CachedSnapshot {
     fetched_at: Option<Instant>,
@@ -200,13 +178,6 @@ pub(super) struct CachedSnapshot {
 pub(super) struct SampleStatus {
     last_sampled_at: Option<String>,
     last_error: Option<String>,
-    sample_generation: u64,
-}
-
-#[derive(Default)]
-pub(super) struct CapacityCache {
-    key: String,
-    capacities: BTreeMap<String, CapacitySnapshot>,
 }
 
 const PEER_QUOTAS_CACHE_FILE: &str = "peer-quotas-cache.json";
@@ -231,12 +202,13 @@ pub struct QuotaService {
     cache: Mutex<CachedSnapshot>,
     storage: Mutex<()>,
     sample_status: Mutex<SampleStatus>,
-    capacity_cache: Mutex<CapacityCache>,
     remote_peers_cache: Mutex<RemotePeersState>,
     remote_samples_cache: Mutex<RemoteSamplesCache>,
     kimi_me_cache: Mutex<KimiMeCache>,
     reset_credits_cache: Mutex<BTreeMap<String, (Instant, ResetCredits)>>,
-    _store: Arc<dm_store::quota_db::QuotaStore>,
+    store: Arc<dm_store::quota_db::QuotaStore>,
+    sample_index: consumption::SampleIndexCache,
+    attributed_usage: consumption::AttributionCache,
 }
 
 fn sample_time(iso: &str) -> i64 {

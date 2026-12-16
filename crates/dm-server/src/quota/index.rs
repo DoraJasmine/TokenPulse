@@ -1,4 +1,4 @@
-//! Strongly typed sample buckets shared by quota consumption and estimation.
+//! Account and device buckets for quota samples and interval consumption.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,8 +22,8 @@ pub(crate) enum SampleBucket {
         provider: Provider,
         slug: AccountSlug,
     },
+    // Kimi uses the same key for a resolved user ID or a shared credential.
     Credential {
-        device: String,
         provider: Provider,
         fingerprint: CredentialFingerprint,
     },
@@ -52,7 +52,6 @@ impl SampleBucket {
                 provider,
                 fingerprint,
             } => Self::Credential {
-                device,
                 provider,
                 fingerprint,
             },
@@ -85,13 +84,11 @@ impl SampleBucket {
         }
     }
 
-    /// `None` for a verified bucket, which intentionally spans devices.
+    /// Global subjects and Kimi fingerprints span devices.
     pub(crate) fn device(&self) -> Option<&str> {
         match self {
-            Self::Verified { .. } => None,
-            Self::Named { device, .. }
-            | Self::Credential { device, .. }
-            | Self::DeviceLocal { device, .. } => Some(device),
+            Self::Verified { .. } | Self::Credential { .. } => None,
+            Self::Named { device, .. } | Self::DeviceLocal { device, .. } => Some(device),
         }
     }
 
@@ -117,7 +114,7 @@ impl SampleBucket {
         }
     }
 
-    fn is_legacy_default(&self) -> bool {
+    pub(super) fn is_legacy_default(&self) -> bool {
         matches!(
             self,
             Self::DeviceLocal { namespace, .. } if namespace.starts_with("default@")
@@ -129,11 +126,11 @@ impl SampleBucket {
 pub(crate) struct ResolvedSample {
     pub(crate) bucket: SampleBucket,
     pub(crate) sample: QuotaSample,
+    pub(crate) sampled_at_ms: i64,
 }
 
 struct NormalizedSample {
     resolved: ResolvedSample,
-    sampled_at_ms: i64,
     pure_legacy_default: bool,
 }
 
@@ -142,6 +139,7 @@ struct NormalizedSample {
 pub(crate) struct ResolvedSampleIndex {
     samples: Vec<ResolvedSample>,
     by_bucket: BTreeMap<SampleBucket, Vec<usize>>,
+    series_heads: Vec<usize>,
     by_key: BTreeMap<String, BTreeMap<String, BTreeSet<SampleBucket>>>,
     #[cfg(test)]
     quarantined: usize,
@@ -162,11 +160,21 @@ impl ResolvedSampleIndex {
             .into_iter()
             .map(|candidate| candidate.resolved)
             .collect::<Vec<_>>();
+        let mut series_heads = Vec::new();
+        let mut series = BTreeSet::new();
         for (position, resolved) in samples.iter().enumerate() {
-            by_bucket
-                .entry(resolved.bucket.clone())
-                .or_default()
-                .push(position);
+            if series.insert((
+                &resolved.bucket,
+                effective_device(&resolved.sample),
+                &resolved.sample.window,
+            )) {
+                series_heads.push(position);
+            }
+            if let Some(positions) = by_bucket.get_mut(&resolved.bucket) {
+                positions.push(position);
+                continue;
+            }
+            by_bucket.insert(resolved.bucket.clone(), vec![position]);
             insert_key(
                 &mut by_key,
                 &resolved.bucket,
@@ -182,6 +190,7 @@ impl ResolvedSampleIndex {
         Self {
             samples,
             by_bucket,
+            series_heads,
             by_key,
             #[cfg(test)]
             quarantined,
@@ -205,17 +214,34 @@ impl ResolvedSampleIndex {
         unique_bucket(self.by_key.get(provider)?.get(key)?, Some(device))
     }
 
-    pub(crate) fn samples_for<'a>(
-        &'a self,
+    pub(crate) fn samples_for(
+        &self,
         bucket: &SampleBucket,
-    ) -> impl Iterator<Item = &'a QuotaSample> + 'a {
-        self.by_bucket
-            .get(bucket)
-            .into_iter()
-            .flatten()
-            .map(|position| &self.samples[*position].sample)
+        from: i64,
+        to: i64,
+    ) -> impl Iterator<Item = &ResolvedSample> {
+        let positions = self.by_bucket.get(bucket).map_or(&[][..], Vec::as_slice);
+        let start = positions.partition_point(|&i| self.samples[i].sampled_at_ms < from);
+        positions[start..]
+            .iter()
+            .map(|&i| &self.samples[i])
+            .take_while(move |sample| sample.sampled_at_ms <= to)
     }
 
+    pub(super) fn series_heads(&self) -> impl Iterator<Item = &ResolvedSample> {
+        self.series_heads.iter().map(|&i| &self.samples[i])
+    }
+
+    pub(super) fn in_range(&self, from: i64, to: i64) -> impl Iterator<Item = &ResolvedSample> {
+        let start = self
+            .samples
+            .partition_point(|sample| sample.sampled_at_ms < from);
+        self.samples[start..]
+            .iter()
+            .take_while(move |sample| sample.sampled_at_ms <= to)
+    }
+
+    #[cfg(test)]
     pub(crate) fn samples(&self) -> impl Iterator<Item = &ResolvedSample> {
         self.samples.iter()
     }
@@ -271,8 +297,11 @@ fn normalize_samples(samples: Vec<QuotaSample>) -> (Vec<NormalizedSample>, usize
         }
         let sampled_at_ms = sample_time(&sample.sampled_at);
         candidates.push(NormalizedSample {
-            resolved: ResolvedSample { bucket, sample },
-            sampled_at_ms,
+            resolved: ResolvedSample {
+                bucket,
+                sample,
+                sampled_at_ms,
+            },
             pure_legacy_default: is_default,
         });
     }
@@ -321,7 +350,7 @@ fn sample_time(value: &str) -> i64 {
 }
 
 fn same_dedup_key(a: &NormalizedSample, b: &NormalizedSample) -> bool {
-    a.sampled_at_ms == b.sampled_at_ms
+    a.resolved.sampled_at_ms == b.resolved.sampled_at_ms
         && a.resolved.sample.provider == b.resolved.sample.provider
         && a.resolved.sample.account_key == b.resolved.sample.account_key
         && a.resolved.sample.window == b.resolved.sample.window
@@ -332,8 +361,9 @@ fn same_dedup_key(a: &NormalizedSample, b: &NormalizedSample) -> bool {
 /// order. The first eight comparisons are the compatibility dedup key; the rest
 /// only provide a deterministic winner for conflicting duplicate payloads.
 fn compare_dedup(a: &NormalizedSample, b: &NormalizedSample) -> Ordering {
-    a.sampled_at_ms
-        .cmp(&b.sampled_at_ms)
+    a.resolved
+        .sampled_at_ms
+        .cmp(&b.resolved.sampled_at_ms)
         .then_with(|| a.resolved.sample.provider.cmp(&b.resolved.sample.provider))
         .then_with(|| {
             a.resolved
@@ -381,8 +411,9 @@ fn compare_dedup(a: &NormalizedSample, b: &NormalizedSample) -> Ordering {
 }
 
 fn compare_output(a: &NormalizedSample, b: &NormalizedSample) -> Ordering {
-    a.sampled_at_ms
-        .cmp(&b.sampled_at_ms)
+    a.resolved
+        .sampled_at_ms
+        .cmp(&b.resolved.sampled_at_ms)
         .then_with(|| a.resolved.bucket.cmp(&b.resolved.bucket))
         .then_with(|| {
             effective_device(&a.resolved.sample).cmp(effective_device(&b.resolved.sample))
@@ -516,7 +547,7 @@ mod tests {
             .bucket_for_key("antigravity", key)
             .expect("verified bucket");
         assert_eq!(bucket.device(), None);
-        assert_eq!(index.samples_for(&bucket).count(), 2);
+        assert_eq!(index.samples_for(&bucket, 0, i64::MAX).count(), 2);
         assert_eq!(
             index.bucket_for_key_on_device("wsl", "antigravity", key),
             Some(bucket)

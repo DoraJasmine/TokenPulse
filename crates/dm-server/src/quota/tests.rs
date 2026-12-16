@@ -1,48 +1,6 @@
 use super::*;
 
 #[test]
-fn calibration_rejects_reset_short_window_and_small_delta() {
-    let session = CalibrationSession {
-        id: "codex-1".into(),
-        provider: "openai".into(),
-        window: "session".into(),
-        started_at: "2026-12-11T00:00:00Z".into(),
-        start_used_percent: 10.0,
-        start_resets_at: Some("2026-12-11T01:00:00Z".into()),
-        account_key: "openai:default".into(),
-    };
-    let mut sample = QuotaSample {
-        provider: session.provider.clone(),
-        window: session.window.clone(),
-        sampled_at: "2026-12-11T00:04:59Z".into(),
-        used_percent: 11.0,
-        resets_at: session.start_resets_at.clone(),
-        account_key: session.account_key.clone(),
-        source: "manual-calibration".into(),
-        device: None,
-        capture_source: None,
-        identity_kind: None,
-    };
-    assert_eq!(
-        calibration_delta(&session, &sample),
-        Err("calibration_too_short")
-    );
-    sample.sampled_at = "2026-12-11T00:05:00Z".into();
-    sample.used_percent = 10.99;
-    assert_eq!(
-        calibration_delta(&session, &sample),
-        Err("calibration_delta_too_low")
-    );
-    sample.used_percent = 11.0;
-    assert_eq!(calibration_delta(&session, &sample), Ok(1.0));
-    sample.resets_at = Some("2026-12-11T06:00:00Z".into());
-    assert_eq!(
-        calibration_delta(&session, &sample),
-        Err("calibration_window_reset")
-    );
-}
-
-#[test]
 fn sampler_separates_accounts_and_preserves_expired_observations() -> Result<()> {
     let data = tempfile::tempdir()?;
     let now = Utc::now();
@@ -213,7 +171,10 @@ async fn quota_get_and_refresh_share_store_projection() -> Result<()> {
         projected[0].windows[0].used_percent,
         refreshed[0].windows[0].used_percent
     );
-    assert!(collect_historical_providers(data.path(), &projected, None, None, None).is_empty());
+    assert!(
+        collect_historical_providers(store::providers(data.path()), &projected, None, None, None)
+            .is_empty()
+    );
     Ok(())
 }
 
@@ -242,7 +203,17 @@ async fn cached_providers_replace_default_placeholder_and_fill_live_plan() -> Re
     let merged = svc.read_cached_providers().await;
     assert!(merged[0].reason.is_none());
     assert!((merged[0].windows[0].used_percent - 76.0).abs() < f64::EPSILON);
-    let items = build_consumption_items(&merged, &[], &[], vec![], &[], 0, i64::MAX, None, None);
+    let items = build_consumption_items(
+        &merged,
+        &[],
+        &[],
+        &index::ResolvedSampleIndex::new(vec![]),
+        &[],
+        0,
+        i64::MAX,
+        None,
+        None,
+    );
     assert_eq!(items[0].plan_type, disk.plan_type);
     Ok(())
 }
@@ -611,73 +582,6 @@ fn dedupe_samples_normalizes_instants_and_preserves_device_provenance() {
 }
 
 #[test]
-fn capacity_isolates_cached_peer_usage_and_respects_disabled_peers() -> Result<()> {
-    let data = tempfile::tempdir()?;
-    let dir = data.path();
-    let svc = quota_service(dir)?;
-    let pro = antigravity_card("antigravity:1111222233334444", "Pro", "local");
-    let ultra = antigravity_card("antigravity:5555666677778888", "Ultra", "wsl");
-    let now = Utc::now();
-    let samples = |key: &str| {
-        [(60, 5.0), (0, 15.0)].map(|(minutes, used_percent)| QuotaSample {
-            sampled_at: (now - chrono::Duration::minutes(minutes)).to_rfc3339(),
-            resets_at: None,
-            used_percent,
-            capture_source: Some("cli-hub-rpc".into()),
-            ..legacy_antigravity_sample(key)
-        })
-    };
-    for sample in samples(&pro.account_key) {
-        append_sample(dir, &sample)?;
-    }
-    let wire = json!({
-        "version": 7, "device": "wsl", "days": {},
-        "quotaSamples": samples(&ultra.account_key),
-        "quotaUsage": [{
-            "start": (now - chrono::Duration::minutes(30)).to_rfc3339(),
-            "tool": Tool::Antigravity.id(), "model": "gemini", "i": 100, "c": 2.0
-        }]
-    });
-    let summary = crate::sync::decode_summary(&serde_json::to_vec(&wire)?)?;
-    assert_eq!(
-        summary.peer_quota_usage_entries(0, i64::MAX)[0]
-            .device
-            .as_deref(),
-        Some("wsl")
-    );
-    svc.usage
-        .query()
-        .peer_cache()
-        .expect("peer cache")
-        .upsert_remote_peer(dir, "wsl", summary)?;
-    let configure = |enabled| {
-        AppSettings::update_in_dir(dir, |app| {
-            app.sync.session_peers = vec![crate::app_settings::SessionPeerEntry {
-                device: "wsl".into(),
-                enabled,
-                ..Default::default()
-            }];
-            Ok(())
-        })
-    };
-    let cards = [pro, ultra];
-    configure(true)?;
-    let capacity = svc.compute_capacities(&cards, "all");
-    assert_eq!(
-        capacity["antigravity:1111222233334444"].targets[0].full_window_cost_cny,
-        None
-    );
-    let cost = capacity["antigravity:5555666677778888"].targets[0]
-        .full_window_cost_cny
-        .expect("WSL cost");
-    assert!((cost - 20.0).abs() < 1e-9);
-    configure(false)?;
-    let capacity = svc.compute_capacities(&cards, "all");
-    assert!(!capacity.contains_key("antigravity:5555666677778888"));
-    Ok(())
-}
-
-#[test]
 fn extracts_codex_and_kimi_membership_tiers_and_unified_kimi_uid() {
     assert_eq!(normalize_codex_plan("plus").as_deref(), Some("Plus"));
     assert_eq!(normalize_codex_plan("prolite").as_deref(), Some("Pro 5x"));
@@ -735,8 +639,13 @@ fn historical_provider_archive_retains_switched_accounts_and_removes_safely() {
     assert!(verified_archive_slot("antigravity", "antigravity:../escape").is_none());
 
     // When Ultra is active, Pro appears in historicalProviders with account_state="switched".
-    let historical =
-        collect_historical_providers(dir, std::slice::from_ref(&ultra), None, None, None);
+    let historical = collect_historical_providers(
+        store::providers(dir),
+        std::slice::from_ref(&ultra),
+        None,
+        None,
+        None,
+    );
     assert_eq!(historical.len(), 1);
     assert_eq!(historical[0].account_key, "antigravity:1111222233334444");
     assert_eq!(historical[0].plan_type.as_deref(), Some("Google AI Pro"));
@@ -748,13 +657,15 @@ fn historical_provider_archive_retains_switched_accounts_and_removes_safely() {
     assert_eq!(written, 0);
 
     // Switching back to Pro moves Pro out of historicalProviders and puts Ultra into it.
-    let switched_back = collect_historical_providers(dir, &[pro], None, None, None);
+    let switched_back =
+        collect_historical_providers(store::providers(dir), &[pro], None, None, None);
     assert_eq!(switched_back.len(), 1);
     assert_eq!(switched_back[0].account_key, "antigravity:aaaa222233334444");
 
     // Removing Pro deletes both unified archive and legacy hash cache without touching Ultra.
     let removed = remove_archived_provider(dir, "antigravity", "antigravity:1111222233334444");
     assert_eq!(removed, 1);
-    let after_remove = collect_historical_providers(dir, &[ultra], None, None, None);
+    let after_remove =
+        collect_historical_providers(store::providers(dir), &[ultra], None, None, None);
     assert!(after_remove.is_empty());
 }

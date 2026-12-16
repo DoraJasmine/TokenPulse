@@ -141,6 +141,7 @@ const SAMPLE_COLUMNS: &str = "provider, canonical_key, device_id, window_key, us
 #[derive(Clone)]
 pub struct QuotaStore {
     connection: Arc<Mutex<Connection>>,
+    sample_reader: Arc<Mutex<Connection>>,
 }
 
 impl QuotaStore {
@@ -166,6 +167,7 @@ impl QuotaStore {
         transaction.commit()?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
+            sample_reader: Arc::new(Mutex::new(crate::open_reader(&path)?)),
         })
     }
 
@@ -407,13 +409,60 @@ impl QuotaStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Last local observation, including old snapshots without an explicit device.
+    ///
+    /// # Errors
+    ///
+    /// Returns SQLite errors.
+    pub fn latest_local_sample(
+        &self,
+        provider: &str,
+        key: &str,
+        window: &str,
+        cutoff: i64,
+    ) -> Result<Option<SampleRecord>> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare_cached(&format!(
+            "SELECT {SAMPLE_COLUMNS} FROM quota_samples
+             WHERE provider = ?1 AND canonical_key = ?2 AND window_key = ?3
+               AND COALESCE(device_id, '') IN ('', 'local') AND sampled_at_ms >= ?4
+             ORDER BY sampled_at_ms DESC, source LIMIT 1"
+        ))?;
+        Ok(statement
+            .query_row(params![provider, key, window, cutoff], sample_from_row)
+            .optional()?)
+    }
+
+    /// Append-only sample revision and first retained timestamp. Either end can
+    /// change independently (late writes, or observations aging out).
+    ///
+    /// # Errors
+    ///
+    /// Returns SQLite errors.
+    pub fn sample_span(&self, cutoff: i64) -> Result<(u64, Option<i64>)> {
+        let connection = self.connection()?;
+        Ok(connection.query_row(
+            "SELECT (SELECT COALESCE(MAX(id), 0) FROM quota_samples),
+                    (SELECT MIN(sampled_at_ms) FROM quota_samples WHERE sampled_at_ms >= ?1)",
+            [cutoff],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
+    // Long trend reads use a separate WAL snapshot, not the sampler's writer lock.
+    fn sample_reader(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.sample_reader
+            .lock()
+            .map_err(|_| anyhow!("quota sample reader lock is poisoned"))
+    }
+
     /// Returns normal samples in the half-open `[start_ms, end_ms)` interval.
     ///
     /// # Errors
     ///
     /// Returns SQLite errors.
     pub fn query_samples_in_range(&self, start_ms: i64, end_ms: i64) -> Result<Vec<SampleRecord>> {
-        let connection = self.connection()?;
+        let connection = self.sample_reader()?;
         let sql = format!(
             "SELECT {SAMPLE_COLUMNS} FROM quota_samples
              WHERE sampled_at_ms >= ?1 AND sampled_at_ms < ?2
@@ -430,7 +479,7 @@ impl QuotaStore {
     ///
     /// Returns SQLite errors.
     pub fn query_all_samples(&self) -> Result<Vec<SampleRecord>> {
-        let connection = self.connection()?;
+        let connection = self.sample_reader()?;
         let sql = format!(
             "SELECT {SAMPLE_COLUMNS} FROM quota_samples
              ORDER BY sampled_at_ms, provider, canonical_key, device_id, window_key, source"
@@ -440,7 +489,7 @@ impl QuotaStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Returns a calibration or other JSON setting.
+    /// Returns a JSON setting.
     ///
     /// # Errors
     ///
@@ -456,7 +505,7 @@ impl QuotaStore {
             .optional()?)
     }
 
-    /// Stores a calibration or other JSON setting.
+    /// Stores a JSON setting.
     ///
     /// # Errors
     ///
@@ -471,6 +520,19 @@ impl QuotaStore {
         )?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Check the migration marker before opening any potentially large legacy files.
+    ///
+    /// # Errors
+    ///
+    /// Returns SQLite errors.
+    pub fn legacy_imported(&self) -> Result<bool> {
+        Ok(self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM quota_migrations WHERE name = ?1)",
+            [LEGACY_IMPORT_MARKER],
+            |row| row.get(0),
+        )?)
     }
 
     /// Imports legacy accounts, lanes, samples, aliases, and quarantine exactly once.

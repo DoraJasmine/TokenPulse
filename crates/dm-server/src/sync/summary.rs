@@ -1827,7 +1827,7 @@ impl Summary {
     fn add_quota_samples(&mut self, data_dir: &Path, now: DateTime<Utc>) {
         let cutoff = now.timestamp_millis() - 35 * 86_400_000;
         let mut previous = HashMap::new();
-        for local in crate::quota::samples_for_sync(data_dir) {
+        for local in crate::quota::samples_for_sync(data_dir, cutoff) {
             let provider = match local.provider.as_str() {
                 "openai" => "openai",
                 "kimi" => "kimi",
@@ -1840,21 +1840,12 @@ impl Summary {
             let Ok(sampled_at) = DateTime::parse_from_rfc3339(&local.sampled_at) else {
                 continue;
             };
-            if sampled_at.timestamp_millis() < cutoff
+            if local.source != "auto"
                 || window_label(&local.window).is_none()
                 || !(0.0..=100.0).contains(&local.used_percent)
             {
                 continue;
             }
-            if provider == "antigravity"
-                && !crate::quota::antigravity::trusted_cache(local.capture_source.as_deref())
-            {
-                continue;
-            }
-            if !matches!(local.source.as_str(), "auto" | "manual-calibration") {
-                continue;
-            }
-            let is_auto = local.source == "auto";
             let sample = QuotaSample {
                 version: Some(2),
                 provider: Some(local.provider),
@@ -1868,15 +1859,13 @@ impl Summary {
                 capture_source: local.capture_source,
                 identity_kind: local.identity_kind,
             };
-            if is_auto {
-                let key = (provider, account.clone(), sample.window.clone());
-                let value = (sample.used_percent, sample.resets_at.clone());
-                if previous
-                    .insert(key, value.clone())
-                    .is_some_and(|prev| prev == value)
-                {
-                    continue;
-                }
+            let key = (provider, account, sample.window.clone());
+            let value = (sample.used_percent, sample.resets_at.clone());
+            if previous
+                .insert(key, value.clone())
+                .is_some_and(|prev| prev == value)
+            {
+                continue;
             }
             self.quota_samples.push(sample);
             if self.quota_samples.len() == MAX_QUOTA_POINTS {

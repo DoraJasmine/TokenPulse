@@ -1,8 +1,8 @@
 use super::{
     AppSettings, AppState, Arc, BTreeMap, BTreeSet, Deserialize, IntoResponse, Json,
     PEER_QUOTAS_CACHE_FILE, Path, PathBuf, ProviderQuota, Query, Response, Serialize, State,
-    StatusCode, Utc, Value, Write, antigravity, default_local_device, default_local_device_label,
-    fs, json, load_calibrations, quota_path_matches, store,
+    StatusCode, Utc, Write, default_local_device, default_local_device_label, fs, json,
+    quota_path_matches, store,
 };
 #[cfg(test)]
 use super::{QuotaSample, sample_device_label, sample_time};
@@ -80,19 +80,8 @@ pub(super) fn archive_verified_provider(data_dir: &Path, quota: &ProviderQuota) 
     }
 }
 
-fn read_archived_providers(data_dir: &Path) -> Vec<ProviderQuota> {
-    store::providers(data_dir)
-        .into_iter()
-        .filter(|quota| {
-            verified_archive_slot(&quota.provider, &quota.account_key).is_some()
-                && quota.available
-                && !quota.windows.is_empty()
-        })
-        .collect()
-}
-
 pub(super) fn collect_historical_providers(
-    data_dir: &Path,
+    candidates: Vec<ProviderQuota>,
     active_providers: &[ProviderQuota],
     device_filter: Option<&str>,
     provider_filter: Option<&str>,
@@ -117,8 +106,6 @@ pub(super) fn collect_historical_providers(
     }
 
     let mut merged: Vec<ProviderQuota> = Vec::new();
-    let mut candidates = read_archived_providers(data_dir);
-    candidates.extend(antigravity::read_all_antigravity_caches(data_dir));
 
     for mut candidate in candidates {
         if verified_archive_slot(&candidate.provider, &candidate.account_key).is_none()
@@ -282,6 +269,7 @@ pub(super) fn spawn_background_peer_quota_refresh(state: &Arc<AppState>) {
 async fn build_quota_response(
     state: Arc<AppState>,
     local_providers: Vec<ProviderQuota>,
+    cached_accounts: Option<Vec<ProviderQuota>>,
     params: QuotaQuery,
     refresh: bool,
 ) -> Response {
@@ -380,20 +368,12 @@ async fn build_quota_response(
         });
 
         let historical_providers = collect_historical_providers(
-            &data_dir,
+            cached_accounts.unwrap_or_else(|| store::providers(&data_dir)),
             &providers,
             device_filter.as_deref(),
             params.provider.as_deref(),
             params.account_key.as_deref(),
         );
-        let capacity = svc.compute_capacities(&providers, &device_scope);
-        let calibrations = load_calibrations(&data_dir);
-        let mut app = AppSettings::load_from_dir(&data_dir).unwrap_or_default();
-        for config in app.quota_estimation_sources.values_mut() {
-            config
-                .devices
-                .retain(|device| visibility.matches(device, None));
-        }
         let observed_at = providers
             .iter()
             .filter_map(|p| p.fetched_at.as_deref())
@@ -406,10 +386,6 @@ async fn build_quota_response(
         for (id, (label, source)) in device_map {
             devices.push(json!({ "id": id, "label": label, "source": source }));
         }
-        let available_tools: Vec<Value> = dm_collect::SOURCES
-            .iter()
-            .map(|src| json!({ "id": src.tool.id(), "label": src.tool.label() }))
-            .collect();
         let (hidden_quota_cards, hidden_historical_quota_cards) =
             store::hidden_cards(&data_dir).unwrap_or_default();
         json!({
@@ -417,13 +393,9 @@ async fn build_quota_response(
             "lastSampledAt": sample_status.last_sampled_at,
             "sampleError": sample_status.last_error,
             "devices": devices,
-            "availableTools": available_tools,
-            "estimationSources": app.quota_estimation_sources,
             "deviceScope": device_scope,
             "providers": providers,
             "historicalProviders": historical_providers,
-            "capacity": capacity,
-            "activeCalibrations": calibrations,
             "hiddenQuotaCards": hidden_quota_cards,
             "hiddenHistoricalQuotaCards": hidden_historical_quota_cards,
         })
@@ -444,8 +416,8 @@ pub async fn quota_get(
     State(state): State<Arc<AppState>>,
     Query(params): Query<QuotaQuery>,
 ) -> Response {
-    let providers = state.quota.read_cached_providers().await;
-    build_quota_response(state, providers, params, false).await
+    let (providers, accounts) = state.quota.cached_provider_views().await;
+    build_quota_response(state, providers, Some(accounts), params, false).await
 }
 
 /// Explicit official quota refresh endpoint (triggers network fetch and sample persistence).
@@ -457,7 +429,7 @@ pub async fn quota_refresh_post(
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
     }
     let providers = state.quota.sample_once(true).await;
-    build_quota_response(state, providers, params, true).await
+    build_quota_response(state, providers, None, params, true).await
 }
 
 #[derive(Deserialize)]

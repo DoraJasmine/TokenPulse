@@ -418,9 +418,7 @@ async fn probe_single_hub(client: &reqwest::Client, hub: &HubCandidate) -> Probe
                 reason: UnavailableReason::IdentityUnavailable,
             });
         };
-        let source = if hub.is_cli { "cli-hub-rpc" } else { "hub-rpc" };
-        let Ok(identity) = AccountIdentity::decode("antigravity", &account_key, Some(source))
-        else {
+        let Ok(identity) = AccountIdentity::decode("antigravity", &account_key) else {
             return ProbeOutcome::Unavailable(ProbeFailure {
                 origin: hub_origin(hub),
                 reason: UnavailableReason::IdentityUnavailable,

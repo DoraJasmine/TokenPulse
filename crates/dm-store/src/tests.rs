@@ -61,6 +61,48 @@ fn indexed(scope: &[u8], id: &str) -> IndexedSession {
 }
 
 #[test]
+fn quota_projection_preserves_exact_bounds_device_and_request_pricing() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let mut long = request(200, 400_000);
+    long.rate_key = Some("long".into());
+    long.metadata.device = Some("wsl".into());
+    writer.sync(
+        Tool::Codex,
+        &[
+            usage_row(b"a", request(100, 10)),
+            usage_row(b"b", long),
+            usage_row(b"c", request(300, 50)),
+        ],
+        &[],
+        &[],
+        &checkpoint(),
+    )?;
+    assert_eq!(reader.usage_span(101, 299)?, Some((200, 200)));
+    assert_eq!(reader.usage_span(201, 299)?, None);
+    let filter = Filter {
+        from: Some(100),
+        to: Some(300),
+        ..Filter::default()
+    };
+    let pricing = PriceSettings::default();
+    let expected = reader.records(&filter, 10, RecordPage::Offset(0), &pricing)?;
+    let mut actual = Vec::new();
+    reader.stream_quota_usage(&filter, &pricing, |row, cost| {
+        actual.push((row.time, row.metadata.device, row.tokens.total(), cost));
+    })?;
+    actual.sort_by_key(|row| std::cmp::Reverse(row.0));
+    assert_eq!(actual.len(), 2);
+    assert_eq!(actual[0].1.as_deref(), Some("wsl"));
+    for (row, expected) in actual.iter().zip(expected.rows) {
+        assert_eq!(row.0, expected.record.time);
+        assert_eq!(row.2, expected.total_tokens);
+        assert!((row.3 - expected.quote.cost_cny).abs() < 1e-10);
+    }
+    Ok(())
+}
+
+#[test]
 fn local_device_filter_separates_wsl_and_native_rows() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let (mut writer, reader) = Writer::open(temp.path())?;
@@ -181,6 +223,75 @@ fn session_pages_price_exact_scopes_and_sort_tokens_before_pagination() -> Resul
     filter.offset = 1;
     let page = reader.list_sessions(&filter, &pricing)?;
     assert_eq!(page.items[0].session.key, sessions[0].key);
+    Ok(())
+}
+
+#[test]
+fn mixed_session_pages_price_only_native_usage_and_keep_filtered_facets() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let mut sessions = [indexed(b"a", "cash"), indexed(b"a", "credit")];
+    sessions[0].updated_at = Some(300);
+    let mut rows = [
+        usage_row(b"cash", request(100, 30)),
+        usage_row(b"credit", request(200, 50)),
+    ];
+    rows[1].record.metadata.credits = 1.0;
+    for (row, session) in rows.iter_mut().zip(&sessions) {
+        row.session_key = Some(Arc::new(session.key.clone()));
+    }
+    writer.sync(Tool::Codex, &rows, &[], &sessions, &checkpoint())?;
+    writer.sync(
+        Tool::Omp,
+        &[],
+        &[],
+        &[indexed(b"b", "other")],
+        &checkpoint(),
+    )?;
+    writer.sync_desktop_host_links(&[super::HostSessionLink {
+        host_instance_id: "desktop".into(),
+        host_session_id: "host".into(),
+        agent_id: "agent".into(),
+        tool: Tool::Codex,
+        acp_session_id: "external".into(),
+        parent_host_session_id: None,
+        title: None,
+        project_path: None,
+        origin: None,
+        model: Some("host-model".into()),
+        created_at: None,
+        updated_at: Some(250),
+        takeover_linked: false,
+    }])?;
+    let settings = PriceSettings::default();
+    let mut filter = super::SessionListFilter {
+        tool: Some(Tool::Omp),
+        tools: &[Tool::Codex, Tool::Codex],
+        limit: 1,
+        ..Default::default()
+    };
+    let first = reader.list_sessions(&filter, &settings)?;
+    assert_eq!(first.total, 3);
+    assert_eq!(first.tool_counts["codex"], 3);
+    assert_eq!(first.tool_counts["omp"], 1);
+    assert_eq!(first.items[0].tokens.total(), 50);
+    assert!(first.items[0].cost_cny > 0.0);
+    filter.offset = 1;
+    let middle = reader.list_sessions(&filter, &settings)?;
+    assert!(middle.items[0].host_only);
+    assert_eq!(middle.items[0].primary_model.as_deref(), Some("host-model"));
+    filter.offset = 2;
+    let last = reader.list_sessions(&filter, &settings)?;
+    assert_eq!(last.items[0].session.key.id, "credit");
+    assert_eq!(last.items[0].tokens.total(), 70);
+    assert_eq!(last.items[0].requests, 1);
+    assert!(last.items[0].cost_cny.abs() < f64::EPSILON);
+    filter.sort_by = Some("tokens");
+    filter.offset = 0;
+    let ranked = reader.list_sessions(&filter, &settings)?;
+    assert_eq!(ranked.items[0].session.key.id, "credit");
+    assert_eq!(ranked.items[0].tokens.total(), 70);
+    assert_eq!(ranked.items[0].requests, 1);
     Ok(())
 }
 
@@ -753,6 +864,55 @@ fn record_cursor_handles_equal_timestamps_newer_rows_and_a_deleted_anchor() -> R
 }
 
 #[test]
+fn global_feed_keeps_tie_breaks_and_counts_partial_and_past_end_pages() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let mut first = request(100, 10);
+    first.session = Some("session".into());
+    let mut second = usage_row(b"second", request(200, 20));
+    second.session_key = Some(Arc::new(indexed(b"a", "session").key));
+    writer.sync(
+        Tool::Codex,
+        &[usage_row(b"first", first), second],
+        &[],
+        &[],
+        &checkpoint(),
+    )?;
+    let mut other = request(200, 30);
+    other.tool = Tool::Omp;
+    other.session = Some(String::new());
+    writer.sync(
+        Tool::Omp,
+        &[usage_row(b"other", other)],
+        &[],
+        &[],
+        &checkpoint(),
+    )?;
+    let filter = Filter::default();
+    assert_eq!(
+        reader.session_counts_for_filter(&filter)?,
+        BTreeMap::from([(Tool::Codex, 1)])
+    );
+    let settings = PriceSettings::default();
+    let first = reader.records(&filter, 1, RecordPage::Offset(0), &settings)?;
+    assert_eq!(first.total, 3);
+    assert_eq!(first.rows[0].record.tool, Tool::Omp);
+    let after = RecordPage::After(first.next_cursor.expect("two more requests"));
+    let remaining = reader.records(&filter, 3, after, &settings)?;
+    assert_eq!(remaining.total, 3);
+    assert_eq!(remaining.rows[0].record.tokens.input_other, 20);
+    assert_eq!(remaining.rows[1].record.tokens.input_other, 10);
+    assert_eq!(remaining.next_cursor, None);
+    let tail = reader.records(&filter, 3, RecordPage::Offset(2), &settings)?;
+    assert_eq!(tail.rows[0].record.time, 100);
+    assert_eq!(tail.total, 3);
+    let past_end = reader.records(&filter, 2, RecordPage::Offset(5), &settings)?;
+    assert!(past_end.rows.is_empty());
+    assert_eq!(past_end.total, 3);
+    Ok(())
+}
+
+#[test]
 fn record_cursor_rejects_malformed_pairs() {
     for input in [
         "",
@@ -808,6 +968,16 @@ fn daily_rollups_match_raw_records_across_updates_deletes_and_millisecond_bounds
     let assert_parity = |filter: &Filter| -> Result<()> {
         let rolled = reader.usage(filter, &settings)?;
         let direct = raw_reader.usage(filter, &settings)?;
+        let totals = reader.usage_totals(filter, &settings)?;
+        let daily = reader.daily_totals(filter, &settings)?;
+        assert_eq!(
+            serde_json::to_value(totals)?,
+            serde_json::to_value(&rolled.totals)?
+        );
+        assert_eq!(
+            serde_json::to_value(daily)?,
+            serde_json::to_value(&rolled.daily)?
+        );
         assert_eq!(rolled.totals.requests, direct.totals.requests);
         assert_eq!(rolled.totals.total_tokens, direct.totals.total_tokens);
         assert_eq!(rolled.totals.tokens, direct.totals.tokens);
@@ -899,7 +1069,10 @@ fn v11_read_only_omits_ttft_until_v12_rebuilds_rollups() -> Result<()> {
 
     let (_writer, reader) = Writer::open(temp.path())?;
     let connection = reader.connection()?;
-    assert_eq!(super::ledger_identity(&connection)?.1, 12);
+    assert_eq!(
+        usize::try_from(super::ledger_identity(&connection)?.1)?,
+        MIGRATIONS.len()
+    );
     let totals = reader.usage(&filter, &pricing)?.totals;
     assert_eq!(totals.requests, 1);
     assert_eq!(totals.avg_speed_tok_s(), Some(20.0));

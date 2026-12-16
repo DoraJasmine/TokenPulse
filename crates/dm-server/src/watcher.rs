@@ -67,25 +67,59 @@ enum RawEvent {
     RootReset { tool: Tool, root: PathBuf },
 }
 
-fn collect_until_quiet<T>(
-    first: T,
-    quiet_period: Duration,
-    max_wait: Duration,
-    mut receive: impl FnMut(Duration) -> Result<T, RecvTimeoutError>,
-) -> Vec<T> {
-    let mut events = vec![first];
-    let started = Instant::now();
-    loop {
-        let remaining = max_wait.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            break;
-        }
-        match receive(quiet_period.min(remaining)) {
-            Ok(event) => events.push(event),
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+#[derive(Default)]
+struct PendingEvents {
+    paths: BTreeMap<Tool, BTreeSet<PathBuf>>,
+    full_scan: BTreeSet<Tool>,
+    invalidated: BTreeSet<(Tool, PathBuf)>,
+}
+
+impl PendingEvents {
+    fn rescan(&mut self, tool: Tool) {
+        self.full_scan.insert(tool);
+        self.paths.remove(&tool);
+    }
+
+    fn collect_until_quiet(
+        &mut self,
+        mut event: RawEvent,
+        mut receive: impl FnMut(Duration) -> Result<RawEvent, RecvTimeoutError>,
+    ) {
+        let started = Instant::now();
+        loop {
+            match event {
+                RawEvent::Changed { tool, path } => {
+                    if !self.full_scan.contains(&tool) {
+                        self.paths.entry(tool).or_default().insert(path);
+                    }
+                }
+                RawEvent::Rescan { tool } => self.rescan(tool),
+                RawEvent::RootReset { tool, root } => {
+                    self.invalidated.insert((tool, root));
+                    self.rescan(tool);
+                }
+            }
+            let remaining = DEBOUNCE_MAX_WAIT.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            // A shorter cancellation poll must not be mistaken for the quiet period.
+            let Ok(next) = receive(DEBOUNCE_QUIET.min(remaining)) else {
+                break;
+            };
+            event = next;
         }
     }
-    events
+
+    fn take_batch(&mut self) -> WatchBatch {
+        WatchBatch {
+            dirty_paths: std::mem::take(&mut self.paths)
+                .into_iter()
+                .map(|(tool, paths)| (tool, paths.into_iter().collect()))
+                .collect(),
+            full_scan: std::mem::take(&mut self.full_scan),
+        }
+    }
 }
 
 fn is_wsl_unc_path(path: &Path) -> bool {
@@ -157,94 +191,54 @@ fn run_watcher_loop(
     let (raw_tx, raw_rx) = mpsc::channel::<RawEvent>();
     #[allow(clippy::zero_sized_map_values)]
     let mut active = BTreeMap::<(Tool, PathBuf), platform::DirWatch>::new();
-    let mut invalidated = BTreeSet::<(Tool, PathBuf)>::new();
-    let mut pending_paths = BTreeMap::<Tool, BTreeSet<PathBuf>>::new();
-    let mut pending_full = BTreeSet::<Tool>::new();
+    let mut pending = PendingEvents::default();
+    let mut next_root_sync = Instant::now();
 
     while !shutdown.is_cancelled() {
-        for (tool, root, state) in &mut entries {
-            let key = (*tool, root.clone());
-            let reset = invalidated.remove(&key);
-            let changed = state.sync(root.is_dir(), reset, |action| match action {
-                RootWatchAction::Watch => match platform::DirWatch::start(*tool, root, &raw_tx) {
-                    Ok(watch) => {
-                        active.insert(key.clone(), watch);
+        // Ordinary writes do not invalidate directory handles. Keep self-healing on
+        // its own deadline, but recover a failed native watch before sending its batch.
+        if Instant::now() >= next_root_sync || !pending.invalidated.is_empty() {
+            for (tool, root, state) in &mut entries {
+                let key = (*tool, root.clone());
+                let reset = pending.invalidated.remove(&key);
+                let changed = state.sync(root.is_dir(), reset, |action| match action {
+                    RootWatchAction::Watch => match platform::DirWatch::start(*tool, root, &raw_tx)
+                    {
+                        Ok(watch) => {
+                            active.insert(key.clone(), watch);
+                            true
+                        }
+                        Err(_) => false,
+                    },
+                    RootWatchAction::Unwatch => {
+                        active.remove(&key);
                         true
                     }
-                    Err(_) => false,
-                },
-                RootWatchAction::Unwatch => {
-                    active.remove(&key);
-                    true
+                });
+                if changed {
+                    pending.rescan(*tool);
                 }
-            });
-            if changed {
-                pending_full.insert(*tool);
             }
+            next_root_sync = Instant::now() + ROOT_SYNC_INTERVAL;
         }
 
-        if !pending_paths.is_empty() || !pending_full.is_empty() {
-            let mut batch = WatchBatch::default();
-            for tool in std::mem::take(&mut pending_full) {
-                pending_paths.remove(&tool);
-                batch.full_scan.insert(tool);
-            }
-            for (tool, paths) in std::mem::take(&mut pending_paths) {
-                batch.dirty_paths.insert(tool, paths.into_iter().collect());
-            }
-            if !batch.is_empty() && batch_tx.send(batch).is_err() {
-                break;
-            }
+        let batch = pending.take_batch();
+        if !batch.is_empty() && batch_tx.send(batch).is_err() {
+            break;
         }
 
-        let wait_started = Instant::now();
-        let first = loop {
-            if shutdown.is_cancelled() {
-                drop(active);
-                return;
-            }
-            let remaining = ROOT_SYNC_INTERVAL.saturating_sub(wait_started.elapsed());
-            if remaining.is_zero() {
-                break None;
-            }
-            match raw_rx.recv_timeout(remaining.min(Duration::from_millis(200))) {
-                Ok(event) => break Some(event),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    drop(active);
-                    return;
+        let remaining = next_root_sync.saturating_duration_since(Instant::now());
+        match raw_rx.recv_timeout(remaining.min(Duration::from_millis(200))) {
+            Ok(first) => pending.collect_until_quiet(first, |timeout| {
+                if shutdown.is_cancelled() {
+                    return Err(RecvTimeoutError::Disconnected);
                 }
-            }
-        };
-
-        let Some(first) = first else {
-            continue;
-        };
-
-        let events = collect_until_quiet(first, DEBOUNCE_QUIET, DEBOUNCE_MAX_WAIT, |timeout| {
-            if shutdown.is_cancelled() {
-                return Err(RecvTimeoutError::Disconnected);
-            }
-            raw_rx.recv_timeout(timeout.min(Duration::from_millis(100)))
-        });
-
-        for event in events {
-            match event {
-                RawEvent::Changed { tool, path } => {
-                    pending_paths.entry(tool).or_default().insert(path);
-                }
-                RawEvent::Rescan { tool } => {
-                    pending_full.insert(tool);
-                }
-                RawEvent::RootReset { tool, root } => {
-                    invalidated.insert((tool, root));
-                    pending_full.insert(tool);
-                }
-            }
+                raw_rx.recv_timeout(timeout)
+            }),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-
-    drop(active);
 }
 
 #[cfg(windows)]
@@ -516,19 +510,17 @@ mod platform {
                     .chunks_exact(2)
                     .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                     .collect();
-                let relative = OsString::from_wide(&code_units);
-                let full_path = root.join(relative);
-                let _ = tx.send(RawEvent::Changed {
-                    tool,
-                    path: full_path,
-                });
-                if matches!(
+                let path = root.join(OsString::from_wide(&code_units));
+                let event = if matches!(
                     info.Action,
                     FILE_ACTION_RENAMED_OLD_NAME | FILE_ACTION_RENAMED_NEW_NAME
-                ) && root.join(OsString::from_wide(&code_units)).is_dir()
+                ) && path.is_dir()
                 {
-                    let _ = tx.send(RawEvent::Rescan { tool });
-                }
+                    RawEvent::Rescan { tool }
+                } else {
+                    RawEvent::Changed { tool, path }
+                };
+                let _ = tx.send(event);
             }
             if info.NextEntryOffset == 0 {
                 break;
@@ -570,17 +562,20 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
+    use std::path::PathBuf;
+    use std::sync::mpsc::RecvTimeoutError;
+    #[cfg(windows)]
     use std::time::Duration;
 
-    #[cfg(windows)]
     use dm_core::Tool;
     #[cfg(windows)]
     use tokio_util::sync::CancellationToken;
 
     #[cfg(windows)]
     use super::spawn;
-    use super::{RootWatchAction, RootWatchState, collect_until_quiet, is_wsl_unc_path};
+    use super::{
+        DEBOUNCE_QUIET, PendingEvents, RawEvent, RootWatchAction, RootWatchState, is_wsl_unc_path,
+    };
 
     #[test]
     fn root_watch_state_handles_late_creation_and_recreation() {
@@ -624,17 +619,37 @@ mod tests {
     }
 
     #[test]
-    fn collect_until_quiet_coalesces_burst_events() {
-        let (tx, rx) = mpsc::channel();
-        tx.send("b").expect("send b");
-        tx.send("c").expect("send c");
-        let events = collect_until_quiet(
-            "a",
-            Duration::from_millis(20),
-            Duration::from_millis(100),
-            |timeout| rx.recv_timeout(timeout),
+    fn coalesces_writes_and_preserves_root_resets_across_rescans() {
+        let mut pending = PendingEvents::default();
+        let write = |tool| RawEvent::Changed {
+            tool,
+            path: PathBuf::from("session.jsonl"),
+        };
+        let root = PathBuf::from("sessions");
+        let mut burst = [
+            write(Tool::Omp),
+            RawEvent::Rescan { tool: Tool::Codex },
+            write(Tool::Codex),
+            RawEvent::RootReset {
+                tool: Tool::Codex,
+                root: root.clone(),
+            },
+            write(Tool::Omp),
+        ]
+        .into_iter();
+        pending.collect_until_quiet(write(Tool::Codex), |timeout| {
+            assert_eq!(timeout, DEBOUNCE_QUIET);
+            burst.next().ok_or(RecvTimeoutError::Timeout)
+        });
+        let batch = pending.take_batch();
+        assert!(pending.invalidated.contains(&(Tool::Codex, root)));
+        assert!(batch.full_scan.contains(&Tool::Codex));
+        assert!(!batch.dirty_paths.contains_key(&Tool::Codex));
+        assert_eq!(
+            batch.dirty_paths[&Tool::Omp],
+            [PathBuf::from("session.jsonl")]
         );
-        assert_eq!(events, ["a", "b", "c"]);
+        assert!(pending.take_batch().is_empty());
     }
 
     #[test]

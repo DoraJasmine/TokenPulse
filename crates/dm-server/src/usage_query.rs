@@ -323,13 +323,22 @@ impl LocalUsage {
         self.shared_summary(params).map(Arc::unwrap_or_clone)
     }
 
+    pub(crate) fn cache_generation(&self) -> Option<u64> {
+        self.cache.as_ref().map(|cache| {
+            cache.check_pricing(self.pricing.as_deref());
+            cache.generation()
+        })
+    }
+
     pub(super) fn shared_summary(&self, params: &UsageQuery) -> Result<Arc<Value>> {
         let now = Local::now();
         let filter = params.filter_at(now)?;
+        // Stamp the entire request before reading settings or prices. An
+        // invalidation during a long summary must also retire its baseline.
+        let generation = self.cache_generation().unwrap_or_default();
         let selection = params.device_selection();
         let run_sql = selection.run_sql();
-        let ui = self.ui_settings();
-        let visibility = self.device_visibility();
+        let (ui, visibility) = self.query_settings();
         let allowed_sql_devices = visibility.visible_sql_devices();
         let sql_filter = build_sql_filter(&filter, &selection, &ui, allowed_sql_devices.as_deref());
         let peers = if filter.session.is_some() {
@@ -337,7 +346,7 @@ impl LocalUsage {
         } else {
             selection
                 .peer_arg()
-                .and_then(|arg| self.peer_view(Some(&arg), &visibility))
+                .and_then(|arg| self.peer_view(Some(&arg), &visibility, &ui))
                 .filter(PeerView::has_selection)
         };
         let subday = resolve_subday_window(params, &filter, now);
@@ -357,96 +366,69 @@ impl LocalUsage {
             .prev
             .as_deref()
             .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let mut out = if subday.is_none() && run_sql && peers.is_none() {
-            if let Some(cache) = &self.cache {
-                cache.get_or_load_summary(self.pricing.as_deref(), &sql_filter, || {
-                    self.compute_summary(&filter, &sql_filter, None, false, now, None, true)
-                })?
-            } else {
-                Arc::new(self.compute_summary(
-                    &filter,
-                    &sql_filter,
-                    None,
-                    false,
-                    now,
-                    None,
-                    true,
-                )?)
-            }
-        } else {
-            let mut val = self.compute_summary(
-                &filter,
-                &sql_filter,
-                subday,
-                include_hourly,
-                now,
-                peers.as_ref(),
-                run_sql,
-            )?;
-            if is_today_preset {
-                let mut extras = TodayExtras {
-                    payload: &mut val,
-                    filter: &filter,
-                    selection: &selection,
-                    ui: &ui,
-                    allowed_sql_devices: allowed_sql_devices.as_deref(),
-                    peers: peers.as_ref(),
-                    now,
-                };
-                self.attach_today_insights(&mut extras)?;
-            }
-            Arc::new(val)
+        let ctx = SummaryContext {
+            filter: &filter,
+            sql_filter: &sql_filter,
+            selection: &selection,
+            ui: &ui,
+            allowed_sql_devices: allowed_sql_devices.as_deref(),
+            peers: peers.as_ref(),
+            now,
+            generation,
         };
-        if want_prev {
-            if let Some((prev_query, compare_mode)) = previous_period_query(params, now) {
-                if let Ok(prev_totals) = self.compute_totals_only(&prev_query, now) {
-                    if let Some(obj) = Arc::make_mut(&mut out).as_object_mut() {
-                        obj.insert("previousTotals".to_owned(), prev_totals);
-                        obj.insert("compareMode".to_owned(), json!(compare_mode));
-                        if compare_mode == "sameTime" {
-                            obj.insert(
-                                "compareUntil".to_owned(),
-                                json!(now.format("%H:%M").to_string()),
-                            );
-                        }
-                    }
-                }
+        let mut prices = None;
+        let mut load = || -> Result<Value> {
+            let pricing = prices.insert(self.pricing()?);
+            let mut val = self.compute_summary(&ctx, subday, include_hourly, pricing)?;
+            if is_today_preset {
+                self.attach_today_hourly_baseline(&ctx, pricing, &mut val)?;
+                self.attach_recent_daily(&ctx, pricing, &mut val)?;
+            }
+            Ok(val)
+        };
+        let mut out = if subday.is_none()
+            && run_sql
+            && peers.is_none()
+            && let Some(cache) = &self.cache
+        {
+            cache.get_or_load_summary(generation, &sql_filter, load)?
+        } else {
+            Arc::new(load()?)
+        };
+        if want_prev
+            && let Some((prev_query, compare_mode)) = previous_period_query(params, now)
+            && let Ok(prev_filter) = prev_query.filter_at(now)
+            && let Some(pricing) = prices.or_else(|| self.pricing().ok())
+            && let Ok(prev_totals) = self.compute_totals_only(&prev_filter, &ctx, &pricing)
+            && let Some(obj) = Arc::make_mut(&mut out).as_object_mut()
+        {
+            obj.insert("previousTotals".to_owned(), prev_totals);
+            obj.insert("compareMode".to_owned(), json!(compare_mode));
+            if compare_mode == "sameTime" {
+                obj.insert(
+                    "compareUntil".to_owned(),
+                    json!(now.format("%H:%M").to_string()),
+                );
             }
         }
         Ok(out)
     }
 
-    fn compute_totals_only(&self, params: &UsageQuery, now: DateTime<Local>) -> Result<Value> {
-        let filter = params.filter_at(now)?;
-        let selection = params.device_selection();
-        let ui = self.ui_settings();
-        let visibility = self.device_visibility();
-        let allowed_sql_devices = visibility.visible_sql_devices();
-        let sql_filter = build_sql_filter(&filter, &selection, &ui, allowed_sql_devices.as_deref());
-        let peers = if filter.session.is_some() {
-            None
-        } else {
-            selection
-                .peer_arg()
-                .and_then(|arg| self.peer_view(Some(&arg), &visibility))
-                .filter(PeerView::has_selection)
+    fn compute_totals_only(
+        &self,
+        filter: &Filter,
+        ctx: &SummaryContext<'_>,
+        pricing: &PriceSettings,
+    ) -> Result<Value> {
+        let sql_filter = build_sql_filter(filter, ctx.selection, ctx.ui, ctx.allowed_sql_devices);
+        let mut usage = dm_store::Usage {
+            totals: self.reader.usage_totals(&sql_filter, pricing)?,
+            ..Default::default()
         };
-        let pricing = self.pricing()?;
-        let mut usage = if selection.run_sql() {
-            self.reader.usage(&sql_filter, &pricing)?
-        } else {
-            dm_store::Usage::default()
-        };
-        if let Some(peers) = peers.as_ref() {
-            peers.aggregate(&filter, &pricing, &mut usage, None);
+        if let Some(peers) = ctx.peers {
+            peers.aggregate(filter, pricing, &mut usage, None);
         }
         Ok(totals_value(&usage.totals))
-    }
-
-    fn attach_today_insights(&self, ctx: &mut TodayExtras<'_>) -> Result<()> {
-        let pricing = self.pricing()?;
-        self.attach_today_hourly_baseline(ctx, &pricing)?;
-        self.attach_recent_daily(ctx, &pricing)
     }
 
     #[expect(
@@ -455,8 +437,9 @@ impl LocalUsage {
     )]
     fn attach_today_hourly_baseline(
         &self,
-        ctx: &mut TodayExtras<'_>,
+        ctx: &SummaryContext<'_>,
         pricing: &PriceSettings,
+        payload: &mut Value,
     ) -> Result<()> {
         let today = ctx.now.date_naive();
         if let Some(yesterday) = today.checked_sub_days(Days::new(1))
@@ -530,11 +513,11 @@ impl LocalUsage {
                 })
             };
             let baseline = if let Some(cache) = &self.cache {
-                cache.get_or_load_baseline(self.pricing.as_deref(), &baseline_key, load_baseline)?
+                cache.get_or_load_baseline(ctx.generation, &baseline_key, load_baseline)?
             } else {
                 load_baseline()?
             };
-            if let Some(trend) = ctx.payload.get_mut("trend").and_then(Value::as_object_mut) {
+            if let Some(trend) = payload.get_mut("trend").and_then(Value::as_object_mut) {
                 trend.insert("hourAverage".to_owned(), json!(baseline.hour_avg_tokens));
                 trend.insert("hourAverageCost".to_owned(), json!(baseline.hour_avg_cost));
                 trend.insert("hourBaselineDays".to_owned(), json!(baseline.baseline_days));
@@ -545,8 +528,9 @@ impl LocalUsage {
 
     fn attach_recent_daily(
         &self,
-        ctx: &mut TodayExtras<'_>,
+        ctx: &SummaryContext<'_>,
         pricing: &PriceSettings,
+        payload: &mut Value,
     ) -> Result<()> {
         let today = ctx.now.date_naive();
         if let Some(week_start) = today.checked_sub_days(Days::new(6)) {
@@ -557,10 +541,9 @@ impl LocalUsage {
             week_filter.to = None;
             let week_sql_filter =
                 build_sql_filter(&week_filter, ctx.selection, ctx.ui, ctx.allowed_sql_devices);
-            let mut week_usage = if ctx.selection.run_sql() {
-                self.reader.usage(&week_sql_filter, pricing)?
-            } else {
-                dm_store::Usage::default()
+            let mut week_usage = dm_store::Usage {
+                daily: self.reader.daily_totals(&week_sql_filter, pricing)?,
+                ..Default::default()
             };
             if let Some(peers) = ctx.peers {
                 peers.aggregate(&week_filter, pricing, &mut week_usage, None);
@@ -574,8 +557,8 @@ impl LocalUsage {
                     Some(ranked("date", &day_key, totals))
                 })
                 .collect();
-            if let Some(obj) = ctx.payload.as_object_mut() {
-                obj.insert("recentDaily".to_owned(), json!(recent_daily));
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("recentDaily".to_owned(), Value::Array(recent_daily));
             }
         }
         Ok(())
@@ -585,12 +568,17 @@ impl LocalUsage {
         self.peers.as_deref()
     }
 
-    fn peer_view(&self, device: Option<&str>, visibility: &DeviceVisibility) -> Option<PeerView> {
+    fn peer_view(
+        &self,
+        device: Option<&str>,
+        visibility: &DeviceVisibility,
+        ui: &UiSettings,
+    ) -> Option<PeerView> {
         Some(PeerView::load(
             self.peer_cache()?,
             self.data_dir.as_deref()?,
             device,
-            self.ui_settings().hidden_tools,
+            ui.hidden_tools.clone(),
             visibility,
         ))
     }
@@ -628,8 +616,8 @@ impl LocalUsage {
             "available": true,
             "coveredSources": [],
         })];
-        let visibility = self.device_visibility();
-        if let Some(peer_view) = self.peer_view(None, &visibility) {
+        let (ui, visibility) = self.query_settings();
+        if let Some(peer_view) = self.peer_view(None, &visibility, &ui) {
             devices.extend(peer_view.devices());
         }
         let mut seen_wsl = BTreeSet::new();
@@ -660,11 +648,11 @@ impl LocalUsage {
 
     pub(super) fn meta_details(&self) -> Result<(f64, BTreeMap<Tool, u64>, Vec<String>)> {
         let pricing = self.pricing()?;
+        let (ui, visibility) = self.query_settings();
         let sessions = self
             .reader
-            .session_counts_excluding(&self.device_visibility().excluded_distros())
+            .session_counts_excluding(&visibility.excluded_distros())
             .unwrap_or_default();
-        let ui = self.ui_settings();
         Ok((pricing.effective_fx_rate(), sessions, ui.hidden_tools))
     }
 
@@ -733,11 +721,17 @@ impl LocalUsage {
         Ok(serde_json::to_value(preview)?)
     }
 
-    fn ui_settings(&self) -> UiSettings {
-        self.data_dir
-            .as_deref()
-            .and_then(|dir| UiSettings::load_from_dir(dir).ok())
-            .unwrap_or_default()
+    fn query_settings(&self) -> (UiSettings, DeviceVisibility) {
+        let Some(dir) = self.data_dir.as_deref() else {
+            return (UiSettings::default(), DeviceVisibility::default());
+        };
+        let app = AppSettings::load_from_dir(dir).unwrap_or_default();
+        let visibility = self.visibility_for(&app);
+        let ui = UiSettings {
+            hidden_tools: app.hidden_tools,
+            workspace_aliases: app.workspace_aliases,
+        };
+        (ui, visibility)
     }
 
     pub(super) fn reader(&self) -> &Reader {
@@ -802,8 +796,6 @@ impl LocalUsage {
     }
 
     pub(super) fn sessions(&self, params: &SessionQuery) -> Result<Value> {
-        let pricing = self.pricing()?;
-        let ui = self.ui_settings();
         let mut tools = Vec::new();
         if let Some(raw_tool) = params.tool.as_deref().map(str::trim) {
             if !raw_tool.is_empty() && raw_tool != "all" {
@@ -821,7 +813,9 @@ impl LocalUsage {
         }
         let limit = usize::try_from(params.limit.unwrap_or(50)).unwrap_or(50);
         let offset = usize::try_from(params.offset.unwrap_or(0)).unwrap_or(0);
-        let excluded_distros = self.device_visibility().excluded_distros();
+        let pricing = self.pricing()?;
+        let (ui, visibility) = self.query_settings();
+        let excluded_distros = visibility.excluded_distros();
         let filter = SessionListFilter {
             excluded_distros: &excluded_distros,
             tool: None,
@@ -840,40 +834,35 @@ impl LocalUsage {
             .into_iter()
             .map(|item| session_item_to_json(&item, &ui))
             .collect();
-        Ok(json!({
-            "items": items,
+        let mut result = json!({
             "total": page.total,
             "toolCounts": page.tool_counts,
             "limit": limit.clamp(1, 2000),
             "offset": offset,
-        }))
+        });
+        result["items"] = Value::Array(items);
+        Ok(result)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn compute_summary(
         &self,
-        filter: &Filter,
-        sql_filter: &Filter,
+        ctx: &SummaryContext<'_>,
         subday: Option<SubdayWindow>,
         include_hourly: bool,
-        now: DateTime<Local>,
-        peers: Option<&PeerView>,
-        run_sql: bool,
+        pricing: &PriceSettings,
     ) -> Result<Value> {
-        let pricing = self.pricing()?;
-        let ui = self.ui_settings();
-        let mut result = if run_sql {
-            self.reader.usage(sql_filter, &pricing)?
-        } else {
-            dm_store::Usage::default()
-        };
-        let mut points = if run_sql && subday.is_some() {
-            self.reader.timed_points(sql_filter, &pricing)?
+        let filter = ctx.filter;
+        let sql_filter = ctx.sql_filter;
+        let peers = ctx.peers;
+        let run_sql = ctx.selection.run_sql();
+        let mut result = self.reader.usage(sql_filter, pricing)?;
+        let mut points = if subday.is_some() {
+            self.reader.timed_points(sql_filter, pricing)?
         } else {
             Vec::new()
         };
         let coverage = if let Some(peers) = peers {
-            peers.aggregate(filter, &pricing, &mut result, subday.map(|_| &mut points))
+            peers.aggregate(filter, pricing, &mut result, subday.map(|_| &mut points))
         } else {
             PeerCoverage::complete(self.peer_cache().map_or(0, PeerCache::generation))
         };
@@ -888,7 +877,7 @@ impl LocalUsage {
             Vec::new()
         };
 
-        let mut payload = summary_payload(&dates, &result, &pricing, &ui, event_rows);
+        let mut payload = summary_payload(&dates, &result, pricing, ctx.ui, event_rows);
         let mut session_counts = if run_sql {
             self.reader
                 .session_counts_for_filter(sql_filter)
@@ -920,32 +909,27 @@ impl LocalUsage {
                 coverage.status,
                 "partial_requests" | "aggregate_only"
             ));
-            payload["trend"] = build_subday_trend(&points, window, &pricing);
+            payload["trend"] = build_subday_trend(&points, window, pricing);
             if include_hourly {
-                let tool_points: Vec<(i64, Tool, i64, f64)> = points
-                    .iter()
-                    .map(|p| (p.time, p.tool, p.tokens, p.cost_cny))
-                    .collect();
                 payload["hourlyByTool"] =
-                    build_hourly_tool_series(&tool_points, now, filter.from.is_some());
+                    build_hourly_tool_series(&points, ctx.now, filter.from.is_some());
             }
         } else {
             let slice_start = dates.len().saturating_sub(90);
-            let recent_dates: Vec<String> = dates[slice_start..].to_vec();
+            let recent_dates = &dates[slice_start..];
             let recent_labels: Vec<String> = recent_dates
                 .iter()
                 .map(|d| d.get(5..).unwrap_or(d).to_owned())
                 .collect();
-            let by_tool = build_daily_tool_series(&recent_dates, &result);
-            let by_model = build_daily_model_series(&recent_dates, &result, &pricing);
-            payload["trend"] = json!({
+            let mut trend = json!({
                 "granularity": "1d",
                 "bucketMs": 86_400_000_i64,
                 "labels": recent_labels,
                 "rawDates": recent_dates,
-                "byTool": by_tool["series"],
-                "byModel": by_model["series"],
             });
+            trend["byTool"] = recent_series(&payload["dailyByTool"]["series"], slice_start);
+            trend["byModel"] = recent_series(&payload["dailyByModel"]["series"], slice_start);
+            payload["trend"] = trend;
         }
         Ok(payload)
     }
@@ -958,8 +942,7 @@ impl LocalUsage {
     pub fn records(&self, params: &UsageQuery) -> Result<Value> {
         let filter = params.filter_at(Local::now())?;
         let selection = params.device_selection();
-        let ui = self.ui_settings();
-        let visibility = self.device_visibility();
+        let (ui, visibility) = self.query_settings();
         let allowed_sql_devices = visibility.visible_sql_devices();
         let sql_filter = build_sql_filter(&filter, &selection, &ui, allowed_sql_devices.as_deref());
         let limit = params.limit.unwrap_or(50).clamp(1, 500);
@@ -967,7 +950,7 @@ impl LocalUsage {
 
         let peer_rows = selection
             .peer_arg()
-            .and_then(|arg| self.peer_view(Some(&arg), &visibility))
+            .and_then(|arg| self.peer_view(Some(&arg), &visibility, &ui))
             .filter(PeerView::has_selection)
             .map(|view| view.detail_records(&filter, &pricing))
             .unwrap_or_default();
@@ -1073,14 +1056,15 @@ impl LocalUsage {
     }
 }
 
-struct TodayExtras<'a> {
-    payload: &'a mut Value,
+struct SummaryContext<'a> {
     filter: &'a Filter,
+    sql_filter: &'a Filter,
     selection: &'a DeviceSelection,
     ui: &'a UiSettings,
     allowed_sql_devices: Option<&'a [String]>,
     peers: Option<&'a PeerView>,
     now: DateTime<Local>,
+    generation: u64,
 }
 
 fn previous_period_query(
@@ -1243,16 +1227,16 @@ fn summary_payload(
         .into_iter()
         .map(|(name, count)| json!({ "name": name, "count": count }))
         .collect();
-    json!({
-        "totals": totals_value(&result.totals),
-        "daily": daily,
-        "tools": tools,
-        "models": models,
-        "workspaces": workspaces,
-        "dailyByTool": build_daily_tool_series(dates, result),
-        "dailyByModel": build_daily_model_series(dates, result, pricing),
-        "toolEvents": { "total": event_total, "byName": event_by_name },
-    })
+    let mut payload = json!({ "toolEvents": { "total": event_total } });
+    payload["totals"] = totals_value(&result.totals);
+    payload["daily"] = Value::Array(daily);
+    payload["tools"] = Value::Array(tools);
+    payload["models"] = Value::Array(models);
+    payload["workspaces"] = Value::Array(workspaces);
+    payload["dailyByTool"] = build_daily_tool_series(dates, result);
+    payload["dailyByModel"] = build_daily_model_series(dates, result, pricing);
+    payload["toolEvents"]["byName"] = Value::Array(event_by_name);
+    payload
 }
 
 fn totals_value(totals: &Totals) -> Value {
@@ -1290,6 +1274,29 @@ fn extract_scope_device(scope: &str) -> (bool, String, String) {
     (true, "local".to_owned(), "本机".to_owned())
 }
 
+fn recent_series(series: &Value, start: usize) -> Value {
+    if start == 0 {
+        return series.clone();
+    }
+    let rows = series.as_array().expect("daily series is an array");
+    Value::Array(
+        rows.iter()
+            .map(|row| {
+                let tail = |key: &str| {
+                    let values = row[key].as_array().expect("daily values are an array");
+                    &values[start..]
+                };
+                json!({
+                    "key": row["key"],
+                    "label": row["label"],
+                    "values": tail("values"),
+                    "valuesCost": tail("valuesCost"),
+                })
+            })
+            .collect(),
+    )
+}
+
 fn build_daily_tool_series(dates: &[String], usage: &dm_store::Usage) -> Value {
     let mut active_tools: Vec<Tool> = usage.tools.keys().copied().collect();
     active_tools.sort_by(|left, right| {
@@ -1319,7 +1326,9 @@ fn build_daily_tool_series(dates: &[String], usage: &dm_store::Usage) -> Value {
             })
         })
         .collect();
-    json!({ "dates": dates, "series": series })
+    let mut result = json!({ "dates": dates });
+    result["series"] = Value::Array(series);
+    result
 }
 
 fn build_daily_model_series(
@@ -1361,7 +1370,9 @@ fn build_daily_model_series(
             })
         })
         .collect();
-    json!({ "dates": dates, "series": series })
+    let mut result = json!({ "dates": dates });
+    result["series"] = Value::Array(series);
+    result
 }
 
 #[derive(Clone, Copy)]
@@ -1509,6 +1520,8 @@ fn subday_bucket_labels(bucket_starts: &[i64], fallback_start: i64) -> Vec<Strin
         .collect()
 }
 
+type ModelTrend<'a> = (&'a str, Vec<i64>, Vec<f64>, i64);
+
 fn build_subday_trend(
     points: &[TimedPoint],
     window: SubdayWindow,
@@ -1527,7 +1540,7 @@ fn build_subday_trend(
     let labels = subday_bucket_labels(&bucket_starts, window.start_ms);
 
     let mut tool_buckets: BTreeMap<Tool, (Vec<i64>, Vec<f64>, i64)> = BTreeMap::new();
-    let mut model_buckets: BTreeMap<String, (String, Vec<i64>, Vec<f64>, i64)> = BTreeMap::new();
+    let mut model_buckets: BTreeMap<&str, ModelTrend<'_>> = BTreeMap::new();
 
     for point in points {
         if point.time < window.start_ms {
@@ -1545,14 +1558,9 @@ fn build_subday_trend(
         tool_entry.1[idx] += point.cost_cny;
         tool_entry.2 = tool_entry.2.saturating_add(point.tokens);
 
-        let model_entry = model_buckets.entry(point.model.clone()).or_insert_with(|| {
-            (
-                point.model_display.clone(),
-                vec![0; count],
-                vec![0.0; count],
-                0,
-            )
-        });
+        let model_entry = model_buckets
+            .entry(&point.model)
+            .or_insert_with(|| (&point.model_display, vec![0; count], vec![0.0; count], 0));
         model_entry.1[idx] = model_entry.1[idx].saturating_add(point.tokens);
         model_entry.2[idx] += point.cost_cny;
         model_entry.3 = model_entry.3.saturating_add(point.tokens);
@@ -1578,7 +1586,7 @@ fn build_subday_trend(
     let by_model: Vec<Value> = model_list
         .into_iter()
         .map(|(model, (display, values, values_cost, _))| {
-            let label = pricing.display_alias(&model).unwrap_or(display.as_str());
+            let label = pricing.display_alias(model).unwrap_or(display);
             json!({
                 "key": model,
                 "label": label,
@@ -1593,20 +1601,16 @@ fn build_subday_trend(
         "bucketMs": window.bucket_ms,
         "labels": labels,
         "bucketStarts": bucket_starts,
-        "byTool": by_tool,
-        "byModel": by_model,
     });
+    out["byTool"] = Value::Array(by_tool);
+    out["byModel"] = Value::Array(by_model);
     if let Some(begun) = window.begun_hours {
         out["begunHours"] = json!(begun);
     }
     out
 }
 
-fn build_hourly_tool_series(
-    points: &[(i64, Tool, i64, f64)],
-    now: DateTime<Local>,
-    rolling: bool,
-) -> Value {
+fn build_hourly_tool_series(points: &[TimedPoint], now: DateTime<Local>, rolling: bool) -> Value {
     let current_hour = now.hour() as usize;
     let labels: Vec<String> = if rolling {
         (0..24)
@@ -1618,8 +1622,8 @@ fn build_hourly_tool_series(
             .collect()
     };
     let mut buckets = BTreeMap::<Tool, (Vec<i64>, Vec<f64>)>::new();
-    for &(time, tool, tokens, cost) in points {
-        let Some(dt) = Local.timestamp_millis_opt(time).single() else {
+    for point in points {
+        let Some(dt) = Local.timestamp_millis_opt(point.time).single() else {
             continue;
         };
         let hour = dt.hour() as usize;
@@ -1631,10 +1635,10 @@ fn build_hourly_tool_series(
             continue;
         };
         let entry = buckets
-            .entry(tool)
+            .entry(point.tool)
             .or_insert_with(|| (vec![0; labels.len()], vec![0.0; labels.len()]));
-        entry.0[idx] = entry.0[idx].saturating_add(tokens);
-        entry.1[idx] += cost;
+        entry.0[idx] = entry.0[idx].saturating_add(point.tokens);
+        entry.1[idx] += point.cost_cny;
     }
     let series: Vec<Value> = buckets
         .into_iter()
@@ -1647,7 +1651,9 @@ fn build_hourly_tool_series(
             })
         })
         .collect();
-    json!({ "labels": labels, "series": series })
+    let mut result = json!({ "labels": labels });
+    result["series"] = Value::Array(series);
+    result
 }
 
 fn load_pricing(path: &Path) -> Result<PriceSettings> {
@@ -1916,6 +1922,22 @@ mod tests {
     }
 
     #[test]
+    fn trend_tail_keeps_daily_model_labels_costs_and_zero_days_aligned() {
+        let series = json!([{
+            "key": "model",
+            "label": "Alias",
+            "values": [900, 0, 20],
+            "valuesCost": [90.0, 0.0, 2.0],
+        }]);
+        let tail = recent_series(&series, 1);
+        assert_eq!(tail[0]["key"], "model");
+        assert_eq!(tail[0]["label"], "Alias");
+        assert_eq!(tail[0]["values"], json!([0, 20]));
+        assert_eq!(tail[0]["valuesCost"], json!([0.0, 2.0]));
+        assert_eq!(recent_series(&series, 0), series);
+    }
+
+    #[test]
     fn records_merges_remote_peer_details_with_device_label_and_pagination() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (usage, _worker) = crate::usage::UsageState::initialize(crate::usage::Options {
@@ -2116,13 +2138,22 @@ mod tests {
     }
 
     fn assert_today_ttft(query: &LocalUsage, now: DateTime<Local>, res: &Value) -> Result<()> {
-        let quick = query.compute_totals_only(
-            &UsageQuery {
-                range: Some("today".into()),
-                ..UsageQuery::default()
-            },
+        let params = UsageQuery {
+            range: Some("today".into()),
+            ..UsageQuery::default()
+        };
+        let filter = params.filter_at(now)?;
+        let ctx = SummaryContext {
+            filter: &filter,
+            sql_filter: &filter,
+            selection: &params.device_selection(),
+            ui: &UiSettings::default(),
+            allowed_sql_devices: None,
+            peers: None,
             now,
-        )?;
+            generation: 0,
+        };
+        let quick = query.compute_totals_only(&filter, &ctx, &PriceSettings::default())?;
         for item in [
             &quick,
             &res["totals"],

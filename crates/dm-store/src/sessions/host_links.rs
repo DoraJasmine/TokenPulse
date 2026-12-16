@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::Result;
 use dm_core::{IndexedSession, SessionKey, SessionRelation, Tokens, Tool, Workspace};
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, Transaction, params, params_from_iter};
 
 use super::{SessionListFilter, SessionListItem};
 use crate::desktop_host::{self, HostPreviewTarget, HostSessionLink, is_meaningful_title};
@@ -211,102 +211,64 @@ impl StoredLinkRow {
 }
 
 /// Enrich native local session list items with linked external host titles, workspaces, and parent relations.
-pub(super) fn enrich_native_items(conn: &Connection, items: &mut [SessionListItem]) -> Result<()> {
-    if items.is_empty() || !conn.table_exists(None, "session_links")? {
-        return Ok(());
-    }
-    let mut select = conn.prepare(
-        "SELECT host_session_id, native_scope, parent_host_session_id, title,
-                project_path, origin, model, takeover_linked
-         FROM session_links
-         WHERE tool = ?1 AND acp_session_id = ?2
-         ORDER BY updated_at DESC",
-    )?;
-    let mut parent_stmt = conn
-        .prepare("SELECT acp_session_id FROM session_links WHERE host_session_id = ?1 LIMIT 1")?;
-
-    for item in items {
-        if item.host_only || is_wsl_unc_scope(&item.session.key.scope) {
-            continue;
-        }
-        let rows: Vec<LinkMatch> = select
-            .query_map(params![item.tool.id(), &item.session.key.id], |r| {
-                Ok(LinkMatch {
-                    host_session_id: r.get(0)?,
-                    native_scope: r.get(1)?,
-                    parent_host_session_id: r.get(2)?,
-                    title: r.get(3)?,
-                    project_path: r.get(4)?,
-                    origin: r.get(5)?,
-                    model: r.get(6)?,
-                    takeover_linked: r.get::<_, i64>(7)? != 0,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let matched = rows
-            .iter()
-            .find(|m| m.native_scope.as_deref() == Some(item.session.key.scope.as_slice()))
-            .or_else(|| rows.iter().find(|m| m.native_scope.is_none()));
-        let Some(link) = matched else {
-            continue;
-        };
-        item.host_linked = true;
-        item.host_session_id = Some(link.host_session_id.clone());
-        item.takeover_linked = link.takeover_linked;
-
-        // Effective title priority: meaningful host title -> meaningful native title -> None.
-        if let Some(host_title) = link.title.as_deref().filter(|t| is_meaningful_title(t)) {
-            item.session.title = Some(host_title.to_owned());
-        } else if item
-            .session
-            .title
-            .as_deref()
-            .is_some_and(|t| !is_meaningful_title(t))
-        {
-            item.session.title = None;
-        }
-
-        if item.session.workspace.key == "__unknown__"
-            && let Some(proj) = link
-                .project_path
+pub(super) fn enrich_native_items(
+    conn: &Connection,
+    items: &mut [&mut SessionListItem],
+) -> Result<()> {
+    for batch in items.chunks_mut(super::SESSION_BATCH) {
+        let values = vec!["(?,?,?,?)"; batch.len()].join(",");
+        let mut stmt = conn.prepare_cached(&format!(
+            "WITH page(idx,tool,scope,session_id) AS (VALUES {values})
+             SELECT p.idx,l.host_session_id,
+                    COALESCE((SELECT parent.acp_session_id FROM session_links parent
+                              WHERE parent.host_session_id = l.parent_host_session_id LIMIT 1),
+                             l.parent_host_session_id),
+                    l.title,l.project_path,l.origin,l.model,l.takeover_linked
+             FROM page p CROSS JOIN session_links l
+             ON l.tool = p.tool AND l.acp_session_id = p.session_id
+                 AND (l.native_scope = p.scope OR l.native_scope IS NULL)
+             ORDER BY p.idx, l.native_scope IS NULL, l.updated_at DESC"
+        ))?;
+        let mut rows = stmt.query(params_from_iter(super::session_params(batch)))?;
+        while let Some(row) = rows.next()? {
+            let idx: usize = row.get(0)?;
+            let item = &mut *batch[idx];
+            // Exact native scope wins over a newer unscoped match.
+            if item.host_linked {
+                continue;
+            }
+            item.host_linked = true;
+            item.host_session_id = Some(row.get(1)?);
+            item.takeover_linked = row.get(7)?;
+            let title: Option<String> = row.get(3)?;
+            if let Some(title) = title.filter(|t| is_meaningful_title(t)) {
+                item.session.title = Some(title);
+            } else if item
+                .session
+                .title
                 .as_deref()
-                .filter(|s| !s.trim().is_empty())
-        {
-            item.session.workspace = Workspace::from_path(Some(proj));
-        }
-
-        if item.session.relation.parent_session_id.is_none()
-            && let Some(parent_host_id) = link.parent_host_session_id.as_deref()
-        {
-            let resolved_parent = parent_stmt
-                .query_map([parent_host_id], |r| r.get::<_, String>(0))?
-                .flatten()
-                .next()
-                .unwrap_or_else(|| parent_host_id.to_owned());
-            item.session.relation.parent_session_id = Some(resolved_parent);
-        }
-        if item.session.relation.session_origin.is_none() {
-            item.session
-                .relation
-                .session_origin
-                .clone_from(&link.origin);
-        }
-        if item.primary_model.is_none() {
-            item.primary_model.clone_from(&link.model);
+                .is_some_and(|t| !is_meaningful_title(t))
+            {
+                item.session.title = None;
+            }
+            if item.session.workspace.key == "__unknown__"
+                && let Some(project) = row.get::<_, Option<String>>(4)?
+                && !project.trim().is_empty()
+            {
+                item.session.workspace = Workspace::from_path(Some(&project));
+            }
+            if item.session.relation.parent_session_id.is_none() {
+                item.session.relation.parent_session_id = row.get(2)?;
+            }
+            if item.session.relation.session_origin.is_none() {
+                item.session.relation.session_origin = row.get(5)?;
+            }
+            if item.primary_model.is_none() {
+                item.primary_model = row.get(6)?;
+            }
         }
     }
     Ok(())
-}
-
-struct LinkMatch {
-    host_session_id: String,
-    native_scope: Option<Vec<u8>>,
-    parent_host_session_id: Option<String>,
-    title: Option<String>,
-    project_path: Option<String>,
-    origin: Option<String>,
-    model: Option<String>,
-    takeover_linked: bool,
 }
 
 /// Load unmatched local `host_only` sessions (sessions present in `session_links` with no matching
@@ -316,23 +278,16 @@ pub(super) fn load_host_only_items(
     filter: &SessionListFilter<'_>,
     table: &str,
 ) -> Result<(Vec<SessionListItem>, BTreeMap<String, usize>)> {
-    if !conn.table_exists(None, "session_links")? || filter.archived == Some(true) {
+    if filter.archived == Some(true) {
         return Ok((Vec::new(), BTreeMap::new()));
-    }
-    let mut parent_map: HashMap<String, String> = HashMap::new();
-    {
-        let mut stmt = conn.prepare("SELECT host_session_id, acp_session_id FROM session_links")?;
-        for row in stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .flatten()
-        {
-            parent_map.entry(row.0).or_insert(row.1);
-        }
     }
 
     let sql = format!(
         "SELECT l.host_instance_id, l.host_session_id, l.tool, l.acp_session_id,
-                l.parent_host_session_id, l.title, l.project_path, l.origin, l.model,
+                COALESCE((SELECT parent.acp_session_id FROM session_links parent
+                          WHERE parent.host_session_id = l.parent_host_session_id LIMIT 1),
+                         l.parent_host_session_id),
+                l.title, l.project_path, l.origin, l.model,
                 l.created_at, l.updated_at, l.takeover_linked
          FROM session_links l
          WHERE l.native_scope IS NULL
@@ -342,8 +297,7 @@ pub(super) fn load_host_only_items(
                  AND v.session_id = l.acp_session_id
                  AND instr(replace(lower(CAST(v.scope AS TEXT)), '/', '\\'), '\\\\wsl.localhost\\') != 1
                  AND instr(replace(lower(CAST(v.scope AS TEXT)), '/', '\\'), '\\\\wsl$\\') != 1
-           )
-         ORDER BY COALESCE(l.updated_at, l.created_at, 0) DESC, l.tool, l.acp_session_id"
+           )"
     );
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query([])?;
@@ -357,8 +311,7 @@ pub(super) fn load_host_only_items(
         .map(str::to_lowercase);
 
     while let Some(row) = rows.next()? {
-        if let Some((tool_id, item)) =
-            host_only_row_to_item(row, filter, search_lower.as_deref(), &parent_map)?
+        if let Some((tool_id, item)) = host_only_row_to_item(row, filter, search_lower.as_deref())?
         {
             *tool_counts.entry(tool_id).or_default() += 1;
             if let Some(item) = item {
@@ -373,7 +326,6 @@ fn host_only_row_to_item(
     row: &rusqlite::Row<'_>,
     filter: &SessionListFilter<'_>,
     search_lower: Option<&str>,
-    parent_map: &HashMap<String, String>,
 ) -> rusqlite::Result<Option<(String, Option<SessionListItem>)>> {
     let host_instance_id: String = row.get(0)?;
     let host_session_id: String = row.get(1)?;
@@ -382,7 +334,7 @@ fn host_only_row_to_item(
         return Ok(None);
     };
     let acp_session_id: String = row.get(3)?;
-    let parent_host_id: Option<String> = row.get(4)?;
+    let parent_session_id = row.get(4)?;
     let title: Option<String> = row.get(5)?;
     let project_path: Option<String> = row.get(6)?;
     let origin: Option<String> = row.get(7)?;
@@ -410,23 +362,10 @@ fn host_only_row_to_item(
         }
     }
 
-    let tool_matches = if !filter.tools.is_empty() {
-        filter.tools.contains(&tool)
-    } else if let Some(single) = filter.tool {
-        single == tool
-    } else {
-        true
-    };
-    if !tool_matches {
+    if !filter.includes_tool(&tool_id) {
         return Ok(Some((tool_id, None)));
     }
 
-    let parent_session_id = parent_host_id.as_deref().map(|pid| {
-        parent_map
-            .get(pid)
-            .cloned()
-            .unwrap_or_else(|| pid.to_owned())
-    });
     let scope = format!("desktop-host:{host_instance_id}").into_bytes();
     Ok(Some((
         tool_id,

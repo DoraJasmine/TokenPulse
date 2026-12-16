@@ -732,6 +732,53 @@ async fn device_visibility_hides_offline_wsl_and_directory_peers_atomically() ->
 }
 
 #[tokio::test]
+async fn consumption_reuses_priced_usage_but_sees_new_samples_and_device_filters() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let server = test_server(root.path(), "quota", 1234).await?;
+    let client = http_client()?;
+    let key = "openai:1111222233334444";
+    let now = chrono::Utc::now();
+    let add = |minutes, used_percent, device: &str| {
+        crate::quota::append_sample(
+            server.data_dir(),
+            &crate::quota::estimator::QuotaSample {
+                provider: "openai".into(),
+                account_key: key.into(),
+                window: "session".into(),
+                sampled_at: (now - chrono::Duration::minutes(minutes)).to_rfc3339(),
+                used_percent,
+                resets_at: None,
+                source: "auto".into(),
+                device: Some(device.into()),
+                capture_source: Some("wham".into()),
+                identity_kind: Some("verified-account".into()),
+            },
+        )
+    };
+    add(3, 10.0, "local")?;
+    add(2, 15.0, "local")?;
+    let path = format!("/api/quota/consumption?range=24h&accountKey={key}");
+    for _ in 0..2 {
+        let response = get(&client, &server, &path).await?;
+        let item = &response["items"][0];
+        assert_eq!(item["usageTokens"], 1234);
+        assert_eq!(item["deltaPercent"], 5.0);
+        assert_eq!(item["devices"], json!(["本机"]));
+    }
+    add(1, 25.0, "wsl")?;
+    let response = get(&client, &server, &path).await?;
+    assert_eq!(response["items"][0]["devices"], json!(["本机", "wsl"]));
+    assert_eq!(response["items"][0]["deltaPercent"], 15.0);
+    let local = get(&client, &server, &format!("{path}&device=local")).await?;
+    assert_eq!(local["items"][0]["deltaPercent"], 5.0);
+    let quota = get(&client, &server, "/api/quota").await?;
+    assert!(quota["historicalProviders"].is_array());
+    assert!(quota.get("capacity").is_none());
+    server.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn hidden_quota_samples_stay_hidden_for_peer_ids_and_mixed_selections() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (alice, bob, client, peer_id) = setup_alice_with_wsl_and_bob(root.path()).await?;

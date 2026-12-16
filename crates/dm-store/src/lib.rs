@@ -25,6 +25,7 @@ use serde::{Serialize, Serializer};
 mod delta;
 pub mod desktop_host;
 pub mod quota_db;
+mod quota_usage;
 mod sessions;
 pub use desktop_host::{HostPreviewEntry, HostPreviewPage, HostPreviewTarget, HostSessionLink};
 pub use sessions::{SessionListFilter, SessionListItem, SessionListPage, SessionUsage};
@@ -301,6 +302,20 @@ const TTFT_ROLLUP_V12: &str = concat!(
     ";"
 );
 
+// The existing (time DESC, id DESC) and (tool, time) indexes already cover
+// request pagination. This partial index serves the dashboard's distinct
+// session counts without pulling full request rows for each tool/day.
+const READ_INDEXES_V13: &str = "
+CREATE INDEX idx_usage_day_sessions ON usage_records(
+    tool, day, COALESCE(NULLIF(session_id, ''), NULLIF(session, ''))
+) WHERE COALESCE(NULLIF(session_id, ''), NULLIF(session, '')) IS NOT NULL;
+CREATE INDEX idx_rollups_device ON usage_daily_rollups(device);
+CREATE INDEX idx_session_native_id ON session_index(tool, session_id);
+CREATE INDEX idx_session_updated ON session_index(
+    COALESCE(updated_at,created_at,0) DESC, tool, session_id, scope
+);
+CREATE INDEX idx_session_links_parent ON session_links(host_session_id);";
+
 const MIGRATIONS: &[&str] = &[
     SCHEMA_V1,
     COLLECTOR_CACHE_V2,
@@ -314,6 +329,7 @@ const MIGRATIONS: &[&str] = &[
     sessions::SESSION_IDENTITIES_V10,
     sessions::SESSION_LINKS_V11,
     TTFT_ROLLUP_V12,
+    READ_INDEXES_V13,
 ];
 
 const READER_POOL_CAPACITY: usize = 2;
@@ -332,6 +348,8 @@ pub struct Writer {
 )]
 pub struct Reader {
     path: PathBuf,
+    record_columns: Arc<str>,
+    has_time_index: bool,
     has_credits: bool,
     has_device: bool,
     has_rollups: bool,
@@ -414,17 +432,7 @@ impl Writer {
         FileExt::try_lock_exclusive(&lock).context("usage directory is already in use")?;
         let ledger_path = directory.join(LEDGER_FILENAME);
         let is_new = !ledger_path.exists();
-        let reader = Reader {
-            path: ledger_path,
-            has_credits: true,
-            has_device: true,
-            has_rollups: true,
-            has_rollup_speed: true,
-            has_rollup_ttft: true,
-            has_timing: true,
-            pool: Arc::new(Mutex::new(Vec::new())),
-        };
-        let mut connection = Connection::open(&reader.path)?;
+        let mut connection = Connection::open(&ledger_path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         let (application, version) = ledger_identity(&connection)?;
         if application != APPLICATION_ID {
@@ -465,6 +473,7 @@ impl Writer {
             transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
             transaction.commit()?;
         }
+        let reader = Reader::from_schema(ledger_path, &connection, false)?;
         Ok((
             Self {
                 connection,
@@ -800,17 +809,8 @@ impl Reader {
     ///
     /// Returns an error if the ledger is inaccessible or its application or schema is unsupported.
     pub fn open(directory: &Path) -> Result<Self> {
-        let mut reader = Self {
-            path: directory.join(LEDGER_FILENAME),
-            has_credits: false,
-            has_device: false,
-            has_rollups: false,
-            has_rollup_speed: false,
-            has_rollup_ttft: false,
-            has_timing: false,
-            pool: Arc::new(Mutex::new(Vec::new())),
-        };
-        let connection = reader.connection()?;
+        let path = directory.join(LEDGER_FILENAME);
+        let connection = open_reader(&path)?;
         let (application, version) = ledger_identity(&connection)?;
         ensure!(
             application == APPLICATION_ID,
@@ -822,20 +822,7 @@ impl Reader {
             (1..=MIGRATIONS.len()).contains(&applied),
             "unsupported rewrite database schema"
         );
-        reader.has_credits = has_credits(&connection)?;
-        reader.has_device = has_device(&connection)?;
-        reader.has_rollups = connection.table_exists(None, "usage_daily_rollups")?;
-        reader.has_rollup_speed = reader.has_rollups && has_rollup_speed(&connection)?;
-        reader.has_rollup_ttft = reader.has_rollups
-            && connection.query_row(
-                "SELECT COUNT(*) = 3 FROM pragma_table_info('usage_daily_rollups')
-                 WHERE name IN ('ttft_sum_ms', 'ttft_count', 'ttft_approx_count')",
-                [],
-                |row| row.get(0),
-            )?;
-        reader.has_timing = has_timing(&connection)?;
-        drop(connection);
-        Ok(reader)
+        Self::with_connection(path, connection, false)
     }
 
     /// Validate a legacy database without creating a writer or running migrations.
@@ -844,23 +831,51 @@ impl Reader {
     ///
     /// Returns an error if the file or expected usage table is unavailable.
     pub fn legacy(path: PathBuf) -> Result<Self> {
-        let mut reader = Self {
-            path,
-            has_credits: false,
-            has_device: false,
-            has_rollups: false,
-            has_rollup_speed: false,
-            has_rollup_ttft: false,
-            has_timing: false,
-            pool: Arc::new(Mutex::new(Vec::new())),
-        };
-        let connection = reader.connection()?;
+        let connection = open_reader(&path)?;
         connection.prepare("SELECT tool, time, day, i, o, cr, cc FROM usage_records LIMIT 0")?;
-        reader.has_credits = has_credits(&connection)?;
-        reader.has_device = has_device(&connection)?;
-        reader.has_timing = has_timing(&connection)?;
-        drop(connection);
+        Self::with_connection(path, connection, true)
+    }
+
+    fn with_connection(path: PathBuf, connection: Connection, legacy: bool) -> Result<Self> {
+        let reader = Self::from_schema(path, &connection, legacy)?;
+        reader
+            .pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(connection);
         Ok(reader)
+    }
+
+    fn from_schema(path: PathBuf, connection: &Connection, legacy: bool) -> Result<Self> {
+        let names: HashSet<String> = connection
+            .prepare("SELECT name FROM pragma_table_info('usage_records')")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let has_rollups = !legacy && connection.table_exists(None, "usage_daily_rollups")?;
+        Ok(Self {
+            path,
+            record_columns: columns(&names).into(),
+            has_time_index: !legacy
+                && connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_index_list('usage_records')
+                     WHERE name = 'idx_usage_time_id')",
+                    [],
+                    |row| row.get(0),
+                )?,
+            has_credits: names.contains("credits"),
+            has_device: names.contains("device"),
+            has_rollups,
+            has_rollup_speed: has_rollups && has_rollup_speed(connection)?,
+            has_rollup_ttft: has_rollups
+                && connection.query_row(
+                    "SELECT COUNT(*) = 3 FROM pragma_table_info('usage_daily_rollups')
+                     WHERE name IN ('ttft_sum_ms', 'ttft_count', 'ttft_approx_count')",
+                    [],
+                    |row| row.get(0),
+                )?,
+            has_timing: names.contains("duration_ms"),
+            pool: Arc::new(Mutex::new(Vec::new())),
+        })
     }
 
     pub(crate) fn connection(&self) -> Result<PooledConnection> {
@@ -872,11 +887,9 @@ impl Reader {
                 });
             }
         }
-        let connection = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        configure_reader(&connection)?;
         Ok(PooledConnection {
             pool: Arc::clone(&self.pool),
-            connection: Some(connection),
+            connection: Some(open_reader(&self.path)?),
         })
     }
 
@@ -886,17 +899,51 @@ impl Reader {
     ///
     /// Returns an error if the read-only SQL query fails.
     pub fn usage(&self, filter: &Filter, settings: &PriceSettings) -> Result<Usage> {
+        let mut usage = Usage::default();
+        self.read_usage(filter, settings, UsageTarget::Full(&mut usage))?;
+        Ok(usage)
+    }
+
+    /// Price just the aggregate, without building breakdowns for a comparison period.
+    ///
+    /// # Errors
+    /// Returns an error if the read-only SQL query fails.
+    pub fn usage_totals(&self, filter: &Filter, settings: &PriceSettings) -> Result<Totals> {
+        let mut totals = Totals::default();
+        self.read_usage(filter, settings, UsageTarget::Totals(&mut totals))?;
+        Ok(totals)
+    }
+
+    /// Price just the daily breakdown for a calendar series.
+    ///
+    /// # Errors
+    /// Returns an error if the read-only SQL query fails.
+    pub fn daily_totals(
+        &self,
+        filter: &Filter,
+        settings: &PriceSettings,
+    ) -> Result<BTreeMap<String, Totals>> {
+        let mut daily = BTreeMap::new();
+        self.read_usage(filter, settings, UsageTarget::Daily(&mut daily))?;
+        Ok(daily)
+    }
+
+    fn read_usage(
+        &self,
+        filter: &Filter,
+        settings: &PriceSettings,
+        mut target: UsageTarget<'_>,
+    ) -> Result<()> {
         if filter.empty {
-            return Ok(Usage::default());
+            return Ok(());
         }
         let mut connection = self.connection()?;
         let snapshot = connection.transaction()?;
-        let mut usage = Usage::default();
         let mut pricer = Pricer::new(settings);
         if self.has_rollups && filter.session.is_none() && filter.session_scope.is_none() {
-            self.usage_from_rollups(&snapshot, filter, &mut pricer, &mut usage)?;
+            self.usage_from_rollups(&snapshot, filter, &mut pricer, &mut target)?;
         } else {
-            self.usage_from_records(&snapshot, filter, None, &mut pricer, &mut usage)?;
+            self.usage_from_records(&snapshot, filter, None, &mut pricer, &mut target)?;
         }
         let includes_local_legacy =
             filter.local_device.is_empty() || filter.local_device.iter().any(|d| d == "local");
@@ -918,10 +965,10 @@ impl Reader {
             while let Some(row) = rows.next()? {
                 let mut record = record(row)?;
                 record.metadata.credits = row.get(18)?;
-                usage.add_record(&record, &pricer.quote(&record), false);
+                target.add(&record, &pricer.quote(&record), false, None, None);
             }
         }
-        Ok(usage)
+        Ok(())
     }
 
     fn usage_from_rollups(
@@ -929,7 +976,7 @@ impl Reader {
         snapshot: &Transaction<'_>,
         filter: &Filter,
         pricer: &mut Pricer<'_>,
-        usage: &mut Usage,
+        target: &mut UsageTarget<'_>,
     ) -> Result<()> {
         let (day_clause, day_values) = filter.sql_without_time("model_resolved");
         let speed_cols = if self.has_rollup_speed {
@@ -996,11 +1043,11 @@ impl Reader {
             ))?;
             let mut rows = select.query(params_from_iter(values))?;
             while let Some(row) = rows.next()? {
-                add_usage_row(row, pricer, usage)?;
+                target.add_row(row, pricer)?;
             }
         }
         if !partial_days.is_empty() {
-            self.usage_from_records(snapshot, filter, Some(&partial_days), pricer, usage)?;
+            self.usage_from_records(snapshot, filter, Some(&partial_days), pricer, target)?;
         }
         Ok(())
     }
@@ -1011,7 +1058,7 @@ impl Reader {
         filter: &Filter,
         only_days: Option<&[String]>,
         pricer: &mut Pricer<'_>,
-        usage: &mut Usage,
+        target: &mut UsageTarget<'_>,
     ) -> Result<()> {
         let (mut clause, mut values) = filter.sql("model_resolved");
         if let Some(days) = only_days {
@@ -1060,7 +1107,7 @@ impl Reader {
         ))?;
         let mut rows = select.query(params_from_iter(values))?;
         while let Some(row) = rows.next()? {
-            add_usage_row(row, pricer, usage)?;
+            target.add_row(row, pricer)?;
         }
         Ok(())
     }
@@ -1078,9 +1125,10 @@ impl Reader {
         }
         let connection = self.connection()?;
         let (clause, values) = filter.sql("model_resolved");
-        let mut stmt = connection.prepare(&format!(
+        let mut stmt = connection.prepare_cached(&format!(
             "SELECT tool, COUNT(DISTINCT COALESCE(NULLIF(session_id, ''), NULLIF(session, '')))
              FROM usage_records {clause}
+               AND COALESCE(NULLIF(session_id, ''), NULLIF(session, '')) IS NOT NULL
              GROUP BY tool"
         ))?;
         let mut rows = stmt.query(params_from_iter(values))?;
@@ -1153,13 +1201,15 @@ impl Reader {
         filter: &Filter,
         settings: &PriceSettings,
     ) -> Result<Vec<TimedPoint>> {
-        let mut connection = self.connection()?;
-        let snapshot = connection.transaction()?;
+        if filter.empty {
+            return Ok(Vec::new());
+        }
+        let connection = self.connection()?;
         let (clause, values) = filter.sql("model_resolved");
         let credits = if self.has_credits { "credits" } else { "0.0" };
-        let mut select = snapshot.prepare(&format!(
-            "SELECT tool, time, day, model, model_display, model_resolved, workspace_key,
-                    workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, {credits}
+        let mut select = connection.prepare_cached(&format!(
+            "SELECT tool, time, '', model, model_display, model_resolved, '',
+                    '', NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, {credits}
              FROM usage_records {clause}"
         ))?;
         let mut rows = select.query(params_from_iter(values))?;
@@ -1196,13 +1246,14 @@ impl Reader {
         if filter.empty {
             return Ok(());
         }
-        let mut connection = self.connection()?;
-        let snapshot = connection.transaction()?;
+        let connection = self.connection()?;
         let (clause, values) = filter.sql("model_resolved");
         let credits = if self.has_credits { "credits" } else { "0.0" };
-        let mut select = snapshot.prepare(&format!(
-            "SELECT tool, time, day, model, model_display, model_resolved, workspace_key,
-                    workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, {credits}
+        // Pricing only needs the resolved model, timing and token fields. Borrow
+        // the day directly from SQLite rather than allocating it per request.
+        let mut select = connection.prepare_cached(&format!(
+            "SELECT tool, time, '', '', '', COALESCE(model_resolved, model, 'unknown'), '',
+                    '', NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, {credits}, day
              FROM usage_records {clause}"
         ))?;
         let mut rows = select.query(params_from_iter(values))?;
@@ -1211,7 +1262,12 @@ impl Reader {
             let mut rec = record(row)?;
             rec.metadata.credits = row.get(18)?;
             let quote = pricer.quote(&rec);
-            visit(rec.time, &rec.day, rec.tokens.total(), quote.cost_cny);
+            visit(
+                rec.time,
+                row.get_ref(19)?.as_str()?,
+                rec.tokens.total(),
+                quote.cost_cny,
+            );
         }
         Ok(())
     }
@@ -1264,14 +1320,8 @@ impl Reader {
         let mut connection = self.connection()?;
         let snapshot = connection.transaction()?;
         let (mut clause, mut values) = filter.sql("model_resolved");
-        let total = match known_total {
-            Some(total) => total,
-            None => snapshot.query_row(
-                &format!("SELECT COUNT(*) FROM usage_records {clause}"),
-                params_from_iter(&values),
-                |row| row.get(0),
-            )?,
-        };
+        let count_clause_len = clause.len();
+        let count_params_len = values.len();
         let offset = match position {
             RecordPage::Offset(offset) => Some(offset),
             RecordPage::After(cursor) => {
@@ -1287,12 +1337,19 @@ impl Reader {
         } else {
             ""
         };
-        let mut select = snapshot.prepare(&format!(
-            "SELECT {}, id FROM usage_records {clause}
+        // For an unrestricted feed the supported-tool IN list can otherwise
+        // induce a scan and sort of every tool's history before LIMIT.
+        let source = if self.has_time_index && filter.is_global_feed() {
+            "usage_records INDEXED BY idx_usage_time_id"
+        } else {
+            "usage_records"
+        };
+        let mut select = snapshot.prepare_cached(&format!(
+            "SELECT {}, id FROM {source} {clause}
              ORDER BY time DESC, id DESC LIMIT ?{offset_clause}",
-            columns(&snapshot)?
+            self.record_columns
         ))?;
-        let mut query = select.query(params_from_iter(values))?;
+        let mut query = select.query(params_from_iter(&values))?;
         let mut rows = Vec::new();
         let mut pricer = Pricer::new(settings);
         let mut last_cursor = None;
@@ -1315,9 +1372,23 @@ impl Reader {
                 record,
             });
         }
-        let next_cursor = match last_cursor {
-            Some(cursor) if query.next()?.is_some() => Some(cursor),
-            _ => None,
+        let has_more = rows.len() == limit as usize && query.next()?.is_some();
+        let next_cursor = last_cursor.filter(|_| has_more);
+        let total = if let Some(total) = known_total {
+            total
+        } else if let Some(start) = offset
+            && !has_more
+            && (start == 0 || !rows.is_empty())
+        {
+            u64::from(start) + rows.len() as u64
+        } else {
+            clause.truncate(count_clause_len);
+            snapshot
+                .prepare_cached(&format!("SELECT COUNT(*) FROM usage_records {clause}"))?
+                .query_row(
+                    params_from_iter(values.iter().take(count_params_len)),
+                    |row| row.get(0),
+                )?
         };
         Ok(Page {
             rows,
@@ -1449,13 +1520,13 @@ impl Reader {
     pub fn recorded_devices(&self) -> Result<Vec<String>> {
         let connection = self.connection()?;
         let sql = if self.has_rollups {
-            "SELECT DISTINCT COALESCE(device, 'local') FROM usage_daily_rollups ORDER BY 1"
+            "SELECT DISTINCT device FROM usage_daily_rollups ORDER BY 1"
         } else if connection.table_exists(None, "usage_records")? {
             "SELECT DISTINCT COALESCE(device, 'local') FROM usage_records ORDER BY 1"
         } else {
             return Ok(vec!["local".to_owned()]);
         };
-        let Ok(mut stmt) = connection.prepare(sql) else {
+        let Ok(mut stmt) = connection.prepare_cached(sql) else {
             return Ok(vec!["local".to_owned()]);
         };
         let rows = stmt
@@ -1471,20 +1542,10 @@ fn ledger_identity(connection: &Connection) -> rusqlite::Result<(i32, i32)> {
     Ok((application, version))
 }
 
-fn has_credits(connection: &Connection) -> rusqlite::Result<bool> {
-    connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_records') WHERE name = 'credits')",
-        [],
-        |row| row.get(0),
-    )
-}
-
-fn has_device(connection: &Connection) -> rusqlite::Result<bool> {
-    connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_records') WHERE name = 'device')",
-        [],
-        |row| row.get(0),
-    )
+fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    configure_reader(&connection)?;
+    Ok(connection)
 }
 
 fn has_rollup_speed(connection: &Connection) -> rusqlite::Result<bool> {
@@ -1495,45 +1556,55 @@ fn has_rollup_speed(connection: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
-fn has_timing(connection: &Connection) -> rusqlite::Result<bool> {
-    connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_records') WHERE name = 'duration_ms')",
-        [],
-        |row| row.get(0),
-    )
+enum UsageTarget<'a> {
+    Full(&'a mut Usage),
+    Totals(&'a mut Totals),
+    Daily(&'a mut BTreeMap<String, Totals>),
 }
 
-fn add_usage_row(
-    row: &Row<'_>,
-    pricer: &mut Pricer<'_>,
-    usage: &mut Usage,
-) -> rusqlite::Result<()> {
-    let mut record = record(row)?;
-    record.metadata.credits = row.get(18)?;
-    record.metadata.device = row.get(19)?;
-    let speed = (row.get(20)?, row.get(21)?);
-    let ttft = (row.get(22)?, row.get(23)?, row.get(24)?);
-    usage.add_record_with_metrics(
-        &record,
-        &pricer.quote(&record),
-        true,
-        Some(speed),
-        Some(ttft),
-    );
-    Ok(())
-}
-
-fn columns(connection: &Connection) -> Result<String> {
-    let names: Vec<String> = connection
-        .prepare("SELECT name FROM pragma_table_info('usage_records')")?
-        .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let optional = |name: &'static str, fallback: &'static str| {
-        if names.iter().any(|column| column == name) {
-            name
-        } else {
-            fallback
+impl UsageTarget<'_> {
+    fn add_row(&mut self, row: &Row<'_>, pricer: &mut Pricer<'_>) -> rusqlite::Result<()> {
+        let mut record = record(row)?;
+        record.metadata.credits = row.get(18)?;
+        if matches!(self, Self::Full(_)) {
+            record.metadata.device = row.get(19)?;
         }
+        let speed = (row.get(20)?, row.get(21)?);
+        let ttft = (row.get(22)?, row.get(23)?, row.get(24)?);
+        self.add(
+            &record,
+            &pricer.quote(&record),
+            true,
+            Some(speed),
+            Some(ttft),
+        );
+        Ok(())
+    }
+
+    fn add(
+        &mut self,
+        record: &Record,
+        quote: &Quote,
+        include_workspace: bool,
+        speed: Option<(i64, i64)>,
+        ttft: Option<(i64, i64, i64)>,
+    ) {
+        match self {
+            Self::Full(usage) => {
+                usage.add_record_with_metrics(record, quote, include_workspace, speed, ttft);
+            }
+            Self::Totals(totals) => totals.add(record, quote, speed, ttft),
+            Self::Daily(daily) => daily
+                .entry(record.day.clone())
+                .or_default()
+                .add(record, quote, speed, ttft),
+        }
+    }
+}
+
+fn columns(names: &HashSet<String>) -> String {
+    let optional = |name: &'static str, fallback: &'static str| {
+        if names.contains(name) { name } else { fallback }
     };
     let mut projection = format!(
         "tool, time, day, model, model_display, model_resolved, workspace_key, workspace_name,
@@ -1556,9 +1627,9 @@ fn columns(connection: &Connection) -> Result<String> {
     }
     // The old flag also cached pricing estimates; only opaque Cursor totals
     // carry a source estimate that must survive a price change.
-    projection.push_str(if names.iter().any(|column| column == "ttft_approx") {
+    projection.push_str(if names.contains("ttft_approx") {
         ", cost_estimated"
-    } else if names.iter().any(|column| column == "cost_estimated") {
+    } else if names.contains("cost_estimated") {
         ", CASE WHEN tool = 'cursor' AND req = 0 THEN cost_estimated ELSE 0 END"
     } else {
         ", 0"
@@ -1567,7 +1638,7 @@ fn columns(connection: &Connection) -> Result<String> {
     projection.push_str(optional("extra", "NULL"));
     projection.push_str(", ");
     projection.push_str(optional("reasoning_effort", "NULL"));
-    Ok(projection)
+    projection
 }
 
 fn read_metadata(row: &Row<'_>) -> rusqlite::Result<RecordMetadata> {
@@ -1647,6 +1718,20 @@ pub struct Filter {
 }
 
 impl Filter {
+    fn is_global_feed(&self) -> bool {
+        !self.empty
+            && self.tool.is_empty()
+            && self.workspace.is_empty()
+            && self.model.is_empty()
+            && self.resolved.is_empty()
+            && self.local_device.is_empty()
+            && self.excluded_device_tools.is_empty()
+            && self.session.is_none()
+            && self.session_scope.is_none()
+            && self.start.is_none()
+            && self.end.is_none()
+    }
+
     fn sql_without_time(&self, resolved_column: &str) -> (String, Vec<Value>) {
         let (mut clause, mut values) = self.sql_common(resolved_column);
         if !self.local_device.is_empty() {

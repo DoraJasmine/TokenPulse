@@ -534,7 +534,7 @@ impl Collector {
         ))?)
     }
 
-    fn scan_discovered_delta(&mut self, files: DiscoveredFiles) -> Result<Option<SourceDelta>> {
+    fn scan_discovered_delta(&mut self, mut files: DiscoveredFiles) -> Result<Option<SourceDelta>> {
         let prepared = self.source.prepare(&self.locations, &mut self.kimi_cache)?;
         let scopes = self.resolve_scopes()?;
         let config_hash = self.compute_config_hash(&prepared.identity, &scopes)?;
@@ -544,23 +544,29 @@ impl Collector {
         let mut upserts = Vec::new();
         let mut removes = Vec::new();
 
-        if !reset {
-            let live_keys: HashSet<&[u8]> = files
-                .keys()
-                .map(|path| path.as_os_str().as_encoded_bytes())
-                .collect();
-            for existing_key in self.slots.keys() {
-                if !live_keys.contains(existing_key.as_slice()) {
-                    removes.push(existing_key.clone());
-                    actions.push(FileAction::Remove {
-                        path: existing_key.clone(),
-                    });
-                }
+        let defer_races = files.len() > 1;
+        let mut matched = 0;
+        let mut refresh = |path: &Path, file: &mut source::DiscoveredFile| -> Result<()> {
+            let key = path.as_os_str().as_encoded_bytes();
+            let slot = if reset { None } else { self.slots.get(key) };
+            matched += usize::from(slot.is_some());
+            if let Some((action, slot)) = self.refresh_discovered_file(
+                &prepared.parser,
+                path,
+                file,
+                slot,
+                &scopes,
+                reset,
+                defer_races,
+            )? {
+                actions.push(action);
+                upserts.push((key.to_vec(), slot));
             }
-        }
+            Ok(())
+        };
 
-        let mut ordered: Vec<_> = files.into_iter().collect();
         if reset {
+            let mut ordered: Vec<_> = files.into_iter().collect();
             let order_by_mtime = self.source.order_by_mtime();
             ordered.sort_unstable_by(|(left_path, left), (right_path, right)| {
                 left.stamp
@@ -575,22 +581,30 @@ impl Collector {
                     })
                     .then_with(|| left_path.cmp(right_path))
             });
-        }
-
-        let defer_races = ordered.len() > 1;
-        for (path, file) in ordered {
-            let key = path.as_os_str().as_encoded_bytes();
-            if let Some((action, slot)) = self.refresh_discovered_file(
-                &prepared.parser,
-                &path,
-                key,
-                file,
-                &scopes,
-                reset,
-                defer_races,
-            )? {
-                actions.push(action);
-                upserts.push((key.to_vec(), slot));
+            for (path, mut file) in ordered {
+                refresh(&path, &mut file)?;
+            }
+        } else {
+            for (path, file) in &mut files {
+                refresh(path, file)?;
+            }
+            // Discovery keys are unique. Count actual checkpoint hits (not directory
+            // size) so a simultaneous removal and addition cannot mask a deletion.
+            if matched != self.slots.len() {
+                let live_keys: HashSet<&[u8]> = files
+                    .keys()
+                    .map(|path| path.as_os_str().as_encoded_bytes())
+                    .collect();
+                for existing_key in self.slots.keys() {
+                    if !live_keys.contains(existing_key.as_slice()) {
+                        removes.push(existing_key.clone());
+                        actions.push(FileAction::Remove {
+                            path: existing_key.clone(),
+                        });
+                    }
+                }
+                // Release old contributions before applying replacements.
+                actions.rotate_right(removes.len());
             }
         }
 
@@ -622,15 +636,20 @@ impl Collector {
         &self,
         parser: &PreparedParser,
         path: &Path,
-        key: &[u8],
-        mut file: source::DiscoveredFile,
+        file: &mut source::DiscoveredFile,
+        slot: Option<&FileSlot>,
         scopes: &[Option<Vec<u8>>],
         reset: bool,
         defer_races: bool,
     ) -> Result<Option<(FileAction, FileSlot)>> {
-        let mut deps = deps_hash(&file.stamp.dependencies);
+        let key = path.as_os_str().as_encoded_bytes();
+        if reset && file.from_listing {
+            file.stamp = self
+                .source
+                .stamp(&self.locations, path, file.stamp.priority)?;
+        }
+        let deps = deps_hash(&file.stamp.dependencies);
         if !reset {
-            let slot = self.slots.get(key);
             let unchanged = |stamp: &Stamp, deps: &[u8]| {
                 slot.is_some_and(|cached| cached.matches_stamp(stamp, deps))
                     && !stamp.file.is_racy()
@@ -643,20 +662,21 @@ impl Collector {
             }
             if file.from_listing {
                 file.stamp.file = FileStamp::from_metadata(&path.metadata()?)?;
-                deps = deps_hash(&file.stamp.dependencies);
                 if unchanged(&file.stamp, &deps) {
                     return Ok(None);
                 }
             }
-        } else if file.from_listing {
-            file.stamp = self
-                .source
-                .stamp(&self.locations, path, file.stamp.priority)?;
-            deps = deps_hash(&file.stamp.dependencies);
         }
-        match self
-            .refresh_file_with_retry(parser, path, key, file.stamp, deps, scopes, reset, reset)
-        {
+        match self.refresh_file_with_retry(
+            parser,
+            path,
+            key,
+            &mut file.stamp,
+            deps,
+            scopes,
+            reset,
+            reset,
+        ) {
             Ok(result) => Ok(result),
             Err(error)
                 if defer_races && error.to_string().contains("usage log changed during scan") =>
@@ -675,29 +695,20 @@ impl Collector {
         parser: &PreparedParser,
         path: &Path,
         key: &[u8],
-        mut stamp: Stamp,
+        stamp: &mut Stamp,
         mut deps: Vec<u8>,
         scopes: &[Option<Vec<u8>>],
         reset: bool,
         force_replace: bool,
     ) -> Result<Option<(FileAction, FileSlot)>> {
         for attempt in 0..3 {
-            match self.refresh_file(
-                parser,
-                path,
-                key,
-                &stamp,
-                deps,
-                scopes,
-                reset,
-                force_replace,
-            ) {
+            match self.refresh_file(parser, path, key, stamp, deps, scopes, reset, force_replace) {
                 Ok(result) => return Ok(result),
                 Err(error)
                     if attempt < 2
                         && error.to_string().contains("usage log changed during scan") =>
                 {
-                    stamp = self.source.stamp(&self.locations, path, stamp.priority)?;
+                    *stamp = self.source.stamp(&self.locations, path, stamp.priority)?;
                     deps = deps_hash(&stamp.dependencies);
                 }
                 Err(error) => return Err(error),
@@ -1523,6 +1534,48 @@ mod tests {
         assert_eq!(retry_contrib.rows.len(), 1);
         warm.commit();
         assert!(warm.scan_delta()?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn warm_scan_removes_a_replaced_path_even_when_file_count_is_unchanged() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let sessions = temp.path().join("sessions");
+        fs::create_dir(&sessions)?;
+        let old = sessions.join("old.jsonl");
+        let new = sessions.join("new.jsonl");
+        fs::write(
+            &old,
+            concat!(
+                r#"{"type":"token_usage_record","timestamp":"2026-12-01T00:00:00Z","#,
+                r#""payload":{"response_id":"moved","usage":{"input_tokens":100}}}"#,
+                "\n"
+            ),
+        )?;
+        let mut collector = collector(Tool::Codex, temp.path());
+        collector.scan_delta()?.expect("initial scan");
+        collector.commit();
+
+        fs::rename(&old, &new)?;
+        let delta = collector.scan_delta()?.expect("moved log");
+        let [
+            FileAction::Remove { path },
+            FileAction::Replace(replacement),
+        ] = delta.actions.as_slice()
+        else {
+            panic!("old path must be removed before applying the new contribution");
+        };
+        assert_eq!(path.as_slice(), old.as_os_str().as_encoded_bytes());
+        assert_eq!(
+            replacement.checkpoint.path,
+            new.as_os_str().as_encoded_bytes()
+        );
+        assert_eq!(
+            replacement.rows[0].record.native_id.as_deref(),
+            Some("moved")
+        );
+        collector.commit();
+        assert!(collector.scan_delta()?.is_none());
         Ok(())
     }
 

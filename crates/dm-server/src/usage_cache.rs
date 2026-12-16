@@ -60,13 +60,92 @@ enum PricingStampState {
     Checked(Option<PricingStamp>),
 }
 
+struct CacheEntry<K, V> {
+    key: K,
+    generation: u64,
+    value: Arc<Mutex<Option<V>>>,
+}
+
+pub(crate) struct LoadCache<K, V, const CAPACITY: usize> {
+    entries: RwLock<VecDeque<CacheEntry<K, V>>>,
+}
+
+impl<K: Clone + Eq, V: Clone, const CAPACITY: usize> LoadCache<K, V, CAPACITY> {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: RwLock::new(VecDeque::new()),
+        }
+    }
+
+    pub(crate) fn get_or_load(
+        &self,
+        key: &K,
+        generation: u64,
+        load: impl FnOnce() -> Result<V>,
+    ) -> Result<V> {
+        let slot = self.slot(key, generation);
+        // Only identical, same-generation callers wait for this synchronous
+        // load. A write creates a separate slot even while an old query runs.
+        let mut value = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hit) = value.as_ref() {
+            return Ok(hit.clone());
+        }
+        let loaded = load()?;
+        *value = Some(loaded.clone());
+        Ok(loaded)
+    }
+
+    fn slot(&self, key: &K, generation: u64) -> Arc<Mutex<Option<V>>> {
+        let find = |entries: &VecDeque<CacheEntry<K, V>>| {
+            entries
+                .iter()
+                .find(|entry| entry.generation == generation && entry.key == *key)
+                .map(|entry| Arc::clone(&entry.value))
+        };
+        if let Ok(entries) = self.entries.read()
+            && let Some(hit) = find(&entries)
+        {
+            return hit;
+        }
+        let mut entries = self
+            .entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hit) = find(&entries) {
+            return hit;
+        }
+        let value = Arc::new(Mutex::new(None));
+        if let Some(first) = entries.front()
+            && first.generation > generation
+        {
+            return value;
+        }
+        let stale = entries
+            .front()
+            .is_some_and(|first| first.generation != generation)
+            .then(|| std::mem::take(&mut *entries));
+        let evicted = (entries.len() >= CAPACITY).then(|| entries.pop_front());
+        entries.push_back(CacheEntry {
+            key: key.clone(),
+            generation,
+            value: Arc::clone(&value),
+        });
+        drop(entries);
+        // Large JSON trees must be freed outside the shared lock.
+        drop((stale, evicted));
+        value
+    }
+}
+
 /// Versioned in-memory cache that never publishes stale results across writes.
 pub(crate) struct UsageCache {
     generation: AtomicU64,
     pricing_stamp: Mutex<PricingStampState>,
-    summary: RwLock<VecDeque<(Filter, u64, Arc<Value>)>>,
+    summary: LoadCache<Filter, Arc<Value>, SUMMARY_CAPACITY>,
     counts: RwLock<HashMap<Filter, (u64, u64)>>,
-    baselines: RwLock<VecDeque<(BaselineKey, u64, CachedHourlyBaseline)>>,
+    baselines: LoadCache<BaselineKey, CachedHourlyBaseline, BASELINE_CAPACITY>,
 }
 
 impl Default for UsageCache {
@@ -81,9 +160,9 @@ impl UsageCache {
         Self {
             generation: AtomicU64::new(1),
             pricing_stamp: Mutex::new(PricingStampState::Unchecked),
-            summary: RwLock::new(VecDeque::new()),
+            summary: LoadCache::new(),
             counts: RwLock::new(HashMap::new()),
-            baselines: RwLock::new(VecDeque::new()),
+            baselines: LoadCache::new(),
         }
     }
 
@@ -102,7 +181,6 @@ impl UsageCache {
         match *slot {
             PricingStampState::Checked(previous) if previous != current => {
                 *slot = PricingStampState::Checked(current);
-                drop(slot);
                 self.invalidate();
             }
             PricingStampState::Unchecked => {
@@ -119,35 +197,12 @@ impl UsageCache {
     /// Return a cached summary for `filter`, or compute it outside the cache lock.
     pub fn get_or_load_summary(
         &self,
-        pricing_path: Option<&Path>,
+        generation: u64,
         filter: &Filter,
         load: impl FnOnce() -> Result<Value>,
     ) -> Result<Arc<Value>> {
-        self.check_pricing(pricing_path);
-        let generation = self.generation();
-        if let Ok(entries) = self.summary.read()
-            && let Some((_, _, value)) = entries
-                .iter()
-                .find(|(key, version, _)| key == filter && *version == generation)
-        {
-            return Ok(Arc::clone(value));
-        }
-        let value = Arc::new(load()?);
-        if self.generation() == generation {
-            let mut entries = self
-                .summary
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if self.generation() != generation {
-                return Ok(value);
-            }
-            entries.retain(|(key, version, _)| *version == generation && key != filter);
-            if entries.len() >= SUMMARY_CAPACITY {
-                entries.pop_front();
-            }
-            entries.push_back((filter.clone(), generation, Arc::clone(&value)));
-        }
-        Ok(value)
+        self.summary
+            .get_or_load(filter, generation, || load().map(Arc::new))
     }
 
     /// Look up a cached total count for `filter` at the current generation.
@@ -185,35 +240,11 @@ impl UsageCache {
     /// Return a cached 30-day hourly baseline or compute it outside the cache lock.
     pub fn get_or_load_baseline(
         &self,
-        pricing_path: Option<&Path>,
+        generation: u64,
         key: &BaselineKey,
         load: impl FnOnce() -> Result<CachedHourlyBaseline>,
     ) -> Result<CachedHourlyBaseline> {
-        self.check_pricing(pricing_path);
-        let generation = self.generation();
-        if let Ok(entries) = self.baselines.read()
-            && let Some((_, _, cached)) = entries
-                .iter()
-                .find(|(entry_key, version, _)| entry_key == key && *version == generation)
-        {
-            return Ok(cached.clone());
-        }
-        let computed = load()?;
-        if self.generation() == generation {
-            let mut entries = self
-                .baselines
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if self.generation() != generation {
-                return Ok(computed);
-            }
-            entries.retain(|(entry_key, version, _)| *version == generation && entry_key != key);
-            if entries.len() >= BASELINE_CAPACITY {
-                entries.pop_front();
-            }
-            entries.push_back((key.clone(), generation, computed.clone()));
-        }
-        Ok(computed)
+        self.baselines.get_or_load(key, generation, load)
     }
 }
 
@@ -233,7 +264,7 @@ mod tests {
         let loads = AtomicUsize::new(0);
 
         let first = cache
-            .get_or_load_summary(None, &filter, || {
+            .get_or_load_summary(cache.generation(), &filter, || {
                 loads.fetch_add(1, Ordering::Relaxed);
                 cache.invalidate();
                 Ok(json!({ "version": 1 }))
@@ -242,7 +273,7 @@ mod tests {
         assert_eq!(*first, json!({ "version": 1 }));
 
         let second = cache
-            .get_or_load_summary(None, &filter, || {
+            .get_or_load_summary(cache.generation(), &filter, || {
                 loads.fetch_add(1, Ordering::Relaxed);
                 Ok(json!({ "version": 2 }))
             })
@@ -251,13 +282,34 @@ mod tests {
         assert_eq!(loads.load(Ordering::Relaxed), 2);
 
         let third = cache
-            .get_or_load_summary(None, &filter, || {
+            .get_or_load_summary(cache.generation(), &filter, || {
                 loads.fetch_add(1, Ordering::Relaxed);
                 Ok(json!({ "version": 3 }))
             })
             .expect("third load hits cache");
         assert_eq!(*third, json!({ "version": 2 }));
         assert_eq!(loads.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn failed_load_is_retried_and_old_completion_cannot_overwrite_fresh_data() {
+        let cache = UsageCache::new();
+        let filter = Filter::default();
+        let old = cache.generation();
+        let error = cache.get_or_load_summary(old, &filter, || anyhow::bail!("busy"));
+        assert!(error.is_err());
+        let first = cache
+            .get_or_load_summary(old, &filter, || {
+                cache.invalidate();
+                cache.get_or_load_summary(cache.generation(), &filter, || Ok(json!(2)))?;
+                Ok(json!(1))
+            })
+            .expect("retry succeeds");
+        assert_eq!(*first, json!(1));
+        let current = cache
+            .get_or_load_summary(cache.generation(), &filter, || Ok(json!(3)))
+            .expect("fresh generation retained");
+        assert_eq!(*current, json!(2));
     }
 
     #[test]
