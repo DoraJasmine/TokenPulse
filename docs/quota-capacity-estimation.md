@@ -19,11 +19,11 @@
 
 ## 1. 数据来源
 
-- **额度采样**：`dm-server` 后台任务每 60 秒拉取 Kimi 官方额度接口、Codex rate-limit 快照与 Antigravity 本机 hub 额度，按窗口（`session` 5 小时 / `weekly` 7 天等）写入 `~/.tokenpulse/quota-estimator/`（`samples.jsonl`、`history.jsonl`），去重键为
-  `[provider, accountKey, window, sampledAt, source]`，保留 **90 天**。`usedPercent` 以 JSON 数值
-  保存，代码不会强制取整；Kimi 官方目前提供整数百分比，因此精度主要受上游粒度限制。
+- **额度采样**：`dm-server` 后台任务每 60 秒拉取 Kimi 官方额度接口、Codex rate-limit 快照与 Antigravity 本机 hub 额度，按窗口（`session` 5 小时 / `weekly` 7 天等）写入 `~/.tokenpulse/quota-estimator/`（`samples.jsonl`、`history.jsonl`），去重按规范化毫秒时间戳比较，保留 **90 天**；磁盘缓存恢复卡片（`cached_*` / `stale`）不伪造新的实时采样点。`usedPercent` 以 JSON 数值保存，代码不会强制取整；Kimi 官方目前提供整数百分比，因此精度主要受上游粒度限制。
+- **账号与设备隔离**：`compute_quota_consumption` 与容量测算会在计算前剔除与活跃账号冲突的旧版默认采样，并按活跃设备归属匹配用量记录（避免同厂商不同设备账号，如本机 Pro 与 WSL Ultra，交叉混算 Token/成本）。同一复位时间（2 分钟漂移容限内）的百分比微小回调保留在同一重置周期内，不会误计为满窗重置。
+- **Codex 重置卡（只读观测）**：启用 Codex OAuth 查询时，会随 `/wham/usage` 解析可用重置卡总数（`rate_limit_reset_credits.available_count`），并在可用数大于 0 时按账号缓存 15 分钟拉取只读明细 `/wham/rate-limit-reset-credits`（仅汇总分组到期时间与 7 日内过期数量，不透传明细 ID、不触发消耗接口）；多端同账号只选取最新观测，绝不跨端累加。
 - **用量记录**：本地 SQLite 账本（`usage.sqlite3`）+ RemoteNode 自动拉取的远端摘要（`/api/remote/summary`）+ 可选目录同步对端（Local / WebDAV / SSH）。
-  每条用量带 `tool`、模型、四种 token 类型、成本；peer 合成记录带 `device` 归属。
+  每条用量带 `tool`、模型、四种 token 类型、成本及 `device` 归属。
 - **自定义测算来源（`PUT /api/quota/estimation-sources`）**：每个 `accountKey` 均可自定义参与等效容量测算的 **设备列表（`devices[]`）** 与 **工具列表（`tools[]`）**（持久化于 `~/.tokenpulse/app-settings.json` 的 `quotaEstimationSources`），例如同时勾选本机与远程服务器的 `kimi-code` + `omp`；未配置自定义来源时回退默认自动识别与顶部临时 `deviceScope`（`all` / `local` / `peer:<deviceName>`）。
 - **设备范围** `deviceScope`：只过滤参与
   `usageBetween` 的用量记录；**额度样本（`quotaSamples`）始终账号级合并**。默认 `all`
@@ -104,8 +104,8 @@ provisional 只降分，不隐藏结果；剔除区间的详情会显示数量�
 
 ## 6. 展示口径
 
-- **默认折叠测算面板**：进入「额度」页默认仅展示官方额度卡片（未配置凭证的工具收拢为紧凑单行 `未配置` 条目）与下方「额度配置」；点击任意卡片可按需展开「变化趋势与额度测算」，再次点击或点「收起」折叠。
-- **多设备官方额度卡片**：统一展示本机、WSL2、RemoteNode 实时对端及目录同步对端的 Kimi / Codex / Antigravity 账号窗口，支持按设备筛选；展开详情后支持自定义测算来源（任意组合设备与工具）及手动起止校准。
+- **默认折叠测算面板**：进入「额度」页默认展示均衡 Bento 网格（官方额度账号卡与「即将重置」卡片自适应协同排布，消除行尾留白）与下方「额度配置」；点击任意卡片或展开按钮按需打开「变化趋势与额度测算」，再次点击或点「收起」折叠。
+- **多设备官方额度卡片**：统一展示本机、WSL2、RemoteNode 实时对端及目录同步对端的 Kimi / Codex / Antigravity 账号窗口，保留离线缓存快照与已确认的会员等级徽章，支持按设备筛选；Codex 卡片额外展示只读重置卡数量、7 日内过期提醒与到期分布详情；不可用工具按原因细分为 `未运行`、`未登录`、`凭证过期`、`查询超时`、`CLI 不可用` 等可诊断标识。展开详情后支持自定义测算来源（任意组合设备与工具）及手动起止校准。
 - **卡片等效估值门槛**：卡片摘要优先展示高置信度普通测算结果（Kimi 要求 `confidenceScore ≥ 95`，Codex 5h/7d 要求 `confidenceScore ≥ 80`）；展开详情页保留完整四档结果与历史批次。
 - 每行：`以X%缓存命中计算：估算Token总量 · 估算金额 · 置信度 · 估算模型`；
 - 只展示普通测算，不展示长程交叉校验；
