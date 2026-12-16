@@ -1,6 +1,6 @@
 # TokenPulse 项目工程与设计规范
 
-> **基线版本**：`v2.8.20`（含 2026-12-14 多模型深度审计、性能/内存/包体优化与 `gpt-6.3-astra` 价目更新）  
+> **基线版本**：`v2.8.20`（含多模型深度审计、性能/内存/包体优化，以及三轮前端 UI 布局、显示与设计规范定稿）  
 > **规范强制等级**：本文档使用 **MUST / MUST NOT**（强制红线，CI 或代码审查阻断）、**SHOULD / SHOULD NOT**（默认遵循，偏离需说明理由）、**MAY**（可选建议）。
 
 ---
@@ -100,9 +100,13 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 
 ### 4.1 主题、配色、全局表面质感与样式单源规范
 
-- **MUST**：`frontend/src/styles.css` 为唯一全局样式入口，严禁另建重复入口文件。
-- **MUST**：持久结构底色最多两层。L0 使用冷灰画布 `--background`，侧栏仅以细线区隔。L1 使用比画布更亮的 `.tp-well`，亮色为净白，暗色为深灰，边缘统一采用 `--well-ring`。画布禁用纹理和大面积渐变。
+- **MUST**：`frontend/src/styles.css` 为唯一全局样式入口，严禁另建重复入口文件；布局样式按页面拆分并归口在同级样式文件（如 `frontend/src/pages/usageLayout.css`）。
+- **MUST**：持久结构底色最多两层。L0 使用冷灰画布 `--background`，侧栏仅以细线区隔。L1 使用比画布更亮的 `.tp-well`，亮色为净白，暗色为深灰，边缘统一采用 `--well-ring`。画布禁用纹理和大面积渐变；仅额度页账号卡允许在单一 `.tp-well` 内通过 `--glow-a` 叠加极淡工具色左上微光与 `30×30px` 工具色浅底图标底座。
 - **MUST NOT**：禁止在 `.tp-well` 内套用第二个 well、带边框的 `bg-card` 或 `bg-secondary/*` 分组。内部列表用透明行、留白和分割线组织。具有独立操作的业务模块拆成同级 L1。仅浮层使用 `--shadow-panel`。
+- **MUST（按内容定尺寸与响应式容器纪律）**：
+  - 所有账号/消费/概况网格容器**必须**使用 `items-start` 并由内容自然定高，**严禁**使用 `items-stretch` + `h-full` + `flex-1 justify-evenly` 强行拉齐不同内容高度的卡片；
+  - 优先采用 CSS Container Queries（如 `usage` / `sum` / `quota` / `accounts` / `qcard` / `acard` / `tl`）按自身容器宽度排布列数，区间条件**必须**严格互斥（如 `(520px <= width < 900px)` 与 `(min-width: 900px)`），避免 Tailwind 任意变体排序覆盖；
+  - **严禁**按卡片数余数（`total % 3`）添加 `col-span-*` 强行拉宽单张卡片；不足一行的留白应自然留空或使用同级 `.tp-well` 补位卡（如 `QuotaIdleTile`）清晰说明无消耗账号；列表类容器在工具/项数较少时统一采用 `auto-fill`（避免 `auto-fit` 在少量条目下无限拉宽留白）。
 - **MUST**：间距以 4px 为基准。主区左右留白 20–24px，模块间距与内边距各 16px，紧凑条形内边距 12px，控件间距 8px。表面圆角 12px、控件 8px、徽章及轨道 4–6px。
 - **MUST**：表格直接置于单一 L1 内，粘滞表头及首列交叉处使用不透明 `--table-head` 与细底线，正文固定列使用 `--well`。舒适行高 38–40px，紧凑行高 30–32px。数值列使用 `text-right num`。微型轨道允许使用 `--well-sub`，分段控件使用 `--segment-track` 和 `--segment-thumb`。
 - **MUST**：所有新增主题变量必须成对定义在 `:root` 与 `:root.light`，并登记到 [design-colors.md](./design-colors.md)。
@@ -115,32 +119,48 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 
 为杜绝 Windows WebView2 下系统原生控件与桌面工作台视觉割裂（如原生 `<select>` 弹出黑条直角菜单），全项目强制执行：
 
-| 控件类别 | 禁止使用（MUST NOT） | 必须使用（MUST） | 现有待迁移违规点 |
+| 控件类别 | 禁止使用（MUST NOT） | 必须使用（MUST） | 规则说明 |
 | --- | --- | --- | --- |
-| 单选下拉 | 原生 `<select>`、`NativeSelect` | `SingleSelect`（`FilterDropdown.tsx`） | `KimiAndBridgePanel.tsx:517`、`SyncSettingsPanel.tsx:505,620,632`、`SettingsPage.tsx:876`；删除死代码 `SegmentedControl.tsx:55` `NativeSelect` |
-| 多选筛选 | 手写下拉 / 原生控件 | `FilterDropdown`（计数右对齐，无括号拼接） | — |
-| 布尔开关 | 原生 `<input type="checkbox">` / `<input type="radio">` | `Switch`（`components/Switch.tsx`） | `RangePicker.tsx:416`、`QuotaPage.tsx:2491,2504` |
-| 分段切换 | 手写按钮条（背景/边框不统一） | `SegmentedTabs`（`SegmentedControl.tsx`） | `SyncSettingsPanel.tsx:424`、`ExtensionsPage.tsx:1686`、`SettingsPage.tsx:687` |
-| 弹窗 / 确认框 | `window.confirm/alert/prompt`；无 `role="dialog"` 手写浮层 | 统一抽象 `<Modal>` 与 `<ConfirmDialog>`（`createPortal`、`role="dialog"`、`aria-modal="true"`、`Escape` 关闭、`onMouseDown` 遮罩判断防框选误关、统一 `bg-black/60 backdrop-blur-sm rounded-xl shadow-panel`） | 现存 12 处手写弹窗，特别是 `UpdatePanel.tsx:410` 缺失 `role="dialog"` / `aria-modal` / `Escape` |
-| 富信息悬停提示 | 原生 `title="..."` 承载多行、路径、时间戳或完整模型名 | `HoverCard`（Portal + 视口防裁切）；原生 `title=` 仅限 `<= 20` 字图标短提示 | `InsightTables.tsx`、`InsightsPage.tsx`、`OverviewPage.tsx`、`QuotaPage.tsx` 等多处截断信息 |
+| 单选下拉 | 原生 `<select>`、`NativeSelect` | `SingleSelect`（`FilterDropdown.tsx`） | 保持暗/亮主题弹层一致 |
+| 多选筛选 | 手写下拉 / 原生控件 | `FilterDropdown`（计数右对齐，无括号拼接） | 选项高 `28–30px` |
+| 布尔开关 | 原生 `<input type="checkbox">` / `<input type="radio">` | `Switch`（`components/Switch.tsx`） | 禁用系统默认选框 |
+| 分段切换 | 手写按钮条（背景/边框不统一） | `SegmentedTabs`（`SegmentedControl.tsx`） | 凹槽 `--segment-track` + `--segment-thumb` |
+| 弹窗 / 确认框 | `window.confirm/alert/prompt`；无 `role="dialog"` 手写浮层 | 统一抽象 `<Modal>` / `createPortal` 规范（`role="dialog"`、`aria-modal="true"`、`Escape` 关闭、`onMouseDown` 遮罩防误关、`rounded-xl shadow-panel`） | `UpdatePanel` / 详情弹窗已补齐无障碍属性 |
+| 富信息悬停提示 | 原生 `title="..."` 承载多行、路径、时间戳或完整模型名 | `HoverCard`（Portal + 视口防裁切）；原生 `title=` 仅限简短单行补充说明 | 完整账号、采样明细与完整套餐名收纳至 `HoverCard` |
 
 ### 4.3 排版、数值、动效与无障碍
 
-- **SHOULD**：严格遵循预定义字阶与对比度分层——核心指标大数字使用 `.t-display`（`24px` 粗体 `-0.02em`），摘要重数值使用 `.t-strong`，标题使用 `.t-label`，正文使用 `.t-body`，说明/时间戳使用 `.t-caption` / `.t-micro`，逐步消除散落手写的 `text-[9px]`/`text-[10px]`/`text-[11px]`。
-- **MUST**：卡片克制留白——次要元信息（完整账号、精确日期时刻、未定价明细、完整路径）优先收拢至 `HoverCard`，不在卡片内部平铺冗长提示条。
+- **SHOULD**：严格遵循预定义字阶与对比度分层——标准大数字使用 `.t-display`（`24px` 半粗 `-0.02em`），洞察「用量概况」主总量使用 `32px`（`-0.03em`），摘要重数值使用 `.t-strong`（或小指标 `15px`），标题使用 `.t-label`，正文使用 `.t-body`，说明/时间戳使用 `.t-caption` / `.t-micro`。
+- **MUST**：卡片克制留白——次要元信息（完整账号、精确日期时刻、未定价明细、完整路径、跨重置计数、完整套餐名）优先收拢至 `HoverCard`，不在卡片内部平铺冗长提示条。
 - **MUST**：所有动态数值、费用、Token、百分比、耗时、时间戳、计数器必须添加 `.num`（`font-variant-numeric: tabular-nums`），避免实时刷新抖动。
-- **MUST**：加载/刷新旋转图标统一使用 `.icon-spin`（遵循 `prefers-reduced-motion`），禁止使用 Tailwind `animate-spin`（待清理：`ShellHeader.tsx:196,312`、`UpdatePanel.tsx:271`、`QuotaPage.tsx:173`）。
-- **MUST**：页面级 `sticky` 操作条/反馈条必须同时适配双壳布局：`sticky top-14 z-20 [.shell-sidebar_&]:top-0`（修复 `SettingsPage.tsx:650` 在顶栏模式下被 `ShellHeader` 遮挡的问题）。
+- **MUST**：加载/刷新旋转图标统一使用 `.icon-spin`（遵循 `prefers-reduced-motion`），禁止使用 Tailwind `animate-spin`。
+- **MUST**：页面级 `sticky` 操作条/反馈条（含右侧吸顶时间线侧栏）必须同时适配双壳布局：`sticky top-14 [.shell-sidebar_&]:top-0`。
 - **MUST**：所有错误横幅声明 `role="alert"`，所有折叠按钮声明 `aria-expanded`，主区块加载态使用 `.skeleton` 骨架屏而非纯文本。
 
 ### 4.4 前台可见性门控、跨页持久化与数据格式
 
-- **MUST**：所有瞬态提示动画（如新请求高亮淡出）与周期性前端 `setInterval` 轮询必须检查 `!document.hidden`（瞬态动画还需 `document.hasFocus()`），并在 `visibilitychange`/`focus` 时恢复或立刻补刷（待修复：`QuotaPage.tsx:110,123`、`UpdatePanel.tsx:54,85`、`RemoteNodePanel.tsx:504,534`）。
-- **MUST**：长耗时任务（软件更新、远端部署/一键升级、同步）的进度状态必须保存在模块级 store 并由后端状态接口水合，确保用户切换路由再切回后进度不丢失；未打开的模态框禁止在应用启动时挂载副作用轮询（修复 `App.tsx:693` 常驻挂载 `UpdateModal` 触发无谓请求）。
-- **MUST**：所有日期时间、相对时间、字节数、货币与 Token 格式化统一收口至 `frontend/src/lib/format.ts`（消除 `SyncSettingsPanel`/`RemoteNodePanel` 裸 `toLocaleString()`、`SessionsPage` 重复 `formatRelativeTime` 及 `updater.ts` 独立 `formatBytes`）；汇率默认值与版本号单一来源，**严禁**硬编码版本号兜底（修复 `frontend/src/lib/desktop.ts:44` 硬编码 `"2.8.14"`）。
-- **MUST**：`localStorage` 键名统一前缀（推荐统一 `tp_*` 并平滑兼容读取旧 `dm_*`），通过单一 helper 读写同一键，禁止两处代码对同一个键定义相反默认值（修复 `OverviewPage.tsx:96` 与 `InsightTables.tsx:85` 对 `dm_table_density` 默认值冲突）。
+- **MUST**：所有瞬态提示动画（如新请求高亮淡出）与周期性前端 `setInterval` 轮询必须检查 `!document.hidden`（瞬态动画还需 `document.hasFocus()`），并在 `visibilitychange`/`focus` 时恢复或立刻补刷。
+- **MUST**：长耗时任务（软件更新、远端部署/一键升级、同步）的进度状态必须保存在模块级 store 并由后端状态接口水合，确保用户切换路由再切回后进度不丢失；未打开的模态框禁止在应用启动时挂载副作用轮询。
+- **MUST**：所有日期时间、相对时间、字节数、货币、TTFT/速度与 Token 格式化统一收口至 `frontend/src/lib/format.ts`；版本号由根 `Cargo.toml` 经 `vite.config.ts` 单一注入，**严禁**硬编码版本号兜底。
+- **MUST**：`localStorage` 键名统一前缀（`tp_*` 并平滑兼容读取旧 `dm_*`），通过单一 helper 读写同一键，禁止两处代码对同一个键定义相反默认值。
 - **MUST**：所有外部链接统一封装 `<ExternalLink>`（`rel="noopener noreferrer"` + Tauri 下调用 `desktopOpenExternal`，覆盖键盘回车与左键点击）。
-- **SHOULD**：明确国际化策略——要么将 `useI18n()` 补全至全部页面与 `format.ts`，要么移除壳层中半成品的 `中/EN` 切换按钮，避免用户点击切换英文后内容仍为中文。
+- **SHOULD**：保持 `useI18n()` 与 `format.ts` 语言口径一致，新增页面文案按现有简体中文主规范编写。
+
+### 4.5 核心业务卡片、热力图与多视口布局规范（第三轮定稿）
+
+1. **官方额度消耗卡（总览 `/` 与洞察 `/usage`）**：
+   - 统一采用样式 B 四列对齐栅格（`@container usage`: `< 520px` 1 列、`520–899px` 2 列、`>= 900px` 4 列，`items-start`），与上方 KPI 四列宽度对齐；未排满行且存在无消耗账号（`activeGroups.length % 4 !== 0`）时，用同级 `QuotaIdleTile` 补位说明无消耗账号与跳转/展开入口。
+   - 卡片内采用 `@container qcard` 与三列紧凑窗口行（`[窗口名] [4px 线性条] [右对齐百分比]`，`<= 220px` 时自动折为两行且多设备缩写为 `N 端`）；同窗口族（`5h` / `weekly` / `other`）按 **50% 步进**拉齐量程；超过 `100%` 时在 `100%` 处画 `1px` 基准刻度并将超出段着 `--warning`；**严禁在消耗卡片或 HoverCard 中展示「跨重置」标记或「累计」前缀**；无采样窗口显示 `2px` 虚线引导轨与 `无采样 / 采样不足` 文案，避免被误读为 `0%`。
+2. **洞察页「用量概况」与「近 90 天活动热力图」（`/usage`）**：
+   - 在单一 `.tp-well` 内于 `usage >= 760px` 时保持左弹性「用量概况」+ 右固定 `336px`「活动热力图」同排（不单开独立宽版热力图）；`usage < 760px` 堆叠且热力图限宽 `440px`。
+   - **用量概况**：顶部 `32px` 总 Token + `▲/▼` 环比胶囊，中部 4 等分竖线分隔小指标（估算费用 / 缓存节省 / 请求+会话 / 缓存命中，`@container sum <= 460px` 切 `2×2`），下方用 `repeat(auto-fill, minmax(min(100%, 220px), 1fr))` 逐个列出各工具（图标+名称+会话+Token / `3px` 按真实占比线性条 / 单行微字）。
+   - **近 90 天活动热力图**：固定近 90 天，纯计算与单测归口 `frontend/src/lib/heatmapStats.ts`；两行头部（第一行 `活动` + 右侧图例或 `已选 MM/DD ×` 清除胶囊；第二行状态副文）；周一优先行序（`周一 / 周三 / 周五`）+ 防碰撞顶部月份轴（至少间隔 2 列）；历史日中性灰阶 `--heat-past-0..4`、焦点日（默认今天，点选后跟随选中日）暖色 `--heat-focus-1..4` + `--heat-focus-ring`（选中历史日时今天仍保留暖色内描边）、末周未来日空框（`aria-hidden`）；底部严格精简为 **3 项**（`活跃 X / 90 天`、`当前连续 N 天`、`日均`）；支持方向键导航与详情浮窗。
+3. **额度页 `/quota`（解耦侧栏、账号卡与诊断面板）**：
+   - 外层 `@container quota >= 900px` 拆为左独立账号区（`[container:accounts/inline-size]`）+ 右吸顶 `clamp(300px, 28%, 340px)` `QuotaResetTimeline`（`< 900px` 退回下方并在自身 `>= 620px` 时按日期双列）；账号区按自身宽度排 `1 / 2 / 3 / 4` 列（`count <= 1` 限宽 `max-w-[520px]`、`count === 4` 在 `600–1239px` 呈 `2×2`）。
+   - **账号卡**：`30×30px` 工具色浅底图标底座 + 左上角 `--glow-a` 微光 + 右上角状态胶囊 + 双栏 `24px` 剩余大字窗口网格（`@container acard <= 360px` 隐去次要已用小字与长前缀，`<= 260px` 退回单列）。`QuotaRemainingBar`（6px）对已知时长窗口（`5h/session`、`weekly/7d`）通过 `windowPaceRemaining()` 绘制 `2px` 时间进度竖线，当剩余低于时间进度 10 个百分点以上时标注「消耗快于时间进度」警告。
+   - **「即将重置」时间线**：竖向 `1px` 时间轨串联双行事件项（倒计时+已用% / 工具图标+窗口+设备），保留与账号卡双向点击联动与 HoverCard 详情。
+   - **未就绪诊断区**：所有暂不可用或未配置来源收敛为单一 `.tp-well` 透明行列表「未就绪的额度来源」，按紧迫度（凭证过期 > 查询异常/超时 > 未运行 > 未配置）排序，超 3 项未配置支持折叠，右侧统一使用 24px `Button`（`重试` / 平滑跳转 `去配置`）。
+4. **多视口与桌面缩窄基线**：全站卡片布局须在 `1440px`、`1280px`、`960px`、`390px` 四档视口及侧栏/顶栏双外壳下保持零横向溢出与元素零裁切。
 
 ---
 
@@ -215,11 +235,10 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 
 ### 6.3 测试门禁与最低覆盖标准
 
-当前测试分布极不均衡（`dm-store` 扎实，但 `dm-core/pricing.rs` 仅 1 个单测、`routes.rs`/`usage.rs`/`dm-cli`/`src-tauri` 为 0、前端 24k 行仅 1 个 6 用例单测）：
+后端与前端纯逻辑均已有成体系单测并在提交前门禁全量执行：
 
-- **MUST**：在 `frontend/package.json` 添加 `"test": "node --experimental-strip-types --test src/**/*.test.ts"` 并接入 `.github/workflows/ci.yml`。
-- **MUST**：所有涉及**安全校验、计价算法、破坏性文件/DB 写操作、数据格式解析**的模块，每次改逻辑必须附带单测：
-  - **P0 必补测试**：`dm-core/pricing.rs`（全部厂商价目/峰谷价/节假日/长上下文/双档缓存写/自定义价优先级）、`routes.rs`（DNS 重绑定/Origin CSRF/legacy 只读中间件）、`remote_node.rs`（白名单写路由/并发限流 503/`sourcePath` 脱敏）、`kimi_sessions.rs` & `ccswitch.rs`（路径穿越/`confirm` 门禁/水位共存）、`app_settings.rs`（脱敏穷举 + strict 隐私）、`frontend/SafeMarkdown.tsx`（XSS 向量）与 `lib/format.ts` / `lib/quota.ts`。
+- **MUST**：前端纯逻辑测试统一放在 `frontend/src/lib/*.test.ts`，通过 `node --experimental-strip-types --test` 执行（当前覆盖 `routing.test.ts`、`quotaPresentation.test.ts`、`heatmapStats.test.ts`）并随每次改动保持 100% 通过。
+- **MUST**：所有涉及**安全校验、计价算法、布局/额度展示纯函数、破坏性文件/DB 写操作、数据格式解析**的模块，每次改逻辑必须附带单测（`dm-core` 计价/模型解析、`routes.rs` 安全中间件、`remote_node.rs` 同步校验、`dm-collect`/`dm-store` 解析与分页、`quota` 采样归因与重置检测）。
 
 ---
 
@@ -260,6 +279,7 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 | P1-8 | 采集与更新细节 | ✅ 已修复 | `zcode` 接入 `sqlite.rs` 安全快照；修复 `updater.rs` Linux 大小写与 Windows CLI 重启 |
 | P1-9 | 性能、内存与包体优化 | ✅ 已修复 | SQLite 页缓存 140 MiB → 16 MiB、CTE 分页 66ms → 3.6ms、首屏 JS 745 KB → 307 KB、`[profile.release]` + NSIS 字典 64 MB |
 | P1-10 | CI / 发布脚本预检 | ⏳ 待后续 | `.github/workflows/release.yml` 版本一致性预检与 `appimagetool` 版本固定（发版前补齐） |
+| P1-11 | 三轮 UI 密度与显示重构 | ✅ 已修复 | 总览/洞察 KPI 对齐额度消耗卡与 `QuotaIdleTile`、洞察 `auto-fill` 工具网格与新版 90 天热力图、额度页账号区与吸顶时间轨解耦、账号卡微光/时间进度线与紧迫度诊断面板 |
 
 ### P2 — 长期架构演进与工程质量提升
 

@@ -27,10 +27,11 @@ Full specification: [`docs/engineering-spec.md`](docs/engineering-spec.md). All 
 
 ## 3. Frontend UI & Runtime Rules
 
-- **Two structural surfaces only**: Use a cool gray `--background` canvas and brighter `.tp-well` modules (white in light mode, 12px radius, subtle `--well-ring`, 16px gaps). Never nest wells or wrap internal groups in bordered or filled cards. Use transparent rows, dividers and whitespace. Use opaque `--table-head` on sticky headers, `--well-sub` on tracks and `--shadow-panel` only on overlays. Move secondary details to `HoverCard`.
-- **Controls and typography**: Use `Button` / `FilterTrigger` (24px inline, 28px default toolbar, 32px form submit), `SegmentedTabs` on a recessed tray and `.t-display` (24px, -0.02em) for headline metrics. Keep toolbar filters flexible and group secondary actions in narrow layouts.
+- **Two structural surfaces only**: Use a cool gray `--background` canvas and brighter `.tp-well` modules (white in light mode, 12px radius, subtle `--well-ring`, 16px gaps). Never nest wells or wrap internal groups in bordered or filled cards. Use transparent rows, dividers and whitespace. Use opaque `--table-head` on sticky headers, `--well-sub` on tracks and `--shadow-panel` only on overlays. Move secondary details (full account keys, plan labels, crossed-reset details) to `HoverCard`.
+- **Content-sized cards & mutually exclusive container queries**: Always align card grids with `items-start`—never stretch cards with `h-full`, `flex-1 justify-evenly`, or `% 3` `col-span-*` orphan padding. Use CSS container queries (`usage`, `sum`, `quota`, `accounts`, `qcard`, `acard`, `tl`) with strictly disjoint width bounds (`min <= width < max`), `auto-fill` (never `auto-fit`) for variable tool lists, and sibling `.tp-well` idle tiles when an active row has trailing space.
+- **Controls, typography & displays**: Use `Button` / `FilterTrigger` (24px inline, 28px default toolbar, 32px form submit), `SegmentedTabs` on a recessed tray, `.t-display` (24px, -0.02em) for KPIs/quota remaining metrics (`32px` on Insights summary hero). Use linear bars only (shared 50% scale ceiling + `100%` tick + `--warning` overflow on consumption bars without reset badges; `2px` dashed track when un-sampled; `windowPaceRemaining` tick on `/quota`), and keep the 90-day Insights heatmap Monday-first with 3 bottom stats and `--heat-past-*` / `--heat-focus-*` tokens.
 - Use `.num` (`tabular-nums`) on all dynamic numbers/percentages/timestamps, and `.icon-spin` (never Tailwind `animate-spin`) on spinners.
-- Account for both shell layouts on page-level sticky bars: `sticky top-14 [.shell-sidebar_&]:top-0`.
+- Account for both shell layouts on page-level sticky bars and sticky sidebars: `sticky top-14 [.shell-sidebar_&]:top-0`.
 - Gate `setInterval` polling and transient highlight animations on `!document.hidden` (plus `document.hasFocus()` for transient highlights).
 - Persist long-running background job state in module-level stores hydrated from backend status endpoints so route switches never drop progress.
 - Route all external links through `desktopOpenExternal` / `rel="noopener noreferrer"` and all formatting through `frontend/src/lib/format.ts`.
@@ -38,7 +39,7 @@ Full specification: [`docs/engineering-spec.md`](docs/engineering-spec.md). All 
 ## 4. Verification Gates Before Commit / Release
 
 1. `npm --prefix frontend run build`
-2. `node --experimental-strip-types --test frontend/src/lib/routing.test.ts`
+2. `node --experimental-strip-types --test frontend/src/lib/routing.test.ts frontend/src/lib/quotaPresentation.test.ts frontend/src/lib/heatmapStats.test.ts`
 3. `cargo fmt --all --check`
 4. `cargo clippy --workspace --all-targets --locked -- -D warnings`
 5. `cargo test --workspace --locked`

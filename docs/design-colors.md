@@ -6,15 +6,19 @@
 
 | 层级 | 文件 | 用途 |
 |------|------|------|
-| CSS 语义色与表面变量 | `frontend/src/styles.css`（`:root` / `:root.light`） | 画布 `--background`、一级表面及悬停色 `--well` / `--well-strong`、凹槽控件 `--segment-track` / `--segment-thumb`、边框、热力图、`--tool-*`、`--chart-1..8`、`--chart-ghost`、`--chart-weekend`、`--chart-hover`、`--ring-tint`、`--ring-passed`、`--token-*` |
-| 表面工具类与字阶 | `frontend/src/styles.css`（`@layer components`） | `.tp-well`、`.tp-well-sub`、`.tp-panel-card`、`.tp-tool-btn`、`.t-display` / `.t-strong` / `.t-label` / `.t-body` / `.t-caption` / `.t-micro` |
-| 前端色板映射 | `frontend/src/lib/format.ts` 与 `frontend/src/components/Icons.tsx` | `TOOL_COLORS`、`CHART_FALLBACK_COLORS`、`TOKEN_TYPE_COLORS`、`toolColor()`、`seriesColor()` 与矢量图标 |
+| CSS 语义色与表面变量 | `frontend/src/styles.css`（`:root` / `:root.light`）与 `frontend/tailwind.config.cjs` | 画布 `--background`、一级表面及悬停色 `--well` / `--well-strong`、凹槽控件 `--segment-track` / `--segment-thumb`、边框、热力图语义色（`--heat-past-0..4` / `--heat-focus-1..4` / `--heat-focus-ring`）、微光强度（`--glow-a`）、`--tool-*`、`--chart-1..8`、`--chart-ghost`、`--chart-weekend`、`--chart-hover`、`--ring-tint`、`--ring-passed`、`--token-*` |
+| 表面工具类与字阶 | `frontend/src/styles.css`（`@layer components`） | `.tp-well`、`.tp-well-sub`、`.tp-panel-card`、`.tp-tool-btn`、`.tp-quota-card*`、`.t-display` / `.t-strong` / `.t-label` / `.t-body` / `.t-caption` / `.t-micro` |
+| 布局与响应式容器 | `frontend/src/pages/usageLayout.css` 与组件级 `@container` | `usage` / `sum` / `quota` / `accounts` / `qcard` / `acard` / `tl` 容器断点规则 |
+| 前端色板映射 | `frontend/src/lib/format.ts`、`frontend/src/lib/quotaPresentation.ts` 与 `frontend/src/components/Icons.tsx` | `TOOL_COLORS`、`CHART_FALLBACK_COLORS`、`TOKEN_TYPE_COLORS`、`toolColor()`、`seriesColor()`、套餐徽章映射与矢量图标 |
 
 前端引用：
 
 - 全站主页面板 → `.tp-well`（统一 12px 圆角与极淡描边）
 - 浮层弹窗与下拉 → `--shadow-panel` / `.tp-panel-card`
-- `ProviderMark`、总览排行 → `TOOL_COLORS` / `toolColor()`
+- `ProviderMark`、总览排行、洞察工具占比 → `TOOL_COLORS` / `toolColor()`
+- `ActivityHeatmap` → `heat-past-0..4`（历史日灰阶）、`heat-focus-1..4` 与 `heat-focus-ring`（焦点日暖色高亮）
+- 额度账号卡 → `--glow-a` 配合 `toolColor()` 实现左上角微光与 `30×30px` 工具色图标底座
+- `QuotaConsumptionStrip` / `QuotaConsumptionSection` → `QuotaConsumptionBar`（普通 `--primary`，超 100% 溢出段渐变 `--warning`，无采样 `2px` 虚线轨）
 - `TrendAreaChart`（柱状 / 曲线）→ `seriesColor()`、`--chart-ghost`、`--chart-weekend`、`--chart-hover`
 - 总览「来自缓存 / Token 构成」微条 → `TOKEN_TYPE_COLORS`
 - 洞察模型趋势 → `CHART_FALLBACK_COLORS` 序色
@@ -47,7 +51,7 @@
 
 筛选菜单展开或筛选条件生效时，触发器使用 `--primary` 描边。分段控件保留凹槽轨道。总览明细的静态表头使用透明背景和底部分隔线，吸顶表头使用不透明的 `--table-head`。
 
-菜单、HoverCard、Modal 和 Tooltip 使用 `--shadow-panel`，页面常规区块禁用重阴影。表头固定列沿用表头色，正文固定列沿用一级表面色。减少动态效果时，新请求以静态竖条与浅底提示。图表辅助色使用 `--chart-ghost`、`--chart-weekend`、`--chart-hover`，90 天活动热力图使用 `--heat-past-0..4`（历史灰阶）与 `--heat-focus-1..4` / `--heat-focus-ring`（焦点日暖色高亮），额度账号卡左上角通过 `color-mix()` 与 `--glow-a` 叠加极淡的工具色微光。
+菜单、HoverCard、Modal 和 Tooltip 使用 `--shadow-panel`，页面常规区块禁用重阴影。表头固定列沿用表头色，正文固定列沿用一级表面色。减少动态效果时，新请求以静态竖条与浅底提示。图表辅助色使用 `--chart-ghost`、`--chart-weekend`、`--chart-hover`；90 天活动热力图使用 `--heat-past-0..4`（历史灰阶）与 `--heat-focus-1..4` / `--heat-focus-ring`（焦点日暖色高亮）；额度账号卡左上角通过 `color-mix()` 与 `--glow-a` 叠加极淡的工具色微光，并在图标底座以 `15%` 浅底 + `24%` 内描边增强工具辨识度（仍在单一 L1 表面内）。
 
 ## 3. 工具品牌色（hex）
 
@@ -82,10 +86,10 @@
 | 缓存写入 | `#E19B1B` |
 | 输出 | `#F97316` |
 
-禁止再用前景/背景 `color-mix` 灰阶当条色（浅底上几乎看不见）。
+禁止再用前景/背景 `color-mix` 灰阶当进度条色（浅底上几乎看不见）；品牌色 `color-mix()` 仅允许用于图标浅底底座与卡片微光晕染。
 
 ## 6. 变更检查清单
 
-1. 同步修改 `frontend/src/styles.css` 与 `frontend/src/lib/format.ts` 中的色值
-2. 同步本表 §3–§5
-3. 执行 `npm --prefix frontend run build` 后核对总览折线、洞察趋势、热力、明细工具列图标色
+1. 同步修改 `frontend/src/styles.css`、`frontend/tailwind.config.cjs` 与 `frontend/src/lib/format.ts` 中的色值与语义类名
+2. 同步本表 §1–§5 与 `docs/engineering-spec.md` §4
+3. 执行 `npm --prefix frontend run build` 并在暗色/亮色主题下核对总览折线、洞察工具占比/热力图、额度账号卡微光与明细工具列图标色

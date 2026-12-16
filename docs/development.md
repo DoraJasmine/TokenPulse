@@ -41,7 +41,7 @@ cargo run -p dm-desktop --bin TokenPulse
 npm --prefix frontend run build
 
 # 2. 前端路由与纯逻辑单元测试
-node --experimental-strip-types --test frontend/src/lib/routing.test.ts
+node --experimental-strip-types --test frontend/src/lib/routing.test.ts frontend/src/lib/quotaPresentation.test.ts frontend/src/lib/heatmapStats.test.ts
 
 # 3. Rust 代码格式检查
 cargo fmt --all --check
@@ -76,6 +76,7 @@ frontend/src/        React 19 + TypeScript + Tailwind CSS 3 SPA
 
 - **`tool` / `quotaProvider` / `modelProvider` 三者不混用**：用户侧主分类统一为 `tool`；额度账户族为 `quotaProvider`；模型上游厂商为 `modelProvider`。
 - **内部 CNY 单一账本**：所有费用在计价时按 CNY 计算，仅在输出或展示层转换显示货币。
+- **前端 UI 与设计约定**：所有视觉、表面层次、控件原语、容器断点、热力图与额度卡片规范以 [项目工程与设计规范 §4](./engineering-spec.md#4-前端-ui设计系统与交互规范) 及 [配色方案](./design-colors.md) 为准。
 - **隐私与安全硬红线**：
   - 采集器只读用量元数据，绝不读取提示词、回复、代码正文或任意明文密钥。
   - 所有 HTTP GET 接口永不返回明文密码、API Key 或 RemoteNode Token（一律脱敏为布尔位或掩码）。

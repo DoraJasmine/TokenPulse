@@ -99,7 +99,7 @@ TokenPulse 的 `PeerCache`（`sync/cache.rs`）维护两份独立持久化且自
 - **Windows WebView2 内存与休眠生命周期（不销毁窗口）**：`src-tauri/src/webview_memory.rs` 在创建主窗口时通过 `additional_browser_args` 保留默认特性禁用（`msWebOOUI`、`msPdfOOUI`、`msSmartScreenProtection`）并关闭本地仪表盘无需的后台浏览器子系统，同时限制 `--renderer-process-limit=1`、`--disk-cache-size=10485760` 与 `--js-flags=--max-old-space-size=128`。最小化时将 WebView2 设为低内存模式（`SetMemoryUsageTargetLevel(LOW)`）；关闭/点击托盘退至后台时保留窗口现场，先设为不可见与低内存模式，在持续隐藏 2 秒后调用 `ICoreWebView2_3::TrySuspend` 冻结渲染进程，唤醒时优先 `Resume` 恢复，实现 0ms 秒开且不丢页面状态。
 - **SQLite 内存与查询优化**：`dm-store` 将 Writer 页缓存限制为 `-8192`（8 MiB）、Reader 页缓存限制为 `-4096`（4 MiB）且读连接池上限为 `2`（总页缓存预算约 16 MiB）；会话列表查询采用 CTE 先分页再关联详情并按批定价，避免大库全表扫描。
 - **采集器与缓存有界化**：第三方工具 SQLite（`zcode` / `antigravity`）共享 `dm-collect/src/sqlite.rs` 只读快照封装（`busy_timeout(5s)` + 锁/WSL 9P 临时副本回退）；文本/JSONL 读取强制 16 MiB 单行防 OOM 守卫与惰性游标解码；后端缓存统一采用 `Arc<Summary>` / `Arc<Value>` 零拷贝共享、`UsageCache` 上限 `32`、远端会话缓存 LRU 上限 `16` 与 `BufWriter` 流式落盘；WSL 发行版列表与托盘今日摘要均走短 TTL 缓存。
-- **前端按需加载与隐藏态缓存释放**：6 个主页面均通过 `React.lazy` + `Suspense` 实现路由级代码分割（首屏入口 JS 压缩至 ~307 KB）；额度页前端缓存限制为 12 份快照 / 24 份采样；洞察页热力图使用 90 天专用轻查询，避免全量拉取；当页面隐藏超过 1.5 秒时自动通过 `dm:prune-caches` 释放非当前页的模块级快照及大列表采样缓存（保留当前页视图状态与新请求高亮基线 `seenLogsByScope`），便于挂起前由 V8 回收。
+- **前端按需加载与隐藏态缓存释放**：6 个主页面均通过 `React.lazy` + `Suspense` 实现路由级代码分割（首屏入口 JS 压缩至 ~318 KB）；额度页前端缓存限制为 12 份快照 / 24 份采样；洞察页热力图使用 90 天专用轻查询（纯逻辑抽离于 `heatmapStats.ts`），避免全量拉取；页面各卡片网格采用按内容定高的 CSS `@container` 响应式容器（`usage`、`sum`、`quota`、`accounts`、`qcard`、`acard`、`tl`）适配 1440 / 1280 / 960 / 390px 视口；当页面隐藏超过 1.5 秒时自动通过 `dm:prune-caches` 释放非当前页的模块级快照及大列表采样缓存（保留当前页视图状态与新请求高亮基线 `seenLogsByScope`），便于挂起前由 V8 回收。
 - **产物体积控制**：根目录 `Cargo.toml` 统一启用 `[profile.release]`（`opt-level = "s"`、`lto = "thin"`、`codegen-units = 1`、`strip = "symbols"`），Windows NSIS 安装包启用 `SetCompressorDictSize 64`。
 
 ## 4. 目录结构速查
@@ -117,9 +117,9 @@ TokenPulse/
 ├─ src-tauri/                # Tauri v2 桌面端（Windows / Linux、托盘、窗口记忆、自启）
 ├─ frontend/                 # React 19 + TypeScript + Vite 6 + Tailwind CSS SPA
 │  ├─ src/App.tsx            # 应用壳、桌面侧栏/顶栏、SSE 订阅、路由同步
-│  ├─ src/pages/             # OverviewPage / InsightsPage / QuotaPage / SessionsPage / ExtensionsPage / SettingsPage
-│  ├─ src/components/        # DesktopShell / CommandPalette / TrendAreaChart / ActivityHeatmap / InsightTables / RequestDetailModal / SessionDetailView / RemoteNodePanel / SyncSettingsPanel / UpdatePanel / AboutPanel 等
-│  └─ src/lib/               # api.ts / routing.ts / format.ts / quota.ts / updater.ts / desktop.ts
+│  ├─ src/pages/             # OverviewPage / InsightsPage / QuotaPage / SessionsPage / ExtensionsPage / SettingsPage + usageLayout.css
+│  ├─ src/components/        # DesktopShell / CommandPalette / TrendAreaChart / ActivityHeatmap / InsightTables / quota/{QuotaConsumptionStrip,QuotaConsumptionSection,QuotaIdleTile,QuotaLinearMeter,QuotaResetTimeline} / RemoteNodePanel / SyncSettingsPanel / UpdatePanel / AboutPanel 等
+│  └─ src/lib/               # api.ts / routing.ts / format.ts / quota.ts / quotaPresentation.ts / heatmapStats.ts / updater.ts / desktop.ts
 ├─ scripts/                  # Windows (NSIS/安装/启动) 与 Linux (.deb/.rpm/.AppImage/.tar.gz/安装/启动) 脚本
 └─ docs/                     # 本文档中心
 ```
