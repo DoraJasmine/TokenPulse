@@ -41,6 +41,8 @@ import { ProviderMark } from "../components/ProviderMark";
 import { ModelMark } from "../components/ModelMark";
 import { RangePicker, fmtCustomRangeLabel, type CustomRangeBounds } from "../components/RangePicker";
 import { ActivityHeatmap } from "../components/ActivityHeatmap";
+import { TokenShareBar } from "../components/TokenShareBar";
+import { computeCardPaceMetrics } from "../lib/visualStats";
 import { TrendAreaChart } from "../components/TrendAreaChart";
 import { InsightTables } from "../components/InsightTables";
 import {
@@ -484,6 +486,17 @@ export function InsightsPage({
   }, [data]);
 
   const totalTokens = data?.totals.totalTokens ?? 0;
+  const paceSummary = useMemo(
+    () =>
+      data
+        ? computeCardPaceMetrics({
+            range: range === "custom" ? "all" : range,
+            totals: data.totals,
+            daily: data.daily,
+          })
+        : null,
+    [data, range],
+  );
   const totalSessions = useMemo(() => {
     if (!rangeSessions) return 0;
     if (toolsSel.length > 0) {
@@ -684,44 +697,55 @@ export function InsightsPage({
         </div>
       ) : null}
 
-      <section className="tp-well px-5 py-[18px]">
+      <section className="tp-well p-4">
         <div className="tp-usage-summary">
-          <div className="tp-summary-left flex min-w-0 flex-col justify-between gap-[18px]">
+          <div className="tp-summary-left flex min-w-0 flex-col gap-4">
             <div>
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-[13px] font-semibold text-foreground">用量概况</h2>
                 <span className="t-caption num">{rangeDisplayLabel}</span>
               </div>
-              <div className="mt-3 flex flex-wrap items-baseline gap-2">
-                {loading && !data ? (
-                  <span className="skeleton inline-block h-8 w-40" />
-                ) : (
-                  <>
-                    <span className="num text-[32px] font-semibold leading-none tracking-[-0.03em] text-foreground">
-                      {fmtTokensCompact(totalTokens)}
-                    </span>
-                    <span className="text-[13px] font-medium text-muted-foreground">Token</span>
-                  </>
-                )}
-                {data?.previousTotals && data.previousTotals.totalTokens > 0
-                  ? (() => {
-                      const prevTokens = data.previousTotals.totalTokens;
-                      const diffPct = ((totalTokens - prevTokens) / prevTokens) * 100;
-                      const isUp = diffPct >= 0;
-                      return (
-                        <span
-                          title="对比上一等长周期 Token 总量"
-                          className={`num self-center rounded-full px-[7px] py-[2px] text-[11px] font-semibold ${
-                            isUp
-                              ? "bg-warning/15 text-warning"
-                              : "bg-success/15 text-success"
-                          }`}
-                        >
-                          {isUp ? "▲" : "▼"} {Math.abs(diffPct).toFixed(1)}%
-                        </span>
-                      );
-                    })()
-                  : null}
+              <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5">
+                <div className="flex flex-wrap items-baseline gap-2">
+                  {loading && !data ? (
+                    <span className="skeleton inline-block h-8 w-40" />
+                  ) : (
+                    <>
+                      <span className="num text-[32px] font-semibold leading-none tracking-[-0.03em] text-foreground">
+                        {fmtTokensCompact(totalTokens)}
+                      </span>
+                      <span className="text-[13px] font-medium text-muted-foreground">Token</span>
+                    </>
+                  )}
+                  {data?.previousTotals && data.previousTotals.totalTokens > 0
+                    ? (() => {
+                        const prevTokens = data.previousTotals.totalTokens;
+                        const diffPct = ((totalTokens - prevTokens) / prevTokens) * 100;
+                        const isUp = diffPct >= 0;
+                        return (
+                          <span
+                            title="对比上一等长周期 Token 总量"
+                            className={`num self-center rounded-full px-[7px] py-[2px] text-[11px] font-semibold ${
+                              isUp
+                                ? "bg-warning/15 text-warning"
+                                : "bg-success/15 text-success"
+                            }`}
+                          >
+                            {isUp ? "▲" : "▼"} {Math.abs(diffPct).toFixed(1)}%
+                          </span>
+                        );
+                      })()
+                    : null}
+                </div>
+                <span className="t-caption num">
+                  平均{" "}
+                  <strong className="font-medium text-foreground">
+                    {paceSummary?.tokensPerRequest != null
+                      ? fmtTokensCompact(paceSummary.tokensPerRequest)
+                      : "—"}
+                  </strong>{" "}
+                  Token / 请求
+                </span>
               </div>
             </div>
 
@@ -756,6 +780,8 @@ export function InsightsPage({
                 </div>
               </div>
             </div>
+
+            {data?.totals ? <TokenShareBar totals={data.totals} variant="compact" /> : null}
 
             <div className="min-w-0">
               {rankedTools.length > 0 ? (

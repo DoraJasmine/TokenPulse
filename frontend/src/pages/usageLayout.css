@@ -49,6 +49,19 @@
   border-left: 1px solid hsl(var(--border) / 0.5);
 }
 
+.tp-composition-legend {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px 16px;
+}
+
+@container sum (max-width: 599px) {
+  .tp-composition-legend {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 14px;
+  }
+}
+
 @container sum (max-width: 460px) {
   .tp-summary-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
