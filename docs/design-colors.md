@@ -7,7 +7,7 @@
 | 层级 | 文件 | 用途 |
 |------|------|------|
 | CSS 语义色与表面变量 | `frontend/src/styles.css`（`:root` / `:root.light`）与 `frontend/tailwind.config.cjs` | 画布 `--background`、一级表面及悬停色 `--well` / `--well-strong`、凹槽控件 `--segment-track` / `--segment-thumb`、边框、热力图语义色（`--heat-past-0..4` / `--heat-focus-1..4` / `--heat-focus-ring`）、微光强度（`--glow-a`）、`--tool-*`、`--model-*`、`--chart-1..8`、`--chart-ghost`、`--chart-weekend`、`--chart-hover`、`--ring-tint`、`--ring-passed`、`--token-*` |
-| 表面工具类与字阶 | `frontend/src/styles.css`（`@layer components`） | `.tp-well`、`.tp-well-sub`、`.tp-panel-card`、`.tp-tool-btn`、`.tp-quota-card*`、`.tp-quota-grouped`、`.tp-qdetail-*`、`.t-display` / `.t-strong` / `.t-label` / `.t-body` / `.t-caption` / `.t-micro` |
+| 表面工具类与字阶 | `frontend/src/styles.css`（`@layer components`） | `.tp-well`、`.tp-well-sub`、`.tp-panel-card`、`.tp-tool-btn`、`.tp-quota-card*`、`.tp-quota-grouped`、`.tp-qdetail-*`、`.tp-qconfig-*`、`.t-display` / `.t-quota-value` / `.t-strong` / `.t-label` / `.t-body` / `.t-caption` / `.t-micro` |
 | 布局与响应式容器 | `frontend/src/pages/usageLayout.css` 与组件级 `@container` | `usage` / `sum` / `quota` / `accounts` / `qcard` / `acard` / `qdetail` / `tl` 容器断点规则 |
 | 前端色板与模型映射 | `frontend/src/lib/format.ts`、`frontend/src/lib/modelIdentity.ts`、`frontend/src/lib/quotaPresentation.ts` 与 `frontend/src/components/Icons.tsx` | `TOOL_COLORS`、`MODEL_VECTORS` / `resolveModelFamily()`、`CHART_FALLBACK_COLORS`、`TOKEN_TYPE_COLORS`、`toolColor()`、`seriesColor()`、套餐徽章映射与矢量图标 |
 
@@ -16,7 +16,7 @@
 - 全站主页面板 → `.tp-well`（统一 12px 圆角与极淡描边）
 - 浮层弹窗与下拉 → `--shadow-panel` / `.tp-panel-card`
 - `ProviderMark`、总览排行、洞察工具占比 → `TOOL_COLORS` / `toolColor()`
-- `ModelMark`（请求日志、模型表与弹窗）→ `--model-*` 成对语义变量 + `resolveModelFamily()` 内联单色矢量 SVG（与工具色 `--tool-*` 解耦）
+- `ModelMark`（请求日志、模型表与弹窗）→ `--model-*` 成对语义变量 + `resolveModelFamily()` 内联矢量 SVG（与工具色 `--tool-*` 解耦；Gemini 使用四色径向渐变星，Kimi 使用前景深色 `K` + 品牌蓝右上圆点双色矢标）
 - `ActivityHeatmap` → `heat-past-0..4`（历史日灰阶）、`heat-focus-1..4` 与 `heat-focus-ring`（焦点日暖色高亮）
 - 额度账号卡 → `--glow-a` 配合 `toolColor()` 实现左上角微光与 `30×30px` 工具色图标底座
 - `QuotaConsumptionStrip` / `QuotaConsumptionSection` → `QuotaConsumptionBar`（普通 `--primary`，超 100% 溢出段渐变 `--warning`，无采样 `2px` 虚线轨）
@@ -76,16 +76,16 @@
 
 ### 3.2 模型图标语义色（`--model-*`）
 
-与 `frontend/src/styles.css` 及 `frontend/src/lib/modelIdentity.ts` 一致；全部 `ModelMark` 品牌图标采用内联 `fill="currentColor"` SVG 渲染，亮暗双主题各自满足图形对比度：
+与 `frontend/src/styles.css` 及 `frontend/src/lib/modelIdentity.ts` 一致；`ModelMark` 品牌图标全部采用内联 SVG 渲染，亮暗双主题各自满足图形对比度：
 
 | 模型族 | 暗色 `:root` | 亮色 `:root.light` | 备注 |
 | --- | --- | --- | --- |
-| Gemini / Gemma / Neon / Hydrogen / Argon | `var(--tool-gemini)` (`#4285F4`) | `var(--tool-gemini)` (`#4285F4`) | 复用 Gemini 品牌蓝 |
+| Gemini / Gemma / Neon / Hydrogen / Argon | `--model-gemini-blue/red/yellow/green`（`#3186FF` / `#FC413D` / `#FBBC04` / `#00B95C`） | 同左四色渐变星 | 独立 `useId()` 渐变四角星 |
 | Claude / Anthropic / Fable | `#D97757` | `#C75D38` | 内联矢量星芒 |
 | GPT / Codex / o1 / o3 / o4 | `#10A37F` | `#08785E` | OpenAI 矢量 |
 | Grok（含 `grok-build` 变体） | `hsl(var(--foreground))` | `hsl(var(--foreground))` | 单色高对比轮廓 |
 | Cursor / Composer / `auto` | `#E8710A` | `#C56006` | 内联单色立方矢标 |
-| Kimi / Moonshot / `k2` / `k3` | `#00A0E9` | `#006EA7` | 内联 K 标识 |
+| Kimi / Moonshot / `k2` / `k3` | `K` 随 `--foreground` + 蓝点 `#00A0E9` | `K` 随 `--foreground` + 蓝点 `#0095DA` | 双色内联 K 标识 |
 | DeepSeek | `#859AFF` | `#4D6BFE` | 内联矢量标 |
 | Qwen / QwQ | `#AFA0FF` | `#6643C4` | 柔tint首字母 `Q` |
 | GLM / ChatGLM / Zhipu | `#86B9FF` | `#155DA9` | 柔tint首字母 `Z` |

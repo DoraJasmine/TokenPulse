@@ -115,7 +115,7 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 
 ### 4.2 强制组件原语（零原生丑控件）
 
-按钮、输入框与筛选触发器共用 `Button` / `Input` / `FilterTrigger` / `SettingRow`。行内操作与紧凑表格控件用 `sm`（`24px`）/`md`（`28px`），表单输入框与主提交按钮用 `lg`（`32px`）。桌面工具栏保持单行，筛选器在 104–168px 间伸缩，次要操作可收纳至更多菜单。设置页（`/settings`）与额度页配置区（`#quota-config`）统一采用 **`max-w-[1120px]`** 居中基线（导航条、反馈条与表单区边线一致），行间采用 `divide-y` 与 `SettingRow`（左侧限宽 `640px`），严禁各面板各自手写 `INPUT`/`BUTTON` 与嵌套底色开关盒。多选项使用方形勾选标记，全选放在首行。单选项仅在右侧标出当前值。选项高 28–30px，计数右对齐。
+按钮、输入框与筛选触发器共用 `Button` / `Input` / `FilterTrigger` / `SettingRow`。行内操作与紧凑表格控件用 `sm`（`24px`）/`md`（`28px`），表单输入框与主提交按钮用 `lg`（`32px`）。桌面工具栏保持单行，筛选器在 104–168px 间伸缩，次要操作可收纳至更多菜单。设置页（`/settings`）采用 **`max-w-[1120px]`** 居中基线（导航条、反馈条与表单区边线一致），额度页配置区（`#quota-config`）采用全宽容器并在 `@container qconfig >= 1080px` 下自动分左右双栏（左 44% 官方额度采集开关、右 56% Kimi 账号与密钥），行间采用 `divide-y` 与 `SettingRow`，严禁各面板各自手写 `INPUT`/`BUTTON` 与嵌套底色开关盒。多选项使用方形勾选标记，全选放在首行。单选项仅在右侧标出当前值。选项高 28–30px，计数右对齐。
 
 为杜绝 Windows WebView2 下系统原生控件与桌面工作台视觉割裂（如原生 `<select>` 弹出黑条直角菜单），全项目强制执行：
 
@@ -130,7 +130,7 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
 
 ### 4.3 排版、数值、动效与无障碍
 
-- **SHOULD**：严格遵循预定义字阶与对比度分层——标准大数字使用 `.t-display`（`24px` 半粗 `-0.02em`），洞察「用量概况」主总量使用 `32px`（`-0.03em`），摘要重数值使用 `.t-strong`（或小指标 `15px`），标题使用 `.t-label`，正文使用 `.t-body`，说明/时间戳使用 `.t-caption` / `.t-micro`。
+- **SHOULD**：严格遵循预定义字阶与对比度分层——标准 KPI 大数字使用 `.t-display`（`24px` 半粗 `-0.02em`），洞察「用量概况」主总量使用 `32px`（`-0.03em`），额度卡剩余百分比使用 `.t-quota-value`（标准双窗口 `18px/22px`、分组四窗口 `17px/21px`、窄卡 `16px/20px`），摘要重数值使用 `.t-strong`（或小指标 `15px`），标题使用 `.t-label`，正文使用 `.t-body`，说明/时间戳使用 `.t-caption` / `.t-micro`。
 - **MUST**：卡片克制留白——次要元信息（完整账号、精确日期时刻、未定价明细、完整路径、跨重置计数、完整套餐名）优先收拢至 `HoverCard`，不在卡片内部平铺冗长提示条。
 - **MUST**：所有动态数值、费用、Token、百分比、耗时、时间戳、计数器必须添加 `.num`（`font-variant-numeric: tabular-nums`），避免实时刷新抖动。
 - **MUST**：加载/刷新旋转图标统一使用 `.icon-spin`（遵循 `prefers-reduced-motion`），禁止使用 Tailwind `animate-spin`。
@@ -155,12 +155,14 @@ dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零�
    - 在单一 `.tp-well` 内于 `usage >= 760px` 时保持左弹性「用量概况」+ 右固定 `336px`「活动热力图」同排（不单开独立宽版热力图）；`usage < 760px` 堆叠且热力图限宽 `440px`。
    - **用量概况**：左侧按固定 `gap-4` 自然堆叠（禁用 `justify-between` 拉伸留白）；顶部 `32px` 总 Token + `▲/▼` 环比胶囊，右侧同行展示复用 `computeCardPaceMetrics()` 口径的「平均 xxx Token / 请求」；中部 4 等分竖线分隔小指标（`@container sum <= 460px` 切 `2×2`）；紧接 `TokenShareBar`（`variant="compact"`）按 `computeTokenComposition()` **四桶真实比例**绘制 `6px` Token 类型构成条与四段图例（`sum >= 600px` 4 列，`< 600px` 2×2）；下方用 `repeat(auto-fill, minmax(min(100%, 220px), 1fr))` 逐个列出各工具。
    - **近 90 天活动热力图**：固定近 90 天，纯计算与单测归口 `frontend/src/lib/heatmapStats.ts`；两行头部（第一行 `活动` + 右侧图例或 `已选 MM/DD ×` 清除胶囊；第二行状态副文）；周一优先行序（`周一 / 周三 / 周五`）+ 防碰撞顶部月份轴（至少间隔 2 列）；历史日中性灰阶 `--heat-past-0..4`、焦点日（默认今天，点选后跟随选中日）暖色 `--heat-focus-1..4` + `--heat-focus-ring`（选中历史日时今天仍保留暖色内描边）、末周未来日空框（`aria-hidden`）；底部严格精简为 **3 项**（`活跃 X / 90 天`、`当前连续 N 天`、`日均`）；支持方向键导航与详情浮窗。
-3. **额度页 `/quota`（解耦侧栏、账号卡、双栏详情与配置收口）**：
-   - 外层 `@container quota >= 920px` 拆为左独立账号区（`[container:accounts/inline-size]`）+ 右吸顶 `clamp(300px, 28%, 340px)` `QuotaResetTimeline`（`< 920px` 退回下方并在自身 `>= 620px` 时按日期双列）；账号区按自身宽度排 `1 / 2 / 3 / 4` 列（`count <= 1` 限宽 `max-w-[520px]`、`count === 4` 在 `600px <= width < 1632px` 保持 **`2×2`**、仅 `>= 1632px` 切换 4 列，确保 1920px+ 全屏带侧栏/时间线时每张卡均有充裕宽度而不触发窄卡降级）。
-   - **账号卡**：`30×30px` 工具色浅底图标底座 + 左上角 `--glow-a` 微光 + 右上角状态胶囊；常规窗口用双栏 `24px` 剩余大字窗口网格，Antigravity Gemini+Claude 4 窗口卡经 `groupProviderWindows()` 按三档互斥 `acard` 断点自适配排版（`>= 576px` 双模型左右并排 4 窗口、`360px < width < 576px` 共享 `5 小时`/`每周` 表头矩阵、`<= 360px` 上下堆叠）；底部取消永久分隔线，改用轻量 `24px` `Button`（「趋势与测算」/「收起测算」）。`QuotaRemainingBar`（6px）对已知时长窗口绘制 `2px` 时间进度竖线并支持超速预警。
-   - **双栏零嵌套 `QuotaDetails`（`frontend/src/components/quota/*` + `lib/quotaTrend.ts`）**：所有分析与记录统一收敛进单一 `#quota-account-details.tp-well`；`qdetail >= 960px` 下左侧趋势曲线（`56%–60%`）与右侧等效容量对照表（`44%–40%`）通过 1px 竖线左右并排，内置透明 `<dl>` 指标带、`85%–98%` 真表格与默认折叠的变化/历史记录行；完整 `accountKey` 收纳进 `HoverCard`。
-   - **「即将重置」时间线**：竖向 `1px` 时间轨串联双行事件项（倒计时+已用% / 工具图标+窗口+设备），保留与账号卡双向点击联动与 HoverCard 详情。
-   - **未就绪诊断区与 `#quota-config`**：所有暂不可用或未配置来源收敛为单一 `.tp-well` 透明行列表「未就绪的额度来源」；下方 `#quota-config` 统一限宽 `max-w-[1120px]` 居中并采用 `SettingRow` + `SegmentedTabs` + `Input` + `Button`。
+3. **额度页 `/quota`（全设备直呈、解耦侧栏、紧凑账号卡、历史切换账号与全宽双栏配置）**：
+   - 顶部栏不设设备筛选切换，直接呈现全部可见设备的官方额度（同账号跨设备自动合并并在卡片副标题注明设备列表，代表卡按「实时优先 → 最新 `fetchedAt` → 本机」选取）。
+   - 外层 `@container quota >= 920px` 拆为左独立账号区（`[container:accounts/inline-size]`）+ 右吸顶 `clamp(300px, 28%, 340px)` `QuotaResetTimeline`（`< 920px` 退回下方并在自身 `>= 620px` 时按日期双列）；账号区按自身宽度排 `1 / 2 / 3 / 4` 列（`count <= 1` 限宽 `max-w-[760px]`，`count === 2 || 3` 在 `>= 600px` 保持 2 列且当 3 张卡中恰有 1 张 4 窗口分组卡时自动让该 4 窗口卡独占第二行满宽展示，`count === 4` 在 `600px <= width < 1632px` 保持 `2×2`、`>= 1632px` 切 4 列，`count >= 5` 在 `>= 1560px` 切 3 列）。
+   - **账号卡**：`28×28px` 工具色浅底图标底座 + `13px` 标题 + 左上角 `--glow-a` 微光 + 右上角状态胶囊；剩余百分比统一使用 `.t-quota-value`（`18px` / `17px` / `16px`），窗口级容器查询 `qwin <= 155px` 自动隐藏「已用 %」避免碰撞；Antigravity Gemini+Claude 4 窗口卡经 `groupProviderWindows()` 按三档互斥 `acard` 断点自适配排版；`QuotaRemainingBar`（`5px`）对已知时长窗口绘制 `2px` 时间进度竖线并支持超速预警。
+   - **历史切换账号（`historicalProviders`）**：后端在 `quota-accounts/{provider}/{hash}.json`（并兼容旧 `antigravity-quota-{hash}.json`）持久化归档已验证账号快照；账号切换后继续在主网格中以只读中性卡展示（`已切换` / `历史缓存` 徽章、`上次采集于 ...`、已过期窗口显示 `—` + `2px` 虚线轨 + `已过重置 · 待切回刷新`，不进入时间线/自动采样/消耗归因），底部提供「查看历史」「隐藏」（`hiddenHistoricalQuotaCards`）与二次确认弹窗的「移除快照」（`POST /api/quota/historical/remove`，仅删快照 JSON）。
+   - **双栏零嵌套 `QuotaDetails`（`frontend/src/components/quota/*` + `lib/quotaTrend.ts`）**：所有分析与记录统一收敛进单一 `#quota-account-details.tp-well`；`qdetail >= 960px` 下左侧趋势曲线（`56%–60%`）与右侧等效容量对照表（`44%–40%`）通过 1px 竖线左右并排，内置透明 `<dl>` 指标带、`85%–98%` 真表格与默认折叠的变化/历史记录行；完整 `accountKey` 收纳进 `HoverCard`。查看历史账号时自动禁用实时校准操作并保留趋势与历史记录浏览。
+   - **「即将重置」时间线**：仅统计活跃账号（不含历史切换账号），默认紧凑展示前 6 项（行高约 40px），超出项折叠为「展开另外 N 项」/「收起」，保留与账号卡双向点击联动与 HoverCard 详情。
+   - **未就绪诊断区与全宽 `#quota-config`**：所有暂不可用或未配置来源收敛为单一 `.tp-well` 透明行列表「未就绪的额度来源」；下方 `#quota-config` 保持全宽对齐，标题行右侧提供「配置设备」切换（仅作用于配置表单），内部通过 `@container qconfig >= 1080px` 拆为左栏「官方额度采集」（Codex OAuth + agy CLI）与右栏「Kimi Code 账号与密钥」（默认密钥 + 命名账号）。
 4. **多视口与桌面缩窄基线**：全站卡片布局须在 `1920px`、`1440px`、`1280px`、`960px`、`390px` 视口及侧栏/顶栏双外壳下保持零横向溢出与元素零裁切。
 
 ---
