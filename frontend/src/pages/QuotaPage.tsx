@@ -413,10 +413,6 @@ function MissingQuotaSlot({
         <div
           aria-hidden="true"
           className="tp-quota-track-dashed h-[2px] w-full rounded-full"
-          style={{
-            backgroundImage:
-              "repeating-linear-gradient(90deg, hsl(var(--border)) 0 4px, transparent 4px 7px)",
-          }}
         />
       </div>
       <div className="mt-1.5 truncate text-[11px] leading-4 text-muted-foreground">

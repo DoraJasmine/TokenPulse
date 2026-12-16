@@ -536,7 +536,14 @@ function UsageContent({
       .catch((err: unknown) => {
         if (facetFlight.current?.controller === controller) facetFlight.current = null;
         if (controller.signal.aborted || seq !== requestSeq.current) return;
-        setError(err instanceof Error ? err.message : "加载用量数据失败");
+        pending.current = false;
+        startTransition(() => {
+          setError(err instanceof Error ? err.message : "加载用量数据失败");
+          for (const [signal, commit] of waiting.current) {
+            if (!signal.aborted) commit();
+          }
+          waiting.current.clear();
+        });
       });
     return () => {
       if (!hasUnscopedMain) controller.abort();

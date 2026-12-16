@@ -1,4 +1,4 @@
-﻿﻿import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import type { RangePreset } from "../types";
 import { toolColor } from "../lib/format";
 

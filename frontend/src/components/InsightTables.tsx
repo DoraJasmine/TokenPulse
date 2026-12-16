@@ -305,12 +305,15 @@ export function InsightTables({
   const endIdx = Math.min(logTotal, offset + rows.length);
   const cellPad = compact ? "h-8" : "h-10";
 
-  const tabOptions: { value: TableTab; label: string }[] = [
-    { value: "logs", label: `请求日志 (${fmtInt(logTotal)})` },
-    { value: "models", label: `模型 (${models.length})` },
-    { value: "tools", label: `工具 (${tools.length})` },
-    { value: "daily", label: `按天 (${sortedDaily.length})` },
-  ];
+  const tabOptions = useMemo<{ value: TableTab; label: string }[]>(
+    () => [
+      { value: "logs", label: `请求日志 (${fmtInt(logTotal)})` },
+      { value: "models", label: `模型 (${models.length})` },
+      { value: "tools", label: `工具 (${tools.length})` },
+      { value: "daily", label: `按天 (${sortedDaily.length})` },
+    ],
+    [logTotal, models.length, tools.length, sortedDaily.length],
+  );
 
   const exportLogsCsv = () => {
     const dataRows = rows.map((r) => [

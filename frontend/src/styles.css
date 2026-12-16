@@ -910,6 +910,13 @@
   flex: none;
   background-color: color-mix(in srgb, var(--tc) 10%, transparent);
 }
+.tp-quota-track-dashed {
+  background-image: repeating-linear-gradient(
+    90deg,
+    hsl(var(--border)) 0 4px,
+    transparent 4px 7px
+  );
+}
 .tp-quota-card-historical .tp-quota-icon-tile {
   background-color: hsl(var(--foreground) / 0.05);
 }
