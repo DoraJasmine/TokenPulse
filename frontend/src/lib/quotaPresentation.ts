@@ -239,7 +239,8 @@ export function partitionProviderWindows(windows: readonly QuotaWindow[]): {
 /**
  * Compute comparable linear scale upper bound for a group of consumption items sharing the same
  * window family (5h vs weekly). Returns `100` when all deltas <= 100%, or rounds up cleanly to
- * the next 100% step (e.g. 228.3% -> 300%) so multi-reset bars remain proportionally comparable.
+ * the next 50% step (e.g. 142% -> 150%, 228.3% -> 250%) so bars stay proportionally comparable
+ * without excessive trailing track whitespace.
  */
 export function computeConsumptionScaleMax(deltas: readonly (number | null | undefined)[]): number {
   let max = 0;
@@ -249,7 +250,30 @@ export function computeConsumptionScaleMax(deltas: readonly (number | null | und
     }
   }
   if (max <= 100) return 100;
-  return Math.ceil(max / 100) * 100;
+  return Math.ceil(max / 50) * 50;
+}
+
+export function formatCompactPlanLabel(planType: string): string {
+  return planType.trim().replace(/^Google AI\s+/i, "");
+}
+
+export function formatCompactConsumptionWindowLabel(
+  tool: string,
+  win: string,
+  hasMultipleBuckets: boolean,
+): string {
+  const lower = win.toLowerCase();
+  if (tool === "antigravity" && hasMultipleBuckets) {
+    if (lower === "session" || lower === "5h") return "Gemini 5h";
+    if (lower === "weekly" || lower === "7d") return "Gemini 周";
+    if (lower === "bucket:3p-5h" || lower === "bucket:3p_5h") return "Claude 5h";
+    if (lower === "bucket:3p-weekly" || lower === "bucket:3p_weekly") return "Claude 周";
+  }
+  if (lower === "session" || lower === "5h") return "5 小时";
+  if (lower === "weekly" || lower === "7d") return "每周";
+  if (lower === "bucket:3p-5h" || lower === "bucket:3p_5h") return "Claude 5h";
+  if (lower === "bucket:3p-weekly" || lower === "bucket:3p_weekly") return "Claude 周";
+  return win.replace(/^bucket:/i, "");
 }
 
 export function windowScaleFamily(win: string): "5h" | "weekly" | "other" {

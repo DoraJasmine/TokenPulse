@@ -162,7 +162,8 @@ test("groupQuotaConsumption respects hiddenQuotaCards and computes comparable sc
   );
   assert.equal(res.groups.length, 2);
   assert.deepEqual(res.groups[0]?.devices, ["本机", "wsl"]);
-  assert.equal(res.scaleByFamily["5h"], 300);
+  assert.equal(res.scaleByFamily["5h"], 250);
+  assert.equal(computeConsumptionScaleMax([142]), 150);
   assert.equal(computeConsumptionScaleMax([4, 98]), 100);
   assert.deepEqual(normalizeDeviceLabels(["wsl", "local", "本机", "wsl"]), ["本机", "wsl"]);
 });

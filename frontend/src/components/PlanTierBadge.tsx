@@ -1,3 +1,5 @@
+import { formatCompactPlanLabel } from "../lib/quotaPresentation";
+
 export function resolvePlanBadgeStyle(
   tool: string,
   planType: string,
@@ -73,18 +75,38 @@ export function resolvePlanBadgeStyle(
 export function PlanTierBadge({
   tool,
   planType,
+  compact = false,
+  responsiveCompact = false,
 }: {
   tool: string;
   planType?: string | null;
+  compact?: boolean;
+  responsiveCompact?: boolean;
 }) {
   if (!planType || !planType.trim()) return null;
   const { label, toneClass } = resolvePlanBadgeStyle(tool, planType);
+  const shortLabel = formatCompactPlanLabel(label);
+
+  if (responsiveCompact && shortLabel !== label) {
+    return (
+      <span
+        title={`当前账户会员等级：${label}`}
+        className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-tight ${toneClass}`}
+      >
+        <span className="[@container_acard_(max-width:360px)]:hidden">{label}</span>
+        <span className="hidden [@container_acard_(max-width:360px)]:inline">{shortLabel}</span>
+      </span>
+    );
+  }
+
   return (
     <span
       title={`当前账户会员等级：${label}`}
-      className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-tight ${toneClass}`}
+      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-tight ${
+        compact ? "min-w-0 max-w-full truncate" : "shrink-0"
+      } ${toneClass}`}
     >
-      {label}
+      <span className={compact ? "truncate" : undefined}>{compact ? shortLabel : label}</span>
     </span>
   );
 }

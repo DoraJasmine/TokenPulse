@@ -3,6 +3,7 @@ import { fmtInt, fmtPct } from "../../lib/format";
 import type { QuotaConsumptionItem } from "../../lib/quota";
 import {
   type ConsumptionAccountGroup,
+  formatCompactConsumptionWindowLabel,
   formatConsumptionWindowLabel,
   formatShortDeviceSummary,
   groupQuotaConsumption,
@@ -12,6 +13,7 @@ import { Button } from "../Button";
 import { HoverCard } from "../HoverCard";
 import { PlanTierBadge } from "../PlanTierBadge";
 import { ProviderMark } from "../ProviderMark";
+import { QuotaIdleTile } from "./QuotaIdleTile";
 import { QuotaConsumptionBar } from "./QuotaLinearMeter";
 
 interface QuotaConsumptionStripProps {
@@ -25,12 +27,15 @@ export function QuotaConsumptionStrip({
   hiddenQuotaCards,
   onOpenQuota,
 }: QuotaConsumptionStripProps) {
-  const { activeGroups, idleCount, scaleByFamily } = useMemo(
+  const { groups, activeGroups, idleCount, scaleByFamily } = useMemo(
     () => groupQuotaConsumption(items, hiddenQuotaCards),
     [items, hiddenQuotaCards],
   );
 
   if (activeGroups.length === 0) return null;
+
+  const idleGroups = groups.filter((g) => !g.hasActivity);
+  const showIdleTile = idleGroups.length > 0 && activeGroups.length % 4 !== 0;
 
   return (
     <section className="space-y-3" aria-label="官方额度消耗">
@@ -47,7 +52,19 @@ export function QuotaConsumptionStrip({
           </Button>
         ) : null}
       </div>
-      <QuotaConsumptionGrid groups={activeGroups} scaleByFamily={scaleByFamily} />
+      <QuotaConsumptionGrid
+        groups={activeGroups}
+        scaleByFamily={scaleByFamily}
+        idleTile={
+          showIdleTile ? (
+            <QuotaIdleTile
+              idleGroups={idleGroups}
+              actionLabel="查看 →"
+              onAction={onOpenQuota}
+            />
+          ) : null
+        }
+      />
     </section>
   );
 }
@@ -55,36 +72,23 @@ export function QuotaConsumptionStrip({
 interface QuotaConsumptionGridProps {
   groups: ConsumptionAccountGroup[];
   scaleByFamily: ReturnType<typeof groupQuotaConsumption>["scaleByFamily"];
-  detailed?: boolean;
-}
-
-// Both pages name their inline-size container "usage". Keep ranges disjoint so
-// Tailwind's ordering of arbitrary variants cannot override wider layouts.
-function gridColumns(count: number, detailed: boolean) {
-  if (count === 1) return "max-w-xl";
-  if (count === 2) return "[@container_usage_(min-width:560px)]:grid-cols-2";
-  if (count === 4) {
-    return "[@container_usage_(560px_<=_width_<_1040px)]:grid-cols-2 [@container_usage_(min-width:1040px)]:grid-cols-4";
-  }
-  if (detailed && count >= 7 && count % 4 !== 1) {
-    return "[@container_usage_(560px_<=_width_<_860px)]:grid-cols-2 [@container_usage_(860px_<=_width_<_1040px)]:grid-cols-3 [@container_usage_(min-width:1040px)]:grid-cols-4";
-  }
-  return "[@container_usage_(560px_<=_width_<_860px)]:grid-cols-2 [@container_usage_(min-width:860px)]:grid-cols-3";
+  idleTile?: React.ReactNode;
 }
 
 function consumptionValue(item: QuotaConsumptionItem) {
   const pct = item.deltaPercent;
-  if (pct == null) return item.status === "no_samples" ? "无采样" : "采样不足";
-  // fmtPct caps ratios at 100%, but consumption can span multiple resets.
-  const value = pct > 100 ? `${pct.toFixed(1)}%` : fmtPct(pct / 100);
-  return pct > 100 || item.crossedReset ? `累计 ${value}` : value;
+  if (pct == null || !Number.isFinite(pct)) {
+    return {
+      text: item.status === "no_samples" ? "无采样" : "采样不足",
+      missing: true,
+    };
+  }
+  const text = pct > 100 ? `${pct.toFixed(1)}%` : fmtPct(pct / 100);
+  return { text, missing: false };
 }
 
-function windowStatus(item: QuotaConsumptionItem) {
+function hoverWindowStatus(item: QuotaConsumptionItem): string {
   const tags: string[] = [];
-  if (item.crossedReset) {
-    tags.push(item.resetCount > 0 ? `跨重置 ×${fmtInt(item.resetCount)}` : "跨重置");
-  }
   if (item.hasOfflineGap) tags.push("含离线空白");
   if (item.status === "insufficient" && item.deltaPercent != null) tags.push("采样不足");
   return tags.join(" · ");
@@ -93,24 +97,33 @@ function windowStatus(item: QuotaConsumptionItem) {
 export function QuotaConsumptionGrid({
   groups,
   scaleByFamily,
-  detailed = false,
+  idleTile,
 }: QuotaConsumptionGridProps) {
   return (
-    <div className={`grid grid-cols-1 gap-4 ${gridColumns(groups.length, detailed)}`}>
+    <div className="grid grid-cols-1 items-start gap-4 [@container_usage_(520px_<=_width_<_900px)]:grid-cols-2 [@container_usage_(min-width:900px)]:grid-cols-4">
       {groups.map((group) => {
         const devices = formatShortDeviceSummary(group.devices);
+        const hasMultiDevices = group.devices.length > 1;
+        const hasMultipleBuckets = group.windows.some((w) =>
+          w.window.toLowerCase().startsWith("bucket:"),
+        );
         const windows = group.windows.map((item) => ({
           item,
-          label: formatConsumptionWindowLabel(item.tool, item.window),
-          value: consumptionValue(item),
-          status: windowStatus(item),
+          shortLabel: formatCompactConsumptionWindowLabel(
+            item.tool,
+            item.window,
+            hasMultipleBuckets,
+          ),
+          fullLabel: formatConsumptionWindowLabel(item.tool, item.window),
+          val: consumptionValue(item),
+          status: hoverWindowStatus(item),
           scaleMax: scaleByFamily[windowScaleFamily(item.window)],
         }));
 
         return (
           <HoverCard
             key={group.key}
-            className="tp-well min-w-0 p-3.5"
+            className="tp-well min-w-0 px-3.5 pb-[13px] pt-3 [container:qcard/inline-size]"
             content={
               <div className="space-y-2 text-[11px]">
                 <div className="flex items-center gap-1.5 font-semibold">
@@ -127,15 +140,16 @@ export function QuotaConsumptionGrid({
                       <dd className="break-all text-right">{devices}</dd>
                     </>
                   ) : null}
-                  {windows.map(({ item, label, value, status, scaleMax }) => (
+                  {windows.map(({ item, fullLabel, val, status, scaleMax }) => (
                     <div key={item.window} className="contents">
-                      <dt className="text-muted-foreground">{label}</dt>
+                      <dt className="text-muted-foreground">{fullLabel}</dt>
                       <dd className="text-right">
-                        {value}
+                        {val.text}
                         <span className="text-muted-foreground">
-                          {" · "}{fmtInt(item.inRangeSampleCount ?? item.sampleCount)} 次采样
-                          {status && ` · ${status}`}
-                          {scaleMax > 100 && ` · 量程 ${fmtInt(scaleMax)}%`}
+                          {" · "}
+                          {fmtInt(item.inRangeSampleCount ?? item.sampleCount)} 次采样
+                          {status ? ` · ${status}` : ""}
+                          {scaleMax > 100 ? ` · 量程 ${fmtInt(scaleMax)}%` : ""}
                         </span>
                       </dd>
                     </div>
@@ -144,43 +158,73 @@ export function QuotaConsumptionGrid({
               </div>
             }
             trigger={
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="mb-[9px] flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-1.5">
                     <ProviderMark tool={group.tool} label={group.label} size={15} />
-                    <span className="truncate text-xs font-semibold text-foreground">
+                    <span className="shrink-0 whitespace-nowrap text-xs font-semibold text-foreground">
                       {group.label}
                     </span>
-                    <PlanTierBadge tool={group.tool} planType={group.planType} />
+                    <PlanTierBadge tool={group.tool} planType={group.planType} compact />
                   </div>
                   {devices ? (
-                    <span className="max-w-[40%] truncate text-[11px] text-muted-foreground">
-                      {devices}
+                    <span
+                      title={devices}
+                      className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground"
+                    >
+                      {hasMultiDevices ? (
+                        <>
+                          <span className="[@container_qcard_(max-width:220px)]:hidden">
+                            {devices}
+                          </span>
+                          <span className="hidden [@container_qcard_(max-width:220px)]:inline num">
+                            {group.devices.length} 端
+                          </span>
+                        </>
+                      ) : (
+                        devices
+                      )}
                     </span>
                   ) : null}
                 </div>
-                {windows.map(({ item, label, value, status, scaleMax }) => (
-                  <div key={item.window} className="space-y-1">
-                    <div className="num flex items-baseline justify-between gap-2 text-xs">
-                      <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-muted-foreground">
-                        <span className="truncate">{label}</span>
-                        {detailed && status ? <span className="text-[10px]">{status}</span> : null}
+
+                <div className="flex flex-col gap-[7px]">
+                  {windows.map(({ item, shortLabel, fullLabel, val, scaleMax }) => (
+                    <div
+                      key={item.window}
+                      className="grid grid-cols-[minmax(52px,auto)_minmax(0,1fr)_auto] items-center gap-x-2.5 [@container_qcard_(max-width:220px)]:grid-cols-[minmax(0,1fr)_auto] [@container_qcard_(max-width:220px)]:gap-y-1"
+                    >
+                      <span
+                        title={fullLabel}
+                        className="whitespace-nowrap text-[11.5px] text-muted-foreground"
+                      >
+                        {shortLabel}
+                      </span>
+                      <div className="min-w-0 [@container_qcard_(max-width:220px)]:col-span-2 [@container_qcard_(max-width:220px)]:row-start-2">
+                        <QuotaConsumptionBar
+                          deltaPercent={item.deltaPercent}
+                          scaleMax={scaleMax}
+                          ariaLabel={`${group.label} ${fullLabel} 消耗`}
+                        />
                       </div>
-                      <span className="shrink-0 font-bold text-foreground">{value}</span>
+                      <span
+                        className={`num min-w-[46px] whitespace-nowrap text-right ${
+                          val.missing
+                            ? "text-[11px] font-normal text-muted-foreground"
+                            : "text-xs font-semibold text-foreground"
+                        }`}
+                      >
+                        {val.text}
+                      </span>
                     </div>
-                    <QuotaConsumptionBar
-                      deltaPercent={item.deltaPercent}
-                      scaleMax={scaleMax}
-                      crossedReset={item.crossedReset}
-                      ariaLabel={`${group.label} ${label} 消耗`}
-                    />
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             }
           />
         );
       })}
+      {idleTile}
     </div>
   );
 }
