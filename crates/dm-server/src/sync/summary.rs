@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -1756,47 +1755,17 @@ impl QuotaSample {
 
 impl Summary {
     fn add_quotas(&mut self, data_dir: &Path, now: DateTime<Utc>) {
-        use crate::quota::antigravity::{AGY_CLI_CACHE_FILE, hub_cache_paths};
-        let files = [
-            (data_dir.join("codex-quota.json"), "openai", Tool::Codex),
-            (data_dir.join("kimi-quota.json"), "kimi", Tool::KimiCode),
-        ]
-        .into_iter()
-        .chain(
-            hub_cache_paths(data_dir)
-                .into_iter()
-                .map(|path| (path, "antigravity", Tool::Antigravity)),
-        )
-        .chain([(
-            data_dir.join(AGY_CLI_CACHE_FILE),
-            "antigravity",
-            Tool::Antigravity,
-        )]);
-        for (file, provider, tool) in files {
+        for provider_quota in crate::quota::providers_for_sync(data_dir) {
             if self.quotas.len() >= 256 {
                 break;
             }
-            let mut quota = if file.ends_with(AGY_CLI_CACHE_FILE) {
-                if self.quotas.iter().any(|q| q.tool == "antigravity")
-                    || !crate::app_settings::AppSettings::load_from_dir(data_dir)
-                        .is_ok_and(|app| app.enable_agy_cli_quota)
-                {
-                    continue;
-                }
-                let Some(cli_q) = crate::quota::antigravity::cached_cli(data_dir) else {
-                    continue;
-                };
-                QuotaSnapshot::from_provider(cli_q)
-            } else {
-                let Ok(file) = File::open(file) else {
-                    continue;
-                };
-                let Ok(quota) = serde_json::from_reader::<_, QuotaSnapshot>(file.take(64 * 1024))
-                else {
-                    continue;
-                };
-                quota
+            let (provider, tool) = match provider_quota.provider.as_str() {
+                "openai" => ("openai", Tool::Codex),
+                "kimi" => ("kimi", Tool::KimiCode),
+                "antigravity" => ("antigravity", Tool::Antigravity),
+                _ => continue,
             };
+            let mut quota = QuotaSnapshot::from_provider(provider_quota);
             if !quota.available
                 || (tool == Tool::Antigravity
                     && !crate::quota::antigravity::trusted_cache(quota.source.as_deref()))
@@ -1856,50 +1825,50 @@ impl Summary {
     }
 
     fn add_quota_samples(&mut self, data_dir: &Path, now: DateTime<Utc>) {
-        let Ok(file) = File::open(data_dir.join("quota-estimator").join("samples.jsonl")) else {
-            return;
-        };
         let cutoff = now.timestamp_millis() - 35 * 86_400_000;
         let mut previous = HashMap::new();
-        for line in BufReader::new(file.take(32 * 1024 * 1024))
-            .lines()
-            .map_while(std::result::Result::ok)
-        {
-            let Ok(mut sample) = serde_json::from_str::<QuotaSample>(&line) else {
-                continue;
-            };
-            let provider = match sample.provider.as_deref() {
-                Some("openai") => "openai",
-                Some("kimi") => "kimi",
-                Some("antigravity") => "antigravity",
+        for local in crate::quota::samples_for_sync(data_dir) {
+            let provider = match local.provider.as_str() {
+                "openai" => "openai",
+                "kimi" => "kimi",
+                "antigravity" => "antigravity",
                 _ => continue,
             };
-            let Some(account) = sample
-                .account_key
-                .as_deref()
-                .and_then(|key| safe_account(provider, key))
-            else {
+            let Some(account) = safe_account(provider, &local.account_key) else {
                 continue;
             };
-            let Ok(sampled_at) = DateTime::parse_from_rfc3339(&sample.sampled_at) else {
+            let Ok(sampled_at) = DateTime::parse_from_rfc3339(&local.sampled_at) else {
                 continue;
             };
             if sampled_at.timestamp_millis() < cutoff
-                || window_label(&sample.window).is_none()
-                || !(0.0..=100.0).contains(&sample.used_percent)
+                || window_label(&local.window).is_none()
+                || !(0.0..=100.0).contains(&local.used_percent)
             {
                 continue;
             }
             if provider == "antigravity"
-                && !crate::quota::antigravity::trusted_cache(sample.capture_source.as_deref())
+                && !crate::quota::antigravity::trusted_cache(local.capture_source.as_deref())
             {
                 continue;
             }
-            let Some(source @ ("auto" | "manual-calibration")) = sample.source.as_deref() else {
+            if !matches!(local.source.as_str(), "auto" | "manual-calibration") {
                 continue;
+            }
+            let is_auto = local.source == "auto";
+            let sample = QuotaSample {
+                version: Some(2),
+                provider: Some(local.provider),
+                quota_provider: Some(provider.to_owned()),
+                account_key: Some(account.clone()),
+                window: local.window,
+                sampled_at: iso(sampled_at.to_utc()),
+                resets_at: safe_time(local.resets_at.as_deref()),
+                used_percent: local.used_percent,
+                source: Some(local.source),
+                capture_source: local.capture_source,
+                identity_kind: local.identity_kind,
             };
-            sample.resets_at = safe_time(sample.resets_at.as_deref());
-            if source == "auto" {
+            if is_auto {
                 let key = (provider, account.clone(), sample.window.clone());
                 let value = (sample.used_percent, sample.resets_at.clone());
                 if previous
@@ -1909,10 +1878,6 @@ impl Summary {
                     continue;
                 }
             }
-            sample.version = Some(2);
-            sample.quota_provider = Some(provider.to_owned());
-            sample.account_key = Some(account);
-            sample.sampled_at = iso(sampled_at.to_utc());
             self.quota_samples.push(sample);
             if self.quota_samples.len() == MAX_QUOTA_POINTS {
                 break;
@@ -2141,8 +2106,11 @@ mod tests {
             std::fs::write(
                 data.path().join(format!("antigravity-quota{suffix}.json")),
                 serde_json::to_vec(&serde_json::json!({
-                    "source": "cli-hub-rpc", "available": true, "accountKey": format!("antigravity:{hash}"),
-                    "planType": " Google AI Pro · Trial ",
+                    "provider": "antigravity", "tool": "antigravity", "label": "Antigravity",
+                    "source": "cli-hub-rpc", "available": true, "reason": null,
+                    "accountKey": format!("antigravity:{hash}"),
+                    "planType": " Google AI Pro · Trial ", "creditsBalance": null,
+                    "fetchedAt": "2026-12-16T08:00:00Z",
                     "windows": [{"kind": "session", "label": "Gemini", "usedPercent": 10.0}]
                 }))?,
             )?;
@@ -2172,7 +2140,10 @@ mod tests {
             ]
         });
         let mut disk = json!({
-            "available": true, "accountKey": "openai:1111222233334444",
+            "provider": "openai", "tool": "codex", "label": "Codex",
+            "available": true, "reason": null, "source": "wham",
+            "accountKey": "openai:1111222233334444", "planType": null,
+            "fetchedAt": "2026-12-16T08:00:00Z",
             "creditsBalance": 12.5, "resetCredits": reset,
             "windows": [{"kind":"session", "label":"5-hour", "usedPercent":12.0}]
         });

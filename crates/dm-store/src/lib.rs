@@ -24,6 +24,7 @@ use serde::{Serialize, Serializer};
 
 mod delta;
 pub mod desktop_host;
+pub mod quota_db;
 mod sessions;
 pub use desktop_host::{HostPreviewEntry, HostPreviewPage, HostPreviewTarget, HostSessionLink};
 pub use sessions::{SessionListFilter, SessionListItem, SessionListPage, SessionUsage};

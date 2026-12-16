@@ -763,12 +763,14 @@ async fn apply_app_settings_patch(
     patch: AppSettingsPatch,
 ) -> Response {
     let usage = state.usage.clone();
+    let quota = Arc::clone(&state.quota);
     blocking(move || {
         let snap = usage.snapshot();
         let app = AppSettings::update_in_dir(&snap.data_dir, |app| {
             app.apply_patch(patch);
             Ok(())
         })?;
+        quota.sync_hidden_cards(&app.hidden_quota_cards, &app.hidden_historical_quota_cards)?;
 
         let next_wsl = app.include_wsl.unwrap_or(snap.include_wsl);
         let next_distros = app.wsl_distros.clone();

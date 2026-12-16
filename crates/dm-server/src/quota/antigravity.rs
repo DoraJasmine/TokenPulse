@@ -55,6 +55,7 @@ struct HubProbeResult {
     account_key: String,
     is_cli: bool,
     fetched_at: DateTime<Utc>,
+    lane_id: String,
 }
 
 #[cfg(windows)]
@@ -552,7 +553,7 @@ pub(crate) fn cached_cli(data: &Path) -> Option<ProviderQuota> {
 }
 
 fn read_recent_agy_cli_cache(data: &Path, ctx: &Context) -> Option<ProviderQuota> {
-    let text = fs::read_to_string(data.join(AGY_CLI_CACHE_FILE)).ok()?;
+    let text = super::store::get_setting(data, "agy-cli-snapshot")?;
     let snapshot: CliSnapshot = serde_json::from_str(&text).ok()?;
     let mut quota = snapshot.quota;
     if !ctx.can_read_usage
@@ -718,13 +719,14 @@ async fn probe_agy_cli(
         return Err(CliError::Unavailable);
     }
     if quota.reason.is_none() {
-        super::write_cache(
-            &data_dir.join(AGY_CLI_CACHE_FILE),
-            &CliSnapshot {
-                quota: quota.clone(),
-                fingerprint: ctx.fingerprint.clone(),
-            },
-        );
+        let snapshot = serde_json::to_string(&CliSnapshot {
+            quota: quota.clone(),
+            fingerprint: ctx.fingerprint.clone(),
+        })
+        .map_err(|_| CliError::Unavailable)?;
+        super::store::set_setting(data_dir, "agy-cli-snapshot", &snapshot)
+            .map_err(|_| CliError::Unavailable)?;
+        super::write_cached_provider(&data_dir.join(AGY_CLI_CACHE_FILE), &quota);
         super::archive_verified_provider(data_dir, &quota);
     }
     Ok(quota)
@@ -772,36 +774,21 @@ pub(crate) fn hub_cache_paths(data: &Path) -> Vec<PathBuf> {
 }
 
 pub(super) fn read_all_antigravity_caches(data: &Path) -> Vec<ProviderQuota> {
-    let mut out = Vec::<ProviderQuota>::new();
-    for path in hub_cache_paths(data) {
-        let Some(mut q) = fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<ProviderQuota>(&bytes).ok())
-        else {
-            continue;
-        };
-        if q.provider != "antigravity"
-            || !q.account_key.starts_with("antigravity:")
-            || !q.available
-            || q.windows.is_empty()
-            || !trusted_cache(q.source.as_deref())
-        {
-            continue;
-        }
-        q.reason = Some("stale".into());
-        // An account can move between the primary, secondary and CLI hub files.
-        if let Some(existing) = out.iter_mut().find(|old| old.account_key == q.account_key) {
-            if q.fetched_at > existing.fetched_at {
-                std::mem::swap(existing, &mut q);
+    super::store::providers(data)
+        .into_iter()
+        .filter(|quota| {
+            quota.provider == "antigravity"
+                && quota.available
+                && !quota.windows.is_empty()
+                && trusted_cache(quota.source.as_deref())
+        })
+        .map(|mut quota| {
+            if quota.reason.is_none() {
+                quota.reason = Some("stale".into());
             }
-            if existing.plan_type.is_none() && existing.account_key != "antigravity:default" {
-                existing.plan_type = q.plan_type;
-            }
-        } else {
-            out.push(q);
-        }
-    }
-    out
+            quota
+        })
+        .collect()
 }
 
 fn cache_probes(
@@ -823,6 +810,7 @@ fn cache_probes(
         .merge_plan(&mut plan);
         probe.plan = plan;
         let is_cli = probe.is_cli;
+        let lane_id = probe.lane_id.clone();
         let (quota, cache_file) = build_provider_from_probe(probe, ide_index, cli_index);
         if is_cli {
             cli_index += 1;
@@ -840,7 +828,7 @@ fn cache_probes(
             write_cached_provider(&data.join(format!("antigravity-quota-{hash}.json")), old);
             super::archive_verified_provider(data, old);
         }
-        write_cached_provider(&data.join(cache_file), &quota);
+        super::write_cached_provider_with_lane(&data.join(cache_file), &quota, &lane_id);
         super::archive_verified_provider(data, &quota);
         out.push(quota);
     }
@@ -859,6 +847,10 @@ fn append_stale_missing_accounts(providers: &mut Vec<ProviderQuota>, cached: Vec
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Coordinates Hub probing, stale account recovery, and agy CLI fallback"
+)]
 async fn fetch_from_hubs(
     data_dir: &Path,
     hubs: &[HubCandidate],
@@ -897,6 +889,7 @@ async fn fetch_from_hubs(
                             debug_assert_eq!(valid.origin.device, "local");
                             debug_assert_eq!(valid.origin.lane.provider, Provider::Antigravity);
                             let is_cli = valid.origin.lane.id.starts_with("cli-hub");
+                            let lane_id = valid.origin.lane.id.clone();
                             if let Some(quota) = valid.quota {
                                 probed.push(HubProbeResult {
                                     windows: quota.windows,
@@ -904,6 +897,7 @@ async fn fetch_from_hubs(
                                     account_key: valid.identity.to_wire(),
                                     is_cli,
                                     fetched_at: quota.fetched_at,
+                                    lane_id,
                                 });
                             } else {
                                 probe_errors = true;
@@ -1171,6 +1165,7 @@ mod tests {
                 resets_at: None,
             }],
             fetched_at: Utc::now(),
+            lane_id: format!("cli-hub:test:{key}"),
         }
     }
 
@@ -1210,8 +1205,11 @@ mod tests {
         )
         .await;
         assert_eq!(cards.len(), 2);
-        assert_eq!(cards[0].account_key, key);
-        assert_eq!(cards[0].fetched_at, primary.fetched_at);
+        let restored = cards
+            .iter()
+            .find(|card| card.account_key == key)
+            .expect("primary");
+        assert_eq!(restored.fetched_at, primary.fetched_at);
         for q in cards {
             assert!(q.available);
             assert_eq!(q.reason.as_deref(), Some("cached_hub_not_running"));
@@ -1254,8 +1252,10 @@ mod tests {
         let mut cached_probe = trial_probe(key);
         cached_probe.is_cli = false;
         cache_probes(dir, vec![cached_probe], &[]);
-        let cache_path = dir.join("antigravity-quota.json");
-        let before = fs::read(&cache_path)?;
+        let before = super::super::store::for_dir(dir)
+            .query_account("antigravity", key)?
+            .and_then(|account| account.snapshot_json)
+            .expect("cached Hub snapshot");
 
         let status_calls = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&status_calls);
@@ -1309,9 +1309,16 @@ mod tests {
         assert_eq!(cards[0].account_key, key);
         assert_eq!(cards[0].plan_type.as_deref(), Some("Google AI Pro · Trial"));
         assert_eq!(cards[0].reason.as_deref(), Some("stale"));
-        assert_eq!(fs::read(&cache_path)?, before);
+        let after = super::super::store::for_dir(dir)
+            .query_account("antigravity", key)?
+            .and_then(|account| account.snapshot_json)
+            .expect("preserved Hub snapshot");
+        assert_eq!(after, before);
         assert_eq!(super::super::record_auto_samples(dir, &cards)?, 0);
-        assert!(!dir.join("quota-estimator/samples.jsonl").exists());
+        assert_eq!(
+            super::super::store::for_dir(dir).query_all_samples()?.len(),
+            0
+        );
         Ok(())
     }
 
@@ -1452,6 +1459,7 @@ mod tests {
                 fetched_at: Utc::now(),
                 account_key: "antigravity:aaaa1111aaaa1111".into(),
                 is_cli: true,
+                lane_id: "cli-hub:test-shared".into(),
             },
             HubProbeResult {
                 windows: win(12.5),
@@ -1459,6 +1467,7 @@ mod tests {
                 fetched_at: Utc::now(),
                 account_key: "antigravity:aaaa1111aaaa1111".into(),
                 is_cli: false,
+                lane_id: "ide-hub:test-shared".into(),
             },
         ]);
         assert_eq!(same.len(), 1);
@@ -1473,6 +1482,7 @@ mod tests {
                 fetched_at: Utc::now(),
                 account_key: "antigravity:bbbb2222bbbb2222".into(),
                 is_cli: true,
+                lane_id: "cli-hub:test-b".into(),
             },
             HubProbeResult {
                 windows: win(10.0),
@@ -1480,6 +1490,7 @@ mod tests {
                 fetched_at: Utc::now(),
                 account_key: "antigravity:aaaa1111aaaa1111".into(),
                 is_cli: false,
+                lane_id: "ide-hub:test-a".into(),
             },
         ]);
         assert_eq!(diff.len(), 2);

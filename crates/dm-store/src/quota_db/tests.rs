@@ -1,0 +1,399 @@
+use anyhow::Result;
+use tempfile::TempDir;
+
+use super::*;
+
+fn open_store() -> Result<(TempDir, QuotaStore)> {
+    let directory = TempDir::new()?;
+    let store = QuotaStore::open(directory.path())?;
+    Ok((directory, store))
+}
+
+fn lane(id: &str) -> LaneId {
+    LaneId {
+        provider: "kimi".to_owned(),
+        device_id: "local".to_owned(),
+        lane_id: id.to_owned(),
+    }
+}
+
+fn account(key: &str, lifecycle: AccountLifecycle) -> AccountRecord {
+    AccountRecord {
+        provider: "kimi".to_owned(),
+        canonical_key: key.to_owned(),
+        identity_kind: "verified-account".to_owned(),
+        origin: "local".to_owned(),
+        display_label: key.to_owned(),
+        plan_type: Some("pro".to_owned()),
+        lifecycle,
+        probe_health: if lifecycle == AccountLifecycle::Active {
+            ProbeHealth::Fresh
+        } else {
+            ProbeHealth::Stale
+        },
+        unavailable_reason: None,
+        unavailable_message: None,
+        last_fresh_at: Some(100),
+        last_seen_at: Some(100),
+        snapshot_json: Some(format!("{{\"account\":\"{key}\"}}")),
+        hidden: false,
+        dismissed: false,
+    }
+}
+
+fn fresh(at_ms: i64, snapshot: &str) -> FreshProbe {
+    FreshProbe {
+        fresh_at_ms: at_ms,
+        snapshot_json: Some(snapshot.to_owned()),
+        samples: vec![ProbeSample {
+            window_key: "weekly".to_owned(),
+            used_percent: 25.0,
+            resets_at: Some("2030-01-01T00:00:00Z".to_owned()),
+            capture_source: Some("oauth".to_owned()),
+            sampled_at_ms: at_ms,
+            source: "auto".to_owned(),
+        }],
+    }
+}
+
+fn valid(
+    lane: LaneId,
+    key: &str,
+    plan: Option<&str>,
+    observed_at_ms: i64,
+    fresh: Option<FreshProbe>,
+) -> ProbeUpdate {
+    ProbeUpdate::Valid(ValidProbe {
+        lane,
+        canonical_key: key.to_owned(),
+        identity_kind: "verified-account".to_owned(),
+        origin: "local".to_owned(),
+        display_label: key.to_owned(),
+        plan_type: plan.map(str::to_owned),
+        observed_at_ms,
+        fresh,
+    })
+}
+
+fn sample(key: &str, at_ms: i64) -> SampleRecord {
+    SampleRecord {
+        provider: "kimi".to_owned(),
+        canonical_key: key.to_owned(),
+        device_id: Some("local".to_owned()),
+        window_key: "weekly".to_owned(),
+        used_percent: 40.0,
+        resets_at: None,
+        plan_type: Some("pro".to_owned()),
+        capture_source: Some("legacy".to_owned()),
+        sampled_at_ms: at_ms,
+        source: "auto".to_owned(),
+        identity_kind: Some("verified-account".to_owned()),
+    }
+}
+
+fn stored_account(store: &QuotaStore, key: &str) -> Result<AccountRecord> {
+    let account = store.query_account("kimi", key)?;
+    assert!(account.is_some(), "missing account {key}");
+    Ok(account.expect("presence checked above"))
+}
+
+#[test]
+fn probe_switches_are_atomic_and_other_lanes_keep_accounts_active() -> Result<()> {
+    let (_directory, store) = open_store()?;
+    let main = lane("main");
+    let secondary = lane("secondary");
+
+    store.apply_probe(valid(
+        main.clone(),
+        "kimi:a",
+        Some("pro"),
+        100,
+        Some(fresh(100, "a")),
+    ))?;
+    store.apply_probe(valid(secondary.clone(), "kimi:a", None, 110, None))?;
+    store.apply_probe(valid(
+        main.clone(),
+        "kimi:b",
+        None,
+        200,
+        Some(fresh(200, "b")),
+    ))?;
+
+    assert_eq!(
+        stored_account(&store, "kimi:a")?.lifecycle,
+        AccountLifecycle::Active
+    );
+    assert_eq!(
+        stored_account(&store, "kimi:b")?.lifecycle,
+        AccountLifecycle::Active
+    );
+
+    store.apply_probe(valid(secondary, "kimi:c", None, 300, Some(fresh(300, "c"))))?;
+    assert_eq!(
+        stored_account(&store, "kimi:a")?.lifecycle,
+        AccountLifecycle::Switched
+    );
+    assert_eq!(
+        stored_account(&store, "kimi:b")?.lifecycle,
+        AccountLifecycle::Active
+    );
+    assert_eq!(
+        stored_account(&store, "kimi:c")?.lifecycle,
+        AccountLifecycle::Active
+    );
+
+    let transitions = store.query_transitions()?;
+    assert_eq!(transitions.len(), 2);
+    assert!(
+        transitions
+            .iter()
+            .all(|row| row.kind == TransitionKind::Switch)
+    );
+    assert_eq!(transitions[0].from_key.as_deref(), Some("kimi:a"));
+    assert_eq!(transitions[0].to_key.as_deref(), Some("kimi:b"));
+    assert_eq!(store.query_all_samples()?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn unavailable_keeps_active_identity_and_writes_no_samples() -> Result<()> {
+    let (_directory, store) = open_store()?;
+    let main = lane("main");
+    store.apply_probe(valid(
+        main.clone(),
+        "kimi:a",
+        Some("pro"),
+        100,
+        Some(fresh(100, "original")),
+    ))?;
+    store.apply_probe(ProbeUpdate::Unavailable(UnavailableProbe {
+        lane: main,
+        reason: UnavailableReason::Timeout,
+        message: Some("request timed out".to_owned()),
+        observed_at_ms: 200,
+    }))?;
+
+    let account = stored_account(&store, "kimi:a")?;
+    assert_eq!(account.lifecycle, AccountLifecycle::Active);
+    assert_eq!(account.probe_health, ProbeHealth::Stale);
+    assert_eq!(account.unavailable_reason, Some(UnavailableReason::Timeout));
+    assert_eq!(
+        account.unavailable_message.as_deref(),
+        Some("request timed out")
+    );
+    assert_eq!(account.last_fresh_at, Some(100));
+    assert_eq!(account.snapshot_json.as_deref(), Some("original"));
+    assert_eq!(store.query_all_samples()?.len(), 1);
+
+    let lanes = store.query_lanes()?;
+    assert_eq!(lanes.len(), 1);
+    assert_eq!(lanes[0].canonical_key.as_deref(), Some("kimi:a"));
+    assert_eq!(lanes[0].last_error_reason.as_deref(), Some("timeout"));
+    Ok(())
+}
+
+#[test]
+fn valid_probes_merge_plans_and_gate_fresh_snapshot_fields() -> Result<()> {
+    let (_directory, store) = open_store()?;
+    let main = lane("main");
+    store.apply_probe(valid(
+        main.clone(),
+        "kimi:a",
+        Some("pro"),
+        100,
+        Some(fresh(100, "first")),
+    ))?;
+    store.apply_probe(valid(main.clone(), "kimi:a", None, 200, None))?;
+
+    let account = stored_account(&store, "kimi:a")?;
+    assert_eq!(account.plan_type.as_deref(), Some("pro"));
+    assert_eq!(account.last_seen_at, Some(200));
+    assert_eq!(account.last_fresh_at, Some(100));
+    assert_eq!(account.snapshot_json.as_deref(), Some("first"));
+
+    store.apply_probe(valid(main.clone(), "kimi:a", Some("ultra"), 300, None))?;
+    assert_eq!(
+        stored_account(&store, "kimi:a")?.plan_type.as_deref(),
+        Some("ultra")
+    );
+
+    store.apply_probe(valid(main, "kimi:a", None, 400, Some(fresh(400, "second"))))?;
+    let account = stored_account(&store, "kimi:a")?;
+    assert_eq!(account.plan_type.as_deref(), Some("ultra"));
+    assert_eq!(account.last_fresh_at, Some(400));
+    assert_eq!(account.snapshot_json.as_deref(), Some("second"));
+    let samples = store.query_all_samples()?;
+    assert_eq!(samples.len(), 2);
+    assert_eq!(samples[1].plan_type.as_deref(), Some("ultra"));
+    Ok(())
+}
+
+#[test]
+fn signed_out_only_final_lane_changes_account_lifecycle() -> Result<()> {
+    let (_directory, store) = open_store()?;
+    let main = lane("main");
+    let secondary = lane("secondary");
+    store.apply_probe(valid(main.clone(), "kimi:a", None, 100, None))?;
+    store.apply_probe(valid(secondary.clone(), "kimi:a", None, 100, None))?;
+
+    store.apply_probe(ProbeUpdate::SignedOut(SignedOutProbe {
+        lane: main,
+        observed_at_ms: 200,
+    }))?;
+    assert_eq!(
+        stored_account(&store, "kimi:a")?.lifecycle,
+        AccountLifecycle::Active
+    );
+    store.apply_probe(ProbeUpdate::SignedOut(SignedOutProbe {
+        lane: secondary,
+        observed_at_ms: 300,
+    }))?;
+    assert_eq!(
+        stored_account(&store, "kimi:a")?.lifecycle,
+        AccountLifecycle::SignedOut
+    );
+    assert!(
+        store
+            .query_lanes()?
+            .iter()
+            .all(|lane| lane.canonical_key.is_none())
+    );
+    assert_eq!(store.query_transitions()?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn legacy_import_is_idempotent_and_quarantine_stays_separate() -> Result<()> {
+    let directory = TempDir::new()?;
+    let store = QuotaStore::open(directory.path())?;
+    let active = account("kimi:active", AccountLifecycle::Active);
+    let cached = account("kimi:cached", AccountLifecycle::Cached);
+    let normal_sample = sample("kimi:active", 100);
+    let quarantined = QuarantineRecord {
+        sample: sample("kimi:cached", 200),
+        reason: "ambiguous legacy identity".to_owned(),
+    };
+    let batch = LegacyImport {
+        accounts: vec![active, cached],
+        lanes: vec![LaneRecord {
+            lane: lane("main"),
+            canonical_key: Some("kimi:active".to_owned()),
+            last_error_reason: None,
+            last_error_message: None,
+            updated_at_ms: 100,
+        }],
+        samples: vec![normal_sample.clone(), normal_sample],
+        aliases: vec![AliasRecord {
+            provider: "kimi".to_owned(),
+            alias_key: "default".to_owned(),
+            canonical_key: "kimi:active".to_owned(),
+        }],
+        quarantine: vec![quarantined.clone(), quarantined],
+    };
+
+    assert!(store.import_legacy_once(&batch)?);
+    assert!(!store.import_legacy_once(&batch)?);
+    drop(store);
+    let store = QuotaStore::open(directory.path())?;
+    assert!(!store.import_legacy_once(&batch)?);
+
+    assert_eq!(
+        stored_account(&store, "kimi:active")?.lifecycle,
+        AccountLifecycle::Active
+    );
+    assert_eq!(
+        stored_account(&store, "kimi:cached")?.lifecycle,
+        AccountLifecycle::Cached
+    );
+    assert_eq!(store.query_lanes()?.len(), 1);
+    assert_eq!(store.query_all_samples()?.len(), 1);
+    assert_eq!(store.quarantine_count()?, 1);
+    assert_eq!(
+        store.query_quarantine()?[0].reason,
+        "ambiguous legacy identity"
+    );
+    Ok(())
+}
+
+#[test]
+fn hidden_and_dismissed_survive_reopen_and_history_keeps_samples() -> Result<()> {
+    let directory = TempDir::new()?;
+    let store = QuotaStore::open(directory.path())?;
+    let main = lane("main");
+    store.apply_probe(valid(
+        main.clone(),
+        "kimi:a",
+        None,
+        100,
+        Some(fresh(100, "snapshot")),
+    ))?;
+    assert!(store.set_hidden("kimi", "kimi:a", true)?);
+    assert!(store.set_dismissed("kimi", "kimi:a", true)?);
+    drop(store);
+
+    let store = QuotaStore::open(directory.path())?;
+    let account = stored_account(&store, "kimi:a")?;
+    assert!(account.hidden);
+    assert!(account.dismissed);
+    assert!(!store.remove_historical_account("kimi", "kimi:a")?);
+
+    store.apply_probe(ProbeUpdate::SignedOut(SignedOutProbe {
+        lane: main,
+        observed_at_ms: 200,
+    }))?;
+    assert!(store.remove_historical_account("kimi", "kimi:a")?);
+    assert!(store.query_account("kimi", "kimi:a")?.is_none());
+    assert_eq!(store.query_all_samples()?.len(), 1);
+    assert_eq!(store.query_transitions()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn snapshot_upsert_and_sample_batches_preserve_current_state() -> Result<()> {
+    let (_directory, store) = open_store()?;
+    let mut archived = account("kimi:a", AccountLifecycle::Cached);
+    archived.plan_type = Some("pro".to_owned());
+    store.upsert_account_snapshot(&archived, None)?;
+    assert!(store.set_hidden("kimi", "kimi:a", true)?);
+
+    let observations = vec![sample("kimi:a", 100), sample("kimi:a", 100)];
+    assert_eq!(store.append_samples(&observations)?, 1);
+    assert_eq!(store.append_samples(&observations)?, 0);
+
+    let mut current = archived.clone();
+    current.lifecycle = AccountLifecycle::Active;
+    current.probe_health = ProbeHealth::Fresh;
+    current.plan_type = None;
+    current.last_seen_at = Some(300);
+    store.upsert_account_snapshot(&current, Some(&lane("main")))?;
+    let account = stored_account(&store, "kimi:a")?;
+    assert_eq!(account.lifecycle, AccountLifecycle::Active);
+    assert_eq!(account.plan_type.as_deref(), Some("pro"));
+    assert!(account.hidden);
+    assert_eq!(store.query_all_samples()?.len(), 1);
+
+    archived.last_seen_at = Some(400);
+    store.upsert_account_snapshot(&archived, None)?;
+    assert_eq!(
+        stored_account(&store, "kimi:a")?.lifecycle,
+        AccountLifecycle::Active
+    );
+    Ok(())
+}
+
+#[test]
+fn range_queries_and_settings_round_trip() -> Result<()> {
+    let (_directory, store) = open_store()?;
+    store.append_samples(&[sample("kimi:a", 100), sample("kimi:a", 200)])?;
+    let ranged = store.query_samples_in_range(100, 200)?;
+    assert_eq!(ranged.len(), 1);
+    assert_eq!(ranged[0].sampled_at_ms, 100);
+
+    store.set_setting("calibration", "{\"version\":1}")?;
+    assert_eq!(
+        store.get_setting("calibration")?.as_deref(),
+        Some("{\"version\":1}")
+    );
+    assert_eq!(store.get_setting("missing")?, None);
+    Ok(())
+}
