@@ -90,7 +90,7 @@ fn setup_tray(
     memory: WebViewMemoryController,
 ) -> tauri::Result<()> {
     let show_item = MenuItemBuilder::with_id("show", "显示主窗口").build(app)?;
-    let overview_item = MenuItemBuilder::with_id("nav_overview", "总览").build(app)?;
+    let usage_item = MenuItemBuilder::with_id("nav_usage", "用量").build(app)?;
     let quota_item = MenuItemBuilder::with_id("nav_quota", "额度监控").build(app)?;
     let sessions_item = MenuItemBuilder::with_id("nav_sessions", "会话历史").build(app)?;
     let refresh_item = MenuItemBuilder::with_id("refresh", "立即刷新用量").build(app)?;
@@ -106,7 +106,7 @@ fn setup_tray(
     let menu = MenuBuilder::new(app)
         .item(&show_item)
         .separator()
-        .item(&overview_item)
+        .item(&usage_item)
         .item(&quota_item)
         .item(&sessions_item)
         .separator()
@@ -129,7 +129,7 @@ fn setup_tray(
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "show" => menu_memory.show_main_window(app),
-            "nav_overview" => navigate_window(app, "overview", &menu_memory),
+            "nav_usage" => navigate_window(app, "usage", &menu_memory),
             "nav_quota" => navigate_window(app, "quota", &menu_memory),
             "nav_sessions" => navigate_window(app, "sessions", &menu_memory),
             "refresh" => {
