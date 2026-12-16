@@ -18,6 +18,7 @@ import {
 } from "../lib/api";
 import type { LayoutPreference } from "../lib/desktop";
 import { Button } from "../components/Button";
+import { Input } from "../components/Input";
 import { SegmentedTabs } from "../components/SegmentedControl";
 import { SingleSelect } from "../components/FilterDropdown";
 import { ProviderMark } from "../components/ProviderMark";
@@ -611,7 +612,7 @@ export function SettingsPage({
     <div className="flex flex-col gap-4 pb-8">
       {/* Navigation for the collapsed sidebar and topbar layouts. */}
       {!hideSideNav ? (
-        <nav aria-label="设置分区" className="mx-auto w-full max-w-4xl">
+        <nav aria-label="设置分区" className="mx-auto w-full max-w-[1120px]">
           <SegmentedTabs<SettingsSection>
             value={section}
             onChange={(next) => {
@@ -637,7 +638,7 @@ export function SettingsPage({
       ) : null}
 
       {/* Main Content Column */}
-      <div className="min-w-0 mx-auto w-full max-w-4xl space-y-4">
+      <div className="min-w-0 mx-auto w-full max-w-[1120px] space-y-4">
         {settings?.readOnly ? (
           <div className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-xs text-warning">
             当前连接处于只读模式（旧版兼容账本或只读实例），所有写入与配置修改均已禁用。
@@ -709,7 +710,8 @@ export function SettingsPage({
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  <input
+                  <Input
+                    inputSize="lg"
                     id="dm-scan-interval"
                     type="number"
                     step="15"
@@ -718,7 +720,7 @@ export function SettingsPage({
                     value={scanIntervalInput}
                     disabled={locked}
                     onChange={(e) => setScanIntervalInput(e.target.value)}
-                    className="h-8 w-24 rounded-lg border border-border bg-input px-3 text-xs text-foreground outline-none focus:border-primary num"
+                    className="w-24"
                   />
                   <Button variant="primary" size="lg"
                     type="button"
@@ -793,7 +795,8 @@ export function SettingsPage({
                     用于将美元计价模型的费用换算为人民币展示
                   </p>
                 </div>
-                <input
+                <Input
+                  inputSize="lg"
                   id="dm-fx-rate"
                   type="number"
                   step="0.01"
@@ -801,7 +804,7 @@ export function SettingsPage({
                   value={fxRateInput}
                   disabled={locked}
                   onChange={(e) => setFxRateInput(e.target.value)}
-                  className="h-8 w-28 rounded-lg border border-border bg-input px-3 text-sm text-foreground outline-none focus:border-primary num"
+                  className="w-28 text-sm"
                 />
               </div>
 
@@ -848,13 +851,15 @@ export function SettingsPage({
                         {rows.map((row, idx) => (
                           <tr key={row.rowId}>
                             <td className="py-1.5 pl-3 pr-2">
-                              <input
+                              <Input
+                                inputSize="md"
+                                mono
                                 type="text"
                                 disabled={locked}
                                 value={row.model}
                                 placeholder="如 claude-sonnet-4-5"
                                 onChange={(e) => updateRow(idx, { model: e.target.value })}
-                                className="h-7 w-full rounded-lg border border-border bg-input px-2 font-mono text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
+                                className="w-full"
                               />
                             </td>
                             <td className="py-1.5 px-1.5">
@@ -878,7 +883,8 @@ export function SettingsPage({
                               ["input", "output", "cacheHit", "cacheWrite", "cacheWriteLong"] as const
                             ).map((field) => (
                               <td key={field} className="py-1.5 px-1.5">
-                                <input
+                                <Input
+                                  inputSize="md"
                                   type="number"
                                   step="0.01"
                                   min="0"
@@ -886,7 +892,7 @@ export function SettingsPage({
                                   value={row[field]}
                                   placeholder="—"
                                   onChange={(e) => updateRow(idx, { [field]: e.target.value })}
-                                  className="h-7 w-full rounded-lg border border-border bg-input px-2 text-right text-xs text-foreground outline-none focus:border-primary disabled:opacity-50 num"
+                                  className="w-full text-right"
                                 />
                               </td>
                             ))}
@@ -921,23 +927,24 @@ export function SettingsPage({
                 </p>
               </div>
               <div className="grid gap-2.5 sm:grid-cols-[1.3fr_1fr_auto]">
-                <input
+                <Input
+                  inputSize="lg"
+                  mono
                   type="text"
                   aria-label="原始模型 ID"
                   disabled={locked}
                   value={newAliasKey}
                   onChange={(e) => setNewAliasKey(e.target.value)}
                   placeholder="原始模型 ID（如 claude-sonnet-4-5-20250929）"
-                  className="h-8 rounded-lg border border-border bg-input px-3 font-mono text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
                 />
-                <input
+                <Input
+                  inputSize="lg"
                   type="text"
                   aria-label="模型显示名称"
                   disabled={locked}
                   value={newAliasTarget}
                   onChange={(e) => setNewAliasTarget(e.target.value)}
                   placeholder="显示名称（如 Sonnet 4.5）"
-                  className="h-8 rounded-lg border border-border bg-input px-3 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
                 />
                 <Button
                   variant="surface"
@@ -987,19 +994,15 @@ export function SettingsPage({
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  <div className="relative">
-                    <IconSearch
-                      size={13}
-                      className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-                    />
-                    <input
-                      type="text"
-                      value={modelsDevQuery}
-                      onChange={(e) => setModelsDevQuery(e.target.value)}
-                      placeholder="搜索模型或提供商..."
-                      className="h-7 w-56 rounded-lg border border-border bg-input pl-8 pr-2.5 text-xs text-foreground outline-none focus:border-primary"
-                    />
-                  </div>
+                  <Input
+                    inputSize="md"
+                    leadingIcon={<IconSearch size={13} />}
+                    wrapperClassName="w-56"
+                    type="text"
+                    value={modelsDevQuery}
+                    onChange={(e) => setModelsDevQuery(e.target.value)}
+                    placeholder="搜索模型或提供商..."
+                  />
                   <Button
                     variant="surface"
                     disabled={locked}
@@ -1073,19 +1076,15 @@ export function SettingsPage({
                     共 <span className="num">{settings?.catalog.length ?? 0}</span> 条内置定价规则
                   </p>
                 </div>
-                <div className="relative">
-                  <IconSearch
-                    size={13}
-                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-                  />
-                  <input
-                    type="text"
-                    value={catalogSearch}
-                    onChange={(e) => setCatalogSearch(e.target.value)}
-                    placeholder="筛选模型 ID..."
-                    className="h-7 w-52 rounded-lg border border-border bg-input pl-8 pr-2.5 text-xs text-foreground outline-none focus:border-primary"
-                  />
-                </div>
+                <Input
+                  inputSize="md"
+                  leadingIcon={<IconSearch size={13} />}
+                  wrapperClassName="w-52"
+                  type="text"
+                  value={catalogSearch}
+                  onChange={(e) => setCatalogSearch(e.target.value)}
+                  placeholder="筛选模型 ID..."
+                />
               </div>
               <div className="max-h-72 overflow-auto">
                 <table className="w-full border-collapse text-xs">
@@ -1387,21 +1386,22 @@ export function SettingsPage({
                 </p>
               </div>
               <div className="grid gap-2.5 sm:grid-cols-[1.4fr_1fr_auto]">
-                <input
+                <Input
+                  inputSize="lg"
+                  mono
                   type="text"
                   disabled={locked}
                   value={newWsKey}
                   onChange={(e) => setNewWsKey(e.target.value)}
                   placeholder="工作区原始 key / 路径"
-                  className="h-8 rounded-lg border border-border bg-input px-3 font-mono text-xs text-foreground outline-none focus:border-primary"
                 />
-                <input
+                <Input
+                  inputSize="lg"
                   type="text"
                   disabled={locked}
                   value={newWsAlias}
                   onChange={(e) => setNewWsAlias(e.target.value)}
                   placeholder="显示别名（如 TokenPulse）"
-                  className="h-8 rounded-lg border border-border bg-input px-3 text-xs text-foreground outline-none focus:border-primary"
                 />
                 <Button variant="primary" size="lg"
                   type="button"

@@ -3,6 +3,7 @@ import { fmtFullTime } from "../lib/format";
 import type { ComponentPropsWithoutRef } from "react";
 import { fetchJson, WAKE_EVENT } from "../lib/api";
 import { Button } from "./Button";
+import { Input } from "./Input";
 import { SegmentedTabs } from "./SegmentedControl";
 import { SingleSelect } from "./FilterDropdown";
 import { Switch } from "./Switch";
@@ -155,13 +156,11 @@ function formatTime(value: string | null | undefined) {
   return Number.isNaN(date.getTime()) ? value : fmtFullTime(date.getTime());
 }
 
-const inputClass = "h-7 w-full rounded-lg border border-border/80 bg-input px-2.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-45";
-
 function SyncInput({ label, ...props }: ComponentPropsWithoutRef<"input"> & { label: string }) {
   return (
     <label className="flex min-w-0 flex-col gap-1 text-xs">
-      {label}
-      <input className={props.type === "number" ? `num ${inputClass}` : inputClass} {...props} />
+      <span className="text-[11px] text-muted-foreground">{label}</span>
+      <Input inputSize="lg" className="w-full" {...props} />
     </label>
   );
 }
@@ -608,16 +607,19 @@ export function SyncSettingsPanel({
                       将使用上方填写的主机、端口与用户名登录一次，自动生成或复用本机公钥并写入远端 <code className="font-mono">~/.ssh/authorized_keys</code>，随后立即验证免密登录。
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
-                      <input
+                      <Input
+                        inputSize="lg"
                         type={showSshKeyPassword ? "text" : "password"}
                         autoComplete="new-password"
                         disabled={locked}
                         value={sshKeyPassword}
                         onChange={(e) => setSshKeyPassword(e.target.value)}
                         placeholder="输入一次 SSH 密码（仅本次生效，绝不保存）"
-                        className={`${inputClass} min-w-[200px] flex-1`}
+                        className="min-w-[200px] flex-1"
                       />
                       <Button
+                        variant="surface"
+                        size="lg"
                         disabled={locked}
                         onClick={() => setShowSshKeyPassword((v) => !v)}
                       >

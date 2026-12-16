@@ -1,7 +1,10 @@
 ﻿import { useCallback, useEffect, useState } from "react";
 import { fetchJson } from "../lib/api";
 import { fmtFullTime, fmtInt } from "../lib/format";
+import { Button } from "./Button";
 import { SingleSelect } from "./FilterDropdown";
+import { Input } from "./Input";
+import { SettingRow } from "./SettingRow";
 import { Switch } from "./Switch";
 import { IconClose, IconRefresh } from "./Icons";
 
@@ -237,9 +240,6 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
     ? INTERVAL_OPTIONS
     : [{ value: bridgeIntervalSec, label: `每 ${bridgeIntervalSec} 秒` }, ...INTERVAL_OPTIONS];
 
-  const inputClass =
-    "h-8 rounded-md border border-border/80 bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50";
-
   const bridgedDevices = bridge?.bridgedDevices ?? [];
   const watermarks = bridge?.watermarks ? Object.entries(bridge.watermarks) : [];
 
@@ -297,63 +297,63 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="surface"
+              size="lg"
               disabled={busy}
               onClick={() => loadBridge()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
               title="刷新桥接状态"
             >
               <IconRefresh size={13} className={syncing ? "icon-spin" : ""} />
               <span>刷新状态</span>
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="primary"
+              size="lg"
               disabled={readOnly || busy || !bridge?.dbExists}
               onClick={handleBridgeSync}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-45"
             >
               <IconRefresh size={13} className={syncing ? "icon-spin" : ""} />
               <span>{syncing ? "正在同步..." : "立即同步"}</span>
-            </button>
+            </Button>
           </div>
         </div>
 
-        {/* 4-column KPI strip */}
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-          <div className="rounded-md border border-border/60 bg-secondary/25 px-3 py-2.5">
-            <div className="text-[11px] text-muted-foreground">已桥接记录</div>
-            <div className="mt-1 text-base font-semibold text-foreground num">
+        {/* 4-column transparent KPI strip */}
+        <dl className="grid grid-cols-2 divide-border/50 border-t border-border/50 pt-3.5 sm:grid-cols-4 sm:divide-x">
+          <div className="min-w-0 py-1 pr-3">
+            <dt className="text-[11px] text-muted-foreground">已桥接记录</dt>
+            <dd className="mt-0.5 text-base font-semibold text-foreground num">
               {fmtInt(bridge?.doraBridgeRows ?? 0)}
-            </div>
-            <div className="mt-0.5 text-[10px] text-muted-foreground">data_source = dora_bridge</div>
+            </dd>
+            <div className="t-micro mt-0.5">data_source = dora_bridge</div>
           </div>
-          <div className="rounded-md border border-border/60 bg-secondary/25 px-3 py-2.5">
-            <div className="text-[11px] text-muted-foreground">已启用远程设备</div>
-            <div className="mt-1 text-base font-semibold text-foreground num">
+          <div className="min-w-0 py-1 pl-3 pr-3">
+            <dt className="text-[11px] text-muted-foreground">已启用远程设备</dt>
+            <dd className="mt-0.5 text-base font-semibold text-foreground num">
               {fmtInt(bridge?.connectedPeers ?? 0)}
-            </div>
-            <div className="mt-0.5 text-[10px] text-muted-foreground">逐笔同步近 7 天 + 历史按日</div>
+            </dd>
+            <div className="t-micro mt-0.5">逐笔同步近 7 天 + 历史按日</div>
           </div>
-          <div className="rounded-md border border-border/60 bg-secondary/25 px-3 py-2.5">
-            <div className="text-[11px] text-muted-foreground">幂等账本缓存</div>
-            <div className="mt-1 text-base font-semibold text-foreground num">
+          <div className="min-w-0 py-1 pr-3 sm:pl-3">
+            <dt className="text-[11px] text-muted-foreground">幂等账本缓存</dt>
+            <dd className="mt-0.5 text-base font-semibold text-foreground num">
               {fmtInt(bridge?.ledgerRows ?? 0)}
-            </div>
-            <div className="mt-0.5 text-[10px] text-muted-foreground">防重复写入与归档复活</div>
+            </dd>
+            <div className="t-micro mt-0.5">防重复写入与归档复活</div>
           </div>
-          <div className="rounded-md border border-border/60 bg-secondary/25 px-3 py-2.5">
-            <div className="text-[11px] text-muted-foreground">上次同步</div>
-            <div className="mt-1 truncate text-xs font-semibold text-foreground num">
+          <div className="min-w-0 py-1 pl-3">
+            <dt className="text-[11px] text-muted-foreground">上次同步</dt>
+            <dd className="mt-0.5 truncate text-xs font-semibold text-foreground num">
               {bridge?.lastSyncAt ? fmtFullTime(bridge.lastSyncAt * 1000) : "尚未执行"}
-            </div>
-            <div className="mt-0.5 truncate text-[10px] text-muted-foreground">
+            </dd>
+            <div className="t-micro mt-0.5 truncate">
               {bridge?.lastError
                 ? "上次执行出现错误"
                 : bridge?.lastSummary || "等待首次同步"}
             </div>
           </div>
-        </div>
+        </dl>
 
         {/* Last error banner */}
         {bridge?.lastError ? (
@@ -418,31 +418,31 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
 
         {/* Bridged device breakdown */}
         {bridgedDevices.length > 0 ? (
-          <div className="space-y-2 border-t border-border/60 pt-3">
+          <div className="space-y-2 border-t border-border/50 pt-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-foreground">
                 CC Switch 中已写入的桥接来源（{bridgedDevices.length}）
               </span>
               <span className="text-[11px] text-muted-foreground">按最近记录时间排序</span>
             </div>
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            <ul className="divide-y divide-border/45">
               {bridgedDevices.map((item) => (
-                <div
+                <li
                   key={`${item.provider}:${item.appType}`}
-                  className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-secondary/20 px-3 py-2"
+                  className="flex items-center justify-between gap-3 py-2"
                 >
                   <div className="min-w-0">
                     <div className="truncate font-medium text-foreground">{item.provider}</div>
-                    <div className="mt-0.5 text-[10px] text-muted-foreground num">
+                    <div className="t-micro mt-0.5 num">
                       最近：{item.latestAt > 0 ? fmtFullTime(item.latestAt * 1000) : "—"}
                     </div>
                   </div>
-                  <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-foreground num">
+                  <span className="shrink-0 font-medium text-foreground num">
                     {fmtInt(item.rows)} 条
                   </span>
-                </div>
+                </li>
               ))}
-            </div>
+            </ul>
           </div>
         ) : null}
       </section>
@@ -456,18 +456,19 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
           </p>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
           <label className="flex flex-col gap-1">
             <span className="text-[11px] text-muted-foreground">
               cc-switch.db 路径（留空自动探测默认位置）
             </span>
-            <input
+            <Input
+              inputSize="lg"
+              mono
               type="text"
               disabled={readOnly || busy}
               value={bridgeDbPath}
               onChange={(e) => setBridgeDbPath(e.target.value)}
               placeholder="~/.cc-switch/cc-switch.db"
-              className={inputClass}
             />
           </label>
           <div className="flex flex-col gap-1">
@@ -478,86 +479,79 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
               value={bridgeIntervalSec}
               onChange={setBridgeIntervalSec}
               options={intervalSelectOptions}
-              className="h-8 w-full bg-background hover:bg-secondary/40"
+              className="h-8 w-full"
             />
           </div>
         </div>
 
-        <div className="space-y-3 rounded-md border border-border/60 bg-secondary/20 p-3.5">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <div className="text-xs font-medium text-foreground">启用后台定时桥接</div>
-              <div className="text-[11px] text-muted-foreground">
-                按上方间隔自动将远程设备的增量请求幂等写入 cc-switch.db
-              </div>
-            </div>
-            <Switch
-              disabled={readOnly || busy}
-              checked={bridgeEnabled}
-              onCheckedChange={setBridgeEnabled}
-              aria-label="启用后台定时桥接"
-            />
-          </div>
-          <div className="flex items-center justify-between gap-4 border-t border-border/50 pt-3">
-            <div>
-              <div className="text-xs font-medium text-foreground">同时桥接本机记录</div>
-              <div className="text-[11px] text-muted-foreground">
-                默认关闭：CC Switch 已原生扫描本机日志，仅需桥接远程 SSH / WSL 设备即可避免重复计数
-              </div>
-            </div>
-            <Switch
-              disabled={readOnly || busy}
-              checked={includeLocal}
-              onCheckedChange={setIncludeLocal}
-              aria-label="同时桥接本机记录"
-            />
-          </div>
-          <div className="flex items-center justify-between gap-4 border-t border-border/50 pt-3">
-            <div>
-              <div className="text-xs font-medium text-foreground">
-                允许与 remote_sync 按水位线共存
-              </div>
-              <div className="text-[11px] text-muted-foreground">
-                开启后仅写入晚于各工具 remote_sync 水位线的新记录，避免历史重复
-              </div>
-            </div>
-            <Switch
-              disabled={readOnly || busy}
-              checked={allowCoexist}
-              onCheckedChange={setAllowCoexist}
-              aria-label="允许与 remote_sync 按水位线共存"
-            />
-          </div>
+        <div className="divide-y divide-border/50 border-t border-border/50">
+          <SettingRow
+            title="启用后台定时桥接"
+            description="按上方间隔自动将远程设备的增量请求幂等写入 cc-switch.db"
+            control={
+              <Switch
+                disabled={readOnly || busy}
+                checked={bridgeEnabled}
+                onCheckedChange={setBridgeEnabled}
+                aria-label="启用后台定时桥接"
+              />
+            }
+          />
+          <SettingRow
+            title="同时桥接本机记录"
+            description="默认关闭：CC Switch 已原生扫描本机日志，仅需桥接远程 SSH / WSL 设备即可避免重复计数"
+            control={
+              <Switch
+                disabled={readOnly || busy}
+                checked={includeLocal}
+                onCheckedChange={setIncludeLocal}
+                aria-label="同时桥接本机记录"
+              />
+            }
+          />
+          <SettingRow
+            title="允许与 remote_sync 按水位线共存"
+            description="开启后仅写入晚于各工具 remote_sync 水位线的新记录，避免历史重复"
+            control={
+              <Switch
+                disabled={readOnly || busy}
+                checked={allowCoexist}
+                onCheckedChange={setAllowCoexist}
+                aria-label="允许与 remote_sync 按水位线共存"
+              />
+            }
+          />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="lg"
             disabled={readOnly || busy}
             onClick={handleSaveBridgeSettings}
-            className="h-8 rounded-md bg-primary px-4 font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-45"
           >
             保存配置
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="lg"
             onClick={() => setShowMaintenance((v) => !v)}
-            className="h-8 rounded-md px-2.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             {showMaintenance ? "收起维护与重置" : "维护与重置选项"}
-          </button>
+          </Button>
         </div>
 
         {showMaintenance ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border/70 bg-secondary/20 p-3.5">
-            <div className="text-[11px] text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/50 pt-3">
+            <div className="max-w-[600px] text-[11px] text-muted-foreground">
               若桥接后未看到预期数据或需重新全量比对，可重置本地账本；清理操作仅移除{" "}
               <code className="font-mono">dora_bridge</code> 记录，绝不触碰 CC Switch 原生数据。
             </div>
             <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
+              <Button
+                variant="surface"
+                size="lg"
                 disabled={readOnly || busy}
                 onClick={() =>
                   setConfirmAction({
@@ -567,10 +561,9 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
                     run: handleWatermarkReset,
                   })
                 }
-                className="h-8 rounded-md border border-border bg-card px-3 text-foreground hover:bg-secondary disabled:opacity-45"
               >
                 仅重置本地账本
-              </button>
+              </Button>
               <button
                 type="button"
                 disabled={readOnly || busy}
@@ -582,7 +575,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
                     run: handleBridgeReset,
                   })
                 }
-                className="h-8 rounded-md border border-destructive/40 bg-destructive/10 px-3 text-destructive hover:bg-destructive/20 disabled:opacity-45"
+                className="h-8 rounded-[var(--control-radius)] border border-destructive/40 bg-destructive/10 px-3 text-xs font-medium text-destructive hover:bg-destructive/20 disabled:opacity-45"
               >
                 清理 dora_bridge 数据
               </button>

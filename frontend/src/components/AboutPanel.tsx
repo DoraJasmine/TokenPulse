@@ -1,5 +1,6 @@
 ﻿import { useState } from "react";
 import { getDesktopVersion } from "../lib/desktop";
+import { Button } from "./Button";
 import { BrandMark, IconCheck } from "./Icons";
 import { UpdatePanel } from "./UpdatePanel";
 
@@ -72,26 +73,22 @@ export function AboutPanel({
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={copyVersionInfo}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
-            >
+            <Button variant="surface" size="lg" onClick={copyVersionInfo}>
               {verCopied ? <IconCheck size={13} className="text-success" /> : null}
               <span>{verCopied ? "已复制" : "复制版本信息"}</span>
-            </button>
+            </Button>
             <a
               href={REPO_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+              className="inline-flex h-8 items-center rounded-[var(--control-radius)] bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
             >
               GitHub
             </a>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border/60 bg-secondary/20 px-5 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border/50 px-5 py-2.5 text-xs">
           <a
             href={`${REPO_URL}/releases`}
             target="_blank"
@@ -146,13 +143,9 @@ export function AboutPanel({
                 {dataDir || "~/.tokenpulse"}
               </span>
               {dataDir ? (
-                <button
-                  type="button"
-                  onClick={copyDataDir}
-                  className="shrink-0 rounded border border-border/80 bg-background px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground"
-                >
+                <Button variant="surface" size="sm" onClick={copyDataDir}>
                   {dirCopied ? "已复制" : "复制"}
-                </button>
+                </Button>
               ) : null}
             </dd>
           </div>
