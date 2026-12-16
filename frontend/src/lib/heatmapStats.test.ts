@@ -95,15 +95,15 @@ const NOW = new Date(2026, 11, 16, 19, 24);
 test("resolveHeatHighlight follows range presets with calendar-day semantics", () => {
   const today = resolveHeatHighlight({ range: "today" }, 90, NOW);
   assert.deepEqual([today.from, today.to, today.dayCount], ["2026-12-16", "2026-12-16", 1]);
-  assert.equal(today.subtitle, "近 90 天 · 今天以外的日子显示为灰色");
+  assert.equal(today.subtitle, "近 90 天 · 按日活跃度着色，点击日期筛选");
 
   const rolling = resolveHeatHighlight({ range: "24h" }, 90, NOW);
   assert.deepEqual([rolling.from, rolling.to, rolling.dayCount], ["2026-12-15", "2026-12-16", 2]);
-  assert.equal(rolling.subtitle, "近 90 天 · 近 24 小时以外的日子显示为灰色");
+  assert.equal(rolling.subtitle, "近 90 天 · 按日活跃度着色，点击日期筛选");
 
   const week = resolveHeatHighlight({ range: "7d" }, 90, NOW);
   assert.deepEqual([week.from, week.to, week.dayCount], ["2026-12-10", "2026-12-16", 7]);
-  assert.equal(week.subtitle, "近 90 天 · 近 7 天以外的日子显示为灰色");
+  assert.equal(week.subtitle, "近 90 天 · 当前范围：近 7 天，点击日期筛选");
   assert.ok(isHeatHighlighted("2026-12-10", week));
   assert.ok(!isHeatHighlighted("2026-12-09", week));
 
@@ -119,7 +119,7 @@ test("resolveHeatHighlight prefers the selected day over the range preset", () =
   const picked = resolveHeatHighlight({ range: "30d", selectedDate: "2026-12-01" }, 90, NOW);
   assert.equal(picked.kind, "selected");
   assert.deepEqual([picked.from, picked.to, picked.dayCount], ["2026-12-01", "2026-12-01", 1]);
-  assert.equal(picked.subtitle, "近 90 天 · 选中日以外显示为灰色");
+  assert.equal(picked.subtitle, "近 90 天 · 已选单日，点击再次取消");
 });
 
 test("resolveHeatHighlight maps custom bounds with an exclusive end and clamps to the window", () => {
@@ -133,7 +133,7 @@ test("resolveHeatHighlight maps custom bounds with an exclusive end and clamps t
     NOW,
   );
   assert.deepEqual([custom.from, custom.to, custom.dayCount], ["2026-12-01", "2026-12-04", 4]);
-  assert.equal(custom.subtitle, "近 90 天 · 所选区间以外的日子显示为灰色");
+  assert.equal(custom.subtitle, "近 90 天 · 当前范围：所选区间，点击日期筛选");
 
   const live = resolveHeatHighlight(
     { range: "custom", customFrom: new Date(2026, 11, 14, 9).getTime(), liveEnd: true },
@@ -162,4 +162,41 @@ test("resolveHeatHighlight maps custom bounds with an exclusive end and clamps t
   assert.equal(outside.from, null);
   assert.equal(outside.dayCount, 0);
   assert.ok(!isHeatHighlighted("2026-12-16", outside));
+});
+
+test("buildHeatGrid protects single active day and tied distributions from collapsing to level 4", () => {
+  const single = buildHeatGrid(
+    [{ date: "2026-12-16", totalTokens: 50_000, requests: 3, costCny: 0.5 }],
+    90,
+    NOW,
+  );
+  const singleDay = single.daysList.find((d) => d.date === "2026-12-16");
+  assert.equal(singleDay?.level, 2);
+
+  const uniform = buildHeatGrid(
+    [
+      { date: "2026-12-14", totalTokens: 100_000, requests: 2, costCny: 1 },
+      { date: "2026-12-15", totalTokens: 100_000, requests: 2, costCny: 1 },
+      { date: "2026-12-16", totalTokens: 100_000, requests: 2, costCny: 1 },
+    ],
+    90,
+    NOW,
+  );
+  for (const dt of ["2026-12-14", "2026-12-15", "2026-12-16"]) {
+    assert.equal(uniform.daysList.find((d) => d.date === dt)?.level, 2);
+  }
+
+  const tiedHeavy = buildHeatGrid(
+    [
+      { date: "2026-12-12", totalTokens: 10_000, requests: 1, costCny: 0.1 },
+      { date: "2026-12-13", totalTokens: 10_000, requests: 1, costCny: 0.1 },
+      { date: "2026-12-14", totalTokens: 10_000, requests: 1, costCny: 0.1 },
+      { date: "2026-12-15", totalTokens: 10_000, requests: 1, costCny: 0.1 },
+      { date: "2026-12-16", totalTokens: 500_000, requests: 10, costCny: 5 },
+    ],
+    90,
+    NOW,
+  );
+  assert.equal(tiedHeavy.daysList.find((d) => d.date === "2026-12-12")?.level, 2);
+  assert.equal(tiedHeavy.daysList.find((d) => d.date === "2026-12-16")?.level, 4);
 });

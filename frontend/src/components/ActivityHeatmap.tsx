@@ -1,14 +1,14 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Currency, DailyRow } from "../types";
 import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "../lib/format";
 import {
   buildHeatGrid,
-  isHeatHighlighted,
   resolveHeatHighlight,
   type HeatDayData,
   type HeatHighlight,
   type HeatLevel,
 } from "../lib/heatmapStats";
+import { isScrollHoverSuppressed, subscribeScrollStart } from "../lib/scrollHoverGuard";
 
 interface ActivityHeatmapProps {
   daily: DailyRow[];
@@ -21,15 +21,8 @@ interface ActivityHeatmapProps {
   highlight?: HeatHighlight;
 }
 
-const PAST_LEVEL_CLASSES: Record<HeatLevel, string> = {
-  0: "bg-heat-past-0",
-  1: "bg-heat-past-1",
-  2: "bg-heat-past-2",
-  3: "bg-heat-past-3",
-  4: "bg-heat-past-4",
-};
-
-const FOCUS_LEVEL_CLASSES: Record<HeatLevel, string> = {
+/** Unified 90-day brand-blue intensity scale (level 0 = neutral empty, 1..4 = blue ramp). */
+const HEAT_LEVEL_CLASSES: Record<HeatLevel, string> = {
   0: "bg-heat-focus-0",
   1: "bg-heat-focus-1",
   2: "bg-heat-focus-2",
@@ -49,7 +42,7 @@ function formatMonthDay(dateStr: string): string {
   return dateStr.length >= 10 ? `${dateStr.slice(5, 7)}/${dateStr.slice(8, 10)}` : dateStr;
 }
 
-export function ActivityHeatmap({
+export const ActivityHeatmap = memo(function ActivityHeatmap({
   daily,
   days = 90,
   currency,
@@ -61,13 +54,17 @@ export function ActivityHeatmap({
   const [hover, setHover] = useState<{ cell: HeatDayData; x: number; y: number } | null>(null);
   const buttonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
+  useEffect(() => {
+    return subscribeScrollStart(() => {
+      setHover((prev) => (prev ? null : prev));
+    });
+  }, []);
+
   const grid = useMemo(() => buildHeatGrid(daily, days), [daily, days]);
   const highlight = useMemo(
     () => highlightProp ?? resolveHeatHighlight({ range: "today", selectedDate }, grid.days),
     [highlightProp, selectedDate, grid.days],
   );
-  // The anchor cell carries the 1px ring: the drilled-down day, otherwise today.
-  const anchorDate = selectedDate ?? grid.todayDate;
 
   const dayIndexByDate = useMemo(() => {
     const map = new Map<string, number>();
@@ -75,7 +72,8 @@ export function ActivityHeatmap({
     return map;
   }, [grid.daysList]);
 
-  const showTooltipFor = (el: HTMLElement, cell: HeatDayData) => {
+  const showTooltipFor = (el: HTMLElement, cell: HeatDayData, fromPointer = false) => {
+    if (fromPointer && isScrollHoverSuppressed()) return;
     const rect = el.getBoundingClientRect();
     setHover({
       cell,
@@ -191,16 +189,16 @@ export function ActivityHeatmap({
           }
 
           const { data } = cell;
-          const inRange = isHeatHighlighted(data.date, highlight);
           const isSelected = selectedDate === data.date;
-          const isAnchor = data.date === anchorDate;
-
-          const toneClass = inRange
-            ? FOCUS_LEVEL_CLASSES[data.level]
-            : PAST_LEVEL_CLASSES[data.level];
-          const ringClass = isAnchor
-            ? "relative z-[1] shadow-[0_0_0_1px_hsl(var(--heat-focus-ring))]"
-            : "";
+          const isToday = data.date === grid.todayDate;
+          // Single unified brand-blue scale across all 90 days; state is expressed orthogonally
+          // via outlines (selected > today) so activity intensity never conflicts with selection.
+          const toneClass = HEAT_LEVEL_CLASSES[data.level];
+          const ringClass = isSelected
+            ? "relative z-[2] outline outline-2 outline-offset-1 outline-primary"
+            : isToday
+              ? "relative z-[1] shadow-[inset_0_0_0_1.5px_hsl(var(--heat-focus-ring))]"
+              : "";
 
           return (
             <button
@@ -215,11 +213,11 @@ export function ActivityHeatmap({
               aria-pressed={isSelected}
               onClick={() => onSelectDate(isSelected ? null : data.date)}
               onKeyDown={(e) => handleCellKeyDown(e, data.date)}
-              onMouseEnter={(e) => showTooltipFor(e.currentTarget, data)}
+              onMouseEnter={(e) => showTooltipFor(e.currentTarget, data, true)}
               onMouseLeave={() => setHover(null)}
-              onFocus={(e) => showTooltipFor(e.currentTarget, data)}
+              onFocus={(e) => showTooltipFor(e.currentTarget, data, false)}
               onBlur={() => setHover(null)}
-              className={`aspect-square rounded-[3px] p-0 transition-[background-color,box-shadow,filter] duration-200 hover:brightness-[0.92] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary ${toneClass} ${ringClass}`}
+              className={`aspect-square rounded-[3px] p-0 transition-[background-color,opacity] duration-150 hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary motion-reduce:transition-none ${toneClass} ${ringClass}`}
             />
           );
         })}
@@ -276,4 +274,4 @@ export function ActivityHeatmap({
       ) : null}
     </div>
   );
-}
+});

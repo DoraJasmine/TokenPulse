@@ -183,7 +183,7 @@ export function resolveHeatHighlight(
       from: hit?.from ?? null,
       to: hit?.to ?? null,
       dayCount: hit?.dayCount ?? 0,
-      subtitle: `${prefix} · 选中日以外显示为灰色`,
+      subtitle: `${prefix} · 已选单日，点击再次取消`,
     };
   }
 
@@ -194,7 +194,22 @@ export function resolveHeatHighlight(
       from: hit?.from ?? null,
       to: hit?.to ?? null,
       dayCount: hit?.dayCount ?? 0,
-      subtitle: `${prefix} · 全部时间，均在所选范围内`,
+      subtitle: `${prefix} · 全部时间，点击日期筛选`,
+    };
+  }
+
+  if (input.range === "today" || input.range === "24h") {
+    const from =
+      input.range === "24h"
+        ? formatLocalDate(new Date(now.getTime() - 86_400_000))
+        : windowEnd;
+    const hit = clamp(from, windowEnd);
+    return {
+      kind: "range",
+      from: hit?.from ?? null,
+      to: hit?.to ?? null,
+      dayCount: hit?.dayCount ?? 0,
+      subtitle: `${prefix} · 按日活跃度着色，点击日期筛选`,
     };
   }
 
@@ -213,9 +228,6 @@ export function resolveHeatHighlight(
       }
       scope = "所选区间";
     }
-  } else if (input.range === "24h") {
-    from = formatLocalDate(new Date(now.getTime() - 86_400_000));
-    scope = PRESET_SCOPE_LABEL["24h"] ?? "近 24 小时";
   } else {
     const back = PRESET_DAYS_BACK[input.range] ?? 0;
     from = formatLocalDate(addLocalDays(today, -back));
@@ -229,8 +241,8 @@ export function resolveHeatHighlight(
     to: hit?.to ?? null,
     dayCount: hit?.dayCount ?? 0,
     subtitle: hit
-      ? `${prefix} · ${scope}以外的日子显示为灰色`
-      : `${prefix} · ${scope}不在此范围内，全部显示为灰色`,
+      ? `${prefix} · 当前范围：${scope}，点击日期筛选`
+      : `${prefix} · ${scope}不在近 ${safeDays} 天内`,
   };
 }
 
@@ -274,6 +286,8 @@ export function buildHeatGrid(
     .map((c) => c.totalTokens)
     .filter((v) => v > 0)
     .sort((a, b) => a - b);
+  const allEqualPositive =
+    positive.length > 0 && positive[0] === positive[positive.length - 1];
   const quantile = (q: number) =>
     positive.length
       ? positive[Math.min(positive.length - 1, Math.floor(positive.length * q))]!
@@ -281,11 +295,28 @@ export function buildHeatGrid(
   const q1 = quantile(0.25);
   const q2 = quantile(0.5);
   const q3 = quantile(0.75);
+  const degenerateTies = !allEqualPositive && positive.length > 1 && (q1 === q2 || q2 === q3);
 
   const daysList: HeatDayData[] = rawDays.map((c) => {
     let level: HeatLevel = 0;
     if (c.totalTokens > 0) {
-      if (c.totalTokens >= q3 && q3 > 0) level = 4;
+      if (allEqualPositive) {
+        // Single active day or uniform daily volume maps to a calm mid-tone instead of max dark.
+        level = 2;
+      } else if (degenerateTies) {
+        // Mid-rank percentile protects tied distributions from collapsing every day into level 4.
+        let less = 0;
+        let equal = 0;
+        for (const v of positive) {
+          if (v < c.totalTokens) less++;
+          else if (v === c.totalTokens) equal++;
+        }
+        const pct = (less + equal * 0.5) / positive.length;
+        if (pct >= 0.75) level = 4;
+        else if (pct >= 0.5) level = 3;
+        else if (pct >= 0.25) level = 2;
+        else level = 1;
+      } else if (c.totalTokens >= q3 && q3 > 0) level = 4;
       else if (c.totalTokens >= q2 && q2 > 0) level = 3;
       else if (c.totalTokens >= q1 && q1 > 0) level = 2;
       else level = 1;

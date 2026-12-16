@@ -68,6 +68,7 @@
     min-width: var(--menu-min-width);
     max-width: min(280px, var(--menu-available));
     max-height: var(--menu-height, 100vh);
+    animation: pop-in 140ms cubic-bezier(0.2, 0, 0, 1) both;
   }
   .tp-options {
     @apply min-h-0 max-h-64 overflow-y-auto overscroll-contain p-1;
@@ -178,18 +179,18 @@
     --ring-tint: 0.16;
     --ring-passed: 0.32;
 
-    /* Heatmap levels（暗色：区间外为近中性灰阶，区间内为暖橙色阶；focus-0 = 区间内无用量） */
-    --heat-past-0: 220 7% 16.5%;
-    --heat-past-1: 220 4% 24%;
-    --heat-past-2: 220 3% 32%;
-    --heat-past-3: 220 3% 42%;
-    --heat-past-4: 220 3% 54%;
-    --heat-focus-0: 22 30% 17.5%;
-    --heat-focus-1: 22 48% 29%;
-    --heat-focus-2: 21 64% 40%;
-    --heat-focus-3: 20 78% 51%;
-    --heat-focus-4: 20 90% 61%;
-    --heat-focus-ring: 30 25% 92% / 0.85;
+    /* Heatmap levels（暗色：全 90 天统一品牌蓝连续色阶，1 级与 0 级清晰可辨） */
+    --heat-past-0: 220 12% 16.5%;
+    --heat-past-1: 222 52% 28%;
+    --heat-past-2: 222 68% 40%;
+    --heat-past-3: 222 82% 53%;
+    --heat-past-4: 220 92% 65%;
+    --heat-focus-0: 220 12% 16.5%;
+    --heat-focus-1: 222 52% 28%;
+    --heat-focus-2: 222 68% 40%;
+    --heat-focus-3: 222 82% 53%;
+    --heat-focus-4: 220 92% 65%;
+    --heat-focus-ring: 215 28% 94% / 0.9;
     --glow-a: 11%;
     --chip-device: 220 13% 17.5%;
     --chip-device-fg: 217 10% 74%;
@@ -293,18 +294,18 @@
     --ring-tint: 0.14;
     --ring-passed: 0.28;
 
-    /* Heatmap levels（亮色：区间外为清爽近中性灰阶，区间内为通透暖橙色阶；描边为细腻暖褐） */
-    --heat-past-0: 220 8% 94%;
-    --heat-past-1: 220 5% 86%;
-    --heat-past-2: 220 4% 77%;
-    --heat-past-3: 220 3% 67%;
-    --heat-past-4: 220 3% 57%;
-    --heat-focus-0: 25 70% 95%;
-    --heat-focus-1: 24 92% 89%;
-    --heat-focus-2: 22 90% 79%;
-    --heat-focus-3: 20 88% 67%;
-    --heat-focus-4: 18 84% 56%;
-    --heat-focus-ring: 18 30% 24% / 0.7;
+    /* Heatmap levels（亮色：全 90 天统一品牌蓝连续色阶，0 级为干净中性底） */
+    --heat-past-0: 220 14% 94%;
+    --heat-past-1: 221 88% 89%;
+    --heat-past-2: 222 86% 76%;
+    --heat-past-3: 222 82% 62%;
+    --heat-past-4: 222 78% 48%;
+    --heat-focus-0: 220 14% 94%;
+    --heat-focus-1: 221 88% 89%;
+    --heat-focus-2: 222 86% 76%;
+    --heat-focus-3: 222 82% 62%;
+    --heat-focus-4: 222 78% 48%;
+    --heat-focus-ring: 222 78% 34% / 0.9;
     --glow-a: 7%;
     --chip-device: 220 16% 95%;
     --chip-device-fg: 220 9% 36%;
@@ -569,6 +570,106 @@
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+@keyframes filter-bar-slide {
+  0% {
+    transform: translateX(-100%) scaleX(0.35);
+  }
+  50% {
+    transform: translateX(65%) scaleX(0.55);
+  }
+  100% {
+    transform: translateX(260%) scaleX(0.35);
+  }
+}
+
+@keyframes hero-value-settle {
+  from {
+    opacity: 0.72;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes plot-crossfade {
+  from {
+    opacity: 0.45;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.tp-filter-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+.tp-filter-progress[data-active="true"] {
+  opacity: 1;
+}
+.tp-filter-progress::after {
+  content: "";
+  display: block;
+  width: 38%;
+  height: 100%;
+  border-radius: 9999px;
+  background-color: hsl(var(--primary) / 0.8);
+  animation: filter-bar-slide 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.tp-hero-settle {
+  animation: hero-value-settle 140ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+.tp-plot-crossfade {
+  animation: plot-crossfade 150ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+.tp-bar-scale {
+  transform-origin: left center;
+  transition: transform 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.tp-segmented-indicator {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  border-radius: var(--control-inner-radius);
+  background-color: hsl(var(--segment-thumb));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+  pointer-events: none;
+  transition:
+    transform 200ms cubic-bezier(0.2, 0, 0, 1),
+    width 200ms cubic-bezier(0.2, 0, 0, 1),
+    opacity 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tp-dropdown,
+  .tp-filter-progress::after,
+  .tp-hero-settle,
+  .tp-plot-crossfade {
+    animation: none !important;
+  }
+  .tp-filter-progress,
+  .tp-bar-scale,
+  .tp-segmented-indicator {
+    transition: none !important;
   }
 }
 
