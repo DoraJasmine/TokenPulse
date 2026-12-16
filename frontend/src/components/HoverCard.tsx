@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 interface HoverCardProps {
@@ -24,6 +24,7 @@ export function HoverCard({
   className = "",
   disabled = false,
 }: HoverCardProps) {
+  const id = useId();
   const triggerRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const openTimerRef = useRef<number | null>(null);
@@ -114,7 +115,10 @@ export function HoverCard({
     }
     updatePosition();
     const raf = window.requestAnimationFrame(updatePosition);
-    const onScrollOrResize = () => setOpen(false);
+    const onScrollOrResize = (event: Event) => {
+      if (cardRef.current && event.target instanceof Node && cardRef.current.contains(event.target)) return;
+      closeCard();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         closeCard();
@@ -136,6 +140,7 @@ export function HoverCard({
   return (
     <div
       ref={triggerRef}
+      aria-describedby={open ? id : undefined}
       onMouseEnter={scheduleOpen}
       onMouseLeave={scheduleClose}
       onFocus={scheduleOpen}
@@ -147,6 +152,7 @@ export function HoverCard({
         ? createPortal(
             <div
               ref={cardRef}
+              id={id}
               role="tooltip"
               onMouseEnter={() => {
                 if (closeTimerRef.current !== null) {
@@ -161,7 +167,7 @@ export function HoverCard({
                 left: `${coords.left}px`,
                 opacity: coords.ready ? 1 : 0,
               }}
-              className={`z-[70] max-h-[70vh] overflow-y-auto rounded-lg border border-border bg-card/98 px-3.5 py-3 text-left text-xs text-foreground shadow-panel backdrop-blur-md transition-opacity duration-100 select-text ${widthClassName}`}
+              className={`tp-well z-[70] max-h-[70dvh] overflow-y-auto overscroll-contain px-3.5 py-3 text-left text-xs text-foreground shadow-panel transition-opacity duration-100 select-text ${widthClassName}`}
             >
               {content}
             </div>,

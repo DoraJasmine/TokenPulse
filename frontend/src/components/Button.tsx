@@ -27,7 +27,7 @@ export function Button({
       type={type}
       data-variant={variant}
       data-active={active || undefined}
-      className={`tp-tool-btn inline-flex items-center gap-1.5 whitespace-nowrap text-xs disabled:cursor-not-allowed disabled:opacity-50 ${sizes[size]} ${className}`}
+      className={`tp-tool-btn inline-flex touch-manipulation items-center gap-1.5 whitespace-nowrap text-xs transition-[color,background-color,border-color,box-shadow,transform] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100 ${sizes[size]} ${className}`}
     />
   );
 }

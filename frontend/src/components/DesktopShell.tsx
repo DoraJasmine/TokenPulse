@@ -215,6 +215,10 @@ export function DesktopShell({
         : "bg-warning";
 
   const deviceCount = meta?.devices?.length ?? 1;
+  const sidebarLabel = lang === "en"
+    ? sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"
+    : sidebarCollapsed ? "展开侧边栏" : "折叠侧边栏";
+  const syncLabel = lang === "en" ? "Devices & sync status" : "设备与同步状态";
 
   const handleTitlebarMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!isDesktop || e.button !== 0) return;
@@ -231,6 +235,9 @@ export function DesktopShell({
 
   return (
     <div className="flex h-screen w-full flex-col overflow-hidden bg-background text-foreground select-none">
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-primary-foreground">
+        跳至主内容
+      </a>
       {/* Zone 1: Integrated Custom Titlebar (38px) */}
       <header
         data-tauri-drag-region
@@ -243,15 +250,8 @@ export function DesktopShell({
           <button
             type="button"
             onClick={onToggleSidebar}
-            title={
-              lang === "en"
-                ? sidebarCollapsed
-                  ? "Expand sidebar (Ctrl+B)"
-                  : "Collapse sidebar (Ctrl+B)"
-                : sidebarCollapsed
-                  ? "展开侧边栏 (Ctrl+B)"
-                  : "折叠侧边栏 (Ctrl+B)"
-            }
+            aria-label={sidebarLabel}
+            title={`${sidebarLabel} (Ctrl+B)`}
             className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -273,6 +273,7 @@ export function DesktopShell({
               type="button"
               disabled={!canGoBack}
               onClick={onGoBack}
+              aria-label={lang === "en" ? "Back" : "后退"}
               title={lang === "en" ? "Back (Alt+←)" : "后退 (Alt+←)"}
               className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-30"
             >
@@ -282,6 +283,7 @@ export function DesktopShell({
               type="button"
               disabled={!canGoForward}
               onClick={onGoForward}
+              aria-label={lang === "en" ? "Forward" : "前进"}
               title={lang === "en" ? "Forward (Alt+→)" : "前进 (Alt+→)"}
               className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-30"
             >
@@ -317,7 +319,7 @@ export function DesktopShell({
           <span className="inline-flex items-center gap-1.5 truncate">
             <IconSearch size={12} />
             <span className="truncate">
-              {lang === "en" ? "Search pages, tools, or commands..." : "搜索页面、工具或快捷命令..."}
+              {lang === "en" ? "Search pages, tools, or commands…" : "搜索页面、工具或快捷命令…"}
             </span>
           </span>
           <kbd className="rounded border border-border/70 bg-card px-1 py-0.5 font-mono text-[10px]">
@@ -330,6 +332,7 @@ export function DesktopShell({
           <button
             type="button"
             onClick={onOpenCommandPalette}
+            aria-label={t("command_palette")}
             title={`${t("command_palette")} (Ctrl+K)`}
             className="mr-1 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground md:hidden"
           >
@@ -340,6 +343,7 @@ export function DesktopShell({
             type="button"
             disabled={refreshing || Boolean(meta?.readOnly)}
             onClick={onRefresh}
+            aria-label={refreshing ? t("rescanning") : t("rescan_now")}
             title={refreshing ? t("rescanning") : `${t("rescan_now")} (Ctrl+R)`}
             className="mr-1.5 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-40"
           >
@@ -464,6 +468,8 @@ export function DesktopShell({
                     <div key={key} className="space-y-0.5">
                       <button
                         type="button"
+                        aria-current={active ? "page" : undefined}
+                        aria-label={sidebarCollapsed ? label : undefined}
                         aria-expanded={isSettingsItem && !sidebarCollapsed ? showSettingsChildren : undefined}
                         onClick={() => {
                           if (isSettingsItem) {
@@ -518,7 +524,7 @@ export function DesktopShell({
                               )}
                             </span>
                           ) : (
-                            <span className="absolute right-2.5 font-mono text-[10px] text-muted-foreground/60 opacity-0 transition-opacity group-hover:opacity-100">
+                            <span aria-hidden="true" className="num absolute right-2.5 font-mono text-[10px] text-muted-foreground/60 opacity-0 transition-opacity group-hover:opacity-100">
                               ^{shortcut}
                             </span>
                           )
@@ -581,13 +587,8 @@ export function DesktopShell({
             <button
               type="button"
               onClick={() => onTabChange("settings")}
-              title={
-                sidebarCollapsed
-                  ? lang === "en"
-                    ? "Devices & sync status"
-                    : "设备与同步状态"
-                  : undefined
-              }
+              aria-label={sidebarCollapsed ? syncLabel : undefined}
+              title={sidebarCollapsed ? syncLabel : undefined}
               className={`flex w-full items-center gap-2 rounded-md bg-secondary/45 px-2 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground ${
                 sidebarCollapsed ? "justify-center" : ""
               }`}
@@ -614,7 +615,7 @@ export function DesktopShell({
         </aside>
 
         {/* Zone 3: Independent Scrollable Main Viewport */}
-        <main className="min-w-0 flex-1 overflow-y-auto select-text">
+        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto select-text focus:outline-none">
           <div className="mx-auto w-full max-w-[1680px] px-5 py-4">{children}</div>
         </main>
       </div>
@@ -631,7 +632,7 @@ export function DesktopShell({
               className="inline-flex h-[22px] items-center gap-1.5 rounded px-1.5 transition-colors hover:bg-secondary hover:text-foreground"
             >
               <span className={`h-1.5 w-1.5 rounded-full ${liveDotClass}`} />
-              <span className="num truncate">
+              <span aria-live="polite" className="num truncate">
                 {errorTools.length > 0
                   ? `${errorTools.length} ${t("sources_error_suffix")}`
                   : eventState === "connected"
@@ -643,7 +644,7 @@ export function DesktopShell({
             </button>
 
             {statusOpen ? (
-              <div className="absolute bottom-7 left-0 z-50 w-[22rem] max-w-[92vw] rounded-lg border border-border bg-card p-3.5 text-xs shadow-panel select-text">
+              <div className="tp-well absolute bottom-7 left-0 z-50 max-h-[75dvh] w-[22rem] max-w-[92vw] overflow-y-auto overscroll-contain p-3.5 text-xs shadow-panel select-text">
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <span className="font-semibold text-foreground">{t("service_status")}</span>
                   <div className="flex items-center gap-2">
@@ -654,7 +655,7 @@ export function DesktopShell({
                       type="button"
                       disabled={refreshing || Boolean(meta?.readOnly)}
                       onClick={onRefresh}
-                      className="inline-flex items-center gap-1 rounded border border-border/80 bg-secondary/50 px-2 py-0.5 text-[11px] text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
+                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
                     >
                       <IconRefresh size={11} className={refreshing ? "icon-spin text-primary" : ""} />
                       <span>{refreshing ? t("rescanning") : t("rescan_now")}</span>
@@ -662,9 +663,9 @@ export function DesktopShell({
                   </div>
                 </div>
 
-                <dl className="mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-md bg-secondary/50 p-2.5 text-[11px]">
+                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 border-t border-border/60 py-2.5 text-[11px]">
                   <dt className="text-muted-foreground">{t("service_url")}</dt>
-                  <dd className="truncate text-right font-mono text-foreground">
+                  <dd className="num truncate text-right font-mono text-foreground">
                     {window.location.origin}
                   </dd>
                   <dt className="text-muted-foreground">{t("live_channel")}</dt>
@@ -680,7 +681,7 @@ export function DesktopShell({
                 </dl>
 
                 {(meta?.tools?.length ?? 0) > 0 ? (
-                  <div className="max-h-48 space-y-1 overflow-y-auto rounded-md border border-border/60 bg-secondary/20 p-2">
+                  <div className="divide-y divide-border/60 border-t border-border/60">
                     {(meta?.tools ?? []).map((tool) => {
                       const badge = statusBadge[tool.status] ?? {
                         label: tool.status,
@@ -689,7 +690,7 @@ export function DesktopShell({
                       return (
                         <div
                           key={tool.id}
-                          className="flex items-center justify-between gap-2 text-[11px]"
+                          className="flex items-center justify-between gap-2 py-1.5 text-[11px]"
                         >
                           <div className="flex min-w-0 items-center gap-1.5">
                             <ProviderMark tool={tool.id} label={tool.label} size={13} />
@@ -733,6 +734,7 @@ export function DesktopShell({
           <button
             type="button"
             onClick={onCycleTheme}
+            aria-label={t("cycle_theme")}
             title={t("cycle_theme")}
             className="inline-flex h-[20px] items-center gap-1 rounded px-1.5 text-[10px] hover:bg-secondary hover:text-foreground"
           >

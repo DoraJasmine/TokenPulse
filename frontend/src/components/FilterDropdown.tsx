@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState, type ReactNode } from "react";
+﻿﻿import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { fmtTokensCompact } from "../lib/format";
 import { activeOption, coversOptions, toggleOption } from "./dropdown";
 import { IconCheck, IconSearch } from "./Icons";
@@ -44,7 +44,7 @@ function useFilteredOptions(options: FilterOption[], query: string) {
   }, [options, query]);
 }
 
-function SearchBox({ query, onChange, placeholder = "搜索..." }: {
+function SearchBox({ query, onChange, placeholder = "搜索…" }: {
   query: string;
   onChange: (next: string) => void;
   placeholder?: string;
@@ -59,6 +59,8 @@ function SearchBox({ query, onChange, placeholder = "搜索..." }: {
         type="text"
         size={10}
         aria-label={placeholder}
+        autoComplete="off"
+        spellCheck={false}
         value={query}
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder}
@@ -89,10 +91,11 @@ export function FilterDropdown({
   allRightText,
   ariaLabel,
   searchable = false,
-  searchPlaceholder = "搜索...",
+  searchPlaceholder = "搜索…",
   triggerClassName = "min-w-[104px] max-w-[168px] flex-1",
   triggerIcon,
 }: FilterDropdownProps) {
+  const listId = useId();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const { containerRef, triggerRef, menuRef, onKeyDown } = useDropdownMenu(open, setOpen);
@@ -108,20 +111,23 @@ export function FilterDropdown({
   const valid = [...selected].filter((id) => optionIds.has(id));
   const first = options.find((option) => option.value === valid[0]);
   const summary = allSelected ? allLabel : first?.label ?? value[0];
+  const count = valid.length || selected.size;
+  const selection = allSelected ? allLabel : `${summary}，已选 ${count} 项`;
   const activeSingleIcon = !allSelected && valid.length === 1 ? first?.icon : undefined;
 
   return (
     <div ref={containerRef} onKeyDown={onKeyDown} className={`relative ${triggerClassName}`}>
       <FilterTrigger
         ref={triggerRef}
-        aria-label={ariaLabel ?? allLabel}
+        aria-label={ariaLabel ? `${ariaLabel}：${selection}` : selection}
+        aria-controls={open ? listId : undefined}
         open={open}
         active={!allSelected}
         onClick={() => setOpen((prev) => !prev)}
         className="w-full"
         suffix={
           !allSelected ? (
-            <span className="num ml-auto rounded bg-primary/10 px-1 text-[11px]">{valid.length || selected.size}</span>
+            <span className="num ml-auto rounded bg-primary/10 px-1 text-[11px]">{count}</span>
           ) : allRightText ? (
             <span className="num ml-auto text-[11px] text-muted-foreground">{allRightText}</span>
           ) : null
@@ -130,32 +136,32 @@ export function FilterDropdown({
         {activeSingleIcon || triggerIcon ? (
           <span className="shrink-0">{activeSingleIcon ?? triggerIcon}</span>
         ) : null}
-        <span className="truncate">{summary}</span>
+        <span className="num truncate">{summary}</span>
       </FilterTrigger>
 
       {open ? (
-        <div
-          ref={menuRef}
-          role="listbox"
-          aria-label={ariaLabel ?? allLabel}
-          aria-multiselectable="true"
-          className="tp-dropdown"
-        >
-          <button
-            type="button"
-            role="option"
-            tabIndex={-1}
-            aria-selected={allSelected}
-            onClick={() => onChange([])}
-            className="tp-option shrink-0 border-b border-border/60"
-          >
-            <CheckMark checked={allSelected} />
-            <span className="flex-1 truncate">{allLabel}</span>
-            {allRightText ? <span className="num text-[11px] text-muted-foreground">{allRightText}</span> : null}
-          </button>
-
+        <div ref={menuRef} className="tp-dropdown">
           {showSearch ? <SearchBox query={query} onChange={setQuery} placeholder={searchPlaceholder} /> : null}
-          <div data-options className="tp-options">
+          <div
+            id={listId}
+            role="listbox"
+            aria-label={ariaLabel ?? allLabel}
+            aria-multiselectable="true"
+            className="flex min-h-0 flex-col"
+          >
+            <button
+              type="button"
+              role="option"
+              tabIndex={-1}
+              aria-selected={allSelected}
+              onClick={() => onChange([])}
+              className="tp-option shrink-0 border-b border-border/60"
+            >
+              <CheckMark checked={allSelected} />
+              <span className="flex-1 truncate">{allLabel}</span>
+              {allRightText ? <span className="num text-[11px] text-muted-foreground">{allRightText}</span> : null}
+            </button>
+            <div data-options className="tp-options overscroll-contain">
             {filtered.length === 0 ? (
               <div className="px-3 py-4 text-center text-xs text-muted-foreground">无匹配项</div>
             ) : (
@@ -201,6 +207,7 @@ export function FilterDropdown({
                 );
               })
             )}
+            </div>
           </div>
         </div>
       ) : null}
@@ -230,6 +237,7 @@ export function SingleSelect({
   disabled?: boolean;
   searchable?: boolean;
 }) {
+  const listId = useId();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const { containerRef, triggerRef, menuRef, onKeyDown, close } = useDropdownMenu(open && !disabled, setOpen, align);
@@ -237,6 +245,7 @@ export function SingleSelect({
   useEffect(() => { if (!open) setQuery(""); }, [open]);
 
   const active = activeOption(options, value, placeholder);
+  const label = active?.label ?? placeholder ?? value;
   const showSearch = searchable && options.length > SEARCH_THRESHOLD;
   const filtered = useFilteredOptions(options, query);
 
@@ -245,15 +254,16 @@ export function SingleSelect({
       <FilterTrigger
         ref={triggerRef}
         disabled={disabled}
-        aria-label={ariaLabel}
+        aria-label={`${ariaLabel}：${label}`}
+        aria-controls={open && !disabled ? listId : undefined}
         open={open && !disabled}
         onClick={() => setOpen((p) => !p)}
         className={`${active ? "text-foreground" : "text-muted-foreground"} ${className}`}
       >
         {active?.icon ? <span className="shrink-0">{active.icon}</span> : null}
-        <span className="truncate">{active ? active.label : (placeholder ?? value)}</span>
+        <span className="num truncate">{label}</span>
         {active?.meta ? (
-          <span className="truncate font-mono text-[11px] font-normal text-muted-foreground">
+          <span className="num truncate font-mono text-[11px] font-normal text-muted-foreground">
             {active.meta}
           </span>
         ) : null}
@@ -265,14 +275,9 @@ export function SingleSelect({
       </FilterTrigger>
 
       {open && !disabled ? (
-        <div
-          ref={menuRef}
-          role="listbox"
-          aria-label={ariaLabel}
-          className="tp-dropdown"
-        >
+        <div ref={menuRef} className="tp-dropdown">
           {showSearch ? <SearchBox query={query} onChange={setQuery} /> : null}
-          <div data-options className="tp-options">
+          <div data-options id={listId} role="listbox" aria-label={ariaLabel} className="tp-options overscroll-contain">
             {filtered.length === 0 ? (
               <div className="px-3 py-3 text-center text-xs text-muted-foreground">无匹配项</div>
             ) : (

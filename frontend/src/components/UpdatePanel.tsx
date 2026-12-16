@@ -13,6 +13,8 @@ import {
 } from "../lib/updater";
 import { getDesktopVersion } from "../lib/desktop";
 import { Switch } from "./Switch";
+import { Button } from "./Button";
+import { Modal } from "./Modal";
 import { IconCheck, IconClose, IconDownload, IconRefresh } from "./Icons";
 
 function useUpdateController(initialInfo?: VersionCheckInfo | null) {
@@ -24,6 +26,9 @@ function useUpdateController(initialInfo?: VersionCheckInfo | null) {
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [cmdCopied, setCmdCopied] = useState(false);
+  const [stalled, setStalled] = useState(false);
+  const restarting = job?.stage === "restarting";
+  const isUpdating = Boolean(starting || job?.running || restarting);
 
   useEffect(() => {
     if (initialInfo) setInfo(initialInfo);
@@ -38,68 +43,64 @@ function useUpdateController(initialInfo?: VersionCheckInfo | null) {
     return () => window.removeEventListener(UPDATE_INFO_EVENT, onInfo);
   }, []);
 
-  // Load any in-flight update job on mount
+  // Hydrate an existing job, but never overwrite one started in this view.
   useEffect(() => {
+    let active = true;
     fetchUpdateStatus()
       .then((st) => {
-        if (st.stage !== "idle") setJob(st);
+        if (active && st.stage !== "idle") setJob((current) => current ?? st);
       })
       .catch(() => {});
+    return () => { active = false; };
   }, []);
 
-  // Poll live download/install progress while running
+  // Bound the wait even if a request never settles. A progressing download
+  // may take longer than a minute; restarting has a fixed deadline.
+  const downloaded = restarting ? 0 : job?.downloadedBytes;
   useEffect(() => {
-    if (!job?.running) return undefined;
-    let active = true;
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      fetchUpdateStatus()
-        .then((next) => {
-          if (active) setJob(next);
-        })
-        .catch(() => {
-          // Server may have exited to apply the update
-          if (active) {
-            setJob((prev) =>
-              prev && (prev.stage === "installing" || prev.stage === "restarting")
-                ? {
-                    ...prev,
-                    running: false,
-                    stage: "restarting",
-                    message: "安装程序正在接管更新并重启 TokenPulse，请稍候…",
-                  }
-                : prev,
-            );
-          }
-        });
-    }, 500);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [job?.running]);
+    if (!isUpdating || stalled) return;
+    const timer = window.setTimeout(() => setStalled(true), 60_000);
+    return () => window.clearTimeout(timer);
+  }, [isUpdating, stalled, job?.stage, downloaded]);
 
-  // When restarting (e.g. WSL2 / Web UI), poll /api/health and auto-reload once back online
   useEffect(() => {
-    if (job?.stage !== "restarting") return undefined;
-    let active = true;
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      fetch("/api/health", { cache: "no-store" })
-        .then((r) => {
-          if (active && r.ok) {
-            window.location.reload();
+    if (stalled || (!job?.running && !restarting)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const delay = restarting ? 1500 : 500;
+    const poll = async () => {
+      if (!document.hidden) {
+        try {
+          if (restarting) {
+            const response = await fetch("/api/health", { cache: "no-store", signal });
+            if (!signal.aborted && response.ok) {
+              window.location.reload();
+              return;
+            }
+          } else {
+            const next = await fetchUpdateStatus();
+            if (!signal.aborted) setJob(next);
           }
-        })
-        .catch(() => {
-          /* still restarting */
-        });
-    }, 1500);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
+        } catch {
+          // The server can disappear when the installer takes over.
+          if (!signal.aborted && job?.stage === "installing") {
+            setJob((prev) => prev && ({
+              ...prev,
+              running: false,
+              stage: "restarting",
+              message: "安装程序正在接管更新并重启 TokenPulse，请稍候…",
+            }));
+          }
+        }
+      }
+      if (!signal.aborted) timer = window.setTimeout(poll, delay);
     };
-  }, [job?.stage]);
+    let timer = window.setTimeout(poll, delay);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [job?.running, job?.stage, restarting, stalled]);
 
   const checkNow = useCallback(async () => {
     setChecking(true);
@@ -122,6 +123,7 @@ function useUpdateController(initialInfo?: VersionCheckInfo | null) {
       setStartError(err instanceof Error ? err.message : "启动更新失败");
     } finally {
       setStarting(false);
+      setStalled(false);
     }
   }, []);
 
@@ -140,13 +142,26 @@ function useUpdateController(initialInfo?: VersionCheckInfo | null) {
     info,
     checking,
     job,
-    starting,
+    isUpdating,
+    stalled,
+    resumePolling: () => setStalled(false),
     startError,
     cmdCopied,
     checkNow,
     runUpdate,
     copyManualCommand,
   };
+}
+
+function UpdateRecovery({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+      <p role="alert" className="text-xs text-warning">
+        等待更新或重启超时。更新可能仍在进行，请重试检查状态，或关闭后再查看。
+      </p>
+      <Button variant="surface" onClick={onRetry}>重试检查状态</Button>
+    </div>
+  );
 }
 
 function UpdateProgressBox({
@@ -161,43 +176,36 @@ function UpdateProgressBox({
   onRetry: () => void;
 }) {
   const isError = job.stage === "error";
-  const isRestarting = job.stage === "restarting";
   const isManual = job.stage === "manual_install";
-  const isDone = job.stage === "done";
+  const downloading = job.stage === "downloading";
+  const pct = downloading ? Math.max(0, Math.min(100, job.percent)) : 100;
 
   return (
     <div
       role={isError ? "alert" : "status"}
-      className={`mt-3 space-y-2.5 rounded-md border p-3 text-xs ${
-        isError
-          ? "border-destructive/40 bg-destructive/10 text-destructive"
-          : isRestarting || isDone || isManual
-            ? "border-success/40 bg-success/10 text-foreground"
-            : "border-primary/35 bg-primary/5 text-foreground"
-      }`}
+      className={`mt-3 space-y-2.5 border-t border-border/60 pt-3 text-xs ${isError ? "text-destructive" : "text-foreground"}`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="font-medium">{job.message || "正在处理更新…"}</span>
-        {job.stage === "downloading" ? (
+        <span className="num font-medium">{job.message || "正在处理更新…"}</span>
+        {downloading ? (
           <span className="num shrink-0 font-mono text-[11px] font-semibold text-primary">
-            {job.percent}%
+            {pct}%
           </span>
         ) : null}
       </div>
 
-      {job.running || job.stage === "downloading" || job.stage === "verifying" || job.stage === "installing" ? (
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+      {job.running || downloading || job.stage === "verifying" || job.stage === "installing" ? (
+        <div
+          role="progressbar"
+          aria-label={downloading ? "下载更新" : "正在处理更新"}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={downloading ? pct : undefined}
+          className="tp-well-sub h-1.5 w-full overflow-hidden rounded-full"
+        >
           <div
-            className={`h-full rounded-full transition-all duration-300 ${
-              job.stage === "verifying" || job.stage === "installing"
-                ? "w-full animate-pulse bg-primary"
-                : "bg-primary"
-            }`}
-            style={
-              job.stage === "downloading"
-                ? { width: `${Math.max(4, Math.min(100, job.percent))}%` }
-                : undefined
-            }
+            className={`h-full origin-left rounded-full bg-primary transition-transform duration-300 ${downloading ? "" : "animate-pulse"}`}
+            style={{ transform: `scaleX(${pct / 100})` }}
           />
         </div>
       ) : null}
@@ -205,29 +213,19 @@ function UpdateProgressBox({
       {isManual && job.manualCommand ? (
         <div className="space-y-2 pt-1">
           <div className="flex items-center gap-2">
-            <code className="min-w-0 flex-1 break-all rounded bg-background/85 px-2.5 py-1.5 font-mono text-[11px] text-foreground">
+            <code className="num min-w-0 flex-1 break-all font-mono text-[11px] text-foreground">
               {job.manualCommand}
             </code>
-            <button
-              type="button"
-              onClick={onCopyCmd}
-              className="h-7 shrink-0 rounded border border-border bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-secondary"
-            >
+            <Button variant="surface" onClick={onCopyCmd}>
               {cmdCopied ? "已复制" : "复制命令"}
-            </button>
+            </Button>
           </div>
         </div>
       ) : null}
 
       {isError ? (
         <div>
-          <button
-            type="button"
-            onClick={onRetry}
-            className="h-7 rounded border border-destructive/40 bg-card px-2.5 text-[11px] font-medium text-destructive hover:bg-destructive/10"
-          >
-            重试更新
-          </button>
+          <Button onClick={onRetry} className="text-destructive">重试更新</Button>
         </div>
       ) : null}
     </div>
@@ -240,7 +238,9 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
     info,
     checking,
     job,
-    starting,
+    isUpdating,
+    stalled,
+    resumePolling,
     startError,
     cmdCopied,
     checkNow,
@@ -249,7 +249,6 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
   } = useUpdateController();
 
   const currentVer = info?.currentVersion || getDesktopVersion();
-  const isUpdating = Boolean(starting || job?.running || job?.stage === "restarting");
 
   return (
     <div className="space-y-4 p-5">
@@ -276,7 +275,7 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
         </button>
       </div>
 
-      <div className="flex items-center justify-between gap-4 rounded-md border border-border/60 bg-secondary/25 px-3.5 py-2.5">
+      <div className="flex items-center justify-between gap-4 border-t border-border/60 pt-4">
         <div className="space-y-0.5">
           <div className="text-xs font-medium text-foreground">启动时自动检查更新</div>
           <div className="text-[11px] text-muted-foreground">
@@ -296,7 +295,7 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
       {info ? (
         info.ok && info.latestVersion ? (
           info.hasUpdate ? (
-            <div className="space-y-3 rounded-lg border border-primary/35 bg-primary/5 p-4 text-xs">
+            <div className="space-y-3 border-t border-border/60 pt-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="num rounded bg-primary px-2 py-0.5 text-[11px] font-semibold text-primary-foreground">
@@ -323,7 +322,7 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
               </div>
 
               {info.releaseNotes ? (
-                <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-border/60 bg-background/80 p-3 font-sans text-[11px] leading-relaxed text-muted-foreground">
+                <pre className="num max-h-40 overflow-auto overscroll-contain whitespace-pre-wrap break-words font-sans text-[11px] leading-relaxed text-muted-foreground">
                   {info.releaseNotes}
                 </pre>
               ) : null}
@@ -356,7 +355,7 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
               ) : null}
             </div>
           ) : (
-            <div className="flex items-center gap-2 rounded-md border border-border/60 bg-secondary/35 px-3 py-2 text-xs">
+            <div className="flex items-center gap-2 border-t border-border/60 pt-4 text-xs">
               <IconCheck size={14} className="text-success" />
               <span className="num text-success font-medium">当前 v{info.currentVersion} 已是最新版本</span>
               <a
@@ -370,19 +369,19 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
             </div>
           )
         ) : (
-          <div role="alert" className="rounded-md border border-border/60 bg-secondary/35 px-3 py-2 text-xs text-muted-foreground">
+          <div role="alert" className="num border-t border-border/60 pt-4 text-xs text-muted-foreground">
             无法连接 GitHub Releases（{info.error || "离线"}）
           </div>
         )
       ) : null}
 
       {startError ? (
-        <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <div role="alert" className="num border-t border-border/60 pt-3 text-xs text-destructive">
           {startError}
         </div>
       ) : null}
 
-      {job && job.stage !== "idle" ? (
+      {stalled ? <UpdateRecovery onRetry={resumePolling} /> : job && job.stage !== "idle" ? (
         <UpdateProgressBox
           job={job}
           cmdCopied={cmdCopied}
@@ -403,33 +402,19 @@ export function UpdateModal({
   info: VersionCheckInfo | null;
   onClose: () => void;
 }) {
-  const { job, starting, startError, cmdCopied, runUpdate, copyManualCommand } =
+  const { job, isUpdating, stalled, resumePolling, startError, cmdCopied, runUpdate, copyManualCommand } =
     useUpdateController(info);
+  const closeDisabled = isUpdating && !stalled;
 
-  const isUpdating = Boolean(starting || job?.running || job?.stage === "restarting");
-
-  useEffect(() => {
-    if (!open || isUpdating) return undefined;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, isUpdating, onClose]);
-
-  if (!open || !info || !info.latestVersion) return null;
+  if (!open || !info?.latestVersion) return null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`发现新版本 v${info.latestVersion}`}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !isUpdating) onClose();
-      }}
+    <Modal
+      ariaLabel={`发现新版本 v${info.latestVersion}`}
+      onClose={onClose}
+      closeDisabled={closeDisabled}
     >
-      <div className="w-full max-w-lg rounded-xl border border-border bg-card p-5 shadow-panel">
+      <div className="p-5">
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
@@ -449,7 +434,7 @@ export function UpdateModal({
           </div>
           <button
             type="button"
-            disabled={isUpdating}
+            disabled={closeDisabled}
             aria-label="关闭更新弹窗"
             onClick={onClose}
             className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40"
@@ -459,18 +444,18 @@ export function UpdateModal({
         </div>
 
         {info.releaseNotes ? (
-          <pre className="mt-3 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg border border-border/70 bg-secondary/30 p-3 font-sans text-xs leading-relaxed text-muted-foreground">
+          <pre className="num mt-3 max-h-56 overflow-auto overscroll-contain whitespace-pre-wrap break-words border-t border-border/60 pt-3 font-sans text-xs leading-relaxed text-muted-foreground">
             {info.releaseNotes}
           </pre>
         ) : null}
 
         {startError ? (
-          <div role="alert" className="mt-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <div role="alert" className="num mt-3 border-t border-border/60 pt-3 text-xs text-destructive">
             {startError}
           </div>
         ) : null}
 
-        {job && job.stage !== "idle" ? (
+        {stalled ? <UpdateRecovery onRetry={resumePolling} /> : job && job.stage !== "idle" ? (
           <UpdateProgressBox
             job={job}
             cmdCopied={cmdCopied}
@@ -491,11 +476,11 @@ export function UpdateModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={isUpdating}
+              disabled={closeDisabled}
               onClick={onClose}
               className="h-8 rounded-md border border-border bg-card px-3 text-xs text-foreground hover:bg-secondary disabled:opacity-40"
             >
-              稍后再说
+              {stalled ? "关闭" : "稍后再说"}
             </button>
             {info.canAutoUpdate ? (
               <button
@@ -526,6 +511,6 @@ export function UpdateModal({
           </div>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

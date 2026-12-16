@@ -36,6 +36,7 @@ import { DesktopShell } from "./components/DesktopShell";
 import { FilterDropdown } from "./components/FilterDropdown";
 import { GlobalTooltip } from "./components/GlobalTooltip";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
+import { hasOpenModal } from "./components/Modal";
 import {
   checkUpdatesOnStartup,
   dismissUpdateVersion,
@@ -440,6 +441,8 @@ export function App() {
     const onKeyDown = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
+      if (event.isComposing || event.defaultPrevented) return;
+      if (hasOpenModal() && !(paletteOpen && !updateModalOpen && mod && key === "k")) return;
       if (mod && key === "k") {
         event.preventDefault();
         setPaletteOpen((prev) => !prev);
@@ -477,6 +480,7 @@ export function App() {
       }
     };
     const onMouseUp = (event: MouseEvent) => {
+      if (hasOpenModal()) return;
       if (event.button === 3) {
         event.preventDefault();
         handleGoBack();
@@ -486,6 +490,7 @@ export function App() {
       }
     };
     const onTrayNavigate = (event: Event) => {
+      if (hasOpenModal()) return;
       const detail = (event as CustomEvent<string>).detail;
       if (
         detail === "overview" ||
@@ -544,7 +549,7 @@ export function App() {
       window.removeEventListener("contextmenu", onContextMenu);
       document.removeEventListener("click", onExternalAnchorClick, true);
     };
-  }, [handleGoBack, handleGoForward, handleRefresh, handleTabChange, handleToggleSidebar]);
+  }, [handleGoBack, handleGoForward, handleRefresh, handleTabChange, handleToggleSidebar, paletteOpen, updateModalOpen]);
 
   // Keep native desktop window title synced with active module
   useEffect(() => {
@@ -607,14 +612,15 @@ export function App() {
 
   const pageBody = (
     <>
+      <div aria-live="polite" className="sr-only">{linkCopied ? t("link_copied") : ""}</div>
       {health.status === "unavailable" ? (
-        <div role="alert" className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+        <div role="alert" className="tp-well mb-4 px-4 py-3 text-xs text-destructive">
           {t("service_unavailable_banner")}
         </div>
       ) : null}
 
       {metaError ? (
-        <div role="alert" className="mb-4 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-xs text-warning">
+        <div role="alert" className="tp-well num mb-4 px-4 py-3 text-xs text-warning">
           {t("meta_error_prefix")}
           {metaError}
         </div>
@@ -807,14 +813,14 @@ export function App() {
         onOpenCommandPalette={() => setPaletteOpen(true)}
       />
 
-      <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 sm:px-6">
+      <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 focus:outline-none sm:px-6">
         {availableUpdateVersion && !bannerDismissed ? (
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/35 bg-primary/10 px-4 py-2 text-xs">
+          <div className="tp-well mb-4 flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded bg-primary px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary-foreground">
                 NEW
               </span>
-              <span className="font-medium text-foreground">
+              <span className="num font-medium text-foreground">
                 发现 TokenPulse 新版本 v{availableUpdateVersion}
               </span>
             </div>

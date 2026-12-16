@@ -94,15 +94,17 @@ export function ShellHeader({
         ? "bg-success"
         : "bg-warning";
 
-  const themeTitle =
-    theme === "dark"
-      ? t("cycle_theme")
-      : theme === "light"
-        ? t("cycle_theme")
-        : t("cycle_theme");
+  const statusText = errorTools.length > 0
+    ? `${errorTools.length} ${t("sources_error_suffix")}`
+    : eventState === "connected"
+      ? `${t("live")} · ${fmtRelativeIso(meta?.scannedAt)}`
+      : eventState === "reconnecting" ? t("reconnecting") : t("connecting");
 
   return (
     <header className="sticky top-0 z-40 border-b border-border/70 bg-background/85 backdrop-blur-md">
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-primary-foreground">
+        跳至主内容
+      </a>
       <div className="mx-auto flex min-h-[52px] max-w-[1360px] flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2 sm:px-6">
         <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
           <div className="flex items-center gap-2.5">
@@ -129,6 +131,7 @@ export function ShellHeader({
                 <button
                   key={id}
                   type="button"
+                  aria-current={active ? "page" : undefined}
                   onClick={() => onTabChange(id)}
                   className={
                     active
@@ -149,6 +152,7 @@ export function ShellHeader({
           <Button
             variant="surface"
             onClick={onOpenCommandPalette}
+            aria-label={t("command_palette")}
             title={`${t("command_palette")} (Ctrl+K)`}
           >
             <IconSearch size={13} />
@@ -164,23 +168,16 @@ export function ShellHeader({
               variant="surface"
               active={statusOpen}
               aria-expanded={statusOpen}
+              aria-label={`${t("devices_and_sources")}：${statusText}`}
               onClick={() => setStatusOpen((prev) => !prev)}
               title={t("devices_and_sources")}
             >
               <span className={`h-2 w-2 rounded-full ${liveDotClass}`} />
-              <span className="num hidden sm:inline">
-                {errorTools.length > 0
-                  ? `${errorTools.length} ${t("sources_error_suffix")}`
-                  : eventState === "connected"
-                    ? `${t("live")} · ${fmtRelativeIso(meta?.scannedAt)}`
-                    : eventState === "reconnecting"
-                      ? t("reconnecting")
-                      : t("connecting")}
-              </span>
+              <span aria-live="polite" className="num sr-only sm:not-sr-only">{statusText}</span>
             </Button>
 
             {statusOpen ? (
-              <div className="absolute right-0 top-10 z-50 w-[22rem] max-w-[92vw] rounded-lg border border-border bg-card p-3.5 text-xs shadow-panel">
+              <div className="tp-well absolute right-0 top-10 z-50 max-h-[75dvh] w-[22rem] max-w-[92vw] overflow-y-auto overscroll-contain p-3.5 text-xs shadow-panel">
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <span className="font-semibold text-foreground">{t("service_status")}</span>
                   <div className="flex items-center gap-2">
@@ -199,9 +196,9 @@ export function ShellHeader({
                   </div>
                 </div>
 
-                <dl className="mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-md bg-secondary/50 p-2.5 text-[11px]">
+                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 border-t border-border/60 py-2.5 text-[11px]">
                   <dt className="text-muted-foreground">{t("service_url")}</dt>
-                  <dd className="truncate text-right font-mono text-foreground">
+                  <dd className="num truncate text-right font-mono text-foreground">
                     {window.location.origin}
                   </dd>
                   <dt className="text-muted-foreground">{t("live_channel")}</dt>
@@ -213,7 +210,7 @@ export function ShellHeader({
                         : t("connecting")}
                   </dd>
                   <dt className="text-muted-foreground">{t("last_scan")}</dt>
-                  <dd className="text-right text-foreground">{fmtRelativeIso(meta?.scannedAt)}</dd>
+                  <dd className="num text-right text-foreground">{fmtRelativeIso(meta?.scannedAt)}</dd>
                   <dt className="text-muted-foreground">{t("fx_rate")}</dt>
                   <dd className="num text-right text-foreground">
                     1 USD = {(meta?.fxRate ?? 6.67).toFixed(2)} CNY
@@ -222,11 +219,11 @@ export function ShellHeader({
 
                 {/* Per-device status */}
                 {(meta?.devices?.length ?? 0) > 0 ? (
-                  <div className="mb-3">
+                  <div className="border-t border-border/60 pt-2.5">
                     <div className="mb-1.5 text-[11px] font-medium text-muted-foreground">
                       {t("devices_and_sources")}
                     </div>
-                    <div className="space-y-1 rounded-md border border-border/60 bg-secondary/25 p-2">
+                    <div className="divide-y divide-border/60">
                       {(meta?.devices ?? []).map((dev) => {
                         const kindLabel =
                           dev.kind === "wsl"
@@ -238,7 +235,7 @@ export function ShellHeader({
                         return (
                           <div
                             key={dev.id}
-                            className="flex items-center justify-between gap-2 text-[11px]"
+                            className="flex items-center justify-between gap-2 py-1.5 text-[11px]"
                           >
                             <div className="flex min-w-0 items-center gap-1.5">
                               <span
@@ -253,7 +250,7 @@ export function ShellHeader({
                                 {kindLabel}
                               </span>
                             </div>
-                            <span className="shrink-0 text-[10px] text-muted-foreground">
+                            <span className="num shrink-0 text-[10px] text-muted-foreground">
                               {dev.coveredSources && dev.coveredSources.length > 0
                                 ? `${t("covered_by_sync")} (${dev.coveredSources.length})`
                                 : avail
@@ -267,12 +264,11 @@ export function ShellHeader({
                   </div>
                 ) : null}
 
-                {/* 8-tool source installation status */}
-                <div className="space-y-1">
+                <div className="divide-y divide-border/60 border-t border-border/60">
                   {(meta?.tools ?? []).map((source) => {
                     const badge = statusBadge[source.status] ?? statusBadge.pending!;
                     return (
-                      <div key={source.id} className="flex items-center justify-between py-0.5">
+                      <div key={source.id} className="flex items-center justify-between py-1.5">
                         <div className="flex items-center gap-2">
                           <ProviderMark tool={source.id} label={source.label} size={15} />
                           <span className="text-foreground">{source.label}</span>
@@ -294,7 +290,7 @@ export function ShellHeader({
                 </div>
 
                 {/* Explicit update channel notice */}
-                <div className="mt-3 rounded-md border border-border/60 bg-secondary/30 p-2 text-[10px] leading-relaxed text-muted-foreground">
+                <div className="mt-2 border-t border-border/60 pt-2 text-[10px] leading-relaxed text-muted-foreground">
                   <div className="font-medium text-foreground">{t("update_channel_title")}</div>
                   <p className="mt-0.5">{t("update_channel_unavailable")}</p>
                 </div>
@@ -306,6 +302,7 @@ export function ShellHeader({
             variant="surface"
             onClick={onRefresh}
             disabled={refreshing || Boolean(meta?.readOnly)}
+            aria-label={refreshing ? t("rescanning") : t("rescan_now")}
             title={t("rescan_now")}
           >
             <IconRefresh size={14} className={refreshing ? "icon-spin text-primary" : ""} />
@@ -330,7 +327,8 @@ export function ShellHeader({
           <Button
             variant="surface"
             onClick={onCycleTheme}
-            title={themeTitle}
+            aria-label={t("cycle_theme")}
+            title={t("cycle_theme")}
           >
             {theme === "light" ? (
               <IconSun size={14} />

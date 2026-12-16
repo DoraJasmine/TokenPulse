@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Modal } from "./Modal";
 import type { AppTab, UsageMeta } from "../types";
 import { useI18n } from "../lib/i18n";
 import { IconClose, IconSearch } from "./Icons";
@@ -41,13 +42,12 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const listId = useId();
 
   useEffect(() => {
     if (open) {
       setQuery("");
       setActiveIndex(0);
-      window.setTimeout(() => inputRef.current?.focus(), 0);
     }
   }, [open]);
 
@@ -202,14 +202,10 @@ export function CommandPalette({
     );
   }, [commands, query]);
 
+  const activeId = filtered[activeIndex] ? `${listId}-${activeIndex}` : undefined;
   useEffect(() => {
-    setActiveIndex(0);
-  }, [query]);
-
-  useEffect(() => {
-    if (!open) return;
-    itemRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
-  }, [open, activeIndex, filtered.length]);
+    if (open && activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+  }, [open, activeId, query]);
 
   if (!open) return null;
 
@@ -219,47 +215,48 @@ export function CommandPalette({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={t("command_palette")}
-      onClick={onClose}
-      className="fixed inset-0 z-[70] flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-sm"
+    <Modal
+      ariaLabel={t("command_palette")}
+      onClose={onClose}
+      align="top"
+      initialFocusRef={inputRef}
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            onClose();
-          } else if (e.key === "ArrowDown") {
-            e.preventDefault();
-            setActiveIndex((idx) => (filtered.length > 0 ? (idx + 1) % filtered.length : 0));
-          } else if (e.key === "ArrowUp") {
-            e.preventDefault();
-            setActiveIndex((idx) =>
-              filtered.length > 0 ? (idx - 1 + filtered.length) % filtered.length : 0,
-            );
-          } else if (e.key === "Enter" && filtered[activeIndex]) {
-            e.preventDefault();
-            execute(filtered[activeIndex]!);
-          }
-        }}
-        className="w-full max-w-lg overflow-hidden rounded-xl border border-border bg-card shadow-panel"
-      >
+      <div className="flex max-h-[90dvh] flex-col">
         <div className="flex items-center gap-2 border-b border-border/70 px-3.5 py-2.5">
           <IconSearch size={14} className="shrink-0 text-muted-foreground" />
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-label={t("command_palette")}
+            aria-autocomplete="list"
+            aria-expanded="true"
+            aria-controls={listId}
+            aria-activedescendant={activeId}
+            autoComplete="off"
+            spellCheck={false}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t("command_placeholder")}
-            className="w-full bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground/70"
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setActiveIndex(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || !filtered.length) return;
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                const step = e.key === "ArrowDown" ? 1 : -1;
+                setActiveIndex((idx) => (idx + step + filtered.length) % filtered.length);
+              } else if (e.key === "Enter" && filtered[activeIndex]) {
+                e.preventDefault();
+                execute(filtered[activeIndex]);
+              }
+            }}
+            placeholder={t("command_placeholder").replace("...", "…")}
+            className="min-w-0 flex-1 rounded bg-transparent px-1.5 py-1 text-xs text-foreground outline-none placeholder:text-muted-foreground/70 focus:ring-2 focus:ring-primary/40"
           />
           <button
             type="button"
-            aria-label="Close"
+            aria-label={lang === "en" ? "Close" : "关闭"}
             onClick={onClose}
             className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
           >
@@ -267,18 +264,19 @@ export function CommandPalette({
           </button>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-1.5">
+        <div id={listId} role="listbox" aria-label={t("command_palette")} className="max-h-80 overflow-y-auto overscroll-contain p-1.5">
           {filtered.length === 0 ? (
-            <div className="py-8 text-center text-xs text-muted-foreground">
+            <div role="option" aria-disabled="true" aria-selected="false" className="py-8 text-center text-xs text-muted-foreground">
               {t("command_empty")}
             </div>
           ) : (
             filtered.map((item, idx) => (
               <button
                 key={item.id}
-                ref={(el) => {
-                  itemRefs.current[idx] = el;
-                }}
+                id={`${listId}-${idx}`}
+                role="option"
+                aria-selected={idx === activeIndex}
+                tabIndex={-1}
                 type="button"
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => execute(item)}
@@ -295,13 +293,13 @@ export function CommandPalette({
                   <span className="font-medium">{item.label}</span>
                 </div>
                 {item.hint ? (
-                  <span className="font-mono text-[10px] text-muted-foreground">{item.hint}</span>
+                  <span className="num font-mono text-[10px] text-muted-foreground">{item.hint}</span>
                 ) : null}
               </button>
             ))
           )}
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

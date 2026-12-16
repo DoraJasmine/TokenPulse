@@ -28,6 +28,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
     inputSize = "lg",
     mono = false,
     invalid = false,
+    spellCheck,
     leadingIcon,
     wrapperClassName = "",
     className = "",
@@ -45,8 +46,10 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   const control = (
     <input
       ref={ref}
+      aria-invalid={invalid || undefined}
       {...props}
-      className={`min-w-0 rounded-[var(--control-radius)] border bg-input text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 disabled:cursor-not-allowed disabled:opacity-50 ${SIZE_CLASSES[inputSize]} ${pad} ${numCls} ${monoCls} ${toneCls} ${leadingIcon ? "w-full" : ""} ${className}`}
+      spellCheck={mono ? false : spellCheck}
+      className={`min-w-0 rounded-[var(--control-radius)] border bg-input text-foreground outline-none transition-[color,background-color,border-color,box-shadow] placeholder:text-muted-foreground/70 disabled:cursor-not-allowed disabled:opacity-50 ${SIZE_CLASSES[inputSize]} ${pad} ${numCls} ${monoCls} ${toneCls} ${leadingIcon ? "w-full" : ""} ${className}`}
     />
   );
 

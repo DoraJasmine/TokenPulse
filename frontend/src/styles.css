@@ -105,6 +105,9 @@
     color: hsl(var(--accent-foreground));
     box-shadow: 0 0 0 1px hsl(var(--primary) / 0.8), var(--control-surface-ring);
   }
+  .tp-tool-btn[data-variant="surface"]:focus-visible {
+    box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--control-surface-ring);
+  }
   .tp-tool-btn[data-variant="primary"] {
     background-color: hsl(var(--primary));
     color: hsl(var(--primary-foreground));
@@ -143,6 +146,9 @@
     --popover: 220 14% 14.5%;
     --popover-foreground: 215 13% 95%;
     --border: 220 11% 20%;
+    --overlay-scrim: hsl(224 28% 4% / 0.58);
+    --switch-thumb: hsl(0 0% 100%);
+    --switch-thumb-ring: hsl(220 20% 8% / 0.16);
     --input: 220 12% 16%;
     --switch-off: 220 12% 26%;
     --switch-off-hover: 220 12% 32%;
@@ -253,6 +259,9 @@
     --popover: 0 0% 100%;
     --popover-foreground: 220 14% 12%;
     --border: 220 13% 89%;
+    --overlay-scrim: hsl(224 22% 10% / 0.42);
+    --switch-thumb: hsl(0 0% 100%);
+    --switch-thumb-ring: hsl(220 20% 10% / 0.10);
     --input: 215 37% 99%;
     --switch-off: 215 16% 85%;
     --switch-off-hover: 215 16% 79%;
@@ -322,6 +331,18 @@
     color-scheme: dark;
     /* Always reserve scrollbar gutter so open menus never change viewport width. */
     scrollbar-gutter: stable both-edges;
+  }
+
+  main [id] {
+    scroll-margin-top: 72px;
+  }
+
+  .shell-sidebar main [id] {
+    scroll-margin-top: 16px;
+  }
+
+  html:has(#root[inert]) {
+    overflow: hidden;
   }
 
   html.shell-sidebar {
@@ -473,6 +494,36 @@
       animation: none;
       opacity: 0.7;
     }
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root { --border: 220 12% 52%; }
+  :root.light { --border: 220 14% 48%; }
+
+  .tp-well, .tp-well-interactive {
+    outline: 1px solid hsl(var(--border));
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root, :root.light {
+    --overlay-scrim: hsl(var(--background));
+  }
+
+  [class*="backdrop-blur"] {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: hsl(var(--background));
+  }
+
+  [class*="backdrop-blur"][class*="bg-popover"] {
+    background-color: hsl(var(--popover));
+  }
+
+  .shell-sidebar header[data-tauri-drag-region],
+  .shell-sidebar footer[class*="bg-sidebar"] {
+    background-color: hsl(var(--sidebar));
   }
 }
 

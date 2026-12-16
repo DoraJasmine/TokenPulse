@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { Modal } from "./Modal";
 import type { Currency, PricedRequestRecord } from "../types";
 import {
   computeCacheHitRate,
@@ -68,14 +68,6 @@ export function RequestDetailModal({
   fxRate: number;
   onClose: () => void;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   const extraEntries = Object.entries(record).filter(
     ([key, val]) => !STANDARD_RECORD_KEYS.has(key) && val !== null && val !== undefined,
   );
@@ -97,18 +89,9 @@ export function RequestDetailModal({
   const speed = rawSpeed != null && rawSpeed <= MAX_PLAUSIBLE_SPEED ? rawSpeed : null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="请求详情"
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="max-h-[85vh] w-full max-w-xl overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-panel"
-      >
-        <div className="flex items-start justify-between gap-3 border-b border-border/70 pb-3">
+    <Modal ariaLabel="请求详情" onClose={onClose} widthClassName="max-w-xl" panelClassName="p-5">
+      <div className="divide-y divide-border/60">
+        <div className="flex items-start justify-between gap-3 pb-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <ProviderMark tool={record.tool} label={toolLabel} size={16} />
@@ -127,7 +110,7 @@ export function RequestDetailModal({
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-2">
               <ModelMark model={record.model} label={record.modelDisplay} size={16} />
-              <h3 className="truncate text-base font-semibold text-foreground">
+              <h3 className="num text-balance break-words text-base font-semibold text-foreground">
                 {record.modelDisplay || record.model}
               </h3>
               {effort ? (
@@ -140,7 +123,7 @@ export function RequestDetailModal({
               ) : null}
             </div>
             {record.modelResolved && record.modelResolved !== record.modelDisplay ? (
-              <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+              <p className="num mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
                 {record.model} → {record.modelResolved}
               </p>
             ) : null}
@@ -156,7 +139,7 @@ export function RequestDetailModal({
         </div>
 
         {/* Cost highlight */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-secondary/45 px-3.5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
           <div>
             <div className="text-[11px] text-muted-foreground">预估费用</div>
             <div className="mt-0.5 flex items-baseline gap-2.5 num">
@@ -168,17 +151,17 @@ export function RequestDetailModal({
               </span>
             </div>
           </div>
-          <div className="text-right text-[11px] text-muted-foreground">
+          <div className="num break-all text-right text-[11px] text-muted-foreground">
             <div className="font-mono text-foreground">{record.priceId || "unpriced"}</div>
             <div className="mt-0.5">
               {record.costEstimated || record.sourceCostEstimated ? "包含估算定价" : "精确目录匹配"}
-              {record.credits > 0 ? ` · ${record.credits.toFixed(2)} Credits` : ""}
+              {record.credits > 0 ? <span className="num"> · {record.credits.toFixed(2)} Credits</span> : null}
             </div>
           </div>
         </div>
 
         {/* Token breakdown grid */}
-        <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+        <div className="grid grid-cols-2 items-start gap-3 py-3.5 sm:grid-cols-3">
           <TokenCell label="总 Token" value={fmtInt(record.totalTokens)} />
           <TokenCell
             label="新增输入"
@@ -210,7 +193,7 @@ export function RequestDetailModal({
         </div>
 
         {/* Timing & metadata */}
-        <dl className="mt-4 grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-2 border-t border-border/60 pt-3.5 text-xs">
+        <dl className="num grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-2 pt-3.5 text-xs">
           <dt className="text-muted-foreground">设备来源</dt>
           <dd className="text-foreground">
             <span
@@ -299,9 +282,9 @@ export function RequestDetailModal({
         </dl>
 
         {extraEntries.length > 0 ? (
-          <div className="mt-4 border-t border-border/60 pt-3">
+          <div className="mt-4 pt-3">
             <div className="mb-1.5 text-[11px] font-medium text-muted-foreground">扩展属性</div>
-            <dl className="grid grid-cols-[130px_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md bg-secondary/40 p-2.5 text-[11px]">
+            <dl className="num grid grid-cols-[130px_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
               {extraEntries.map(([k, v]) => (
                 <div key={k} className="contents">
                   <dt className="truncate font-mono text-muted-foreground">{k}</dt>
@@ -314,7 +297,7 @@ export function RequestDetailModal({
           </div>
         ) : null}
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -330,7 +313,7 @@ function TokenCell({
   color?: string;
 }) {
   return (
-    <div className="rounded-md border border-border/60 bg-background/40 px-3 py-2">
+    <div className="min-w-0 break-words">
       <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
         {color ? <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} /> : null}
         <span>{label}</span>
