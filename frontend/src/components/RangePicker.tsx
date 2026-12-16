@@ -22,6 +22,7 @@ interface RangePickerProps {
   customFrom: number | null;
   customTo: number | null;
   liveEnd: boolean;
+  companionPresets?: readonly Exclude<RangePreset, "custom">[];
   onSelectPreset: (next: Exclude<RangePreset, "custom">) => void;
   onApplyCustom: (bounds: CustomRangeBounds) => void;
 }
@@ -165,6 +166,7 @@ export function RangePicker({
   customFrom,
   customTo,
   liveEnd,
+  companionPresets,
   onSelectPreset,
   onApplyCustom,
 }: RangePickerProps) {
@@ -175,20 +177,31 @@ export function RangePicker({
   const label = isCustom
     ? fmtCustomRangeLabel(customFrom, customTo, liveEnd)
     : RANGE_OPTIONS.find((r) => r.value === range)?.label ?? "近 30 天";
+  const inCompanion = Boolean(
+    companionPresets && range !== "custom" && companionPresets.includes(range),
+  );
+  const isTriggerActive = isCustom || (Boolean(companionPresets) && !inCompanion);
 
   return (
-    <div ref={containerRef} onKeyDown={onKeyDown} className="relative min-w-[104px] max-w-[168px] flex-1">
+    <div ref={containerRef} onKeyDown={onKeyDown} className="relative shrink-0">
       <FilterTrigger
         ref={triggerRef}
         aria-label={`时间范围，${label}`}
         aria-haspopup="dialog"
         open={open}
-        active={isCustom}
+        active={isTriggerActive}
         onClick={() => setOpen((p) => !p)}
-        className="w-full"
+        className="max-w-[172px]"
       >
         <IconCalendar size={13} className="shrink-0 opacity-70" />
-        <span className="num min-w-0 truncate">{label}</span>
+        {inCompanion ? (
+          <span className="num min-w-0 truncate">
+            <span className="tp-range-when-presets-visible">自定义</span>
+            <span className="tp-range-when-presets-hidden">{label}</span>
+          </span>
+        ) : (
+          <span className="num min-w-0 truncate">{label}</span>
+        )}
       </FilterTrigger>
 
       {open ? (

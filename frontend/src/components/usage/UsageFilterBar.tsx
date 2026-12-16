@@ -1,0 +1,212 @@
+import { useState, type ReactNode } from "react";
+import type { RangePreset } from "../../types";
+import { Button, FilterTrigger } from "../Button";
+import { FilterDropdown, type FilterOption } from "../FilterDropdown";
+import { IconClose, IconRefresh } from "../Icons";
+import { RangePicker, type CustomRangeBounds } from "../RangePicker";
+import { SegmentedTabs } from "../SegmentedControl";
+import { useDropdownMenu } from "../useDropdownMenu";
+import { CopyFilterButton } from "../../pages/CopyFilterButton";
+
+const QUICK_RANGE_PRESETS: readonly Exclude<RangePreset, "custom">[] = [
+  "today",
+  "24h",
+  "7d",
+  "30d",
+];
+
+const QUICK_RANGE_OPTIONS: readonly { value: Exclude<RangePreset, "custom">; label: string }[] = [
+  { value: "today", label: "今天" },
+  { value: "24h", label: "24h" },
+  { value: "7d", label: "7 天" },
+  { value: "30d", label: "30 天" },
+];
+
+interface UsageFilterBarProps {
+  range: RangePreset;
+  customFrom: number | null;
+  customTo: number | null;
+  liveEnd: boolean;
+  onSelectPreset: (next: Exclude<RangePreset, "custom">) => void;
+  onApplyCustom: (bounds: CustomRangeBounds) => void;
+  toolsSel: string[];
+  onChangeTools: (next: string[]) => void;
+  toolOptions: FilterOption[];
+  devicePicker: ReactNode;
+  workspacesSel: string[];
+  onChangeWorkspaces: (next: string[]) => void;
+  workspaceOptions: FilterOption[];
+  modelsSel: string[];
+  onChangeModels: (next: string[]) => void;
+  modelOptions: FilterOption[];
+  hasFilters: boolean;
+  onClearAllFilters: () => void;
+  showSyncButton: boolean;
+  syncingNow: boolean;
+  onSyncNow: () => void;
+  linkCopied: boolean;
+  onCopyFilterLink: () => void;
+}
+
+export function UsageFilterBar({
+  range,
+  customFrom,
+  customTo,
+  liveEnd,
+  onSelectPreset,
+  onApplyCustom,
+  toolsSel,
+  onChangeTools,
+  toolOptions,
+  devicePicker,
+  workspacesSel,
+  onChangeWorkspaces,
+  workspaceOptions,
+  modelsSel,
+  onChangeModels,
+  modelOptions,
+  hasFilters,
+  onClearAllFilters,
+  showSyncButton,
+  syncingNow,
+  onSyncNow,
+  linkCopied,
+  onCopyFilterLink,
+}: UsageFilterBarProps) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreMenu = useDropdownMenu(moreOpen, setMoreOpen, "dialog");
+  const extraCount = workspacesSel.length + modelsSel.length;
+  const activeQuickPreset =
+    range !== "custom" && QUICK_RANGE_PRESETS.includes(range) ? range : null;
+
+  return (
+    <div className="sticky top-14 [.shell-sidebar_&]:top-0 z-20 -mx-1 flex flex-wrap items-center gap-2 bg-background/90 px-1 py-2 backdrop-blur-md">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="tp-usage-presets">
+          <SegmentedTabs
+            ariaLabel="常用时间范围"
+            value={activeQuickPreset}
+            onChange={onSelectPreset}
+            options={QUICK_RANGE_OPTIONS}
+          />
+        </div>
+        <RangePicker
+          range={range}
+          customFrom={customFrom}
+          customTo={customTo}
+          liveEnd={liveEnd}
+          companionPresets={QUICK_RANGE_PRESETS}
+          onSelectPreset={onSelectPreset}
+          onApplyCustom={onApplyCustom}
+        />
+      </div>
+
+      <FilterDropdown
+        allLabel="全部工具"
+        ariaLabel="筛选工具"
+        value={toolsSel}
+        onChange={onChangeTools}
+        options={toolOptions}
+      />
+
+      {devicePicker}
+
+      {/* Inline Workspace + Model filters at >= 1100px */}
+      <div className="tp-usage-extra-inline contents">
+        <FilterDropdown
+          allLabel="全部工作区"
+          ariaLabel="筛选工作区"
+          searchable
+          searchPlaceholder="搜索工作区…"
+          value={workspacesSel}
+          onChange={onChangeWorkspaces}
+          options={workspaceOptions}
+        />
+        <FilterDropdown
+          allLabel="全部模型"
+          ariaLabel="筛选模型"
+          searchable
+          searchPlaceholder="搜索模型…"
+          value={modelsSel}
+          onChange={onChangeModels}
+          options={modelOptions}
+        />
+      </div>
+
+      {/* Collapsed "More filters" popover below 1100px */}
+      <div
+        ref={moreMenu.containerRef}
+        onKeyDown={moreMenu.onKeyDown}
+        className="tp-usage-extra-more relative shrink-0"
+      >
+        <FilterTrigger
+          ref={moreMenu.triggerRef}
+          open={moreOpen}
+          active={extraCount > 0}
+          aria-haspopup="dialog"
+          aria-label="更多筛选（工作区与模型）"
+          onClick={() => setMoreOpen((v) => !v)}
+        >
+          <span className="num">
+            {extraCount > 0 ? `更多筛选 · ${extraCount}` : "更多筛选"}
+          </span>
+        </FilterTrigger>
+        {moreOpen ? (
+          <div
+            ref={moreMenu.menuRef}
+            role="dialog"
+            aria-label="更多筛选"
+            className="tp-well absolute left-0 top-9 z-50 w-[260px] max-w-[var(--menu-available)] space-y-2.5 p-3 shadow-panel"
+          >
+            <div className="space-y-1">
+              <div className="t-micro">工作区</div>
+              <FilterDropdown
+                allLabel="全部工作区"
+                ariaLabel="筛选工作区"
+                searchable
+                searchPlaceholder="搜索工作区…"
+                value={workspacesSel}
+                onChange={onChangeWorkspaces}
+                options={workspaceOptions}
+              />
+            </div>
+            <div className="space-y-1">
+              <div className="t-micro">模型</div>
+              <FilterDropdown
+                allLabel="全部模型"
+                ariaLabel="筛选模型"
+                searchable
+                searchPlaceholder="搜索模型…"
+                value={modelsSel}
+                onChange={onChangeModels}
+                options={modelOptions}
+              />
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="tp-usage-actions ml-auto flex shrink-0 items-center gap-2">
+        {hasFilters ? (
+          <Button onClick={onClearAllFilters} title="清除筛选" aria-label="清除筛选">
+            <IconClose size={14} />
+            <span className="tp-action-label">清除筛选</span>
+          </Button>
+        ) : null}
+        {showSyncButton ? (
+          <Button
+            variant="surface"
+            title={syncingNow ? "同步中…" : "立即同步"}
+            aria-label={syncingNow ? "同步中…" : "立即同步"}
+            disabled={syncingNow}
+            onClick={onSyncNow}
+          >
+            <IconRefresh size={14} className={syncingNow ? "icon-spin" : ""} />
+            <span className="tp-action-label">{syncingNow ? "同步中…" : "立即同步"}</span>
+          </Button>
+        ) : null}
+        <CopyFilterButton copied={linkCopied} onCopy={onCopyFilterLink} />
+      </div>
+    </div>
+  );
+}

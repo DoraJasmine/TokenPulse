@@ -3,18 +3,6 @@
   container: usage / inline-size;
 }
 
-.tp-usage-layout .t-kpi-sm {
-  max-width: 100%;
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 24px;
-  letter-spacing: -0.02em;
-}
-
-.tp-usage-spark {
-  width: 60px;
-}
-
 .tp-usage-summary {
   display: grid;
   gap: 16px;
@@ -74,16 +62,6 @@
   }
 }
 
-@container usage (min-width: 700px) {
-  .tp-usage-layout .tp-usage-kpis {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-
-  .tp-usage-layout .tp-usage-analysis {
-    grid-template-columns: minmax(270px, 36%) minmax(0, 1fr);
-  }
-}
-
 @container usage (min-width: 760px) {
   .tp-usage-summary {
     grid-template-columns: minmax(0, 1fr) 336px;
@@ -96,19 +74,44 @@
     border-left: 1px solid hsl(var(--border) / 0.6);
     padding: 0 0 0 24px;
   }
+
+  .tp-range-when-presets-hidden {
+    display: none;
+  }
+}
+
+@container usage (width < 760px) {
+  .tp-usage-presets,
+  .tp-range-when-presets-visible {
+    display: none;
+  }
+}
+
+@container usage (min-width: 880px) {
+  .tp-usage-analysis {
+    grid-template-columns: minmax(0, 1fr) minmax(276px, 34%);
+  }
 }
 
 @container usage (min-width: 920px) {
-  .tp-usage-layout .t-kpi-sm {
-    font-size: 22px;
-  }
-
-  .tp-usage-spark {
-    width: 84px;
+  .tp-usage-secondary {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 }
 
-/* Reserve room for five filters plus clear, sync, copy and export. */
+/* Collapse Workspace + Model into "More filters" below 1100px so the sticky bar stays one row. */
+@container usage (min-width: 1100px) {
+  .tp-usage-extra-more {
+    display: none;
+  }
+}
+
+@container usage (width < 1100px) {
+  .tp-usage-extra-inline {
+    display: none;
+  }
+}
+
 @container usage (width < 980px) {
   .tp-usage-actions .tp-tool-btn {
     width: 28px;
@@ -118,29 +121,5 @@
 
   .tp-usage-actions .tp-action-label {
     display: none;
-  }
-}
-
-@container usage (width < 760px) {
-  .tp-usage-presets {
-    display: none;
-  }
-}
-
-@container usage (min-width: 760px) {
-  .tp-usage-range-compact {
-    display: none;
-  }
-}
-
-@container usage (width < 700px) {
-  .tp-usage-layout .tp-insights-toolbar {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr));
-  }
-
-  .tp-insights-toolbar .tp-usage-actions {
-    grid-column: span 2;
-    margin-left: 0;
   }
 }

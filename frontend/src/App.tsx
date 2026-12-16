@@ -19,6 +19,7 @@ import {
   type AppRoute,
   type SettingsSection,
   type SharedQueryScope,
+  type UsageUrlExtras,
 } from "./lib/routing";
 import {
   desktopOpenExternal,
@@ -51,11 +52,8 @@ const CommandPalette = lazy(() =>
 const UpdateModal = lazy(() =>
   import("./components/UpdatePanel").then((m) => ({ default: m.UpdateModal })),
 );
-const OverviewPage = lazy(() =>
-  import("./pages/OverviewPage").then((m) => ({ default: m.OverviewPage })),
-);
-const InsightsPage = lazy(() =>
-  import("./pages/InsightsPage").then((m) => ({ default: m.InsightsPage })),
+const UsagePage = lazy(() =>
+  import("./pages/UsagePage").then((m) => ({ default: m.UsagePage })),
 );
 const SessionsPage = lazy(() =>
   import("./pages/SessionsPage").then((m) => ({ default: m.SessionsPage })),
@@ -172,10 +170,12 @@ export function App() {
   const refreshSeq = useRef(0);
   const [metaNonce, setMetaNonce] = useState(0);
 
-  const [insightsDay, setInsightsDay] = useState<string | null>(initial.day);
-  const [insightsDrilldown, setInsightsDrilldown] = useState<Partial<UsageFilterParams> | null>(
-    null,
-  );
+  const [usageExtras, setUsageExtras] = useState<UsageUrlExtras>(initial.extras);
+  const [usageDrilldown, setUsageDrilldown] = useState<Partial<UsageFilterParams> | null>(null);
+  const [usageJump, setUsageJump] = useState<{
+    target: "logs" | "heatmap" | "workspaces";
+    nonce: number;
+  } | null>(null);
 
   const updateQueryScope = useCallback((patch: Partial<SharedQueryScope>) => {
     setQueryScope((prev) => {
@@ -388,16 +388,16 @@ export function App() {
 
   const handleInspectRequests = useCallback(
     (patch: Partial<UsageFilterParams>) => {
-      setInsightsDrilldown(patch);
-      navigateRoute({ tab: "insights", sessionDetail: null });
+      setUsageDrilldown(patch);
+      navigateRoute({ tab: "usage", sessionDetail: null });
     },
     [navigateRoute],
   );
 
-  const handleOpenInsightsDay = useCallback(
-    (date: string) => {
-      setInsightsDay(date);
-      navigateRoute({ tab: "insights", sessionDetail: null });
+  const handleJumpUsageSection = useCallback(
+    (target: "logs" | "heatmap" | "workspaces") => {
+      navigateRoute({ tab: "usage", sessionDetail: null });
+      setUsageJump((prev) => ({ target, nonce: (prev?.nonce ?? 0) + 1 }));
     },
     [navigateRoute],
   );
@@ -426,12 +426,11 @@ export function App() {
       string,
       { tab: AppTab; extra?: { extensionsSection?: "mcp" | "skills"; settingsSection?: "general" | "sync" } }
     > = {
-      "1": { tab: "overview" },
-      "2": { tab: "insights" },
-      "3": { tab: "quota" },
-      "4": { tab: "sessions" },
-      "5": { tab: "extensions", extra: { extensionsSection: "mcp" } },
-      "6": { tab: "extensions", extra: { extensionsSection: "skills" } },
+      "1": { tab: "usage" },
+      "2": { tab: "quota" },
+      "3": { tab: "sessions" },
+      "4": { tab: "extensions", extra: { extensionsSection: "mcp" } },
+      "5": { tab: "extensions", extra: { extensionsSection: "skills" } },
     };
     const isEditable = (el: EventTarget | null) => {
       if (!(el instanceof HTMLElement)) return false;
@@ -492,9 +491,9 @@ export function App() {
     const onTrayNavigate = (event: Event) => {
       if (hasOpenModal()) return;
       const detail = (event as CustomEvent<string>).detail;
-      if (
-        detail === "overview" ||
-        detail === "insights" ||
+      if (detail === "overview" || detail === "insights" || detail === "usage") {
+        handleTabChange("usage");
+      } else if (
         detail === "quota" ||
         detail === "sessions" ||
         detail === "extensions" ||
@@ -554,8 +553,7 @@ export function App() {
   // Keep native desktop window title synced with active module
   useEffect(() => {
     const labelMap: Record<AppTab, string> = {
-      overview: t("nav_overview"),
-      insights: t("nav_insights"),
+      usage: t("nav_usage"),
       quota: t("nav_quota"),
       sessions: t("nav_sessions"),
       extensions: t("nav_extensions"),
@@ -566,14 +564,16 @@ export function App() {
 
   // Sync browser URL cleanly with non-secret route & query scope
   useEffect(() => {
-    const nextUrl = serializeRouteUrl(route, queryScope, {
-      day: route.tab === "insights" ? insightsDay : null,
-    });
+    const nextUrl = serializeRouteUrl(
+      route,
+      queryScope,
+      route.tab === "usage" ? usageExtras : undefined,
+    );
     const currentUrl = `${window.location.pathname}${window.location.search}`;
     if (currentUrl !== nextUrl) {
       window.history.replaceState(null, "", nextUrl);
     }
-  }, [route, queryScope, insightsDay]);
+  }, [route, queryScope, usageExtras]);
 
   // Listen for browser back/forward navigation
   useEffect(() => {
@@ -585,7 +585,7 @@ export function App() {
       );
       replaceCurrentRoute(parsed.route);
       setQueryScope(parsed.scope);
-      setInsightsDay(parsed.day);
+      setUsageExtras(parsed.extras);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -593,7 +593,7 @@ export function App() {
 
   const handleCopyFilterLink = useCallback(() => {
     const rel = serializeRouteUrl(route, queryScope, {
-      day: route.tab === "insights" ? insightsDay : null,
+      ...(route.tab === "usage" ? usageExtras : {}),
       includeScope: true,
     });
     const fullUrl = `${window.location.origin}${rel}`;
@@ -606,7 +606,7 @@ export function App() {
       .catch(() => {
         /* ignore */
       });
-  }, [route, queryScope, insightsDay]);
+  }, [route, queryScope, usageExtras]);
 
   const fxRate = meta?.fxRate && meta.fxRate > 0 ? meta.fxRate : 6.67;
 
@@ -628,8 +628,8 @@ export function App() {
 
       <PageErrorBoundary key={route.tab === "settings" ? "settings" : deviceRevision} resetKey={`${route.tab}:${route.sessionDetail?.sessionId ?? ""}`}>
         <Suspense fallback={<div role="status" className="p-4 text-xs text-muted-foreground">加载中…</div>}>
-          {route.tab === "overview" ? (
-            <OverviewPage
+          {route.tab === "usage" ? (
+            <UsagePage
               meta={meta}
               currency={currency}
               fxRate={fxRate}
@@ -640,26 +640,11 @@ export function App() {
               onUpdateScope={updateQueryScope}
               onCopyFilterLink={handleCopyFilterLink}
               linkCopied={linkCopied}
-              onInspectRequests={handleInspectRequests}
-              onOpenInsightsDay={handleOpenInsightsDay}
-              onOpenQuota={() => handleTabChange("quota")}
-            />
-          ) : route.tab === "insights" ? (
-            <InsightsPage
-              meta={meta}
-              currency={currency}
-              fxRate={fxRate}
-              revision={effectiveRevision}
-              device={device}
-              devicePicker={devicePicker}
-              queryScope={queryScope}
-              onUpdateScope={updateQueryScope}
-              onCopyFilterLink={handleCopyFilterLink}
-              linkCopied={linkCopied}
-              initialDay={insightsDay}
-              initialDrilldown={insightsDrilldown}
-              onClearInitialDay={() => setInsightsDay(null)}
-              onClearDrilldown={() => setInsightsDrilldown(null)}
+              initialExtras={usageExtras}
+              onUrlExtrasChange={setUsageExtras}
+              initialDrilldown={usageDrilldown}
+              onClearDrilldown={() => setUsageDrilldown(null)}
+              jumpSection={usageJump}
               onUiSettingsChanged={() => setPricingTick((n) => n + 1)}
               onOpenQuota={() => handleTabChange("quota")}
             />
@@ -715,10 +700,11 @@ export function App() {
           onClose={() => setPaletteOpen(false)}
           meta={meta}
           onNavigate={handleTabChange}
+          onJumpUsageSection={handleJumpUsageSection}
           onFilterTool={(toolId) => {
             updateQueryScope({ tools: [toolId] });
-            if (route.tab !== "overview" && route.tab !== "insights") {
-              navigateRoute({ tab: "insights", sessionDetail: null });
+            if (route.tab !== "usage") {
+              navigateRoute({ tab: "usage", sessionDetail: null });
             }
           }}
           onRefresh={handleRefresh}

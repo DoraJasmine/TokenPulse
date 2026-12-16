@@ -89,13 +89,20 @@ export function saveQueryScope(scope: SharedQueryScope): void {
   }
 }
 
+export interface UsageUrlExtras {
+  day?: string | null;
+  ws?: string | null;
+  model?: string | null;
+  session?: string | null;
+}
+
 export function parseRouteAndScope(
   pathname: string,
   search: string,
   fallbackScope: SharedQueryScope,
-): { route: AppRoute; scope: SharedQueryScope; day: string | null } {
+): { route: AppRoute; scope: SharedQueryScope; day: string | null; extras: UsageUrlExtras } {
   const sp = new URLSearchParams(search);
-  let route: AppRoute = { tab: "overview", sessionDetail: null };
+  let route: AppRoute = { tab: "usage", sessionDetail: null };
 
   const detailMatch = pathname.match(/^\/sessions\/([^/]+)\/([^/]+)$/);
   if (detailMatch) {
@@ -114,8 +121,8 @@ export function parseRouteAndScope(
       if (!(error instanceof URIError)) throw error;
       route = { tab: "sessions", sessionDetail: null };
     }
-  } else if (pathname === "/usage") {
-    route = { tab: "insights", sessionDetail: null };
+  } else if (pathname === "/" || pathname === "/usage") {
+    route = { tab: "usage", sessionDetail: null };
   } else if (pathname === "/quota") {
     route = { tab: "quota", sessionDetail: null };
   } else if (pathname === "/sessions") {
@@ -176,17 +183,30 @@ export function parseRouteAndScope(
 
   const dayParam = sp.get("day");
   const day = dayParam && /^\d{4}-\d{2}-\d{2}$/.test(dayParam) ? dayParam : null;
-  return { route, scope, day };
+  const wsParam = sp.get("ws")?.trim() || null;
+  const modelParam = sp.get("model")?.trim() || null;
+  const sessionParam = sp.get("session")?.trim() || null;
+  return {
+    route,
+    scope,
+    day,
+    extras: {
+      day,
+      ws: wsParam,
+      model: modelParam,
+      session: sessionParam,
+    },
+  };
 }
 
 /** Serialize route + non-secret query scope into a clean browser path + search string. */
 export function serializeRouteUrl(
   route: AppRoute,
   scope: SharedQueryScope,
-  extras?: { day?: string | null; includeScope?: boolean },
+  extras?: UsageUrlExtras & { includeScope?: boolean },
 ): string {
   const sp = new URLSearchParams();
-  let path = "/";
+  let path = "/usage";
   if (route.tab === "sessions" && route.sessionDetail) {
     path = `/sessions/${encodeURIComponent(route.sessionDetail.tool)}/${encodeURIComponent(
       route.sessionDetail.sessionId,
@@ -197,7 +217,7 @@ export function serializeRouteUrl(
     if (route.sessionDetail.peerDevice) sp.set("peerDevice", route.sessionDetail.peerDevice);
   } else {
     switch (route.tab) {
-      case "insights":
+      case "usage":
         path = "/usage";
         break;
       case "quota":
@@ -219,13 +239,12 @@ export function serializeRouteUrl(
         }
         break;
       default:
-        path = "/";
+        path = "/usage";
         break;
     }
   }
 
-  const shouldIncludeScope =
-    extras?.includeScope ?? (route.tab === "overview" || route.tab === "insights");
+  const shouldIncludeScope = extras?.includeScope ?? route.tab === "usage";
   if (shouldIncludeScope) {
     if (scope.range === "custom" && scope.customFrom != null) {
       sp.set("from", String(Math.floor(scope.customFrom)));
@@ -238,6 +257,9 @@ export function serializeRouteUrl(
     sp.set("tool", scope.tools.join(",") || "all");
     sp.set("device", scope.devices.join(",") || "all");
     if (extras?.day) sp.set("day", extras.day);
+    if (extras?.ws) sp.set("ws", extras.ws);
+    if (extras?.model) sp.set("model", extras.model);
+    if (extras?.session) sp.set("session", extras.session);
   }
 
   const qs = sp.toString();

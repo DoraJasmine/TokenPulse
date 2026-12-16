@@ -44,7 +44,8 @@ test("legacy URLs map to modern routes cleanly", () => {
     sessionDetail: null,
     settingsSection: "sync",
   });
-  assert.equal(parseRouteAndScope("/usage", "", BASE_SCOPE).route.tab, "insights");
+  assert.equal(parseRouteAndScope("/", "", BASE_SCOPE).route.tab, "usage");
+  assert.equal(parseRouteAndScope("/usage", "", BASE_SCOPE).route.tab, "usage");
   assert.equal(parseRouteAndScope("/quota", "", BASE_SCOPE).route.tab, "quota");
 });
 
@@ -74,7 +75,7 @@ test("shared QueryScope round-trips non-secret filters through URL", () => {
     "?range=30d&tool=codex,claude-code&device=local,peer:abc&day=2026-04-10",
     BASE_SCOPE,
   );
-  assert.equal(parsed.route.tab, "insights");
+  assert.equal(parsed.route.tab, "usage");
   assert.equal(parsed.scope.range, "30d");
   assert.deepEqual(parsed.scope.tools, ["codex", "claude-code"]);
   assert.deepEqual(parsed.scope.devices, ["local", "peer:abc"]);
@@ -84,6 +85,25 @@ test("shared QueryScope round-trips non-secret filters through URL", () => {
   assert.equal(
     serialized,
     "/usage?range=30d&tool=codex%2Cclaude-code&device=local%2Cpeer%3Aabc&day=2026-04-10",
+  );
+});
+
+test("legacy root / normalizes to /usage while preserving all query filters", () => {
+  const parsed = parseRouteAndScope(
+    "/",
+    "?range=7d&tool=antigravity&device=local&day=2026-12-16&ws=proj-a&model=gemini-4&session=sess_1",
+    BASE_SCOPE,
+  );
+  assert.equal(parsed.route.tab, "usage");
+  assert.equal(parsed.scope.range, "7d");
+  assert.deepEqual(parsed.scope.tools, ["antigravity"]);
+  assert.deepEqual(parsed.scope.devices, ["local"]);
+  assert.equal(parsed.extras.ws, "proj-a");
+  assert.equal(parsed.extras.model, "gemini-4");
+  assert.equal(parsed.extras.session, "sess_1");
+  assert.equal(
+    serializeRouteUrl(parsed.route, parsed.scope, parsed.extras),
+    "/usage?range=7d&tool=antigravity&device=local&day=2026-12-16&ws=proj-a&model=gemini-4&session=sess_1",
   );
 });
 
@@ -135,7 +155,7 @@ test("a remote session link keeps the peer separate from the usage filter", () =
 
 test("shared defaults override the recipient's saved filters", () => {
   const url = new URL(
-    serializeRouteUrl({ tab: "overview", sessionDetail: null }, BASE_SCOPE),
+    serializeRouteUrl({ tab: "usage", sessionDetail: null }, BASE_SCOPE),
     "https://localhost",
   );
   const { scope } = parseRouteAndScope(url.pathname, url.search, {

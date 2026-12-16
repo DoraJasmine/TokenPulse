@@ -1,6 +1,7 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
   Currency,
+  DailyRow,
   ModelRow,
   PricedRequestRecord,
   RecordsPageResponse,
@@ -45,13 +46,16 @@ interface InsightTablesProps {
   filter: UsageFilterParams;
   tools: ToolRow[];
   models: ModelRow[];
+  daily?: DailyRow[];
   totalTokens: number;
   loading?: boolean;
   focusLogsSignal?: number;
+  drilldownChips?: ReactNode;
   onSelectModel: (model: ModelRow) => void;
+  onSelectDay?: (date: string) => void;
 }
 
-type TableTab = "logs" | "tools" | "models";
+type TableTab = "logs" | "models" | "tools" | "daily";
 
 const TTFT_TITLE = "加权平均首字延迟（从发出请求到收到首个有效输出 Token 的耗时均值，仅统计有效首字样本并自动排除 >10 分钟异常突刺；~ 表示基于日志事件估算）";
 
@@ -158,10 +162,13 @@ export function InsightTables({
   filter,
   tools,
   models,
+  daily = [],
   totalTokens,
   loading = false,
   focusLogsSignal = 0,
+  drilldownChips,
   onSelectModel,
+  onSelectDay,
 }: InsightTablesProps) {
   const [tab, setTab] = useState<TableTab>("logs");
   const [limit, setLimit] = useState(20);
@@ -243,6 +250,10 @@ export function InsightTables({
 
   const sortedTools = useMemo(() => sortInsightRows(tools, toolSort), [tools, toolSort]);
   const sortedModels = useMemo(() => sortInsightRows(models, modelSort), [models, modelSort]);
+  const sortedDaily = useMemo(
+    () => [...daily].sort((a, b) => b.date.localeCompare(a.date)),
+    [daily],
+  );
 
   const toggleSort = (setter: React.Dispatch<React.SetStateAction<TableSort>>, field: SortField) => {
     setter((prev) => nextTableSort(prev, field));
@@ -260,8 +271,9 @@ export function InsightTables({
 
   const tabOptions: { value: TableTab; label: string }[] = [
     { value: "logs", label: `请求日志 (${fmtInt(logTotal)})` },
-    { value: "tools", label: `工具 (${tools.length})` },
     { value: "models", label: `模型 (${models.length})` },
+    { value: "tools", label: `工具 (${tools.length})` },
+    { value: "daily", label: `按天 (${sortedDaily.length})` },
   ];
 
   const exportLogsCsv = () => {
@@ -289,11 +301,80 @@ export function InsightTables({
     );
   };
 
+  const exportActiveTabCsv = () => {
+    if (tab === "logs") {
+      exportLogsCsv();
+      return;
+    }
+    if (tab === "models") {
+      downloadCsv(
+        `tokenpulse-models-${filter.day || filter.range}.csv`,
+        ["模型", "原始模型", "工具", "请求数", "总Token", "新增输入", "输出", "缓存读取", "缓存写入", "缓存命中率", "费用(CNY)"],
+        sortedModels.map((m) => [
+          m.modelDisplay || m.model,
+          m.model,
+          (m.tools ?? []).join(","),
+          m.requests,
+          m.totalTokens,
+          m.inputOther,
+          m.output,
+          m.inputCacheRead,
+          m.inputCacheCreation,
+          (computeCacheHitRate(m) * 100).toFixed(1) + "%",
+          m.costCny.toFixed(4),
+        ]),
+      );
+      return;
+    }
+    if (tab === "tools") {
+      downloadCsv(
+        `tokenpulse-tools-${filter.day || filter.range}.csv`,
+        ["应用", "请求数", "总Token", "新增输入", "输出", "缓存读取", "缓存写入", "缓存命中率", "费用(CNY)"],
+        sortedTools.map((row) => [
+          row.label,
+          row.requests,
+          row.totalTokens,
+          row.inputOther,
+          row.output,
+          row.inputCacheRead,
+          row.inputCacheCreation,
+          (computeCacheHitRate(row) * 100).toFixed(1) + "%",
+          row.costCny.toFixed(4),
+        ]),
+      );
+      return;
+    }
+    downloadCsv(
+      `tokenpulse-daily-${filter.range}.csv`,
+      ["日期", "请求数", "新增输入", "缓存读取", "输出", "缓存命中率", "总Token", "费用(CNY)"],
+      sortedDaily.map((d) => [
+        d.date,
+        d.requests,
+        d.inputOther,
+        d.inputCacheRead,
+        d.output,
+        (computeCacheHitRate(d) * 100).toFixed(1) + "%",
+        d.totalTokens,
+        d.costCny.toFixed(4),
+      ]),
+    );
+  };
+
+  const canExportCsv =
+    tab === "logs"
+      ? rows.length > 0
+      : tab === "models"
+        ? sortedModels.length > 0
+        : tab === "tools"
+          ? sortedTools.length > 0
+          : sortedDaily.length > 0;
+
   return (
-    <section className="tp-well overflow-hidden">
+    <section id="usage-details" className="tp-well overflow-hidden scroll-mt-16">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
         <div className="num flex flex-wrap items-center gap-2">
           <SegmentedTabs ariaLabel="明细类型" value={tab} onChange={setTab} options={tabOptions} />
+          {drilldownChips}
           {visiblePage?.pending.size ? (
             <Button
               size="sm"
@@ -313,26 +394,24 @@ export function InsightTables({
 
         <div className="flex items-center gap-2">
           {tab === "logs" ? (
-            <>
-              <SingleSelect
-                ariaLabel="每页条数"
-                value={String(limit)}
-                onChange={(v) => setLimit(Number(v) || 20)}
-                options={PAGE_SIZE_OPTIONS}
-                className="num w-[96px]"
-                align="right"
-              />
-              <Button
-                disabled={rows.length === 0}
-                onClick={exportLogsCsv}
-                className="text-muted-foreground hover:text-foreground"
-                title="导出当前页请求日志为 CSV"
-              >
-                <IconDownload size={12} />
-                <span>导出本页</span>
-              </Button>
-            </>
+            <SingleSelect
+              ariaLabel="每页条数"
+              value={String(limit)}
+              onChange={(v) => setLimit(Number(v) || 20)}
+              options={PAGE_SIZE_OPTIONS}
+              className="num w-[96px]"
+              align="right"
+            />
           ) : null}
+          <Button
+            disabled={!canExportCsv}
+            onClick={exportActiveTabCsv}
+            className="text-muted-foreground hover:text-foreground"
+            title={tab === "logs" ? "导出当前页请求日志为 CSV" : "导出当前明细表为 CSV"}
+          >
+            <IconDownload size={12} />
+            <span>{tab === "logs" ? "导出本页" : "导出 CSV"}</span>
+          </Button>
           <Button
             onClick={() =>
               setCompact((v) => {
@@ -600,7 +679,7 @@ export function InsightTables({
             </tbody>
           </table>
         </div>
-      ) : (
+      ) : tab === "models" ? (
         <div className="max-h-[480px] overflow-auto border-t border-border/60">
           <table className="w-full border-collapse text-xs">
             <thead className="sticky top-0 z-10 border-b border-border/70 bg-[hsl(var(--table-head))]">
@@ -682,6 +761,75 @@ export function InsightTables({
                     </td>
                     <td className={`pl-3 pr-4 text-right font-medium text-foreground num ${cellPad}`}>
                       {fmtTokensCompact(m.totalTokens)}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="max-h-[480px] overflow-auto border-t border-border/60">
+          <table className="w-full border-collapse whitespace-nowrap text-xs">
+            <thead className="sticky top-0 z-10 border-b border-border/70 bg-[hsl(var(--table-head))]">
+              <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
+                <th className="py-2.5 pl-4 pr-3 font-medium">日期</th>
+                <th className="py-2.5 px-3 text-right font-medium">请求数</th>
+                <th className="py-2.5 px-3 text-right font-medium">新增输入</th>
+                <th className="py-2.5 px-3 text-right font-medium">缓存读取</th>
+                <th className="py-2.5 px-3 text-right font-medium">输出</th>
+                <th className="py-2.5 px-3 text-right font-medium">缓存命中</th>
+                <th className="py-2.5 px-3 text-right font-medium">总 Token</th>
+                <th className="py-2.5 pl-3 pr-4 text-right font-medium">预估费用</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/45">
+              {sortedDaily.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-10 text-center text-xs text-muted-foreground">
+                    所选条件下暂无按日统计记录
+                  </td>
+                </tr>
+              ) : (
+                sortedDaily.map((d) => (
+                  <tr
+                    key={d.date}
+                    onClick={() => {
+                      onSelectDay?.(d.date);
+                      setTab("logs");
+                    }}
+                    className="cursor-pointer transition-colors hover:bg-secondary/45"
+                    title="点击查看当日请求明细"
+                  >
+                    <td className={`pl-4 pr-3 font-medium text-foreground num ${cellPad}`}>
+                      <button
+                        type="button"
+                        className="rounded focus-visible:ring-2 focus-visible:ring-primary/40"
+                        aria-label={`查看 ${d.date} 请求明细`}
+                      >
+                        {d.date}
+                      </button>
+                    </td>
+                    <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                      {fmtInt(d.requests)}
+                    </td>
+                    <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                      {fmtTokensCompact(d.inputOther)}
+                    </td>
+                    <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                      {fmtTokensCompact(d.inputCacheRead)}
+                    </td>
+                    <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                      {fmtTokensCompact(d.output)}
+                    </td>
+                    <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
+                      {fmtPct(computeCacheHitRate(d))}
+                    </td>
+                    <td className={`px-3 text-right font-medium text-foreground num ${cellPad}`}>
+                      {fmtTokensCompact(d.totalTokens)}
+                    </td>
+                    <td className={`pl-3 pr-4 text-right font-medium text-foreground num ${cellPad}`}>
+                      {fmtMoney(d.costCny, currency, fxRate)}
                     </td>
                   </tr>
                 ))

@@ -18,6 +18,7 @@ interface CommandPaletteProps {
   onClose: () => void;
   meta: UsageMeta | null;
   onNavigate: (tab: AppTab, extra?: { extensionsSection?: "mcp" | "skills"; settingsSection?: "general" | "sync" | "about" }) => void;
+  onJumpUsageSection?: (section: "logs" | "heatmap" | "workspaces") => void;
   onFilterTool: (toolId: string) => void;
   onRefresh: () => void;
   onCopyFilterLink: () => void;
@@ -31,6 +32,7 @@ export function CommandPalette({
   onClose,
   meta,
   onNavigate,
+  onJumpUsageSection,
   onFilterTool,
   onRefresh,
   onCopyFilterLink,
@@ -57,21 +59,41 @@ export function CommandPalette({
     const toolGroup = lang === "en" ? "Tools" : "工具";
     const nav: CommandItem[] = [
       {
-        id: "nav-overview",
+        id: "nav-usage",
         group: navGroup,
-        label: t("nav_overview"),
-        hint: "/",
-        keywords: "overview home 总览 首页",
-        run: () => onNavigate("overview"),
-      },
-      {
-        id: "nav-insights",
-        group: navGroup,
-        label: t("nav_insights"),
+        label: t("nav_usage"),
         hint: "/usage",
-        keywords: "insights usage logs 洞察 用量 请求明细",
-        run: () => onNavigate("insights"),
+        keywords: "usage overview insights home logs 用量 总览 洞察 首页 请求明细",
+        run: () => onNavigate("usage"),
       },
+      ...(onJumpUsageSection
+        ? [
+            {
+              id: "nav-usage-logs",
+              group: navGroup,
+              label: `${t("nav_usage")} › ${lang === "en" ? "Request Logs" : "请求日志"}`,
+              hint: "#details",
+              keywords: "usage logs requests table 用量 请求日志 明细",
+              run: () => onJumpUsageSection("logs"),
+            },
+            {
+              id: "nav-usage-heatmap",
+              group: navGroup,
+              label: `${t("nav_usage")} › ${lang === "en" ? "Activity Heatmap" : "活动热力图"}`,
+              hint: "#heatmap",
+              keywords: "usage heatmap activity 90d 用量 热力图 活动",
+              run: () => onJumpUsageSection("heatmap"),
+            },
+            {
+              id: "nav-usage-workspaces",
+              group: navGroup,
+              label: `${t("nav_usage")} › ${lang === "en" ? "Workspaces" : "工作区"}`,
+              hint: "#workspaces",
+              keywords: "usage workspace projects 用量 工作区 项目",
+              run: () => onJumpUsageSection("workspaces"),
+            },
+          ]
+        : []),
       {
         id: "nav-quota",
         group: navGroup,
@@ -183,6 +205,7 @@ export function CommandPalette({
     meta,
     t,
     onNavigate,
+    onJumpUsageSection,
     onFilterTool,
     onRefresh,
     onCopyFilterLink,

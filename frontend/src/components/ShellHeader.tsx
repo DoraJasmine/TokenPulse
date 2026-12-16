@@ -70,8 +70,7 @@ export function ShellHeader({
   }, [statusOpen]);
 
   const navItems: { id: AppTab; label: string; icon: typeof IconOverview }[] = [
-    { id: "overview", label: t("nav_overview"), icon: IconOverview },
-    { id: "insights", label: t("nav_insights"), icon: IconInsights },
+    { id: "usage", label: t("nav_usage"), icon: IconInsights },
     { id: "quota", label: t("nav_quota"), icon: IconMonitor },
     { id: "sessions", label: t("nav_sessions"), icon: IconSessions },
     { id: "extensions", label: t("nav_extensions"), icon: IconBlocks },

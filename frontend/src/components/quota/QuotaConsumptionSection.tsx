@@ -1,10 +1,20 @@
 import { useMemo, useState } from "react";
-import { fmtInt } from "../../lib/format";
+import { fmtInt, fmtPct } from "../../lib/format";
 import type { QuotaConsumptionItem } from "../../lib/quota";
-import { groupQuotaConsumption } from "../../lib/quotaPresentation";
+import {
+  type ConsumptionAccountGroup,
+  formatCompactConsumptionWindowLabel,
+  formatConsumptionWindowLabel,
+  formatShortDeviceSummary,
+  groupQuotaConsumption,
+  windowScaleFamily,
+} from "../../lib/quotaPresentation";
 import { Button } from "../Button";
-import { QuotaConsumptionGrid } from "./QuotaConsumptionStrip";
+import { HoverCard } from "../HoverCard";
+import { PlanTierBadge } from "../PlanTierBadge";
+import { ProviderMark } from "../ProviderMark";
 import { QuotaIdleTile } from "./QuotaIdleTile";
+import { QuotaConsumptionBar } from "./QuotaLinearMeter";
 
 interface QuotaConsumptionSectionProps {
   items: QuotaConsumptionItem[];
@@ -71,5 +81,165 @@ export function QuotaConsumptionSection({
         }
       />
     </section>
+  );
+}
+
+interface QuotaConsumptionGridProps {
+  groups: ConsumptionAccountGroup[];
+  scaleByFamily: ReturnType<typeof groupQuotaConsumption>["scaleByFamily"];
+  idleTile?: React.ReactNode;
+}
+
+function consumptionValue(item: QuotaConsumptionItem) {
+  const pct = item.deltaPercent;
+  if (pct == null || !Number.isFinite(pct)) {
+    return {
+      text: item.status === "no_samples" ? "无采样" : "采样不足",
+      missing: true,
+    };
+  }
+  const text = pct > 100 ? `${pct.toFixed(1)}%` : fmtPct(pct / 100);
+  return { text, missing: false };
+}
+
+function hoverWindowStatus(item: QuotaConsumptionItem): string {
+  const tags: string[] = [];
+  if (item.hasOfflineGap) tags.push("含离线空白");
+  if (item.status === "insufficient" && item.deltaPercent != null) tags.push("采样不足");
+  return tags.join(" · ");
+}
+
+export function QuotaConsumptionGrid({
+  groups,
+  scaleByFamily,
+  idleTile,
+}: QuotaConsumptionGridProps) {
+  return (
+    <div className="grid grid-cols-1 items-start gap-4 [@container_usage_(520px_<=_width_<_900px)]:grid-cols-2 [@container_usage_(min-width:900px)]:grid-cols-4">
+      {groups.map((group) => {
+        const devices = formatShortDeviceSummary(group.devices);
+        const hasMultiDevices = group.devices.length > 1;
+        const hasMultipleBuckets = group.windows.some((w) =>
+          w.window.toLowerCase().startsWith("bucket:"),
+        );
+        const windows = group.windows.map((item) => ({
+          item,
+          shortLabel: formatCompactConsumptionWindowLabel(
+            item.tool,
+            item.window,
+            hasMultipleBuckets,
+          ),
+          fullLabel: formatConsumptionWindowLabel(item.tool, item.window),
+          val: consumptionValue(item),
+          status: hoverWindowStatus(item),
+          scaleMax: scaleByFamily[windowScaleFamily(item.window)],
+        }));
+
+        return (
+          <HoverCard
+            key={group.key}
+            className="tp-well min-w-0 px-3.5 pb-[13px] pt-3 [container:qcard/inline-size]"
+            content={
+              <div className="space-y-2 text-[11px]">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <ProviderMark tool={group.tool} label={group.label} size={15} />
+                  {group.label}
+                  <PlanTierBadge tool={group.tool} planType={group.planType} />
+                </div>
+                <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+                  <dt className="text-muted-foreground">账号</dt>
+                  <dd className="break-all text-right font-mono">{group.accountKey}</dd>
+                  {devices ? (
+                    <>
+                      <dt className="text-muted-foreground">设备</dt>
+                      <dd className="break-all text-right">{devices}</dd>
+                    </>
+                  ) : null}
+                  {windows.map(({ item, fullLabel, val, status, scaleMax }) => (
+                    <div key={item.window} className="contents">
+                      <dt className="text-muted-foreground">{fullLabel}</dt>
+                      <dd className="text-right">
+                        {val.text}
+                        <span className="text-muted-foreground">
+                          {" · "}
+                          {fmtInt(item.inRangeSampleCount ?? item.sampleCount)} 次采样
+                          {status ? ` · ${status}` : ""}
+                          {scaleMax > 100 ? ` · 量程 ${fmtInt(scaleMax)}%` : ""}
+                        </span>
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            }
+            trigger={
+              <div>
+                <div className="mb-[9px] flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <ProviderMark tool={group.tool} label={group.label} size={15} />
+                    <span className="shrink-0 whitespace-nowrap text-xs font-semibold text-foreground">
+                      {group.label}
+                    </span>
+                    <PlanTierBadge tool={group.tool} planType={group.planType} compact />
+                  </div>
+                  {devices ? (
+                    <span
+                      title={devices}
+                      className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground"
+                    >
+                      {hasMultiDevices ? (
+                        <>
+                          <span className="[@container_qcard_(max-width:220px)]:hidden">
+                            {devices}
+                          </span>
+                          <span className="hidden [@container_qcard_(max-width:220px)]:inline num">
+                            {group.devices.length} 端
+                          </span>
+                        </>
+                      ) : (
+                        devices
+                      )}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="flex flex-col gap-[7px]">
+                  {windows.map(({ item, shortLabel, fullLabel, val, scaleMax }) => (
+                    <div
+                      key={item.window}
+                      className="grid grid-cols-[minmax(52px,auto)_minmax(0,1fr)_auto] items-center gap-x-2.5 [@container_qcard_(max-width:220px)]:grid-cols-[minmax(0,1fr)_auto] [@container_qcard_(max-width:220px)]:gap-y-1"
+                    >
+                      <span
+                        title={fullLabel}
+                        className="whitespace-nowrap text-[11.5px] text-muted-foreground"
+                      >
+                        {shortLabel}
+                      </span>
+                      <div className="min-w-0 [@container_qcard_(max-width:220px)]:col-span-2 [@container_qcard_(max-width:220px)]:row-start-2">
+                        <QuotaConsumptionBar
+                          deltaPercent={item.deltaPercent}
+                          scaleMax={scaleMax}
+                          ariaLabel={`${group.label} ${fullLabel} 消耗`}
+                        />
+                      </div>
+                      <span
+                        className={`num min-w-[46px] whitespace-nowrap text-right ${
+                          val.missing
+                            ? "text-[11px] font-normal text-muted-foreground"
+                            : "text-xs font-semibold text-foreground"
+                        }`}
+                      >
+                        {val.text}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            }
+          />
+        );
+      })}
+      {idleTile}
+    </div>
   );
 }

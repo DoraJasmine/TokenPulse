@@ -7,8 +7,7 @@ const LANG_STORAGE = "dm_lang";
 
 const DICT = {
   "zh-CN": {
-    nav_overview: "总览",
-    nav_insights: "洞察",
+    nav_usage: "用量",
     nav_quota: "额度",
     nav_sessions: "会话",
     nav_extensions: "扩展中心",
@@ -55,8 +54,7 @@ const DICT = {
     meta_error_prefix: "元数据加载提示：",
   },
   en: {
-    nav_overview: "Overview",
-    nav_insights: "Insights",
+    nav_usage: "Usage",
     nav_quota: "Quota",
     nav_sessions: "Sessions",
     nav_extensions: "Extensions",

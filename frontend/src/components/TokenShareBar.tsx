@@ -18,7 +18,7 @@ export function TokenShareBar({ totals, variant = "default" }: TokenShareBarProp
           <span className="t-micro num">{fmtTokensCompact(total)} 合计</span>
         </div>
         <div
-          className="tp-well-sub flex h-1.5 w-full overflow-hidden rounded-[4px]"
+          className="tp-well-sub flex h-1 w-full overflow-hidden rounded-[2px]"
           role="img"
           aria-label="全局 Token 类型构成比例"
         >

@@ -171,16 +171,15 @@ export function DesktopShell({
     {
       label: lang === "en" ? "MONITOR" : "监控观测",
       items: [
-        { key: "overview", id: "overview", label: t("nav_overview"), shortcut: "1", icon: IconOverview },
-        { key: "insights", id: "insights", label: t("nav_insights"), shortcut: "2", icon: IconInsights },
-        { key: "quota", id: "quota", label: t("nav_quota"), shortcut: "3", icon: IconMonitor },
+        { key: "usage", id: "usage", label: t("nav_usage"), shortcut: "1", icon: IconInsights },
+        { key: "quota", id: "quota", label: t("nav_quota"), shortcut: "2", icon: IconMonitor },
       ],
     },
     {
       label: lang === "en" ? "ASSETS" : "资产与会话",
       items: [
-        { key: "sessions", id: "sessions", label: t("nav_sessions"), shortcut: "4", icon: IconSessions },
-        { key: "extensions", id: "extensions", label: t("nav_extensions"), shortcut: "5", icon: IconBlocks },
+        { key: "sessions", id: "sessions", label: t("nav_sessions"), shortcut: "3", icon: IconSessions },
+        { key: "extensions", id: "extensions", label: t("nav_extensions"), shortcut: "4", icon: IconBlocks },
       ],
     },
     {
@@ -196,7 +195,7 @@ export function DesktopShell({
       : `${outdatedRemoteCount} 台远端设备待更新`;
 
   const activeNavLabel =
-    navGroups.flatMap((g) => g.items).find(isNavActive)?.label ?? t("nav_overview");
+    navGroups.flatMap((g) => g.items).find(isNavActive)?.label ?? t("nav_usage");
 
   const statusBadge: Record<string, { label: string; dot: string }> = {
     ready: { label: t("status_ready"), dot: "bg-success" },
