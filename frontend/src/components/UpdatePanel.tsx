@@ -15,6 +15,7 @@ import { getDesktopVersion } from "../lib/desktop";
 import { Switch } from "./Switch";
 import { Button } from "./Button";
 import { Modal } from "./Modal";
+import { SafeMarkdown } from "./SafeMarkdown";
 import { IconCheck, IconClose, IconDownload, IconRefresh } from "./Icons";
 
 function useUpdateController(initialInfo?: VersionCheckInfo | null) {
@@ -322,9 +323,12 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
               </div>
 
               {info.releaseNotes ? (
-                <pre className="num max-h-40 overflow-auto overscroll-contain whitespace-pre-wrap break-words font-sans text-[11px] leading-relaxed text-muted-foreground">
-                  {info.releaseNotes}
-                </pre>
+                <div className="num max-h-56 select-text overflow-auto overscroll-contain pr-1">
+                  <SafeMarkdown
+                    text={info.releaseNotes}
+                    className="space-y-1.5 text-[11.5px] leading-relaxed text-muted-foreground"
+                  />
+                </div>
               ) : null}
 
               {!readOnly && info.canAutoUpdate ? (
@@ -444,9 +448,12 @@ export function UpdateModal({
         </div>
 
         {info.releaseNotes ? (
-          <pre className="num mt-3 max-h-56 overflow-auto overscroll-contain whitespace-pre-wrap break-words border-t border-border/60 pt-3 font-sans text-xs leading-relaxed text-muted-foreground">
-            {info.releaseNotes}
-          </pre>
+          <div className="num mt-3 max-h-64 select-text overflow-auto overscroll-contain border-t border-border/60 pt-3 pr-1">
+            <SafeMarkdown
+              text={info.releaseNotes}
+              className="space-y-1.5 text-xs leading-relaxed text-muted-foreground"
+            />
+          </div>
         ) : null}
 
         {startError ? (

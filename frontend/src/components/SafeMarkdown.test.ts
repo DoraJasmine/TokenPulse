@@ -51,3 +51,18 @@ test("paragraphs, lists and quotes keep their first line and separate adjacent b
     { kind: "paragraph", lines: ["# "] },
   ]);
 });
+
+test("nested lists and markdown tables render structurally for release notes", () => {
+  const md = "### 优化\n- **外层**：\n  - 内层 `code`\n\n| A | B |\n| --- | --- |\n| 1 | **2** |";
+  const blocks = parseBlocks(md);
+  assert.deepEqual(blocks, [
+    { kind: "heading", level: 3, content: "优化" },
+    { kind: "list", ordered: false, items: ["**外层**：", "内层 `code`"], depths: [0, 1] },
+    { kind: "table", headers: ["A", "B"], rows: [["1", "**2**"]] },
+  ]);
+  const html = renderToStaticMarkup(createElement(SafeMarkdown, { text: md }));
+  assert.match(html, /<h5[^>]*>优化<\/h5>/);
+  assert.match(html, /list-\[circle\]/);
+  assert.match(html, /<code[^>]*>code<\/code>/);
+  assert.match(html, /<th[^>]*>A<\/th>/);
+});

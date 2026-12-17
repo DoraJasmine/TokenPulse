@@ -4,14 +4,29 @@ import type { ReactNode } from "react";
 interface SafeMarkdownProps {
   text: string;
   highlight?: string;
+  className?: string;
 }
 
 type Block =
   | { kind: "code"; lang: string; content: string }
   | { kind: "heading"; level: 1 | 2 | 3 | 4; content: string }
+  | { kind: "hr" }
   | { kind: "quote"; lines: string[] }
-  | { kind: "list"; ordered: boolean; items: string[] }
+  | { kind: "list"; ordered: boolean; items: string[]; depths?: number[] }
+  | { kind: "table"; headers: string[]; rows: string[][] }
   | { kind: "paragraph"; lines: string[] };
+
+function isTableSeparator(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return false;
+  const cells = splitTableRow(trimmed);
+  return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
+}
+
+function splitTableRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return trimmed.split("|").map((cell) => cell.trim());
+}
 
 const headingTags = ["h3", "h4", "h5", "h6"] as const;
 
@@ -48,6 +63,22 @@ export function parseBlocks(text: string): Block[] {
       continue;
     }
 
+    if (/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(line)) {
+      blocks.push({ kind: "hr" });
+      continue;
+    }
+
+    if (line.includes("|") && i < lines.length && isTableSeparator(lines[i])) {
+      const headers = splitTableRow(line);
+      i += 1;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim() !== "" && lines[i].includes("|")) {
+        rows.push(splitTableRow(lines[i++]));
+      }
+      blocks.push({ kind: "table", headers, rows });
+      continue;
+    }
+
     if (line.startsWith(">")) {
       const quoteLines = [line.replace(/^>\s?/, "")];
       while (i < lines.length && lines[i].startsWith(">")) {
@@ -59,13 +90,20 @@ export function parseBlocks(text: string): Block[] {
     }
 
     const ordered = /^\s*\d+\.\s+/.test(line);
-    const marker = ordered ? /^\s*\d+\.\s+/ : /^\s*[-*+]\s+/;
-    if (ordered || marker.test(line)) {
-      const items = [line.replace(marker, "")];
-      while (i < lines.length && marker.test(lines[i])) {
-        items.push(lines[i++].replace(marker, ""));
+    const marker = ordered ? /^(\s*)\d+\.\s+/ : /^(\s*)[-*+]\s+/;
+    const firstMatch = line.match(marker);
+    if (firstMatch) {
+      const items = [line.slice(firstMatch[0].length)];
+      const depths = [Math.min(2, Math.floor(firstMatch[1].replace(/\t/g, "  ").length / 2))];
+      while (i < lines.length) {
+        const nextMatch = lines[i].match(marker);
+        if (!nextMatch) break;
+        items.push(lines[i].slice(nextMatch[0].length));
+        depths.push(Math.min(2, Math.floor(nextMatch[1].replace(/\t/g, "  ").length / 2)));
+        i += 1;
       }
-      blocks.push({ kind: "list", ordered, items });
+      const hasNested = depths.some((d) => d > 0);
+      blocks.push(hasNested ? { kind: "list", ordered, items, depths } : { kind: "list", ordered, items });
       continue;
     }
 
@@ -75,6 +113,8 @@ export function parseBlocks(text: string): Block[] {
       lines[i].trim() !== "" &&
       !lines[i].startsWith("```") &&
       !/^#{1,4}\s+/.test(lines[i]) &&
+      !/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(lines[i]) &&
+      !(lines[i].includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) &&
       !lines[i].startsWith(">") &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i])
@@ -198,10 +238,10 @@ function CodeBlock({
   );
 }
 
-export function SafeMarkdown({ text, highlight = "" }: SafeMarkdownProps) {
+export function SafeMarkdown({ text, highlight = "", className }: SafeMarkdownProps) {
   const blocks = parseBlocks(text);
   return (
-    <div className="space-y-2 text-xs leading-relaxed text-foreground">
+    <div className={className ?? "space-y-2 text-xs leading-relaxed text-foreground"}>
       {blocks.map((block, idx) => {
         switch (block.kind) {
           case "code":
@@ -213,6 +253,8 @@ export function SafeMarkdown({ text, highlight = "" }: SafeMarkdownProps) {
                 highlight={highlight}
               />
             );
+          case "hr":
+            return <hr key={idx} className="my-2 border-border/60" />;
           case "heading": {
             const Heading = headingTags[block.level - 1];
             const cls =
@@ -220,7 +262,7 @@ export function SafeMarkdown({ text, highlight = "" }: SafeMarkdownProps) {
                 ? "text-sm font-semibold text-foreground"
                 : block.level === 2
                   ? "text-xs font-semibold text-foreground"
-                  : "text-xs font-medium text-foreground";
+                  : "pt-1 text-xs font-semibold text-foreground";
             return (
               <Heading key={idx} className={cls}>
                 {renderInline(block.content, highlight)}
@@ -238,21 +280,67 @@ export function SafeMarkdown({ text, highlight = "" }: SafeMarkdownProps) {
                 ))}
               </blockquote>
             );
+          case "table":
+            return (
+              <div key={idx} className="overflow-x-auto rounded-md border border-border/60">
+                <table className="w-full border-collapse text-left text-[11px]">
+                  <thead className="bg-[hsl(var(--well-sub))] text-muted-foreground">
+                    <tr>
+                      {block.headers.map((header, hIdx) => (
+                        <th key={hIdx} className="border-b border-border/60 px-2.5 py-1.5 font-medium">
+                          {renderInline(header, highlight)}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50">
+                    {block.rows.map((row, rIdx) => (
+                      <tr key={rIdx}>
+                        {block.headers.map((_, cIdx) => (
+                          <td key={cIdx} className="px-2.5 py-1.5 align-top text-foreground/90">
+                            {renderInline(row[cIdx] ?? "", highlight)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
           case "list":
             if (block.ordered) {
               return (
                 <ol key={idx} className="list-decimal space-y-1 pl-5">
-                  {block.items.map((item, iIdx) => (
-                    <li key={iIdx}>{renderInline(item, highlight)}</li>
-                  ))}
+                  {block.items.map((item, iIdx) => {
+                    const depth = block.depths?.[iIdx] ?? 0;
+                    return (
+                      <li key={iIdx} className={depth === 1 ? "ml-4" : depth >= 2 ? "ml-8" : undefined}>
+                        {renderInline(item, highlight)}
+                      </li>
+                    );
+                  })}
                 </ol>
               );
             }
             return (
               <ul key={idx} className="list-disc space-y-1 pl-5">
-                {block.items.map((item, iIdx) => (
-                  <li key={iIdx}>{renderInline(item, highlight)}</li>
-                ))}
+                {block.items.map((item, iIdx) => {
+                  const depth = block.depths?.[iIdx] ?? 0;
+                  return (
+                    <li
+                      key={iIdx}
+                      className={
+                        depth === 1
+                          ? "ml-4 list-[circle]"
+                          : depth >= 2
+                            ? "ml-8 list-[square]"
+                            : undefined
+                      }
+                    >
+                      {renderInline(item, highlight)}
+                    </li>
+                  );
+                })}
               </ul>
             );
           case "paragraph":
