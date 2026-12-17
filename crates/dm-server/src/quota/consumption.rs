@@ -205,10 +205,15 @@ struct ConsumptionIdentity {
     attribution_supported: bool,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal accumulator passes bucket metadata maps explicitly"
+)]
 fn note_provider(
     index: &ResolvedSampleIndex,
     quota: &ProviderQuota,
     device: &str,
+    card_buckets: &mut BTreeSet<SampleBucket>,
     account_keys: &mut BTreeMap<SampleBucket, String>,
     devices_by_bucket: &mut BTreeMap<SampleBucket, Vec<String>>,
     plan_type_by_bucket: &mut BTreeMap<SampleBucket, String>,
@@ -217,6 +222,7 @@ fn note_provider(
     let Some((bucket, key)) = provider_bucket(index, quota, device) else {
         return;
     };
+    card_buckets.insert(bucket.clone());
     account_keys.entry(bucket.clone()).or_insert(key);
     if let Some(plan) = quota
         .plan_type
@@ -303,6 +309,7 @@ pub(super) fn build_consumption_items<'a>(
     }
     let mut sampled_kimi = BTreeSet::new();
     let mut suppressed_buckets = BTreeSet::new();
+    let mut card_buckets = BTreeSet::new();
     let mut account_keys = BTreeMap::new();
     let mut devices_by_bucket = BTreeMap::new();
     let mut plan_type_by_bucket = BTreeMap::new();
@@ -319,6 +326,7 @@ pub(super) fn build_consumption_items<'a>(
             index,
             quota,
             device,
+            &mut card_buckets,
             &mut account_keys,
             &mut devices_by_bucket,
             &mut plan_type_by_bucket,
@@ -376,7 +384,7 @@ pub(super) fn build_consumption_items<'a>(
     }
 
     let records = records.into_iter();
-    let mut items = Vec::new();
+    let mut per_bucket: BTreeMap<SampleBucket, Vec<QuotaConsumptionItem>> = BTreeMap::new();
     for ((bucket, window), identity) in identities {
         if suppressed_buckets.contains(&bucket)
             || !filter_provider
@@ -428,7 +436,19 @@ pub(super) fn build_consumption_items<'a>(
         }
         item.devices = devices.to_vec();
         item.plan_type = plan_type_by_bucket.get(&bucket).cloned();
-        items.push(item);
+        per_bucket.entry(bucket).or_default().push(item);
+    }
+    // Active-in-window gating: unbacked historical sample-only buckets (e.g. an orphan
+    // `antigravity:cli:<hash>` with 0 or 1 isolated sample and no active/cached account card)
+    // must not render as blank ghost cards unless explicitly requested via `accountKey`.
+    let mut items = Vec::new();
+    for (bucket, bucket_items) in per_bucket {
+        let backed_by_card = card_buckets.contains(&bucket);
+        let has_computable_delta = bucket_items.iter().any(|item| item.delta_percent.is_some());
+        if filter_account_key.is_none() && !backed_by_card && !has_computable_delta {
+            continue;
+        }
+        items.extend(bucket_items);
     }
     items
 }
@@ -464,6 +484,7 @@ impl QuotaService {
                 for peer in peers {
                     samples.extend(peer.peer_quota_samples());
                 }
+                store::apply_aliases(data_dir, &mut samples);
                 Ok(Arc::new(ResolvedSampleIndex::new(samples)))
             })
     }
@@ -1106,5 +1127,122 @@ mod tests {
         assert_eq!(items[0].plan_type.as_deref(), Some("Google AI Pro"));
         assert_eq!(items[0].usage_tokens, Some(350));
         assert_eq!(items[0].usage_cost_cny, Some(3.5));
+    }
+
+    #[test]
+    fn unbacked_orphan_cli_bucket_with_no_computable_delta_is_suppressed() {
+        let verified_key = "antigravity:2b4f892c984933f1";
+        let orphan_cli_key = "antigravity:cli:34b3c34fc97f402f";
+        let mut active = card(verified_key, "Antigravity", "local");
+        active.plan_type = Some("Google AI Ultra 5x".into());
+
+        // Orphan CLI bucket has only 1 isolated sample from 2 days ago (no active card, no delta).
+        let orphan_sample = QuotaSample {
+            device: Some("wsl".into()),
+            capture_source: Some("agy-cli".into()),
+            identity_kind: Some("cli-fallback".into()),
+            ..sample(orphan_cli_key, "2026-12-15T10:00:00Z", 5.0)
+        };
+        let index = ResolvedSampleIndex::new(vec![
+            verified_sample(verified_key, "2026-12-17T08:00:00Z", 10.0, "local"),
+            verified_sample(verified_key, "2026-12-17T09:00:00Z", 15.0, "local"),
+            orphan_sample,
+        ]);
+
+        // Today window: orphan has 0 in-range samples -> must NOT appear as a blank card.
+        let today_from = sample_time("2026-12-17T00:00:00Z");
+        let today_to = sample_time("2026-12-17T23:59:59Z");
+        let today_items = build_consumption_items(
+            &[active.clone()],
+            &[],
+            &[],
+            &index,
+            &[],
+            today_from,
+            today_to,
+            None,
+            None,
+        );
+        assert_eq!(today_items.len(), 1);
+        assert_eq!(today_items[0].account_key, verified_key);
+
+        // 7d window: orphan has 1 sample (insufficient, delta=None) -> still suppressed!
+        let week_from = sample_time("2026-12-11T00:00:00Z");
+        let week_items = build_consumption_items(
+            &[active],
+            &[],
+            &[],
+            &index,
+            &[],
+            week_from,
+            today_to,
+            None,
+            None,
+        );
+        assert_eq!(week_items.len(), 1);
+        assert_eq!(week_items[0].account_key, verified_key);
+
+        // Explicit drill-down by accountKey still resolves the orphan bucket for diagnostics.
+        let direct = build_consumption_items(
+            &[],
+            &[],
+            &[],
+            &index,
+            &[],
+            week_from,
+            today_to,
+            None,
+            Some(orphan_cli_key),
+        );
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].account_key, orphan_cli_key);
+    }
+
+    #[test]
+    fn quota_aliases_merge_kimi_fallback_history_into_canonical_account() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let old = "kimi:default:bc1004b1d150497c";
+        let canonical = "kimi:default:419e080a99cf0338";
+
+        let mk = |key: &str, ts: &str, used: f64| QuotaSample {
+            provider: "kimi".into(),
+            window: "weekly".into(),
+            device: Some("local".into()),
+            capture_source: Some("api-key".into()),
+            ..sample(key, ts, used)
+        };
+        store::append_sample(dir.path(), &mk(old, "2026-12-13T10:00:00Z", 10.0)).unwrap();
+        store::append_sample(dir.path(), &mk(old, "2026-12-14T10:00:00Z", 24.0)).unwrap();
+        store::append_sample(dir.path(), &mk(canonical, "2026-12-14T11:00:00Z", 25.0)).unwrap();
+        store::append_sample(dir.path(), &mk(canonical, "2026-12-16T10:00:00Z", 66.0)).unwrap();
+
+        let mut card_kimi = card(canonical, "Kimi Code", "local");
+        card_kimi.provider = "kimi".into();
+        card_kimi.tool = "kimi-code".into();
+        card_kimi.plan_type = Some("Allegretto".into());
+        card_kimi.windows[0].kind = "weekly".into();
+        store::write_cached_provider(&dir.path().join("kimi-quota.json"), &card_kimi);
+
+        store::upsert_alias(dir.path(), "kimi", old, canonical);
+
+        let folded = store::samples_since(dir.path(), 0).expect("samples_since");
+        assert_eq!(folded.len(), 4);
+        assert!(folded.iter().all(|s| s.account_key == canonical));
+
+        let items = build_consumption_items(
+            &[card_kimi],
+            &[],
+            &[],
+            &ResolvedSampleIndex::new(folded),
+            &[],
+            sample_time("2026-12-11T00:00:00Z"),
+            sample_time("2026-12-17T23:59:59Z"),
+            None,
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].account_key, canonical);
+        assert_eq!(items[0].plan_type.as_deref(), Some("Allegretto"));
+        assert_eq!(items[0].delta_percent, Some(56.0));
     }
 }

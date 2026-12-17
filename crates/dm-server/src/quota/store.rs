@@ -319,8 +319,65 @@ pub(super) fn providers(data_dir: &Path) -> Vec<ProviderQuota> {
     query_providers(data_dir).unwrap_or_default()
 }
 
+pub(super) fn upsert_alias(
+    data_dir: &Path,
+    provider: &str,
+    alias_key: &str,
+    canonical_key: &str,
+) {
+    if let Ok(store) = try_for_dir(data_dir) {
+        let _ = store.upsert_alias(provider, alias_key, canonical_key);
+    }
+}
+
+pub(super) fn aliases(data_dir: &Path) -> BTreeMap<(String, String), String> {
+    try_for_dir(data_dir)
+        .ok()
+        .and_then(|store| store.query_aliases().ok())
+        .map(|records| {
+            records
+                .into_iter()
+                .map(|r| ((r.provider, r.alias_key), r.canonical_key))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn apply_aliases_with_map(
+    aliases: &BTreeMap<(String, String), String>,
+    samples: &mut [QuotaSample],
+) {
+    if aliases.is_empty() {
+        return;
+    }
+    for sample in samples {
+        for _ in 0..4 {
+            let Some(next) = aliases.get(&(sample.provider.clone(), sample.account_key.clone()))
+            else {
+                break;
+            };
+            if next == &sample.account_key {
+                break;
+            }
+            sample.account_key.clone_from(next);
+        }
+    }
+}
+
+pub(super) fn apply_aliases(data_dir: &Path, samples: &mut [QuotaSample]) {
+    let map = aliases(data_dir);
+    apply_aliases_with_map(&map, samples);
+}
+
 pub(super) fn samples_since(data_dir: &Path, cutoff: i64) -> Result<Vec<QuotaSample>> {
-    Ok(try_for_dir(data_dir)?
+    let store = try_for_dir(data_dir)?;
+    let alias_map: BTreeMap<(String, String), String> = store
+        .query_aliases()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| ((r.provider, r.alias_key), r.canonical_key))
+        .collect();
+    let mut out: Vec<QuotaSample> = store
         .query_samples_in_range(cutoff, i64::MAX)?
         .into_iter()
         .filter(|sample| {
@@ -328,7 +385,9 @@ pub(super) fn samples_since(data_dir: &Path, cutoff: i64) -> Result<Vec<QuotaSam
                 || super::antigravity::trusted_cache(sample.capture_source.as_deref())
         })
         .map(sample_from_record)
-        .collect())
+        .collect();
+    apply_aliases_with_map(&alias_map, &mut out);
+    Ok(out)
 }
 
 #[cfg(test)]

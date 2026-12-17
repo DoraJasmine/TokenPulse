@@ -221,19 +221,24 @@ impl QuotaService {
     ) -> ProviderQuota {
         let cache = data_dir.join("kimi-quota.json");
         let label = "Kimi Code".to_owned();
+        let mut pending_aliases: Vec<String> = Vec::new();
         let quota = if api_key.is_empty() {
             match kimi_auth::access_token(&self.http, roots, false).await {
                 Ok(auth) => {
                     let jwt_uid = kimi_auth::extract_jwt_user_id(&auth.bearer);
+                    let root_fallback_key =
+                        private_account_key("kimi", auth.root.to_string_lossy().as_bytes());
                     let fallback_key = match jwt_uid.as_deref() {
                         Some(uid) => private_account_key("kimi", uid.as_bytes()),
-                        None => private_account_key("kimi", auth.root.to_string_lossy().as_bytes()),
+                        None => root_fallback_key.clone(),
                     };
+                    pending_aliases.push(root_fallback_key);
+                    pending_aliases.push(fallback_key.clone());
                     let (mut first, me) = tokio::join!(
                         self.fetch_kimi_account_at(
                             &auth.usage_url,
                             &auth.bearer,
-                            fallback_key.clone(),
+                            fallback_key,
                             label.clone(),
                             "oauth",
                         ),
@@ -288,6 +293,7 @@ impl QuotaService {
             }
         } else {
             let fallback_key = private_account_key("kimi", api_key.as_bytes());
+            pending_aliases.push(fallback_key.clone());
             let (mut quota, me) = tokio::join!(
                 self.fetch_kimi_account_at(
                     KIMI_USAGES_URL,
@@ -311,6 +317,12 @@ impl QuotaService {
         if quota.available {
             write_cached_provider(&cache, &quota);
             archive_verified_provider(data_dir, &quota);
+            // Persist fallback -> canonical aliases AFTER `quota_accounts` row exists (FK constraint).
+            for alias_key in pending_aliases {
+                if alias_key != quota.account_key {
+                    super::store::upsert_alias(data_dir, "kimi", &alias_key, &quota.account_key);
+                }
+            }
             quota
         } else {
             read_cached_provider(&cache, &quota.account_key).unwrap_or(quota)

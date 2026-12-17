@@ -433,20 +433,74 @@ impl QuotaStore {
             .optional()?)
     }
 
-    /// Append-only sample revision and first retained timestamp. Either end can
-    /// change independently (late writes, or observations aging out).
+    /// Append-only sample revision (including alias table cardinality) and first retained
+    /// timestamp. Either end can change independently (late writes, new identity aliases, or
+    /// observations aging out).
     ///
     /// # Errors
     ///
     /// Returns SQLite errors.
     pub fn sample_span(&self, cutoff: i64) -> Result<(u64, Option<i64>)> {
         let connection = self.connection()?;
-        Ok(connection.query_row(
+        let (max_id, first_ts, alias_count): (u64, Option<i64>, u64) = connection.query_row(
             "SELECT (SELECT COALESCE(MAX(id), 0) FROM quota_samples),
-                    (SELECT MIN(sampled_at_ms) FROM quota_samples WHERE sampled_at_ms >= ?1)",
+                    (SELECT MIN(sampled_at_ms) FROM quota_samples WHERE sampled_at_ms >= ?1),
+                    (SELECT COUNT(*) FROM quota_aliases)",
             [cutoff],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?)
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let revision = max_id ^ alias_count.rotate_left(32);
+        Ok((revision, first_ts))
+    }
+
+    /// Persist a canonical identity alias (`alias_key -> canonical_key`) for a provider.
+    /// No-ops when either key is empty or identical.
+    ///
+    /// # Errors
+    ///
+    /// Returns SQLite errors.
+    pub fn upsert_alias(&self, provider: &str, alias_key: &str, canonical_key: &str) -> Result<()> {
+        let provider = provider.trim();
+        let alias_key = alias_key.trim();
+        let canonical_key = canonical_key.trim();
+        if provider.is_empty()
+            || alias_key.is_empty()
+            || canonical_key.is_empty()
+            || alias_key == canonical_key
+        {
+            return Ok(());
+        }
+        let connection = self.connection()?;
+        connection.execute(
+            "INSERT INTO quota_aliases (provider, alias_key, canonical_key)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(provider, alias_key) DO UPDATE
+             SET canonical_key = excluded.canonical_key",
+            params![provider, alias_key, canonical_key],
+        )?;
+        Ok(())
+    }
+
+    /// Return all persisted canonical identity aliases ordered deterministically.
+    ///
+    /// # Errors
+    ///
+    /// Returns SQLite errors.
+    pub fn query_aliases(&self) -> Result<Vec<AliasRecord>> {
+        let connection = self.sample_reader()?;
+        let mut statement = connection.prepare(
+            "SELECT provider, alias_key, canonical_key
+             FROM quota_aliases
+             ORDER BY provider, alias_key",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(AliasRecord {
+                provider: row.get(0)?,
+                alias_key: row.get(1)?,
+                canonical_key: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     // Long trend reads use a separate WAL snapshot, not the sampler's writer lock.
