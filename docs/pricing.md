@@ -1,311 +1,321 @@
 # 计价体系（Pricing）
 
-TokenPulse 的费用估算全部由 `crates/dm-core` 定价引擎实现。本文说明计价的设计原则、
-全部内置价目表、特殊计价规则（峰谷、节假日、长上下文、缓存写入）、自定义价格、
-汇率处理，以及"一条用量记录如何变成一个费用数字"的完整链路。
+TokenPulse 的费用计算由 `crates/dm-core/src/pricing.rs` 的定价引擎实现。本文说明 CNY 账本、价目目录、匹配与特殊计价
+规则、自定义价格、汇率，以及额度消耗归因如何复用同一套计价。
 
 ## 1. 核心设计：内部 CNY 单一账本
 
-- 所有费用在**内部一律以人民币记账**（字段 `costCny`）：
-  - 人民币计价厂商（Kimi、DeepSeek、智谱、MiniMax M3）：直接用官方 CNY 价。
-  - 美元计价厂商（OpenAI、Anthropic、Qwen、MiniMax M2.7、hy3 等）：入账时按
-    `fxRate`（默认 6.67，2026-10 市场中间价；随市场浮动，可在界面改）**一次性**换算成 CNY。
-- 展示层选择美元时，再把 CNY **除回** `fxRate`（`toDisplay`）。
-- **换算只发生一次**：聚合缓存里的成本值永远保持 CNY，币种转换只发生在 API
-  输出层（`displayCost` / `displayCosts`），改币种不会重扫、也不会累积误差。
-
-不变式（有测试守护）：改变 `fxRate` 时，Kimi / DeepSeek / 智谱等 CNY 模型的费用
-完全不变；只有美元厂商的费用随汇率变化。
+- 采集器不计算费用。用量记录（`dm_core::Record`）只保存 token 数与模型标识，费用在每次查询时由
+  `Pricer::quote` 计算，结果为 `Quote { costCny, cacheSavedCny, priceId, costEstimated }`，内部一律以人民币表示：
+  - 人民币计价的价目行直接按原价计算。
+  - 美元计价的价目行按 `fxRate`（USD → CNY）乘以换算系数。
+- 前端展示美元时，用接口返回的 `fxRate` 把 `costCny` 换算回美元（`frontend/src/lib/format.ts` 的 `fmtMoney`）。
+  服务端只输出 CNY 金额与汇率。
+- 汇率与自定义价格保存在 `pricing.json`（默认位于数据目录，可由 `TOKENPULSE_PRICING` /
+  `DORAMONITOR_REWRITE_PRICING` 或 `config.json` 的 `pricingFile` 指定），修改后立即失效用量查询缓存，
+  所有查询按新设置重新计价，无需重扫。
 
 ## 2. 计价链路：一条记录怎么变成费用
 
 ```
-wire 记录 (model="kimi-code/kimi-for-coding", usage={...})
+采集器记录 (tool, model, modelResolved, tokens, cacheCreationShort/Long, time, credits)
    │
-   ├─① 模型身份解析
-   │    kimi-code:  config.toml 别名 / 环境变量 → 裸 id
-   │    dsh 等:     模型身份映射表（路由码 → pricingKey）
-   │    → 得到计价键，如 "kimi-k2.7-code"
+   ├─① 计价键
+   │    modelResolved：采集时已由 pricingKeys 映射为计价键（如 qfmodel → qwen3.8-flash），
+   │    否则为原始模型名
    │
-   ├─② 官方价匹配（crates/dm-core/src/pricing.rs）
-   │    八张价目表顺序遍历，正则匹配裸 id / 全名，首个命中即用
-   │    → { input, cacheHit, cacheWrite, cacheWriteLong, output, estimated, ... }
+   ├─② 价目行匹配（Pricer::matched_row → Catalog::find_row）
+   │    对 modelResolved 的裸段（最后一个 / 之后）与全名依次试各行 patterns，首个命中即用；
+   │    未命中时逐级剥离尾段重试，剥离得到的匹配视为推测
+   │    → { input, cacheHit, cacheWrite, cacheWriteLong, currency, estimated, 峰谷/长上下文参数 }
    │
-   ├─③ 自定义价匹配（Pricer 自定义覆盖）
-   │    pricing.json customPrices 命中则整体覆盖（缺省分项沿用官方价）
+   ├─③ 费率分类（classify）
+   │    "long" | "off" | "peak" | "std"，在自定义价格之前确定
    │
-   └─④ 成本计算（Pricer::quote）
-        cost = inputOther×input + cacheRead×cacheHit
-             + shortWrite×cacheWrite + longWrite×cacheWriteLong
-             + untypedWrite×(cacheWrite + cacheWriteLong) / 2
-             + output×output   （每 1M tokens）
-        → costCny 入账
+   ├─④ 自定义价格覆盖（customPrices）
+   │    命中条目按分项覆盖，未填写的分项沿用第 ② 步费率
+   │
+   └─⑤ 成本计算（cost）
+        costCny = inputOther × input
+                + cacheRead × cacheHit
+                + (short × cacheWrite + long × cacheWriteLong
+                   + untyped × (cacheWrite + cacheWriteLong) / 2)   （缓存写入）
+                + output × output                                        （每 1M tokens）
 ```
 
-缓存写入优先使用原始记录中的 TTL 分类：`inputCacheCreationShort` 为短档（Kimi/Claude 5min、OpenAI 30m），`inputCacheCreationLong` 为长档（Kimi/Claude 1h、OpenAI 12h）。只有无法分类的写入 Token 才按两档**简单算术平均**估算，并标记 `costEstimated: true`；已知分类部分不做平均。单档模型始终使用该档价格，官方未单列写入价的模型回退普通输入价，明确 `cacheWrite: 0` 的模型按免费计。
+缓存写入优先使用记录中的 TTL 分档：`cacheCreationShort` 按短档价，`cacheCreationLong` 按长档价；
+`inputCacheCreation` 中扣除两档后剩余的部分为未分类写入。仅当价目行有独立长档价且存在未分类写入时，
+未分类部分才按短档价与长档价的算术平均计价，并标记 `costEstimated`。价目行没有长档价时，长档与未分类写入
+都按短档价计算。`cacheWrite` 缺省的价目行按输入价计算缓存写入。
 
-匹配细节：
+记录的 `metadata.credits > 0` 时 `costCny` 为 0，`cacheSavedCny` 也为 0；否则
+`cacheSavedCny = cacheRead × (input − cacheHit)`。
 
-- 匹配对象是**裸模型段**（`provider/model` 取 `/` 后段）与全名各试一次。
-- 表的**顺序即优先级**（首个命中即用）——这就是为什么 `kimi-k3.1-pro-highspeed`
-  必须排在 `kimi-k3.1-pro` 之前、后者必须排在 `kimi-k3` 之前：泛匹配正则会
-  子串命中更长 id。
-- 未命中任何表 → 回退 `FALLBACK_PRICE`（按 Kimi K2.6 标价，`estimated: true`，
-  界面显示「估算」）。
+### 价目行匹配规则
 
-## 3. 内置价目表（官方价，单位：每 1M tokens）
+- **第一轮**：取模型名最后一个 `/` 之后的部分，以及完整模型名，分别对每行的 `patterns`（正则，多数带 `(?i)`）
+  做完整搜索，按行顺序取首个命中。
+- **第二轮**（第一轮未命中）：以 `sn-` / `sd-` / `sv-` 开头的名称先去掉该前缀，此情形视为确定匹配；
+  然后从右向左逐段去掉以 `-`、`_`、空格分隔的尾段，每去掉一段就用剩余部分重试第一轮。
+  尾段是短版本号（如 `4`、`5.1`）或 `model`、`router`、`default`、`auto`、`chat`、`base`、`mini`、`latest`、`preview`
+  时停止剥离；尾段是上下文长度（如 `256k`、`1m`）或 4 位 / 8 位数字服务标记时，视为确定匹配。
+  其他情况下剥离得到的命中记为推测，`costEstimated` 为 true。
+- 两轮都未命中时使用回退价（见 3.10），同样标记估算。
 
-缓存写入列的 `—` 表示官方未单列该价格，不代表免费。费用估算中，未单列且按普通输入计费的缓存相关 Token 仍按输入价计算；官方明确免费时才为 0。
+### 峰谷分时
 
-### 3.1 Kimi 中国区（`KIMI_PRICES`，CNY）
+带 `offPeakMultiplier` 的价目行（当前为 DeepSeek 两行）按记录时间判断：以记录时间加 8 小时后的 UTC 时间表示北京时间，
+周一至周五的 09:00–11:59 与 14:00–17:59 为峰时，且不在 `holidays` 列表（当前为 2026 年中国法定节假日）中；
+其余时段输入、缓存命中、缓存写入与输出价格均乘以 0.5。记录时间未知（`time <= 0`）时按峰时计价并标记估算。
+自定义价格的分项在峰谷系数之后覆盖，因此自定义分项不受峰谷影响。
 
-来源：<https://platform.kimi.com/docs/pricing/chat>
+### 长上下文
 
-| id | 缓存命中 | 缓存写入(5min / 1h) | 输入 | 输出 | 上下文 | 备注 |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `kimi-k3.1-pro-highspeed` | 1.30 | 26.00 / 52.00 | 26.00 | 136.00 | 1,048,576 | 高速版 = 标准版 2 倍价 |
-| `kimi-k3.1-pro` | 1.30 | 13.00 / 26.00 | 13.00 | 68.00 | 1,048,576 | 2026-10-24 官方挂牌 |
-| `kimi-k3` | 2.00 | 20.00 / 40.00 | 20.00 | 100.00 | 1,048,576 | wire 无 TTL 字段，非零写入按两档平均估算 |
-| `kimi-k2.7-code-highspeed` | 2.60 | — | 13.00 | 54.00 | 262,144 | 高速版；不支持独立 Cache Write |
-| `kimi-k2.8-preview` | 1.30 | — | 6.50 | 27.00 | 1,048,576 | 兼容 `K2.8-Preview-256k` / `K2.8 Preview 512k`，与 Coding Plan 同一费率 |
-| `kimi-k2.7-code` | 1.30 | — | 6.50 | 27.00 | 262,144 | 不支持独立 Cache Write；**`kimi-for-coding`（Coding Plan）按此计价**；K2 系列 2026-12 底下线 |
-| `kimi-k2.6` | 1.10 | — | 6.50 | 27.00 | 262,144 | 不支持独立 Cache Write |
+带 `longContextThreshold` 的价目行，当单次请求的输入总量（`inputOther + inputCacheRead + inputCacheCreation`）
+超过阈值时，输入、缓存命中与缓存写入价格乘以 `longContextInputMultiplier`（缺省 2），输出价格乘以
+`longContextOutputMultiplier`（缺省 1.5）。整个请求按阶梯价计，不拆分。
 
-K3 系列官方缓存写入分 5min 与 1h 两档，1h 为 5min 的 2 倍。当前 Kimi Code wire.jsonl 只有
-`inputOther`、`output`、`inputCacheRead`、`inputCacheCreation` 四个字段，没有 TTL 类型；本机 3,720 条记录
-的 `inputCacheCreation` 也全部为 0，所以界面“缓存创建 0”是原始数据如此，不是聚合丢失。若以后出现
-非零写入，因无法区分 TTL，只能按两档简单平均并标记估算。
-K2.7 与 K2.6 不支持独立 Cache Write，详见[官方上下文缓存说明](https://platform.kimi.com/docs/guide/context-caching)。
+## 3. 内置价目目录（`crates/dm-core/data/prices.json`）
 
-### 3.2 DeepSeek（`DEEPSEEK_PRICES`，CNY，峰谷分时）
+价目目录是一个 JSON 文件，编译期通过 `include_str!` 嵌入 `dm-core`，共 103 行。每行字段：
+`id`、`currency`（缺省 `USD`）、`input`、`output`、`cacheHit`、`cacheWrite`（可选）、`cacheWriteLong`（可选）、
+`estimated`（缺省 `false`）、`patterns`，以及可选的 `offPeakMultiplier`、`longContextThreshold`、
+`longContextInputMultiplier`、`longContextOutputMultiplier`。价格单位为每 1M tokens。
+`catalog_entries()` 以 `CatalogEntry` 形式输出全部行，供设置页的价目表展示。
 
-来源：<https://api-docs.deepseek.com/quick_start/pricing/>
+下表中「缓存写入」列为 `—` 表示该行未定义独立写入价，按输入价计算；`a / b` 表示 `cacheWrite / cacheWriteLong`。
 
-| id | 匹配的模型名 | 缓存命中 | 输入 | 输出 | 上下文 |
-| --- | --- | ---: | ---: | ---: | ---: |
-| `deepseek-flash` | `deepseek-flash`、`deepseek-v4(.1)-flash(-vision-exp)`、带日期后缀的 `deepseek-v4.1-flash-1017`（同一模型）、`deepseek-chat/reasoner`、`dfmodel` | 0.04 | 2.00 | 8.00 | 1,000,000 |
-| `deepseek-v4-pro` | `deepseek-v4-pro…`、`dmodel` | 0.30 | 9.00 | 27.00 | 1,000,000 |
+### 3.1 Kimi（CNY）
 
-**峰谷规则**：峰时 = 工作日（周一至五）北京时间 09:00–12:00 与 14:00–18:00，
-且排除中国法定节假日；**其余时段半价**（`offPeakMultiplier: 0.5`）。
-
-- 记录带时间戳时按该时刻的峰/谷精确计价（`ratePeriod` 字段标 `peak`/`off-peak`）。
-- **无时间戳时按峰价保守估计**，并标记 `estimated: true`。
-- 2026 年法定节假日表硬编码在 `CN_HOLIDAYS_2026`；其他年份只按星期规则判断。
-
-### 3.3 智谱 BigModel（`ZHIPU_PRICES`，CNY）
-
-来源：<https://docs.bigmodel.cn/cn/guide/start/pricing>
-
-| id | 缓存命中 | 缓存写入 | 输入 | 输出 | 上下文 | 备注 |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `glm-5.4` | 2.00 | 0（限时免费） | 8.00 | 28.00 | 1,000,000 | 官方按量价（2026-12-02 发布，与 GLM-5.3 同档） |
-| `glm-5.3-flashx` | 0.57 | 0 | 2.00 | 7.00 | 1,000,000 | |
-| `glm-5.3-flash` | 0.23 | 0（限时免费） | 0.80 | 2.80 | 1,000,000 | |
-| `glm-5.3` | 2.00 | 0（限时免费） | 8.00 | 28.00 | 1,000,000 | |
-| `glm-5.1` | 1.30 | 0 | 6.00 | 24.00 | 202,752 | 标准 `[0, 32K)` 档 |
-| `glm-5-turbo` | 1.20 | 0 | 5.00 | 22.00 | 200,000 | 标准 `[0, 32K)` 档 |
-| `glm-4.7-flashx` | 0.10 | 0 | 0.50 | 3.00 | 200,000 | |
-| `glm-4.7` | 0.60 | 0 | 3.00 | 14.00 | 204,800 | 标准 `[0, 32K)` 档 |
-| `glm-4.6` | 0.11 | 0 | 0.60 | 2.20 | 204,800 | USD |
-
-### 3.4 Google Gemini（`GOOGLE_PRICES`，USD，Gemini CLI 与 Antigravity 用）
-
-来源：<https://ai.google.dev/gemini-api/docs/pricing>（2026-11-26 核对）。
-
-Antigravity 记录的服务 id 带思考档位后缀（`gemini-4-hydrogen-xhigh/-high/-medium/-low`），
-variant ladder 会剥掉后缀后命中下表裸 id 行——后缀不影响刊例价。
-
-- Gemini 4 全系只支持隐式缓存（无独立缓存写入计量），缓存命中约为输入价的 5%
-  （$0.10/$0.15/$0.075）；Antigravity transcript 从不记录缓存写入。
-- Carbon / Argon 为首发限时价（2026-12-01 起翻倍为 $4/$20），表内为当前价。
-- 3.8 / 3.6 Flash 为首发限时价（2027-01-01 起翻倍为 $1.50/$7.50），表内为当前价。
-
-| id | 缓存命中 | 输入 | 输出 | 上下文 | 备注 |
-| --- | ---: | ---: | ---: | ---: | --- |
-| `gemini-4-carbon` | 0.10 | 2.00 | 10.00 | 1,048,576 | 旗舰推理；2026-12-01 起 $4/$20 |
-| `gemini-4-argon` | 0.10 | 2.00 | 10.00 | 1,048,576 | 高效前沿推理；2026-12-01 起 $4/$20 |
-| `gemini-4-neon` | 0.15 | 3.00 | 15.00 | 1,048,576 | 2026-11-18 发布 |
-| `gemini-4-hydrogen` | 0.075 | 1.50 | 7.50 | 1,048,576 | Antigravity 默认模型；档位后缀（-xhigh 等）同价 |
-| `gemini-3.1-pro` | 0.20 | 2.00 | 12.00 | 1,048,576 | >200K 提示时输入×2、输出×1.5（长上下文阶梯） |
-| `gemini-3.8-flash` | 0.075 | 0.75 | 3.75 | 1,048,576 | 限时价；2027-01-01 起 $1.50/$7.50 |
-| `gemini-3.7-flash` | 0.075 | 0.75 | 3.75 | 1,048,576 | 端点已路由到 3.8 Flash，同价 |
-| `gemini-3.6-flash` | 0.075 | 0.75 | 3.75 | 1,048,576 | 限时价；`gemini-3.5-flash` 亦路由到此 |
-| `gemini-3.5-flash-lite` | 0.03 | 0.30 | 2.50 | 1,048,576 | |
-| `gemini-3.1-flash-lite` | 0.025 | 0.25 | 1.50 | 1,048,576 | |
-| `gemini-2.5-flash-lite` | 0.01 | 0.10 | 0.40 | 1,048,576 | 全表最低价，无下线日期 |
-| `gemini-3-flash` | 0.05 | 0.50 | 3.00 | 1,048,576 | Preview |
-| `gemini-2.5-pro` | 0.125 | 1.25 | 10.00 | 1,048,576 | >200K 提示时输入×2、输出×1.5 |
-| `gemini-2.5-flash` | 0.03 | 0.30 | 2.50 | 1,048,576 | |
-
-### 3.5 Qwen / 阿里（`QWEN_PRICES`，USD）
-
-来源：[阿里云 Model Studio 官方定价](https://www.alibabacloud.com/help/en/model-studio/model-pricing)。
-
-| id | 缓存命中 | 缓存写入 | 输入 | 输出 | 上下文 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `qwen4-max` | 0.075 | 1.875 | 1.50 | 4.50 | 1,000,000 |
-| `qwen3.8-max-preview` | 0.25 | 2.50 | 2.00 | 6.00 | 1,000,000 |
-| `qwen3.8-flash` | 0.016 | 0.20 | 0.15 | 0.47 | 1,000,000 |
-| `qwen3.7-max` | 0.50 | 3.125 | 2.50 | 7.50 | 1,000,000 |
-| `qwen3.7-flash` | 0.006 | 0.0375 | 0.03 | 0.13 | 1,000,000 |
-| `qwen3.7-plus` / `qwen3.7` | 0.04 | 0.50 | 0.40 | 1.60 | 1,000,000 |
-| `qwen3.6-flash` | 0.04 | 0.50 | 0.25 | 1.50 | 1,000,000 |
-| `qwen3.6-plus` | 0.05 | 0.625 | 0.50 | 3.00 | 1,000,000 |
-| `qwen3.5-plus` | 0.02 | 0.25 | 0.40 | 2.40 | 1,000,000 |
-| `qwen3-max` | 0.30 | 2.50 | 1.60 | 6.40 | 262,144 |
-| `qwen3-coder-plus` / `qwen3-coder` | 0.20 | 1.00 | 1.00 | 5.00 | 1,000,000 |
-
-`qwen3.8-flash` 的价格曾与 dsh 自身的成本表（dsh-cost-meter，2026-10-03）核对，
-保证两个仪表盘对同一模型计价一致。
-
-### 3.6 MiniMax（`MINIMAX_PRICES`，QoderCN `mmodel` 用）
-
-来源：[MiniMax 开放平台官方定价](https://platform.minimaxi.com/document/Price)。
-M3 使用官方中国 CNY 价，M2.7 保留国际 USD 价；未单列缓存写入时按输入价计。
-
-| id | 缓存命中 | 缓存写入 | 输入 | 输出 | 上下文 | 币种 |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `minimax-m3.1-flash` | 0.015 | 继承输入 | 0.15 | 0.60 | 1,000,000 | USD |
-| `minimax-m3` | 0.42 | 继承输入 | 2.10 | 8.40 | 1,000,000 | CNY |
-| `minimax-m2.7-highspeed` | 0.06 | 0.375 | 0.60 | 2.40 | 204,800 | USD |
-| `minimax-m2.7` | 0.06 | 0.375 | 0.30 | 1.20 | 1,000,000 | USD |
-| `minimax-m2.5` | 0.03 | 0.375 | 0.30 | 1.20 | 204,800 | USD |
-
-### 3.7 其他厂商补充（`VENDOR_EXTRA_PRICES`）
-
-| id | 缓存命中 | 缓存写入 | 输入 | 输出 | 上下文 | 币种 / 备注 |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `glm-5.2` | 2.00 | 0 | 8.00 | 28.00 | 1,000,000 | CNY |
-| `glm-5` | 2.00 | 0 | 4.00 | 16.00 | 1,000,000 | CNY |
-| `hy4` / `hy4-preview` | 0.042 | 继承输入 | 0.834 | 2.501 | 1,048,576 | USD（估算，OpenCode Go / TokenHub 目录价） |
-| `hy3` / `hy3-x` | 0.035 | 0.14 | 0.14 | 0.58 | 192,000 | USD（估算，OpenCode Go 目录镜像） |
-| `step-5-preview` | 0.10 | 继承输入 | 1.00 | 2.70 | 1,000,000 | USD |
-| `mimo-v2.6-pro` | 0.0036 | 继承输入 | 0.435 | 0.87 | 1,048,576 | USD |
-| `mimo-v2.6-flash` | 0.0028 | 继承输入 | 0.14 | 0.28 | 1,048,576 | USD |
-
-### 3.7a xAI Grok（`XAI_PRICES`，USD）
-
-来源：<https://docs.x.ai/developers/pricing>。≥200K 输入走长上下文阶梯（标准版输入/输出/缓存×2，Fast 版×1.5）。
-
-| id | 缓存命中 | 输入 | 输出 | 上下文 | 备注 |
-| --- | ---: | ---: | ---: | ---: | --- |
-| `grok-4.7-fast` | 1.00 | 4.00 | 12.00 | 500,000 | Cursor / Grok Build 2× 高速档 |
-| `grok-4.7` | 0.50 | 2.00 | 6.00 | 500,000 | 兼容 `-xhigh`/`-high`/`-medium`/`-low` 思考后缀 |
-| `grok-4.6` | 0.50 | 2.00 | 6.00 | 500,000 | |
-| `grok-4.3` | 0.20 | 1.25 | 2.50 | 1,000,000 | |
-| `grok-4.20` | 0.20 | 1.25 | 2.50 | 1,000,000 | |
-| `grok-4.1-fast` | 0.05 | 0.20 | 0.50 | 128,000 | |
-| `grok-build-0.1` | 0.20 | 1.00 | 2.00 | 256,000 | |
-
-### 3.7b Cursor Composer（`CURSOR_PRICES`，USD）
-
-来源：<https://cursor.com/docs/models>。
-
-| id | 缓存命中 | 输入 | 输出 | 上下文 |
+| id | 缓存命中 | 缓存写入（5min / 1h） | 输入 | 输出 |
 | --- | ---: | ---: | ---: | ---: |
-| `composer-2.5-fast` | 0.50 | 3.00 | 15.00 | 200,000 |
-| `composer-2.5` | 0.20 | 0.50 | 2.50 | 200,000 |
+| `kimi-k3.1-pro-highspeed` | 1.30 | 26.00 / 52.00 | 26.00 | 136.00 |
+| `kimi-k3.1-pro` | 1.30 | 13.00 / 26.00 | 13.00 | 68.00 |
+| `kimi-k3` | 2.00 | 20.00 / 40.00 | 20.00 | 100.00 |
+| `kimi-k2.7-code-highspeed` | 2.60 | — | 13.00 | 54.00 |
+| `kimi-k2.8-preview` | 1.30 | — | 6.50 | 27.00 |
+| `kimi-k2.7-code` | 1.30 | — | 6.50 | 27.00 |
+| `kimi-k2.6` | 1.10 | — | 6.50 | 27.00 |
 
-### 3.8 OpenAI（`OPENAI_PRICES`，USD，Codex provider 用）
+`kimi-for-coding` 经 `pricingKeys` 映射到 `kimi-k2.7-code`，`kimi-for-coding-highspeed` 映射到 `kimi-k2.7-code-highspeed`。
+K3 系列的两档写入价只有记录提供 `inputCacheCreationShort` / `inputCacheCreationLong` 时才能分别计价；
+未分类的写入按两档平均并标记估算。
 
-来源：<https://developers.openai.com/api/docs/pricing>
-所有带 `longContextThreshold: 272_000` 的模型：**单请求输入总量超过 272K** 时，
-输入与缓存价格 ×2、输出 ×1.5（按整个请求计，不拆分）。
+### 3.2 DeepSeek（CNY，峰谷分时，`offPeakMultiplier: 0.5`）
 
-| id | 缓存命中 | 缓存写入(30m / 12h) | 输入 | 输出 | 上下文 | 长上下文阶梯 |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `gpt-6.3-astra` | 0.40 | 10.00 / 20.00 | 8.00 | 40.00 | 1,050,000 | 是 |
-| `gpt-6.2-astra` | 0.40 | 10.00 / 20.00 | 8.00 | 40.00 | 1,050,000 | 是 |
-| `gpt-6.2-sol`（含裸 `gpt-6.2`） | 0.10 | 2.50 / 5.00 | 2.00 | 10.00 | 1,050,000 | 是 |
-| `gpt-6.1-terra` | 0.05 | 1.25 / 2.50 | 1.00 | 5.00 | 1,050,000 | 是 |
-| `gpt-6.1-sol`（含裸 `gpt-6.1`） | 0.10 | 2.50 / 5.00 | 2.00 | 10.00 | 1,050,000 | 是 |
-| `gpt-6-astra` | 1.00 | 12.50 / 25.00 | 10.00 | 50.00 | 1,050,000 | 是 |
-| `gpt-6-sol` | 0.20 | 2.50 / 5.00 | 2.00 | 10.00 | 1,050,000 | 是 |
-| `gpt-6-luna` | 0.01 | 0.125 / 0.25 | 0.10 | 0.50 | 1,050,000 | 是 |
-| `gpt-5.6-sol`（含裸 `gpt-5.6`） | 0.40 | 5.00 / 10.00 | 4.00 | 20.00 | 1,050,000 | 是 |
-| `gpt-5.6-terra` | 0.20 | 2.50 / 5.00 | 2.00 | 12.00 | 1,050,000 | 是 |
-| `gpt-5.6-luna` | 0.02 | 0.25 / 0.50 | 0.20 | 1.20 | 1,050,000 | 是 |
-| `gpt-5.5` | 0.50 | 继承输入 | 5.00 | 30.00 | 1,050,000 | 是 |
-| `gpt-5.4-mini` | 0.075 | 继承输入 | 0.75 | 4.50 | 400,000 | 否 |
-| `gpt-5.4-nano` | 0.02 | 继承输入 | 0.20 | 1.25 | 400,000 | 否 |
-| `gpt-5.4` | 0.25 | 继承输入 | 2.50 | 15.00 | 1,050,000 | 是 |
-| `gpt-5.3-codex` / `gpt-5.2` | 0.175 | 继承输入 | 1.75 | 14.00 | 400,000 | 否 |
-| `gpt-5-mini` | 0.025 | 继承输入 | 0.25 | 2.00 | 400,000 | 否 |
-| `gpt-5-nano` | 0.005 | 继承输入 | 0.05 | 0.40 | 400,000 | 否 |
-| `gpt-5`（含 o3/o4-mini） | 0.125 | 继承输入 | 1.25 | 10.00 | 400,000 | 否 |
-| `gpt-4.1-mini` / `gpt-4.1` | 0.10 / 0.50 | 继承输入 | 0.40 / 2.00 | 1.60 / 8.00 | 1,047,576 | 否 |
-| `gpt-4o-mini` / `gpt-4o` | 0.075 / 1.25 | 继承输入 | 0.15 / 2.50 | 0.60 / 10.00 | 128,000 | 否 |
-| `o3` | 0.50 | 继承输入 | 2.00 | 8.00 | 200,000 | 否 |
-| `codex-auto-review` | 0.02 | 继承输入 | 0.20 | 1.20 | — | **估算价**（计划内后台模型，无公开牌价） |
+| id | 缓存命中 | 缓存写入 | 输入 | 输出 |
+| --- | ---: | ---: | ---: | ---: |
+| `deepseek-flash` | 0.04 | — | 2.00 | 8.00 |
+| `deepseek-v4-pro` | 0.30 | — | 9.00 | 27.00 |
 
-Codex rollout 的 `cache_write_input_tokens` 没有 30m/12h 类型，非零写入按两档简单平均并标记估算。
+`deepseek-flash` 的模式同时覆盖 `deepseek-chat`、`deepseek-reasoner`、`deepseek-v4(.1)-flash` 及路由码 `dfmodel`；
+`deepseek-v4-pro` 覆盖 `dmodel`。
 
-### 3.9 Anthropic（`CLAUDE_PRICES`，USD，Claude Code provider 用）
+### 3.3 Google Gemini（USD）
 
-来源：[Claude 官方模型与定价](https://platform.claude.com/docs/en/docs/about-claude/models/overview)
-缓存读取通常为输入 10%（Opus/Sonnet 5.5 为 5%，Fable/Mythos 5.1/5.2 为 2.5%）；5min 写入 = 输入 1.25×，1h 写入 = 输入 2×。
-**特定版本行排在泛家族行之前，首个命中即用。**
+| id | 缓存命中 | 输入 | 输出 | 长上下文 |
+| --- | ---: | ---: | ---: | --- |
+| `gemini-4-carbon` | 0.10 | 2.00 | 10.00 | — |
+| `gemini-4-argon` | 0.10 | 2.00 | 10.00 | — |
+| `gemini-4-neon` | 0.15 | 3.00 | 15.00 | — |
+| `gemini-4-hydrogen` | 0.075 | 1.50 | 7.50 | — |
+| `gemini-3.1-pro` | 0.20 | 2.00 | 12.00 | >200K：输入 ×2、输出 ×1.5 |
+| `gemini-3.8-flash` | 0.075 | 0.75 | 3.75 | — |
+| `gemini-3.7-flash` | 0.075 | 0.75 | 3.75 | — |
+| `gemini-3.6-flash`（含 `gemini-3.5-flash`） | 0.075 | 0.75 | 3.75 | — |
+| `gemini-3.5-flash-lite` | 0.03 | 0.30 | 2.50 | — |
+| `gemini-3.1-flash-lite` | 0.025 | 0.25 | 1.50 | — |
+| `gemini-2.5-flash-lite` | 0.01 | 0.10 | 0.40 | — |
+| `gemini-3-flash` | 0.05 | 0.50 | 3.00 | — |
+| `gemini-2.5-pro` | 0.125 | 1.25 | 10.00 | >200K：输入 ×2、输出 ×1.5 |
+| `gemini-2.5-flash` | 0.03 | 0.30 | 2.50 | — |
 
-| id | 匹配 | 缓存命中 | 缓存写入(5min / 1h) | 输入 | 输出 | 上下文 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `claude-fable-5-2` | `fable-5-2` / `mythos-5-2`（2026-11-09 发布） | 0.20 | 10.00 / 16.00 | 8.00 | 40.00 | 1,000,000 |
-| `claude-fable-5-1` | `fable-5-1` / `mythos-5-1` | 0.25 | 12.50 / 20.00 | 10.00 | 50.00 | 1,000,000 |
-| `claude-fable-5` | `fable` / `mythos`（其余 Fable/Mythos 5） | 0.25 | 12.50 / 20.00 | 10.00 | 50.00 | 1,000,000 |
-| `claude-opus-5-5` | `opus-5-5`（2026-09-22 发布，比 Opus 5 便宜 20%，缓存读 $0.20） | 0.20 | 5.00 / 8.00 | 4.00 | 20.00 | 1,000,000 |
-| `claude-opus-5` | `opus-5`、`opus-4.5~4.9`（同价代） | 0.50 | 6.25 / 10.00 | 5.00 | 25.00 | 1,000,000 |
-| `claude-sonnet-5-5` | `sonnet-5-5` | 0.10 | 2.50 / 4.00 | 2.00 | 10.00 | 1,000,000 |
-| `claude-sonnet-5` | `sonnet-5` | 0.20 | 2.50 / 4.00 | 2.00 | 10.00 | 1,000,000 |
-| `claude-haiku-5-5` | `haiku-5-5`（>100K 提示全分项×5） | 0.01 | 0.125 / 0.20 | 0.10 | 0.50 | 1,000,000 |
-| `claude-haiku-4-5` | `haiku-4-5` | 0.10 | 1.25 / 2.00 | 1.00 | 5.00 | 200,000 |
-| `claude-3-haiku` | `3-haiku` | 0.03 | 0.30 / 0.50 | 0.25 | 1.25 | 200,000 |
-| `claude-sonnet` | `sonnet`（3.5/3.7/4/4.5/4.6 同价） | 0.30 | 3.75 / 6.00 | 3.00 | 15.00 | 200,000 |
-| `claude-opus` | `opus`（3/4/4.1 旧 $15 档） | 1.50 | 18.75 / 30.00 | 15.00 | 75.00 | 200,000 |
-| `claude-3-5-haiku` | 其余 `haiku` | 0.08 | 1.00 / 1.60 | 0.80 | 4.00 | 200,000 |
+Gemini 全系无独立缓存写入价；`gemini-2.5-flash` 的模式排除了含 `lite` 的名称，lite 版由上一行匹配。
 
-Claude 原始 `usage.cache_creation.ephemeral_5m_input_tokens` 与 `ephemeral_1h_input_tokens`（兼容旧测试写法 `*_write_tokens`）
-会分别保留并精确计价；只有旧记录缺少该分类时，才对未分类部分按两档简单平均。
+### 3.4 智谱 GLM
 
-### 3.10 回退价（`FALLBACK_PRICE`）
+| id | 缓存命中 | 缓存写入 | 输入 | 输出 | 币种 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `glm-5.4` | 2.00 | 0 | 8.00 | 28.00 | CNY |
+| `glm-5.3-flashx` | 0.57 | 0 | 2.00 | 7.00 | CNY |
+| `glm-5.3-flash` | 0.23 | 0 | 0.80 | 2.80 | CNY |
+| `glm-5.3` | 2.00 | 0 | 8.00 | 28.00 | CNY |
+| `glm-5.1` | 1.30 | 0 | 6.00 | 24.00 | CNY |
+| `glm-5-turbo` | 1.20 | 0 | 5.00 | 22.00 | CNY |
+| `glm-4.7-flashx` | 0.10 | 0 | 0.50 | 3.00 | CNY |
+| `glm-4.7` | 0.60 | 0 | 3.00 | 14.00 | CNY |
+| `glm-4.6` | 0.11 | 0 | 0.60 | 2.20 | USD |
+| `glm-5.2` | 2.00 | 0 | 8.00 | 28.00 | CNY |
+| `glm-5`（含 `z-ai/glm-5`） | 2.00 | 0 | 4.00 | 16.00 | CNY |
+
+`gmodel` → `glm-5`，`gm51model` → `glm-5.2`，`gfmodel` → `glm-5.3-flash`。
+
+### 3.5 Qwen / 阿里（USD）
+
+| id | 缓存命中 | 缓存写入 | 输入 | 输出 |
+| --- | ---: | ---: | ---: | ---: |
+| `qwen4-max` | 0.075 | 1.875 | 1.50 | 4.50 |
+| `qwen3.8-max-preview` | 0.25 | 2.50 | 2.00 | 6.00 |
+| `qwen3.8-flash` | 0.016 | 0.20 | 0.15 | 0.47 |
+| `qwen3.7-max` | 0.50 | 3.125 | 2.50 | 7.50 |
+| `qwen3.7-flash` | 0.006 | 0.0375 | 0.03 | 0.13 |
+| `qwen3.7-plus`（含裸 `qwen3.7`） | 0.04 | 0.50 | 0.40 | 1.60 |
+| `qwen3.6-flash` | 0.04 | 0.50 | 0.25 | 1.50 |
+| `qwen3.6-plus` | 0.05 | 0.625 | 0.50 | 3.00 |
+| `qwen3.5-plus` | 0.02 | 0.25 | 0.40 | 2.40 |
+| `qwen3-max` | 0.30 | 2.50 | 1.60 | 6.40 |
+| `qwen3-coder-plus`（含裸 `qwen3-coder`） | 0.20 | 1.00 | 1.00 | 5.00 |
+
+### 3.6 MiniMax
+
+| id | 缓存命中 | 缓存写入 | 输入 | 输出 | 币种 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `minimax-m4` | 0.05 | — | 0.80 | 3.10 | USD |
+| `minimax-m3.1-flash` | 0.015 | — | 0.15 | 0.60 | USD |
+| `minimax-m3` | 0.42 | — | 2.10 | 8.40 | CNY |
+| `minimax-m2.7-highspeed` | 0.06 | 0.375 | 0.60 | 2.40 | USD |
+| `minimax-m2.7` | 0.06 | 0.375 | 0.30 | 1.20 | USD |
+| `minimax-m2.5` | 0.03 | 0.375 | 0.30 | 1.20 | USD |
+
+`mmodel` → `minimax-m3`。
+
+### 3.7 其他厂商
+
+| id | 缓存命中 | 缓存写入 | 输入 | 输出 | 币种 / 备注 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `hy4`（含 `hy4-preview`） | 0.042 | — | 0.834 | 2.501 | USD，`estimated: true` |
+| `hy3`（含 `hy3-x`） | 0.035 | 0.14 | 0.14 | 0.58 | USD，`estimated: true` |
+| `step-5-preview` | 0.10 | — | 1.00 | 2.70 | USD |
+| `mimo-v2.6-pro` | 0.0036 | — | 0.435 | 0.87 | USD |
+| `mimo-v2.6-flash` | 0.0028 | — | 0.14 | 0.28 | USD |
+
+### 3.8 xAI Grok 与 Cursor Composer（USD）
+
+| id | 缓存命中 | 输入 | 输出 | 长上下文 |
+| --- | ---: | ---: | ---: | --- |
+| `grok-4.7-fast` | 1.00 | 4.00 | 12.00 | >199,999：全部 ×1.5 |
+| `grok-4.7`（含 `-xhigh` 等思考后缀） | 0.50 | 2.00 | 6.00 | >199,999：全部 ×2 |
+| `grok-4.6` | 0.50 | 2.00 | 6.00 | >199,999：全部 ×2 |
+| `grok-4.3` | 0.20 | 1.25 | 2.50 | >199,999：全部 ×2 |
+| `grok-4.20` | 0.20 | 1.25 | 2.50 | >199,999：全部 ×2 |
+| `grok-4.1-fast` | 0.05 | 0.20 | 0.50 | — |
+| `grok-build-0.1` | 0.20 | 1.00 | 2.00 | >199,999：全部 ×2 |
+| `composer-2.5-fast` | 0.50 | 3.00 | 15.00 | — |
+| `composer-2.5` | 0.20 | 0.50 | 2.50 | — |
+
+### 3.9 OpenAI（USD）
+
+| id | 缓存命中 | 缓存写入（30m / 12h） | 输入 | 输出 | 长上下文 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `gpt-6.3-astra` | 0.40 | 10.00 / 20.00 | 8.00 | 40.00 | >272K |
+| `gpt-6.2-astra` | 0.40 | 10.00 / 20.00 | 8.00 | 40.00 | >272K |
+| `gpt-6.2-sol`（含裸 `gpt-6.2`） | 0.10 | 2.50 / 5.00 | 2.00 | 10.00 | >272K |
+| `gpt-6.1-terra` | 0.05 | 1.25 / 2.50 | 1.00 | 5.00 | >272K |
+| `gpt-6.1-sol`（含裸 `gpt-6.1`） | 0.10 | 2.50 / 5.00 | 2.00 | 10.00 | >272K |
+| `gpt-6-astra` | 1.00 | 12.50 / 25.00 | 10.00 | 50.00 | >272K |
+| `gpt-6-sol` | 0.20 | 2.50 / 5.00 | 2.00 | 10.00 | >272K |
+| `gpt-6-luna` | 0.01 | 0.125 / 0.25 | 0.10 | 0.50 | >272K |
+| `gpt-5.6-sol`（含裸 `gpt-5.6`） | 0.40 | 5.00 / 10.00 | 4.00 | 20.00 | >272K |
+| `gpt-5.6-terra` | 0.20 | 2.50 / 5.00 | 2.00 | 12.00 | >272K |
+| `gpt-5.6-luna` | 0.02 | 0.25 / 0.50 | 0.20 | 1.20 | >272K |
+| `gpt-5.5` | 0.50 | — | 5.00 | 30.00 | >272K |
+| `gpt-5.4-mini` | 0.075 | — | 0.75 | 4.50 | — |
+| `gpt-5.4-nano` | 0.02 | — | 0.20 | 1.25 | — |
+| `gpt-5.4` | 0.25 | — | 2.50 | 15.00 | >272K |
+| `gpt-5.3-codex`（含 `gpt-5.2`） | 0.175 | — | 1.75 | 14.00 | — |
+| `gpt-5-mini` | 0.025 | — | 0.25 | 2.00 | — |
+| `gpt-5-nano` | 0.005 | — | 0.05 | 0.40 | — |
+| `gpt-5`（含 `o3` / `o4-mini`） | 0.125 | — | 1.25 | 10.00 | — |
+| `gpt-4.1-mini` | 0.10 | — | 0.40 | 1.60 | — |
+| `gpt-4.1` | 0.50 | — | 2.00 | 8.00 | — |
+| `gpt-4o-mini` | 0.075 | — | 0.15 | 0.60 | — |
+| `gpt-4o` | 1.25 | — | 2.50 | 10.00 | — |
+| `o3` | 0.50 | — | 2.00 | 8.00 | — |
+| `codex-auto-review` | 0.02 | — | 0.20 | 1.20 | `estimated: true` |
+
+Codex rollout 的 `cache_write_input_tokens` 没有 TTL 类型，非零写入按 30m 与 12h 两档平均计价并标记估算。
+`gpt-5` 的模式 `o[34][-_]?mini` 同时覆盖 `o3-mini` 与 `o4-mini`。
+
+### 3.10 Anthropic（USD）
+
+| id | 缓存命中 | 缓存写入（5min / 1h） | 输入 | 输出 | 长上下文 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `claude-fable-5-2`（`fable` / `mythos`） | 0.20 | 10.00 / 16.00 | 8.00 | 40.00 | — |
+| `claude-fable-5-1` | 0.25 | 12.50 / 20.00 | 10.00 | 50.00 | — |
+| `claude-fable-5`（其余 `fable` / `mythos`） | 0.25 | 12.50 / 20.00 | 10.00 | 50.00 | — |
+| `claude-opus-5-5` | 0.20 | 5.00 / 8.00 | 4.00 | 20.00 | — |
+| `claude-opus-5`（含 `opus-4.5`–`4.9`） | 0.50 | 6.25 / 10.00 | 5.00 | 25.00 | — |
+| `claude-sonnet-5-5` | 0.10 | 2.50 / 4.00 | 2.00 | 10.00 | — |
+| `claude-sonnet-5` | 0.20 | 2.50 / 4.00 | 2.00 | 10.00 | — |
+| `claude-haiku-5-5` | 0.01 | 0.125 / 0.20 | 0.10 | 0.50 | >100K：全部 ×5 |
+| `claude-haiku-4-5` | 0.10 | 1.25 / 2.00 | 1.00 | 5.00 | — |
+| `claude-3-haiku` | 0.03 | 0.30 / 0.50 | 0.25 | 1.25 | — |
+| `claude-sonnet`（含 `3.5` / `3.7` / `4` / `4.5` / `4.6`） | 0.30 | 3.75 / 6.00 | 3.00 | 15.00 | — |
+| `claude-opus`（含 `opus-3`） | 1.50 | 18.75 / 30.00 | 15.00 | 75.00 | — |
+| `claude-3-5-haiku`（其余 `haiku`） | 0.08 | 1.00 / 1.60 | 0.80 | 4.00 | — |
+
+特定版本行排在泛家族行之前，首个命中即用。Claude Code 采集器提供 `cacheCreationShort` / `cacheCreationLong`，
+两档写入分别精确计价。
+
+### 3.11 回退价
 
 ```json
-{ "id": "kimi-k2.6", "cacheHit": 1.1, "input": 6.5, "output": 27.0, "currency": "CNY", "estimated": true }
+{ "id": "kimi-k2.6", "cacheHit": 1.1, "input": 6.5, "output": 27, "currency": "CNY", "estimated": true }
 ```
 
-无法识别的模型按 K2.6 标价估算，界面显示「估算」徽标。
+未命中任何价目行的模型按回退价计价，`costEstimated` 为 true。
 
 ## 4. 自定义价格与模型别名（`pricing.json`）
 
-在界面「设置 → 模型定价」（`/settings?section=prices`）编辑，存储于 `~/.tokenpulse/pricing.json`：
+在界面「设置 → 模型定价」（`/settings?section=prices`）编辑，由 `LocalUsage::save_pricing`
+（`crates/dm-server/src/usage_query.rs`）写入 `pricing.json`。文件结构对应 `PriceSettings`：
 
 ```json
-{ "model": "my-proxy-model", "currency": "USD", "input": 2, "output": 10, "cacheHit": 0.2, "cacheWrite": 2.5, "cacheWriteLong": 4.0 }
+{
+  "fxRate": 6.67,
+  "customPrices": [
+    { "model": "my-proxy-model", "currency": "USD", "input": 2, "output": 10, "cacheHit": 0.2, "cacheWrite": 2.5, "cacheWriteLong": 4.0 }
+  ],
+  "modelAliases": { "my-proxy-model": "内部代理模型" }
+}
 ```
 
-- **匹配规则**：model 字段大小写不敏感，**先精确后子串，最长 pattern 优先**
-  （如 `glm-5.3-flash` 会赢过 `glm-5.3`）。
-- **留空的分项沿用官方价**：例如只想改 DeepSeek 的输入价，cacheHit/output 留空
-  即可继续享受其峰谷分时价，而不是错误地继承 Kimi 回退价（有专门测试守护）。
-- 全部价格字段为空的条目保存时被丢弃。
-- 保存后服务端立即失效 `UsageCache`，所有页面与历史区间在查询时按新价目实时重算，无需重扫或清空数据库。
+- **`customPrices`**：`model` 为匹配模式。匹配时把 `modelResolved` 与模式都转为小写，取所有被包含的模式中最长的一条
+  （`best_custom`）。`currency` 为 `USD`、`CNY` 或空字符串（校验允许三者，界面默认 `USD`）；仅 `USD` 价格乘以 `fxRate`，
+  其余按原值使用。只覆盖已填写的分项：`input`、`output`、`cacheHit`、`cacheWrite`、`cacheWriteLong`，未填写的分项
+  沿用价目行费率。命中后 `priceId` 为 `custom:<model>`。
+  若 `input`、`output`、`cacheHit` 三项都填写，则清除由推测匹配或回退价带来的估算标记；价目行自身的 `estimated` 不受影响。
+- **校验**：`fxRate` 须为有限数且在 (0, 1000] 内；`model` 不能为空；各项价格须为不小于 0 的有限数。
+  文件以「先写 `.json.tmp` 再重命名」的方式原子写入。
+- **`modelAliases`**：按原始模型名（区分大小写）精确匹配的显示名覆盖，仅在查询展示时生效，不改变存储的模型名与计价键。
 
 ## 5. 汇率（fxRate）
 
-- 语义：**USD → CNY**，默认 6.67（合法范围 `(0, 100000)`）。
-- 只影响美元厂商的入账与美元显示；界面上改汇率后立即重算。
-- 桌面托盘、Web 界面与 CLI `tokenpulse status` 统一读取 `app-settings.json` 中的 `currency`（`CNY` / `USD`，默认 `CNY`）。
+- 语义为 USD → CNY，默认 6.67（`FALLBACK_FX`）。`fxRate` 非有限数或不大于 0 时回退默认值；保存时上限为 1000。
+- 只影响 `currency` 为 `USD` 的价目行与 USD 自定义价格；CNY 价目行的费用不随汇率变化。
+- 展示币种由 `app-settings.json` 的 `currency`（`CNY` / `USD`，默认 `CNY`）决定，仅用于前端换算显示。
 
-## 6. 维护指南：如何新增/更新一个价格
+## 6. 额度消耗归因中的计价
 
-1. 打开 `crates/dm-core` 中的价目表模块，找到对应厂商表。
-2. 新增行时**注意顺序**：更具体的 id（如 `-highspeed`、版本号更高的）必须排在
-   泛匹配行之前。
-3. 匹配规则同时覆盖裸 id 与带前缀写法，放宽 `_`/`-`/`.` 变体。
-4. 若该模型还没有公开牌价，参考 `kimi-for-coding` 的做法：先映射到最接近的
-   官方行并在注释中写明依据与日期；不要发明价格。
-5. 在对应 Rust 单元测试中补充精确价与 `estimated` 标记断言。
-6. 执行 `cargo test --workspace --locked`，重新编译并重启服务后刷新页面。
+额度页的区间消耗（`crates/dm-server/src/quota/consumption.rs` 的 `QuotaService::local_attribution`）复用同一套计价：
 
-历史依据举例（写在代码注释里）：K3.1 Pro 定价核实于 2026-10-24 Kimi 开放平台
-定价页；`kimi-for-coding` 按计划模型选择器显示（K2.8 Preview）暂按 K2.7 Code
-计价，等官方公布 K2.8 API 价后再迁移。
+- 以 `reader.usage_span` 把查询区间收敛到实际有记录的时间范围，再调用
+  `crates/dm-store/src/quota_usage.rs` 的 `stream_quota_usage`：按过滤条件流式读取用量记录，逐条用当前
+  `PriceSettings` 构造 `Pricer` 计价，不做分页计数。结果按 `(device, tool, modelResolved)` 聚合为 `UsageEntry`
+  （四类 token 与 `costCny`），并按查询缓存代次缓存。
+- `compute_quota_consumption`（`quota/estimator.rs`）对每个账号与窗口，把时间落在区间内且属于该厂商的 `UsageEntry`
+  汇总为 `usageTokens` 与 `usageCostCny`（保留 4 位小数），`attributionStatus` 为 `attributed`；
+  不支持归因的账号（`SampleBucket::Named`）为 `no_attribution`，不输出用量。
+- 厂商归属规则（`belongs_to_provider`）：`openai` 取 Codex 全部记录以及 omp 中模型名含 `gpt`、`codex` 或以 `o` 开头的记录；
+  `kimi` 取 Kimi Code 全部记录以及模型名含 `kimi` 的记录；`antigravity` 取 Antigravity 中 Gemini 系模型记录，
+  以 `bucket:3p-` 开头的窗口则取非 Gemini 系记录。
+
+## 7. 维护指南：如何新增或更新价格
+
+1. 编辑 `crates/dm-core/data/prices.json`：在 `rows` 中新增或修改条目，填写 `id`、`currency`、`input`、`output`、
+   `cacheHit`，按需填写 `cacheWrite`、`cacheWriteLong`、`estimated` 及峰谷、长上下文参数。
+2. `patterns` 为正则数组，按 `rows` 顺序取首个命中；更具体的 id（如 `-highspeed`、带版本号的写法）应排在泛匹配之前。
+3. 需要让路由码有显示名或计价键时，分别在 `displays` 与 `pricingKeys` 中添加条目。
+4. 若模型没有公开牌价，先映射到最接近的官方行并设置 `estimated: true`，不要发明价格。
+5. 目录以 `include_str!` 在编译期嵌入，修改后需重新编译 `dm-core`；已入库记录的 `modelResolved` 不变，
+   同一计价键的记录会按新价目重新计价，无需重扫。

@@ -34,7 +34,7 @@
 
 <br />
 
-<img src="assets/screenshot.png" alt="TokenPulse 总览工作台" width="100%" />
+<img src="assets/screenshot.png" alt="TokenPulse 用量页工作台" width="100%" />
 
 </div>
 
@@ -83,7 +83,7 @@ TokenPulse 从底层原生架构出发，把「本地观测、多机协同、官
 支持按工具、设备、工作区、模型与自定义日期区间多维下钻；同屏呈现 Token/费用双指标用量概况、90 天活跃热力图、本区间官方额度消耗归因、趋势图与联动排行，以及含「请求日志 / 模型 / 工具 / 按天」四联视图、独立「设备」来源列与 CSV 导出的明细表。
 Kimi Code 请求未标明思考等级时，日志会按请求发生时对应 agent 的配置补全等级。增量扫描和重启后仍会沿用该配置。
 
-<img src="assets/screenshot-insights.png" alt="TokenPulse 深度洞察与热力图" width="100%" />
+<img src="assets/screenshot-insights.png" alt="TokenPulse 用量页与 90 天热力图" width="100%" />
 
 ### 2. 多设备官方额度观测
 聚合本机与远程节点的实时官方额度卡片（等高 2/4 单位账号网格 + 历史切换账号留存 + 右侧吸顶「即将重置」竖向时间轨、`4px` 剩余进度条与时间进度线、`.tp-device-chip` 设备微标、按窗口独立新鲜度、按紧迫度排序的「未就绪的额度来源」诊断面板、Codex 重置卡与到期分布悬停详情、零占用二级窗口折叠），并在「用量」页同步提供紧凑线性额度消耗视图；变化趋势曲线默认折叠（点击卡片右上角轻箭头展开），让下方的「额度配置」触手可及。
@@ -254,6 +254,7 @@ tokenpulse usage summary --range 7d         # 离线查询最近 7 天聚合统�
 - [系统架构设计](docs/architecture.md) · [多设备同步与 SSH 远程部署](docs/sync.md)
 - [支持工具与路径对照](docs/tools.md) · [模型定价与实时重算](docs/pricing.md) · [会话阅读与恢复机制](docs/sessions.md)
 - [部署与打包说明](docs/deployment.md) · [版本发布与校验流程](docs/release.md) · [本地开发指南](docs/development.md)
+- [前端设计系统与 UI 工程规范](docs/frontend-design-system.md) · [配色方案](docs/design-colors.md) · [项目工程与设计规范](docs/engineering-spec.md)
 - [配置与环境变量](docs/configuration.md) · [HTTP / SSE API 参考](docs/api.md) · [CLI 命令参考](docs/cli.md)
 - [隐私与安全边界](docs/privacy.md) · [已知边界与限制](docs/limitations.md) · [更新日志](CHANGELOG.md)
 

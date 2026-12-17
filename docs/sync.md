@@ -4,7 +4,7 @@ TokenPulse 提供两条互补、缓存完全隔离的多设备协同通道：
 
 1. **远程设备直连 / 内置 SSH 隧道（RemoteNode，推荐）**：
    - 在「设置 → 多设备与远程」中直接通过 **SSH 一键部署**（免 `sudo`，远端主机无需访问 GitHub）将 TokenPulse 服务端安装并启动到远程 Linux 主机或 WSL2，支持**局域网直连**与**内置 SSH 加密隧道（无需开放防火墙端口）**两种模式；
-   - 连接后，本机自动定时拉取远端只读用量摘要（`/api/remote/summary`），**无需开启任何共享目录或网盘同步**即可将远端设备汇入**总览、洞察、热力图、工作区、额度观测与逐笔请求日志**，同时实时浏览其**官方额度、只读会话全文与 MCP / Skills**；
+   - 连接后，本机自动定时拉取远端只读用量摘要（`/api/remote/summary`），**无需开启任何共享目录或网盘同步**即可将远端设备汇入统一的 `/usage` 用量页与额度视图，同时实时浏览其**官方额度、只读会话与 MCP / Skills**；
    - 本机客户端升级后，自动检测远端服务版本号并提供单台 / 批量 **「一键更新远端服务」**。
 2. **用量摘要目录同步（Sync，可选）**：
    - 适合离线或单向共享存储环境，通过本地共享目录、SSH/SCP 或 WebDAV 交换聚合用量摘要（`<device>.json`）与脱敏扩展清单（`<device>.mcp-skills.json`），**不包含任何提示词、会话正文或明文密钥**。
@@ -31,21 +31,23 @@ TokenPulse 提供两条互补、缓存完全隔离的多设备协同通道：
    - 自动配置并重启 `systemd --user`（`tokenpulse-web.service`）或后台守护进程；
    - 保存本机对端配置（含 `sshTarget` 供后续一键升级）、拉起 SSH 隧道、验证连通并立即拉取首份用量摘要。
 
-### 1.2 自动汇入总览、洞察与请求日志
+### 1.2 自动汇入用量页与请求日志
 
-- 本机 `RemoteNodeService` 在启动后及按配置的拉取间隔（默认 **15 秒**，以及新增/修改设备、手动刷新、点击「测试连接」时）经共享 `OnceLock` HTTP 连接池以受控并发（`buffer_unordered(3)`）拉取所有已启用对端的 `GET /api/remote/summary` 与 `GET /api/remote/health`。
-- **工作区路径自动端到端加密**：`RemoteNode` 在直连/配对时自动复用双方共享的节点配对 Token 作为 `scrypt + AES-256-GCM` 工作区路径密钥（零手动配置），在 `/api/remote/summary` 中将真实工作区路径密文写入 `wsKeys`/`wsEncNames`，本机拉取后自动解密还原路径用于洞察页与请求详情展示。
+- 本机 `RemoteNodeService` 在启动后及按 `sync.remotePollIntervalSec` 配置的拉取间隔（默认 **15 秒**，范围 `5..=3600` 秒；新增/修改设备、手动刷新、点击「测试连接」时立即拉取）经共享 `OnceLock` HTTP 连接池以受控并发（`buffer_unordered(3)`）拉取所有 `enabled` 对端的 `GET /api/remote/summary` 与 `GET /api/remote/health`。
+- **远端摘要不受目录同步隐私分级限制**：构建 `/api/remote/summary` 时远端强制 `shareUsage`、`shareRequestDetails`、`shareQuotas` 为真；`workspaceMode` 为空或 `none` 时按 `auto` 处理。
+- **工作区路径自动端到端加密**：`RemoteNode` 在直连/配对时自动复用双方共享的节点配对 Token 作为 `scrypt(N=16384, r=8, p=1)` + `AES-256-GCM` 的工作区路径密钥（零手动配置），在 `/api/remote/summary` 中以 HMAC 槽位键为索引，将加密后的完整工作区路径写入 `wsKeys`、加密后的目录名写入 `wsEncNames`，本机拉取后自动解密还原路径用于用量页与请求详情展示。
 - 摘要经校验并按确定性内容哈希去重（`Summary::content_hash()` 仅哈希确定性 HMAC 槽位键而不哈希每次随机化的 AES-GCM 密文，避免未变更摘要每 15 秒重复重写磁盘），持久化至 `~/.tokenpulse/remote-cache/remote-peers-v7.json`（与目录同步缓存 `peers-v7.json` 相互隔离、查询时按时间自动合并去重），移除设备时自动清理；远端扩展、默认会话列表与远端额度快照同步持久化至 `~/.tokenpulse/extensions-cache.json`、`remote-sessions-cache.json` 与 `peer-quotas-cache.json`，重启后毫秒级秒开并后台预热刷新。
-- 对端只读端点严格限定为 `GET` 白名单，采用 `X-Dora-Session-Token` 恒定时间 HMAC 校验，本地代理禁用了 HTTP 重定向（`Policy::none()`）并强制体积上限，且始终剥离对端宿主机 `sourcePath`：
-  - `/api/remote/health`（返回 `{ ok, mode, version }`）
-  - `/api/remote/summary`（用量摘要、近 7 天逐笔请求明细、AES-256-GCM 加密工作区路径，以及保留 `planType`、`captureSource`、`identityKind` 与 `bucket:3p-*` 窗口的额度快照/样本）
+- 对端只读端点以 `GET` 为白名单，采用 `X-Dora-Session-Token` 恒定时间 HMAC 校验，本地代理禁用了 HTTP 重定向（`Policy::none()`）并强制体积上限，且始终剥离对端宿主机 `sourcePath`：
+  - `/api/remote/health`
+  - `/api/remote/summary`（用量摘要、逐笔请求明细、加密工作区路径、额度快照、近 35 天按工具/模型聚合的用量分箱 `quotaUsage` 与额度样本 `quotaSamples`；支持 `?refresh=1` 先触发一次采集）
   - `/api/remote/sessions`、`/api/remote/sessions/preview`
   - `/api/remote/extensions`（支持 `?refresh=1` 强制重扫）
   - `/api/remote/quota`、`/api/remote/quota/samples`
+  - `/api/remote/quota/config`：唯一的非 `GET` 例外，允许 `POST` 修改远端的额度凭证设置；其余写请求返回 `405 remote_read_only`
 
 ### 1.3 远端版本检测与一键同步升级
 
-- 每次拉取远端健康接口时，本机会将远端版本号与本机当前版本进行语义比对（旧版 `<= v2.8.8` 自动识别为待更新）。
+- 每次拉取远端健康接口时，本机会将远端版本号与本机当前版本进行语义比对，远端版本低于本机即计入待更新；健康检查已完成但未返回版本号的旧版远端同样计入。
 - 当本机升级到新版本后，「多设备与远程」与设备列表顶部会自动提示待更新设备数量；点击单台设备的 **「更新远端」** 或顶部的 **「一键更新全部远端」**，通过模块级持久化任务队列依次免密推送新版服务端、采用 `.tokenpulse.new.$$` + `mv -f` 原子替换二进制（避免 Linux `Text file busy`）并无缝重启远端服务（支持切换页面不丢进度与单台失败继续队列）。
 
 ---
@@ -78,19 +80,38 @@ TokenPulse 提供两条互补、缓存完全隔离的多设备协同通道：
 - `shareConfigManifest`：是否同步脱敏后的 MCP / Skills 清单（`env`/`headers` 值全部替换为 `***`）。
 - `advertiseSessionNode`：是否在清单中广播本机 RemoteNode 地址（永不含 Token）。
 
-> 选择 **`strict`** 时，后端强制关闭 `shareRequestDetails`、`shareToolPaths`、`shareConfigManifest` 与 `advertiseSessionNode`。
+> 选择 **`strict`** 时，后端强制关闭 `shareRequestDetails`、`shareToolPaths`、`shareQuotas`、`shareConfigManifest` 与 `advertiseSessionNode`，并把非 `none` 的 `workspaceMode` 改为 `hashed`。
+
+### 2.2 交换协议与缓存合并
+
+- **文件命名与归属校验**：每台设备以 `deviceName` 经安全化处理（非字母数字、`_`、`-` 的字符替换为 `_`）后的名称上传 `<device>.json`；若共享目录中已有同名文件但其 `deviceId` 不是本机，同步报 `duplicate_device_name` 并拒绝覆盖。下载时忽略自身 `deviceId` 的文件，单文件上限 32 MiB、目录内文件数上限 128、对端总载荷上限 128 MiB。
+- **后端差异**：`local` 后端在共享目录内持锁文件后交换；`ssh` 后端以 `BatchMode=yes` 非交互调用 SSH/SCP；`webdav` 后端使用 `PROPFIND` 列目录并借助 `ETag` / `If-Match` 条件写入。
+- **检查点**：`~/.tokenpulse/sync.state` 记录最近一次尝试/成功时间与错误，目录同步按 `syncIntervalSec` 周期调度。
+- **摘要结构**（`<device>.json`，`version = 7`）：`device`、`deviceId`、`generatedAt`、按日/模型汇总、逐笔请求 `requests`、工作区日汇总 `wsDaily`、工作区名称 `wsNames`、HMAC 槽位键 `wsKeys`、加密名称 `wsEncNames`、工具元数据 `tools`，以及 `quotas` / `quotaUsage` / `quotaSamples` 三组额度字段。
 
 ---
 
 ## 3. MCP / Skills 脱敏清单同步
 
-启用 `shareConfigManifest` 后，同步会并列写入 `<device>.mcp-skills.json`（失败不阻断用量同步）：
+启用 `shareConfigManifest` 后，同步会并列写入 `<device>.mcp-skills.json`（`kind = doramonitor-mcp-skills`，失败不阻断用量同步），下载的对端清单与解析错误缓存于 `~/.tokenpulse/peer-manifests.json`：
 - MCP 的 `env` 与 `headers` 敏感值统一替换为 `***`，不包含会话正文或 RemoteNode Token；
 - 在「扩展中心」可切换查看对端清单，并勾选确认安全应用到本机（写前自动备份至 `~/.tokenpulse/backups/`，密钥需在本机单独补全）。
 
 ---
 
-## 4. CC Switch 桥接（多设备用量写入 `cc-switch.db`）
+## 4. 跨设备额度合并语义
+
+两条通道传递额度数据的方式不同，合并规则如下：
+
+- **RemoteNode 直连**：额度快照经 `GET /api/remote/quota` 拉取后缓存于 `~/.tokenpulse/peer-quotas-cache.json`（冷启动时一次加载，后台按需刷新）；额度样本经 `GET /api/remote/quota/samples` 拉取并按 `(设备, 查询)` 缓存在内存中。
+- **目录同步**：对端 `<device>.json` 的 `quotaSamples` 与 `quotaUsage` 在计算额度消耗时按设备并入本地样本索引。
+- **合并规则**：同一设备只保留一份摘要。目录同步缓存与 RemoteNode 缓存合并时，以 `device` 或 `deviceId` 判定重复，保留 `generatedAt` 较新者；仅出现在一侧的设备直接并入；仅保留仍处于 `sessionPeers` 中的直连对端。合并结果按缓存代数缓存，内容相同的摘要即使时间戳更新也不推进代数。
+- **隔离原则**：`remote-cache/remote-peers-v7.json` 与 `remote-cache/peers-v7.json` 分别落盘、互不覆盖；移除 RemoteNode 对端时仅清理直连缓存。隐藏设备（`hiddenDevices`）只影响查询过滤，缓存始终保留全部设备。
+- **账号口径**：各设备额度样本按 `(provider, accountKey)` 分别计入，不做跨设备账号合并；用量归因按设备标签区分本机与对端。
+
+---
+
+## 5. CC Switch 桥接（多设备用量写入 `cc-switch.db`）
 
 在「设置 → CC Switch 桥接」（`/settings?section=integrations`）或通过 CLI `tokenpulse ccswitch` 可将多设备用量幂等写入 CC Switch 的 `proxy_request_logs` 表：
 

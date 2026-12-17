@@ -1,17 +1,20 @@
 # 已知限制与注意事项
 
-本文记录 TokenPulse 当前实现的真实边界，帮助用户判断统计数字、额度估算与跨端协同的适用范围。
+本文记录 TokenPulse 当前实现的真实边界，帮助用户判断统计数字、官方额度观测与跨端协同的适用范围。
 
 ## 1. 服务与部署
 
 - **单用户本机工具**：TokenPulse 没有多用户账号或公网登录鉴权体系；主服务仅绑定 `127.0.0.1` 回环地址，请勿通过反向代理直接将无保护端口暴露至公网。
-- **桌面端升级方式（Windows）**：推荐通过软件内自动更新或标准 NSIS `TokenPulse-<ver>-x64-setup.exe` 升级（向导会自动关闭旧实例并在静默更新后重新启动）；仅当手动执行源码直装脚本 `scripts/install-windows.ps1` 时，需先退出托盘中的旧 `TokenPulse.exe`。
+- **桌面端端口不固定**：桌面客户端启动时由系统分配回环端口（`LocalServer::start(0)`），实际地址以 `~/.tokenpulse/server.json` 中的 `url` 为准；仅 `tokenpulse web` 默认使用 `3847`。
+- **单实例与后台服务接管**：桌面端通过 Windows 命名互斥量（非 Windows 为数据目录中的 `tokenpulse-desktop.lock` 文件锁）保证单实例，重复启动时激活既有窗口；启动时若发现后台 `tokenpulse web` 服务正在运行，会先请求其优雅退出再接管账本。
+- **桌面端升级方式（Windows）**：推荐通过软件内自动更新或标准 NSIS `TokenPulse-<ver>-x64-setup.exe` 升级（向导会自动关闭旧实例并在静默更新后重新启动）；仅当手动执行源码直装脚本 `scripts/install-windows.ps1` 时，需先退出托盘中的旧 `TokenPulse.exe`（脚本检测到运行中的进程会直接中止）。
+- **Linux 与 macOS 更新策略**：Linux 上位于 `/usr`、`/opt`、`/bin` 或可执行文件名为 `TokenPulse` 的安装走手动策略，软件内仅下载并校验安装包后给出可复制的安装命令，不自动替换；macOS 不提供自动安装，仅提示前往 Releases 手动下载。
 - **平台安装包覆盖**：GitHub Releases 现已提供 Windows `setup.exe` 与 Linux `.AppImage` / `.rpm` / `.deb`（桌面+无头）/ `.tar.gz`（无头+桌面）；macOS 用户可直接 `cargo build --release` 使用原生二进制，暂未内置 `.dmg` / LaunchAgent 打包脚本。
 
 ## 2. 用量统计与账本
 
 - **全历史本地存储**：TokenPulse 使用原生 SQLite WAL 账本（`~/.tokenpulse/usage.sqlite3`）持久化逐笔请求；但各工具上游自身若清理或覆盖了历史本地文件，则无法回溯已被删除的原始文件。
-- **未映射模型与估算价**：上游新发布模型或未知中转路由码在价目表补充前会保留原名，并以参考回退价估算（界面标注「估算」）；可在「设置 → 模型定价」手动补充自定义价格或模型显示别名，保存后即时回溯全部历史。
+- **未映射模型与估算价**：上游新发布模型或未知中转路由码在价目表补充前会保留原名，并以模型目录内置回退价估算（请求详情标注「包含估算定价」）；可在「设置 → 模型定价」手动补充自定义价格或模型显示别名，保存后即时回溯全部历史。
 - **去重边界**：各工具针对 fork/resume/归档均有专门去重键或值签名；极端情况下同一毫秒且四分项 Token 完全相同的两次真实调用可能被保守去重。
 - **UI 隐藏开关语义**：`hiddenTools` 仅影响界面与查询展示，不会停止后台采集或同步。
 
@@ -28,6 +31,11 @@
 ## 5. 多设备同步与 RemoteNode
 
 - **同步设备名唯一性**：不同安装（含同机 Windows 与 WSL）必须配置不同的 `deviceName`，且**不可复制 `device-id`**，否则同名不同 ID 会触发 `duplicate_device_name` 拒绝覆盖。
-- **同步不含会话正文**：目录同步只交换聚合用量、额度样本与脱敏扩展清单；跨端查看实时会话正文与实时额度需使用 **RemoteNode**（支持 SSH 一键免 `sudo` 部署与内置加密隧道，且同时自动拉取 `/api/remote/summary` 汇入总览、洞察与请求日志，无需重复配置目录同步）。
+- **同步不含会话正文**：目录同步只交换聚合用量、额度样本与脱敏扩展清单；跨端查看实时会话正文与实时额度需使用 **RemoteNode**（支持 SSH 一键免 `sudo` 部署与内置加密隧道，且同时自动拉取 `/api/remote/summary` 汇入用量页与请求日志，无需重复配置目录同步）。
 - **RemoteNode 仅只读**：跨端代理不支持对对端执行删除/修改操作，写操作（如 Kimi 会话删除或 MCP 修改）须在对应设备本机完成。
 - **同步凭据存储**：WebDAV 密码与 RemoteNode 对端令牌保存在本机 `~/.tokenpulse/app-settings.json`，依赖操作系统用户目录文件权限保护；GET 接口绝不以明文返回。
+- **无持久化日志**：服务与桌面端不写日志文件，运行日志仅输出到标准输出 / 标准错误（systemd 用户服务可经 `journalctl` 查看）；仅 Windows 静默更新在 `~/.tokenpulse/updates/last-update.log` 留有安装日志。
+
+## 6. 相关文档
+
+- [部署与运行](./deployment.md)、[隐私与安全](./privacy.md)、[术语表](./terminology.md)。

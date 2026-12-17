@@ -34,7 +34,7 @@
 
 <br />
 
-<img src="assets/screenshot.png" alt="TokenPulse Overview Workbench" width="100%" />
+<img src="assets/screenshot.png" alt="TokenPulse Usage Workbench" width="100%" />
 
 </div>
 
@@ -83,7 +83,7 @@ TokenPulse solves this from the ground up with a native, single-binary Rust arch
 Drill down by tool, device, workspace, model, or custom date range with a Token/Cost summary hero, 90-day activity heatmap, official quota consumption attribution, linked trend + ranking panels, and a 4-tab details table (**Request Logs / Models / Tools / Daily**) with CSV export.
 When a Kimi Code request omits its reasoning effort, the log uses the agent’s setting at the time of the request. The collector retains that setting across incremental scans and restarts.
 
-<img src="assets/screenshot-insights.png" alt="TokenPulse Insights and 90-Day Heatmap" width="100%" />
+<img src="assets/screenshot-insights.png" alt="TokenPulse Usage Page and 90-Day Heatmap" width="100%" />
 
 ### 2. Multi-Device Live Quotas
 Monitor local and remote official quota windows in an equal-height unit-based account grid (with switched historical cards retained inline) paired with a sticky **Upcoming Resets** vertical timeline rail, 4px remaining meters with pace ticks, compact device chips, per-window freshness isolation, urgency-sorted diagnostics, Codex reset credit badges & expiry popovers, collapsible zero-usage secondary buckets, and compact consumption cards in Usage. The trend drawer stays collapsed by default (toggled via the top-right card chevron) so the configuration panel remains immediately visible.
@@ -91,7 +91,7 @@ Monitor local and remote official quota windows in an equal-height unit-based ac
 <img src="assets/screenshot-quota.png" alt="TokenPulse Live Quota" width="100%" />
 
 ### 3. Sudo-Free SSH Provisioning, Built-In Tunnels & One-Click Remote Upgrades
-Connect Linux and WSL machines right from **Settings → Multi-Device & Remote** with automatic architecture detection, managed SSH tunnels, 60-second overview aggregation, and one-click upgrades whenever remote nodes trail the local client version.
+Connect Linux and WSL machines right from **Settings → Multi-Device & Remote** with automatic architecture detection, managed SSH tunnels, 15-second summary polling, and one-click upgrades whenever remote nodes trail the local client version.
 
 <img src="assets/screenshot-sync.png" alt="TokenPulse Multi-Device SSH Tunnel and Remote Upgrade" width="100%" />
 
@@ -239,6 +239,7 @@ tokenpulse usage summary --range 7d         # Query 7-day usage summary offline 
 Comprehensive Chinese documentation covering every subsystem is maintained under [`docs/`](docs/README.md):
 
 - [Documentation Index](docs/README.md) · [Feature Overview](docs/features.md) · [Architecture](docs/architecture.md)
+- [Frontend Design System](docs/frontend-design-system.md) · [Color Scheme](docs/design-colors.md) · [Engineering Spec](docs/engineering-spec.md)
 - [Multi-Device Sync & SSH Remote Deploy](docs/sync.md)
 - [Supported Tools](docs/tools.md) · [Pricing & Live Repricing](docs/pricing.md) · [Sessions](docs/sessions.md)
 - [Deployment & Packaging](docs/deployment.md) · [Release Process](docs/release.md) · [Development Guide](docs/development.md)

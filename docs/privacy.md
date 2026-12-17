@@ -1,6 +1,6 @@
 # 隐私与安全
 
-TokenPulse 的核心原则：**本地优先、只读用量元数据、不上传提示词或正文、不泄露明文密钥**（唯一云端用量取数例外为 Grok Build / Cursor 桌面账号每日汇总接口，见 §3）。本文列出可验证的安全边界与 Rust 代码审计入口。
+TokenPulse 的核心原则：**本地优先、只读用量元数据、不上传提示词或正文、不泄露明文密钥**。本文列出可验证的安全边界与 Rust 代码审计入口。
 
 ## 1. 读什么、绝不读什么
 
@@ -10,6 +10,7 @@ TokenPulse 的核心原则：**本地优先、只读用量元数据、不上传�
 - 请求时间戳与耗时元数据
 - Token 四分项（新增输入 / 模型输出 / 缓存读取 / 缓存创建）及 credits
 - 官方额度窗口快照（Kimi / Codex / Antigravity）
+- 设备名、随机设备 ID 与工作区键（仅用于多设备同步的去重与归属）
 - 会话元数据（标题、工作区路径、创建/更新时间）——仅用于会话列表；正文仅在用户显式点击预览时按需读取并脱敏
 
 ### 绝不入库、绝不上传的数据
@@ -32,15 +33,21 @@ TokenPulse 的核心原则：**本地优先、只读用量元数据、不上传�
 - **仅回环监听**：主服务固定绑定 `127.0.0.1`（默认端口 `3847`），`loopback_only` 中间件拒绝非回环 `Host` 头（防御 DNS 重绑定）。
 - **无 CORS 头 + 写请求 `Origin` 强校验**：浏览器跨站页面无法读取本地 API，也无法伪造跨站 `POST`/`PUT`/`DELETE` 写请求。
 - **RemoteNode 与 SSH 一键部署安全边界**：
-  - 跨端只读端口默认关闭，所有 `/api/remote/*` 端点（含 `/api/remote/summary`）严格限定为 `GET` 并要求 `X-Dora-Session-Token` 经恒定时间 HMAC 校验；
+  - 跨端只读监听默认绑定 `127.0.0.1`，仅当设置中同时启用 `enabled` 与 `allowRemoteRead` 且令牌非空时才启动，端口默认 `3849`；
+  - 所有 `/api/remote/*` 端点（含 `/api/remote/summary`）严格限定为 `GET` 并要求 `X-Dora-Session-Token` 经恒定时间 HMAC 校验；
   - 内置 SSH 隧道模式下远端仅监听 `127.0.0.1`，不向公网或局域网暴露任何端口；
   - SSH 一键部署与自动配置免密密钥使用的临时密码仅在当次经 `SSH_ASKPASS` 传递，**绝不落盘、不写入日志**；远端随机令牌经 `stdin` 管道写入配置，不出现在远端进程命令行中；全程免 `sudo`。
-- **可预期的出站网络请求**：
+- **可预期的出站网络请求**（除第 5 条明确列出的内容外，均不携带本机用量数据）：
   1. **官方额度刷新**：Kimi（`api.kimi.com/coding/v1/usages`）、Codex（`chatgpt.com/backend-api/wham/usage`）与本机 Antigravity RPC；
   2. **模型目录查询**：按需拉取 `models.dev` 价目/模型目录（支持本地缓存与内置离线快照回退）；
-  3. **Grok Build / Cursor 账号每日用量**：桌面端不落盘本地 Token 时，使用本机登录态内存请求 `cursor.com` 每日用量汇总接口（令牌不落盘、不写日志、不出后端）；
-  4. **版本检查与软件内更新（按需触发）**：仅在用户点击「检查更新 / 立即更新」（或开启检查更新偏好）时访问 `https://api.github.com/repos/DoraJasmine/TokenPulse/releases/latest` 与 `https://github.com/DoraJasmine/TokenPulse/releases/download/...`；下载地址严格校验仓库前缀，所有更新包**强制校验 SHA-256 摘要**后才允许执行安装；
-  5. **显式启用的多设备同步 / RemoteNode / SSH 部署**：仅在用户手动配置或触发后发生。
+  3. **版本检查（默认开启）**：更新弹窗默认启用「启动时自动检查更新」，启动时至多每 6 小时访问一次 `https://api.github.com/repos/DoraJasmine/TokenPulse/releases/latest`（限流时回退为 `https://github.com/DoraJasmine/TokenPulse/releases/latest` 重定向），请求仅携带 `TokenPulse/<版本>` User-Agent，不包含任何本机用量或凭据；
+  4. **软件内更新下载（按需触发）**：仅在用户点击「立即下载并更新」时访问 `https://github.com/DoraJasmine/TokenPulse/releases/download/...`；下载地址限定于该仓库前缀，下载大小上限 128 MiB，所有更新包**强制校验 SHA-256 摘要**（GitHub 资产摘要或 `SHA256SUMS.txt`）后才允许执行安装。发布流程不包含签名步骤，也未配置签名公钥，完整性仅由上述摘要保证；
+  5. **显式启用的多设备同步 / RemoteNode / SSH 部署**：仅在用户手动配置或触发后发生。WebDAV 同步会把聚合用量、额度样本与脱敏扩展清单写入用户指定的共享目录；RemoteNode 经内置 SSH 隧道或直连向对端提供只读接口；MCP HTTP 探活只向已配置的 MCP 服务地址发起健康请求。
+  6. **SSH 一键部署**：本机下载或复用缓存的 Linux 安装包并经 SSH 推送到远端 `~/.local/bin`，属于用户显式触发的操作。
+
+## 5. 相关文档
+
+- [部署与运行](./deployment.md)、[已知限制](./limitations.md)、[构建与发布指南](./release.md)。
 
 ## 4. 审计入口速查
 
