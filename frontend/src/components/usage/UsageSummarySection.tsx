@@ -372,6 +372,7 @@ export function UsageSummarySection({
                     </span>
                     <span className="tp-contrib-bar-head" />
                     <span className="tp-contrib-share">占比</span>
+                    <span className="tp-contrib-cache">缓存命中</span>
                     <span className="tp-contrib-tok">Token</span>
                   </div>
                   <ul className="flex flex-col" aria-label="各工具贡献，点击筛选单个工具">
@@ -411,6 +412,7 @@ export function UsageSummarySection({
                     </span>
                     <span className="tp-contrib-bar-head" />
                     <span className="tp-contrib-share">占比</span>
+                    <span className="tp-contrib-cache">缓存命中</span>
                     <span className="tp-contrib-tok">Token</span>
                   </div>
                   <ul className="flex flex-col" aria-label="各模型贡献，点击筛选单个模型">
@@ -559,6 +561,7 @@ function ToolContribRow({
             />
           </span>
           <span className="tp-contrib-share">{fmtPct(share)}</span>
+          <span className="tp-contrib-cache">{fmtPct(cacheHit)}</span>
           <span className="tp-contrib-tok">{fmtTokensCompact(row.totalTokens)}</span>
         </button>
       }
@@ -647,6 +650,7 @@ function ModelContribRow({
             />
           </span>
           <span className="tp-contrib-share">{fmtPct(share)}</span>
+          <span className="tp-contrib-cache">{fmtPct(cacheHit)}</span>
           <span className="tp-contrib-tok">{fmtTokensCompact(row.totalTokens)}</span>
         </button>
       }

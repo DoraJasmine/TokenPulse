@@ -247,6 +247,7 @@ sticky top-14 [.shell-sidebar_&]:top-0
 | --- | --- | --- |
 | `usage` | `.tp-usage-layout` | `UsagePage` 根容器 |
 | `sum` | `.tp-summary-left` | 用量概况左栏 |
+| `contrib` | `.tp-contrib-col` | 用量概况双栏贡献中的单列（各工具 / 各模型） |
 | `quota` | `min-w-0 space-y-4 [container:quota/inline-size]` | 额度页主区（账号区 + 时间线的外层） |
 | `accounts` | `ref={accountsContainerRef}` 的 `div` | 额度页账号网格容器 |
 | `acard` | `.tp-quota-card` | 单张额度账号卡 |
@@ -275,8 +276,10 @@ sticky top-14 [.shell-sidebar_&]:top-0
 | `usage` | `>= 1100px` | `.tp-usage-extra-more` | 隐藏「更多筛选」入口 |
 | `sum` | `max-width: 599px` | `.tp-composition-legend`（供弹窗内 `TokenShareBar` 复用） | 2 列（基础 4 列） |
 | `sum` | `width < 460px` | `.tp-summary-stats` | 2×2（基础 4 列） |
-| `sum` | `width < 380px` | `.tp-contrib-row` | 隐藏比例条，保留「名称 / 占比 / Token」3 列 |
 | `sum` | `>= 680px` | `.tp-contrib-grid`、`.tp-contrib-col-models` | 「各工具贡献」与「各模型贡献」并排 2 列（右列左细线分隔）；更窄时单列上下堆叠 |
+| `contrib` | `< 290px` | `.tp-contrib-row` | 隐藏比例条与缓存命中列，保留「名称 / 占比 / Token」3 列 |
+| `contrib` | `290px <= width < 370px` | `.tp-contrib-row` | 隐藏比例条，保留「名称 / 占比 / 缓存命中 / Token」4 列 |
+| `contrib` | `>= 370px`（基础） | `.tp-contrib-row` | 5 列对齐：`minmax(0,1fr) 48px 40px 50px 58px`（名称 / 紧凑比例条 / 占比 / 缓存命中 / Token） |
 | `sum` | `>= 760px` | `.tp-summary-head` | `auto minmax(0,1fr)`，Hero 与 4 项指标同行底线对齐 |
 | `accounts` | `< 600px`（基础） | `.tp-accounts-grid` | 2 单位（`repeat(2, minmax(0,1fr))`） |
 | `accounts` | `600px <= width < 1180px` | `.tp-accounts-grid` | 4 单位 |
@@ -323,7 +326,7 @@ sticky top-14 [.shell-sidebar_&]:top-0
 1. **页头**：`<h1>用量</h1>` + 口径说明 `HoverCard` + 可选「含汇总补充」提示。
 2. **吸顶筛选栏 `UsageFilterBar`**：`sticky top-14 [.shell-sidebar_&]:top-0 z-20 … bg-background border-b border-border/40`。左侧 4 个快捷预设 `SegmentedTabs`（今天 / 24h / 7 天 / 30 天，`< 760px` 隐藏）+ `RangePicker`（近 14 天 / 全部 / 自定义）；当点击热力图钻取单日时，预设区取消激活并在范围控件旁显示可一键关闭的「单日 MM-DD」胶囊；中间工具、设备（有多设备时）`FilterDropdown`，以及行内工作区 / 模型筛选（`>= 1100px`）或「更多筛选」浮层（`< 1100px`）；右侧清除筛选、立即同步（可选）、复制筛选链接。栏底边有 `.tp-filter-progress` 细进度条。
 3. **用量概况 + 90 天活动**（`UsageSummarySection`，单一 `.tp-well p-4`，内部 `.tp-usage-summary` 网格）：
-   - 左栏 `.tp-summary-left`：标题与范围说明（单日钻取时显示 `单日 YYYY-MM-DD`）→ `.tp-summary-head`（32px Hero 主数值 + 环比胶囊 + 每小时 / 日均值；`sum >= 760px` 时右侧并排 4 等分 `.tp-summary-stats`：估算费用 / 请求 / 缓存命中 / 单次均值，各带 `HoverCard`，`align-items: end` 底线对齐）→ 紧贴下方的双栏贡献区 `.tp-contrib-section`（`sum >= 680px` 时 `.tp-contrib-grid` 左右并排「各工具贡献」与「各模型贡献」，各默认前 5 行，其余折叠；每行呈现图标、名称、比例条、占比与 Token，悬停 `HoverCard` 查看费用 / 请求 / 缓存命中 / 模型 ID 等次级明细；点击行分别单选筛选工具或模型）。
+   - 左栏 `.tp-summary-left`：标题与范围说明（单日钻取时显示 `单日 YYYY-MM-DD`）→ `.tp-summary-head`（32px Hero 主数值 + 环比胶囊 + 每小时 / 日均值；`sum >= 760px` 时右侧并排 4 等分 `.tp-summary-stats`：估算费用 / 请求 / 缓存命中 / 单次均值，各带 `HoverCard`，`align-items: end` 底线对齐）→ 紧贴下方的双栏贡献区 `.tp-contrib-section`（`sum >= 680px` 时 `.tp-contrib-grid` 左右并排「各工具贡献」与「各模型贡献」，各默认前 5 行，其余折叠；每行呈现图标、名称、紧凑 `48px` 比例条、占比、缓存命中与 Token，悬停 `HoverCard` 查看费用 / 请求 / 模型 ID 等次级明细；点击行分别单选筛选工具或模型）。
    - 右栏 `#usage-heatmap`（`max-width: 440px`，`usage >= 760px` 时为 `336px` / `368px` 固定列）：`ActivityHeatmap`（固定近 90 天，周一优先）+ 图例 + 底部 3 项统计（活跃天数 / 当前连续 / 日均）。点击任意日期格子后将 `selectedDay` 注入主查询范围，同步联动概况、额度消耗、24 小时趋势图、明细表与工作区，同时热力图本身保持 90 天视图并高亮当前选中格。
 4. **本区间官方额度消耗**（`QuotaConsumptionSection`）：标题行（活跃 / 无消耗账号数、「显示其余 N 个无消耗账号」、`查看完整额度 →`）+ 消耗卡网格（1 / 2 / 4 列）+ 尾行 `QuotaIdleTile`。
 5. **趋势图**（`UsageTrendAndRanking`，单一 `.tp-well p-4` 全宽呈现）：`TrendAreaChart`（`height={216}`），标题行右侧聚合 `Token / 费用`（`metric`）、`按工具 / 按模型`（`trendDim`）与 `柱状 / 曲线`（`chartType`）三组 `SegmentedTabs`；工具排行已并入「用量概况」台账，趋势区不再并列重复排行栏。
