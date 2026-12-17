@@ -88,6 +88,7 @@ interface UsageScope {
   filter: UsageFilterParams;
   facetKey: string;
   range: RangePreset;
+  selectedDay: string | null;
   customFrom: number | null;
   customTo: number | null;
   liveEnd: boolean;
@@ -372,9 +373,10 @@ function UsageContent({
 
   const mainFilter: UsageFilterParams = useMemo(
     () => ({
-      range,
-      from: range === "custom" ? (customFrom ?? undefined) : undefined,
-      to: range === "custom" && !liveEnd ? (customTo ?? undefined) : undefined,
+      range: selectedDay ? "all" : range,
+      day: selectedDay ?? undefined,
+      from: !selectedDay && range === "custom" ? (customFrom ?? undefined) : undefined,
+      to: !selectedDay && range === "custom" && !liveEnd ? (customTo ?? undefined) : undefined,
       tool: effectiveTool,
       device,
       workspace: wsParam,
@@ -383,6 +385,7 @@ function UsageContent({
       sessionScope: sessionFilter?.sessionScope,
     }),
     [
+      selectedDay,
       range,
       customFrom,
       customTo,
@@ -405,25 +408,34 @@ function UsageContent({
         to: selectedBucket.to,
       };
     }
-    return selectedDay
-      ? { ...mainFilter, range: "all", day: selectedDay, from: undefined, to: undefined }
-      : mainFilter;
-  }, [mainFilter, selectedDay, selectedBucket]);
+    return mainFilter;
+  }, [mainFilter, selectedBucket]);
 
-  const facetKey = JSON.stringify([boundary, range, customFrom, customTo, liveEnd, version]);
+  const facetKey = JSON.stringify([
+    boundary,
+    selectedDay ?? "",
+    range,
+    customFrom,
+    customTo,
+    liveEnd,
+    version,
+  ]);
   const requestedScope = useMemo<UsageScope>(() => ({
     key: JSON.stringify(mainFilter),
     filter: mainFilter,
     facetKey,
     range,
+    selectedDay,
     customFrom,
     customTo,
     liveEnd,
     tools: splitCsvParam(mainFilter.tool),
-    rangeDisplayLabel: range === "custom"
-      ? fmtCustomRangeLabel(customFrom, customTo, liveEnd)
-      : (RANGE_OPTIONS.find((r) => r.value === range)?.label ?? "今天"),
-  }), [mainFilter, facetKey, range, customFrom, customTo, liveEnd]);
+    rangeDisplayLabel: selectedDay
+      ? `单日 ${selectedDay}`
+      : range === "custom"
+        ? fmtCustomRangeLabel(customFrom, customTo, liveEnd)
+        : (RANGE_OPTIONS.find((r) => r.value === range)?.label ?? "今天"),
+  }), [mainFilter, facetKey, range, selectedDay, customFrom, customTo, liveEnd]);
 
   const displayedScope = main?.scope ?? requestedScope;
   const data = main?.data ?? null;
@@ -433,6 +445,7 @@ function UsageContent({
   const rangeSessions = data?.sessions;
   const sessionLabel = rangeSessions?.includesPeers || !multiDevice ? "会话" : "本机会话";
   const hasUnscopedMain = !effectiveTool && !wsParam && !modelParam && !sessionFilter;
+  const hasBucketDrilldown = Boolean(selectedBucket);
   const hasDrilldown = Boolean(selectedDay || selectedBucket);
   const tableKey = JSON.stringify([tableFilter, version]);
   const heatmapKey = JSON.stringify([effectiveTool, device, wsParam, modelParam, version]);
@@ -505,7 +518,10 @@ function UsageContent({
     const seq = requestSeq.current;
     const controller = new AbortController();
     setError(null);
-    const result = fetchUsageQuery({ ...requestedScope.filter, prev: range !== "all" }, controller.signal);
+    const result = fetchUsageQuery(
+      { ...requestedScope.filter, prev: !requestedScope.selectedDay && range !== "all" },
+      controller.signal,
+    );
     if (hasUnscopedMain) {
       facetFlight.current?.controller.abort();
       facetFlight.current = { controller, result };
@@ -552,7 +568,7 @@ function UsageContent({
 
   useEffect(() => {
     setDayError(false);
-    if (!hasDrilldown) {
+    if (!hasBucketDrilldown) {
       setDay(null);
       return;
     }
@@ -563,7 +579,7 @@ function UsageContent({
         if (!controller.signal.aborted) setDayError(true);
       });
     return () => controller.abort();
-  }, [hasDrilldown, tableFilter, tableKey, commitAux]);
+  }, [hasBucketDrilldown, tableFilter, tableKey, commitAux]);
 
   // Fixed 90-day query: independent of range preset changes.
   useEffect(() => {
@@ -589,9 +605,10 @@ function UsageContent({
     if (hasUnscopedMain || usagePageStore.facets?.key === facetKey) return;
     const controller = new AbortController();
     const result = facetFlight.current?.result ?? fetchUsageQuery({
-      range,
-      from: range === "custom" ? (customFrom ?? undefined) : undefined,
-      to: range === "custom" && !liveEnd ? (customTo ?? undefined) : undefined,
+      range: selectedDay ? "all" : range,
+      day: selectedDay ?? undefined,
+      from: !selectedDay && range === "custom" ? (customFrom ?? undefined) : undefined,
+      to: !selectedDay && range === "custom" && !liveEnd ? (customTo ?? undefined) : undefined,
       device,
     }, controller.signal);
     result.then((res) => {
@@ -600,7 +617,7 @@ function UsageContent({
       if (!controller.signal.aborted) setFacetError(true);
     });
     return () => controller.abort();
-  }, [hasUnscopedMain, range, customFrom, customTo, liveEnd, device, facetKey, publishFacets]);
+  }, [hasUnscopedMain, selectedDay, range, customFrom, customTo, liveEnd, device, facetKey, publishFacets]);
 
   const toolOptions = useMemo(() => {
     const byId = new Map(facets.tools.map((r) => [r.tool, r]));
@@ -690,8 +707,8 @@ function UsageContent({
     [workspaceRows],
   );
 
-  const tableData = hasDrilldown ? day?.data ?? data : data;
-  const staleDetails = main?.scope !== requestedScope || (hasDrilldown && day?.key !== tableKey);
+  const tableData = hasBucketDrilldown ? day?.data ?? data : data;
+  const staleDetails = main?.scope !== requestedScope || (hasBucketDrilldown && day?.key !== tableKey);
   const toggleWorkspace = useCallback((wsKey: string) => {
     setWorkspacesSel((selected) =>
       selected.includes(wsKey) ? selected.filter((key) => key !== wsKey) : [...selected, wsKey],
@@ -822,6 +839,11 @@ function UsageContent({
       <UsageFilterBar
         refreshing={loading && refreshing}
         range={range}
+        selectedDay={selectedDay}
+        onClearDay={() => {
+          setSelectedBucket(null);
+          setSelectedDay(null);
+        }}
         customFrom={customFrom}
         customTo={customTo}
         liveEnd={liveEnd}
@@ -904,6 +926,7 @@ function UsageContent({
         settle={main?.settle ?? false}
         heatmapData={heatmapData}
         range={displayedScope.range}
+        displayedDay={displayedScope.selectedDay}
         customFrom={displayedScope.customFrom}
         customTo={displayedScope.customTo}
         liveEnd={displayedScope.liveEnd}
@@ -912,6 +935,11 @@ function UsageContent({
         onToggleTool={(toolId) => {
           const active = toolsSel.length === 1 && toolsSel[0] === toolId;
           setToolsSel(active ? [] : [toolId]);
+        }}
+        modelsSel={modelsSel}
+        onToggleModel={(modelId) => {
+          const active = modelsSel.length === 1 && modelsSel[0] === modelId;
+          setModelsSel(active ? [] : [modelId]);
         }}
         totalSessions={totalSessions}
         sessionByTool={rangeSessions?.byTool}

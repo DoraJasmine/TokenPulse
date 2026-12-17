@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import type { Currency, RangePreset, ToolRow, UsageQueryResponse } from "../../types";
+import type { Currency, ModelRow, RangePreset, ToolRow, UsageQueryResponse } from "../../types";
 import {
   computeCacheHitRate,
   fmtInt,
@@ -11,21 +11,26 @@ import {
   toolColor,
 } from "../../lib/format";
 import { resolveHeatHighlight } from "../../lib/heatmapStats";
+import { resolveModelFamily } from "../../lib/modelIdentity";
 import { computeCardPaceMetrics, computeComparison } from "../../lib/visualStats";
 import { ActivityHeatmap } from "../ActivityHeatmap";
 import { HoverCard } from "../HoverCard";
+import { ModelMark } from "../ModelMark";
 import { ProviderMark } from "../ProviderMark";
 
 interface UsageSummarySectionProps {
   data: UsageQueryResponse | null;
   heatmapData: UsageQueryResponse | null;
   range: RangePreset;
+  displayedDay?: string | null;
   customFrom: number | null;
   customTo: number | null;
   liveEnd: boolean;
   rangeDisplayLabel: string;
   toolsSel: string[];
   onToggleTool: (toolId: string) => void;
+  modelsSel: string[];
+  onToggleModel: (modelId: string) => void;
   totalSessions: number;
   sessionByTool?: Record<string, number>;
   sessionLabel: string;
@@ -39,8 +44,8 @@ interface UsageSummarySectionProps {
   onSelectDay: (date: string | null) => void;
 }
 
-/** Tool rows shown before the ledger folds the long tail behind a toggle. */
-const TOOL_ROWS_VISIBLE = 5;
+/** Rows shown per contribution column before folding the long tail behind a toggle. */
+const CONTRIB_ROWS_VISIBLE = 5;
 const HEATMAP_DAYS = 90;
 
 function DetailList({ children }: { children: ReactNode }) {
@@ -84,12 +89,15 @@ export function UsageSummarySection({
   data,
   heatmapData,
   range,
+  displayedDay,
   customFrom,
   customTo,
   liveEnd,
   rangeDisplayLabel,
   toolsSel,
   onToggleTool,
+  modelsSel,
+  onToggleModel,
   totalSessions,
   sessionByTool,
   sessionLabel,
@@ -103,6 +111,7 @@ export function UsageSummarySection({
   onSelectDay,
 }: UsageSummarySectionProps) {
   const [showAllTools, setShowAllTools] = useState(false);
+  const [showAllModels, setShowAllModels] = useState(false);
   const totals = data?.totals;
   const totalTokens = totals?.totalTokens ?? 0;
   const costCny = totals?.costCny ?? 0;
@@ -110,21 +119,23 @@ export function UsageSummarySection({
   const requests = totals?.requests ?? 0;
   const cacheRate = totals ? computeCacheHitRate(totals) : 0;
 
+  const effectiveRange: RangePreset = displayedDay ? "today" : range;
+
   const pace = useMemo(
     () =>
       data
         ? computeCardPaceMetrics({
-            range,
+            range: effectiveRange,
             totals: data.totals,
             daily: data.daily,
             trend: data.trend,
           })
         : null,
-    [data, range],
+    [data, effectiveRange],
   );
 
   const comparison = useMemo(() => {
-    if (!totals || !data?.previousTotals) return null;
+    if (displayedDay || !totals || !data?.previousTotals) return null;
     return computeComparison({
       current: totals.totalTokens,
       previous: data.previousTotals.totalTokens,
@@ -132,7 +143,7 @@ export function UsageSummarySection({
       compareMode: data.compareMode,
       compareUntil: data.compareUntil,
     });
-  }, [totals, data?.previousTotals, data?.compareMode, data?.compareUntil, range]);
+  }, [displayedDay, totals, data?.previousTotals, data?.compareMode, data?.compareUntil, range]);
 
   const rankedTools = useMemo(
     () =>
@@ -140,6 +151,14 @@ export function UsageSummarySection({
         .filter((r) => r.totalTokens > 0 || r.costCny > 0 || r.credits > 0)
         .sort((a, b) => b.totalTokens - a.totalTokens),
     [data?.tools],
+  );
+
+  const rankedModels = useMemo(
+    () =>
+      [...(data?.models ?? [])]
+        .filter((r) => r.totalTokens > 0 || r.costCny > 0 || r.credits > 0)
+        .sort((a, b) => b.totalTokens - a.totalTokens),
+    [data?.models],
   );
 
   // Heatmap warm cells follow the page scope: a drilled day wins, otherwise the active range.
@@ -153,11 +172,19 @@ export function UsageSummarySection({
   );
 
   const showRangeCaption =
-    range === "7d" || range === "14d" || range === "30d" || range === "all" || range === "custom";
+    Boolean(displayedDay) ||
+    range === "7d" ||
+    range === "14d" ||
+    range === "30d" ||
+    range === "all" ||
+    range === "custom";
 
-  const hiddenToolCount = Math.max(0, rankedTools.length - TOOL_ROWS_VISIBLE);
-  const visibleTools = showAllTools ? rankedTools : rankedTools.slice(0, TOOL_ROWS_VISIBLE);
+  const hiddenToolCount = Math.max(0, rankedTools.length - CONTRIB_ROWS_VISIBLE);
+  const visibleTools = showAllTools ? rankedTools : rankedTools.slice(0, CONTRIB_ROWS_VISIBLE);
+  const hiddenModelCount = Math.max(0, rankedModels.length - CONTRIB_ROWS_VISIBLE);
+  const visibleModels = showAllModels ? rankedModels : rankedModels.slice(0, CONTRIB_ROWS_VISIBLE);
   const hasPace = Boolean(pace && pace.activeCount > 0);
+  const hasContributions = rankedTools.length > 0 || rankedModels.length > 0;
 
   return (
     <section className="tp-well p-4" aria-label="用量概况与 90 天活动">
@@ -334,51 +361,90 @@ export function UsageSummarySection({
             </dl>
           </div>
 
-          {rankedTools.length > 0 ? (
-            <div className="tp-tool-ledger">
-              <div className="tp-tool-row tp-tool-row-head" aria-hidden="true">
-                <span className="tp-tool-name">
-                  <span className="t-label">各工具贡献</span>
-                  <span className="t-micro ml-1.5 font-normal">点击筛选</span>
-                </span>
-                <span className="tp-tool-c" data-col="share">占比</span>
-                <span className="tp-tool-c" data-col="cost">费用</span>
-                <span className="tp-tool-c" data-col="req">请求</span>
-                <span className="tp-tool-c" data-col="cache">缓存命中</span>
-                <span className="tp-tool-tok">Token</span>
+          {hasContributions ? (
+            <div className="tp-contrib-section">
+              <div className="tp-contrib-grid">
+                <div className="tp-contrib-col">
+                  <div className="tp-contrib-row tp-contrib-row-head" aria-hidden="true">
+                    <span className="tp-contrib-name">
+                      <span className="t-label">各工具贡献</span>
+                      <span className="t-micro font-normal">点击筛选</span>
+                    </span>
+                    <span className="tp-contrib-bar-head" />
+                    <span className="tp-contrib-share">占比</span>
+                    <span className="tp-contrib-tok">Token</span>
+                  </div>
+                  <ul className="flex flex-col" aria-label="各工具贡献，点击筛选单个工具">
+                    {visibleTools.map((row) => (
+                      <li key={row.tool}>
+                        <ToolContribRow
+                          animate={animate}
+                          row={row}
+                          share={totalTokens > 0 ? row.totalTokens / totalTokens : 0}
+                          active={toolsSel.length === 1 && toolsSel[0] === row.tool}
+                          sessions={sessionByTool?.[row.tool] ?? 0}
+                          sessionLabel={sessionLabel}
+                          currency={currency}
+                          fxRate={fxRate}
+                          onToggle={onToggleTool}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                  {hiddenToolCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllTools((v) => !v)}
+                      aria-expanded={showAllTools}
+                      className="num mt-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-accent-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                    >
+                      {showAllTools ? "收起" : `显示其余 ${hiddenToolCount} 个工具`}
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className="tp-contrib-col tp-contrib-col-models">
+                  <div className="tp-contrib-row tp-contrib-row-head" aria-hidden="true">
+                    <span className="tp-contrib-name">
+                      <span className="t-label">各模型贡献</span>
+                      <span className="t-micro font-normal">点击筛选</span>
+                    </span>
+                    <span className="tp-contrib-bar-head" />
+                    <span className="tp-contrib-share">占比</span>
+                    <span className="tp-contrib-tok">Token</span>
+                  </div>
+                  <ul className="flex flex-col" aria-label="各模型贡献，点击筛选单个模型">
+                    {visibleModels.map((row) => (
+                      <li key={row.model}>
+                        <ModelContribRow
+                          animate={animate}
+                          row={row}
+                          share={totalTokens > 0 ? row.totalTokens / totalTokens : 0}
+                          active={modelsSel.length === 1 && modelsSel[0] === row.model}
+                          currency={currency}
+                          fxRate={fxRate}
+                          onToggle={onToggleModel}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                  {hiddenModelCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllModels((v) => !v)}
+                      aria-expanded={showAllModels}
+                      className="num mt-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-accent-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                    >
+                      {showAllModels ? "收起" : `显示其余 ${hiddenModelCount} 个模型`}
+                    </button>
+                  ) : null}
+                </div>
               </div>
-              <ul className="flex flex-col" aria-label="各工具贡献，点击筛选单个工具">
-                {visibleTools.map((row) => (
-                  <li key={row.tool}>
-                    <ToolLedgerRow
-                      animate={animate}
-                      row={row}
-                      share={totalTokens > 0 ? row.totalTokens / totalTokens : 0}
-                      active={toolsSel.length === 1 && toolsSel[0] === row.tool}
-                      sessions={sessionByTool?.[row.tool] ?? 0}
-                      sessionLabel={sessionLabel}
-                      currency={currency}
-                      fxRate={fxRate}
-                      onToggle={onToggleTool}
-                    />
-                  </li>
-                ))}
-              </ul>
-              {hiddenToolCount > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setShowAllTools((v) => !v)}
-                  aria-expanded={showAllTools}
-                  className="num mt-1 rounded-md px-2 py-1 text-[11px] font-medium text-accent-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-                >
-                  {showAllTools ? "收起" : `显示其余 ${hiddenToolCount} 个工具`}
-                </button>
-              ) : null}
             </div>
           ) : !loading ? (
-            <div className="tp-tool-ledger">
+            <div className="tp-contrib-section">
               <p className="py-3 text-center text-xs text-muted-foreground">
-                所选范围内暂无工具用量记录
+                所选范围内暂无用量记录
               </p>
             </div>
           ) : null}
@@ -414,7 +480,7 @@ function TokenPart({ label, value, total }: { label: string; value: number; tota
   );
 }
 
-function ToolLedgerRow({
+function ToolContribRow({
   animate,
   row,
   share,
@@ -435,43 +501,155 @@ function ToolLedgerRow({
   fxRate: number;
   onToggle: (toolId: string) => void;
 }) {
+  const color = toolColor(row.tool) ?? "hsl(var(--primary))";
+  const cacheHit = computeCacheHitRate(row);
   const cost = fmtMoney(row.costCny, currency, fxRate);
-  const cache = fmtPct(computeCacheHitRate(row));
-  const caption = `${fmtPct(share)} · ${cost} · ${fmtInt(row.requests)} 请求 · 缓存 ${cache}`;
+  const fraction = share > 0 ? Math.max(0.02, Math.min(1, share)) : 0;
+
   return (
-    <button
-      type="button"
-      aria-pressed={active}
-      data-active={active || undefined}
-      onClick={() => onToggle(row.tool)}
-      title={active ? "再次点击取消筛选" : `仅看 ${row.label}`}
-      className="tp-tool-row tp-tool-row-btn num"
-    >
-      <span className="tp-tool-name">
-        <ProviderMark tool={row.tool} label={row.label} size={15} />
-        <span className="truncate text-[12.5px] font-medium text-foreground">{row.label}</span>
-        {sessions > 0 ? (
-          <span className="whitespace-nowrap text-[11px] text-muted-foreground">
-            {fmtInt(sessions)} {sessionLabel}
+    <HoverCard
+      className="block"
+      content={
+        <div className="space-y-1.5 text-[11px]">
+          <div className="flex items-center gap-1.5 font-semibold text-foreground">
+            <ProviderMark tool={row.tool} label={row.label} size={14} />
+            <span>{row.label}</span>
+          </div>
+          <DetailList>
+            <dt className="text-muted-foreground">Token 占比</dt>
+            <dd className="text-right font-medium text-foreground">
+              {fmtInt(row.totalTokens)}（{fmtPct(share)}）
+            </dd>
+            <dt className="text-muted-foreground">估算费用</dt>
+            <dd className="text-right text-foreground">{cost}</dd>
+            <dt className="text-muted-foreground">请求 / {sessionLabel}</dt>
+            <dd className="text-right text-foreground">
+              {fmtInt(row.requests)} 次{sessions > 0 ? ` · ${fmtInt(sessions)} ${sessionLabel}` : ""}
+            </dd>
+            <dt className="text-muted-foreground">缓存命中</dt>
+            <dd className="text-right text-foreground">{fmtPct(cacheHit)}</dd>
+          </DetailList>
+        </div>
+      }
+      trigger={
+        <button
+          type="button"
+          onClick={() => onToggle(row.tool)}
+          aria-pressed={active}
+          data-active={active || undefined}
+          className="tp-contrib-row tp-contrib-row-btn num"
+        >
+          <span className="tp-contrib-name">
+            <ProviderMark tool={row.tool} label={row.label} size={14} />
+            <span className="truncate text-[12.5px] font-medium text-foreground">{row.label}</span>
+            {sessions > 0 ? (
+              <span className="t-micro shrink-0 font-normal">
+                {fmtInt(sessions)}
+              </span>
+            ) : null}
           </span>
-        ) : null}
-      </span>
-      <span className="tp-tool-bar tp-well-sub" aria-hidden="true">
-        <span
-          className="tp-bar-scale block h-full rounded-full"
-          style={{
-            transform: `scaleX(${share})`,
-            transition: animate ? undefined : "none",
-            backgroundColor: toolColor(row.tool),
-          }}
-        />
-      </span>
-      <span className="tp-tool-c" data-col="share">{fmtPct(share)}</span>
-      <span className="tp-tool-c" data-col="cost">{cost}</span>
-      <span className="tp-tool-c" data-col="req">{fmtInt(row.requests)}</span>
-      <span className="tp-tool-c" data-col="cache">{cache}</span>
-      <span className="tp-tool-tok">{fmtTokensCompact(row.totalTokens)}</span>
-      <span className="tp-tool-cap t-micro truncate">{caption}</span>
-    </button>
+          <span className="tp-contrib-bar tp-well-sub" aria-hidden="true">
+            <span
+              className="tp-bar-scale block h-full rounded-full"
+              style={{
+                transform: `scaleX(${fraction})`,
+                backgroundColor: color,
+                transition: animate ? undefined : "none",
+              }}
+            />
+          </span>
+          <span className="tp-contrib-share">{fmtPct(share)}</span>
+          <span className="tp-contrib-tok">{fmtTokensCompact(row.totalTokens)}</span>
+        </button>
+      }
+    />
+  );
+}
+
+function ModelContribRow({
+  animate,
+  row,
+  share,
+  active,
+  currency,
+  fxRate,
+  onToggle,
+}: {
+  row: ModelRow;
+  animate: boolean;
+  share: number;
+  active: boolean;
+  currency: Currency;
+  fxRate: number;
+  onToggle: (modelId: string) => void;
+}) {
+  const display = row.modelDisplay || row.model;
+  const family = resolveModelFamily(row.model, row.modelDisplay);
+  const cacheHit = computeCacheHitRate(row);
+  const cost = fmtMoney(row.costCny, currency, fxRate);
+  const fraction = share > 0 ? Math.max(0.02, Math.min(1, share)) : 0;
+
+  return (
+    <HoverCard
+      className="block"
+      content={
+        <div className="space-y-1.5 text-[11px]">
+          <div className="flex items-center gap-1.5 font-semibold text-foreground">
+            <ModelMark model={row.model} label={display} size={14} />
+            <span className="truncate">{display}</span>
+          </div>
+          <DetailList>
+            {row.model !== display ? (
+              <>
+                <dt className="text-muted-foreground">模型 ID</dt>
+                <dd className="break-all text-right font-mono text-foreground">{row.model}</dd>
+              </>
+            ) : null}
+            <dt className="text-muted-foreground">Token 占比</dt>
+            <dd className="text-right font-medium text-foreground">
+              {fmtInt(row.totalTokens)}（{fmtPct(share)}）
+            </dd>
+            <dt className="text-muted-foreground">估算费用</dt>
+            <dd className="text-right text-foreground">{cost}</dd>
+            <dt className="text-muted-foreground">请求 / 缓存</dt>
+            <dd className="text-right text-foreground">
+              {fmtInt(row.requests)} 次 · {fmtPct(cacheHit)}
+            </dd>
+            {row.tools && row.tools.length > 0 ? (
+              <>
+                <dt className="text-muted-foreground">所属工具</dt>
+                <dd className="text-right text-foreground">{row.tools.join(" / ")}</dd>
+              </>
+            ) : null}
+          </DetailList>
+        </div>
+      }
+      trigger={
+        <button
+          type="button"
+          onClick={() => onToggle(row.model)}
+          aria-pressed={active}
+          data-active={active || undefined}
+          className="tp-contrib-row tp-contrib-row-btn num"
+        >
+          <span className="tp-contrib-name">
+            <ModelMark model={row.model} label={display} size={14} />
+            <span className="truncate text-[12.5px] font-medium text-foreground">{display}</span>
+          </span>
+          <span className="tp-contrib-bar tp-well-sub" aria-hidden="true">
+            <span
+              className="tp-bar-scale block h-full rounded-full"
+              style={{
+                transform: `scaleX(${fraction})`,
+                backgroundColor: family.colorVar,
+                transition: animate ? undefined : "none",
+              }}
+            />
+          </span>
+          <span className="tp-contrib-share">{fmtPct(share)}</span>
+          <span className="tp-contrib-tok">{fmtTokensCompact(row.totalTokens)}</span>
+        </button>
+      }
+    />
   );
 }

@@ -24,6 +24,8 @@ const QUICK_RANGE_OPTIONS: readonly { value: Exclude<RangePreset, "custom">; lab
 
 interface UsageFilterBarProps {
   range: RangePreset;
+  selectedDay?: string | null;
+  onClearDay?: () => void;
   customFrom: number | null;
   customTo: number | null;
   liveEnd: boolean;
@@ -51,6 +53,8 @@ interface UsageFilterBarProps {
 
 export function UsageFilterBar({
   range,
+  selectedDay,
+  onClearDay,
   customFrom,
   customTo,
   liveEnd,
@@ -79,7 +83,7 @@ export function UsageFilterBar({
   const moreMenu = useDropdownMenu(moreOpen, setMoreOpen, "dialog");
   const extraCount = workspacesSel.length + modelsSel.length;
   const activeQuickPreset =
-    range !== "custom" && QUICK_RANGE_PRESETS.includes(range) ? range : null;
+    !selectedDay && range !== "custom" && QUICK_RANGE_PRESETS.includes(range) ? range : null;
 
   return (
     <div className="sticky top-14 [.shell-sidebar_&]:top-0 z-20 -mx-1 flex flex-wrap items-center gap-2 border-b border-border/40 bg-background px-1 py-2 [&_[role=dialog]]:motion-safe:animate-[pop-in_140ms_cubic-bezier(0.2,0,0,1)_both]">
@@ -102,6 +106,17 @@ export function UsageFilterBar({
           onSelectPreset={onSelectPreset}
           onApplyCustom={onApplyCustom}
         />
+        {selectedDay && onClearDay ? (
+          <Button
+            active
+            size="sm"
+            onClick={onClearDay}
+            title={`当前筛选单日 ${selectedDay}，点击返回原区间`}
+          >
+            <span className="num">单日 {selectedDay.slice(5)}</span>
+            <IconClose size={11} />
+          </Button>
+        ) : null}
       </div>
 
       <FilterDropdown

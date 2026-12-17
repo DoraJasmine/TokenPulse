@@ -62,132 +62,130 @@
   border-left: 1px solid hsl(var(--border) / 0.5);
 }
 
-/* 工具贡献台账：透明行 + 细分隔线，宽时为对齐列，窄时折叠为两行摘要。 */
-.tp-tool-ledger {
-  margin-top: auto;
+/* 双栏贡献榜（各工具 + 各模型）：紧贴 KPI 区块，宽时并排双列，窄时单列堆叠。 */
+.tp-contrib-section {
+  margin-top: 14px;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid hsl(var(--border) / 0.5);
+}
+
+.tp-contrib-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 14px;
   min-width: 0;
 }
 
-.tp-tool-ledger::before {
-  content: "";
-  display: block;
-  height: 1px;
-  margin: 16px 0 8px;
-  background: hsl(var(--border) / 0.5);
+.tp-contrib-col {
+  min-width: 0;
 }
 
-.tp-tool-row {
+.tp-contrib-col-models {
+  padding-top: 12px;
+  border-top: 1px solid hsl(var(--border) / 0.45);
+}
+
+.tp-contrib-row {
   display: grid;
   align-items: center;
-  column-gap: 16px;
-  row-gap: 6px;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    "name tok"
-    "bar bar"
-    "cap cap";
-  width: calc(100% + 16px);
-  margin: 0 -8px;
-  padding: 6px 8px;
+  column-gap: 10px;
+  grid-template-columns: minmax(0, 1.4fr) minmax(40px, 0.85fr) 40px 58px;
+  width: calc(100% + 12px);
+  margin: 0 -6px;
+  padding: 5px 6px;
   border-radius: var(--control-radius);
   text-align: left;
 }
 
-.tp-tool-row-head {
-  grid-template-areas: "name tok";
+.tp-contrib-row-head {
   padding-top: 0;
-  padding-bottom: 2px;
+  padding-bottom: 3px;
   font-size: 11px;
   color: hsl(var(--muted-foreground));
 }
 
-.tp-tool-row-btn {
+.tp-contrib-row-btn {
   cursor: pointer;
   touch-action: manipulation;
   transition: background-color 140ms ease, box-shadow 140ms ease;
 }
 
-.tp-tool-row-btn:hover {
+.tp-contrib-row-btn:hover {
   background-color: hsl(var(--foreground) / 0.045);
 }
 
-.tp-tool-row-btn:active {
+.tp-contrib-row-btn:active {
   background-color: hsl(var(--foreground) / 0.07);
 }
 
-.tp-tool-row-btn[data-active="true"] {
+.tp-contrib-row-btn[data-active="true"] {
   background-color: hsl(var(--accent));
   box-shadow: inset 0 0 0 1px hsl(var(--primary) / 0.35);
 }
 
-.tp-tool-row-btn:focus-visible {
+.tp-contrib-row-btn:focus-visible {
   outline: 2px solid hsl(var(--ring));
   outline-offset: -2px;
 }
 
-.tp-tool-name {
-  grid-area: name;
+.tp-contrib-name {
   display: flex;
   min-width: 0;
   align-items: center;
   gap: 6px;
 }
 
-.tp-tool-bar {
-  grid-area: bar;
+.tp-contrib-bar {
   display: block;
   height: 4px;
   overflow: hidden;
   border-radius: 999px;
 }
 
-.tp-tool-tok {
-  grid-area: tok;
+.tp-contrib-share {
   white-space: nowrap;
   text-align: right;
-  font-size: 12.5px;
+  font-size: 11.5px;
+  color: hsl(var(--muted-foreground));
+}
+
+.tp-contrib-tok {
+  white-space: nowrap;
+  text-align: right;
+  font-size: 12px;
   font-weight: 600;
   color: hsl(var(--foreground));
 }
 
-.tp-tool-c {
-  display: none;
-  white-space: nowrap;
-  text-align: right;
-  font-size: 12px;
-  color: hsl(var(--foreground) / 0.8);
-}
-
-.tp-tool-cap {
-  grid-area: cap;
-  min-width: 0;
-}
-
-.tp-tool-row-head :is(.tp-tool-c, .tp-tool-tok) {
+.tp-contrib-row-head :is(.tp-contrib-share, .tp-contrib-tok) {
   font-size: 11px;
   font-weight: 400;
   color: hsl(var(--muted-foreground));
 }
 
-@container sum (min-width: 640px) {
-  .tp-tool-row,
-  .tp-tool-row-head {
-    grid-template-columns:
-      minmax(150px, 1.25fr) minmax(64px, 1.6fr) 48px minmax(64px, 84px) 52px 60px 68px;
-    grid-template-areas: "name bar share cost req cache tok";
+@container sum (min-width: 680px) {
+  .tp-contrib-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 20px;
     row-gap: 0;
   }
 
-  .tp-tool-c {
-    display: block;
+  .tp-contrib-col-models {
+    padding-top: 0;
+    padding-left: 20px;
+    border-top: 0;
+    border-left: 1px solid hsl(var(--border) / 0.45);
+  }
+}
+
+@container sum (width < 380px) {
+  .tp-contrib-row {
+    grid-template-columns: minmax(0, 1fr) 40px 58px;
   }
 
-  .tp-tool-c[data-col="share"] { grid-area: share; }
-  .tp-tool-c[data-col="cost"] { grid-area: cost; }
-  .tp-tool-c[data-col="req"] { grid-area: req; }
-  .tp-tool-c[data-col="cache"] { grid-area: cache; }
-
-  .tp-tool-cap {
+  .tp-contrib-bar,
+  .tp-contrib-bar-head {
     display: none;
   }
 }
