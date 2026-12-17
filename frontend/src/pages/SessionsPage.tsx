@@ -920,7 +920,7 @@ export function SessionsPage({
                       </span>
                     ) : row.totalTokens > 0 ? (
                       <span className="rounded bg-secondary/80 px-1.5 py-0.5 text-[11px] text-foreground/85">
-                        {fmtTokensCompact(row.totalTokens)} tok
+                        {fmtTokensCompact(row.totalTokens)} Token
                       </span>
                     ) : null}
                     <span className="text-[11px] text-muted-foreground">
@@ -1207,7 +1207,7 @@ export function SessionsPage({
                           <div className="num flex flex-wrap items-center gap-2.5">
                             {group.totalTokens > 0 ? (
                               <span className="rounded bg-secondary px-1.5 py-0.5 text-[11px] text-foreground/85">
-                                {fmtTokensCompact(group.totalTokens)} tok
+                                {fmtTokensCompact(group.totalTokens)} Token
                               </span>
                             ) : null}
                             <span className="text-xs text-muted-foreground">
