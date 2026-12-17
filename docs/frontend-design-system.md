@@ -275,7 +275,8 @@ sticky top-14 [.shell-sidebar_&]:top-0
 | `usage` | `>= 1100px` | `.tp-usage-extra-more` | 隐藏「更多筛选」入口 |
 | `sum` | `max-width: 599px` | `.tp-composition-legend`（供弹窗内 `TokenShareBar` 复用） | 2 列（基础 4 列） |
 | `sum` | `width < 460px` | `.tp-summary-stats` | 2×2（基础 4 列） |
-| `sum` | `>= 640px` | `.tp-tool-row`、`.tp-tool-row-head` | 7 列对齐台账：`minmax(150px,1.25fr) minmax(64px,1.6fr) 48px minmax(64px,84px) 52px 60px 68px`，区域 `name bar share cost req cache tok`；更窄时折叠为两行摘要 |
+| `sum` | `width < 380px` | `.tp-contrib-row` | 隐藏比例条，保留「名称 / 占比 / Token」3 列 |
+| `sum` | `>= 680px` | `.tp-contrib-grid`、`.tp-contrib-col-models` | 「各工具贡献」与「各模型贡献」并排 2 列（右列左细线分隔）；更窄时单列上下堆叠 |
 | `sum` | `>= 760px` | `.tp-summary-head` | `auto minmax(0,1fr)`，Hero 与 4 项指标同行底线对齐 |
 | `accounts` | `< 600px`（基础） | `.tp-accounts-grid` | 2 单位（`repeat(2, minmax(0,1fr))`） |
 | `accounts` | `600px <= width < 1180px` | `.tp-accounts-grid` | 4 单位 |
@@ -320,10 +321,10 @@ sticky top-14 [.shell-sidebar_&]:top-0
 自上而下（`UsagePage.tsx`，根容器 `.tp-usage-layout space-y-4`）：
 
 1. **页头**：`<h1>用量</h1>` + 口径说明 `HoverCard` + 可选「含汇总补充」提示。
-2. **吸顶筛选栏 `UsageFilterBar`**：`sticky top-14 [.shell-sidebar_&]:top-0 z-20 … bg-background border-b border-border/40`。左侧 4 个快捷预设 `SegmentedTabs`（今天 / 24h / 7 天 / 30 天，`< 760px` 隐藏）+ `RangePicker`（近 14 天 / 全部 / 自定义）；中间工具、设备（有多设备时）`FilterDropdown`，以及行内工作区 / 模型筛选（`>= 1100px`）或「更多筛选」浮层（`< 1100px`）；右侧清除筛选、立即同步（可选）、复制筛选链接。栏底边有 `.tp-filter-progress` 细进度条。
+2. **吸顶筛选栏 `UsageFilterBar`**：`sticky top-14 [.shell-sidebar_&]:top-0 z-20 … bg-background border-b border-border/40`。左侧 4 个快捷预设 `SegmentedTabs`（今天 / 24h / 7 天 / 30 天，`< 760px` 隐藏）+ `RangePicker`（近 14 天 / 全部 / 自定义）；当点击热力图钻取单日时，预设区取消激活并在范围控件旁显示可一键关闭的「单日 MM-DD」胶囊；中间工具、设备（有多设备时）`FilterDropdown`，以及行内工作区 / 模型筛选（`>= 1100px`）或「更多筛选」浮层（`< 1100px`）；右侧清除筛选、立即同步（可选）、复制筛选链接。栏底边有 `.tp-filter-progress` 细进度条。
 3. **用量概况 + 90 天活动**（`UsageSummarySection`，单一 `.tp-well p-4`，内部 `.tp-usage-summary` 网格）：
-   - 左栏 `.tp-summary-left`：标题与范围说明 → `.tp-summary-head`（32px Hero 主数值 + 环比胶囊 + 每小时 / 日均值；`sum >= 760px` 时右侧并排 4 等分 `.tp-summary-stats`：估算费用 / 请求 / 缓存命中 / 单次均值，各带 `HoverCard`，`align-items: end` 底线对齐）→ 「各工具贡献」台账 `.tp-tool-ledger`（`margin-top: auto` 贴底；默认前 5 行，其余折叠；点击行筛选该工具）。
-   - 右栏 `#usage-heatmap`（`max-width: 440px`，`usage >= 760px` 时为 `336px` / `368px` 固定列）：`ActivityHeatmap`（90 天，周一优先）+ 图例 + 底部 3 项统计（活跃天数 / 当前连续 / 日均）。两栏均为纵向弹性布局，台账与热力图页脚 `mt-auto` 共用同一条底线，网格等高但内容不被拉伸。
+   - 左栏 `.tp-summary-left`：标题与范围说明（单日钻取时显示 `单日 YYYY-MM-DD`）→ `.tp-summary-head`（32px Hero 主数值 + 环比胶囊 + 每小时 / 日均值；`sum >= 760px` 时右侧并排 4 等分 `.tp-summary-stats`：估算费用 / 请求 / 缓存命中 / 单次均值，各带 `HoverCard`，`align-items: end` 底线对齐）→ 紧贴下方的双栏贡献区 `.tp-contrib-section`（`sum >= 680px` 时 `.tp-contrib-grid` 左右并排「各工具贡献」与「各模型贡献」，各默认前 5 行，其余折叠；每行呈现图标、名称、比例条、占比与 Token，悬停 `HoverCard` 查看费用 / 请求 / 缓存命中 / 模型 ID 等次级明细；点击行分别单选筛选工具或模型）。
+   - 右栏 `#usage-heatmap`（`max-width: 440px`，`usage >= 760px` 时为 `336px` / `368px` 固定列）：`ActivityHeatmap`（固定近 90 天，周一优先）+ 图例 + 底部 3 项统计（活跃天数 / 当前连续 / 日均）。点击任意日期格子后将 `selectedDay` 注入主查询范围，同步联动概况、额度消耗、24 小时趋势图、明细表与工作区，同时热力图本身保持 90 天视图并高亮当前选中格。
 4. **本区间官方额度消耗**（`QuotaConsumptionSection`）：标题行（活跃 / 无消耗账号数、「显示其余 N 个无消耗账号」、`查看完整额度 →`）+ 消耗卡网格（1 / 2 / 4 列）+ 尾行 `QuotaIdleTile`。
 5. **趋势图**（`UsageTrendAndRanking`，单一 `.tp-well p-4` 全宽呈现）：`TrendAreaChart`（`height={216}`），标题行右侧聚合 `Token / 费用`（`metric`）、`按工具 / 按模型`（`trendDim`）与 `柱状 / 曲线`（`chartType`）三组 `SegmentedTabs`；工具排行已并入「用量概况」台账，趋势区不再并列重复排行栏。
 6. **四联明细表 `InsightTables`**（`#usage-details`）：`请求日志 | 模型 | 工具 | 按天` 四个标签，表头含可移除下钻标签、行距密度（舒适 / 紧凑）切换与按当前标签导出 CSV。
@@ -346,7 +347,7 @@ sticky top-14 [.shell-sidebar_&]:top-0
 
 #### 会话页（`/sessions`、`/sessions/:tool/:id`）
 
-- **列表视图**（单一 `.tp-well`）：页头（`会话历史`、总数、刷新）→ 筛选栏（设备 / 工具 `FilterDropdown`，状态 `active | archived | all`，排序 `updatedAt | createdAt | tokens` + 升降序，关键词输入，视图 `SegmentedTabs`：按时间 / 按项目）→ 告警 → 列表主体（按时间：扁平或父子线程列表；按项目：可展开的工作区分组，初始 50 行、每次 +100）→ 分页（`50 / 100 / 200`，每设备上限 2,000）。本机 Kimi 会话提供归档 / 恢复 / 删除 / 清理空工作区。
+- **列表视图**（单一 `.tp-well`）：页头（`会话历史`、总数、刷新）→ 筛选栏（设备 / 工具 `FilterDropdown`，状态 `active | archived | all`，排序 `updatedAt | createdAt | tokens` + 升降序，关键词输入，视图 `SegmentedTabs`：按时间 / 按项目）→ 告警 → 列表主体（按时间：扁平或父子线程列表；按项目：可展开的工作区分组，初始 50 行、每次 +100）→ 分页（`50 / 100 / 200`，每设备上限 2,000）。热刷新（SSE `revision` 变更或切换筛选）期间保留旧快照直至全部设备返回（超时 1.8s 兜底），避免多端渐进返回导致列表闪烁；切到「已归档」或输入搜索词时自动展开匹配的工作区分组与父会话子线程。本机 Kimi 会话提供归档 / 恢复 / 删除 / 清理空工作区。
 - **详情视图 `SessionDetailView`**（懒加载）：吸顶工具条（`sticky top-14 [.shell-sidebar_&]:top-0`，`--table-head` 底色）+ 吸顶大纲 `.tp-well.sticky` + 脱敏 Markdown 正文。
 
 #### 扩展中心（`/extensions`）

@@ -38,14 +38,14 @@ fi
 - 列表默认 `limit=50&offset=0`，`limit` 限制在 1–2000。`tool` 可逗号分隔、去重；省略或单独传 `all` 表示不限，混用时跳过 `all`，未知 ID 返回 `400 invalid_tool`。`archived=true` 只看归档，`false` 只看活动，省略看全部。`workspace` 精确匹配 `workspaceKey`，不是展示别名。
 - `q` 搜索元数据而非消息。原生查询对标题、ID、工作区名称和键使用 `LIKE`，有宿主关联时也匹配关联标题和项目路径；`%`、`_` 在 SQL 中具有通配含义。`sortBy=createdAt` 或 `tokens` 分别按创建时间或 Token 总量排序，其余按更新时间；时间缺失时用另一时间补齐。仅 `order=asc`（忽略大小写）升序，其余降序。
 - `total` 是应用工具筛选后的总数；`toolCounts` 保留其他筛选条件，但不限制所选工具。`items` 只含当前页。按时间排序时先选页再为原生行计算用量；按 `tokens` 排序需要先汇总。`cacheHitRate` 是缓存读取量除以三项输入之和，分母为零时返回 0。列表不返回消息数组或 `lastPrompt`，但标题、项目路径仍可能敏感。
-- [SessionsPage.tsx](../frontend/src/pages/SessionsPage.tsx) 分别请求本机和启用且可见的对端，再合并排序；`device` 不是本机列表的筛选参数。对端多工具查询失败时，页面可改为每页取 200 条并在客户端筛选。项目视图按工作区键和设备标签分组；只有当前集合中能按来源和 `parentSessionId` 找到父行时才挂到父行下。翻页或筛选后子会话单列不等于关系丢失。
+- [SessionsPage.tsx](../frontend/src/pages/SessionsPage.tsx) 分别请求本机和启用且可见的对端，再合并排序；`device` 不是本机列表的筛选参数。首次冷加载允许渐进合并，已有快照的热刷新或筛选切换则缓冲全部设备结果待齐后原子替换（慢端 1.8 秒兜底），防止列表闪烁。对端多工具查询失败时，页面可改为每页取 200 条并在客户端筛选。项目视图按工作区键和设备标签分组；只有当前集合中能按来源和 `parentSessionId` 找到父行时才挂到父行下；筛选「已归档」或搜索时自动展开匹配分组与父会话。翻页或筛选后子会话单列不等于关系丢失。
 
 ### 索引中的合并与补充
 
 [列表查询](../crates/dm-store/src/sessions.rs) 使用可用的 `visible_sessions` 视图或 `session_index`。两类机制不能混为一谈：
 
 1. **摘要镜像去重**：[aliases.rs](../crates/dm-store/src/sessions/aliases.rs) 只把同一 Antigravity 会话 ID 下、同一父路径的 `antigravity` 与 `antigravity-cli` 配成候选。已知工作区集合须有交集，任一侧未知也可匹配。非状态观测或用量记录表明该侧有实体。两侧都有实体则保留两行；只一侧有实体则以该侧为准；都没有则以 `antigravity` 为准。`session_aliases.reason=summary_mirror` 供视图排除镜像行，不是按标题去重。
-2. **桌面宿主关联**：[host_links.rs](../crates/dm-store/src/sessions/host_links.rs) 用 `session_links` 补充本机原生行的标题、项目和关系等元数据，不把宿主正文或计量写进链接表。没有绑定原生作用域且找不到同工具、同 ACP ID 的本机原生行时，可产生 `hostOnly=true` 的行；作用域由 `desktop-host:` 加宿主实例标识构成，`archived=false`，请求、Token 和费用为零。这表示暂无可关联用量，不证明会话没有消息。`hostLinked`、`hostSessionId`、`takeoverLinked` 描述关联，不是正文来源标记。
+2. **桌面宿主关联**：[host_links.rs](../crates/dm-store/src/sessions/host_links.rs) 用 `session_links` 补充本机原生行的标题、项目、关系和归档状态（`V14` 起同步宿主 `archived` / `archivedAt` 并按 `native.archived OR link.archived` 参与列表筛选与展示），不把宿主正文或计量写进链接表。没有绑定原生作用域且找不到同工具、同 ACP ID 的本机原生行时，可产生 `hostOnly=true` 的行；作用域由 `desktop-host:` 加宿主实例标识构成，沿用宿主归档态，请求、Token 和费用为零。这表示暂无可关联用量，不证明会话没有消息。`hostLinked`、`hostSessionId`、`takeoverLinked` 描述关联，不是正文来源标记。同时，[antigravity.rs](../crates/dm-collect/src/antigravity.rs) 摘要解析会跳过无标题且无有效时间戳的桌面宿主内部报告空壳目录，避免干扰正常项目工作区。
 
 ## 2. 预览的选择、分页与脱敏
 

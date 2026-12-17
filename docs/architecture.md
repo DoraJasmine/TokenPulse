@@ -75,7 +75,7 @@ dm-desktop ─┘              ├─→ dm-store   ─→ dm-core
 
 `Writer::open` 对 `usage.lock` 取独占锁，检查 `usage.sqlite3` 的 `application_id` 和 `user_version`，拒绝其他应用的非空库和超出支持范围的版本。写连接启用 WAL、外键和 `synchronous=NORMAL`；读连接只读打开并设置 `query_only`，两者均设 5 秒忙等待。读连接池最多保留两个空闲连接，池空时可以另开连接，不能把这个数字当作查询并发上限。
 
-迁移顺序以 [MIGRATIONS](../crates/dm-store/src/lib.rs) 为准。当前序列从 V1 到 V13：V5 引入会话索引，V7 引入汇总，V8 引入增量来源状态，V9 补充速度与推理强度，V10、V11 处理会话身份和关联，V12 补充首个 Token 延迟（TTFT）汇总，V13 增加查询索引。待应用的迁移在同一事务中按序执行，V10 还会回填会话别名。`quota.sqlite3` 不沿用这套版本号。
+迁移顺序以 [MIGRATIONS](../crates/dm-store/src/lib.rs) 为准。当前序列从 V1 到 V14：V5 引入会话索引，V7 引入汇总，V8 引入增量来源状态，V9 补充速度与推理强度，V10、V11 处理会话身份和关联，V12 补充首个 Token 延迟（TTFT）汇总，V13 增加查询索引，V14 为 `session_links` 增加桌面宿主归档状态列 `archived`。待应用的迁移在同一事务中按序执行，V10 还会回填会话别名。`quota.sqlite3` 不沿用这套版本号；当 Kimi 通过 `/me` 或 JWT 解析出规范用户标识时，会向 `quota_aliases` 写入旧凭据指纹到规范键的映射并在读取样本时统一折叠，同时消费统计对无账号卡兜底且区间内无有效消耗的历史孤立桶实施活跃性门控。
 
 - **用量**：`Tokens::total` 累加普通输入、输出、缓存读取和缓存创建四个互斥分项。短期和长期缓存创建量是创建分项的细分，不能再加一次。
 - **费用**：账本保留用量、模型和费率分类等计价依据；读取时 `Pricer::quote` 使用 `modelResolved` 和当前价目设置计算费用。美元单价按汇率折算成人民币，接口的 `costCny` 以人民币计。[fmtMoney](../frontend/src/lib/format.ts) 在展示美元时再除以汇率。改变展示币种不改用量，改变价格或汇率则可能改变历史估算。见[计价规则](./pricing.md)。
