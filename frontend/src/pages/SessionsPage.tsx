@@ -226,7 +226,8 @@ export function SessionsPage({
   const [result, setResult] = useState(() => ({
     key: sessionsPageStore.lastSig, data: sessionsPageStore.data,
   }));
-  const data = result.key === cacheKey ? result.data : null;
+  // Keep previous snapshot visible across filter transitions and SSE refreshes to prevent list flicker.
+  const data = result.data;
   const [loading, setLoading] = useState(() => !data);
   const [syncingCount, setSyncingCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -293,7 +294,8 @@ export function SessionsPage({
     const controller = new AbortController();
     const forceRefresh = forceRefreshRef.current;
     forceRefreshRef.current = false;
-    setLoading(!sessionsPageStore.data || sessionsPageStore.lastSig !== cacheKey);
+    const hasWarmSnapshot = Boolean(sessionsPageStore.data);
+    setLoading(!hasWarmSnapshot);
     const setData = (data: SessionListResponse | null) => {
       sessionsPageStore.lastSig = cacheKey;
       sessionsPageStore.data = data;
@@ -352,6 +354,7 @@ export function SessionsPage({
       const settledMap = new Map<string, SessionListResponse>();
       const failedSet = new Set<string>();
       let remaining = targets.length;
+      let graceElapsed = false;
       setSyncingCount(targets.length > 1 ? targets.length : 0);
 
       const flush = (isFinal: boolean) => {
@@ -415,19 +418,47 @@ export function SessionsPage({
         }
       };
 
+      // Buffer intermediate single-device results during warm/SSE refreshes so remote workspaces
+      // never blink out and jump back in. If a peer stalls beyond 1.8s, fall back to flushing.
+      const graceTimer =
+        hasWarmSnapshot && targets.length > 1
+          ? window.setTimeout(() => {
+              graceElapsed = true;
+              if (settledMap.size > 0 && remaining > 0) {
+                flush(false);
+              }
+            }, 1800)
+          : null;
+      const clearGrace = () => {
+        if (graceTimer != null) window.clearTimeout(graceTimer);
+      };
+      controller.signal.addEventListener("abort", clearGrace, { once: true });
+
+      const onTargetSettled = () => {
+        const isFinal = remaining === 0;
+        if (isFinal) {
+          clearGrace();
+          flush(true);
+        } else if (!hasWarmSnapshot || graceElapsed) {
+          flush(false);
+        } else {
+          setSyncingCount(remaining);
+        }
+      };
+
       for (const target of targets) {
         fetchTarget(target, maxPerDevice)
           .then((res) => {
             if (controller.signal.aborted) return;
             settledMap.set(target, res);
             remaining -= 1;
-            flush(remaining === 0);
+            onTargetSettled();
           })
           .catch(() => {
             if (controller.signal.aborted) return;
             failedSet.add(target.startsWith("peer:") ? target.slice(5) : "本机");
             remaining -= 1;
-            flush(remaining === 0);
+            onTargetSettled();
           });
       }
     };
@@ -823,7 +854,10 @@ export function SessionsPage({
     const childSessions = opts?.childSessions ?? [];
     const isSubthread = opts?.isSubthread ?? false;
     const parentExpanded =
-      childSessions.length > 0 && (debouncedSearch.trim().length > 0 || expandedParents.has(rowKey));
+      childSessions.length > 0 &&
+      (statusFilter === "archived" ||
+        debouncedSearch.trim().length > 0 ||
+        expandedParents.has(rowKey));
     const originBadge = sessionOriginLabel(row.sessionOrigin, row.threadSource);
 
     return (
@@ -1113,7 +1147,10 @@ export function SessionsPage({
             ) : viewMode === "project" ? (
               <ul className="divide-y divide-border/60">
                 {projectGroups.map((group) => {
-                  const isOpen = debouncedSearch.trim().length > 0 || expandedGroups.has(group.key);
+                  const isOpen =
+                    statusFilter === "archived" ||
+                    debouncedSearch.trim().length > 0 ||
+                    expandedGroups.has(group.key);
                   const canCleanEmptyKimi =
                     !readOnly &&
                     group.sessions.every(
