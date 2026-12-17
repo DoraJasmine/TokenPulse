@@ -41,6 +41,48 @@ TokenPulse 是本地优先的桌面观测工作台。界面承载的是长时间
 | 动效 | 整页变暗 / 卸载骨架的闪烁；滚动数字的虚假中间值；`transition-all`；Tailwind `animate-spin` | 保留旧快照 + `150ms` 延迟出现的 2px 细进度条；显式列举过渡属性；`.icon-spin` |
 | 富文本提示 | 用 `title="…"` 承载多行、路径、时间戳或完整模型名 | `HoverCard`（`title` 仅限简短单行补充，且会被 `GlobalTooltip` 接管渲染） |
 
+### 1.4 标准实现范式（Do / Don't 代码对照）
+
+以下 4 组高频开发场景作为前端 PR 走查基线：
+
+```tsx
+// ✅ 正例：单一 L1 表面 + 内部透明行与细线，网格 items-start + auto-fill
+<section className="tp-well p-4 space-y-3">
+  <div className="flex items-center justify-between gap-2">
+    <h2 className="t-label">各工作区用量</h2>
+    <span className="t-caption num">共 {count} 个</span>
+  </div>
+  <div className="grid items-start gap-3 grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))]">
+    {items.map((item) => (
+      <div key={item.id} className="min-w-0 border-t border-border/50 pt-2">
+        <span className="truncate text-xs font-medium text-foreground">{item.name}</span>
+      </div>
+    ))}
+  </div>
+</section>
+
+// ❌ 反例：嵌套 .tp-well、使用 h-full 强拉等高、硬编码 Tailwind 调色板色与 auto-fit
+<section className="tp-well p-4">
+  <div className="grid items-stretch grid-cols-[repeat(auto-fit,minmax(300px,1fr))]">
+    <div className="tp-well h-full bg-gray-100 text-orange-700" />
+  </div>
+</section>
+```
+
+```tsx
+// ✅ 正例：双外壳兼容吸顶 + 不透明背景 + 语义控件 + .num
+<div className="sticky top-14 [.shell-sidebar_&]:top-0 z-20 flex items-center gap-2 border-b border-border/40 bg-background py-2">
+  <SingleSelect value={tool} onChange={setTool} options={toolOptions} />
+  <span className="t-metric num">{fmtTokensCompact(total)}</span>
+</div>
+
+// ❌ 反例：仅适配顶栏的 top-14、常驻 backdrop-blur、原生 <select>、缺少 .num
+<div className="sticky top-14 z-20 bg-background/85 backdrop-blur-md">
+  <select value={tool} onChange={(e) => setTool(e.target.value)} />
+  <span className="text-[15px] font-semibold">{fmtTokensCompact(total)}</span>
+</div>
+```
+
 ---
 
 ## 2. 两级结构表面体系与语义令牌
@@ -58,7 +100,7 @@ TokenPulse 是本地优先的桌面观测工作台。界面承载的是长时间
 | 遮罩 | `--overlay-scrim` | `Modal` 背后的半透明遮罩 | 只用于 `Modal` | 禁止 `bg-black/*` 等自造遮罩 |
 | 分段托盘 | `.tp-tray` / `.tp-tray-thumb` | `--segment-track` 轨道、`--segment-thumb` 滑块 | `SegmentedTabs` 专属 | 不得用于按钮组以外的场景 |
 
-亮色与暗色的全部变量取值见[配色方案 §2](./design-colors.md#2-主题语义色与表面层次css-变量)，本文不重复列表。
+亮色与暗色的全部变量取值见[主题令牌与配色取值表 · 双主题基准值](./design-colors.md#双主题基准值)，本文不重复列表。
 
 ### 2.2 双主题同步机制
 
@@ -80,6 +122,20 @@ TokenPulse 是本地优先的桌面观测工作台。界面承载的是长时间
 | 表面圆角 | `--radius` = 12px（`rounded-lg`）；`rounded-md` = 10px；`rounded-sm` = 8px |
 | 控件圆角 | `--control-radius` = 8px；`--control-inner-radius` = 6px；`--control-checkbox-radius` = 3px |
 | 徽章 / 轨道圆角 | 4px（`.tp-device-chip`）～ 6px；进度条 2px（额度）或全圆（消耗） |
+
+### 2.4 `z-index` 叠层规范矩阵
+
+全站浮层与吸顶元素必须严格遵守以下 7 级叠层阶梯，禁止随意编写 `z-[999]` 或 `z-[9999]` 破坏层级隔离：
+
+| 层级 | `z-index` | 适用元素 | 所在组件 |
+| --- | --- | --- | --- |
+| 局部微层 | `z-[1]` / `z-[2]` | 表格固定首列（`z-[1]`）、固定首列表头交叉格（`z-[2]`）、热力图今天内描边（`z-[1]`）与选中外轮廓（`z-[2]`）、覆盖在全卡触发器 `::after` 之上的局部交互按钮（`z-[1]`） | `ExtensionsPage`、`ActivityHeatmap`、`QuotaPage`、`quotaShared`、`QuotaResetTimeline` |
+| 表头与图内提示 | `z-10` | 表格吸顶 `thead`、`QuotaTrend` 曲线悬停提示 | `InsightTables`、`QuotaTrend` |
+| 页内吸顶栏 | `z-20` | `UsageFilterBar`、`SessionDetailView` 工具条、`SettingsPage` 未保存提示条、`TrendAreaChart` 柱图浮层提示 | `UsageFilterBar`、`SessionDetailView`、`SettingsPage`、`TrendAreaChart` |
+| 全局外壳顶栏 | `z-40` | `ShellHeader` 吸顶导航栏 | `ShellHeader` |
+| 锚定弹出层 | `z-50` | `.tp-dropdown` 下拉面板、`RangePicker` 面板、`UsageFilterBar`「更多筛选」浮层、`ActivityHeatmap` 固定定位 tooltip、状态浮层、跳至主内容焦点链接 | `styles.css`、`RangePicker`、`UsageFilterBar`、`ActivityHeatmap`、`DesktopShell`、`ShellHeader` |
+| Portal 强浮层 | `z-[70]` | `HoverCard` 悬浮卡片、`Modal` 遮罩与弹窗栈 | `HoverCard`、`Modal` |
+| 全局轻量提示 | `z-[120]` | `GlobalTooltip`（最高层、非交互 `pointer-events-none`） | `GlobalTooltip` |
 
 ---
 
@@ -217,7 +273,7 @@ sticky top-14 [.shell-sidebar_&]:top-0
 | `usage` | `width < 980px` | `.tp-usage-actions .tp-tool-btn` | 操作按钮收为 28px 方形，隐藏文字标签 |
 | `usage` | `width < 1100px` | `.tp-usage-extra-inline` | 隐藏行内工作区 / 模型筛选 |
 | `usage` | `>= 1100px` | `.tp-usage-extra-more` | 隐藏「更多筛选」入口 |
-| `sum` | `max-width: 599px` | `.tp-composition-legend` | 2 列（基础 4 列） |
+| `sum` | `max-width: 599px` | `.tp-composition-legend`（供弹窗内 `TokenShareBar` 复用） | 2 列（基础 4 列） |
 | `sum` | `width < 460px` | `.tp-summary-stats` | 2×2（基础 4 列） |
 | `sum` | `>= 640px` | `.tp-tool-row`、`.tp-tool-row-head` | 7 列对齐台账：`minmax(150px,1.25fr) minmax(64px,1.6fr) 48px minmax(64px,84px) 52px 60px 68px`，区域 `name bar share cost req cache tok`；更窄时折叠为两行摘要 |
 | `sum` | `>= 760px` | `.tp-summary-head` | `auto minmax(0,1fr)`，Hero 与 4 项指标同行底线对齐 |
@@ -269,7 +325,7 @@ sticky top-14 [.shell-sidebar_&]:top-0
    - 左栏 `.tp-summary-left`：标题与范围说明 → `.tp-summary-head`（32px Hero 主数值 + 环比胶囊 + 每小时 / 日均值；`sum >= 760px` 时右侧并排 4 等分 `.tp-summary-stats`：估算费用 / 请求 / 缓存命中 / 单次均值，各带 `HoverCard`，`align-items: end` 底线对齐）→ 「各工具贡献」台账 `.tp-tool-ledger`（`margin-top: auto` 贴底；默认前 5 行，其余折叠；点击行筛选该工具）。
    - 右栏 `#usage-heatmap`（`max-width: 440px`，`usage >= 760px` 时为 `336px` / `368px` 固定列）：`ActivityHeatmap`（90 天，周一优先）+ 图例 + 底部 3 项统计（活跃天数 / 当前连续 / 日均）。两栏均为纵向弹性布局，台账与热力图页脚 `mt-auto` 共用同一条底线，网格等高但内容不被拉伸。
 4. **本区间官方额度消耗**（`QuotaConsumptionSection`）：标题行（活跃 / 无消耗账号数、「显示其余 N 个无消耗账号」、`查看完整额度 →`）+ 消耗卡网格（1 / 2 / 4 列）+ 尾行 `QuotaIdleTile`。
-5. **趋势图 + 排行**（`UsageTrendAndRanking`，`.tp-well`）：`TrendAreaChart`（`height={216}`）配 `metric`（Token / 费用）与 `trendDim`（按工具 / 按模型）两组 `SegmentedTabs`；右侧贡献排行随维度联动。
+5. **趋势图**（`UsageTrendAndRanking`，单一 `.tp-well p-4` 全宽呈现）：`TrendAreaChart`（`height={216}`），标题行右侧聚合 `Token / 费用`（`metric`）、`按工具 / 按模型`（`trendDim`）与 `柱状 / 曲线`（`chartType`）三组 `SegmentedTabs`；工具排行已并入「用量概况」台账，趋势区不再并列重复排行栏。
 6. **四联明细表 `InsightTables`**（`#usage-details`）：`请求日志 | 模型 | 工具 | 按天` 四个标签，表头含可移除下钻标签、行距密度（舒适 / 紧凑）切换与按当前标签导出 CSV。
    - 请求日志：默认 `limit = 20`，随页面自然滚动（仅 `overflow-x-auto`）；选择 50 或 100 条后改为 `max-h-[min(65vh,640px)] overflow-auto` 限高滚动。
    - 模型 / 工具 / 按天：全部行渲染在 `max-h-[480px] overflow-auto` 内。
@@ -302,6 +358,18 @@ sticky top-14 [.shell-sidebar_&]:top-0
 - 骨架：`.tp-settings`（`settings` 容器）→ `.tp-settings-frame`（`max-width: 880px` 居中；带导航且 `>= 960px` 时为 `184px + 880px` 网格）→ `SettingsNav`（`.tp-settings-nav-item`，`30px` 高，激活项 `aria-current="page"` + `--accent` 底色）→ `.tp-settings-content`（`gap: 16px`）。
 - 每个分组是一个 `SettingsCard`（`.tp-well.tp-set-card`，`aria-labelledby` 指向其 `<h2 class="t-set-group">`），内含 `SettingRow` 透明行，行间由父级 `divide-y` 分隔；`flush` 模式用于表格类内容（`.tp-set-card-flush`，顶部细线 + 裁切圆角）。
 - 六个分区（`SECTION_NAV` 顺序）：`general` 通用与外观 → `prices` 模型定价 → `tools` 工具与数据源 → `sync` 多设备与远程 → `integrations` CC Switch 桥接 → `about` 关于。
+
+### 4.6 五档标准视口自适应矩阵（验收基线）
+
+所有前端布局变更须在以下 5 档视口下走查，确保零横向溢出、零元素裁切与零卡片过度拉伸：
+
+| 视口宽度 | 外壳默认态 | 用量页（`/usage`） | 额度页（`/quota`） | 设置页（`/settings`） |
+| --- | --- | --- | --- | --- |
+| `1920px` | 桌面壳侧栏展开 `188px`（主区 ~1732px）；Web 顶栏内容居中 `max-w-[1360px]` | 概况与 `368px` 热力图同排；筛选栏全展开；消耗卡 4 列；次要面板 2 列并排 | 账号区 + 右侧 `340px` 吸顶时间线；账号网格 6 单位（纯 Web / 折叠侧栏宽容器达 8 单位）；配置区双栏 | 桌面壳由左侧栏承接设置导航，内容区居中 `max-w-[880px]`；Web 顶栏下显示 `184px + 880px` 双栏 |
+| `1440px` | 侧栏展开 `188px`（主区 ~1252px） | 概况与 `336px` 热力图同排；筛选栏全展开（`usage >= 1100px`）；消耗卡 4 列；次要面板 2 列 | 账号区 + 右侧吸顶时间线；账号网格 4 单位（宽于 1180px 时 6 单位）；配置区双栏（`qconfig >= 1080px`） | 同上 |
+| `1280px` | 侧栏展开 `188px`（主区 ~1092px） | `usage < 1100px` 时工作区与模型收进「更多筛选」浮层；概况与 `336px` 热力图同排；消耗卡 4 列 | 账号区 + 右侧吸顶时间线；账号网格 4 单位；`QuotaDetails` 低于 `1040px` 自动堆叠 | 同上 |
+| `960px` | 桌面壳自动折叠侧栏至 `56px`（`< 1180px`，主区 ~904px） | 筛选栏操作按钮收为方形图标（`< 980px`）；概况与 `336px` 热力图同排；消耗卡 4 列 | `quota < 920px` 时时间线落到账号区下方；账号网格 4 单位；配置区单列堆叠 | `settings < 960px` 导航切换为顶置水平单行标签 |
+| `390px` | 紧凑单栏 | 快捷预设隐藏，仅保留 `RangePicker`；概况与热力图上下堆叠；次级指标 `2×2`；工具台账折为两行摘要；消耗卡 1 列 | 账号网格 2 单位；单卡 `<= 360px` 字号降为 `14px/18px`、套餐缩写、设备微标折为 `+1`；分组矩阵纵向堆叠 | 水平滚动单行导航；`SettingRow` 上下堆叠 |
 
 ---
 
@@ -408,7 +476,7 @@ sticky top-14 [.shell-sidebar_&]:top-0
 
 | 组件 | 位置 | 几何 | 表达规则 |
 | --- | --- | --- | --- |
-| `QuotaConsumptionBar`（`components/quota/QuotaLinearMeter.tsx`） | 用量页消耗卡、额度卡内嵌条 | `h-1`（4px），`.tp-well-sub` 轨道，`rounded-full`，填充 `transition-[width] duration-300` | 量程为同窗口族（`5h` / `weekly` / `other`）共享的 `scaleMax`，以 50% 步进向上取整（`effectiveMax = max(100, scaleMax)`）；`deltaPercent > 100` 时在 `100 / scaleMax` 位置画 `1px` `foreground/45%` 刻度，超出段以 `linear-gradient(primary → warning)` 着色；`deltaPercent == null` 渲染 `2px` 虚线轨（`repeating-linear-gradient(90deg, border 0 4px, transparent 4px 7px)`）表示「无采样」，不得显示为 0% |
+| `QuotaConsumptionBar`（`components/quota/QuotaLinearMeter.tsx`） | 通用消耗条；用量页消耗卡采用内置 `.tp-bar-scale`（`scaleX`） | `h-1`（4px），`.tp-well-sub` 轨道，`rounded-full`（用量页消耗卡以 `scaleX` 200ms 过渡，通用组件以 `width` 300ms 过渡） | 量程为同窗口族（`5h` / `weekly` / `other`）共享的 `scaleMax`，以 50% 步进向上取整（`effectiveMax = max(100, scaleMax)`）；`deltaPercent > 100` 时在 `100 / scaleMax` 位置画 `1px` `foreground/45%` 刻度，超出段以 `linear-gradient(primary → warning)` 着色；`deltaPercent == null` 渲染 `2px` 虚线轨（`repeating-linear-gradient(90deg, border 0 4px, transparent 4px 7px)`）表示「无采样」，不得显示为 0% |
 | `QuotaRemainingBar`（同文件） | 额度卡窗口 | `h-1`，`rounded-[2px]`，内描边 `border/45%` | 填充为**剩余**比例；色调由 `resolveQuotaLevel` 决定：正常 `--success`、警告 `--warning`、危险 `--destructive`、已过期 `muted-foreground/45`；可选 `paceRemaining` 渲染 `1.5×8px` 时间进度竖线（`foreground/45%`，上下各超出 2px），表示按时间均匀消耗此刻应剩余的位置；`empty`（已过重置）渲染 2px 虚线轨并标注「已过重置，待切回刷新」 |
 | 工具贡献占比条（`UsageSummarySection` `.tp-tool-bar`） | 用量概况台账 | `4px`，`rounded-full`，`toolColor()` | `.tp-bar-scale` 以 `scaleX` 过渡；全表共用同一最大值作为 100% |
 | 工作区 / 工具调用分布条（`UsageSecondaryPanels`） | 次要面板 | `rounded-full`，`bg-primary/75` 或 `/70` | `.tp-bar-scale`，最小可见比例 2% |
@@ -426,7 +494,7 @@ sticky top-14 [.shell-sidebar_&]:top-0
 - **数据源**：`GET /api/usage/query?range=90d&view=daily`（`SummaryView::Daily` 轻量投影，只返回 `daily[]`），由 `heatmapStats.ts` 纯函数构建网格（`buildHeatGrid`，`HEATMAP_DAYS = 90`），便于单测。
 - **网格**：周一优先（`mondayBasedDow`，`0 = 周一`），7 行 × `cols` 列（`26px repeat(cols, minmax(0,1fr))`），前导 `void` 单元格不可见、末周 `future` 单元格为带边框空框；月份标签按列放置并做防碰撞处理。
 - **色阶（全 90 天统一品牌蓝连续色阶）**：仅对正值日按分位数分 5 级（`0` 无活动，`1..4` 为 `--heat-*-1..4`）；`q1 / q2 / q3` 取正值的 25 / 50 / 75 分位。退化保护：全部正值相等时一律为 2 级；分位值相互重合（`q1 == q2` 或 `q2 == q3`）时改用中间秩百分位（`>= 0.75 → 4`、`>= 0.5 → 3`、`>= 0.25 → 2`、否则 1），避免并列分布把所有日子压成同一级。
-- **范围高亮**：`resolveHeatHighlight` 根据页面时间范围（今天 / 24h / 7 天 / 14 天 / 30 天 / 自定义 / 全部）计算被夹取到 90 天窗口内的日期区间；高亮日使用 `bg-heat-focus-N`，其余使用 `bg-heat-past-N`（两套变量取值相同，保留语义槽位以便后续区分）；副标题形如「近 90 天 · 当前范围：近 7 天，点击日期筛选」。
+- **统一全色渲染与范围副标题**：`ActivityHeatmap` 对全部 90 天统一使用 `HEAT_LEVEL_CLASSES`（映射至 `bg-heat-focus-0..4`），绝不将范围外的活跃日降为灰色，避免「活跃强度」与「时间选择」在填充色通道上互相冲突；`--heat-past-0..4` 在 `styles.css` 中保持与 `--heat-focus-0..4` 同值以维护语义令牌兼容。`resolveHeatHighlight` 负责计算副标题文案（如「近 90 天 · 按日活跃度着色，点击日期筛选」或「近 90 天 · 当前范围：近 7 天，点击日期筛选」）。
 - **正交轮廓**：今天为 `shadow-[inset_0_0_0_1.5px_hsl(var(--heat-focus-ring))]` 内描边；选中单日为 `outline outline-2 outline-offset-1 outline-primary` 外轮廓，且优先级高于今天描边。色阶只表达强度，轮廓只表达「今天 / 选中」。
 - **交互**：单元格为 `<button>`（`aspect-square rounded-[3px]`，`transition-[background-color,opacity] 150ms`，`motion-reduce:transition-none`，`focus-visible:outline-2`）；单击下钻当日；悬停显示 `position: fixed` 的提示（`bg-well shadow-panel`），滚动期间由 `scrollHoverGuard` 抑制。图例为 5 个 `10×10px` 色块；底部 3 项统计：活跃天数 / 当前连续 / 日均（`.num`）。
 
@@ -481,6 +549,23 @@ sticky top-14 [.shell-sidebar_&]:top-0
 **明确禁止**：整页透明度闪烁（切换筛选时对页面根容器做淡入淡出或变暗）；请求期间卸载图表改为骨架屏；滚动数字的虚假中间值（Hero 与 KPI 直接显示最终值，仅做 `tp-hero-settle` 位移落位）；`transition-all`；除 `.icon-spin`、`.skeleton`、`.tp-filter-progress::after` 之外的无限动画。
 
 ### 7.2 筛选状态架构（`pages/UsagePage.tsx`）
+
+```mermaid
+flowchart TD
+    A[用户修改筛选条件] --> B[控件即时更新 requestedScope]
+    B --> C[递增 requestSeq 且置 pending = true]
+    B --> D[界面继续展示 displayedScope 旧快照]
+    C --> E[并行发起主查询 + 辅助查询]
+    E --> F{辅助结果先于主查询返回?}
+    F -- 是 --> G[commitAux 按 AbortSignal 挂入 waiting 队列]
+    F -- 否 --> H[主查询返回成功或失败]
+    G --> H
+    H --> I{已过期或已取消?}
+    I -- 是 --> J[直接丢弃]
+    I -- 否 --> K[置 pending = false，在单次 startTransition 内]
+    K --> L[成功则切换 displayedScope / 失败则保留旧快照并展示错误横幅]
+    L --> M[顺序冲刷 waiting 队列中的有效辅助提交]
+```
 
 - **`requestedScope` 与 `displayedScope` 快照保留**：`requestedScope`（`useMemo`）由 `mainFilter`、`facetKey`、`range`、自定义区间、`liveEnd`、工具选择与 `rangeDisplayLabel` 组成，表示用户刚发出的请求；`displayedScope = main?.scope ?? requestedScope`，表示当前已渲染数据所属的范围。概况、趋势排行、会话总数、工作区行与错误回退文案均绑定 `displayedScope`，因此在新请求返回前界面继续展示旧快照及其范围说明，`loading = main?.scope !== requestedScope && !error`。
 - **设备边界隔离**：`usagePageStore` 中的模块级 `main`、`facets` 缓存仅在 `boundary`（设备可见集合等边界标识）一致时复用，防止把设备 A 的快照当作设备 B 的初始数据。

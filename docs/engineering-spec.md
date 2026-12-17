@@ -1,227 +1,112 @@
-# TokenPulse 项目工程与设计规范
+# TokenPulse 工程规范
 
-> **规范强制等级**：本文档使用 **MUST / MUST NOT**（强制红线，CI 或代码审查阻断）、**SHOULD / SHOULD NOT**（默认遵循，偏离需说明理由）、**MAY**（可选建议）。
->
-> 本文只保留长期有效的工程红线与架构约束。前端的排版、表面层级、组件、容器断点、动效与性能规范以 [前端设计系统与 UI 工程规范](./frontend-design-system.md) 为单一权威源，本文 §4 仅列出红线级要求。
+本规范用于设计变更和代码审查。**必须、不得**表示合并要求；**应**表示默认做法，偏离时需说明原因和替代措施；**可**表示可选方案。标有「现状」的段落描述已有实现或限制，不构成新增例外，也不表示 CI 已自动检查全部要求。
 
----
+运行机制见[架构总览](./architecture.md)，本地命令与验证步骤见[开发指南](./development.md)，业务字段见[统一术语表](./terminology.md)。[仓库协作规则](../AGENTS.md) 保留高频约束；界面细则由[前端设计系统与 UI 工程规范](./frontend-design-system.md) 统一维护。
 
-## 1. 总体架构与模块边界规范
+## 1. 模块边界与变更范围
 
-### 1.1 Crate 依赖方向（严格单向 DAG）
+### 1.1 依赖和写入责任
 
-```text
-dm-core (纯领域模型、计价引擎、模型匹配；零 I/O、零 DB、零异步)
-  ├── dm-collect (8 工具只读采集器、数据源注册表、增量游标；仅允许只读打开第三方工具 DB)
-  └── dm-store   (usage.sqlite3 / quota.sqlite3、迁移、聚合、会话索引)
-        └── dm-server (本地 HTTP/SSE 服务、额度、扩展管理、RemoteNode、SSH 运维、自动更新)
-              ├── dm-cli    (package `dm-cli`，二进制 `tokenpulse-cli`)
-              └── dm-desktop (目录 `src-tauri`，二进制 `TokenPulse`)
-```
+1. `dm-core` 只承载领域结构和计算，不引入运行时文件、数据库、网络或异步任务。工具标识、Token 分项、模型匹配和计价规则不得在入口层另写一套。
+2. `dm-collect` 和 `dm-store` 分别依赖 `dm-core`，不得相互依赖。前者只读工具来源并产出 `SourceDelta`；后者管理 TokenPulse 自有账本、迁移、索引与查询。解析器不得私自提交账本或推进已持久化的检查点。
+3. `dm-server` 直接依赖以上三个包，负责编排生命周期、配置、权限和 HTTP 契约。不得在此新增直接 `rusqlite` 访问。**现状**：[ccswitch.rs](../crates/dm-server/src/ccswitch.rs) 已直接访问桥接状态库和目标库，且同步涉及目标库写入；不得照搬该路径实现新采集器，也不得把桥接写入描述为只读采集。
+4. `dm-cli` 与 `dm-desktop` 的工作空间内直接依赖均为 `dm-server`。命令行参数、窗口和托盘属于入口层；共用查询放在服务层。前端通过已定义的 HTTP、SSE 或受限桌面命令调用能力，不得直接拼装本地数据库路径或绕过写入校验。
 
-- **MUST**：保持 `dm-core` 零 I/O、零异步、零数据库依赖。
-- **MUST**：`dm-cli` 与 `dm-desktop` 仅作为薄入口层，禁止把业务逻辑（采集、计价、同步、SSH 编排、升级策略）下沉到 CLI 或 Tauri 壳中。
-- **MUST NOT**：在 `dm-server` 中新增直接 `rusqlite` 数据库操作。所有 TokenPulse 自有 SQLite 访问必须收口到 `dm-store`；外部工具只读 DB（如 ZCode / Antigravity / CC-Switch）必须复用统一的只读安全封装（见 §5.1）。
-- **MUST**：版本号唯一来源为根 `Cargo.toml` 的 `[workspace.package].version`；`src-tauri/tauri.conf.json` 与 `frontend/package.json` 在发版时同步，前端经 `vite.config.ts` 注入 `__APP_VERSION__`，任何代码与脚本禁止硬编码版本回退值。
+审查时从用户入口反查到实际写入点：谁解析输入、谁授权、谁提交、谁令旧结果失效、失败后用户如何恢复。出现两个独立写入者或两套同名统计口径时，必须先明确职责再合并。
 
-### 1.2 单文件体量与模块化红线
+### 1.2 模块规模与接口
 
-当前超长文件（以行数计）：`remote_provision.rs`（4,525）、`remote_node.rs`（2,614）、`usage_query.rs`（2,510）、`sync/summary.rs`（2,519）、`dm-store/src/lib.rs`（2,150）、`RemoteNodePanel.tsx`（3,133）、`ExtensionsPage.tsx`（3,145）、`QuotaPage.tsx`（2,188）；全工作空间仍有 21 处 `#[allow(clippy::too_many_lines)]`。
+- 新增和重构的 Rust 文件应控制在 600 行以内，超过 900 行必须拆分；前端页面或面板应控制在 500 行以内，超过 800 行必须拆分。这是审查阈值，不是对现有文件长度的描述。修改既有大文件时应把新增的独立职责分离，而非夹带无关的全文件重排。
+- 按变化原因拆分，例如输入校验、来源适配、持久化、查询投影和 HTTP 处理。参数超过 6 个时应封装为有业务含义的请求或选项结构，不用无类型字典或无关字段集合掩盖依赖。
+- 不得以新增 `#[allow(clippy::too_many_lines)]`、`#[allow(clippy::too_many_arguments)]` 代替拆分。确需豁免其他检查时优先在最小范围使用 `#[expect(lint, reason = "...")]`，写明安全前提或无法采用常规实现的原因。
 
-| 层次 | 软上限 | 强制拆分阈值 |
-| --- | --- | --- |
-| Rust `.rs` 文件 | `<= 600` 行 | `> 900` 行需拆分 |
-| 前端 `.tsx` 页面/面板 | `<= 500` 行 | `> 800` 行需拆分 |
+## 2. Rust、并发与持久化
 
-- **MUST NOT**：在新增或重构代码中继续添加 `#[allow(clippy::too_many_lines)]` 或 `#[allow(clippy::too_many_arguments)]`（超过 6 个参数应封装为请求/选项结构体）；新增 lint 豁免使用 `#[expect(lint, reason = "...")]`。
-- **SHOULD**：后端大模块按职责拆分为 `types` / `service` / `store` / `transport` / `handlers` / `tests`（参照 `crates/dm-server/src/quota/*` 与 `sync/*`）；前端大页面按领域子目录拆分展示组件与纯函数逻辑（参照 `components/usage/*`、`components/quota/*`、`lib/*.ts`）。
+### 2.1 编译与跨平台行为
 
----
+- 工作空间使用 Rust 2024，继承根 [Cargo.toml](../Cargo.toml) 的版本和 lint 配置。`clippy::all`、`clippy::pedantic` 在清单中为警告，门禁通过 `-D warnings` 将警告视为失败。不得用全局放宽 lint、伪调用或占位分支掩盖平台差异。
+- 非测试代码不得使用 `.unwrap()`；外部输入、损坏文件、进程退出和网络失败必须有明确错误路径。处理 UTF-8 字符串时不得按未经检查的字节位置截断。每个 `unsafe` 块旁必须有 `// SAFETY:`，说明指针有效性、资源所有权、调用线程或其他实际前提。
+- 平台专用依赖、导入、声明和调用点必须使用一致的条件编译边界。不要假设非 Windows 系统都有 `/proc`，或每种文件系统都支持本机事件。涉及平台分支的变更须通过 Linux、Windows、macOS 对应 CI；某个平台通过编译不等于该平台已有安装包。
+- Windows 的 `std::process::Command` 和 `tokio::process::Command` 必须设置 `CREATE_NO_WINDOW`（`0x0800_0000`）。应用内更新器启动 PowerShell 时另加 `CREATE_NEW_PROCESS_GROUP`，不得使用 `DETACHED_PROCESS`。参数逐项传递，不把用户输入拼进 Shell 命令。
 
-## 2. Rust 后端、跨平台与并发规范
+### 2.2 任务、锁与缓存
 
-### 2.1 编译器与 Lint 红线
+- 不得持有 `std::sync::Mutex` 守卫跨越 `.await`。不得在网络请求期间持有读缓存所需的锁。主动抓取需要串行化时，使用独立的请求互斥机制，短暂加锁读取或发布快照；参见 [QuotaService](../crates/dm-server/src/quota/service.rs) 的 `fetch_gate` 与缓存锁。
+- 同步磁盘、SQLite、目录遍历和大批解析应移入 `spawn_blocking` 或专用工作线程。长任务必须定义取消来源、超时、收尾和状态发布方式；服务所属任务应接收由服务关闭信号派生的取消令牌。阻塞任务需在安全边界主动检查取消，不能仅丢弃异步等待句柄。
+- 新增缓存必须说明容量或保留期、键、失效条件、并发加载和失败重试策略。筛选、视图、设备可见性、价格及对端代次中影响结果的维度必须体现在键、失效策略或绕过条件中。旧代次加载完成不得覆盖新结果；失败不得作为永久空结果缓存。
+- 后台任务要有可重新读取的状态。SSE 是变更通知，不是可靠队列；不得要求客户端收到每一条事件才能结束等待。切换路由、后台恢复或重连后应能从状态接口恢复进度。
 
-- **MUST**：全工作空间保持 Rust `edition = "2024"`、`rust-version = "1.85"`，所有 crate 继承 `[lints] workspace = true`（`unsafe_code = "warn"`、`clippy::all = "warn"`、`clippy::pedantic = "warn"`），CI 以 `-D warnings` 执行。
-- **MUST**：CI 与本地提交前必须通过 `cargo fmt --all --check` 与 `cargo clippy --workspace --all-targets --locked -- -D warnings`。
-- **MUST**：每个 `unsafe` 块/实现正上方必须有 `// SAFETY:` 逐条说明前置不变量。
-- **MUST NOT**：在非测试代码中使用 `.unwrap()`；`.expect("invariant")` 仅允许用于编译期可证恒成立的静态不变量（如 `LazyLock<Regex>`、内置静态资产）。
-- **MUST NOT**：对外部或运行时字符串使用 unchecked 字节切片 `[..N]`，一律使用 `.get(..N).unwrap_or(...)` 或按字符截断。
+### 2.3 SQLite 与文件提交
 
-### 2.2 跨平台（Windows / Linux / macOS）纪律
+- 每个 SQLite 连接必须设置 `busy_timeout(Duration::from_secs(5))`，自有可写数据库启用 WAL；不得对工具原库更改日志模式或执行迁移。采集器复用 [sqlite.rs](../crates/dm-collect/src/sqlite.rs)：无有效 WAL 且可构造 URI 时尝试 `immutable=1` 只读，必要时直接只读打开；仅指定的打开或锁错误允许转入私有副本分支。副本需带上已有的 `-wal`、`-shm`，不得把副本的读写标志用于原库。
+- `usage.sqlite3` 的结构变更追加到 [MIGRATIONS](../crates/dm-store/src/lib.rs)，不得改写已发布迁移的含义。检查新库、旧库升级、回填、事务失败和不支持的版本。`quota.sqlite3` 使用 [quota_db](../crates/dm-store/src/quota_db/mod.rs) 自己的初始化和升级路径，不得混用版本号。
+- 增量记录、来源检查点和受影响的索引、汇总必须一致提交。先成功执行 `Writer::apply_delta`，再执行 `Collector::commit`；失败时保留可重试状态。修改去重键或归属规则时必须处理追加、截断、替换、删除和来源重新归属，不得只修首次导入。
+- 修改用户配置或扩展文件前必须校验路径、权限和格式，保留可恢复副本，校验新内容后原子替换。报告失败时区分「未写入」「已回滚」「需手工恢复」，不得用无条件成功响应掩盖部分写入。
 
-- **MUST**：Windows 下所有 `std::process::Command` 与 `tokio::process::Command` 子进程调用**必须**设置 `CREATE_NO_WINDOW`（`0x0800_0000`），避免桌面端闪现黑色控制台窗口。
-  - **特例**：Windows 静默自动更新器启动 PowerShell 需用 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`，**严禁**叠加 `DETACHED_PROCESS`（会导致 PowerShell 无输出直接 exit 0）。
-- **MUST**：统一条件编译写法（`#[cfg(windows)]` / `#[cfg(target_os = "linux")]` / `#[cfg(target_os = "macos")]`），在声明处精准门控 import 与函数。
-- **MUST NOT**：使用伪调用或占位函数压制跨平台未使用警告（现存待清理：`src-tauri/src/autostart.rs` 的 `_keep_pathbuf`、`crates/dm-server/src/http_download.rs` 的 `let _ = has_env_proxy();`）；应改为在 `#[cfg]` 分支内精确门控。
-- **MUST**：任何涉及 `#[cfg]` 分支的改动，必须在 GitHub Actions 的 `ubuntu-latest` / `windows-latest` / `macos-latest` 三平台 CI 全绿后方可发版。
+## 3. 安全与接口契约
 
-### 2.3 并发、锁与 SQLite 持久化规范
+### 3.1 凭据、路径和命令
 
-- **MUST NOT**：跨 `.await` 点持有 `std::sync::Mutex` 或 `std::sync::RwLock`。
-- **MUST NOT**：用同一把 `tokio::sync::Mutex` 同时保护「慢速网络 I/O」与「快速只读缓存」。正确模式：`fetch_gate` 串行化外部拉取 + `RwLock` 缓存供只读接口零等待读取（参照 `QuotaService`：`GET /api/quota` 永不触发外部 HTTP 或 CLI 子进程）。
-- **MUST**：在 `async fn` 路由处理器或异步任务中执行同步磁盘/SQLite 操作时，必须通过 `tokio::task::spawn_blocking` 卸载到阻塞线程池。
-- **MUST**：所有 SQLite 连接（含外部库如 `cc-switch.db`）打开后必须配置 `busy_timeout(Duration::from_secs(5))`；自管写库必须开启 `WAL`（写库另加 `foreign_keys = ON`）并以事务性 `user_version` 迁移；`usage.sqlite3` 保持 1 条写连接 + 最多 2 条只读连接（`READER_POOL_CAPACITY = 2`，Writer `cache_size = -8192`、Reader `-4096`），`quota.sqlite3` 保持 1 写 + 1 读；会话列表查询必须先分页再关联详情。
-- **MUST**：远端摘要内容哈希（`Summary::content_hash()`）仅包含确定性字段（排除每次随机化的 AES-GCM 密文）；所有内存/磁盘缓存（`UsageCache` 摘要 32 / 计数 256 / 基线 16、`SampleIndexCache` 1、`AttributionCache` 8、`extensions/cache.rs`、前端 `quotaSamplesCache` 24）必须有明确容量上限，文本采集器强制单行 16 MiB 防 OOM 守卫。
-- **MUST**：所有后台长驻或耗时 `tokio::spawn` 任务（含自动更新下载、SSH 部署、WSL 升级）必须接收从 `LocalServer` 派生的 `CancellationToken`，在服务关闭时可取消并收尾。
+- 含密码、私钥口令、令牌或 API 密钥的类型不得派生 `Debug`。确需诊断时只输出允许公开的字段。响应、日志、错误、事件、缓存键、URL、测试样例和截图不得泄露秘密；设置回读使用脱敏视图，不把脱敏占位值当作新凭据写回。
+- SSH 临时密码和私钥口令仅经 `AskPassGuard` 管理的短期子进程环境传递，不得写入命令行或持久配置。提交或关闭表单后立即清除前端秘密状态。外部命令错误进入界面前须剥离 ANSI 控制序列并脱敏。
+- 主机、用户名、端口、文件路径和转发参数均视为不可信输入。拒绝选项注入、控制字符和越界路径；转发查询用 `Url::query_pairs_mut()` 等编码接口，路径段单独编码。显示路径的前缀清理和主目录缩写不等同于文件系统授权，写入前必须对实际目标重新校验。
 
----
+### 3.2 本地 HTTP 服务
 
-## 3. 安全、凭据与 HTTP API 契约规范
+[本地路由](../crates/dm-server/src/routes.rs) 是页面、资源和管理 API 的入口。变更时必须保持以下边界：
 
-### 3.1 凭据与秘密零泄露红线
+1. 监听 `127.0.0.1`。`Host` 和请求 URI 中存在的 authority 均须匹配该地址和实际端口；缺省端口按 80 判断。`localhost` 不能替代该主机名。失败返回 `421` 和文本 `Use the server's loopback URL`。
+2. 对 `POST`、`PUT`、`DELETE`、`PATCH`，存在 `Origin` 时解析并比对其主机和端口；不匹配返回 `403 forbidden_origin`。**现状**：缺少 `Origin` 不会仅因此被拒绝，检查也不是用户身份认证。不得以调试前端为由关闭检查或放宽绑定地址。
+3. 新增持久化写入、主动采样、远程部署和更新入口必须在副作用之前校验旧库只读状态，通常返回 `403` 与 `{"error":"read_only"}`。**现状**：并无对所有非 GET 请求统一拒绝的中间件。`POST /api/usage/refresh` 报告能否入队，旧库无采集通道时 `queued` 为 `false`；`POST /api/admin/shutdown` 控制进程生命周期，不是账本写入。
+4. 新增业务错误必须使用稳定的 `snake_case` 错误码和合适的 HTTP 状态，可附脱敏提示；不得把文件路径、SQL、凭据或原始异常栈作为错误码。**现状**：中间件提前返回、静态文件 404 和框架参数提取失败不保证遵循业务 JSON 结构，客户端应先判断状态和内容类型。
+5. GET 用于读取，PUT 用于设置，主动执行、刷新和删除等操作遵循已有路由约定。不可根据动词推断没有后台工作。通过中间件的 `/api/` 响应未指定缓存策略时补 `Cache-Control: no-store`；保持现有内容安全策略和同源限制。新增页面还要注册服务端直达路径。
 
-- **MUST NOT**：对包含密钥、令牌、密码、私钥口令或 API Key 的任何结构体派生 `#[derive(Debug)]`；必须手写脱敏 `fmt::Debug`，把敏感字段输出为 `"[REDACTED]"`（现有范例：`ProvisionRequest`、`InstallSshKeyRequest`、`AppSettings`、`AppSettingsPatch`）。
-- **MUST**：SSH 临时密码与加密私钥口令仅允许通过 `AskPassGuard` 进程环境变量（`TOKENPULSE_ASKPASS_SECRET`）传入子进程，绝不写入配置文件、命令行参数、日志或响应体；前端提交、完成或关闭弹窗时必须立即清空内存态字符串。
-- **MUST**：对用户配置的外部文件路径与目录，必须校验无控制字符、校验 symlink 风险；`ensure_within_root` 在目标及其父目录均不存在时必须向上回溯至最近存在的祖先目录并验证 `starts_with(root_canon)`。
-- **MUST**：所有转发给远端节点的 HTTP 查询参数必须使用 `reqwest::Url::query_pairs_mut()` 或标准 percent-encoding，**严禁**手工 `format!("accountKey={a}")` 拼接。
-- **MUST**：SSH 目标参数（`host` / `user` / `identityFile`）必须在所有写入与执行入口（`peers_put`、`provision_post`、`install_ssh_key_post`）即时调用 `validate_ssh_target`。
+### 3.3 独立远程监听器
 
-### 3.2 HTTP API 统一契约
+[remote_node.rs](../crates/dm-server/src/remote_node.rs) 中 `/api/remote/*` 与本地 `/api/remote-node/*` 属于不同监听器。不得把本地管理路由直接挂到远程端口。远程端即使是健康检查也必须校验 `X-Dora-Session-Token`；沿用 HMAC 验证、并发限制、响应体上限和超时。令牌用于鉴权，不提供传输加密。
 
-- **MUST**：本地服务仅绑定 `127.0.0.1`；`loopback_only` 中间件对所有请求校验 `Host` 与 URI authority 必须为 `127.0.0.1:<port>`（否则 `421`），对所有 `POST / PUT / PATCH / DELETE` 校验携带的 `Origin` 为同一回环源（否则 `403 forbidden_origin`；无 `Origin` 的 CLI 请求放行），并为 `/api/*` 注入 `Cache-Control: no-store` 与 CSP 头。
-- **MUST**：旧库只读模式（`DORAMONITOR_REWRITE_LEGACY_DB` / `is_legacy()`）下，所有写路由返回 `403 { "error": "read_only" }`；仅 `POST /api/admin/shutdown` 与 `POST /api/usage/refresh`（后者返回 `queued: false`）为生命周期例外。该模式下不启动采集 worker、额度采样、同步、CC Switch 与 RemoteNode 独立监听。
-- **MUST**：所有错误响应统一返回 JSON `{ "error": "snake_case_error_code" }`（可附 `message`）；错误码为稳定的静态标识符。
-- **MUST NOT**：在 HTTP 错误响应中直接透传原始 `anyhow::Error` 字符串、本机绝对路径或带 ANSI 颜色转义码的终端输出；所有外部命令 stderr 展示前必须先剥离 ANSI CSI 转义序列。
-- **MUST**：语义一致的 HTTP 动词与状态码：`GET` 严格无副作用；`PUT` 幂等全量替换配置/列表；`POST` 触发动作、任务或 RPC；业务失败使用 `4xx/5xx`，仅轮询任务状态对象允许 `200` 携带 `running / ok / error` 状态机。完整端点与错误码见 [HTTP API](./api.md)。
-- **MUST**：`RemoteNode` 独立监听端口仅允许 `GET`，唯一写例外为 `POST /api/remote/quota/config`（受控远端额度配置写入），该路由必须校验 `!is_legacy()`；鉴权为 `X-Dora-Session-Token` 的恒定时间 HMAC 校验。`/api/remote/health` 文案与 `docs/api.md` / `docs/privacy.md` / `docs/sync.md` 必须明确区分「数据采集只读」与该受控写入。
+**现状**：`sync_with_settings` 在旧库模式下不启动远程监听器，还要求节点启用、允许远程读取且令牌非空。远程方法默认仅允许 GET，唯一写入例外是 `POST /api/remote/quota/config`，只接收额度配置字段；本地对端代理的写入口另查只读状态。`remote-read-only` 描述采集访问范围，不得据此宣称所有配置都不可写。修改监听器生命周期或复用处理器时，必须保证旧库无法通过新入口写入，并覆盖未授权、禁用和只读场景。
 
----
+## 4. 前端工程边界
 
-## 4. 前端 UI 与设计系统红线
+布局、断点、控件、排版、图表、动效、键盘操作和多视口验收统一按[前端设计系统](./frontend-design-system.md)执行，颜色定义见[设计色彩](./design-colors.md)。此处只规定跨层约束：
 
-以下为红线级要求；完整规范（表面层级、字阶、容器断点表、组件 props、动效时长、排障清单）见 [docs/frontend-design-system.md](./frontend-design-system.md)。
+- 主题使用 `styles.css` 语义变量，保持明暗主题同步；TSX 不硬编码色值或调色板类。复用现有选择、开关、分段、提示和确认组件，不使用原生 `select`、复选框、单选框或 `window.alert/confirm/prompt` 替代。
+- 地址解析和序列化统一放在 `routing.ts`，共享链接不得包含秘密。`scope`、`peerDevice`、用量筛选 `device` 含义不同。切换筛选时清除旧分页状态，过期请求不得覆盖新选择。数值、币种和时间复用 `format.ts`，不在页面复制后端计价或身份合并逻辑。
+- 周期轮询受页面可见性约束，短暂高亮还要检查焦点。更新和部署进度不能只保存在易卸载的页面组件中。外链通过 `desktopOpenExternal` 或带 `rel="noopener noreferrer"` 的安全链接打开，不放宽 WebView 导航策略。
 
-### 4.1 主题、表面与样式单源
+## 5. 领域变更验收条件
 
-- **MUST**：`frontend/src/styles.css` 为唯一全局样式入口，布局样式按页面拆分并归口在同级样式文件（如 `frontend/src/pages/usageLayout.css`）；严禁另建重复入口文件。
-- **MUST**：持久结构底色最多两层：L0 冷灰画布 `--background`，L1 比画布更亮的 `.tp-well`（12px 圆角、`--well-ring` 发丝边、模块间距 16px）。画布禁用纹理和大面积渐变；仅额度页账号卡允许通过 `--glow-a` 叠加极淡工具色微光与 `30×30px` 图标底座。
-- **MUST NOT**：在 `.tp-well` 内套用第二个 well、带边框的 `bg-card` 或 `bg-secondary/*` 分组；内部列表用透明行、留白和分割线组织。仅浮层（下拉、`HoverCard`、`Modal`、Tooltip）使用 `--shadow-panel`。
-- **MUST NOT**：在组件 TSX 中手写 Tailwind 原始调色板类或硬编码业务 Hex 颜色；所有语义色、工具色、图表色、会员等级徽章色必须定义在 `styles.css` 的 CSS 变量中，成对定义于 `:root` 与 `:root.light`，并登记到 [design-colors.md](./design-colors.md)。
-- **MUST**：主题切换同时维护 `html` 上的 `.light` 与 `.dark` 类。
+### 5.1 用量与会话
 
-### 4.2 响应式容器与卡片布局
+- 以 `Tool::id()` 为稳定标识，`label()` 只用于显示。注册表、完整发现、监听根、变更路径分类和源配置必须一致。新增会话目录、日志轮转、压缩尾帧、缺失根目录和运行中删除都要有明确行为。日志读取保持单行上限，现有 `transcript.rs` 为 16 MiB。
+- 普通输入、缓存读取、缓存创建和输出互斥；总量不可重复包含缓存。计价以 `costCny` 为内部口径；更改模型解析、费率分类、TTFT 或速度时，必须验证逐笔、日汇总和跨日查询一致。缺值、估算和零值不可互相替代。
+- 设备可见性、WSL 来源覆盖和远程摘要去重分层处理。`skipSyncedDistros` 按已覆盖工具决策，不得仅因存在同名设备就删除发行版全部本地记录。会话预览须重新验证来源、工具和会话作用域，不能让客户端传任意本机文件路径。
 
-- **MUST**：所有账号 / 消耗 / 概况网格容器使用 `items-start` 并由内容自然定高；**严禁** `items-stretch` + `h-full` + `flex-1 justify-evenly` 强行拉齐卡片。
-- **MUST**：按自身容器宽度排布列数时使用 CSS Container Query（容器名：`usage` / `sum` / `quota` / `accounts` / `acard` / `qwin` / `qcard` / `qdetail` / `qtrend` / `qconfig` / `tl` / `settings`），区间条件必须严格互斥或以基础样式作为回退；新增容器须登记到设计系统 §4.3。
-- **MUST NOT**：按卡片数余数（`total % 3`）添加 `col-span-*` 拉宽单张卡片；不足一行的留白应自然留空或使用同级 `.tp-well` 补位卡（`QuotaIdleTile`）。
-- **MUST**：变长条目列表使用 `auto-fill`，**禁止** `auto-fit`（少量条目会被无限拉宽）。
+### 5.2 额度与多设备数据
 
-### 4.3 强制组件原语
+- 额度读取不应等待本机官方 HTTP 或 CLI 探测。**现状**：`GET /api/quota` 使用缓存视图，但远程缓存过期可安排后台刷新；主动刷新是 `POST /api/quota/refresh`。不得把「读取缓存」写成「请求期间绝无网络活动」。`codexQuotaOauth` 和 `enableAgyCliQuota` 默认关闭，不得静默开启。
+- 探测必须限制等待时间和并发，区分有效结果、暂时不可用和有依据的退出登录。外部服务的限流须尊重 `Retry-After`，避免失败后无间隔重试。账号键解析收口到 `quota/identity.rs`，样本归组遵循 `quota/index.rs`，不得以显示名合并不同设备上的默认账号。
+- 额度列表、历史样本和消耗归因必须分别审查本机、远程节点与目录摘要，并验证可见性、禁用状态和重复来源。摘要指纹只纳入稳定内容；`Summary::content_hash` 对随机化加密的工作区字段取键集合，不把每次变化的密文值当成业务更新。修改摘要格式时同步检查旧缓存读取、校验和隐私开关。
 
-| 控件类别 | 禁止使用（MUST NOT） | 必须使用（MUST） |
-| --- | --- | --- |
-| 单选下拉 | 原生 `<select>` | `SingleSelect`（`FilterDropdown.tsx`） |
-| 多选筛选 | 手写下拉 / 原生控件 | `FilterDropdown`（计数右对齐，无括号拼接） |
-| 布尔开关 | 原生 `<input type="checkbox">` / `<input type="radio">` | `Switch`（`components/Switch.tsx`） |
-| 分段切换 | 手写按钮条 | `SegmentedTabs`（`SegmentedControl.tsx`） |
-| 弹窗 / 确认框 | `window.confirm/alert/prompt`；无 `role="dialog"` 的手写浮层 | `Modal`（`createPortal` + 栈式 `inert` + 焦点闭环与恢复 + `--overlay-scrim` 遮罩） |
-| 富信息悬停提示 | 原生 `title` 承载多行 / 路径 / 时间戳 | `HoverCard`（Portal + `aria-describedby` + 视口防裁切） |
+### 5.3 扩展、远程部署与桌面更新
 
-- **MUST**：按钮、输入框与筛选触发器共用 `Button` / `FilterTrigger` / `Input` / `SettingRow`，三档高度：行内 `sm`（24px）、工具栏 `md`（28px）、表单 `lg`（32px）。
-- **MUST**：设置页使用 `SettingsLayout`（`SettingsCard` = 一个 `.tp-well` 分组，内含 `SettingRow` 透明行）；额度页配置区 `#quota-config` 为全宽容器并在 `qconfig >= 1080px` 分左右双栏。
+- MCP 与 Skills 的发现、读取、编辑是不同权限。`scan_all` 展示的条目应能在授权范围内读取；嵌套、软链接、项目级和远程只读条目不得因可预览而获得写权限。忽略系统内置资源，规范化目标后再检查授权根、只读标记和备份策略。远程清单不直接覆盖本地配置。
+- [远程部署](../crates/dm-server/src/remote_provision.rs) 必须区分 POSIX 与 Windows 命令环境。POSIX/WSL 脚本经 `wrap_posix_sh` 编码，Windows PowerShell 使用 UTF-16LE 的 `-EncodedCommand`；不得以可能命中自身命令行的 `pkill -f 'tokenpulse web'` 停止服务。处理超时和子进程回收，保留直连与 SSH 隧道的不同失败信息。
+- 远端或 WSL 安装包必须按实际目标版本和资产名验证 SHA-256，缺少可信摘要或校验失败时中止，不得先替换可执行文件。Linux 升级须核对解包工具及现有用户服务的 `ExecStart`；不要把 `dpkg-deb` 当作唯一选择。界面使用服务端 `outdatedPeerCount`、`updateAvailable`，不按版本字符串自行排序。
+- [应用更新器](../crates/dm-server/src/updater.rs) 与 [Windows 安装脚本](../scripts/installer.nsi) 必须约定唯一重启方。静默更新传 `TOKENPULSE_UPDATER_RELAUNCH=1`，由更新脚本负责重启和校验，区分 `TokenPulse` 与 `tokenpulse-cli`。停止进程时只处理属于目标进程的 SSH 子进程，不做无差别进程树终止。安装前等待文件解锁，仍被锁定时保留同卷改名为 `.old` 后删除的路径；当前按用户安装脚本明确不用 `/REBOOTOK`。
 
-### 4.4 排版、数值、动效与无障碍
+## 6. 构建、发布与文档治理
 
-- **MUST**：文本只使用 `styles.css` 预定义字阶类（`.t-display` / `.t-metric` / `.t-quota-value` / `.t-strong` / `.t-label` / `.t-body` / `.t-caption` / `.t-micro` / `.t-set-*`），用量概况 Hero 主数值为 32px（`-0.03em`）。
-- **MUST**：所有动态数值、费用、Token、百分比、耗时、时间戳、计数器必须添加 `.num`（`tabular-nums`）。
-- **MUST**：次要元信息（完整账号、精确时刻、完整路径、跨重置计数、完整套餐名、已用百分比）收拢至 `HoverCard`，不在卡片内平铺。
-- **MUST**：加载/刷新旋转图标统一使用 `.icon-spin`，禁止 Tailwind `animate-spin`；禁止 `transition-all`，必须显式列举合成层友好属性；每处动效必须提供 `prefers-reduced-motion` 降级；吸顶栏使用不透明实色，禁止常驻 `backdrop-blur`；禁止整页透明度闪烁。
-- **MUST**：全站键盘无障碍——「跳至主内容」跳过链接（`<main id="main-content" tabIndex={-1}>`），激活导航 `aria-current="page"`，排序表头 `aria-sort`，禁止无 `focus-visible:ring-*` 替代的裸 `outline-none`，可点击表格行 / 卡片支持键盘触发，破坏性操作（清理工作区、清除密钥、删除账号 / 扩展 / 快照）必须经 `Modal` 二次确认。
-- **MUST**：页面级 `sticky` 操作条 / 反馈条 / 侧栏必须同时适配双壳布局：`sticky top-14 [.shell-sidebar_&]:top-0`。
-- **MUST**：错误横幅声明 `role="alert"`，异步复制 / 状态提示声明 `aria-live="polite"`，折叠按钮声明 `aria-expanded`，主区块加载态使用 `.skeleton`；技术字段关闭 `spellCheck`，非认证字段 `autoComplete="off"`，省略号统一使用 `…`。
+### 6.1 版本和门禁：要求与现状
 
-### 4.5 前台可见性门控、状态与格式化
+- **版本要求**：根 `Cargo.toml` 的 `[workspace.package].version` 为唯一权威版本。同步检查锁文件、桌面配置、打包参数、标签和发布资产名。解析失败必须报错，不得新增硬编码回退。[vite.config.ts](../frontend/vite.config.ts) 从该节读取版本并注入 `__APP_VERSION__`；`src-tauri/tauri.conf.json` 仍有单独的版本字段，需要核对。
+- **提交要求**：按[开发指南](./development.md)运行前端构建、指定的前端逻辑测试、格式检查、工作空间 Clippy、Rust 测试及 CLI 构建。涉及计价、授权、路径、采集解析、破坏性写入或额度投影的逻辑变更必须附可复现的回归用例。**现状**：[ci.yml](../.github/workflows/ci.yml) 的 Node 测试步骤仅运行 `routing.test.ts`，不等同于仓库协作规则列出的测试集合。
+- **发布要求**：发布前逐一核对目标平台产物、版本和校验清单，不能仅凭校验任务成功认定全平台成功。下载构建工具应固定版本并核对摘要。**现状**：[release.yml](../.github/workflows/release.yml) 中 `publish-checksums` 在 Linux 或 Windows 至少一方成功时即可运行，Windows 资产版本解析仍有固定回退；[AppImage 脚本](../scripts/build-appimage-linux.sh) 优先使用本机工具，否则从 `continuous` 下载。上述路径不提供完整的版本固定和全平台成功保证。发布操作见[构建与发布](./release.md)。
 
-- **MUST**：所有瞬态提示动画（如新请求高亮）与周期性 `setInterval` 轮询必须检查 `!document.hidden`（瞬态动画还需 `document.hasFocus()`），并在 `visibilitychange` / `focus` 时恢复或补刷。
-- **MUST**：长耗时任务（软件更新、远端部署 / 升级、同步）的进度状态必须保存在模块级 store 并由后端状态接口水合，确保切换路由再切回后进度不丢失。
-- **MUST**：用量页筛选遵循 `requestedScope` / `displayedScope` 快照保留与 `commitAux` 合批提交（见设计系统 §7.2），禁止在请求期间清空旧数据或卸载图表。
-- **MUST**：所有日期时间、相对时间、字节数、货币、TTFT / 速度与 Token 格式化统一收口至 `frontend/src/lib/format.ts`；**严禁**硬编码版本号兜底。
-- **MUST**：`localStorage` 新增键统一使用 `tp_` 前缀并通过单一常量读写；现存 `dm_*` 键（`dm_currency`、`dm_theme`、`dm_layout_mode`、`dm_sidebar_collapsed`、`dm_table_density` 等）沿用不改名，禁止两处代码对同一键定义相反默认值。
-- **MUST**：所有外部链接统一写为 `<a target="_blank" rel="noopener noreferrer">`；桌面运行时由 `App.tsx` 注册的全局点击拦截（`onExternalAnchorClick`）把 `http(s)` 外链转交 `desktopOpenExternal`，业务组件不得各自调用 `window.open`。
-- **SHOULD**：保持 `useI18n()` 与 `format.ts` 语言口径一致，新增页面文案按现有简体中文主规范编写。
+### 6.2 文档与验收证据
 
-### 4.6 核心页面口径
-
-- **用量页 `/usage`**（合并原「总览」与「洞察」，`/` 规范跳转至 `/usage`）：导航统一为 用量 / 额度 / 会话 / 扩展中心 / 设置（`Ctrl+1` 用量、`Ctrl+2` 额度、`Ctrl+3` 会话、`Ctrl+4` 扩展中心、`Ctrl+,` 设置）。热力图由 `/api/usage/query?range=90d&view=daily` 轻量投影供数；请求日志默认 20 条随页面滚动，50 / 100 条时限高滚动。
-- **额度页 `/quota`**：不设设备筛选条，直接呈现全部可见设备；同账号跨设备自动合并；`GET /api/quota` 永远保持纯本地缓存只读；数据源未上报的窗口以结构化 `MissingQuotaSlot` 表达，**严禁**伪造 `0%` 或孤立 `—`；**严禁**在消耗卡或 `HoverCard` 中展示「跨重置」标记或「累计」前缀。
-- **多视口基线**：全站卡片布局须在 `1920px`、`1440px`、`1280px`、`960px`、`390px` 视口及侧栏 / 顶栏双外壳下保持零横向溢出与元素零裁切。
-
----
-
-## 5. 核心业务域与构建发布规范
-
-### 5.1 工具采集器与 WSL 数据边界
-
-- **MUST**：任何可能在使用期间新建会话 / 子目录的工具，目录发现必须在扫描期动态展开，不得仅依赖启动期一次性 `is_dir()` 静默门控；WSL 发行版探测必须同时兼容 `\\wsl.localhost\<distro>` 与 `\\wsl$\<distro>`。
-- **MUST**：所有读取第三方工具 SQLite 数据库的采集器（`antigravity`、`zcode` 及未来新增工具）必须共享 `crates/dm-collect/src/sqlite.rs` 的安全只读封装：无 WAL 时以 `immutable=1` URI 只读打开，遇锁或 WSL 9P 报错时复制主库及 `-wal` / `-shm` 到私有临时目录读取。
-- **MUST**：保持 4 桶互斥 `Tokens` 口径（`input_other`、`output`、`input_cache_read`、`input_cache_creation` 不重复计入缓存）与 5 类互不重叠的 `usage_key` 前缀命名空间；凡改变入库语义或拆分逻辑的修改必须递增 `PARSER_VERSION`。
-- **MUST**：清晰划清「本地 WSL UNC 直读」与「远程节点 / SSH 同步」边界：同一 WSL 发行版已作为远程设备接入时，采集器与 MCP/Skills 设备列表均须统一去重。
-
-### 5.2 官方额度与跨设备合并
-
-- **MUST**：`GET /api/quota` 永远保持纯本地缓存只读，严禁触发外部 HTTP 或 CLI 子进程；实验性高风控采集开关（`codexQuotaOauth`、`enableAgyCliQuota`）默认必须为 `false`。
-- **MUST**：所有外部额度探针（Codex WHAM API、Kimi API、Antigravity CLI）必须具备请求冷却、失败退避与 HTTP `429 Retry-After` 处理；macOS 上 Antigravity 进程存活检测不得依赖 `/proc`。
-- **MUST**：`account_key` 标准化（`openai:<hash>`、`kimi:default:<hash>`、`antigravity:<hash>` 等）及默认账号判定必须收口为 `quota/identity.rs` 的单一辅助函数。
-- **MUST**：多设备口径一致——额度消耗查询（`quota_consumption_get`）必须采用统一的多设备样本与用量合并规则（本机 + RemoteNode + 可见的目录同步对端）。
-
-### 5.3 MCP 与 Skills 发现与编辑
-
-- **MUST**：凡 `scan_all` 扫描并展示给用户的 Skill（含嵌套 Skill、软链接 Skill、项目级 Skill、各工具回退目录及斜杠命令），`read_skill_content` 均必须可只读查看（嵌套 / 软链 / 项目级保持 `read_only = true`，并在规范化路径校验后允许读取）。
-- **MUST**：所有返回给前端的路径字段统一经 `clean_display_path`（剥离 Windows `\\?\` 前缀）或 `sanitize_remote_display_path`（将远端 `$HOME` 折叠为 `~/`）。
-- **MUST**：默认屏蔽各工具内置 / 系统 Skill（点目录、Codex `.system`、无安装来源的内置插件），仅展示用户安装与项目级资产；写操作必须先备份、原子落盘、解析校验失败自动回滚。
-
-### 5.4 远程节点、SSH 跨平台部署与 WSL 升级
-
-- **MUST（支持 Linux + Windows 双远端 SSH）**：远端 SSH 探测不得假设远端默认 Shell 一定是 POSIX `sh`。首次探测若返回 Windows 特征（如 `'sh' is not recognized` / `cmdlet`），**必须**自动切换至 Windows PowerShell（`powershell -NoProfile -NonInteractive -EncodedCommand <UTF16LE-Base64>`）分支：探测远端已安装的 `TokenPulse.exe` / `tokenpulse-cli.exe` 与数据目录、写入 / 复用只读 `RemoteNode` 配置与随机令牌、确保服务运行，并支持直连与内置 SSH 隧道配对。所有 SSH 报错进入 UI 前必须剥离 ANSI 转义序列。
-- **MUST（POSIX / WSL 远端命令安全）**：所有 Linux 与 WSL Shell 命令统一经 base64 `wrap_posix_sh` 包装（兼容 `fish` / `csh` / `nushell` 且不污染 stdin）；**严禁**在未编码的 `sh -c` 中执行 `pkill -f 'tokenpulse web'`（会命中自身 argv），应使用 `pkill -x tokenpulse` 或 `[t]okenpulse web` 并配合 `wrap_posix_sh`、超时与 `kill_on_drop`。
-- **MUST（远端包完整性与升级一致性）**：远端 / WSL 下载的每一个安装包必须强制通过 `SHA256SUMS.txt` 校验；缓存文件名必须严格使用实际下载到的 `target_ver`；WSL / Linux 升级替换 `~/.local/bin/tokenpulse` 时若已有 `systemd --user` 单元必须检查并更新 `ExecStart=`；`.deb` 解压统一支持 `dpkg-deb` / `bsdtar` / `ar`。
-- **MUST（前后端远端状态契约）**：前端统一消费后端权威字段 `outdatedPeerCount` 与 `updateAvailable`。
-
-### 5.5 桌面端、NSIS 自动更新与发布门禁
-
-- **MUST（Windows 静默自动更新五条铁律）**：
-  1. 外部更新 PowerShell 进程使用 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`，**禁** `DETACHED_PROCESS`。
-  2. 传入 `TOKENPULSE_UPDATER_RELAUNCH=1` 让 NSIS `.onInstSuccess` 跳过重复拉起，由更新脚本统一通过 `explorer.exe` + `Start-Process -WindowStyle Normal` 前台重启。
-  3. NSIS 宏 `StopRunningTokenPulse` 必须先按 `ParentProcessId` 终止子 `ssh.exe` 隧道进程，再停止 `TokenPulse.exe` / `tokenpulse-cli.exe`；`taskkill` **禁**用 `/T`。
-  4. 安装前等待主程序文件独占锁释放，并保留 `rename-on-lock`（`.old` + `Delete /REBOOTOK`）兜底；默认关闭自动创建桌面快捷方式。
-  5. 重启校验区分 GUI 进程名 `TokenPulse` 与 CLI 进程名 `tokenpulse-cli`。
-- **MUST（单一版本源与 CI 发布门禁）**：所有打包脚本（`scripts/build-*.sh`、`build-setup-windows.ps1`、`installer.nsi`）从根 `Cargo.toml` 解析版本，解析失败必须**快速失败报错**，禁止静默回退到固定版本号；`release.yml` 的 `publish-checksums` 任务要求所有启用平台构建成功后再发布 `SHA256SUMS.txt`；`build-appimage-linux.sh` 必须固定 `appimagetool` 版本与 SHA-256 校验和。
-
----
-
-## 6. 文档治理与测试规范
-
-### 6.1 绝对红线：零第三方开源致谢与来源引用
-
-- **MUST NOT**：在 `README.md`、`README.en.md`、`CHANGELOG.md`、`docs/*`、关于页面及界面文案中出现任何第三方开源项目致谢、灵感来源或同构归属声明。仅可客观陈述本软件实际支持采集的 AI 工具名称与本地配置文件协议。
-
-### 6.2 文档-代码同步契约
-
-- **MUST**：文档描述必须与当前真实代码一致，禁止凭记忆编造 crate 名称、CLI 命令、依赖库、HTTP 头、CSS 类名或容器断点。
-- **MUST**：任何新增 / 修改以下内容的代码提交，必须在同一提交中同步更新对应文档：
-  - `routes.rs` / `remote_node.rs` / 各 handler → `docs/api.md`、`docs/privacy.md`、`docs/sync.md`
-  - `app_settings.rs` → `docs/configuration.md`、`docs/privacy.md`
-  - `dm-cli/src/main.rs` → `docs/cli.md`、`README.md`、`README.en.md`
-  - `frontend/src/styles.css` / `usageLayout.css` / `tailwind.config.cjs` 变量与断点 → `docs/design-colors.md`、`docs/frontend-design-system.md`
-  - 页面信息架构、组件原语或动效规则变化 → `docs/frontend-design-system.md`、`docs/features.md`
-  - 采集器 / 额度重大能力变化 → `docs/tools.md`、`docs/features.md`
-- **MUST**：仓库行尾规范统一在 `.gitattributes`（代码 / Markdown / Shell 一律 `eol=lf`，Windows `.bat/.cmd/.ps1` 明确 `eol=crlf`）；根目录 `AGENTS.md` 保存高频红线供 AI 协作自动遵循。
-
-### 6.3 测试门禁
-
-- **MUST**：前端纯逻辑测试统一放在 `frontend/src/**/*.test.ts`（当前 12 个文件、74 个用例），通过 `node --experimental-strip-types --test "frontend/src/**/*.test.ts"` 执行；提交前至少运行 `routing.test.ts`、`quotaPresentation.test.ts`、`heatmapStats.test.ts`，并随每次改动保持 100% 通过。
-- **MUST**：所有涉及安全校验、计价算法、布局 / 额度展示纯函数、破坏性文件 / DB 写操作、数据格式解析的模块，每次改逻辑必须附带单测（`dm-core` 计价 / 模型解析、`routes.rs` 安全中间件、`remote_node.rs` 同步校验、`dm-collect` / `dm-store` 解析与分页、`quota` 采样归因与重置检测）。
-
----
-
-## 7. 待办事项
-
-| 类别 | 说明 |
-| --- | --- |
-| CI / 发布脚本预检 | `release.yml` 尚缺版本一致性预检（`git tag == v<Cargo.toml> == tauri.conf.json == frontend/package.json`，且 `CHANGELOG.md` 存在对应章节）；Windows 作业解析版本失败时仍回退到固定值 `2.8.0`，应改为快速失败；`appimagetool` 版本固定待补齐 |
-| 巨石文件拆分 | 逐步拆分 `remote_provision.rs`、`remote_node.rs`、`usage_query.rs`、`sync/summary.rs`、`dm-store/src/lib.rs`、`RemoteNodePanel.tsx`、`ExtensionsPage.tsx`、`QuotaPage.tsx`，并将现存 21 处 `#[allow(clippy::too_many_lines)]` 收敛为 `#[expect]` |
-| 伪调用清理 | 移除 `src-tauri/src/autostart.rs` 的 `_keep_pathbuf` 与 `crates/dm-server/src/http_download.rs` 的 `let _ = has_env_proxy();`，改为精确 `#[cfg]` 门控 |
-| 测试补齐 | 继续扩充 `routes.rs`、`remote_node.rs`、`SafeMarkdown.tsx` 的覆盖；CI 当前只运行 `routing.test.ts`，应改为全量前端测试 |
-| 仓库治理 | 补充 `rust-toolchain.toml`；`tsconfig.json` 开启未使用检查 |
-| 旧 `localStorage` 键 | `dm_*` 前缀键平滑迁移到 `tp_*` 前缀 |
+- 文档必须区分当前行为、约束和已知限制。公开文档、变更记录、界面文案及中英文 README 不添加第三方署名、致谢、灵感或视觉来源说明。工具和协议仅按其实际功能描述。
+- 修改路由、设置、CLI 或采集器时，同步更新对应专题和中英文 README。接口及权限变更核对 [API](./api.md)、[隐私](./privacy.md)、[同步](./sync.md)；设置核对[配置](./configuration.md)；命令核对 [CLI](./cli.md)；采集与计价核对[工具](./tools.md)和[计价](./pricing.md)；页面能力和设计规则核对[功能](./features.md)及[前端设计系统](./frontend-design-system.md)。
+- 提交说明应列出验证过的行为、命令和未覆盖的平台，不把检查清单写成已通过的结果。保持现有文件换行风格；当前 [.gitattributes](../.gitattributes) 明确强制的是 `*.sh` 使用 LF，未规定所有脚本和文档的换行符。

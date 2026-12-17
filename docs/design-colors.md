@@ -1,138 +1,188 @@
-# 配色方案（Design Colors）
+# 主题令牌与配色取值表
 
-本文是 **TokenPulse** 唯一配色取值表。改色时先改代码入口，再同步本文；不要在组件里另起一套 hex。变量的**使用规则**（表面层级、字阶、控件、容器查询、动效）以 [前端设计系统与 UI 工程规范](./frontend-design-system.md) 为准，本文只负责登记每个变量在亮 / 暗主题下的取值与用途。
+本文回答“值从哪里取、以何种类型使用、如何验证”。视觉层次、排版、组件状态和布局见[前端设计系统](./frontend-design-system.md)。不要从截图取样，也不要把下面的色值复制进 TSX。
 
-## 1. 入口
+## 读取与覆盖规则
 
-| 层级 | 文件 | 用途 |
-|------|------|------|
-| CSS 语义色与表面变量 | `frontend/src/styles.css`（`:root` / `:root.light`）与 `frontend/tailwind.config.cjs` | 画布 `--background`、一级表面及悬停色 `--well` / `--well-strong`、凹槽控件 `--segment-track` / `--segment-thumb`、设备微标 `--chip-device*`、边框、热力图语义色（`--heat-past-0..4` / `--heat-focus-1..4` / `--heat-focus-ring`）、微光强度（`--glow-a`）、`--tool-*`、`--model-*`、`--chart-1..8`、`--chart-ghost`、`--chart-weekend`、`--chart-hover`、`--ring-tint`、`--ring-passed`、`--token-*` |
-| 表面工具类与字阶 | `frontend/src/styles.css`（`@layer components`） | `.tp-well`、`.tp-well-sub`、`.tp-panel-card`、`.tp-tool-btn`、`.tp-device-chip`、`.tp-quota-card*`、`.tp-accounts-grid`、`.tp-quota-grouped`、`.tp-qdetail-*`、`.tp-qconfig-*`、`.t-display` / `.t-metric` / `.t-quota-value` / `.t-strong` / `.t-label` / `.t-body` / `.t-caption` / `.t-micro` |
-| 布局与响应式容器 | `frontend/src/pages/usageLayout.css` 与组件级 `@container` | `usage` / `sum` / `quota` / `accounts` / `qcard` / `acard` / `qdetail` / `tl` 容器断点规则 |
-| 前端色板与模型映射 | `frontend/src/lib/format.ts`、`frontend/src/lib/modelIdentity.ts`、`frontend/src/lib/quotaPresentation.ts` 与 `frontend/src/components/Icons.tsx` | `TOOL_COLORS`、`MODEL_VECTORS` / `resolveModelFamily()`、`CHART_FALLBACK_COLORS`、`TOKEN_TYPE_COLORS`、`toolColor()`、`seriesColor()`、套餐徽章映射与矢量图标 |
+[styles.css](../frontend/src/styles.css) 的 `:root` 提供默认值，`:root.light` 只覆盖有差异或需要显式声明的属性。下表按声明顺序列出，折叠多行空白；**继承**指亮色块未重声明，并不表示引用到的其他变量也不变。根元素的主题类和浏览器控件的 color-scheme 应一致。修改时同时检查两种主题。
 
-前端引用：
-
-- 全站主页面板 → `.tp-well`（统一 12px 圆角与极淡描边）
-- 浮层弹窗与下拉 → `--shadow-panel` / `.tp-panel-card`
-- `ProviderMark`、用量页工具贡献台账与趋势图 → `TOOL_COLORS` / `toolColor()`
-- `ModelMark`（请求日志、模型表与弹窗）→ `--model-*` 成对语义变量 + `resolveModelFamily()`（与工具色 `--tool-*` 解耦）；Gemini 使用单份静态 `/models/gemini-sparkle.svg`，Kimi 使用前景深色 `K` + 品牌蓝右上圆点双色内联矢标，OpenAI / Claude / Cursor / Grok / DeepSeek 使用 `MODEL_VECTORS` 内联 SVG，Qwen / GLM / 未知模型使用首字母色块
-- `ActivityHeatmap` → 全 90 天统一品牌蓝连续色阶（`--heat-focus-0..4` / `--heat-past-0..4`，`0` 为中性底色，`1..4` 为四级品牌蓝；两套变量当前取值相同，分别用于当前范围内高亮日与其余日）与 `--heat-focus-ring`（今天 `1.5px` 内描边；选中单日使用 `2px` `--primary` 外轮廓）
-- 额度账号卡 → `--glow-a` 配合 `toolColor()` 实现左上角微光与 `30×30px` 工具色图标底座（内部使用 `20px` 纯透明 SVG 图标，无白底方框）；设备徽标使用 `--chip-device / --chip-device-fg / --chip-device-ring`（`.tp-device-chip`）
-- `QuotaConsumptionSection` → `QuotaConsumptionBar`（普通 `--primary`，超 100% 溢出段渐变 `--warning`，无采样 `2px` 虚线轨）；`QuotaRemainingBar` → `--success` / `--warning` / `--destructive` 按剩余等级切换，轨道 `--well-sub`
-- `TrendAreaChart` / `TrendBarPlot`（柱状 / 曲线）→ `seriesColor()`、`toolColor()`、`--chart-ghost`、`--chart-weekend`、`--chart-hover`
-- 用量概况「各工具贡献」台账 `4px` 占比条 → `toolColor()`；Token 构成仅在「缓存命中」`HoverCard` 中以数值列出
-- 用量页按模型趋势与模型排行 → `CHART_FALLBACK_COLORS` 序色
-- `ModelDetailModal` → `TokenShareBar` 使用 `TOKEN_TYPE_COLORS`（`--token-input` / `--token-cache-read` / `--token-cache-write` / `--token-output`）
-- 新请求行高亮 → `--request-fresh-accent`（首列 2px 竖条与淡底）
-
-## 2. 主题语义色与表面层次（CSS 变量）
-
-持久结构仅有 L0 画布和 L1 业务模块两层。侧栏以细线区隔。每个独立模块使用同级 `.tp-well`，留出 16px 间距。内部用透明行、标题、分割线和留白组织信息，禁止再套带边框或底色的分组卡。
-
-| 用途 | 变量 | 亮色 `:root.light` | 暗色 `:root` |
-| --- | --- | --- | --- |
-| L0 画布 | `--background` | `220 20% 97.5%` | `220 16% 8.5%` |
-| 侧栏 | `--sidebar` | `220 20% 97.5%` | `220 18% 7.2%` |
-| L1 一级表面 | `--well` | `0 0% 100%` | `220 14% 12%` |
-| 1px 发丝边 | `--well-ring` | `220 15% 89% / 0.85` | `var(--border) / 0.55` |
-| 悬停 | `--well-strong` | `220 18% 96.8%` | `220 14% 15.2%` |
-| 局部轨道 | `--well-sub` | `220 18% 95.5%` | `220 14% 15.2%` |
-| 不透明表头 | `--table-head` | `220 20% 97.6%` | `220 14% 14.2%` |
-| 新请求竖条与淡底 | `--request-fresh-accent` | `29 92% 46%` | `36 98% 62%` |
-| 控件与浮层 | `--card` | `0 0% 100%` | `220 14% 14.5%` |
-| 表面按钮与筛选触发器 | `--control-surface` | `0 0% 100%` | `220 14% 16%` |
-| 表面按钮悬停 | `--control-surface-hover` | `220 18% 97.5%` | `220 14% 19%` |
-| 表面按钮描边与阴影 | `--control-surface-ring` | `0 0 0 1px hsl(var(--border) / 0.9), 0 1px 2px rgb(15 23 42 / 0.04)` | `0 0 0 1px hsl(var(--border) / 0.8), 0 1px 2px rgb(0 0 0 / 0.25)` |
-| 分段轨道 | `--segment-track` | `220 16% 93.5%` | `220 20% 6% / 0.72` |
-| 分段滑块 | `--segment-thumb` | `0 0% 100%` | `222 14% 18%` |
-| 主色与焦点环 | `--primary` / `--ring` | `222 77% 56%` | `222 91% 63%` |
-| 热力图品牌蓝色阶 | `--heat-past-0..4` / `--heat-focus-0..4` | `220 14% 94%` → `222 78% 48%` | `220 12% 16.5%` → `220 92% 65%` |
-| 热力图今天描边 | `--heat-focus-ring` | `222 78% 34% / 0.9` | `215 28% 94% / 0.9` |
-| 额度卡工具色微光强度 | `--glow-a` | `7%` | `11%` |
-| 设备微标表面 / 文字 / 描边 | `--chip-device` / `--chip-device-fg` / `--chip-device-ring` | `220 16% 95%` / `220 9% 36%` / `220 13% 87%` | `220 13% 17.5%` / `217 10% 74%` / `220 11% 25%` |
-| 微光强度 | `--glow-a` | `7%` | `11%` |
-| 图表辅助 | `--chart-ghost` / `--chart-weekend` / `--chart-hover` | `hsl(220 14% 90.5%)` / `rgb(15 23 42 / 0.025)` / `rgb(15 23 42 / 0.045)` | `hsl(220 13% 23%)` / `rgb(255 255 255 / 0.025)` / `rgb(255 255 255 / 0.048)` |
-| 遮罩 | `--overlay-scrim` | `hsl(224 22% 10% / 0.42)` | `hsl(224 28% 4% / 0.58)` |
-| 浮层阴影 | `--shadow-panel` | 三层 `oklch` 低透明度阴影（最重 `0 12px 32px oklch(0.45 0.05 264 / 0.1)`） | `0 0 0 1px oklch(1 0 0 / 0.05), 0 12px 40px oklch(0 0 0 / 0.45)` |
-
-筛选菜单展开或筛选条件生效时，触发器使用 `--primary` 描边。分段控件保留凹槽轨道。表格吸顶表头使用不透明的 `--table-head`，吸顶筛选栏使用不透明的 `--background`。
-
-菜单、HoverCard、Modal 和 Tooltip 使用 `--shadow-panel`，页面常规区块禁用重阴影。表头固定列沿用表头色，正文固定列沿用一级表面色。减少动态效果时，新请求以静态竖条与浅底提示。图表辅助色使用 `--chart-ghost`、`--chart-weekend`、`--chart-hover`；90 天活动热力图全周期使用统一品牌蓝连续色阶（`--heat-focus-0..4` / `--heat-past-0..4`），今天与选中单日通过正交轮廓标识；额度账号卡左上角通过 `color-mix()` 与 `--glow-a` 叠加极淡的工具色微光，并在 `30×30px` 工具色浅底底座内居中渲染 `20px` 纯透明 SVG 图标（仍在单一 L1 表面内）。
-
-## 3. 工具与模型语义品牌色
-
-### 3.1 工具品牌色（`--tool-*`）
-
-与 `frontend/src/styles.css` 及 `frontend/src/lib/format.ts` 中的 `TOOL_COLORS` 一致（`TOOL_COLORS` 的值形如 `var(--tool-<id>)`）：
-
-| 工具 id | 暗色 `:root` | 亮色 `:root.light` | 备注 |
-|---------|------|------|------|
-| `kimi-code` | `#00A0E9` | `#0095DA` | |
-| `zcode` | `#3B82F6` | 同暗色 | |
-| `codex` | `#10A37F` | 同暗色 | |
-| `claude-code` | `#D97757` | 同暗色 | |
-| `dsh` | `#4D6BFE` | 同暗色 | |
-| `antigravity` | `#1A73E8` | 同暗色 | |
-| `omp` | `#D946EF` | 同暗色 | |
-| `cursor` | `#E8710A` | 同暗色 | |
-| `gemini` | `#4285F4` | 同暗色 | 仅 MCP / Skills 页面图标与 `--model-gemini` 使用 |
-| 未登记工具回退 `--tool-fallback` | `#94A3B8` | `#64748B` | |
-
-用量页趋势图：**图例色 = 面积/描边色**。
-
-### 3.2 模型图标语义色（`--model-*`）
-
-与 `frontend/src/styles.css` 及 `frontend/src/lib/modelIdentity.ts` 一致；`ModelMark` 的渲染分支见[前端设计系统 §5.2](./frontend-design-system.md#52-组件规范)，亮暗双主题各自满足图形对比度：
-
-| 模型族 | 变量 | 暗色 `:root` | 亮色 `:root.light` | 渲染方式 |
-| --- | --- | --- | --- | --- |
-| Gemini 族 | `--model-gemini-blue` / `-red` / `-yellow` / `-green` | `#3186FF` / `#FC413D` / `#FBBC04` / `#00B95C` | 同暗色 | 静态资源 `/models/gemini-sparkle.svg`（`<img>`） |
-| Claude 族 | `--model-claude` | `#D97757` | `#C75D38` | `MODEL_VECTORS` 内联 SVG |
-| OpenAI 族（GPT / Codex / o 系列） | `--model-openai` | `#10A37F` | `#08785E` | `MODEL_VECTORS` 内联 SVG |
-| Grok 族 | `--model-grok` | `hsl(var(--foreground))` | 同左 | `MODEL_VECTORS` 内联 SVG |
-| Cursor 族 | `--model-cursor` | `#E8710A` | `#C56006` | `MODEL_VECTORS` 内联 SVG |
-| Kimi 族 | `--model-kimi`（圆点）；`K` 取 `hsl(var(--foreground))` | `#00A0E9` | `#0095DA` | 内联双色矢标 |
-| DeepSeek 族 | `--model-deepseek` | `#859AFF` | `#4D6BFE` | `MODEL_VECTORS` 内联 SVG |
-| Qwen 族 | `--model-qwen` | `#AFA0FF` | `#6643C4` | 首字母色块（`color-mix` 底与描边） |
-| GLM 族 | `--model-glm` | `#86B9FF` | `#155DA9` | 首字母色块 |
-| 未知模型 | `--model-fallback` | `#97ACBE` | `#4F657C` | 首字母色块 |
-
-## 4. 模型趋势回退色
-
-按模型维度绘制趋势或排行时（无工具 id 可取色）使用 `seriesColor()` 轮转 `CHART_FALLBACK_COLORS`（与暗色主题 `--chart-1..8` 取值一致）：
-
-`#366AE5`, `#3F6BD8`, `#5D8DF7`, `#0284C7`, `#874AEE`, `#DB2777`, `#EA580C`, `#64748B`
-
-## 5. Token 类型分段条
-
-| 类型 | 变量 | 暗色 `:root` | 亮色 `:root.light` |
-|------|------|------|------|
-| 输入 | `--token-input` | `#64748B` | 同暗色 |
-| 缓存读取 | `--token-cache-read` | `#366AE5` | 同暗色 |
-| 缓存写入 | `--token-cache-write` | `#E19B1B` | `#BA8016` |
-| 输出 | `--token-output` | `#F97316` | `#EA6406` |
-
-禁止再用前景/背景 `color-mix` 灰阶当进度条色（浅底上几乎看不见）；品牌色 `color-mix()` 仅允许用于图标浅底底座与卡片微光晕染。
-
-## 6. 会员等级徽章色（`.plan-tier-*`）
-
-`PlanTierBadge` 的色调类定义在 `frontend/src/styles.css`，每类在暗色下给出 `border-color` / `background-color` / `color`，并以 `:root.light` 覆盖文字色：
-
-| 类名 | 色相（暗色） | 亮色文字色 |
+| 右值类型 | 用法 | 常见错误 |
 | --- | --- | --- |
-| `.plan-tier-ultra-5x` | `24 92% 52%` | `22 86% 38%` |
-| `.plan-tier-ultra` | `38 92% 50%` | `34 88% 34%` |
-| `.plan-tier-ultra-max` | `292 84% 60%` | `292 72% 38%` |
-| `.plan-tier-pro` | `262 83% 58%` | `262 72% 42%` |
-| `.plan-tier-trial` | `199 89% 48%` | `201 86% 36%` |
-| `.plan-tier-enterprise` | `217 91% 60%` | `221 83% 44%` |
-| `.plan-tier-allegretto` | `173 80% 40%` | `175 80% 30%` |
-| `.plan-tier-plus` | `160 84% 39%` | `161 84% 28%` |
-| `.plan-tier-neutral` | `--border` / `--secondary` / `--muted-foreground` | 同左 |
+| 三个 HSL 通道，可含斜杠和透明度 | 以 `:root` 下的通道作为输入，例如 `hsl(var(--well))`；优先用 [Tailwind 映射](../frontend/tailwind.config.cjs) 的 `bg-well` | 暗色 `--segment-track` 自带透明度，不再追加第二个斜杠 |
+| 完整颜色表达式，包括十六进制、函数及其引用 | 直接 `var(--chart-1)`、`var(--overlay-scrim)` | 禁止再包一层 HSL；不要从变量名前缀推断类型 |
+| 阴影列表、长度、比例 | `box-shadow: var(--well-ring)`；`border-radius: var(--radius)`；`--glow-a` 用作混色权重 | `--ring` 是颜色通道，`--well-ring` 是阴影列表，不能互换 |
 
-## 7. 变更检查清单
+## 双主题基准值
 
-1. 同步修改 `frontend/src/styles.css`（`:root` 与 `:root.light` 成对）、`frontend/tailwind.config.cjs` 与 `frontend/src/lib/format.ts` 中的色值与语义类名
-2. 同步本表 §2–§6，并在新增结构类、字阶或容器时更新 [前端设计系统与 UI 工程规范](./frontend-design-system.md)
-3. 执行 `npm --prefix frontend run build`，并在暗色 / 亮色主题下核对用量页趋势图与工具台账、90 天热力图、额度账号卡微光与图标底座、请求日志模型列图标色
+### 结构与文字
+
+| 变量 | 默认（暗） | 亮 |
+| --- | --- | --- |
+| `--background` | `220 16% 8.5%` | `220 20% 97.5%` |
+| `--sidebar` | `220 18% 7.2%` | `220 20% 97.5%` |
+| `--foreground` | `215 13% 95%` | `220 14% 12%` |
+| `--well` | `220 14% 12%` | `0 0% 100%` |
+| `--well-sub` | `220 14% 15.2%` | `220 18% 95.5%` |
+| `--table-head` | `220 14% 14.2%` | `220 20% 97.6%` |
+| `--request-fresh-accent` | `36 98% 62%` | `29 92% 46%` |
+| `--well-strong` | `220 14% 15.2%` | `220 18% 96.8%` |
+| `--card` | `220 14% 14.5%` | `0 0% 100%` |
+| `--card-foreground` | `215 13% 95%` | `220 14% 12%` |
+
+### 交互与状态
+
+| 变量 | 默认（暗） | 亮 |
+| --- | --- | --- |
+| `--primary` | `222 91% 63%` | `222 77% 56%` |
+| `--primary-foreground` | `0 0% 100%` | `0 0% 100%` |
+| `--secondary` | `220 13% 16.5%` | `220 15% 92.5%` |
+| `--secondary-foreground` | `215 7% 87%` | `220 10% 19%` |
+| `--muted` | `220 12% 16%` | `220 18% 95%` |
+| `--muted-foreground` | `217 8% 61%` | `220 8% 46%` |
+| `--accent` | `220 30% 20%` | `220 80% 95%` |
+| `--accent-foreground` | `216 100% 78%` | `223 64% 48%` |
+| `--destructive` | `359 72% 55%` | `359 67% 52%` |
+| `--destructive-foreground` | `0 0% 98%` | `0 0% 98%` |
+| `--warning` | `39 78% 50%` | `39 78% 32%` |
+| `--success` | `148 84% 34%` | `148 84% 34%` |
+| `--popover` | `220 14% 14.5%` | `0 0% 100%` |
+| `--popover-foreground` | `215 13% 95%` | `220 14% 12%` |
+| `--border` | `220 11% 20%` | `220 13% 89%` |
+
+### 遮罩、开关、尺寸与表面边缘
+
+| 变量 | 默认（暗） | 亮 |
+| --- | --- | --- |
+| `--overlay-scrim` | `hsl(224 28% 4% / 0.58)` | `hsl(224 22% 10% / 0.42)` |
+| `--switch-thumb` | `hsl(0 0% 100%)` | `hsl(0 0% 100%)` |
+| `--switch-thumb-ring` | `hsl(220 20% 8% / 0.16)` | `hsl(220 20% 10% / 0.10)` |
+| `--input` | `220 12% 16%` | `215 37% 99%` |
+| `--switch-off` | `220 12% 26%` | `215 16% 85%` |
+| `--switch-off-hover` | `220 12% 32%` | `215 16% 79%` |
+| `--switch-off-border` | `220 12% 34%` | `215 14% 78%` |
+| `--ring` | `222 91% 63%` | `222 77% 56%` |
+| `--radius` | `0.75rem` | 继承 |
+| `--control-radius` | `8px` | `8px` |
+| `--control-inner-radius` | `6px` | `6px` |
+| `--control-checkbox-radius` | `3px` | `3px` |
+| `--control-surface` | `220 14% 16%` | `0 0% 100%` |
+| `--control-surface-hover` | `220 14% 19%` | `220 18% 97.5%` |
+| `--control-surface-ring` | `0 0 0 1px hsl(var(--border) / 0.8), 0 1px 2px rgb(0 0 0 / 0.25)` | `0 0 0 1px hsl(var(--border) / 0.9), 0 1px 2px rgb(15 23 42 / 0.04)` |
+| `--segment-track` | `220 20% 6% / 0.72` | `220 16% 93.5%` |
+| `--segment-thumb` | `222 14% 18%` | `0 0% 100%` |
+| `--well-ring` | `0 0 0 1px hsl(var(--border) / 0.55)` | `0 0 0 1px hsl(220 15% 89% / 0.85)` |
+| `--card-ring` | `0 0 0 1px hsl(var(--border) / 0.65), 0 1px 2px rgb(0 0 0 / 0.35)` | `0 0 0 0.5px hsl(var(--border) / 0.85), 0 1px 2px rgb(15 23 42 / 0.04)` |
+
+### 图表辅助色、热力图与设备
+
+| 变量 | 默认（暗） | 亮 |
+| --- | --- | --- |
+| `--chart-ghost` | `hsl(220 13% 23%)` | `hsl(220 14% 90.5%)` |
+| `--chart-weekend` | `rgb(255 255 255 / 0.025)` | `rgb(15 23 42 / 0.025)` |
+| `--chart-hover` | `rgb(255 255 255 / 0.048)` | `rgb(15 23 42 / 0.045)` |
+| `--ring-tint` | `0.16` | `0.14` |
+| `--ring-passed` | `0.32` | `0.28` |
+| `--heat-past-0` | `220 12% 16.5%` | `220 14% 94%` |
+| `--heat-past-1` | `222 52% 28%` | `221 88% 89%` |
+| `--heat-past-2` | `222 68% 40%` | `222 86% 76%` |
+| `--heat-past-3` | `222 82% 53%` | `222 82% 62%` |
+| `--heat-past-4` | `220 92% 65%` | `222 78% 48%` |
+| `--heat-focus-0` | `220 12% 16.5%` | `220 14% 94%` |
+| `--heat-focus-1` | `222 52% 28%` | `221 88% 89%` |
+| `--heat-focus-2` | `222 68% 40%` | `222 86% 76%` |
+| `--heat-focus-3` | `222 82% 53%` | `222 82% 62%` |
+| `--heat-focus-4` | `220 92% 65%` | `222 78% 48%` |
+| `--heat-focus-ring` | `215 28% 94% / 0.9` | `222 78% 34% / 0.9` |
+| `--glow-a` | `11%` | `7%` |
+| `--chip-device` | `220 13% 17.5%` | `220 16% 95%` |
+| `--chip-device-fg` | `217 10% 74%` | `220 9% 36%` |
+| `--chip-device-ring` | `220 11% 25%` | `220 13% 87%` |
+
+### 工具标识
+
+| 变量 | 默认（暗） | 亮 |
+| --- | --- | --- |
+| `--tool-kimi-code` | `#00a0e9` | `#0095da` |
+| `--tool-zcode` | `#3b82f6` | 继承 |
+| `--tool-codex` | `#10a37f` | 继承 |
+| `--tool-claude-code` | `#d97757` | 继承 |
+| `--tool-dsh` | `#4d6bfe` | 继承 |
+| `--tool-antigravity` | `#1a73e8` | 继承 |
+| `--tool-omp` | `#d946ef` | 继承 |
+| `--tool-cursor` | `#e8710a` | 继承 |
+| `--tool-gemini` | `#4285f4` | 继承 |
+| `--tool-fallback` | `#94a3b8` | `#64748b` |
+
+### 模型标识
+
+| 变量 | 默认（暗） | 亮 |
+| --- | --- | --- |
+| `--model-gemini` | `var(--tool-gemini)` | `var(--tool-gemini)` |
+| `--model-gemini-blue` | `#3186ff` | `#3186ff` |
+| `--model-gemini-red` | `#fc413d` | `#fc413d` |
+| `--model-gemini-yellow` | `#fbbc04` | `#fbbc04` |
+| `--model-gemini-green` | `#00b95c` | `#00b95c` |
+| `--model-claude` | `#d97757` | `#c75d38` |
+| `--model-openai` | `#10a37f` | `#08785e` |
+| `--model-grok` | `hsl(var(--foreground))` | `hsl(var(--foreground))` |
+| `--model-cursor` | `#e8710a` | `#c56006` |
+| `--model-kimi` | `#00a0e9` | `#0095da` |
+| `--model-deepseek` | `#859aff` | `#4d6bfe` |
+| `--model-qwen` | `#afa0ff` | `#6643c4` |
+| `--model-glm` | `#86b9ff` | `#155da9` |
+| `--model-fallback` | `#97acbe` | `#4f657c` |
+
+### 序列、Token 构成与浮层
+
+| 变量 | 默认（暗） | 亮 |
+| --- | --- | --- |
+| `--chart-1` | `#366ae5` | 继承 |
+| `--chart-2` | `#3f6bd8` | 继承 |
+| `--chart-3` | `#5d8df7` | 继承 |
+| `--chart-4` | `#0284c7` | 继承 |
+| `--chart-5` | `#874aee` | 继承 |
+| `--chart-6` | `#db2777` | 继承 |
+| `--chart-7` | `#ea580c` | 继承 |
+| `--chart-8` | `#64748b` | 继承 |
+| `--token-input` | `#64748b` | 继承 |
+| `--token-cache-read` | `#366ae5` | 继承 |
+| `--token-cache-write` | `#e19b1b` | `#ba8016` |
+| `--token-output` | `#f97316` | `#ea6406` |
+| `--shadow-panel` | `0 0 0 1px oklch(1 0 0 / 0.05), 0 12px 40px oklch(0 0 0 / 0.45)` | `0 0 0 1px oklch(0.5 0.05 264 / 0.08), 0 1px 2px oklch(0.45 0.05 264 / 0.06), 0 12px 32px oklch(0.45 0.05 264 / 0.1)` |
+
+### 媒体查询覆盖
+
+- `prefers-contrast: more` 将 `--border` 改为暗色 `220 12% 52%`、亮色 `220 14% 48%`，并给两种 well 增加 1px 实线轮廓。对比时查看计算样式，不只读上表。
+- `prefers-reduced-transparency: reduce` 让两种主题的 `--overlay-scrim` 取 `hsl(var(--background))`，移除类名含 `backdrop-blur` 的模糊效果；一般背景、弹出面板与侧栏分别回到对应的不透明表面。
+
+## 谁选择颜色
+
+1. **工具与序列**：[format.ts](../frontend/src/lib/format.ts) 的 `TOOL_COLORS` 只映射 `kimi-code`、`zcode`、`codex`、`claude-code`、`dsh`、`antigravity`、`omp`、`cursor`。`toolColor` 未命中返回 `undefined`，不会自动取 `--tool-fallback`。声明了变量不等于已注册工具。
+2. [TrendAreaChart](../frontend/src/components/TrendAreaChart.tsx) 先尝试 `toolColor(item.key)`，再用 `seriesColor(item.key, idx)`。后者按索引对八项取模，`--chart-*` 后缀依次为 **1、5、7、2、6、8、4、3**，不是按名称散列。调整系列顺序可能改变未映射系列的颜色；图例和图形必须共享同一份系列数据。
+3. **模型**：[modelIdentity.ts](../frontend/src/lib/modelIdentity.ts) 先在模型标识、标签中依次找显式家族，再按相同次序匹配代号，最后回退。图标色与趋势序色是不同编码；不能用曲线色反推模型家族。
+4. **构成**：`TOKEN_TYPE_COLORS` 中 `input / cacheRead / cacheWrite / output` 分别映射 `--token-input / --token-cache-read / --token-cache-write / --token-output`。不要用工具色区分输入与输出。
+5. **活动**：[ActivityHeatmap](../frontend/src/components/ActivityHeatmap.tsx) 的 `HEAT_LEVEL_CLASSES` 只选 `bg-heat-focus-0` 至 `-4`。两组令牌同档同值；仅改 `past` 不会改变当前格子。今天的内描边另取 `--heat-focus-ring`。
+
+## 套餐徽章
+
+这些是选择器声明，不是根变量。亮色只覆盖下表前八行的文字色；中性行引用随主题变化的通道。
+
+| 类名 | 边框 | 背景 | 暗色文字 | 亮色文字 |
+| --- | --- | --- | --- | --- |
+| `.plan-tier-ultra-5x` | `hsl(24 92% 52% / 0.42)` | `hsl(24 92% 52% / 0.14)` | `hsl(24 92% 68%)` | `hsl(22 86% 38%)` |
+| `.plan-tier-ultra` | `hsl(38 92% 50% / 0.44)` | `hsl(38 92% 50% / 0.16)` | `hsl(40 94% 68%)` | `hsl(34 88% 34%)` |
+| `.plan-tier-ultra-max` | `hsl(292 84% 60% / 0.42)` | `hsl(292 84% 60% / 0.15)` | `hsl(292 88% 76%)` | `hsl(292 72% 38%)` |
+| `.plan-tier-pro` | `hsl(262 83% 58% / 0.36)` | `hsl(262 83% 58% / 0.13)` | `hsl(262 90% 76%)` | `hsl(262 72% 42%)` |
+| `.plan-tier-trial` | `hsl(199 89% 48% / 0.36)` | `hsl(199 89% 48% / 0.12)` | `hsl(199 92% 70%)` | `hsl(201 86% 36%)` |
+| `.plan-tier-enterprise` | `hsl(217 91% 60% / 0.36)` | `hsl(217 91% 60% / 0.12)` | `hsl(214 95% 74%)` | `hsl(221 83% 44%)` |
+| `.plan-tier-allegretto` | `hsl(173 80% 40% / 0.36)` | `hsl(173 80% 40% / 0.12)` | `hsl(172 78% 64%)` | `hsl(175 80% 30%)` |
+| `.plan-tier-plus` | `hsl(160 84% 39% / 0.36)` | `hsl(160 84% 39% / 0.12)` | `hsl(158 76% 64%)` | `hsl(161 84% 28%)` |
+| `.plan-tier-neutral` | `hsl(var(--border) / 0.7)` | `hsl(var(--secondary))` | `hsl(var(--muted-foreground))` | `hsl(var(--muted-foreground))` |
+
+[resolvePlanBadgeStyle](../frontend/src/components/PlanTierBadge.tsx) 先按工具分支匹配。通用分支的 `enterprise` 对应 `plan-tier-ultra`，`team / edu` 对应 `plan-tier-enterprise`；不要用原始套餐名拼类名，也不要把徽章色当作额度健康状态。
+
+## 变更验收
+
+- 核对声明类型、主题覆盖、配置映射和消费函数；新增标识同时验证未命中路径。若悬停或聚焦才变色，分别检查默认、选中、悬停、键盘焦点和禁用态。
+- 在两个主题中核对浅底细线、吸顶表头、浮层边缘、热力图零值与正值、额度警告和溢出。切换高对比与减少透明度后再核对一次。不要靠颜色单独传达错误或选中状态。
+- 表格出现差异时先按选择器分块比对声明，保留多层阴影的顺序与透明度；不要把开发者工具展开后的计算色写回为令牌原值。

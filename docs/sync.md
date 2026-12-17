@@ -107,7 +107,10 @@ TokenPulse 提供两条互补、缓存完全隔离的多设备协同通道：
 - **目录同步**：对端 `<device>.json` 的 `quotaSamples` 与 `quotaUsage` 在计算额度消耗时按设备并入本地样本索引。
 - **合并规则**：同一设备只保留一份摘要。目录同步缓存与 RemoteNode 缓存合并时，以 `device` 或 `deviceId` 判定重复，保留 `generatedAt` 较新者；仅出现在一侧的设备直接并入；仅保留仍处于 `sessionPeers` 中的直连对端。合并结果按缓存代数缓存，内容相同的摘要即使时间戳更新也不推进代数。
 - **隔离原则**：`remote-cache/remote-peers-v7.json` 与 `remote-cache/peers-v7.json` 分别落盘、互不覆盖；移除 RemoteNode 对端时仅清理直连缓存。隐藏设备（`hiddenDevices`）只影响查询过滤，缓存始终保留全部设备。
-- **账号口径**：各设备额度样本按 `(provider, accountKey)` 分别计入，不做跨设备账号合并；用量归因按设备标签区分本机与对端。
+- **账号合并与隔离口径**：后端由 `crates/dm-server/src/quota/identity.rs` 与 `index.rs` 按身份类型分桶处理：
+  - **跨设备全局账号（`SampleBucket::Global`）**：已验证的稳定账号身份（`openai:<hash>`、`antigravity:<hash>` 与带真实哈希的 `kimi:default:<hash>`）支持跨设备合并。在 `/quota` 页面，同 `(provider, accountKey)` 的多设备快照合并为单张代表卡（优先级：`live > cached > expired` → `fetchedAt` 较新 → 本机，绝不将陈旧设备的单窗口拼接到较新快照中），其余设备折叠进 `DeviceChipList`；在 `/api/quota/consumption` 中，同一全局账号的跨设备采样汇入同一时间线并汇总设备标签（如 `本机` / `wsl`）。
+  - **设备级隔离账号（`SampleBucket::Credential`）**：匿名 CLI 身份（如 `antigravity:cli:<hash>`）、无哈希 `kimi:default` 与 Kimi 命名账号严格按 `(设备, accountKey)` 隔离，禁止跨设备混并。
+  - **用量归因**：Token 与估算费用归因按 `dm-store/src/quota_usage.rs` 流式按设备、工具与模型维度分别聚合，清晰区分本机与各远端对端贡献。
 
 ---
 

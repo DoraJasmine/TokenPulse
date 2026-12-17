@@ -93,7 +93,7 @@ systemd 单元由 `install-linux.sh` 写入 `~/.config/systemd/user/tokenpulse-w
 ## 5. Windows + WSL2 协同部署建议
 
 1. **Windows 端**：安装运行 `TokenPulse.exe`（回环端口由系统分配，实际地址见 `~/.tokenpulse/server.json`）。
-2. **WSL2 端**：运行 `tokenpulse-web.service`（如端口 `3848`）并启用 RemoteNode（默认端口 `3849`）；或直接在 Windows 端用「SSH 一键部署」接入 WSL2。
+2. **WSL2 端**：运行 `tokenpulse-web.service`（如端口 `3848`）并启用 RemoteNode（默认监听 `127.0.0.1:3849`）；在 WSL2 默认开启 `localhostForwarding` 的环境下，Windows 宿主可直接访问 `http://127.0.0.1:3849` 而无需开放局域网端口；也可直接在 Windows 端用「SSH 一键部署」接入 WSL2。
 3. **自动汇入**：在 Windows 端配对 WSL2 后，用量页与请求日志、官方额度、会话详情与 MCP/Skills 全部自动打通，**无需额外配置共享同步目录**（若需离线目录同步，也可在「设置 → 多设备与远程」中让两端指向同一共享目录）。
 
 ## 6. 验证与故障排查
@@ -116,6 +116,8 @@ systemd 单元由 `install-linux.sh` 写入 `~/.config/systemd/user/tokenpulse-w
 | 路径 | 内容 |
 | --- | --- |
 | `~/.tokenpulse/usage.sqlite3` | 用量账本（SQLite WAL） |
+| `~/.tokenpulse/quota.sqlite3` | 官方额度快照、通道状态与采样历史独立账本（SQLite WAL 读写分离） |
+| `~/.tokenpulse/quota-accounts/` | 已验证账号的历史切换快照归档（供 `/quota` 展示历史缓存卡） |
 | `~/.tokenpulse/config.json` | 数据目录与数据源路径配置（`TOKENPULSE_CONFIG` 可指向其他路径） |
 | `~/.tokenpulse/app-settings.json` | 应用设置（含同步凭据，GET 接口脱敏返回） |
 | `~/.tokenpulse/device-id` | 随机安装 ID |
