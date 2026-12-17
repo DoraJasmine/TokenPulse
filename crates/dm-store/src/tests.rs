@@ -293,9 +293,20 @@ fn mixed_session_pages_price_only_native_usage_and_keep_filtered_facets() -> Res
     assert_eq!(ranked.items[0].session.key.id, "credit");
     assert_eq!(ranked.items[0].tokens.total(), 70);
     assert_eq!(ranked.items[0].requests, 1);
+    Ok(())
+}
 
-    // Host-archived overlay: marking a native session archived via `session_links` surfaces it
-    // under `archived = Some(true)` and hides it under `archived = Some(false)`.
+#[test]
+fn desktop_host_archived_links_participate_in_archive_filter() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    writer.sync(
+        Tool::Omp,
+        &[],
+        &[],
+        &[indexed(b"b", "other")],
+        &checkpoint(),
+    )?;
     writer.sync_desktop_host_links(&[super::HostSessionLink {
         host_instance_id: "desktop".into(),
         host_session_id: "host-omp".into(),
@@ -312,6 +323,7 @@ fn mixed_session_pages_price_only_native_usage_and_keep_filtered_facets() -> Res
         archived: true,
         takeover_linked: false,
     }])?;
+    let settings = PriceSettings::default();
     let archived_page = reader.list_sessions(
         &super::SessionListFilter {
             archived: Some(true),

@@ -13,8 +13,8 @@ use super::{Reader, delete_absent, delta};
 mod aliases;
 mod host_links;
 
-pub(super) use host_links::{SESSION_LINKS_ARCHIVED_V14, SESSION_LINKS_V11};
 pub(super) use host_links::sync_links as sync_desktop_host_links;
+pub(super) use host_links::{SESSION_LINKS_ARCHIVED_V14, SESSION_LINKS_V11};
 
 pub(super) const SESSION_IDENTITIES_V10: &str = "
 CREATE TABLE IF NOT EXISTS session_aliases (

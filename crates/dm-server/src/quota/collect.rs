@@ -213,6 +213,10 @@ impl QuotaService {
         info
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Coordinates OAuth refresh retry, API-key fallback, and canonical alias persistence"
+    )]
     pub(super) async fn fetch_kimi(
         &self,
         data_dir: &Path,

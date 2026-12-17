@@ -131,6 +131,15 @@ pub(crate) fn sync_links(tx: &Transaction<'_>, links: &[HostSessionLink]) -> Res
     }
 
     tx.execute("DELETE FROM session_links", [])?;
+    insert_desired_links(tx, &desired, with_archived)?;
+    Ok(true)
+}
+
+fn insert_desired_links(
+    tx: &Transaction<'_>,
+    desired: &[StoredLinkRow],
+    with_archived: bool,
+) -> Result<()> {
     if with_archived {
         let mut insert = tx.prepare(
             "INSERT OR REPLACE INTO session_links
@@ -139,7 +148,7 @@ pub(crate) fn sync_links(tx: &Transaction<'_>, links: &[HostSessionLink]) -> Res
                  model, created_at, updated_at, takeover_linked, archived)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
         )?;
-        for row in &desired {
+        for row in desired {
             insert.execute(params![
                 row.host_instance_id,
                 row.host_session_id,
@@ -166,7 +175,7 @@ pub(crate) fn sync_links(tx: &Transaction<'_>, links: &[HostSessionLink]) -> Res
                  model, created_at, updated_at, takeover_linked)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
         )?;
-        for row in &desired {
+        for row in desired {
             insert.execute(params![
                 row.host_instance_id,
                 row.host_session_id,
@@ -185,7 +194,7 @@ pub(crate) fn sync_links(tx: &Transaction<'_>, links: &[HostSessionLink]) -> Res
             ])?;
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 fn pick_matching_scope(

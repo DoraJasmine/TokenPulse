@@ -319,12 +319,7 @@ pub(super) fn providers(data_dir: &Path) -> Vec<ProviderQuota> {
     query_providers(data_dir).unwrap_or_default()
 }
 
-pub(super) fn upsert_alias(
-    data_dir: &Path,
-    provider: &str,
-    alias_key: &str,
-    canonical_key: &str,
-) {
+pub(super) fn upsert_alias(data_dir: &Path, provider: &str, alias_key: &str, canonical_key: &str) {
     if let Ok(store) = try_for_dir(data_dir) {
         let _ = store.upsert_alias(provider, alias_key, canonical_key);
     }
