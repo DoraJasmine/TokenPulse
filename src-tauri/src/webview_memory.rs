@@ -364,6 +364,10 @@ mod imp {
             builder
         }
 
+        #[expect(
+            clippy::unused_self,
+            reason = "Matches Windows WebViewMemoryController method signature"
+        )]
         pub(crate) fn show_main_window(&self, app: &AppHandle) {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -372,12 +376,24 @@ mod imp {
             }
         }
 
+        #[expect(
+            clippy::unused_self,
+            reason = "Matches Windows WebViewMemoryController method signature"
+        )]
         pub(crate) fn hide_to_tray(&self, window: &WebviewWindow) {
             let _ = window.hide();
         }
 
+        #[expect(
+            clippy::unused_self,
+            reason = "Matches Windows WebViewMemoryController method signature"
+        )]
         pub(crate) fn on_resized(&self, _window: &WebviewWindow) {}
 
+        #[expect(
+            clippy::unused_self,
+            reason = "Matches Windows WebViewMemoryController method signature"
+        )]
         pub(crate) fn on_focus_changed(&self, _window: &WebviewWindow, _focused: bool) {}
     }
 }
