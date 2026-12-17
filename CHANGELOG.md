@@ -2,27 +2,53 @@
 
 TokenPulse 版本号遵循语义化版本。
 
-## [未发布]
+## [3.0.0] - 2026-12-17
 
-### 新增与优化
+**TokenPulse 3.0.0** 是全新 **Rust 2024 + Tauri v2 + React 19 + SQLite WAL** 统一架构的首个正式大版本，全面取代早期无桌面端的旧版 Node.js CLI/Web 架构，并完成了全站信息架构重构、独立额度账本与身份体系重建、跨设备零门槛联动以及全链路性能与工程规范收敛。
 
-- **内置价目表新增 `gpt-6.3-astra`**：补充 `gpt-6.3-astra` 官方定价（标准档输入 `$8` / 缓存命中 `$0.40` / 缓存写入 `$10`（30m）与 `$20`（12h）/ 输出 `$40` 每百万 Token；1,050,000 上下文；> 272K 长上下文输入/缓存 ×2、输出 ×1.5），并补充对应单元测试与文档。
-- **全链路性能、内存与包体深度优化**：
-  - **SQLite 内存瘦身与分页提速**：Writer / Reader 页缓存收紧至 `8 MiB` / `4 MiB` 且读连接池上限收口至 `2`（页缓存上限由约 `140.6 MiB` 降至 `16 MiB`）；会话列表改用 CTE 先分页后关联详情并批量计价（基准测试 `66.3 ms → 3.6 ms`）。
-  - **前端路由按需分包**：6 个主页面全部切换为 `React.lazy` + `Suspense` 代码分割，首屏入口 JS 体积由 `744.9 KB` 降至 `307.3 KB`（-58.7%）；洞察页热力图改用 90 天专用轻查询；额度页前端缓存收敛为有界 LRU（12 份快照 / 24 份采样）。
-  - **后端缓存与运行时优化**：`sync/cache.rs` 与 `extensions/cache.rs` 切换 `Arc` 零拷贝共享、`UsageCache` 上限收紧至 `32`、远端会话缓存 LRU 上限 `16` 并改用 `BufWriter` 流式落盘；远端摘要拉取复用 `OnceLock` 全局 HTTP 连接池并采用 `buffer_unordered(3)` 受控并发；`dm-cli` 使用有界 Tokio 运行时，`src-tauri` 托盘摘要改为轻量缓存且不跨锁刷新；`dm-collect` 新增共享只读 `sqlite.rs` 快照封装与 16 MiB 单行防 OOM 守卫。
-  - **安装包体与构建瘦身**：根 `Cargo.toml` 启用 `[profile.release]`（`opt-level = "s"`、`lto = "thin"`、`codegen-units = 1`、`strip = "symbols"`），NSIS 脚本启用 `SetCompressorDictSize 64` 并按安装目录精准停止旧实例。
-- **远程工作区路径端到端加密与全站体验升级**：
-  - `RemoteNode` 直连/配对自动复用共享节点 Token 作为 `scrypt + AES-256-GCM` 密钥，零配置加密传输并还原远端工作区完整路径；
-  - 请求详情弹窗新增完整工作区路径，洞察页额度消耗卡片补齐账户会员等级徽标与账号 ID，全站原生 `title` 悬停提示统一替换为 `GlobalTooltip`；
-  - 扩展、默认会话列表与远端额度接入持久化磁盘缓存与启动预热；批量一键更新远端设备支持队列连续推进；Skills 自动屏蔽各工具内置/插件诊断技能；CC Switch 桥接自动适配历史 `remote_sync` 共存。
+### 新版架构相对于旧版（无桌面端架构）的核心变化与改进
 
-### 修复与安全加固
+| 维度 | 旧版架构（无桌面端 Node.js Web/CLI） | 新版 3.0.0 架构（Rust 2024 + Tauri v2 + SQLite WAL） |
+| --- | --- | --- |
+| **运行形态与桌面体验** | 仅支持终端启动本地 Web 服务并在浏览器访问，依赖本机 Node.js 运行时，无原生托盘、窗口记忆与单实例保护 | 提供原生桌面端（Tauri v2，自定义无边框标题栏、可折叠侧边栏、系统托盘、窗口状态记忆、全局单实例唤醒与快捷键）与零 GUI 依赖的无头 CLI/Web 服务，共享同一套单进程 Rust 核心引擎，彻底告别运行时环境依赖 |
+| **存储与查询引擎** | 基于文件扫描缓存与内存聚合，冷启动和翻页成本高，缺乏严格事务边界与增量汇总表 | 全新分层 Rust 工作区（`dm-core` ← `dm-collect` / `dm-store` ← `dm-server` ← `{dm-cli, src-tauri}`），采用独立 `usage.sqlite3`（WAL + V1–V14 事务迁移 + 按日/TTFT/速度预汇总）与 `quota.sqlite3` 双账本，页缓存收敛至 `16 MiB`、读连接池上限 `2`，CTE 先分页后批量计价使会话列表查询提速超过 18 倍 |
+| **资源占用与包体体积** | 依赖外部 Node.js 进程及庞大 `node_modules`，常驻内存偏高，缺乏统一安装包与自更新机制 | 无头服务常驻内存降至约 `8–20 MB`，桌面端启用 Thin LTO + 符号裁剪，Windows 安装包仅约 `7 MB`；提供 Windows `setup.exe` 与 Linux `.AppImage` / `.deb`（桌面+无头）/ `.rpm` / `.tar.gz` 全平台安装包，并内置基于 `SHA256SUMS.txt` 校验的一键软件内更新 |
+| **官方额度与多账号体系** | 依赖零散 JSON 文件与字符串启发式合并，切号、跨设备同账号或凭据升级易产生重复卡片与串号 | 重建类型化身份门禁（`AccountIdentity` / `ProbeOutcome`）、独立 `quota.sqlite3`（账号、探测通道、采样与 `quota_aliases` 别名表）与统一 `ResolvedSampleIndex`，精准区分同工具多账号（如本机 Pro 与 WSL Ultra）、自动合并跨端同账号与升级前历史样本，支持 Codex 重置卡数量、历史切换账号留存与分级不可用诊断 |
+| **前端信息架构与交互体验** | 旧版「总览 / 洞察」双页功能重叠，切换筛选易出现页面闪白与卡片拉伸，缺少系统级设计规范与组件统一 | 合并升级为 **「用量 / 额度 / 会话 / 扩展中心 / 设置」五大工作台页面**；落地严格两级表面体系、语义化双主题令牌与严格互斥的 CSS 容器查询（覆盖 `390px–1920px`）；实现筛选快照保持与平滑动效、90 天热力图全页单日联动、按需懒加载路由（首屏 JS 体积下降近 60%）与全站自定义无障碍控件 |
+| **多设备与 WSL2 协作** | 主要依赖共享目录同步静态文件，实时性弱、跨端会话与远端配置能力受限，部署需手动登录操作 | 新增 `RemoteNode` 直连与内置加密 SSH 隧道（支持免 `sudo` 一键部署 Linux/WSL2、远端 Windows 轻量无头部署、带口令私钥与 `~/.ssh/config` 识别）、端到端加密工作区路径同步、跨端只读会话预览、远端额度配置代理与一键同步升级远端服务 |
+| **数据迁移与平滑兼容** | 旧数据目录 `~/.doramonitor-rewrite/` | 首次启动自动识别并平滑迁移历史数据目录至 `~/.tokenpulse/`，保留完整历史用量与配置；仅保留只读兼容模式保护旧版账本 |
 
-- **修复额度页 `useQuotaRequest` 无限请求循环**，并修复 Kimi 跨账号误合并、仅设 `from` 时额度消耗区间计算偏差、已禁用对端残留缓存额度以及 macOS 非 `/proc` 进程检测问题。
-- **修复加密远端摘要每 15 秒重复重写磁盘**：`Summary::content_hash()` 排除每次随机生成的 AES-GCM 密文，仅对确定性 HMAC 槽位键做哈希。
-- **加固 CC Switch 桥接幂等与并发安全**：本地桥接行改用基于内容指纹与同键序号的确定性 `request_id`，前缀匹配由 `LIKE 'dora_bridge:%'` 修正为精确 `GLOB 'dora_bridge:*'`，串行化手动与定时同步并严格透传 sidecar 账本错误。
-- **安全与规范全面清零**：移除所有含密结构体的 `#[derive(Debug)]`、前端弹窗提交/关闭即刻清空内存密文；修复 `usage_query.rs` 与 `dm-collect` 的 UTF-8 切片边界风险；`watcher.rs` 全错误退出路径补齐 `CancelIoEx` 与 `// SAFETY:` 注释；`remote_provision.rs` 彻底清除 `pkill -f`、强制远端包 `SHA256SUMS.txt` 校验并补齐 WSL 命令超时与 ANSI 清理；修复 `updater.rs` Linux 大小写判定与 Windows CLI 重启逻辑；`vite.config.ts` 从根 `Cargo.toml` 注入版本号消除硬编码兜底；修复路由 `decodeURIComponent` 异常与 `peerDevice` 深链丢失；全站清理 `animate-spin`、补齐 `!document.hidden` 轮询门控与 `rel="noopener noreferrer"`。
+### 本版本重点新增与优化
+
+#### 用量工作台（`/usage`）与设计体系升级
+- **「总览」与「洞察」合并为统一「用量」页**：整合为「吸顶筛选栏 → 用量概况 + 90 天活动热力图 → 本区间官方额度消耗 → 趋势图 → 四联明细表（请求日志 / 模型 / 工具 / 按天）→ 工作区切片与高频工具调用」，彻底消除双页割裂与重复信息。
+- **用量概况双栏贡献榜（各工具 + 各模型）**：在概况区下半部并排呈现 **「各工具贡献」** 与 **「各模型贡献」**（默认各 Top 5，可展开），每行提供紧凑 `48px` 比例条、**占比**、**缓存命中** 与 **Token** 五列对齐（宽/窄屏独立 `contrib` 容器查询自适应），悬停 `HoverCard` 查看费用、请求、会话数与模型 ID，点击行直接单选筛选工具或模型。
+- **90 天活动热力图全页单日联动**：热力图切换为统一品牌蓝阶并加入低分布退化保护；点击任意日期格子后将单日条件纳入主查询范围，**同步联动概况 KPI、工具/模型贡献、额度消耗、24 小时趋势图、四联明细表与工作区切片**，顶部筛选栏亮起可一键退出的「单日 MM-DD」胶囊，热力图自身保持近 90 天视图并高亮当前选中格。
+- **筛选无闪动快照架构与顺滑动效**：引入 `requestedScope` / `displayedScope` 快照保持、`commitAux` 批量提交与 150ms 延迟顶边细进度条；新增 `scrollHoverGuard` 滚动期防误触守卫、移除滚动容器高开销 `backdrop-blur`、`SegmentedTabs` 滑块过渡、趋势图 rAF 几何插值以及热力图专属轻量接口 `GET /api/usage/query?view=daily`。
+- **TTFT 首字延迟全链路统计与模型/工具矢量图标升级**：SQLite **V12** 迁移引入按日 TTFT 预汇总并在工具/模型明细表新增平均 TTFT 列；全面切换纯透明矢量 SVG 品牌图标（修复 `/models/*` 静态资源路由使 Gemini 四色星形图标正常加载，补齐智谱 GLM 与 Qwen 官方矢量图标，Kimi 双色图标与 `ProviderMark` 统一视觉留白）。
+
+#### 官方额度架构重构与交互升级（`/quota`）
+- **三阶段底层架构重建**：落地 `AccountIdentity` / `ProbeOutcome` 入库门禁、独立 `quota.sqlite3`（账号、探测通道状态机、采样与 `quota_aliases` 别名表）及统一 `ResolvedSampleIndex`，彻底淘汰基于字符串启发式的合并逻辑与不稳定的容量测算功能（已完整归档下线）。
+- **Kimi 身份别名合并与孤儿残余桶门控**：Kimi 通过 `/me` 或 JWT 解析出规范 `user_id` 后自动将旧 API Key / OAuth 回退指纹写入 `quota_aliases`，读取历史样本时无缝折叠，消除「7 天」视角分裂出未知 Kimi Code 卡片；消费统计对无账号卡兜底且区间内无有效消耗的历史孤立桶（如旧 `antigravity:cli:` 单样本桶）实施活跃性门控，彻底消除空白幽灵卡。
+- **额度页全新布局与多维度能力**：全设备直呈并自动合并跨端同账号卡片（右上角 `DeviceChipList` 标注 `本机 / wsl` 等来源）；采用基于 `ResizeObserver` 的 `2 / 4 / 6 / 8` 单位等高贪心网格与右侧吸顶「即将重置」时间线；Antigravity 3p（Claude）窗口按家族统一折叠，未上报窗口明确渲染虚线轨「暂未上报」槽位；支持 **Codex 重置卡数量与 7 天内过期提示**、**历史切换账号留存与隐藏/移除** 以及 **分级不可用原因诊断**。
+
+#### 会话中心（`/sessions`）、扩展中心与设置重构
+- **桌面宿主归档态同步与内部噪声过滤**：SQLite **V14** 迁移为 `session_links` 增加 `archived` 列，同步读取桌面宿主 `archived` / `archivedAt` 并按 `native.archived OR link.archived` 参与列表筛选与状态展示；筛选「已归档」或搜索时自动展开匹配的工作区分组与父会话子线程；Antigravity 摘要解析自动跳过无标题且无有效时间戳的内部报告空壳目录。
+- **多端会话刷新防闪烁与单位统一**：已有快照的热刷新与筛选切换缓冲全部设备响应待齐后原子替换（慢端 1.8 秒兜底），消除多端渐进返回导致的列表跳动；会话列表与工作区分组用量单位统一为 `Token`。
+- **六分区设置页与全站无障碍控件统一**：设置页重构为统一居中布局与标准 `SettingsCard` / `SettingRow` / `Input` / `Modal` 原语；全站采用自定义语义控件与双主题令牌，补齐键盘下钻、焦点环、`prefers-reduced-motion` / `prefers-contrast` 媒体查询降级。
+
+#### 性能、计价、安全与开发者文档体系
+- **内置价目表新增 `gpt-6.3-astra`**，完善标准档与 `> 272K` 长上下文分段定价。
+- **全链路性能与内存优化**：SQLite 页缓存收紧至 `16 MiB`、读连接池上限 `2`、CTE 先分页后计价；前端路由 `React.lazy` 分包；后端 `Arc` 零拷贝共享缓存、`OnceLock` 复用 HTTP 连接池与 `buffer_unordered(3)` 受控并发；`dm-collect` 共享只读 SQLite 快照封装与 `16 MiB` 单行防 OOM 守卫。
+- **端到端加密与安全加固**：`RemoteNode` 自动使用共享节点 Token 通过 `scrypt + AES-256-GCM` 加密同步远端工作区路径；全仓清理含密结构体 `Debug` 输出与前端内存密文、修复 UTF-8 切片边界、补齐 Windows `CREATE_NO_WINDOW` / `CancelIoEx` 与 `SHA256SUMS.txt` 校验、加固 CC Switch 桥接幂等与并发安全。
+- **完整开发者文档与前端设计系统规范**：新建 [docs/frontend-design-system.md](docs/frontend-design-system.md)，全面重写并校对全仓开发者文档（架构、API、工具采集、会话、同步、部署、发布与工程规范）。
+
+### 修复汇总
+
+- 修复额度页 `useQuotaRequest` 无限请求循环、Antigravity 窗口解析边界、Kimi 跨账号误合并、仅设 `from` 时区间偏差与已禁用对端残留缓存。
+- 修复加密远端摘要每 15 秒重复重写磁盘（`Summary::content_hash()` 排除随机密文）。
+- 修复主查询报错时 `UsagePage` 辅助提交队列未清空、静态 `/models/*` 资源 `404`、热力图点击未联动主视图及多端会话列表刷新闪烁。
+- 修复 `SafeMarkdown` 代码围栏解析边界、路由 `decodeURIComponent` 异常、`peerDevice` 深链丢失与 Linux/Windows 软件内更新多项边界问题。
 
 ## [2.8.20] - 2026-12-14
 
