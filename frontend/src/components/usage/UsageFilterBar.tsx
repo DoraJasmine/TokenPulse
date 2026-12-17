@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { RangePreset } from "../../types";
 import { Button, FilterTrigger } from "../Button";
-import { FilterDropdown, type FilterOption } from "../FilterDropdown";
+import { FilterDropdown, SingleSelect, type FilterOption } from "../FilterDropdown";
 import { IconClose, IconRefresh } from "../Icons";
 import { RangePicker, type CustomRangeBounds } from "../RangePicker";
 import { SegmentedTabs } from "../SegmentedControl";
@@ -12,20 +12,26 @@ const QUICK_RANGE_PRESETS: readonly Exclude<RangePreset, "custom">[] = [
   "today",
   "24h",
   "7d",
+  "14d",
   "30d",
+  "all",
 ];
 
 const QUICK_RANGE_OPTIONS: readonly { value: Exclude<RangePreset, "custom">; label: string }[] = [
   { value: "today", label: "今天" },
   { value: "24h", label: "24h" },
   { value: "7d", label: "7 天" },
+  { value: "14d", label: "14 天" },
   { value: "30d", label: "30 天" },
+  { value: "all", label: "全部" },
 ];
 
 interface UsageFilterBarProps {
   range: RangePreset;
   selectedDay?: string | null;
   onClearDay?: () => void;
+  selectedBucketLabel?: string | null;
+  onClearBucket?: () => void;
   customFrom: number | null;
   customTo: number | null;
   liveEnd: boolean;
@@ -55,6 +61,8 @@ export function UsageFilterBar({
   range,
   selectedDay,
   onClearDay,
+  selectedBucketLabel,
+  onClearBucket,
   customFrom,
   customTo,
   liveEnd,
@@ -88,8 +96,8 @@ export function UsageFilterBar({
   return (
     <div className="sticky top-14 [.shell-sidebar_&]:top-0 z-20 -mx-1 flex flex-wrap items-center gap-2 border-b border-border/40 bg-background px-1 py-2 [&_[role=dialog]]:motion-safe:animate-[pop-in_140ms_cubic-bezier(0.2,0,0,1)_both]">
       <div className="tp-filter-progress" data-active={refreshing ? "true" : undefined} aria-hidden="true" />
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="tp-usage-presets">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="tp-usage-presets-tabs">
           <SegmentedTabs
             ariaLabel="常用时间范围"
             value={activeQuickPreset}
@@ -97,13 +105,25 @@ export function UsageFilterBar({
             options={QUICK_RANGE_OPTIONS}
           />
         </div>
+        <div className="tp-usage-presets-select">
+          <SingleSelect
+            ariaLabel="常用时间范围"
+            value={activeQuickPreset ?? ""}
+            placeholder="预设"
+            className="min-w-[74px]"
+            options={QUICK_RANGE_OPTIONS as { value: string; label: string }[]}
+            onChange={(next) => {
+              if (QUICK_RANGE_PRESETS.includes(next as Exclude<RangePreset, "custom">)) {
+                onSelectPreset(next as Exclude<RangePreset, "custom">);
+              }
+            }}
+          />
+        </div>
         <RangePicker
           range={range}
           customFrom={customFrom}
           customTo={customTo}
           liveEnd={liveEnd}
-          companionPresets={QUICK_RANGE_PRESETS}
-          onSelectPreset={onSelectPreset}
           onApplyCustom={onApplyCustom}
         />
         {selectedDay && onClearDay ? (
@@ -114,6 +134,17 @@ export function UsageFilterBar({
             title={`当前筛选单日 ${selectedDay}，点击返回原区间`}
           >
             <span className="num">单日 {selectedDay.slice(5)}</span>
+            <IconClose size={11} />
+          </Button>
+        ) : null}
+        {selectedBucketLabel && onClearBucket ? (
+          <Button
+            active
+            size="sm"
+            onClick={onClearBucket}
+            title={`当前筛选时段 ${selectedBucketLabel}，点击清除时段筛选`}
+          >
+            <span className="num">时段 {selectedBucketLabel}</span>
             <IconClose size={11} />
           </Button>
         ) : null}

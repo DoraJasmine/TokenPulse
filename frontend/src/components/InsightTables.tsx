@@ -257,11 +257,6 @@ export function InsightTables({
   }, [filter, limit, currentAfter, revision, scope, pageIndex, commitAux]);
 
   useEffect(() => {
-    if (tab !== "logs" || !focusLogsSignal) return;
-    document.getElementById("usage-details")?.scrollIntoView({ block: "start" });
-  }, [focusLogsSignal, tab]);
-
-  useEffect(() => {
     if (!anchorAfterPage.current || logsLocked) return;
     anchorAfterPage.current = false;
     if (containerRef.current) containerRef.current.scrollTop = 0;

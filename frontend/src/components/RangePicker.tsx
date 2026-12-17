@@ -1,8 +1,8 @@
-﻿import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+﻿import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Button, FilterTrigger } from "./Button";
 import { useDropdownMenu } from "./useDropdownMenu";
 import type { RangePreset } from "../types";
-import { RANGE_OPTIONS, SegmentedTabs } from "./SegmentedControl";
+import { SegmentedTabs } from "./SegmentedControl";
 import { Switch } from "./Switch";
 import {
   IconCalendar,
@@ -22,15 +22,22 @@ interface RangePickerProps {
   customFrom: number | null;
   customTo: number | null;
   liveEnd: boolean;
-  companionPresets?: readonly Exclude<RangePreset, "custom">[];
-  onSelectPreset: (next: Exclude<RangePreset, "custom">) => void;
   onApplyCustom: (bounds: CustomRangeBounds) => void;
 }
 
+type ActiveField = "from" | "to";
+type PickerMode = "date" | "time";
+
 const DOW_ZH = ["日", "一", "二", "三", "四", "五", "六"];
+const HOURS = Array.from({ length: 24 }, (_, i) => i);
+const MINUTES = Array.from({ length: 60 }, (_, i) => i);
 const MIN_YEAR = 2000;
 const MIN_DAY = midnightOf(MIN_YEAR, 0, 1);
 const daySteps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+const PICKER_MODE_OPTIONS: readonly { value: PickerMode; label: string }[] = [
+  { value: "date", label: "日期" },
+  { value: "time", label: "时间" },
+];
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
@@ -166,60 +173,42 @@ export function RangePicker({
   customFrom,
   customTo,
   liveEnd,
-  companionPresets,
-  onSelectPreset,
   onApplyCustom,
 }: RangePickerProps) {
   const [open, setOpen] = useState(false);
   const { containerRef, triggerRef, menuRef, onKeyDown, close } = useDropdownMenu(open, setOpen, "dialog");
 
   const isCustom = range === "custom" && customFrom != null;
-  const label = isCustom
-    ? fmtCustomRangeLabel(customFrom, customTo, liveEnd)
-    : RANGE_OPTIONS.find((r) => r.value === range)?.label ?? "近 30 天";
-  const inCompanion = Boolean(
-    companionPresets && range !== "custom" && companionPresets.includes(range),
-  );
-  const isTriggerActive = isCustom || (Boolean(companionPresets) && !inCompanion);
+  const label = isCustom ? fmtCustomRangeLabel(customFrom, customTo, liveEnd) : "自定义";
 
   return (
     <div ref={containerRef} onKeyDown={onKeyDown} className="relative shrink-0">
       <FilterTrigger
         ref={triggerRef}
-        aria-label={`时间范围，${label}`}
+        aria-label={isCustom ? `自定义时间范围，${label}` : "自定义时间范围"}
         aria-haspopup="dialog"
         open={open}
-        active={isTriggerActive}
+        active={isCustom}
         onClick={() => setOpen((p) => !p)}
-        className="max-w-[172px]"
+        className="max-w-[186px]"
       >
         <IconCalendar size={13} className="shrink-0 opacity-70" />
-        {inCompanion ? (
-          <span className="num min-w-0 truncate">
-            <span className="tp-range-when-presets-visible">自定义</span>
-            <span className="tp-range-when-presets-hidden">{label}</span>
-          </span>
-        ) : (
-          <span className="num min-w-0 truncate">{label}</span>
-        )}
+        <span className="num min-w-0 truncate">{label}</span>
       </FilterTrigger>
 
       {open ? (
         <div
           role="dialog"
-          aria-label="时间范围"
+          aria-label="自定义时间范围"
           ref={menuRef}
-          className="tp-well absolute z-50 max-h-[min(75vh,var(--menu-height,75vh))] w-[580px] max-w-[var(--menu-available)] overflow-auto overscroll-contain p-4 shadow-panel"
+          tabIndex={-1}
+          className="tp-well absolute z-50 max-h-[min(78vh,var(--menu-height,78vh))] w-[564px] max-w-[var(--menu-available)] overflow-auto overscroll-contain p-4 shadow-panel focus:outline-none"
         >
           <RangeForm
             range={range}
             customFrom={customFrom}
             customTo={customTo}
             savedLive={liveEnd}
-            onPreset={(preset) => {
-              onSelectPreset(preset);
-              close();
-            }}
             onApply={(bounds) => {
               onApplyCustom(bounds);
               close();
@@ -237,7 +226,6 @@ function RangeForm({
   customFrom,
   customTo,
   savedLive,
-  onPreset,
   onApply,
   onCancel,
 }: {
@@ -245,7 +233,6 @@ function RangeForm({
   customFrom: number | null;
   customTo: number | null;
   savedLive: boolean;
-  onPreset: (v: Exclude<RangePreset, "custom">) => void;
   onApply: (b: CustomRangeBounds) => void;
   onCancel: () => void;
 }) {
@@ -275,13 +262,15 @@ function RangeForm({
       liveEnd: false,
     };
   });
-  const [activeField, setActiveField] = useState<"from" | "to">("from");
+
+  const [activeField, setActiveField] = useState<ActiveField>("from");
+  const [pickerMode, setPickerMode] = useState<PickerMode>("date");
   const [edited, setEdited] = useState(range === "custom");
   const [touched, setTouched] = useState(false);
   const [hoverDay, setHoverDay] = useState<number | null>(null);
   const dayRef = useRef<HTMLButtonElement>(null);
   const [cal, setCal] = useState<{ y: number; m: number; focusDay?: number }>(() => {
-    const parsed = parseDateStr(draft.toDate) ?? parseDateStr(draft.fromDate);
+    const parsed = parseDateStr(draft.fromDate) ?? parseDateStr(draft.toDate);
     const base = parsed ? new Date(parsed.y, parsed.m, 1) : new Date();
     return { y: base.getFullYear(), m: base.getMonth() };
   });
@@ -304,6 +293,17 @@ function RangeForm({
     setTouched(true);
   };
 
+  const activateTarget = (field: ActiveField, mode: PickerMode) => {
+    if (field === "to" && draft.liveEnd) return;
+    setActiveField(field);
+    setPickerMode(mode);
+    if (mode === "date") {
+      const targetStr = field === "from" ? draft.fromDate : draft.toDate;
+      const parsed = parseDateStr(targetStr);
+      if (parsed) setCal({ y: parsed.y, m: parsed.m });
+    }
+  };
+
   const onPickDay = (dayMs: number) => {
     if (dayMs > todayMs) return;
     const dayStr = fmtDateStr(dayMs);
@@ -321,9 +321,9 @@ function RangeForm({
         return {
           ...d,
           fromDate: dayStr,
-          fromTime: "00:00",
+          fromTime: collapse ? "00:00" : d.fromTime,
           toDate: collapse ? dayStr : d.toDate,
-          toTime: collapse ? "23:59" : d.toTime,
+          toTime: collapse ? (dayMs === todayMs ? fmtTimeStr(Date.now()) : "23:59") : d.toTime,
         };
       });
       setActiveField("to");
@@ -335,10 +335,27 @@ function RangeForm({
         fromDate: dayStr,
         fromTime: "00:00",
         toDate: dayStr,
-        toTime: "23:59",
+        toTime: dayMs === todayMs ? fmtTimeStr(Date.now()) : "23:59",
       }));
     } else {
-      setDraft((d) => ({ ...d, toDate: dayStr, toTime: "23:59" }));
+      setDraft((d) => ({
+        ...d,
+        toDate: dayStr,
+        toTime: dayMs === todayMs && d.toTime === "23:59" ? fmtTimeStr(Date.now()) : d.toTime || "23:59",
+      }));
+    }
+  };
+
+  const activeTimeVal = activeField === "from" ? draft.fromTime : draft.toTime;
+  const activeDayMs = activeField === "from" ? fromDay : toDay;
+  const activeParsedTime = parseTimeStr(activeTimeVal) ?? (activeField === "from" ? { h: 0, min: 0 } : { h: 23, min: 59 });
+
+  const setActiveTime = (h: number, min: number) => {
+    const formatted = `${pad2(h)}:${pad2(min)}`;
+    if (activeField === "from") {
+      patch({ fromTime: formatted });
+    } else {
+      patch({ toTime: formatted });
     }
   };
 
@@ -348,8 +365,8 @@ function RangeForm({
   )?.ms ?? midnightOf(cal.y, cal.m, 1);
 
   useLayoutEffect(() => {
-    if (cal.focusDay != null) dayRef.current?.focus();
-  }, [cal]);
+    if (pickerMode === "date" && cal.focusDay != null) dayRef.current?.focus();
+  }, [cal, pickerMode]);
 
   const moveDay = (event: KeyboardEvent<HTMLButtonElement>, ms: number) => {
     const step = daySteps[event.key];
@@ -362,11 +379,12 @@ function RangeForm({
     setHoverDay(null);
     setCal({ y: next.getFullYear(), m: next.getMonth(), focusDay: next.getTime() });
   };
+
   const atCurrentMonth = (() => {
     const n = new Date(todayMs);
     return cal.y > n.getFullYear() || (cal.y === n.getFullYear() && cal.m >= n.getMonth());
   })();
-  const activeHover = activeField === "to" && !draft.liveEnd ? hoverDay : null;
+  const activeHover = pickerMode === "date" && activeField === "to" && !draft.liveEnd ? hoverDay : null;
   const spanLo = fromDay != null && activeHover != null ? Math.min(fromDay, activeHover) : fromDay;
   const spanHi = activeHover != null ? Math.max(fromDay ?? activeHover, activeHover) : toDay;
 
@@ -379,237 +397,451 @@ function RangeForm({
           : "请输入完整的日期（YYYY/MM/DD）与时间（HH:MM）"
       : null;
 
+  const activeTargetLabel =
+    activeField === "from"
+      ? pickerMode === "date"
+        ? "开始日期"
+        : "开始时间"
+      : pickerMode === "date"
+        ? "结束日期"
+        : "结束时间";
+
   return (
-    <div className="flex flex-col gap-3">
-      <div className="self-start max-w-full">
-        <SegmentedTabs
-          ariaLabel="时间预设"
-          value={range === "custom" ? null : range}
-          options={RANGE_OPTIONS}
-          onChange={onPreset}
-        />
-      </div>
-
-      <div className="flex flex-wrap gap-4">
-        <div className="flex flex-1 basis-[235px] flex-col justify-between gap-3">
-          <div className="flex flex-col gap-2.5">
-            <p className="t-caption">支持精确到分钟的自定义时间区间</p>
-
-            <DateTimeInputCard
-              label="开始时间"
-              dateVal={draft.fromDate}
-              timeVal={draft.fromTime}
-              active={activeField === "from"}
-              onActivate={() => setActiveField("from")}
-              onDate={(val) => {
-                patch({ fromDate: val });
-                const parsed = parseDateStr(val);
-                if (parsed) setCal({ y: parsed.y, m: parsed.m });
-              }}
-              onTime={(val) => patch({ fromTime: val })}
-            />
-
-            <DateTimeInputCard
-              label="结束时间"
-              dateVal={draft.toDate}
-              timeVal={draft.toTime}
-              active={activeField === "to"}
-              disabled={draft.liveEnd}
-              onActivate={() => setActiveField("to")}
-              onDate={(val) => {
-                patch({ toDate: val });
-                const parsed = parseDateStr(val);
-                if (parsed) setCal({ y: parsed.y, m: parsed.m });
-              }}
-              onTime={(val) => patch({ toTime: val })}
-            />
-
-            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>结束时间跟随当前时刻</span>
-              <Switch
-                aria-label="结束时间跟随当前时刻"
-                checked={draft.liveEnd}
-                onCheckedChange={(checked) => {
-                  if (checked) {
-                    const now = Date.now();
-                    patch({ liveEnd: true, toDate: fmtDateStr(now), toTime: fmtTimeStr(now) });
-                    setActiveField("from");
-                  } else {
-                    patch({ liveEnd: false });
-                  }
-                }}
-              />
-            </div>
-
-            {errorText ? (
-              <p role="alert" className="text-xs text-destructive">
-                {errorText}
-              </p>
-            ) : null}
+    <div className="flex flex-wrap gap-4">
+      {/* Left column: Start/End inputs + live switch + actions */}
+      <div className="flex flex-1 basis-[236px] flex-col justify-between gap-3">
+        <div className="flex flex-col gap-3">
+          <div className="space-y-0.5">
+            <h3 className="text-[13px] font-semibold text-foreground">自定义时间区间</h3>
+            <p className="t-caption">点击日期或时间项可在右侧快速选择</p>
           </div>
 
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <Button size="lg" onClick={onCancel}>取消</Button>
-            <Button
-              variant="primary"
-              size="lg"
-              disabled={!resolved.ok}
-              onClick={() =>
-                resolved.ok &&
-                onApply({
-                  from: resolved.from,
-                  to: draft.liveEnd ? null : resolved.to,
-                  liveEnd: draft.liveEnd,
-                })
-              }
-            >
-              确定
-            </Button>
+          <DateTimeInputRow
+            label="开始时间"
+            dateVal={draft.fromDate}
+            timeVal={draft.fromTime}
+            dateActive={activeField === "from" && pickerMode === "date"}
+            timeActive={activeField === "from" && pickerMode === "time"}
+            onFocusDate={() => activateTarget("from", "date")}
+            onFocusTime={() => activateTarget("from", "time")}
+            onDate={(val) => {
+              patch({ fromDate: val });
+              const parsed = parseDateStr(val);
+              if (parsed) setCal({ y: parsed.y, m: parsed.m });
+            }}
+            onTime={(val) => patch({ fromTime: val })}
+          />
+
+          <DateTimeInputRow
+            label="结束时间"
+            dateVal={draft.toDate}
+            timeVal={draft.toTime}
+            dateActive={activeField === "to" && pickerMode === "date" && !draft.liveEnd}
+            timeActive={activeField === "to" && pickerMode === "time" && !draft.liveEnd}
+            disabled={draft.liveEnd}
+            onFocusDate={() => activateTarget("to", "date")}
+            onFocusTime={() => activateTarget("to", "time")}
+            onDate={(val) => {
+              patch({ toDate: val });
+              const parsed = parseDateStr(val);
+              if (parsed) setCal({ y: parsed.y, m: parsed.m });
+            }}
+            onTime={(val) => patch({ toTime: val })}
+          />
+
+          <div className="flex items-center justify-between gap-2 pt-0.5 text-xs text-muted-foreground">
+            <span>结束时间跟随当前时刻</span>
+            <Switch
+              aria-label="结束时间跟随当前时刻"
+              checked={draft.liveEnd}
+              onCheckedChange={(checked) => {
+                if (checked) {
+                  const now = Date.now();
+                  patch({ liveEnd: true, toDate: fmtDateStr(now), toTime: fmtTimeStr(now) });
+                  setActiveField("from");
+                } else {
+                  patch({ liveEnd: false });
+                }
+              }}
+            />
+          </div>
+
+          {errorText ? (
+            <p role="alert" className="text-xs text-destructive">
+              {errorText}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-3">
+          <Button size="lg" onClick={onCancel}>取消</Button>
+          <Button
+            variant="primary"
+            size="lg"
+            disabled={!resolved.ok}
+            onClick={() =>
+              resolved.ok &&
+              onApply({
+                from: resolved.from,
+                to: draft.liveEnd ? null : resolved.to,
+                liveEnd: draft.liveEnd,
+              })
+            }
+          >
+            确定
+          </Button>
+        </div>
+      </div>
+
+      {/* Right column: Interactive Calendar OR Hour/Minute Time Picker */}
+      <div className="min-w-0 flex-1 basis-[262px] select-none border-t border-border/50 pt-3 sm:border-l sm:border-t-0 sm:pl-4 sm:pt-0">
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-primary">{activeTargetLabel}</span>
+          <SegmentedTabs
+            ariaLabel="切换日期或时间面板"
+            value={pickerMode}
+            options={PICKER_MODE_OPTIONS}
+            onChange={(next) => activateTarget(activeField, next)}
+          />
+        </div>
+
+        {pickerMode === "date" ? (
+          <div>
+            <div className="mb-2 flex items-center justify-between px-0.5">
+              <button
+                type="button"
+                aria-label="上个月"
+                disabled={cal.y === MIN_YEAR && cal.m === 0}
+                onClick={() =>
+                  setCal((c) => {
+                    const dt = new Date(c.y, c.m - 1, 1);
+                    return { y: dt.getFullYear(), m: dt.getMonth() };
+                  })
+                }
+                className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-35"
+              >
+                <IconChevronLeft size={14} />
+              </button>
+              <div className="flex items-center gap-2">
+                <span className="num text-xs font-medium text-foreground">
+                  {cal.y}年{cal.m + 1}月
+                </span>
+                {!atCurrentMonth ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const n = new Date(todayMs);
+                      setCal({ y: n.getFullYear(), m: n.getMonth() });
+                    }}
+                    className="rounded px-1.5 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10"
+                  >
+                    回到本月
+                  </button>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                aria-label="下个月"
+                disabled={atCurrentMonth}
+                onClick={() =>
+                  setCal((c) => {
+                    const dt = new Date(c.y, c.m + 1, 1);
+                    return { y: dt.getFullYear(), m: dt.getMonth() };
+                  })
+                }
+                className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-35"
+              >
+                <IconChevronRight size={14} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-7 gap-y-0.5">
+              {DOW_ZH.map((d) => (
+                <div key={d} className="py-1 text-center text-[11px] font-medium text-muted-foreground">
+                  {d}
+                </div>
+              ))}
+              {cells.map((cell) => {
+                const future = cell.ms > todayMs;
+                const isFrom = fromDay === cell.ms;
+                const isTo = toDay === cell.ms;
+                const selected = isFrom || isTo;
+                const isEndpoint = selected || (activeHover === cell.ms && !future);
+                const inSpan =
+                  spanLo != null &&
+                  spanHi != null &&
+                  cell.ms >= spanLo &&
+                  cell.ms <= spanHi &&
+                  !isEndpoint;
+                const isToday = cell.ms === todayMs;
+                return (
+                  <button
+                    key={cell.ms}
+                    type="button"
+                    ref={cell.ms === tabDay ? dayRef : undefined}
+                    tabIndex={cell.ms === tabDay ? 0 : -1}
+                    aria-label={cell.label}
+                    aria-pressed={selected}
+                    aria-current={isToday ? "date" : undefined}
+                    disabled={future || cell.ms < MIN_DAY}
+                    onKeyDown={(event) => moveDay(event, cell.ms)}
+                    onClick={() => onPickDay(cell.ms)}
+                    onMouseEnter={() => !future && setHoverDay(cell.ms)}
+                    onMouseLeave={() => setHoverDay(null)}
+                    className={`num h-8 w-full rounded-md text-center text-xs transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
+                      isEndpoint
+                        ? "bg-primary font-semibold text-primary-foreground"
+                        : inSpan
+                          ? "bg-accent text-accent-foreground"
+                          : cell.inMonth
+                            ? "text-foreground hover:bg-secondary"
+                            : "text-muted-foreground/45 hover:bg-secondary/60"
+                    } ${!isEndpoint && isToday ? "font-semibold text-primary" : ""} ${
+                      future ? "cursor-not-allowed opacity-35 hover:bg-transparent" : ""
+                    }`}
+                  >
+                    {cell.d}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <TimeColumnPicker
+            activeField={activeField}
+            hour={activeParsedTime.h}
+            minute={activeParsedTime.min}
+            isToday={activeDayMs === todayMs}
+            onChange={setActiveTime}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TimeColumnPicker({
+  activeField,
+  hour,
+  minute,
+  isToday,
+  onChange,
+}: {
+  activeField: ActiveField;
+  hour: number;
+  minute: number;
+  isToday: boolean;
+  onChange: (h: number, min: number) => void;
+}) {
+  const hourListRef = useRef<HTMLDivElement>(null);
+  const minListRef = useRef<HTMLDivElement>(null);
+  const now = new Date();
+  const maxH = isToday ? now.getHours() : 23;
+  const maxM = isToday && hour >= maxH ? now.getMinutes() : 59;
+
+  useEffect(() => {
+    const scrollToSelected = (container: HTMLDivElement | null, value: number) => {
+      if (!container) return;
+      const btn = container.querySelector<HTMLButtonElement>(`[data-time-val="${value}"]`);
+      if (!btn) return;
+      container.scrollTop = Math.max(0, btn.offsetTop - container.clientHeight / 2 + btn.clientHeight / 2);
+    };
+    scrollToSelected(hourListRef.current, hour);
+    scrollToSelected(minListRef.current, minute);
+  }, [activeField, hour, minute]);
+
+  const pickNow = () => {
+    const dt = new Date();
+    onChange(dt.getHours(), dt.getMinutes());
+  };
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      <div className="grid grid-cols-2 divide-x divide-border/50 rounded-lg bg-[hsl(var(--well-sub)/0.75)] p-1">
+        <div className="flex flex-col px-1">
+          <div className="py-1 text-center text-[11px] font-medium text-muted-foreground">小时</div>
+          <div
+            ref={hourListRef}
+            role="listbox"
+            aria-label={activeField === "from" ? "开始小时" : "结束小时"}
+            className="h-[196px] space-y-0.5 overflow-y-auto overscroll-contain pr-0.5"
+          >
+            {HOURS.map((h) => {
+              const disabled = isToday && h > maxH;
+              const selected = h === hour;
+              return (
+                <button
+                  key={h}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  data-time-val={h}
+                  disabled={disabled}
+                  onClick={() => {
+                    const nextMin = isToday && h === maxH && minute > now.getMinutes() ? now.getMinutes() : minute;
+                    onChange(h, nextMin);
+                  }}
+                  className={`num flex h-7 w-full items-center justify-center rounded-md text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                    selected
+                      ? "bg-primary font-semibold text-primary-foreground"
+                      : "text-foreground hover:bg-secondary"
+                  } ${disabled ? "cursor-not-allowed opacity-35 hover:bg-transparent" : ""}`}
+                >
+                  {pad2(h)}
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Month calendar */}
-        <div className="min-w-0 flex-1 basis-[244px] select-none py-2">
-          <div className="mb-2 flex items-center justify-between px-1">
-            <button
-              type="button"
-              aria-label="上个月"
-              disabled={cal.y === MIN_YEAR && cal.m === 0}
-              onClick={() =>
-                setCal((c) => {
-                  const dt = new Date(c.y, c.m - 1, 1);
-                  return { y: dt.getFullYear(), m: dt.getMonth() };
-                })
-              }
-              className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
-            >
-              <IconChevronLeft size={14} />
-            </button>
-            <span className="text-xs font-medium text-foreground num">
-              {cal.y}年{cal.m + 1}月
-            </span>
-            <button
-              type="button"
-              aria-label="下个月"
-              disabled={atCurrentMonth}
-              onClick={() =>
-                setCal((c) => {
-                  const dt = new Date(c.y, c.m + 1, 1);
-                  return { y: dt.getFullYear(), m: dt.getMonth() };
-                })
-              }
-              className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-35"
-            >
-              <IconChevronRight size={14} />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-7 gap-y-0.5">
-            {DOW_ZH.map((d) => (
-              <div key={d} className="py-1 text-center text-[11px] font-medium text-muted-foreground">
-                {d}
-              </div>
-            ))}
-            {cells.map((cell) => {
-              const future = cell.ms > todayMs;
-              const isFrom = fromDay === cell.ms;
-              const isTo = toDay === cell.ms;
-              const selected = isFrom || isTo;
-              const isEndpoint = selected || (activeHover === cell.ms && !future);
-              const inSpan =
-                spanLo != null &&
-                spanHi != null &&
-                cell.ms >= spanLo &&
-                cell.ms <= spanHi &&
-                !isEndpoint;
-              const isToday = cell.ms === todayMs;
+        <div className="flex flex-col px-1">
+          <div className="py-1 text-center text-[11px] font-medium text-muted-foreground">分钟</div>
+          <div
+            ref={minListRef}
+            role="listbox"
+            aria-label={activeField === "from" ? "开始分钟" : "结束分钟"}
+            className="h-[196px] space-y-0.5 overflow-y-auto overscroll-contain pr-0.5"
+          >
+            {MINUTES.map((m) => {
+              const disabled = isToday && (hour > maxH || (hour === maxH && m > maxM));
+              const selected = m === minute;
               return (
                 <button
-                  key={cell.ms}
+                  key={m}
                   type="button"
-                  ref={cell.ms === tabDay ? dayRef : undefined}
-                  tabIndex={cell.ms === tabDay ? 0 : -1}
-                  aria-label={cell.label}
-                  aria-pressed={selected}
-                  aria-current={isToday ? "date" : undefined}
-                  disabled={future || cell.ms < MIN_DAY}
-                  onKeyDown={(event) => moveDay(event, cell.ms)}
-                  onClick={() => onPickDay(cell.ms)}
-                  onMouseEnter={() => !future && setHoverDay(cell.ms)}
-                  onMouseLeave={() => setHoverDay(null)}
-                  className={`num h-8 w-full rounded-md text-center text-xs transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
-                    isEndpoint
+                  role="option"
+                  aria-selected={selected}
+                  data-time-val={m}
+                  disabled={disabled}
+                  onClick={() => onChange(hour, m)}
+                  className={`num flex h-7 w-full items-center justify-center rounded-md text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                    selected
                       ? "bg-primary font-semibold text-primary-foreground"
-                      : inSpan
-                        ? "bg-accent text-accent-foreground"
-                        : cell.inMonth
-                          ? "text-foreground hover:bg-secondary"
-                          : "text-muted-foreground/45 hover:bg-secondary/60"
-                  } ${!isEndpoint && isToday ? "font-semibold text-primary" : ""} ${
-                    future ? "cursor-not-allowed opacity-35 hover:bg-transparent" : ""
-                  }`}
+                      : "text-foreground hover:bg-secondary"
+                  } ${disabled ? "cursor-not-allowed opacity-35 hover:bg-transparent" : ""}`}
                 >
-                  {cell.d}
+                  {pad2(m)}
                 </button>
               );
             })}
           </div>
         </div>
       </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onChange(0, 0)}
+            className="num rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            00:00
+          </button>
+          <button
+            type="button"
+            disabled={isToday && maxH < 12}
+            onClick={() => onChange(12, 0)}
+            className="num rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            12:00
+          </button>
+          <button
+            type="button"
+            disabled={isToday}
+            onClick={() => onChange(23, 59)}
+            className="num rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            23:59
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={pickNow}
+          className="rounded-md px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10"
+        >
+          此刻
+        </button>
+      </div>
     </div>
   );
 }
 
-function DateTimeInputCard({
+function DateTimeInputRow({
   label,
   dateVal,
   timeVal,
-  active,
+  dateActive,
+  timeActive,
   disabled,
-  onActivate,
+  onFocusDate,
+  onFocusTime,
   onDate,
   onTime,
 }: {
   label: string;
   dateVal: string;
   timeVal: string;
-  active: boolean;
+  dateActive: boolean;
+  timeActive: boolean;
   disabled?: boolean;
-  onActivate: () => void;
+  onFocusDate: () => void;
+  onFocusTime: () => void;
   onDate: (v: string) => void;
   onTime: (v: string) => void;
 }) {
+  const rowActive = dateActive || timeActive;
   return (
-    <fieldset disabled={disabled} className="min-w-0 border-b border-border/60 py-2 disabled:opacity-60">
-      <legend className={`text-[11px] ${active ? "font-medium text-primary" : "text-muted-foreground"}`}>
+    <fieldset disabled={disabled} className="min-w-0 space-y-1.5 disabled:opacity-55">
+      <legend className={`text-[11px] ${rowActive ? "font-medium text-primary" : "text-muted-foreground"}`}>
         {label}
       </legend>
-      <div className="flex items-center justify-between gap-2">
-        <label className="flex items-center gap-1.5">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5">
+        <label
+          onClick={onFocusDate}
+          className={`flex h-8 cursor-pointer items-center justify-between gap-1.5 rounded-[var(--control-radius)] px-2.5 transition-colors ${
+            dateActive
+              ? "bg-primary/[0.08] ring-1 ring-primary/50"
+              : "bg-[hsl(var(--well-sub)/0.85)] hover:bg-secondary"
+          }`}
+        >
           <input
             aria-label={`${label} 日期`}
             value={dateVal}
             disabled={disabled}
             inputMode="numeric"
             placeholder="YYYY/MM/DD"
-            onFocus={onActivate}
+            onFocus={onFocusDate}
             onChange={(e) => onDate(e.target.value)}
-            className="num w-[5.5rem] rounded bg-transparent text-xs text-foreground focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed"
+            className="num min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none disabled:cursor-not-allowed"
           />
-          <IconCalendar size={12} className="shrink-0 text-muted-foreground" />
+          <IconCalendar
+            size={13}
+            className={`shrink-0 transition-colors ${dateActive ? "text-primary" : "text-muted-foreground"}`}
+          />
         </label>
-        <label className="flex items-center gap-1">
+
+        <label
+          onClick={onFocusTime}
+          className={`flex h-8 cursor-pointer items-center justify-between gap-1.5 rounded-[var(--control-radius)] px-2.5 transition-colors ${
+            timeActive
+              ? "bg-primary/[0.08] ring-1 ring-primary/50"
+              : "bg-[hsl(var(--well-sub)/0.85)] hover:bg-secondary"
+          }`}
+        >
           <input
             aria-label={`${label} 时间`}
             value={timeVal}
             disabled={disabled}
             inputMode="numeric"
             placeholder="HH:MM"
-            onFocus={onActivate}
+            onFocus={onFocusTime}
             onChange={(e) => onTime(e.target.value)}
-            className="num w-[2.8rem] rounded bg-transparent text-xs text-foreground focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed"
+            className="num w-[2.9rem] bg-transparent text-xs text-foreground outline-none disabled:cursor-not-allowed"
           />
-          <IconClock size={12} className="shrink-0 text-muted-foreground" />
+          <IconClock
+            size={13}
+            className={`shrink-0 transition-colors ${timeActive ? "text-primary" : "text-muted-foreground"}`}
+          />
         </label>
       </div>
     </fieldset>

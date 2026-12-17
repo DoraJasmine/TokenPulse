@@ -266,14 +266,15 @@ sticky top-14 [.shell-sidebar_&]:top-0
 | `usage` | `< 520px`（基础） | 消耗卡网格 | 1 列 |
 | `usage` | `520px <= width < 900px` | 消耗卡网格 | 2 列 |
 | `usage` | `>= 900px` | 消耗卡网格 | 4 列 |
-| `usage` | `width < 760px` | `.tp-usage-presets`、`.tp-range-when-presets-visible` | 隐藏快捷预设，保留自定义范围选择 |
 | `usage` | `760px <= width < 1280px` | `.tp-usage-summary` | `minmax(0,1fr) 336px`，间距 24px |
-| `usage` | `>= 760px` | `.tp-usage-heatmap` | 去掉顶部边线，改为左侧边线 + 24px 左内边距；隐藏 `.tp-range-when-presets-hidden` |
+| `usage` | `>= 760px` | `.tp-usage-heatmap` | 去掉顶部边线，改为左侧边线 + 24px 左内边距 |
 | `usage` | `>= 1280px` | `.tp-usage-summary` | `minmax(0,1fr) 368px`，间距 28px |
 | `usage` | `>= 920px` | `.tp-usage-secondary` | 工作区与工具调用分布并排 2 列 |
-| `usage` | `width < 980px` | `.tp-usage-actions .tp-tool-btn` | 操作按钮收为 28px 方形，隐藏文字标签 |
-| `usage` | `width < 1100px` | `.tp-usage-extra-inline` | 隐藏行内工作区 / 模型筛选 |
-| `usage` | `>= 1100px` | `.tp-usage-extra-more` | 隐藏「更多筛选」入口 |
+| `usage` | `width < 860px` | `.tp-usage-presets-tabs` | 隐藏 6 项预设分段条，显示紧凑预设下拉 `.tp-usage-presets-select` |
+| `usage` | `>= 860px` | `.tp-usage-presets-select` | 隐藏紧凑预设下拉，显示 6 项预设分段条 |
+| `usage` | `width < 1060px` | `.tp-usage-actions .tp-tool-btn` | 操作按钮收为 28px 方形，隐藏文字标签 |
+| `usage` | `width < 1280px` | `.tp-usage-extra-inline` | 隐藏行内工作区 / 模型筛选 |
+| `usage` | `>= 1280px` | `.tp-usage-extra-more` | 隐藏「更多筛选」入口 |
 | `sum` | `max-width: 599px` | `.tp-composition-legend`（供弹窗内 `TokenShareBar` 复用） | 2 列（基础 4 列） |
 | `sum` | `width < 460px` | `.tp-summary-stats` | 2×2（基础 4 列） |
 | `sum` | `>= 680px` | `.tp-contrib-grid`、`.tp-contrib-col-models` | 「各工具贡献」与「各模型贡献」并排 2 列（右列左细线分隔）；更窄时单列上下堆叠 |
@@ -324,7 +325,7 @@ sticky top-14 [.shell-sidebar_&]:top-0
 自上而下（`UsagePage.tsx`，根容器 `.tp-usage-layout space-y-4`）：
 
 1. **页头**：`<h1>用量</h1>` + 口径说明 `HoverCard` + 可选「含汇总补充」提示。
-2. **吸顶筛选栏 `UsageFilterBar`**：`sticky top-14 [.shell-sidebar_&]:top-0 z-20 … bg-background border-b border-border/40`。左侧 4 个快捷预设 `SegmentedTabs`（今天 / 24h / 7 天 / 30 天，`< 760px` 隐藏）+ `RangePicker`（近 14 天 / 全部 / 自定义）；当点击热力图钻取单日时，预设区取消激活并在范围控件旁显示可一键关闭的「单日 MM-DD」胶囊；中间工具、设备（有多设备时）`FilterDropdown`，以及行内工作区 / 模型筛选（`>= 1100px`）或「更多筛选」浮层（`< 1100px`）；右侧清除筛选、立即同步（可选）、复制筛选链接。栏底边有 `.tp-filter-progress` 细进度条。
+2. **吸顶筛选栏 `UsageFilterBar`**：`sticky top-14 [.shell-sidebar_&]:top-0 z-20 … bg-background border-b border-border/40`。左侧 6 个快捷预设（今天 / 24h / 7 天 / 14 天 / 30 天 / 全部，`usage >= 860px` 为 `SegmentedTabs`，`< 860px` 自动收为紧凑 `SingleSelect`）+ `RangePicker`（纯自定义时间区间）；当点击热力图钻取单日或点击趋势图筛选时段时，在范围控件旁显示可一键关闭的「单日 MM-DD」/「时段 ...」胶囊；中间工具、设备（有多设备时）`FilterDropdown`，以及行内工作区 / 模型筛选（`>= 1280px`）或「更多筛选」浮层（`< 1280px`）；右侧清除筛选、立即同步（可选）、复制筛选链接（`< 1060px` 收为 28px 图标按钮）。栏底边有 `.tp-filter-progress` 细进度条。
 3. **用量概况 + 90 天活动**（`UsageSummarySection`，单一 `.tp-well p-4`，内部 `.tp-usage-summary` 网格）：
    - 左栏 `.tp-summary-left`：标题与范围说明（单日钻取时显示 `单日 YYYY-MM-DD`）→ `.tp-summary-head`（32px Hero 主数值 + 环比胶囊 + 每小时 / 日均值；`sum >= 760px` 时右侧并排 4 等分 `.tp-summary-stats`：估算费用 / 请求 / 缓存命中 / 单次均值，各带 `HoverCard`，`align-items: end` 底线对齐）→ 紧贴下方的双栏贡献区 `.tp-contrib-section`（`sum >= 680px` 时 `.tp-contrib-grid` 左右并排「各工具贡献」与「各模型贡献」，各默认前 5 行，其余折叠；每行呈现图标、名称、紧凑 `48px` 比例条、占比、缓存命中与 Token，悬停 `HoverCard` 查看费用 / 请求 / 模型 ID 等次级明细；点击行分别单选筛选工具或模型）。
    - 右栏 `#usage-heatmap`（`max-width: 440px`，`usage >= 760px` 时为 `336px` / `368px` 固定列）：`ActivityHeatmap`（固定近 90 天，周一优先）+ 图例 + 底部 3 项统计（活跃天数 / 当前连续 / 日均）。点击任意日期格子后将 `selectedDay` 注入主查询范围，同步联动概况、额度消耗、24 小时趋势图、明细表与工作区，同时热力图本身保持 90 天视图并高亮当前选中格。
@@ -370,10 +371,10 @@ sticky top-14 [.shell-sidebar_&]:top-0
 | 视口宽度 | 外壳默认态 | 用量页（`/usage`） | 额度页（`/quota`） | 设置页（`/settings`） |
 | --- | --- | --- | --- | --- |
 | `1920px` | 桌面壳侧栏展开 `188px`（主区 ~1732px）；Web 顶栏内容居中 `max-w-[1360px]` | 概况与 `368px` 热力图同排；筛选栏全展开；消耗卡 4 列；次要面板 2 列并排 | 账号区 + 右侧 `340px` 吸顶时间线；账号网格 6 单位（纯 Web / 折叠侧栏宽容器达 8 单位）；配置区双栏 | 桌面壳由左侧栏承接设置导航，内容区居中 `max-w-[880px]`；Web 顶栏下显示 `184px + 880px` 双栏 |
-| `1440px` | 侧栏展开 `188px`（主区 ~1252px） | 概况与 `336px` 热力图同排；筛选栏全展开（`usage >= 1100px`）；消耗卡 4 列；次要面板 2 列 | 账号区 + 右侧吸顶时间线；账号网格 4 单位（宽于 1180px 时 6 单位）；配置区双栏（`qconfig >= 1080px`） | 同上 |
-| `1280px` | 侧栏展开 `188px`（主区 ~1092px） | `usage < 1100px` 时工作区与模型收进「更多筛选」浮层；概况与 `336px` 热力图同排；消耗卡 4 列 | 账号区 + 右侧吸顶时间线；账号网格 4 单位；`QuotaDetails` 低于 `1040px` 自动堆叠 | 同上 |
-| `960px` | 桌面壳自动折叠侧栏至 `56px`（`< 1180px`，主区 ~904px） | 筛选栏操作按钮收为方形图标（`< 980px`）；概况与 `336px` 热力图同排；消耗卡 4 列 | `quota < 920px` 时时间线落到账号区下方；账号网格 4 单位；配置区单列堆叠 | `settings < 960px` 导航切换为顶置水平单行标签 |
-| `390px` | 紧凑单栏 | 快捷预设隐藏，仅保留 `RangePicker`；概况与热力图上下堆叠；次级指标 `2×2`；工具台账折为两行摘要；消耗卡 1 列 | 账号网格 2 单位；单卡 `<= 360px` 字号降为 `14px/18px`、套餐缩写、设备微标折为 `+1`；分组矩阵纵向堆叠 | 水平滚动单行导航；`SettingRow` 上下堆叠 |
+| `1440px` | 侧栏展开 `188px`（主区 ~1252px） | 概况与 `336px` 热力图同排；`usage < 1280px` 时工作区与模型收进「更多筛选」；消耗卡 4 列；次要面板 2 列 | 账号区 + 右侧吸顶时间线；账号网格 4 单位（宽于 1180px 时 6 单位）；配置区双栏（`qconfig >= 1080px`） | 同上 |
+| `1280px` | 侧栏展开 `188px`（主区 ~1092px） | 6 项预设分段条 + 自定义 + 工具/设备 + 「更多筛选」；概况与 `336px` 热力图同排；消耗卡 4 列 | 账号区 + 右侧吸顶时间线；账号网格 4 单位；`QuotaDetails` 低于 `1040px` 自动堆叠 | 同上 |
+| `960px` | 桌面壳自动折叠侧栏至 `56px`（`< 1180px`，主区 ~904px） | 操作按钮收为方形图标（`< 1060px`）；概况与 `336px` 热力图同排；消耗卡 4 列 | `quota < 920px` 时时间线落到账号区下方；账号网格 4 单位；配置区单列堆叠 | `settings < 960px` 导航切换为顶置水平单行标签 |
+| `390px` | 紧凑单栏 | 预设切为紧凑 `SingleSelect` 下拉（`< 860px`），与自定义并存；概况与热力图上下堆叠；次级指标 `2×2`；工具台账折为两行摘要；消耗卡 1 列 | 账号网格 2 单位；单卡 `<= 360px` 字号降为 `14px/18px`、套餐缩写、设备微标折为 `+1`；分组矩阵纵向堆叠 | 水平滚动单行导航；`SettingRow` 上下堆叠 |
 
 ---
 
@@ -424,7 +425,7 @@ sticky top-14 [.shell-sidebar_&]:top-0
 
 #### `RangePicker`（`components/RangePicker.tsx`）
 
-承载用量页的自定义范围：预设（`近 14 天 / 全部` 等）与精确到分钟的 `[from, to)` 自定义区间；在 `usage >= 760px` 时与快捷预设并存，更窄时作为唯一范围入口（`.tp-range-when-presets-visible / -hidden`）。
+承载用量页精确到分钟的 `[from, to)` 自定义时间区间（不含外部时间预设）：左侧起止日期与时间独立 `<label>` 区块分别点击聚焦并切换右侧面板——日期模式为交互式月历（支持区间悬停预览、键盘方向键与「回到本月」），时间模式为小时（`00–23`）与分钟（`00–59`）双列滚动列表（自动居中、限制今日未来时刻及快捷点选），同时保留键盘输入与「结束时间跟随当前时刻」开关；弹窗带 `tabIndex={-1}`，配合 `useDropdownMenu` 忽略祖先 `<main>` 的回退 `focusin` 避免点击图标误关闭。
 
 #### `HoverCard`（`components/HoverCard.tsx`）
 

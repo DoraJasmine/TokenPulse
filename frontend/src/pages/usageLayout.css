@@ -267,17 +267,6 @@
     border-left: 1px solid hsl(var(--border) / 0.6);
     padding: 0 0 0 24px;
   }
-
-  .tp-range-when-presets-hidden {
-    display: none;
-  }
-}
-
-@container usage (width < 760px) {
-  .tp-usage-presets,
-  .tp-range-when-presets-visible {
-    display: none;
-  }
 }
 
 @container usage (min-width: 880px) {
@@ -292,20 +281,20 @@
   }
 }
 
-/* Collapse Workspace + Model into "More filters" below 1100px so the sticky bar stays one row. */
-@container usage (min-width: 1100px) {
+/* 4-tier mutually exclusive responsive top filter bar (1280 / 1060 / 860). */
+@container usage (min-width: 1280px) {
   .tp-usage-extra-more {
     display: none;
   }
 }
 
-@container usage (width < 1100px) {
+@container usage (width < 1280px) {
   .tp-usage-extra-inline {
     display: none;
   }
 }
 
-@container usage (width < 980px) {
+@container usage (width < 1060px) {
   .tp-usage-actions .tp-tool-btn {
     width: 28px;
     justify-content: center;
@@ -313,6 +302,18 @@
   }
 
   .tp-usage-actions .tp-action-label {
+    display: none;
+  }
+}
+
+@container usage (min-width: 860px) {
+  .tp-usage-presets-select {
+    display: none;
+  }
+}
+
+@container usage (width < 860px) {
+  .tp-usage-presets-tabs {
     display: none;
   }
 }

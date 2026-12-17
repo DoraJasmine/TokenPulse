@@ -257,6 +257,16 @@ function UsageContent({
     });
   }, [selectedDay, workspacesSel, modelsSel, sessionFilter, onUrlExtrasChange]);
 
+  const drilldownScrollTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (drilldownScrollTimerRef.current != null) {
+        window.clearTimeout(drilldownScrollTimerRef.current);
+      }
+    };
+  }, []);
+
   // Apply external drilldown requests (e.g. from SessionsPage)
   useEffect(() => {
     if (!initialDrilldown) return;
@@ -296,6 +306,16 @@ function UsageContent({
     );
     setFocusLogsSignal((n) => n + 1);
     onClearDrilldown();
+    if (drilldownScrollTimerRef.current != null) {
+      window.clearTimeout(drilldownScrollTimerRef.current);
+    }
+    drilldownScrollTimerRef.current = window.setTimeout(() => {
+      drilldownScrollTimerRef.current = null;
+      document.getElementById("usage-details")?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    }, 60);
   }, [initialDrilldown, onClearDrilldown, onUpdateScope]);
 
   // Handle CommandPalette section jump anchors
@@ -334,19 +354,26 @@ function UsageContent({
     }
   }, []);
 
-  const selectTrendDay = useCallback((rawDate: string) => {
-    setSelectedBucket(null);
-    setSelectedDay((prev) => (prev === rawDate ? null : rawDate));
-    setFocusLogsSignal((n) => n + 1);
-  }, []);
+  const selectTrendDay = useCallback(
+    (rawDate: string) => {
+      const next = selectedDay === rawDate ? null : rawDate;
+      setSelectedBucket(null);
+      setSelectedDay(next);
+      if (next) setFocusLogsSignal((n) => n + 1);
+    },
+    [selectedDay],
+  );
 
-  const selectTrendBucket = useCallback((bucket: NonNullable<typeof selectedBucket>) => {
-    setSelectedDay(null);
-    setSelectedBucket((prev) =>
-      prev?.from === bucket.from && prev?.to === bucket.to ? null : bucket,
-    );
-    setFocusLogsSignal((n) => n + 1);
-  }, []);
+  const selectTrendBucket = useCallback(
+    (bucket: NonNullable<typeof selectedBucket>) => {
+      const next =
+        selectedBucket?.from === bucket.from && selectedBucket?.to === bucket.to ? null : bucket;
+      setSelectedDay(null);
+      setSelectedBucket(next);
+      if (next) setFocusLogsSignal((n) => n + 1);
+    },
+    [selectedBucket],
+  );
 
   const setRange = (next: Exclude<RangePreset, "custom">) => {
     onUpdateScope({ range: next, customFrom: null, customTo: null, liveEnd: false });
@@ -844,6 +871,8 @@ function UsageContent({
           setSelectedBucket(null);
           setSelectedDay(null);
         }}
+        selectedBucketLabel={selectedBucket?.label ?? null}
+        onClearBucket={() => setSelectedBucket(null)}
         customFrom={customFrom}
         customTo={customTo}
         liveEnd={liveEnd}

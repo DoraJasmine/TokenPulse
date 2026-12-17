@@ -101,7 +101,11 @@ export function useDropdownMenu(
     const observer = new ResizeObserver(reposition);
     for (const element of [...limits, trigger, container, menu]) observer.observe(element);
     const dismiss = (event: Event) => {
-      if (event.target instanceof Node && !container.contains(event.target)) onOpenChange(false);
+      if (!(event.target instanceof Node) || container.contains(event.target)) return;
+      // Clicking non-focusable areas (e.g., SVG icons or padding) inside a menu inside
+      // <main tabIndex={-1}> focuses the ancestor <main>; pointerdown handles real outside clicks.
+      if (event.type === "focusin" && event.target.contains(container)) return;
+      onOpenChange(false);
     };
     const onScroll = (event: Event) => {
       if (event.target instanceof Node && menu.contains(event.target)) return;
