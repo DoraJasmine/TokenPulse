@@ -330,6 +330,7 @@ const MIGRATIONS: &[&str] = &[
     sessions::SESSION_LINKS_V11,
     TTFT_ROLLUP_V12,
     READ_INDEXES_V13,
+    sessions::SESSION_LINKS_ARCHIVED_V14,
 ];
 
 const READER_POOL_CAPACITY: usize = 2;
@@ -1171,6 +1172,7 @@ impl Reader {
                 excluded_distros,
                 ..Default::default()
             },
+            false,
             false,
         );
         let mut stmt = connection.prepare(&format!(

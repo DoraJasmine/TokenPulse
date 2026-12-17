@@ -36,6 +36,7 @@ pub struct HostSessionLink {
     pub model: Option<String>,
     pub created_at: Option<i64>,
     pub updated_at: Option<i64>,
+    pub archived: bool,
     pub takeover_linked: bool,
 }
 
@@ -306,6 +307,19 @@ struct HostSessionMeta {
     model: Option<String>,
     created_at: Option<i64>,
     updated_at: Option<i64>,
+    archived: bool,
+}
+
+fn parse_host_archived(item: &Value) -> bool {
+    if item.get("archived").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    match item.get("archivedAt") {
+        Some(Value::Number(n)) => n.as_i64().is_some_and(|v| v > 0),
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(Value::Bool(b)) => *b,
+        _ => false,
+    }
 }
 
 fn ingest_session_json_item<S: std::hash::BuildHasher>(
@@ -331,6 +345,7 @@ fn ingest_session_json_item<S: std::hash::BuildHasher>(
     let model = non_empty_str(item.get("model"));
     let created_at = parse_timestamp_ms(item.get("createdAt"));
     let updated_at = parse_timestamp_ms(item.get("updatedAt"));
+    let archived = parse_host_archived(item);
 
     let meta = HostSessionMeta {
         parent_host_session_id: parent_host_session_id.clone(),
@@ -340,6 +355,7 @@ fn ingest_session_json_item<S: std::hash::BuildHasher>(
         model: model.clone(),
         created_at,
         updated_at,
+        archived,
     };
     host_meta.insert(host_session_id.clone(), meta);
 
@@ -367,6 +383,7 @@ fn ingest_session_json_item<S: std::hash::BuildHasher>(
             model,
             created_at,
             updated_at,
+            archived,
             takeover_linked: false,
         },
     );
@@ -437,21 +454,27 @@ fn ingest_threads_table<S: std::hash::BuildHasher>(
                 tool.id().to_owned(),
                 acp_session_id.clone(),
             );
-            by_key.entry(key).or_insert(HostSessionLink {
-                host_instance_id: host_instance_id.to_owned(),
-                host_session_id,
-                agent_id,
-                tool,
-                acp_session_id,
-                parent_host_session_id: meta.parent_host_session_id,
-                title: meta.title,
-                project_path: meta.project_path,
-                origin: meta.origin,
-                model: meta.model,
-                created_at: meta.created_at,
-                updated_at: meta.updated_at,
-                takeover_linked: false,
-            });
+            by_key
+                .entry(key)
+                .and_modify(|existing| {
+                    existing.archived |= meta.archived;
+                })
+                .or_insert(HostSessionLink {
+                    host_instance_id: host_instance_id.to_owned(),
+                    host_session_id,
+                    agent_id,
+                    tool,
+                    acp_session_id,
+                    parent_host_session_id: meta.parent_host_session_id,
+                    title: meta.title,
+                    project_path: meta.project_path,
+                    origin: meta.origin,
+                    model: meta.model,
+                    created_at: meta.created_at,
+                    updated_at: meta.updated_at,
+                    archived: meta.archived,
+                    takeover_linked: false,
+                });
         }
     }
 }
@@ -486,6 +509,7 @@ fn merge_thread_meta(
             .updated_at
             .or(updated_col)
             .or_else(|| parsed.and_then(|v| parse_timestamp_ms(v.get("updatedAt")))),
+        archived: existing.archived || parsed.is_some_and(parse_host_archived),
     }
 }
 
@@ -538,7 +562,10 @@ fn ingest_takeover_entries<S: std::hash::BuildHasher>(
                 );
                 by_key
                     .entry(key)
-                    .and_modify(|existing| existing.takeover_linked = true)
+                    .and_modify(|existing| {
+                        existing.takeover_linked = true;
+                        existing.archived |= meta.archived;
+                    })
                     .or_insert(HostSessionLink {
                         host_instance_id: host_instance_id.to_owned(),
                         host_session_id: host_session_id.clone(),
@@ -552,6 +579,7 @@ fn ingest_takeover_entries<S: std::hash::BuildHasher>(
                         model: meta.model.clone(),
                         created_at: meta.created_at,
                         updated_at: meta.updated_at,
+                        archived: meta.archived,
                         takeover_linked: true,
                     });
             }

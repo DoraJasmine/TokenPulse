@@ -261,6 +261,7 @@ fn mixed_session_pages_price_only_native_usage_and_keep_filtered_facets() -> Res
         model: Some("host-model".into()),
         created_at: None,
         updated_at: Some(250),
+        archived: false,
         takeover_linked: false,
     }])?;
     let settings = PriceSettings::default();
@@ -292,6 +293,46 @@ fn mixed_session_pages_price_only_native_usage_and_keep_filtered_facets() -> Res
     assert_eq!(ranked.items[0].session.key.id, "credit");
     assert_eq!(ranked.items[0].tokens.total(), 70);
     assert_eq!(ranked.items[0].requests, 1);
+
+    // Host-archived overlay: marking a native session archived via `session_links` surfaces it
+    // under `archived = Some(true)` and hides it under `archived = Some(false)`.
+    writer.sync_desktop_host_links(&[super::HostSessionLink {
+        host_instance_id: "desktop".into(),
+        host_session_id: "host-omp".into(),
+        agent_id: "omp".into(),
+        tool: Tool::Omp,
+        acp_session_id: "other".into(),
+        parent_host_session_id: None,
+        title: Some("Archived in desktop host".into()),
+        project_path: None,
+        origin: None,
+        model: None,
+        created_at: None,
+        updated_at: Some(300),
+        archived: true,
+        takeover_linked: false,
+    }])?;
+    let archived_page = reader.list_sessions(
+        &super::SessionListFilter {
+            archived: Some(true),
+            limit: 10,
+            ..Default::default()
+        },
+        &settings,
+    )?;
+    assert_eq!(archived_page.total, 1);
+    assert_eq!(archived_page.items[0].session.key.id, "other");
+    assert!(archived_page.items[0].session.archived);
+    let active_omp = reader.list_sessions(
+        &super::SessionListFilter {
+            tool: Some(Tool::Omp),
+            archived: Some(false),
+            limit: 10,
+            ..Default::default()
+        },
+        &settings,
+    )?;
+    assert_eq!(active_omp.total, 0);
     Ok(())
 }
 

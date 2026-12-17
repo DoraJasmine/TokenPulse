@@ -193,15 +193,27 @@ fn parse_summaries(db: &mut Connection) -> Result<ParsedFile> {
             continue;
         };
         let project = row.get_ref(1)?.as_str_or_null()?.and_then(workspace_path);
+        let title = metadata_title(row.get_ref(2)?.as_str_or_null()?);
+        let updated_at = row.get_ref(3)?.as_str_or_null()?.and_then(summary_time);
+        // Skip empty internal desktop-host report shells (no title, invalid/zero timestamp)
+        // so background helper directories do not pollute user workspaces.
+        if project
+            .as_deref()
+            .is_some_and(is_internal_host_report_workspace)
+            && title.is_none()
+            && updated_at.is_none()
+        {
+            continue;
+        }
         parsed.catalog.insert(
             id.to_owned(),
             SessionObservation {
                 id: id.to_owned(),
                 workspace_scope: None,
                 workspace: Workspace::from_path(project.as_deref()),
-                title: metadata_title(row.get_ref(2)?.as_str_or_null()?),
+                title,
                 created_at: None,
-                updated_at: row.get_ref(3)?.as_str_or_null()?.and_then(summary_time),
+                updated_at,
                 archived: false,
                 relation: dm_core::SessionRelation::default(),
                 first_linkable: 0,
@@ -210,6 +222,13 @@ fn parse_summaries(db: &mut Connection) -> Result<ParsedFile> {
         );
     }
     Ok(parsed)
+}
+
+fn is_internal_host_report_workspace(path: &str) -> bool {
+    let normalized = path.replace('\\', "/").to_ascii_lowercase();
+    normalized
+        .trim_end_matches('/')
+        .ends_with("/kettu/agent-reports")
 }
 
 fn summary_time(timestamp: &str) -> Option<i64> {
@@ -666,5 +685,26 @@ mod tests {
         assert_eq!(low.price.as_deref(), Some("gemini-4-neon"));
         assert_eq!(high.effort.as_deref(), Some("high"));
         assert_eq!(low.effort.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn skips_empty_internal_host_report_shells_in_summaries() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("conversation_summaries.db");
+        let db = Connection::open(&path)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.execute_batch(
+            r#"CREATE TABLE conversation_summaries (
+                 conversation_id TEXT PRIMARY KEY, workspace_uris TEXT, title TEXT,
+                 last_modified_time TEXT
+               );
+               INSERT INTO conversation_summaries VALUES
+                 ('shell', '["file:///C:/Users/doras/AppData/Roaming/Kettu/agent-reports"]', '', '0001-01-01 00:00:00+00:00'),
+                 ('real', '["file:///D:/DoraMonitor-rewrite"]', 'Actual session', '2026-12-17T01:00:00Z');"#,
+        )?;
+        let parsed = parse(&path)?;
+        assert!(!parsed.catalog.contains_key("shell"));
+        assert!(parsed.catalog.contains_key("real"));
+        Ok(())
     }
 }

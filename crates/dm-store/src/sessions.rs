@@ -13,7 +13,7 @@ use super::{Reader, delete_absent, delta};
 mod aliases;
 mod host_links;
 
-pub(super) use host_links::SESSION_LINKS_V11;
+pub(super) use host_links::{SESSION_LINKS_ARCHIVED_V14, SESSION_LINKS_V11};
 pub(super) use host_links::sync_links as sync_desktop_host_links;
 
 pub(super) const SESSION_IDENTITIES_V10: &str = "
@@ -388,7 +388,9 @@ impl Reader {
             && connection.query_row("SELECT EXISTS(SELECT 1 FROM session_links)", [], |row| {
                 row.get::<_, bool>(0)
             })?;
-        let mut tool_counts = query_tool_counts(&connection, filter, table, has_links)?;
+        let has_link_archived = has_links && host_links::has_archived_column(&connection);
+        let mut tool_counts =
+            query_tool_counts(&connection, filter, table, has_links, has_link_archived)?;
         // The facets already apply every predicate except tool selection.
         let native_total: usize = tool_counts
             .iter()
@@ -397,7 +399,7 @@ impl Reader {
             .sum();
 
         let (host_only_items, host_counts) = if has_links {
-            host_links::load_host_only_items(&connection, filter, table)?
+            host_links::load_host_only_items(&connection, filter, table, has_link_archived)?
         } else {
             (Vec::new(), BTreeMap::new())
         };
@@ -418,7 +420,7 @@ impl Reader {
         let native_offset = filter.offset.saturating_sub(host_only_items.len());
         let skip = filter.offset - native_offset;
         let mut items = if native_offset < native_total {
-            let (where_sql, bound) = build_session_where(filter, has_links);
+            let (where_sql, bound) = build_session_where(filter, has_links, has_link_archived);
             query_native_session_page(
                 &connection,
                 filter,
@@ -446,7 +448,7 @@ impl Reader {
         )?;
         if has_links {
             native.retain(|item| !host_links::is_wsl_unc_scope(&item.session.key.scope));
-            host_links::enrich_native_items(&connection, &mut native)?;
+            host_links::enrich_native_items(&connection, &mut native, has_link_archived)?;
         }
         Ok(SessionListPage {
             items,
@@ -590,6 +592,7 @@ fn query_tool_counts(
     filter: &SessionListFilter<'_>,
     table: &str,
     has_links: bool,
+    has_link_archived: bool,
 ) -> Result<BTreeMap<String, usize>> {
     let count_filter = SessionListFilter {
         tool: None,
@@ -603,7 +606,7 @@ fn query_tool_counts(
         limit: 0,
         offset: 0,
     };
-    let (tc_where, tc_bound) = build_session_where(&count_filter, has_links);
+    let (tc_where, tc_bound) = build_session_where(&count_filter, has_links, has_link_archived);
     let tc_sql = format!("SELECT s.tool, COUNT(*) FROM {table} s{tc_where} GROUP BY s.tool");
     let mut tc_stmt = connection.prepare_cached(&tc_sql)?;
     let tc_rows = tc_stmt.query_map(params_from_iter(&tc_bound), |row| {
@@ -620,6 +623,7 @@ fn query_tool_counts(
 pub(super) fn build_session_where(
     filter: &SessionListFilter<'_>,
     has_links: bool,
+    has_link_archived: bool,
 ) -> (String, Vec<Value>) {
     let mut clauses: Vec<String> = Vec::new();
     let mut bound: Vec<Value> = Vec::new();
@@ -650,8 +654,20 @@ pub(super) fn build_session_where(
         bound.push(Value::Text(workspace.to_owned()));
     }
     if let Some(archived) = filter.archived {
-        clauses.push("s.archived = ?".to_owned());
-        bound.push(Value::Integer(i64::from(archived)));
+        if has_link_archived {
+            if archived {
+                clauses.push(
+                    "(s.archived = 1 OR EXISTS (SELECT 1 FROM session_links l WHERE l.tool = s.tool AND l.acp_session_id = s.session_id AND (l.native_scope IS NULL OR l.native_scope = s.scope) AND l.archived = 1))".to_owned(),
+                );
+            } else {
+                clauses.push(
+                    "(s.archived = 0 AND NOT EXISTS (SELECT 1 FROM session_links l WHERE l.tool = s.tool AND l.acp_session_id = s.session_id AND (l.native_scope IS NULL OR l.native_scope = s.scope) AND l.archived = 1))".to_owned(),
+                );
+            }
+        } else {
+            clauses.push("s.archived = ?".to_owned());
+            bound.push(Value::Integer(i64::from(archived)));
+        }
     }
     if let Some(search) = filter
         .search

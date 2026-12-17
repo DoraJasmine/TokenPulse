@@ -31,6 +31,14 @@ CREATE INDEX IF NOT EXISTS idx_session_links_lookup
 CREATE INDEX IF NOT EXISTS idx_session_links_host
     ON session_links(host_instance_id, host_session_id);";
 
+pub(crate) const SESSION_LINKS_ARCHIVED_V14: &str =
+    "ALTER TABLE session_links ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;";
+
+pub(super) fn has_archived_column(conn: &Connection) -> bool {
+    conn.prepare("SELECT archived FROM session_links LIMIT 0")
+        .is_ok()
+}
+
 pub(super) fn is_wsl_unc_scope(scope: &[u8]) -> bool {
     let Ok(raw) = std::str::from_utf8(scope) else {
         return false;
@@ -47,15 +55,17 @@ pub(crate) fn sync_links(tx: &Transaction<'_>, links: &[HostSessionLink]) -> Res
         return Ok(false);
     }
 
+    let with_archived = has_archived_column(tx);
     let mut existing: Vec<StoredLinkRow> = Vec::new();
     {
-        let mut stmt = tx.prepare(
+        let archived_expr = if with_archived { "archived" } else { "0" };
+        let mut stmt = tx.prepare(&format!(
             "SELECT host_instance_id, host_session_id, agent_id, tool, acp_session_id,
                     native_scope, parent_host_session_id, title, project_path, origin,
-                    model, created_at, updated_at, takeover_linked
+                    model, created_at, updated_at, takeover_linked, {archived_expr}
              FROM session_links
-             ORDER BY host_instance_id, host_session_id, tool, acp_session_id",
-        )?;
+             ORDER BY host_instance_id, host_session_id, tool, acp_session_id"
+        ))?;
         let rows = stmt.query_map([], StoredLinkRow::from_row)?;
         for row in rows {
             existing.push(row?);
@@ -98,6 +108,7 @@ pub(crate) fn sync_links(tx: &Transaction<'_>, links: &[HostSessionLink]) -> Res
             created_at: link.created_at,
             updated_at: link.updated_at,
             takeover_linked: link.takeover_linked,
+            archived: link.archived,
         });
     }
     desired.sort_by(|a, b| {
@@ -120,30 +131,59 @@ pub(crate) fn sync_links(tx: &Transaction<'_>, links: &[HostSessionLink]) -> Res
     }
 
     tx.execute("DELETE FROM session_links", [])?;
-    let mut insert = tx.prepare(
-        "INSERT OR REPLACE INTO session_links
-            (host_instance_id, host_session_id, agent_id, tool, acp_session_id,
-             native_scope, parent_host_session_id, title, project_path, origin,
-             model, created_at, updated_at, takeover_linked)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
-    )?;
-    for row in &desired {
-        insert.execute(params![
-            row.host_instance_id,
-            row.host_session_id,
-            row.agent_id,
-            row.tool,
-            row.acp_session_id,
-            row.native_scope,
-            row.parent_host_session_id,
-            row.title,
-            row.project_path,
-            row.origin,
-            row.model,
-            row.created_at,
-            row.updated_at,
-            i64::from(row.takeover_linked),
-        ])?;
+    if with_archived {
+        let mut insert = tx.prepare(
+            "INSERT OR REPLACE INTO session_links
+                (host_instance_id, host_session_id, agent_id, tool, acp_session_id,
+                 native_scope, parent_host_session_id, title, project_path, origin,
+                 model, created_at, updated_at, takeover_linked, archived)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+        )?;
+        for row in &desired {
+            insert.execute(params![
+                row.host_instance_id,
+                row.host_session_id,
+                row.agent_id,
+                row.tool,
+                row.acp_session_id,
+                row.native_scope,
+                row.parent_host_session_id,
+                row.title,
+                row.project_path,
+                row.origin,
+                row.model,
+                row.created_at,
+                row.updated_at,
+                i64::from(row.takeover_linked),
+                i64::from(row.archived),
+            ])?;
+        }
+    } else {
+        let mut insert = tx.prepare(
+            "INSERT OR REPLACE INTO session_links
+                (host_instance_id, host_session_id, agent_id, tool, acp_session_id,
+                 native_scope, parent_host_session_id, title, project_path, origin,
+                 model, created_at, updated_at, takeover_linked)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+        )?;
+        for row in &desired {
+            insert.execute(params![
+                row.host_instance_id,
+                row.host_session_id,
+                row.agent_id,
+                row.tool,
+                row.acp_session_id,
+                row.native_scope,
+                row.parent_host_session_id,
+                row.title,
+                row.project_path,
+                row.origin,
+                row.model,
+                row.created_at,
+                row.updated_at,
+                i64::from(row.takeover_linked),
+            ])?;
+        }
     }
     Ok(true)
 }
@@ -187,6 +227,7 @@ struct StoredLinkRow {
     created_at: Option<i64>,
     updated_at: Option<i64>,
     takeover_linked: bool,
+    archived: bool,
 }
 
 impl StoredLinkRow {
@@ -206,6 +247,7 @@ impl StoredLinkRow {
             created_at: row.get(11)?,
             updated_at: row.get(12)?,
             takeover_linked: row.get::<_, i64>(13)? != 0,
+            archived: row.get::<_, i64>(14)? != 0,
         })
     }
 }
@@ -214,7 +256,9 @@ impl StoredLinkRow {
 pub(super) fn enrich_native_items(
     conn: &Connection,
     items: &mut [&mut SessionListItem],
+    has_archived: bool,
 ) -> Result<()> {
+    let archived_expr = if has_archived { "l.archived" } else { "0" };
     for batch in items.chunks_mut(super::SESSION_BATCH) {
         let values = vec!["(?,?,?,?)"; batch.len()].join(",");
         let mut stmt = conn.prepare_cached(&format!(
@@ -223,7 +267,7 @@ pub(super) fn enrich_native_items(
                     COALESCE((SELECT parent.acp_session_id FROM session_links parent
                               WHERE parent.host_session_id = l.parent_host_session_id LIMIT 1),
                              l.parent_host_session_id),
-                    l.title,l.project_path,l.origin,l.model,l.takeover_linked
+                    l.title,l.project_path,l.origin,l.model,l.takeover_linked,{archived_expr}
              FROM page p CROSS JOIN session_links l
              ON l.tool = p.tool AND l.acp_session_id = p.session_id
                  AND (l.native_scope = p.scope OR l.native_scope IS NULL)
@@ -240,6 +284,9 @@ pub(super) fn enrich_native_items(
             item.host_linked = true;
             item.host_session_id = Some(row.get(1)?);
             item.takeover_linked = row.get(7)?;
+            if row.get::<_, i64>(8)? != 0 {
+                item.session.archived = true;
+            }
             let title: Option<String> = row.get(3)?;
             if let Some(title) = title.filter(|t| is_meaningful_title(t)) {
                 item.session.title = Some(title);
@@ -277,10 +324,12 @@ pub(super) fn load_host_only_items(
     conn: &Connection,
     filter: &SessionListFilter<'_>,
     table: &str,
+    has_archived: bool,
 ) -> Result<(Vec<SessionListItem>, BTreeMap<String, usize>)> {
-    if filter.archived == Some(true) {
+    if !has_archived && filter.archived == Some(true) {
         return Ok((Vec::new(), BTreeMap::new()));
     }
+    let archived_expr = if has_archived { "l.archived" } else { "0" };
 
     let sql = format!(
         "SELECT l.host_instance_id, l.host_session_id, l.tool, l.acp_session_id,
@@ -288,7 +337,7 @@ pub(super) fn load_host_only_items(
                           WHERE parent.host_session_id = l.parent_host_session_id LIMIT 1),
                          l.parent_host_session_id),
                 l.title, l.project_path, l.origin, l.model,
-                l.created_at, l.updated_at, l.takeover_linked
+                l.created_at, l.updated_at, l.takeover_linked, {archived_expr}
          FROM session_links l
          WHERE l.native_scope IS NULL
            AND NOT EXISTS (
@@ -342,6 +391,11 @@ fn host_only_row_to_item(
     let created_at: Option<i64> = row.get(9)?;
     let updated_at: Option<i64> = row.get(10)?;
     let takeover_linked = row.get::<_, i64>(11)? != 0;
+    let archived = row.get::<_, i64>(12)? != 0;
+
+    if filter.archived.is_some_and(|want| want != archived) {
+        return Ok(None);
+    }
 
     let workspace = Workspace::from_path(project_path.as_deref());
     if let Some(ws_filter) = filter.workspace.filter(|v| !v.is_empty())
@@ -380,7 +434,7 @@ fn host_only_row_to_item(
                 title: title.filter(|t| is_meaningful_title(t)),
                 created_at,
                 updated_at,
-                archived: false,
+                archived,
                 relation: SessionRelation {
                     parent_session_id,
                     session_origin: origin,
