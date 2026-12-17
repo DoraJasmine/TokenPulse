@@ -71,6 +71,7 @@ pub(super) fn router(
         .route("/sync", get(|| async { serve_file("index.html") }))
         .route("/assets/{*path}", get(asset))
         .route("/tools/{*path}", get(tool_asset))
+        .route("/models/{*path}", get(model_asset))
         .route("/favicon.svg", get(|| async { serve_file("favicon.svg") }))
         .route(
             "/tool-claude.svg",
@@ -369,6 +370,10 @@ async fn asset(Path(path): Path<String>) -> Response {
 
 async fn tool_asset(Path(path): Path<String>) -> Response {
     serve_file(&format!("tools/{path}"))
+}
+
+async fn model_asset(Path(path): Path<String>) -> Response {
+    serve_file(&format!("models/{path}"))
 }
 
 fn serve_file(path: &str) -> Response {
