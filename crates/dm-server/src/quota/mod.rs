@@ -4,6 +4,7 @@ pub(crate) mod antigravity;
 mod collect;
 mod collector;
 mod consumption;
+mod deepseek;
 pub mod estimator;
 mod identity;
 pub mod index;

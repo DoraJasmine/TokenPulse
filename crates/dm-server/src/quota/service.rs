@@ -311,6 +311,7 @@ impl QuotaService {
         let antigravity_roots = roots_of(Tool::Antigravity);
         let omp_roots = roots_of(Tool::Omp);
         let zcode_roots = roots_of(Tool::Zcode);
+        let dsh_roots = roots_of(Tool::Dsh);
 
         let ctx = Arc::new(CollectContext {
             data_dir: snap.data_dir.clone(),
@@ -319,6 +320,7 @@ impl QuotaService {
             antigravity_roots,
             omp_roots,
             zcode_roots,
+            dsh_roots,
             app,
             force,
         });

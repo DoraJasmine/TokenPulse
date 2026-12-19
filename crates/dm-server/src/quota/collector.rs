@@ -20,7 +20,9 @@ use dm_core::Tool;
 use futures_util::{StreamExt, stream};
 
 use super::omp_history::{self, OmpAccountState};
-use super::{AppSettings, ProviderQuota, QuotaService, antigravity, registry, store, zcode_plan};
+use super::{
+    AppSettings, ProviderQuota, QuotaService, antigravity, deepseek, registry, store, zcode_plan,
+};
 
 /// Probes that may be in flight at once. Every probe can open a network request
 /// or start a subprocess, so the count stays small.
@@ -57,6 +59,7 @@ pub(crate) struct CollectContext {
     pub antigravity_roots: Vec<PathBuf>,
     pub omp_roots: Vec<PathBuf>,
     pub zcode_roots: Vec<PathBuf>,
+    pub dsh_roots: Vec<PathBuf>,
     pub app: AppSettings,
     /// Set by an explicit refresh; probes may use it to bypass their own cooldown.
     pub force: bool,
@@ -115,6 +118,26 @@ impl QuotaCollector for AntigravityCollector {
     }
 }
 
+/// The `DeepSeek` balance of the API key dsh has stored, if any.
+struct DshCollector;
+
+impl QuotaCollector for DshCollector {
+    fn probe(&self, svc: &Arc<QuotaService>, ctx: &Arc<CollectContext>) -> ProbeFuture {
+        let svc = Arc::clone(svc);
+        let ctx = Arc::clone(ctx);
+        BoxedProbe::new(async move {
+            let key = ctx
+                .dsh_roots
+                .iter()
+                .find_map(|root| dm_collect::dsh_quota::deepseek_api_key(root).unwrap_or_default());
+            vec![match key {
+                Some(key) => deepseek::fetch(&svc, &key, ctx.force).await,
+                None => deepseek::no_credentials(),
+            }]
+        })
+    }
+}
+
 /// One additional Kimi account that the user registered with its own API key.
 struct NamedKimiCollector {
     account_key: String,
@@ -144,6 +167,7 @@ pub(super) fn collectors(app: &AppSettings) -> Vec<Box<dyn QuotaCollector>> {
         Box::new(CodexCollector),
         Box::new(KimiCollector),
         Box::new(AntigravityCollector),
+        Box::new(DshCollector),
     ];
     list.extend(
         app.kimi_quota_accounts
@@ -282,8 +306,8 @@ mod tests {
         let list = collectors(&app);
         assert_eq!(
             list.len(),
-            4,
-            "Codex, Kimi, Antigravity and the one named account"
+            5,
+            "Codex, Kimi, Antigravity, DeepSeek and the one named account"
         );
     }
 }

@@ -1661,6 +1661,9 @@ struct QuotaSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reset_credits: Option<crate::quota::ResetCredits>,
     windows: Vec<QuotaWindow>,
+    /// Optional so a peer on an earlier version can still read the summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    balances: Option<Vec<crate::quota::QuotaBalance>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1712,6 +1715,7 @@ impl QuotaSnapshot {
                     amounts: w.amounts,
                 })
                 .collect(),
+            balances: cli_q.balances,
         }
     }
 
@@ -1732,6 +1736,10 @@ impl QuotaSnapshot {
                     && valid_value(window.used_percent)
                     && window.amounts.as_ref().is_none_or(valid_amounts)
             })
+            && self
+                .balances
+                .as_ref()
+                .is_none_or(|list| list.len() <= 8 && list.iter().all(valid_balance))
     }
 }
 
@@ -1803,7 +1811,12 @@ impl Summary {
                 (0.0..=100.0).contains(&window.used_percent)
             });
             quota.windows.truncate(12);
-            if quota.windows.is_empty() {
+            // A balance is not a window: a card may carry one instead of the other.
+            quota.balances = quota.balances.take().and_then(|mut list| {
+                list.retain(valid_balance);
+                (!list.is_empty()).then_some(list)
+            });
+            if quota.windows.is_empty() && quota.balances.is_none() {
                 continue;
             }
             if let Some(existing) = self
@@ -1883,7 +1896,9 @@ impl Summary {
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
         for entry in &self.quotas {
-            if !entry.snapshot.available || entry.snapshot.windows.is_empty() {
+            if !entry.snapshot.available
+                || (entry.snapshot.windows.is_empty() && entry.snapshot.balances.is_none())
+            {
                 continue;
             }
             // Peer summaries carry a tool id. It is the tool a registered provider pays
@@ -1933,7 +1948,7 @@ impl Summary {
                 windows,
                 device: self.device.clone(),
                 device_label: self.device.clone(),
-                balances: None,
+                balances: entry.snapshot.balances.clone(),
                 account_state: None,
             });
         }
@@ -2129,6 +2144,15 @@ fn valid_amounts(amounts: &crate::quota::WindowAmounts) -> bool {
         && plain_unit
 }
 
+fn valid_balance(balance: &crate::quota::QuotaBalance) -> bool {
+    let three_letters =
+        balance.currency.len() == 3 && balance.currency.bytes().all(|b| b.is_ascii_alphabetic());
+    three_letters
+        && valid_value(balance.total)
+        && balance.granted.is_none_or(valid_value)
+        && balance.topped_up.is_none_or(valid_value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2292,6 +2316,7 @@ mod tests {
                         amounts: None,
                     },
                 ],
+                balances: None,
             },
         });
         let restored = summary.peer_provider_quotas();
@@ -2355,6 +2380,7 @@ mod tests {
                 resets_at: None,
                 amounts,
             }],
+            balances: None,
         };
         assert!(valid(Some(amounts.clone())).valid());
         assert!(
@@ -2373,6 +2399,59 @@ mod tests {
             }))
             .valid()
         );
+    }
+
+    #[test]
+    fn sync_shares_a_card_that_carries_a_balance_instead_of_windows() {
+        let balance = crate::quota::QuotaBalance {
+            currency: "CNY".into(),
+            total: 4.08,
+            granted: Some(0.0),
+            topped_up: Some(4.08),
+        };
+        let snapshot = |balances| QuotaSnapshot {
+            source: None,
+            available: true,
+            fetched_at: Some("2026-12-19T10:00:00Z".into()),
+            account_key: Some("deepseek:default:1111222233334444".into()),
+            plan_type: None,
+            credits_balance: None,
+            reset_credits: None,
+            windows: Vec::new(),
+            balances,
+        };
+        assert!(snapshot(Some(vec![balance.clone()])).valid());
+        assert!(
+            !snapshot(Some(vec![crate::quota::QuotaBalance {
+                currency: "<script>".into(),
+                ..balance.clone()
+            }]))
+            .valid()
+        );
+
+        let mut summary = Summary {
+            device: "wsl".into(),
+            ..Summary::default()
+        };
+        summary.quotas.push(QuotaEntry {
+            tool: "dsh".into(),
+            account_key: Some("deepseek:default:1111222233334444".into()),
+            label: None,
+            snapshot: snapshot(Some(vec![balance])),
+        });
+        let restored = summary.peer_provider_quotas();
+        let [card] = restored.as_slice() else {
+            panic!("one card is restored");
+        };
+        assert_eq!(card.provider, "deepseek");
+        assert_eq!(card.tool, "dsh");
+        assert_eq!(card.label, "DeepSeek");
+        assert_eq!(card.balances.as_ref().map(Vec::len), Some(1));
+        assert!(card.windows.is_empty());
+
+        // With neither a window nor a balance there is nothing to show.
+        summary.quotas[0].snapshot.balances = None;
+        assert!(summary.peer_provider_quotas().is_empty());
     }
 
     #[test]

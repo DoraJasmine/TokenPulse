@@ -36,6 +36,12 @@ const PROVIDERS: &[QuotaProviderDef] = &[
         tool: Some(Tool::Zcode),
         label: "ZCode",
     },
+    // Its quota is a balance rather than a window.
+    QuotaProviderDef {
+        id: "deepseek",
+        tool: Some(Tool::Dsh),
+        label: "DeepSeek",
+    },
     // No CLI of its own spends this plan on this machine; the cards come from
     // the readings Oh My Pi records.
     QuotaProviderDef {

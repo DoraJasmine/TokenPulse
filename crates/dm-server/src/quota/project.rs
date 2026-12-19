@@ -77,9 +77,15 @@ pub(super) fn collect_historical_providers(
     let mut merged: Vec<ProviderQuota> = Vec::new();
 
     for mut candidate in candidates {
+        // A card shows windows, a balance, or both; one with neither has nothing to keep.
+        let has_reading = !candidate.windows.is_empty()
+            || candidate
+                .balances
+                .as_ref()
+                .is_some_and(|list| !list.is_empty());
         if verified_archive_slot(&candidate.provider, &candidate.account_key).is_none()
             || !candidate.available
-            || candidate.windows.is_empty()
+            || !has_reading
         {
             continue;
         }

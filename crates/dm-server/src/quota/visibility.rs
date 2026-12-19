@@ -166,6 +166,7 @@ mod tests {
                 ("kimi", TOOL_ABSENT, 0),
                 ("antigravity", TOOL_UNAVAILABLE, 1),
                 ("zhipu", TOOL_ABSENT, 0),
+                ("deepseek", TOOL_ABSENT, 0),
                 ("google", TOOL_ABSENT, 0),
             ]
         );

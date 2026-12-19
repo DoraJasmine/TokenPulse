@@ -387,7 +387,7 @@ impl QuotaService {
     }
 }
 
-fn private_account_key(provider: &str, identifier: &[u8]) -> String {
+pub(super) fn private_account_key(provider: &str, identifier: &[u8]) -> String {
     let digest = hex::encode(Sha256::digest(identifier));
     format!("{provider}:default:{digest:.16}")
 }
