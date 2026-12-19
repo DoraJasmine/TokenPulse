@@ -182,12 +182,29 @@ pub struct ProviderQuota {
     pub account_key: String,
     pub fetched_at: Option<String>,
     pub windows: Vec<QuotaWindow>,
+    /// Money or credit the account still holds, for providers whose quota is a
+    /// balance rather than a window. Such a card carries no windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balances: Option<Vec<QuotaBalance>>,
     #[serde(default = "default_local_device")]
     pub device: String,
     #[serde(default = "default_local_device_label")]
     pub device_label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_state: Option<String>,
+}
+
+/// What an account still holds, in one currency.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaBalance {
+    /// Three-letter currency code, such as `CNY`.
+    pub currency: String,
+    pub total: f64,
+    /// The part that was given rather than paid for, when the source says.
+    pub granted: Option<f64>,
+    /// The part that was paid for, when the source says.
+    pub topped_up: Option<f64>,
 }
 
 #[derive(Default)]

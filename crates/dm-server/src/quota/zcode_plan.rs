@@ -73,6 +73,7 @@ pub(crate) fn card(
         windows,
         device: default_local_device(),
         device_label: default_local_device_label(),
+        balances: None,
         account_state: None,
     }
 }

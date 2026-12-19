@@ -905,6 +905,7 @@ mod tests {
             }],
             device: device.into(),
             device_label: device_label(device).into(),
+            balances: None,
             account_state: None,
         }
     }

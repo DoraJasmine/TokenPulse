@@ -112,6 +112,7 @@ mod tests {
             windows: Vec::new(),
             device: "local".to_owned(),
             device_label: "本机".to_owned(),
+            balances: None,
             account_state: None,
         }
     }

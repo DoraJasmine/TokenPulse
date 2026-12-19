@@ -71,6 +71,7 @@ impl QuotaService {
             windows: Vec::new(),
             device: default_local_device(),
             device_label: default_local_device_label(),
+            balances: None,
             account_state: None,
         }
     }
@@ -430,6 +431,7 @@ pub(super) fn unavailable_kimi(
         windows: Vec::new(),
         device: default_local_device(),
         device_label: default_local_device_label(),
+        balances: None,
         account_state: None,
     }
 }
@@ -749,6 +751,7 @@ pub(super) fn parse_codex_wham_at(
         windows,
         device: default_local_device(),
         device_label: default_local_device_label(),
+        balances: None,
         account_state: None,
     })
 }
@@ -785,6 +788,7 @@ fn scan_codex_rollout_quota(
                 windows,
                 device: default_local_device(),
                 device_label: default_local_device_label(),
+                balances: None,
                 account_state: None,
             });
         }

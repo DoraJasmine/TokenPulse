@@ -322,6 +322,7 @@ fn default_unavailable_quota(reason: &str, source: &str, account_key: &str) -> P
         windows: Vec::new(),
         device: "local".to_owned(),
         device_label: "本机".to_owned(),
+        balances: None,
         account_state: None,
     }
 }
@@ -532,6 +533,7 @@ fn build_provider_from_probe(
         windows: probe.windows,
         device: "local".to_owned(),
         device_label: "本机".to_owned(),
+        balances: None,
         account_state: None,
     };
     (quota, cache_file)
@@ -707,6 +709,7 @@ async fn probe_agy_cli(
             windows,
             device: "local".to_owned(),
             device_label: "本机".to_owned(),
+            balances: None,
             account_state: None,
         },
     };

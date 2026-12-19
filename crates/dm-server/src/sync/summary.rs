@@ -1933,6 +1933,7 @@ impl Summary {
                 windows,
                 device: self.device.clone(),
                 device_label: self.device.clone(),
+                balances: None,
                 account_state: None,
             });
         }
@@ -1970,6 +1971,7 @@ impl Summary {
                         .collect(),
                     device: self.device.clone(),
                     device_label: self.device.clone(),
+                    balances: None,
                     account_state: None,
                 });
             }

@@ -123,6 +123,7 @@ fn antigravity_card(account_key: &str, label: &str, device: &str) -> ProviderQuo
         }],
         device: device.into(),
         device_label: device.into(),
+        balances: None,
         account_state: None,
     }
 }
