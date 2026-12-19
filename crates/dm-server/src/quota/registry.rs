@@ -31,6 +31,11 @@ const PROVIDERS: &[QuotaProviderDef] = &[
         tool: Some(Tool::Antigravity),
         label: "Antigravity",
     },
+    QuotaProviderDef {
+        id: "zhipu",
+        tool: Some(Tool::Zcode),
+        label: "ZCode",
+    },
     // No CLI of its own spends this plan on this machine; the cards come from
     // the readings Oh My Pi records.
     QuotaProviderDef {
@@ -137,6 +142,7 @@ mod tests {
             provider_def("openai").map(|def| def.label),
             Some("Codex (OpenAI)")
         );
+        assert_eq!(provider_for_tool("zcode").map(|def| def.id), Some("zhipu"));
         assert_eq!(provider_def("OpenAI"), None);
         assert_eq!(provider_def(""), None);
     }
