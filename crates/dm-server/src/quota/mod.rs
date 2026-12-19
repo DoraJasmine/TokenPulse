@@ -10,7 +10,7 @@ mod kimi_auth;
 mod legacy;
 mod probe;
 mod project;
-mod registry;
+pub(crate) mod registry;
 mod samples;
 mod service;
 mod store;

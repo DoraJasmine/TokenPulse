@@ -1,3 +1,4 @@
+use super::identity::AccountIdentity;
 use super::{
     AppSettings, AppState, Arc, BTreeMap, BTreeSet, Deserialize, IntoResponse, Json,
     PEER_QUOTAS_CACHE_FILE, Path, PathBuf, ProviderQuota, Query, Response, Serialize, State,
@@ -23,53 +24,19 @@ pub(super) fn write_cached_provider_with_lane(path: &Path, quota: &ProviderQuota
     store::write_cached_provider_with_lane(path, quota, lane);
 }
 
-/// Validates `(provider, account_key)` for the verified historical account archive.
-/// Rejects default/unverified keys and any path-traversal characters.
-pub(super) fn verified_archive_slot(
-    provider: &str,
-    account_key: &str,
-) -> Option<(&'static str, String)> {
-    let key = account_key.trim();
-    match provider.trim() {
-        "antigravity" => {
-            let suffix = key.strip_prefix("antigravity:")?;
-            if suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
-                Some(("antigravity", suffix.to_ascii_lowercase()))
-            } else {
-                None
-            }
-        }
-        "openai" => {
-            let suffix = key.strip_prefix("openai:")?;
-            if !suffix.is_empty()
-                && suffix.len() <= 64
-                && suffix != "default"
-                && suffix
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-            {
-                Some(("openai", suffix.to_ascii_lowercase()))
-            } else {
-                None
-            }
-        }
-        "kimi" => {
-            let suffix = key.strip_prefix("kimi:")?;
-            if !suffix.is_empty()
-                && suffix.len() <= 64
-                && suffix != "default"
-                && !suffix.contains("..")
-                && suffix
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-            {
-                Some(("kimi", suffix.to_ascii_lowercase()))
-            } else {
-                None
-            }
-        }
-        _ => None,
+/// Whether `(provider, account_key)` names an account that keeps a historical card:
+/// a verified subject, a credential fingerprint or a named account of a registered
+/// provider. Device-local defaults are anonymous and are never archived.
+pub(super) fn verified_archive_slot(provider: &str, account_key: &str) -> Option<&'static str> {
+    if !matches!(
+        AccountIdentity::decode(provider, account_key),
+        Ok(AccountIdentity::Verified { .. }
+            | AccountIdentity::Credential { .. }
+            | AccountIdentity::Named { .. })
+    ) {
+        return None;
     }
+    super::registry::provider_def(provider).map(|def| def.id)
 }
 
 /// Persists a verified live provider snapshot into `quota-accounts/{provider}/{hash}.json`
@@ -447,8 +414,7 @@ pub async fn quota_historical_remove_post(
     if state.usage.is_legacy() {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "read_only" }))).into_response();
     }
-    let Some((canonical_provider, _)) = verified_archive_slot(&req.provider, &req.account_key)
-    else {
+    let Some(canonical_provider) = verified_archive_slot(&req.provider, &req.account_key) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "invalid_historical_account" })),

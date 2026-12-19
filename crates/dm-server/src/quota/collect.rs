@@ -4,7 +4,7 @@ use super::{
     QuotaService, QuotaWindow, RESET_CREDITS_TTL, Read, ResetCreditDetailState, ResetCreditExpiry,
     ResetCredits, Result, Seek, SeekFrom, Sha256, URL_SAFE_NO_PAD, Utc, Value,
     archive_verified_provider, default_local_device, default_local_device_label, fs, kimi_auth,
-    named_kimi_cache_path, read_cached_provider, write_cached_provider,
+    named_kimi_cache_path, read_cached_provider, registry, write_cached_provider,
 };
 
 impl QuotaService {
@@ -861,12 +861,7 @@ fn extract_latest_codex_rate_limits(
 }
 
 pub(super) fn quota_path_matches(provider: &str, tool: &str) -> bool {
-    match tool {
-        "" | "all" => true,
-        "codex" => provider == "openai",
-        "kimi-code" => provider == "kimi",
-        _ => provider == tool,
-    }
+    registry::provider_matches_tool(provider, tool)
 }
 
 pub(super) fn pick_f64(obj: &Value, keys: &[&str]) -> Option<f64> {

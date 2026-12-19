@@ -29,6 +29,7 @@ use super::{
 use crate::app_settings::AppSettings;
 use crate::routes::AppState;
 use crate::usage_cache::LoadCache;
+use dm_core::Tool;
 use dm_store::Filter;
 
 #[derive(Default, Deserialize)]
@@ -114,11 +115,9 @@ pub(super) fn resolve_consumption_window(
 }
 
 fn provider_tool_and_label(provider: &str, account_key: &str) -> (&'static str, String) {
-    match provider {
-        "openai" => ("codex", "Codex (OpenAI)".to_owned()),
-        "kimi" => ("kimi-code", "Kimi Code".to_owned()),
-        "antigravity" => ("antigravity", "Antigravity".to_owned()),
-        _ => ("unknown", format!("{provider} ({account_key})")),
+    match super::registry::provider_def(provider) {
+        Some(def) => (def.tool.map_or(def.id, Tool::id), def.label.to_owned()),
+        None => ("unknown", format!("{provider} ({account_key})")),
     }
 }
 

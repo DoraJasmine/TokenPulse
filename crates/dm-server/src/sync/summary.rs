@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::ws_crypt;
+use crate::quota::registry;
 use crate::{app_settings::SyncSettings, usage::UsageState};
 
 const VERSION: u8 = 7;
@@ -1759,15 +1760,16 @@ impl Summary {
             if self.quotas.len() >= 256 {
                 break;
             }
-            let (provider, tool) = match provider_quota.provider.as_str() {
-                "openai" => ("openai", Tool::Codex),
-                "kimi" => ("kimi", Tool::KimiCode),
-                "antigravity" => ("antigravity", Tool::Antigravity),
-                _ => continue,
+            let Some(def) = registry::provider_def(&provider_quota.provider) else {
+                continue;
             };
+            let provider = def.id;
+            let tool = def.tool;
+            let tool_id = tool.map_or(def.id, Tool::id);
+            let tool_label = tool.map_or(def.label, Tool::label);
             let mut quota = QuotaSnapshot::from_provider(provider_quota);
             if !quota.available
-                || (tool == Tool::Antigravity
+                || (tool == Some(Tool::Antigravity)
                     && !crate::quota::antigravity::trusted_cache(quota.source.as_deref()))
             {
                 continue;
@@ -1801,7 +1803,7 @@ impl Summary {
             if let Some(existing) = self
                 .quotas
                 .iter_mut()
-                .find(|q| q.tool == tool.id() && q.account_key == quota.account_key)
+                .find(|q| q.tool == tool_id && q.account_key == quota.account_key)
             {
                 if quota.fetched_at > existing.snapshot.fetched_at {
                     std::mem::swap(&mut existing.snapshot, &mut quota);
@@ -1811,13 +1813,13 @@ impl Summary {
                 }
                 continue;
             }
-            if tool == Tool::Codex {
+            if tool == Some(Tool::Codex) {
                 self.codex_quota = Some(quota.clone());
             }
             self.quotas.push(QuotaEntry {
-                tool: tool.id().to_owned(),
+                tool: tool_id.to_owned(),
                 account_key: quota.account_key.clone(),
-                label: Some(tool.label().to_owned()),
+                label: Some(tool_label.to_owned()),
                 snapshot: quota,
             });
         }
@@ -1828,13 +1830,10 @@ impl Summary {
         let cutoff = now.timestamp_millis() - 35 * 86_400_000;
         let mut previous = HashMap::new();
         for local in crate::quota::samples_for_sync(data_dir, cutoff) {
-            let provider = match local.provider.as_str() {
-                "openai" => "openai",
-                "kimi" => "kimi",
-                "antigravity" => "antigravity",
-                _ => continue,
-            };
-            let Some(account) = safe_account(provider, &local.account_key) else {
+            if registry::provider_def(&local.provider).is_none() {
+                continue;
+            }
+            let Some(account) = safe_account(&local.provider, &local.account_key) else {
                 continue;
             };
             let Ok(sampled_at) = DateTime::parse_from_rfc3339(&local.sampled_at) else {
@@ -1848,8 +1847,8 @@ impl Summary {
             }
             let sample = QuotaSample {
                 version: Some(2),
-                provider: Some(local.provider),
-                quota_provider: Some(provider.to_owned()),
+                provider: Some(local.provider.clone()),
+                quota_provider: Some(local.provider.clone()),
                 account_key: Some(account.clone()),
                 window: local.window,
                 sampled_at: iso(sampled_at.to_utc()),
@@ -1859,7 +1858,7 @@ impl Summary {
                 capture_source: local.capture_source,
                 identity_kind: local.identity_kind,
             };
-            let key = (provider, account, sample.window.clone());
+            let key = (local.provider, account, sample.window.clone());
             let value = (sample.used_percent, sample.resets_at.clone());
             if previous
                 .insert(key, value.clone())
@@ -1881,12 +1880,14 @@ impl Summary {
             if !entry.snapshot.available || entry.snapshot.windows.is_empty() {
                 continue;
             }
-            let (provider, default_label) = match entry.tool.as_str() {
-                "codex" => ("openai", "Codex (OpenAI)"),
-                "kimi-code" => ("kimi", "Kimi Code"),
-                "antigravity" => ("antigravity", "Antigravity"),
-                _ => continue,
+            // Peer summaries carry a tool id. It is the tool a registered provider pays
+            // for, or the provider id itself for providers without a tool.
+            let def = registry::provider_def(&entry.tool)
+                .or_else(|| registry::provider_for_tool(&entry.tool));
+            let Some(def) = def else {
+                continue;
             };
+            let (provider, default_label) = (def.id, def.label);
             let account_key = entry
                 .account_key
                 .clone()
@@ -1973,9 +1974,7 @@ impl Summary {
             .iter()
             .filter_map(|s| {
                 let provider = s.quota_provider.as_deref().or(s.provider.as_deref())?;
-                if !matches!(provider, "openai" | "kimi" | "antigravity") {
-                    return None;
-                }
+                registry::provider_def(provider)?;
                 Some(crate::quota::estimator::QuotaSample {
                     provider: provider.to_owned(),
                     window: s.window.clone(),
@@ -2037,12 +2036,12 @@ fn safe_time(value: Option<&str>) -> Option<String> {
 
 fn safe_account(provider: &str, key: &str) -> Option<String> {
     let suffix = key.strip_prefix(provider)?.strip_prefix(':')?;
+    // Antigravity keeps its legacy anonymous CLI prefix; every other provider may
+    // carry a credential fingerprint.
     let hex = if provider == "antigravity" {
         suffix.strip_prefix("cli:").unwrap_or(suffix)
-    } else if provider == "kimi" {
-        suffix.strip_prefix("default:").unwrap_or(suffix)
     } else {
-        suffix
+        suffix.strip_prefix("default:").unwrap_or(suffix)
     };
     (suffix == "default" || (hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit())))
         .then(|| key.to_owned())

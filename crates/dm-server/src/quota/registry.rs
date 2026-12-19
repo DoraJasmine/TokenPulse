@@ -37,6 +37,22 @@ pub(crate) fn provider_def(id: &str) -> Option<&'static QuotaProviderDef> {
     PROVIDERS.iter().find(|def| def.id == id)
 }
 
+/// The provider whose plan is spent by `tool_id`, when exactly one is registered.
+pub(crate) fn provider_for_tool(tool_id: &str) -> Option<&'static QuotaProviderDef> {
+    PROVIDERS
+        .iter()
+        .find(|def| def.tool.is_some_and(|tool| tool.id() == tool_id))
+}
+
+/// Whether a `tool` filter selects this provider. The filter accepts either a
+/// provider id (`openai`) or the id of the tool its plan pays for (`codex`).
+pub(crate) fn provider_matches_tool(provider: &str, tool: &str) -> bool {
+    if tool.is_empty() || tool == "all" {
+        return true;
+    }
+    provider == tool || provider_for_tool(tool).is_some_and(|def| def.id == provider)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

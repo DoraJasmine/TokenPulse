@@ -33,6 +33,9 @@ fn valid_slug(value: &str) -> bool {
         && value.len() <= 120
         && value.trim() == value
         && !value.chars().any(char::is_control)
+        // Slugs reach file and path shaped code; keep traversal out of them.
+        && !value.contains(['/', '\\'])
+        && !value.contains("..")
 }
 
 fn valid_namespace(value: &str) -> bool {
