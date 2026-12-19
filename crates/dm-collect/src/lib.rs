@@ -32,6 +32,7 @@ mod source;
 mod sqlite;
 mod transcript;
 mod zcode;
+pub mod zcode_quota;
 
 use source::{DirtyPath, DiscoveredFiles, KimiMetadataCache, ParseLog, PreparedParser};
 pub use source::{Locations, SOURCES, Source, SourceUnavailable};
