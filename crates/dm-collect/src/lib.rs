@@ -24,6 +24,7 @@ mod codec;
 mod codex;
 mod cursor;
 mod dsh;
+pub mod dsh_quota;
 mod identity;
 mod kimi;
 mod omp;
