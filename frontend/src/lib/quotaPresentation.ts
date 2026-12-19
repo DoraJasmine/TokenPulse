@@ -60,6 +60,9 @@ const unavailableStatuses = {
   no_rollout: ["无本地记录", "muted", "未找到 Codex 会话记录。"],
   rollout_empty: ["无额度记录", "muted", "现有 Codex 会话中没有额度信息。"],
   rollout_read_failed: ["读取失败", "warning", "无法读取 Codex 会话记录。"],
+  no_recent_record: ["无近期记录", "muted", "最近一天没有这个工具的额度记录，打开对应工具后会自动更新。"],
+  no_active_plan: ["无生效套餐", "muted", "ZCode 当前没有生效中的套餐。"],
+  plan_unrecognised: ["套餐无法识别", "warning", "ZCode 返回了套餐，但本版本无法识别它的额度周期。"],
   http_401: ["登录失效", "warning", "登录验证失败，请重新登录。"],
   http_403: ["无权限", "warning", "当前账号无权访问额度接口。"],
   http_429: ["请求过于频繁", "warning", "额度查询受到限流，请稍后重试。"],
@@ -137,7 +140,7 @@ export function resolveWindowFreshness(
 ): WindowFreshness {
   const resetMs = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
   if (Number.isFinite(resetMs) && resetMs <= nowMs) {
-    return { expired: true, label: "已过重置时间" };
+    return { expired: true, label: isOneTimeWindow(window.kind) ? "已到期" : "已过重置时间" };
   }
   if (provider.reason === "stale" || provider.reason?.startsWith("cached")) {
     return { expired: false, label: "缓存" };
@@ -169,9 +172,21 @@ export function isSameQuotaResetWindow(
   return !(prevUsed - currUsed >= 20 && currUsed <= 10);
 }
 
+/** A one-time balance does not reset; it runs out at the end of the plan's period. */
+export function isOneTimeWindow(kind: string): boolean {
+  const lower = kind.toLowerCase();
+  return lower === "one_time" || lower.startsWith("one_time:");
+}
+
 export function isPrimaryQuotaWindow(kind: string): boolean {
   const lower = kind.toLowerCase();
-  return lower === "session" || lower === "5h" || lower === "weekly" || lower === "7d";
+  return (
+    lower === "session" ||
+    lower === "5h" ||
+    lower === "weekly" ||
+    lower === "7d" ||
+    isOneTimeWindow(kind)
+  );
 }
 
 function isThirdPartyQuotaWindow(kind: string): boolean {
@@ -204,6 +219,7 @@ export function formatConsumptionWindowLabel(tool: string, win: string): string 
   if (lower === "session" || lower === "5h") return "5 小时";
   if (lower === "weekly" || lower === "7d") return "每周";
   if (lower === "monthly") return "每月";
+  if (isOneTimeWindow(win)) return "一次性额度";
   return win.replace(/^bucket:/i, "");
 }
 
@@ -363,6 +379,7 @@ export function formatCompactConsumptionWindowLabel(
   if (lower === "session" || lower === "5h") return "5 小时";
   if (lower === "weekly" || lower === "7d") return "每周";
   if (lower === "monthly") return "每月";
+  if (isOneTimeWindow(win)) return "一次性";
   if (lower === "bucket:3p-5h" || lower === "bucket:3p_5h") return "Claude 5h";
   if (lower === "bucket:3p-weekly" || lower === "bucket:3p_weekly") return "Claude 周";
   return win.replace(/^bucket:/i, "");

@@ -34,10 +34,11 @@ import {
   saveAppSettings,
   WAKE_EVENT,
 } from "../lib/api";
-import { toolColor } from "../lib/format";
+import { fmtTokensCompact, toolColor } from "../lib/format";
 import {
   groupProviderWindows,
   isBurnFasterThanPace,
+  isOneTimeWindow,
   normalizeDeviceLabels,
   ompReadingSummary,
   partitionProviderWindows,
@@ -74,6 +75,7 @@ import type {
   QuotaSnapshot,
   QuotaToolState,
   QuotaWindow,
+  QuotaWindowAmounts,
   RemoteQuotaConfig,
 } from "../lib/quota";
 import type { AppSettingsPatchPayload, AppSettingsRedacted } from "../types";
@@ -195,6 +197,8 @@ function WindowBar({
   const used = clampQuotaPercent(window.usedPercent);
   const remaining = 100 - used;
   const label = quotaWindowLabel(window.kind, window.label);
+  // A one-time balance does not reset; it runs out.
+  const verb = isOneTimeWindow(window.kind) ? "到期" : "重置";
   const reset = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
   const freshness = resolveWindowFreshness(window, provider ?? { reason: null }, now);
   return (
@@ -217,11 +221,11 @@ function WindowBar({
           title={dateLabel(window.resetsAt)}
         >
           {freshness.expired ? (
-            "已过重置时间"
+            `已过${verb}时间`
           ) : Number.isFinite(reset) ? (
-            <time dateTime={window.resetsAt ?? undefined}>{formatCompactCountdown(reset, now)}后重置</time>
+            <time dateTime={window.resetsAt ?? undefined}>{formatCompactCountdown(reset, now)}后{verb}</time>
           ) : (
-            "未提供重置时间"
+            `未提供${verb}时间`
           )}
         </span>
         {children}
@@ -233,6 +237,12 @@ function WindowBar({
 function formatPercentStem(pct: number): string {
   const formatted = quotaPercent(pct);
   return formatted.endsWith("%") ? formatted.slice(0, -1) : formatted;
+}
+
+/** The amounts a window's percentage was computed from, such as `90.63M / 100.00M token`. */
+function windowAmountText(amounts: QuotaWindowAmounts): string {
+  const unit = amounts.unit ? ` ${amounts.unit}` : "";
+  return `${fmtTokensCompact(amounts.used)} / ${fmtTokensCompact(amounts.total)}${unit}`;
 }
 
 function QuotaWindowCore({
@@ -255,6 +265,8 @@ function QuotaWindowCore({
   const used = clampQuotaPercent(window.usedPercent);
   const remaining = Math.max(0, 100 - used);
   const fullLabel = fullLabelText ?? quotaWindowLabel(window.kind, window.label);
+  // A one-time balance does not reset; it runs out.
+  const verb = isOneTimeWindow(window.kind) ? "到期" : "重置";
   const reset = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
   const freshness = resolveWindowFreshness(window, provider ?? { reason: null }, now);
   const historicalExpired = historical && freshness.expired;
@@ -326,7 +338,13 @@ function QuotaWindowCore({
               <dd className="text-right text-foreground">
                 {historicalExpired ? "已过重置" : `${quotaPercent(remaining)} / ${quotaPercent(used)}`}
               </dd>
-              <dt className="text-muted-foreground">重置时刻</dt>
+              {window.amounts ? (
+                <>
+                  <dt className="text-muted-foreground">已用 / 总量</dt>
+                  <dd className="text-right text-foreground">{windowAmountText(window.amounts)}</dd>
+                </>
+              ) : null}
+              <dt className="text-muted-foreground">{verb}时刻</dt>
               <dd className="text-right text-foreground">{dateLabel(window.resetsAt)}</dd>
               {pace != null ? (
                 <>
@@ -369,13 +387,13 @@ function QuotaWindowCore({
             {historicalExpired ? (
               "已过重置 · 待切回刷新"
             ) : freshness.expired ? (
-              "已过重置时间"
+              `已过${verb}时间`
             ) : Number.isFinite(reset) ? (
               <time dateTime={window.resetsAt ?? undefined}>
-                {formatCompactCountdown(reset, now)}后重置
+                {formatCompactCountdown(reset, now)}后{verb}
               </time>
             ) : (
-              "未提供重置时间"
+              `未提供${verb}时间`
             )}
           </span>
         </span>
@@ -462,13 +480,19 @@ const QUOTA_SOURCES: Record<string, string> = {
   "remote-node": "跨端实时",
   "sync-peer": "同步对端",
   "omp-history": "omp 额度记录",
+  "zcode-log": "ZCode 额度记录",
 };
 
 /**
- * omp records a reading only while it is in use, roughly once an hour, so a
- * reading is "recent" for longer than a probe that runs every minute.
+ * Sources that only record what a tool observed while it was in use, by source
+ * tag, with the name shown on the card. Such a reading arrives every so often
+ * rather than every minute, so it stays "recent" for longer than a probe.
  */
-const OMP_HISTORY_STALE_MS = 2 * 60 * 60_000;
+const RECORDED_SOURCES: Record<string, string> = {
+  "omp-history": "omp",
+  "zcode-log": "ZCode",
+};
+const RECORDED_STALE_MS = 2 * 60 * 60_000;
 
 type QuotaFreshness = {
   kind: "live" | "cached" | "expired" | "unavailable";
@@ -506,12 +530,16 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
   const fetchedLabel = provider.fetchedAt ? dateLabel(provider.fetchedAt) : "未知时间";
 
   if (allWindowsExpired) {
+    // A plan that grants its balance once does not start again.
+    const planExpired = provider.windows.every((w) => isOneTimeWindow(w.kind));
     return {
       kind: "expired",
-      badge: "已过期",
+      badge: planExpired ? "已到期" : "已过期",
       dot: "bg-destructive",
       textTone: "text-destructive",
-      detail: `采集于 ${fetchedLabel}，全部额度窗口已过重置时间，当前为历史快照`,
+      detail: planExpired
+        ? `采集于 ${fetchedLabel}，套餐已到期，当前为历史快照`
+        : `采集于 ${fetchedLabel}，全部额度窗口已过重置时间，当前为历史快照`,
       showBanner: true,
     };
   }
@@ -555,13 +583,9 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
       showBanner: false,
     };
   }
-  const isOmpHistory = provider.source === "omp-history";
+  const recorded = provider.source ? RECORDED_SOURCES[provider.source] : undefined;
   const staleThresholdMs =
-    provider.source === "rollout"
-      ? 60 * 60_000
-      : isOmpHistory
-        ? OMP_HISTORY_STALE_MS
-        : 25 * 60_000;
+    provider.source === "rollout" ? 60 * 60_000 : recorded ? RECORDED_STALE_MS : 25 * 60_000;
   if (ageMs > staleThresholdMs || provider.source === "sync-peer") {
     const mins = Math.round(ageMs / 60_000);
     const ago = mins >= 120 ? `${Math.round(mins / 60)} 小时前` : `${mins} 分钟前`;
@@ -571,8 +595,8 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
         badge: provider.source === "sync-peer" ? "同步快照" : "缓存",
         dot: "bg-warning",
         textTone: "text-muted-foreground",
-        detail: isOmpHistory
-          ? `omp 上次记录于 ${fetchedLabel}（${ago}），之后的使用量尚未反映`
+        detail: recorded
+          ? `${recorded} 上次记录于 ${fetchedLabel}（${ago}），之后的使用量尚未反映`
           : `上次更新于 ${fetchedLabel}（${ago}），期间未获取到更新的实时响应`,
         showBanner: false,
       };
@@ -580,11 +604,11 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
   }
   return {
     kind: "live",
-    badge: isOmpHistory ? "omp 记录" : "实时",
+    badge: recorded ? `${recorded} 记录` : "实时",
     dot: "bg-success",
     textTone: "text-muted-foreground",
-    detail: isOmpHistory
-      ? `omp 于 ${fetchedLabel} 记录，之后的使用量尚未反映`
+    detail: recorded
+      ? `${recorded} 于 ${fetchedLabel} 记录，之后的使用量尚未反映`
       : `已于 ${fetchedLabel} 实时校验，当前额度数据有效`,
     showBanner: false,
   };

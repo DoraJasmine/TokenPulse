@@ -1,10 +1,20 @@
 import { fetchJson } from "./api";
+import { isOneTimeWindow } from "./quotaPresentation";
+
+/** The amounts a window's percentage was computed from, when the source reports them. */
+export interface QuotaWindowAmounts {
+  used: number;
+  total: number;
+  /** What the amounts count, such as `token`. */
+  unit: string;
+}
 
 export interface QuotaWindow {
   kind: string;
   label: string;
   usedPercent: number;
   resetsAt: string | null;
+  amounts?: QuotaWindowAmounts | null;
 }
 
 export interface QuotaDevice {
@@ -307,6 +317,7 @@ export function quotaWindowLabel(kind: string, label?: string): string {
   if (label === "5-hour" || (!label && kind === "session")) return "5 小时";
   if (label === "Weekly" || (!label && kind === "weekly")) return "每周";
   if (label === "Monthly" || (!label && kind === "monthly")) return "每月";
+  if (label === "One-time" || (!label && isOneTimeWindow(kind))) return "一次性额度";
   return label || kind;
 }
 
@@ -347,6 +358,9 @@ const MESSAGES: Record<string, string> = {
   refresh_request_failed: "登录凭证刷新请求失败，请检查网络连接。",
   rollout_empty: "已有 Codex 会话中暂未包含额度字段。",
   rollout_read_failed: "无法读取 Codex 本地会话文件。",
+  no_active_plan: "ZCode 当前没有生效中的套餐。",
+  no_recent_record: "最近一天没有 ZCode 的额度记录，打开 ZCode 后会自动更新。",
+  plan_unrecognised: "ZCode 返回了套餐，但本版本无法识别它的额度周期。",
   stale: "暂未获取到最新数据，以下为上次缓存。",
   stale_quota: "官方额度已过期，请刷新后重试。",
   timeout: "查询官方额度超时，请检查网络连接或稍后重试。",

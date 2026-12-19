@@ -7,6 +7,8 @@ import {
   groupProviderWindows,
   groupQuotaConsumption,
   isBurnFasterThanPace,
+  isOneTimeWindow,
+  isPrimaryQuotaWindow,
   isSameQuotaResetWindow,
   normalizeDeviceLabels,
   ompReadingSummary,
@@ -383,4 +385,40 @@ test("monthly windows get a Chinese label and omp readings say which reading is 
   assert.match(summaries[0], /官方额度较新/);
   assert.match(summaries[2], /官方额度当前不可用/);
   assert.match(summaries[4], /都已重置/);
+});
+
+test("one-time balances run out instead of resetting", () => {
+  const now = Date.parse("2026-12-19T05:00:00Z");
+  const live: QuotaWindow = {
+    kind: "one_time",
+    label: "GLM-5.4",
+    usedPercent: 0,
+    resetsAt: "2026-12-21T00:00:00Z",
+    amounts: { used: 0, total: 100_000_000, unit: "token" },
+  };
+  const expired: QuotaWindow = { ...live, resetsAt: "2026-12-18T00:00:00Z" };
+  const weekly: QuotaWindow = {
+    kind: "weekly",
+    label: "Weekly",
+    usedPercent: 10,
+    resetsAt: expired.resetsAt,
+  };
+  assert.equal(isOneTimeWindow("one_time"), true);
+  assert.equal(isOneTimeWindow("one_time:glm-5-4"), true);
+  assert.equal(isOneTimeWindow("weekly"), false);
+  assert.equal(resolveWindowFreshness(expired, { reason: null }, now).label, "已到期");
+  assert.equal(resolveWindowFreshness(weekly, { reason: null }, now).label, "已过重置时间");
+  // A balance that is still full is shown, not folded away.
+  assert.equal(isPrimaryQuotaWindow("one_time"), true);
+  assert.deepEqual(partitionProviderWindows([weekly, live]).secondary, []);
+  assert.equal(formatConsumptionWindowLabel("zcode", "one_time"), "一次性额度");
+  assert.equal(
+    formatCompactConsumptionWindowLabel("zcode", "one_time:glm-5-4", true),
+    "一次性",
+  );
+
+  // A card without a recent reading or an active plan says which.
+  assert.equal(resolveUnavailableStatus("no_recent_record").label, "无近期记录");
+  assert.equal(resolveUnavailableStatus("no_active_plan").code, "no_active_plan");
+  assert.equal(resolveUnavailableStatus("plan_unrecognised").tone, "warning");
 });

@@ -524,6 +524,9 @@ export function collectResetsAhead(
       provider.deviceLabel || (provider.device === "local" || !provider.device ? "本机" : provider.device);
 
     for (const win of provider.windows) {
+      // A one-time balance runs out rather than resetting, so it is not listed here.
+      const kind = win.kind.toLowerCase();
+      if (kind === "one_time" || kind.startsWith("one_time:")) continue;
       if (!win.resetsAt) continue;
       const resetAtMs = Date.parse(win.resetsAt);
       if (!Number.isFinite(resetAtMs) || resetAtMs <= nowMs || resetAtMs > nowMs + SEVEN_DAYS_MS) {
