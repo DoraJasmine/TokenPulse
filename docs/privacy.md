@@ -38,7 +38,7 @@ TokenPulse 的核心原则：**本地优先、只读用量元数据、不上传�
   - 内置 SSH 隧道模式下远端仅监听 `127.0.0.1`，不向公网或局域网暴露任何端口；
   - SSH 一键部署与自动配置免密密钥使用的临时密码仅在当次经 `SSH_ASKPASS` 传递，**绝不落盘、不写入日志**；远端随机令牌经 `stdin` 管道写入配置，不出现在远端进程命令行中；全程免 `sudo`。
 - **可预期的出站网络请求**（除第 5 条明确列出的内容外，均不携带本机用量数据）：
-  1. **官方额度刷新**：Kimi（`api.kimi.com/coding/v1/usages`）、Codex（`chatgpt.com/backend-api/wham/usage`）与本机 Antigravity RPC。omp 记录的额度只读取本机 omp 数据库，不发起网络请求；
+  1. **官方额度刷新**：Kimi（`api.kimi.com/coding/v1/usages`）、Codex（`chatgpt.com/backend-api/wham/usage`）与本机 Antigravity RPC。omp 与 ZCode 记录的额度只读取本机文件（omp 数据库、ZCode 日志），不发起网络请求；
   2. **模型目录查询**：按需拉取 `models.dev` 价目/模型目录（支持本地缓存与内置离线快照回退）；
   3. **版本检查（默认开启）**：更新弹窗默认启用「启动时自动检查更新」，启动时至多每 6 小时访问一次 `https://api.github.com/repos/DoraJasmine/TokenPulse/releases/latest`（限流时回退为 `https://github.com/DoraJasmine/TokenPulse/releases/latest` 重定向），请求仅携带 `TokenPulse/<版本>` User-Agent，不包含任何本机用量或凭据；
   4. **软件内更新下载（按需触发）**：仅在用户点击「立即下载并更新」时访问 `https://github.com/DoraJasmine/TokenPulse/releases/download/...`；下载地址限定于该仓库前缀，下载大小上限 128 MiB，所有更新包**强制校验 SHA-256 摘要**（GitHub 资产摘要或 `SHA256SUMS.txt`）后才允许执行安装。发布流程不包含签名步骤，也未配置签名公钥，完整性仅由上述摘要保证；

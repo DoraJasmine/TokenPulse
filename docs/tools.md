@@ -134,6 +134,10 @@ Windows 下，启用 `includeWsl` 后，服务端从注册表枚举发行版，�
 - `nativeId = zcode:<rowid>`，去重键还包含数据库路径。不能改用结果序号，因为插入较新的记录会改变排序。同一 `rowid` 在不同库中互不覆盖。
 - 用量行的项目只取 `session.directory`。会话目录排除 `time_deleted` 非空的行，工作区按 `directory`、`cwd`、`owner_project_path` 顺序选择，同时读取 `title`、`time_created`、`time_updated`、`time_archived`；这些可选列缺失时按 `NULL` 处理。目录中没有会话不等于删除相应历史用量。
 
+**ZCode 记录的额度。** ZCode 桌面端每次向套餐账单接口（`…/zcode-plan/billing/balance`）请求后，会把完整的返回结果写进 `v2/logs/<日期>.log`。[`zcode_quota::read_latest_plan_balance`](../crates/dm-collect/src/zcode_quota.rs) 从今天和昨天的日志末尾向前找最新一条成功的返回：请求失败（`success` 不为真）或返回码非零的行跳过；`server_time` 超过 24 小时的不再使用。每个额度桶带总量、已用量、剩余量和单位（Token），所属套餐的名称与额度周期通过 `user_plan_id` 和 `entitlement_id` 从 `plans` 中查出。日志先读文件末尾 4 MiB，找不到再读整个文件。这张日志是 ZCode 的内部格式，没有文档；无法解析的行直接跳过。
+
+[`zcode_plan`](../crates/dm-server/src/quota/zcode_plan.rs) 把一次返回变成本机 ZCode 账号（`zhipu:default`）的卡片：每个额度桶一个窗口，百分比等于已用量除以总量，同时带上数量；`one_time` 周期对应 `one_time` 窗口，到期时间写入 `resetsAt`，其他周期按名称对应 `monthly`、`weekly`、`session`，无法识别的周期不生成窗口。合并与显示规则见[页面功能](./features.md)，接口字段见 [HTTP API](./api.md)。TokenPulse 不调用需要 ZCode 登录令牌的接口。
+
 ### 7. Grok Build（`cursor`）
 
 [本地快照与账号缓存解析](../crates/dm-collect/src/cursor.rs)是两条独立输入。`usage.json` 同目录的 `meta.json` 可缺省；存在但 JSON 无效会使解析失败。会话 ID 依次取用量文件、元数据中的 `sessionId` 和会话目录名。工作区取 `meta.workspacePaths[0]`。

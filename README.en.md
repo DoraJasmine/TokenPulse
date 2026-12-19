@@ -42,7 +42,7 @@
 Working across multiple AI coding tools and machines — desktop, WSL, and remote Linux servers — scatters your usage, costs, quota limits, session history, and MCP / Skills configs. TokenPulse brings everything together into one lightweight native desktop app:
 
 - **Unified Usage & Accurate Cost Tracking**: Automatically reads local logs from 8 AI coding tools to track tokens, cache hit rate, estimated cost, time-to-first-token (TTFT), and output speed. Update custom pricing, FX rates, or model aliases anytime and historical costs recalculate instantly.
-- **Live Official Quotas**: Monitor 5-hour and weekly remaining windows, reset countdowns, and plan tiers for Codex (including reset credits & expiry reminders), Kimi Code, and Antigravity — automatically merging the same account across devices while keeping separate accounts isolated. A plan used through both a CLI tool and omp gets a single card that keeps the newer reading.
+- **Live Official Quotas**: Monitor 5-hour and weekly remaining windows, reset countdowns, and plan tiers for Codex (including reset credits & expiry reminders), Kimi Code, and Antigravity — automatically merging the same account across devices while keeping separate accounts isolated. A plan used through both a CLI tool and omp gets a single card that keeps the newer reading. ZCode's plan balance is shown with its used and total amounts and when it runs out.
 - **One-Click Multi-Device Pairing**: Built-in sudo-free SSH deployment and encrypted tunnels connect WSL, remote Linux servers, and remote Windows machines effortlessly, with per-device sync & visibility toggles and 1-click remote upgrades.
 - **Cross-Device Sessions Hub**: Search sessions across all machines by workspace, tool, device, or archive status, read sanitized full transcripts, and copy native resume commands (`claude --resume`, `codex resume`, etc.) in one click.
 - **9-Tool MCP & Skills Matrix**: Manage global and project-level MCP servers (with live connectivity checks) and distribute shared Skills across 9 tools from one matrix, with automatic backups before every edit.
@@ -59,7 +59,7 @@ Working across multiple AI coding tools and machines — desktop, WSL, and remot
 | **Kimi Code** | ✅ | ✅ (5h / Weekly) | ✅ | ✅ | ✅ |
 | **Antigravity** | ✅ | ✅ (5h / Weekly) | ✅ | ✅ | ✅ |
 | **Oh My Pi (omp)** | ✅ | ✅ (accounts used through it) | ✅ | ✅ | ✅ |
-| **ZCode** | ✅ | — | ✅ | ✅ | ✅ |
+| **ZCode** | ✅ | ✅ (plan balance) | ✅ | ✅ | ✅ |
 | **dsh** | ✅ | — | ✅ | ✅ | ✅ |
 | **Grok Build / Cursor** | ✅ | — | — | ✅ (Global + Project) | ✅ |
 | **Gemini CLI** | — | — | — | ✅ | ✅ |
@@ -67,6 +67,8 @@ Working across multiple AI coding tools and machines — desktop, WSL, and remot
 > On Windows, TokenPulse automatically discovers WSL tool logs and skips WSL instances already paired as a remote node to avoid double-counting.
 >
 > omp has no plan of its own. It records the quota of the accounts used through it: readings for Kimi Code, Codex and Google AI accounts are merged with the official quota by account, keeping the newer reading when the same account also has an official one on this machine.
+>
+> ZCode's quota comes from the plan balance it logs itself. TokenPulse reads the last day of that log and does not call the endpoint that needs a login token.
 
 ---
 
