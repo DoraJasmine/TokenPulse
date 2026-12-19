@@ -256,11 +256,12 @@ export function InsightTables({
     };
   }, [filter, limit, currentAfter, revision, scope, pageIndex, commitAux]);
 
+  // A new page opens at its first row inside a table that scrolls on its own.
+  // The page itself stays where it is, so the pager under the table stays in reach.
   useEffect(() => {
     if (!anchorAfterPage.current || logsLocked) return;
     anchorAfterPage.current = false;
     if (containerRef.current) containerRef.current.scrollTop = 0;
-    document.getElementById("usage-details")?.scrollIntoView({ block: "start" });
   }, [logsLocked, containerRef]);
 
   const toolLabelMap = useMemo(() => {
