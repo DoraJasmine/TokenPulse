@@ -6,6 +6,7 @@ import {
   formatConsumptionWindowLabel,
   groupProviderWindows,
   groupQuotaConsumption,
+  hasQuotaReading,
   isBurnFasterThanPace,
   isOneTimeWindow,
   isPrimaryQuotaWindow,
@@ -422,3 +423,25 @@ test("one-time balances run out instead of resetting", () => {
   assert.equal(resolveUnavailableStatus("no_active_plan").code, "no_active_plan");
   assert.equal(resolveUnavailableStatus("plan_unrecognised").tone, "warning");
 });
+
+test("a card is a reading when it has windows or money the account still holds", () => {
+  const base: Pick<ProviderQuota, "available" | "windows" | "balances"> = {
+    available: true,
+    windows: [],
+    balances: [{ currency: "CNY", total: 4.08, granted: 0, toppedUp: 4.08 }],
+  };
+  assert.equal(hasQuotaReading(base), true);
+  assert.equal(hasQuotaReading({ ...base, balances: null, windows: [window()] }), true);
+  // No windows and no balance is not a reading, and neither is an unavailable card.
+  assert.equal(hasQuotaReading({ ...base, balances: [] }), false);
+  assert.equal(hasQuotaReading({ ...base, balances: undefined }), false);
+  assert.equal(hasQuotaReading({ ...base, available: false }), false);
+
+  // An account that cannot be asked for its balance says so.
+  assert.equal(resolveUnavailableStatus("balance_unavailable").label, "余额不可用");
+  assert.equal(resolveUnavailableStatus("balance_unavailable").tone, "warning");
+});
+
+function window(): QuotaWindow {
+  return { kind: "weekly", label: "Weekly", usedPercent: 10, resetsAt: null };
+}

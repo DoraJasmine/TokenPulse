@@ -17,6 +17,17 @@ export interface QuotaWindow {
   amounts?: QuotaWindowAmounts | null;
 }
 
+/** What an account still holds, in one currency. */
+export interface QuotaBalance {
+  /** Three-letter currency code, such as `CNY`. */
+  currency: string;
+  total: number;
+  /** The part that was given rather than paid for, when the source says. */
+  granted?: number | null;
+  /** The part that was paid for, when the source says. */
+  toppedUp?: number | null;
+}
+
 export interface QuotaDevice {
   id: string;
   label: string;
@@ -59,6 +70,8 @@ export interface ProviderQuota {
   accountKey: string;
   fetchedAt: string | null;
   windows: QuotaWindow[];
+  /** Money the account still holds. Such a card carries no windows. */
+  balances?: QuotaBalance[] | null;
   device?: string;
   deviceLabel?: string;
   accountState?: QuotaAccountState | null;
@@ -327,6 +340,7 @@ const MESSAGES: Record<string, string> = {
   cached_hub_unavailable: "Antigravity 服务暂未返回最新额度，以下为上次保存的额度缓存。",
   cached_fetch_failed: "实时额度请求失败，以下为上次保存的额度缓存。",
   cached_timeout: "实时额度请求超时，以下为上次保存的额度缓存。",
+  balance_unavailable: "DeepSeek 账号当前不可用，请检查账号状态。",
   calibration_failed: "提交测算失败。",
   calibration_already_active: "此窗口已有正在进行的测算。",
   calibration_delta_too_low: "额度至少增加 1 个百分点后才能完成测算。起点已保留。",

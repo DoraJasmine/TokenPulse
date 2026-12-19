@@ -67,10 +67,19 @@ const unavailableStatuses = {
   http_403: ["无权限", "warning", "当前账号无权访问额度接口。"],
   http_429: ["请求过于频繁", "warning", "额度查询受到限流，请稍后重试。"],
   empty: ["暂无数据", "muted", "官方接口没有返回额度窗口。"],
+  balance_unavailable: ["余额不可用", "warning", "DeepSeek 账号当前不可用，请检查账号状态。"],
   fetch_failed: ["查询失败", "warning", "无法获取官方额度，请稍后重试。"],
 } as const;
 
 export type UnavailableReason = keyof typeof unavailableStatuses;
+
+/** Whether a card carries a reading: usage windows, or money the account still holds. */
+export function hasQuotaReading(
+  provider: Pick<ProviderQuota, "available" | "windows" | "balances">,
+): boolean {
+  if (!provider.available) return false;
+  return provider.windows.length > 0 || (provider.balances?.length ?? 0) > 0;
+}
 
 export function resolveUnavailableStatus(
   reason: string | null | undefined,

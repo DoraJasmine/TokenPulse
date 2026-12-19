@@ -7,6 +7,7 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconClock,
+  IconCoins,
   IconRefresh,
   IconClose,
 } from "../components/Icons";
@@ -34,9 +35,10 @@ import {
   saveAppSettings,
   WAKE_EVENT,
 } from "../lib/api";
-import { fmtTokensCompact, toolColor } from "../lib/format";
+import { fmtBalance, fmtTokensCompact, toolColor } from "../lib/format";
 import {
   groupProviderWindows,
+  hasQuotaReading,
   isBurnFasterThanPace,
   isOneTimeWindow,
   normalizeDeviceLabels,
@@ -71,6 +73,7 @@ import {
 import type {
   OmpAccountState,
   ProviderQuota,
+  QuotaBalance,
   QuotaDevice,
   QuotaSnapshot,
   QuotaToolState,
@@ -411,6 +414,87 @@ function QuotaWindowCore({
   );
 }
 
+/** Money an account still holds. A balance has no ceiling to fill, so it has no bar. */
+function BalanceTile({
+  balance,
+  sole,
+}: {
+  balance: QuotaBalance;
+  /** The card carries this balance only, so its label needs no currency. */
+  sole: boolean;
+}) {
+  const currency = balance.currency.trim().toUpperCase() || "CNY";
+  const total = Number.isFinite(balance.total) ? balance.total : 0;
+  const empty = total <= 0;
+  const parts: string[] = [];
+  if (balance.toppedUp != null) parts.push(`充值 ${fmtBalance(currency, balance.toppedUp)}`);
+  if (balance.granted != null) parts.push(`赠送 ${fmtBalance(currency, balance.granted)}`);
+  const caption = empty
+    ? "余额已用尽，充值后继续可用"
+    : parts.length > 0
+      ? parts.join(" · ")
+      : "用完后需充值";
+  const label = sole ? "余额" : `${currency} 余额`;
+  const valueText = fmtBalance(currency, total);
+
+  return (
+    <div className="tp-quota-window" role="group" aria-label={`${label} ${valueText}`}>
+      <div
+        className="truncate text-[11px] font-medium leading-4 tracking-[0.01em] text-muted-foreground"
+        title={label}
+      >
+        {label}
+      </div>
+      <HoverCard
+        className="relative z-[1] mb-1.5 mt-0.5 inline-flex min-w-0"
+        widthClassName="w-[244px] max-w-[90vw]"
+        openDelayMs={180}
+        trigger={
+          <span
+            tabIndex={0}
+            className="inline-flex cursor-default items-baseline gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          >
+            <span
+              className={`num t-quota-value inline-flex items-baseline ${empty ? "text-destructive" : "text-foreground"}`}
+            >
+              {valueText}
+            </span>
+          </span>
+        }
+        content={
+          <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
+            <dt className="text-muted-foreground">币种</dt>
+            <dd className="text-right font-medium text-foreground">{currency}</dd>
+            <dt className="text-muted-foreground">可用余额</dt>
+            <dd className="text-right text-foreground">{valueText}</dd>
+            {balance.toppedUp != null ? (
+              <>
+                <dt className="text-muted-foreground">充值余额</dt>
+                <dd className="text-right text-foreground">{fmtBalance(currency, balance.toppedUp)}</dd>
+              </>
+            ) : null}
+            {balance.granted != null ? (
+              <>
+                <dt className="text-muted-foreground">赠送余额</dt>
+                <dd className="text-right text-foreground">{fmtBalance(currency, balance.granted)}</dd>
+              </>
+            ) : null}
+          </dl>
+        }
+      />
+      <div
+        className={`num mt-1.5 flex min-w-0 items-center gap-1 whitespace-nowrap text-[11px] leading-4 ${
+          empty ? "text-destructive" : "text-foreground/70"
+        }`}
+        title={caption}
+      >
+        <IconCoins size={11} className="shrink-0 text-muted-foreground" />
+        <span className="truncate">{caption}</span>
+      </div>
+    </div>
+  );
+}
+
 function MissingQuotaSlot({
   labelText,
   fullLabelText,
@@ -504,7 +588,7 @@ type QuotaFreshness = {
 };
 
 function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFreshness {
-  if (!provider.available || provider.windows.length === 0) {
+  if (!hasQuotaReading(provider)) {
     const status = resolveUnavailableStatus(provider.reason, { tool: provider.tool });
     return {
       kind: "unavailable",
@@ -943,7 +1027,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
     const configured: ProviderQuota[] = [];
     const unconfigured: ProviderQuota[] = [];
     for (const p of list) {
-      if (p.available && p.windows.length > 0) {
+      if (hasQuotaReading(p)) {
         configured.push(p);
       } else {
         unconfigured.push(p);
@@ -1239,11 +1323,25 @@ export function QuotaPage({ readOnly }: QuotaProps) {
           );
           const secondaryExpanded = Boolean(expandedSecondaryCards[cardId]);
           const visibleWindows = secondaryExpanded ? [...primaryWindows, ...secondaryWindows] : primaryWindows;
+          // Money an account still holds. Such a card has no windows, and so no trend.
+          const balances = provider.balances ?? [];
+          const hasTrend = visibleWindows.length > 0;
           const cardStyle = {
             "--tc": toolColor(provider.tool) ?? "var(--tool-fallback)",
           } as CSSProperties;
 
           const windowLayout = groupProviderWindows(provider.tool, visibleWindows);
+          const balanceList = (className: string) => (
+            <div className={className} data-single={balances.length === 1 ? "true" : undefined}>
+              {balances.map((balance, idx) => (
+                <BalanceTile
+                  key={`${balance.currency}:${idx}`}
+                  balance={balance}
+                  sole={balances.length === 1}
+                />
+              ))}
+            </div>
+          );
           const detailActionLabel = active
             ? `收起 ${provider.label} 变化趋势`
             : historical
@@ -1331,9 +1429,11 @@ export function QuotaPage({ readOnly }: QuotaProps) {
               key={cardId}
               data-units={span}
               style={cardStyle}
-              className={`group/qcard tp-quota-card flex min-w-0 cursor-pointer flex-col gap-2.5 px-3.5 py-3 ${
-                historical ? "tp-quota-card-historical" : "tp-quota-card-glow"
-              } ${active ? "tp-well ring-1 ring-primary/55" : "tp-well-interactive"}`}
+              className={`group/qcard tp-quota-card flex min-w-0 flex-col gap-2.5 px-3.5 py-3 ${
+                hasTrend ? "cursor-pointer" : "cursor-default"
+              } ${historical ? "tp-quota-card-historical" : "tp-quota-card-glow"} ${
+                active ? "tp-well ring-1 ring-primary/55" : hasTrend ? "tp-well-interactive" : "tp-well"
+              }`}
             >
               <header className="flex items-start justify-between gap-2">
                 <ProviderHeading
@@ -1341,13 +1441,14 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                   sharedDevices={sharedDevices}
                   now={now}
                   variant="card"
-                  cardControl={cardTrigger}
+                  cardControl={hasTrend ? cardTrigger : undefined}
                   row2Right={row2Right}
                   onRetry={() => quota.refresh()}
                   loading={quota.loading}
                 />
               </header>
-              {windowLayout.mode === "grouped" ? (
+              {!hasTrend ? balanceList("tp-quota-windows") : null}
+              {hasTrend && windowLayout.mode === "grouped" ? (
                 <div className="space-y-2.5">
                   <div className="tp-quota-grouped">
                     <div className="tp-qg-corner" aria-hidden="true" />
@@ -1412,7 +1513,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                     </div>
                   ) : null}
                 </div>
-              ) : (
+              ) : hasTrend && windowLayout.mode !== "grouped" ? (
                 <div
                   className="tp-quota-windows"
                   data-single={windowLayout.windows.length === 1 ? "true" : undefined}
@@ -1427,7 +1528,10 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                     />
                   ))}
                 </div>
-              )}
+              ) : null}
+              {hasTrend && balances.length > 0
+                ? balanceList("tp-quota-windows border-t border-border/50 pt-2.5")
+                : null}
             </article>
           );
         };

@@ -116,6 +116,20 @@ export function fmtMoney(costCny: number | null | undefined, currency: Currency,
   return `${symbol}${amount.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+const CURRENCY_SYMBOLS: Record<string, string> = { CNY: "¥", USD: "$", EUR: "€", GBP: "£" };
+
+/** An account balance in its own currency. Currencies without a symbol show their code. */
+export function fmtBalance(currency: string, amount: number | null | undefined): string {
+  const code = currency.trim().toUpperCase() || "CNY";
+  const symbol: string | undefined = CURRENCY_SYMBOLS[code];
+  const raw = Number(amount ?? 0);
+  if (!Number.isFinite(raw)) return symbol ? `${symbol}0.00` : `0.00 ${code}`;
+  const text = Math.abs(raw) < 100
+    ? raw.toFixed(2)
+    : raw.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return symbol ? `${symbol}${text}` : `${text} ${code}`;
+}
+
 export function fmtPct(ratio: number | null | undefined): string {
   const v = Number(ratio ?? 0);
   if (!Number.isFinite(v) || v <= 0) return "0%";
