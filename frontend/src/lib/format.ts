@@ -9,6 +9,7 @@ export const TOOL_COLORS: Record<string, string> = {
   antigravity: "var(--tool-antigravity)",
   omp: "var(--tool-omp)",
   cursor: "var(--tool-cursor)",
+  google: "var(--tool-gemini)",
 };
 
 export const CHART_FALLBACK_COLORS = [

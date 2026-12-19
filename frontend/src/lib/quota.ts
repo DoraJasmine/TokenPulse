@@ -68,6 +68,34 @@ export interface QuotaToolState {
   accounts: number;
 }
 
+/**
+ * How the quota reading omp recorded for an account was resolved. omp has no
+ * plan of its own; an account may also have a native quota card.
+ */
+export type OmpReadingStatus =
+  /** The native card is usable and at least as new; it is what the page shows. */
+  | "merged"
+  /** A newer reading from another source is already stored. */
+  | "stored_newer"
+  /** The native card is unavailable, so the omp reading stands in for it. */
+  | "in_use"
+  /** Only omp reports this account. */
+  | "standalone"
+  /** Every window of the reading has reset. */
+  | "expired";
+
+/** One account omp recorded a reading for in the last day. */
+export interface OmpAccountState {
+  provider: string;
+  label: string;
+  accountKey: string;
+  /** When omp recorded the reading. */
+  recordedAt: string;
+  /** Windows of the reading that have not reset yet. */
+  windows: number;
+  status: OmpReadingStatus;
+}
+
 export interface QuotaSnapshot {
   providers: ProviderQuota[];
   historicalProviders?: ProviderQuota[];
@@ -75,6 +103,7 @@ export interface QuotaSnapshot {
   hiddenQuotaCards: string[];
   hiddenHistoricalQuotaCards?: string[];
   quotaTools?: QuotaToolState[];
+  ompAccounts?: OmpAccountState[];
   fetchedAt: string;
   lastSampledAt?: string | null;
   sampleError?: string | null;
@@ -277,6 +306,7 @@ export function quotaPercent(percent: number): string {
 export function quotaWindowLabel(kind: string, label?: string): string {
   if (label === "5-hour" || (!label && kind === "session")) return "5 小时";
   if (label === "Weekly" || (!label && kind === "weekly")) return "每周";
+  if (label === "Monthly" || (!label && kind === "monthly")) return "每月";
   return label || kind;
 }
 

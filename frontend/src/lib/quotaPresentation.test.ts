@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   computeConsumptionScaleMax,
+  formatCompactConsumptionWindowLabel,
+  formatConsumptionWindowLabel,
   groupProviderWindows,
   groupQuotaConsumption,
   isBurnFasterThanPace,
   isSameQuotaResetWindow,
   normalizeDeviceLabels,
+  ompReadingSummary,
   partitionProviderWindows,
   planQuotaGrid,
   quotaCardGridClass,
@@ -20,7 +23,13 @@ import {
   unavailableUrgencyRank,
   windowPaceRemaining,
 } from "./quotaPresentation.ts";
-import type { ProviderQuota, QuotaConsumptionItem, QuotaWindow, ResetCredits } from "./quota.ts";
+import type {
+  OmpReadingStatus,
+  ProviderQuota,
+  QuotaConsumptionItem,
+  QuotaWindow,
+  ResetCredits,
+} from "./quota.ts";
 
 function codex(device: string, resetCredits: ResetCredits | null): ProviderQuota {
   return {
@@ -354,4 +363,24 @@ test("windowPaceRemaining and urgency rank behave deterministically", () => {
   assert.ok(unavailableUrgencyRank("credentials_expired") < unavailableUrgencyRank("timeout"));
   assert.ok(unavailableUrgencyRank("timeout") < unavailableUrgencyRank("hub_not_running"));
   assert.ok(unavailableUrgencyRank("hub_not_running") < unavailableUrgencyRank("unconfigured"));
+});
+test("monthly windows get a Chinese label and omp readings say which reading is used", () => {
+  assert.equal(formatConsumptionWindowLabel("google", "monthly"), "每月");
+  assert.equal(formatCompactConsumptionWindowLabel("openai", "monthly", false), "每月");
+  assert.equal(formatConsumptionWindowLabel("openai", "weekly"), "每周");
+
+  const statuses: OmpReadingStatus[] = [
+    "merged",
+    "stored_newer",
+    "in_use",
+    "standalone",
+    "expired",
+  ];
+  // Every status is described, and each says when omp recorded the reading.
+  const summaries = statuses.map((status) => ompReadingSummary(status, "12-19 13:01"));
+  assert.equal(new Set(summaries).size, statuses.length);
+  for (const summary of summaries) assert.ok(summary.includes("12-19 13:01"), summary);
+  assert.match(summaries[0], /官方额度较新/);
+  assert.match(summaries[2], /官方额度当前不可用/);
+  assert.match(summaries[4], /都已重置/);
 });

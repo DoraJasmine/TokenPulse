@@ -39,6 +39,7 @@ import {
   groupProviderWindows,
   isBurnFasterThanPace,
   normalizeDeviceLabels,
+  ompReadingSummary,
   partitionProviderWindows,
   planQuotaGrid,
   quotaGridUnitsForWidth,
@@ -67,6 +68,7 @@ import {
   saveRemoteQuotaConfig,
 } from "../lib/quota";
 import type {
+  OmpAccountState,
   ProviderQuota,
   QuotaDevice,
   QuotaSnapshot,
@@ -459,7 +461,14 @@ const QUOTA_SOURCES: Record<string, string> = {
   "agy-cli": "agy CLI",
   "remote-node": "跨端实时",
   "sync-peer": "同步对端",
+  "omp-history": "omp 额度记录",
 };
+
+/**
+ * omp records a reading only while it is in use, roughly once an hour, so a
+ * reading is "recent" for longer than a probe that runs every minute.
+ */
+const OMP_HISTORY_STALE_MS = 2 * 60 * 60_000;
 
 type QuotaFreshness = {
   kind: "live" | "cached" | "expired" | "unavailable";
@@ -546,7 +555,13 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
       showBanner: false,
     };
   }
-  const staleThresholdMs = provider.source === "rollout" ? 60 * 60_000 : 25 * 60_000;
+  const isOmpHistory = provider.source === "omp-history";
+  const staleThresholdMs =
+    provider.source === "rollout"
+      ? 60 * 60_000
+      : isOmpHistory
+        ? OMP_HISTORY_STALE_MS
+        : 25 * 60_000;
   if (ageMs > staleThresholdMs || provider.source === "sync-peer") {
     const mins = Math.round(ageMs / 60_000);
     const ago = mins >= 120 ? `${Math.round(mins / 60)} 小时前` : `${mins} 分钟前`;
@@ -556,17 +571,21 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
         badge: provider.source === "sync-peer" ? "同步快照" : "缓存",
         dot: "bg-warning",
         textTone: "text-muted-foreground",
-        detail: `上次更新于 ${fetchedLabel}（${ago}），期间未获取到更新的实时响应`,
+        detail: isOmpHistory
+          ? `omp 上次记录于 ${fetchedLabel}（${ago}），之后的使用量尚未反映`
+          : `上次更新于 ${fetchedLabel}（${ago}），期间未获取到更新的实时响应`,
         showBanner: false,
       };
     }
   }
   return {
     kind: "live",
-    badge: "实时",
+    badge: isOmpHistory ? "omp 记录" : "实时",
     dot: "bg-success",
     textTone: "text-muted-foreground",
-    detail: `已于 ${fetchedLabel} 实时校验，当前额度数据有效`,
+    detail: isOmpHistory
+      ? `omp 于 ${fetchedLabel} 记录，之后的使用量尚未反映`
+      : `已于 ${fetchedLabel} 实时校验，当前额度数据有效`,
     showBanner: false,
   };
 }
@@ -1675,6 +1694,7 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
             app={app}
             remoteDevices={(data?.devices ?? []).filter((d) => d.id !== "local" && d.source === "remote-node")}
             quotaTools={data?.quotaTools ?? []}
+            ompAccounts={data?.ompAccounts ?? []}
             disabled={locked}
             save={save}
             onRemoteUpdated={() => quota.refresh()}
@@ -1734,6 +1754,7 @@ function QuotaConfiguration({
   app,
   remoteDevices,
   quotaTools,
+  ompAccounts,
   disabled,
   save,
   onRemoteUpdated,
@@ -1741,6 +1762,7 @@ function QuotaConfiguration({
   app: AppSettingsRedacted;
   remoteDevices: QuotaDevice[];
   quotaTools: QuotaToolState[];
+  ompAccounts: OmpAccountState[];
   disabled: boolean;
   save: SaveSettings;
   onRemoteUpdated: () => void;
@@ -1805,6 +1827,7 @@ function QuotaConfiguration({
   const named = activeConfig?.kimiQuotaAccounts.find((account) => account.accountKey === editing);
   // The display switch belongs to this device; it never follows the remote target.
   const hiddenTools = app.hiddenQuotaTools ?? [];
+  const hiddenCards = app.hiddenQuotaCards ?? [];
 
   const saveForTarget: SaveSettings = useCallback(
     async (patch) => {
@@ -2078,6 +2101,48 @@ spellCheck={false}
               </div>
             </section>
           )}
+          {!isRemote && ompAccounts.length > 0 && (
+            <section className="space-y-1 border-t border-border/50 pt-3.5" aria-label="omp 额度">
+              <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
+                omp 额度
+              </h3>
+              <p className="t-caption">
+                omp 没有自己的套餐。这里列出它最近一天记录过额度的账号：本机有同一账号的官方额度时采用较新的一份，
+                否则使用 omp 的记录，每个账号只显示一张卡片。
+              </p>
+              <div className="divide-y divide-border/50">
+                {ompAccounts.map((account) => {
+                  const tool =
+                    quotaTools.find((entry) => entry.provider === account.provider)?.tool ??
+                    account.provider;
+                  return (
+                    <SettingRow
+                      key={`${account.provider}:${account.accountKey}`}
+                      title={account.label}
+                      description={ompReadingSummary(account.status, dateLabel(account.recordedAt))}
+                      control={
+                        <Switch
+                          aria-label={`显示 ${account.label} 账号的额度`}
+                          checked={!isQuotaCardHidden(app.hiddenQuotaCards, {
+                            tool,
+                            accountKey: account.accountKey,
+                          })}
+                          disabled={disabled}
+                          onCheckedChange={(checked) =>
+                            void save({
+                              hiddenQuotaCards: checked
+                                ? hiddenCards.filter((key) => key !== account.accountKey)
+                                : [...hiddenCards, account.accountKey],
+                            })
+                          }
+                        />
+                      }
+                    />
+                  );
+                })}
+              </div>
+            </section>
+          )}
         </div>
       )}
       {kimiRemoval && (
@@ -2120,6 +2185,8 @@ spellCheck={false}
 function quotaToolStatusText(tool: QuotaToolState): string {
   if (tool.status === "available") return "有可用的额度卡片。";
   if (tool.status === "unavailable") return "有额度卡片，但当前都不可用。";
+  // A provider without a CLI of its own only has the readings omp records.
+  if (tool.tool === tool.provider) return "omp 的记录中暂时没有这个账号。";
   return "未检测到登录或密钥。";
 }
 

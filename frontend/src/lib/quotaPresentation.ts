@@ -1,4 +1,10 @@
-import type { ProviderQuota, QuotaConsumptionItem, QuotaWindow, ResetCredits } from "./quota.ts";
+import type {
+  OmpReadingStatus,
+  ProviderQuota,
+  QuotaConsumptionItem,
+  QuotaWindow,
+  ResetCredits,
+} from "./quota.ts";
 import { hasQuotaIdentity } from "./quotaIdentity.ts";
 
 /** The first card identifies the account. Only the usage observation dates the count. */
@@ -197,6 +203,7 @@ export function formatConsumptionWindowLabel(tool: string, win: string): string 
   }
   if (lower === "session" || lower === "5h") return "5 小时";
   if (lower === "weekly" || lower === "7d") return "每周";
+  if (lower === "monthly") return "每月";
   return win.replace(/^bucket:/i, "");
 }
 
@@ -355,9 +362,23 @@ export function formatCompactConsumptionWindowLabel(
   }
   if (lower === "session" || lower === "5h") return "5 小时";
   if (lower === "weekly" || lower === "7d") return "每周";
+  if (lower === "monthly") return "每月";
   if (lower === "bucket:3p-5h" || lower === "bucket:3p_5h") return "Claude 5h";
   if (lower === "bucket:3p-weekly" || lower === "bucket:3p_weekly") return "Claude 周";
   return win.replace(/^bucket:/i, "");
+}
+
+const OMP_READING_SUMMARY: Record<OmpReadingStatus, (at: string) => string> = {
+  merged: (at) => `本机官方额度较新，额度页显示官方读数。omp 最近记录：${at}。`,
+  stored_newer: (at) => `已有更新的额度读数，未使用 omp 的记录（${at}）。`,
+  in_use: (at) => `本机官方额度当前不可用，额度页使用 omp 的记录（${at}）。`,
+  standalone: (at) => `只在 omp 中记录到这个账号，额度页使用 omp 的记录（${at}）。`,
+  expired: (at) => `omp 的记录（${at}）中的额度窗口都已重置，额度页暂不显示这个账号。`,
+};
+
+/** Say which reading an account's card uses and why, for the omp settings list. */
+export function ompReadingSummary(status: OmpReadingStatus, recordedLabel: string): string {
+  return OMP_READING_SUMMARY[status](recordedLabel);
 }
 
 export function windowScaleFamily(win: string): "5h" | "weekly" | "other" {
