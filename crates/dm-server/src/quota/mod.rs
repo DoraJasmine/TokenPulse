@@ -2,6 +2,7 @@
 
 pub(crate) mod antigravity;
 mod collect;
+mod collector;
 mod consumption;
 pub mod estimator;
 mod identity;

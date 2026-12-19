@@ -1,3 +1,4 @@
+use super::collector::{self, CollectContext};
 use super::{
     AppSettings, Arc, AsyncMutex, BTreeMap, CachedSnapshot, CancellationToken, Duration,
     FETCH_CACHE_TTL, HTTP_TIMEOUT, Instant, MissedTickBehavior, Mutex, PEER_QUOTAS_STALE_SECS,
@@ -253,7 +254,7 @@ impl QuotaService {
         }
     }
 
-    pub async fn current_providers(&self, force: bool) -> Vec<ProviderQuota> {
+    pub async fn current_providers(self: &Arc<Self>, force: bool) -> Vec<ProviderQuota> {
         let _gate = self.fetch_gate.lock().await;
         if !force {
             let cache = self
@@ -298,32 +299,15 @@ impl QuotaService {
             .map(PathBuf::from)
             .collect();
 
-        let (codex, kimi, extra_kimi, antigravity) = tokio::join!(
-            self.fetch_codex(&snap.data_dir, &codex_roots, app.codex_quota_oauth),
-            self.fetch_kimi(&snap.data_dir, &kimi_roots, &app.kimi_api_key),
-            futures_util::future::join_all(
-                app.kimi_quota_accounts
-                    .iter()
-                    .filter(|(_, account)| !account.api_key.is_empty())
-                    .map(|(key, account)| {
-                        self.fetch_named_kimi_account(
-                            &snap.data_dir,
-                            &account.api_key,
-                            format!("kimi:{key}"),
-                            format!("Kimi Code · {}", account.label),
-                        )
-                    })
-            ),
-            antigravity::fetch_all(
-                &snap.data_dir,
-                antigravity_roots,
-                app.enable_agy_cli_quota,
-                force,
-            ),
-        );
-        let mut providers = vec![codex, kimi];
-        providers.extend(antigravity);
-        providers.extend(extra_kimi);
+        let ctx = Arc::new(CollectContext {
+            data_dir: snap.data_dir.clone(),
+            codex_roots,
+            kimi_roots,
+            antigravity_roots,
+            app,
+            force,
+        });
+        let providers = collector::collect(self, &ctx).await;
         {
             let mut cache = self
                 .cache
