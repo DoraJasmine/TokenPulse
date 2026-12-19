@@ -54,12 +54,27 @@ export interface ProviderQuota {
   accountState?: QuotaAccountState | null;
 }
 
+/** A usable card exists, cards exist but none is usable, or there is no card. */
+export type QuotaToolStatus = "available" | "unavailable" | "absent";
+
+/** One registered provider as the display switches list it, hidden ones included. */
+export interface QuotaToolState {
+  provider: string;
+  tool: string;
+  label: string;
+  hidden: boolean;
+  status: QuotaToolStatus;
+  /** Cards before hiding. */
+  accounts: number;
+}
+
 export interface QuotaSnapshot {
   providers: ProviderQuota[];
   historicalProviders?: ProviderQuota[];
   devices?: QuotaDevice[];
   hiddenQuotaCards: string[];
   hiddenHistoricalQuotaCards?: string[];
+  quotaTools?: QuotaToolState[];
   fetchedAt: string;
   lastSampledAt?: string | null;
   sampleError?: string | null;

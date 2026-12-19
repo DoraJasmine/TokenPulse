@@ -57,6 +57,7 @@ import {
   fetchRemoteQuotaConfig,
   historicalCardKey,
   isHistoricalProvider,
+  isQuotaCardHidden,
   providerCardId,
   quotaError,
   quotaMessage,
@@ -69,6 +70,7 @@ import type {
   ProviderQuota,
   QuotaDevice,
   QuotaSnapshot,
+  QuotaToolState,
   QuotaWindow,
   RemoteQuotaConfig,
 } from "../lib/quota";
@@ -887,9 +889,14 @@ export function QuotaPage({ readOnly }: QuotaProps) {
     () => app?.hiddenHistoricalQuotaCards ?? data?.hiddenHistoricalQuotaCards ?? [],
     [app?.hiddenHistoricalQuotaCards, data?.hiddenHistoricalQuotaCards],
   );
+  // Account-level hiding uses the same list the usage page honours, so both agree.
+  const hiddenCards = useMemo(
+    () => app?.hiddenQuotaCards ?? data?.hiddenQuotaCards ?? [],
+    [app?.hiddenQuotaCards, data?.hiddenQuotaCards],
+  );
 
   const { primaryConfigured, duplicateConfigured, unconfiguredProviders } = useMemo(() => {
-    const list = data?.providers ?? [];
+    const list = (data?.providers ?? []).filter((p) => !isQuotaCardHidden(hiddenCards, p));
     const configured: ProviderQuota[] = [];
     const unconfigured: ProviderQuota[] = [];
     for (const p of list) {
@@ -979,7 +986,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
       duplicateConfigured: duplicates,
       unconfiguredProviders: visibleUnconfigured,
     };
-  }, [data?.providers, now]);
+  }, [data?.providers, hiddenCards, now]);
 
   const { visibleHistorical, hiddenHistorical } = useMemo(() => {
     const activeIdentities = new Set(
@@ -1667,6 +1674,7 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
           <QuotaConfiguration
             app={app}
             remoteDevices={(data?.devices ?? []).filter((d) => d.id !== "local" && d.source === "remote-node")}
+            quotaTools={data?.quotaTools ?? []}
             disabled={locked}
             save={save}
             onRemoteUpdated={() => quota.refresh()}
@@ -1725,12 +1733,14 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
 function QuotaConfiguration({
   app,
   remoteDevices,
+  quotaTools,
   disabled,
   save,
   onRemoteUpdated,
 }: {
   app: AppSettingsRedacted;
   remoteDevices: QuotaDevice[];
+  quotaTools: QuotaToolState[];
   disabled: boolean;
   save: SaveSettings;
   onRemoteUpdated: () => void;
@@ -1793,6 +1803,8 @@ function QuotaConfiguration({
   const activeConfig: RemoteQuotaConfig | null = isRemote ? remoteConfig : app;
   const effectiveDisabled = disabled || remoteLoading || remoteSaving || !activeConfig;
   const named = activeConfig?.kimiQuotaAccounts.find((account) => account.accountKey === editing);
+  // The display switch belongs to this device; it never follows the remote target.
+  const hiddenTools = app.hiddenQuotaTools ?? [];
 
   const saveForTarget: SaveSettings = useCallback(
     async (patch) => {
@@ -2033,6 +2045,39 @@ spellCheck={false}
               </section>
             </div>
           </div>
+          {!isRemote && quotaTools.length > 0 && (
+            <section className="space-y-1 border-t border-border/50 pt-3.5" aria-label="额度显示">
+              <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
+                额度显示
+              </h3>
+              <p className="t-caption">
+                只影响本机的显示，不影响采集。关闭后仍会照常查询、保存该提供方的额度，并与其他设备共享。
+              </p>
+              <div className="divide-y divide-border/50">
+                {quotaTools.map((tool) => (
+                  <SettingRow
+                    key={tool.provider}
+                    title={tool.label}
+                    description={quotaToolStatusText(tool)}
+                    control={
+                      <Switch
+                        aria-label={`显示${tool.label}的额度`}
+                        checked={!hiddenTools.includes(tool.provider)}
+                        disabled={disabled}
+                        onCheckedChange={(checked) =>
+                          void save({
+                            hiddenQuotaTools: checked
+                              ? hiddenTools.filter((id) => id !== tool.provider)
+                              : [...hiddenTools, tool.provider],
+                          })
+                        }
+                      />
+                    }
+                  />
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       )}
       {kimiRemoval && (
@@ -2070,6 +2115,12 @@ spellCheck={false}
       )}
     </div>
   );
+}
+
+function quotaToolStatusText(tool: QuotaToolState): string {
+  if (tool.status === "available") return "有可用的额度卡片。";
+  if (tool.status === "unavailable") return "有额度卡片，但当前都不可用。";
+  return "未检测到登录或密钥。";
 }
 
 type NamedAccount = AppSettingsRedacted["kimiQuotaAccounts"][number];

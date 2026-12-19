@@ -312,6 +312,8 @@ export interface AppSettingsRedacted {
   hiddenTools: string[];
   hiddenQuotaCards: string[];
   hiddenHistoricalQuotaCards?: string[];
+  /** Providers whose quota is hidden. Sampling and sharing continue. */
+  hiddenQuotaTools?: string[];
   workspaceAliases: Record<string, string>;
   hasKimiApiKey: boolean;
   kimiQuotaAccounts: { accountKey: string; label: string; hasApiKey: boolean }[];
@@ -328,6 +330,7 @@ export interface AppSettingsPatchPayload {
   hiddenTools?: string[];
   hiddenQuotaCards?: string[];
   hiddenHistoricalQuotaCards?: string[];
+  hiddenQuotaTools?: string[];
   workspaceAliases?: Record<string, string>;
   kimiApiKey?: string;
   clearKimiApiKey?: boolean;
