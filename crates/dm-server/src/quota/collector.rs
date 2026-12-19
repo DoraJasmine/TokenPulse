@@ -4,6 +4,9 @@
 //! Collectors return the existing `ProviderQuota` shape, so storage, caching and
 //! sync keep working unchanged. A failed probe returns an unavailable snapshot
 //! with a reason code instead of an error.
+//!
+//! The readings Oh My Pi recorded are merged once every collector has reported,
+//! because whether a reading is used depends on the account's native card.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -11,9 +14,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use chrono::Utc;
 use futures_util::{StreamExt, stream};
 
-use super::{AppSettings, ProviderQuota, QuotaService, antigravity};
+use super::omp_history::{self, OmpAccountState};
+use super::{AppSettings, ProviderQuota, QuotaService, antigravity, store};
 
 /// Probes that may be in flight at once. Every probe can open a network request
 /// or start a subprocess, so the count stays small.
@@ -48,6 +53,7 @@ pub(crate) struct CollectContext {
     pub codex_roots: Vec<PathBuf>,
     pub kimi_roots: Vec<PathBuf>,
     pub antigravity_roots: Vec<PathBuf>,
+    pub omp_roots: Vec<PathBuf>,
     pub app: AppSettings,
     /// Set by an explicit refresh; probes may use it to bypass their own cooldown.
     pub force: bool,
@@ -151,16 +157,42 @@ pub(super) fn collectors(app: &AppSettings) -> Vec<Box<dyn QuotaCollector>> {
     list
 }
 
-/// Run every collector and return one flat snapshot list in collector order.
-pub(super) async fn collect(
-    svc: &Arc<QuotaService>,
-    ctx: &Arc<CollectContext>,
-) -> Vec<ProviderQuota> {
+/// Everything one sampling round produced.
+pub(crate) struct Collection {
+    /// One card per account, with the readings omp recorded already merged in.
+    pub cards: Vec<ProviderQuota>,
+    /// How each reading omp recorded was resolved.
+    pub omp_accounts: Vec<OmpAccountState>,
+}
+
+/// Run every collector, then merge in the readings omp recorded. The cards come
+/// back in collector order, with accounts only omp reports at the end.
+pub(super) async fn collect(svc: &Arc<QuotaService>, ctx: &Arc<CollectContext>) -> Collection {
     let probes = collectors(&ctx.app)
         .iter()
         .map(|collector| collector.probe(svc, ctx))
         .collect();
-    in_probe_order(probes).await.into_iter().flatten().collect()
+    let mut cards: Vec<ProviderQuota> =
+        in_probe_order(probes).await.into_iter().flatten().collect();
+    let omp = Arc::clone(ctx);
+    let (readings, stored) = tokio::task::spawn_blocking(move || {
+        let now_ms = Utc::now().timestamp_millis();
+        let mut rows = Vec::new();
+        for root in &omp.omp_roots {
+            rows.extend(omp_history::read(root, now_ms));
+        }
+        (
+            omp_history::readings(&rows, now_ms),
+            store::providers(&omp.data_dir),
+        )
+    })
+    .await
+    .unwrap_or_default();
+    let omp_accounts = omp_history::resolve(&mut cards, readings, &stored);
+    Collection {
+        cards,
+        omp_accounts,
+    }
 }
 
 /// Run probes concurrently, at most [`MAX_CONCURRENT_PROBES`] at a time, and

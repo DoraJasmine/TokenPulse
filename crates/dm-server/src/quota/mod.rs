@@ -9,6 +9,7 @@ mod identity;
 pub mod index;
 mod kimi_auth;
 mod legacy;
+mod omp_history;
 mod probe;
 mod project;
 pub(crate) mod registry;
@@ -61,6 +62,7 @@ use samples::{
 
 pub(crate) use consumption::query_local_samples;
 pub use consumption::{SamplesQuery, quota_consumption_get, quota_samples_get};
+pub(crate) use omp_history::OmpAccountState;
 pub use project::{quota_get, quota_historical_remove_post, quota_refresh_post};
 pub(crate) use samples::{providers_for_sync, samples_for_sync};
 pub use visibility::QuotaVisibility;
@@ -210,6 +212,8 @@ pub struct QuotaService {
     remote_samples_cache: Mutex<RemoteSamplesCache>,
     kimi_me_cache: Mutex<KimiMeCache>,
     reset_credits_cache: Mutex<BTreeMap<String, (Instant, ResetCredits)>>,
+    /// How the readings omp recorded were resolved in the last sampling round.
+    omp_accounts: Mutex<Vec<OmpAccountState>>,
     store: Arc<dm_store::quota_db::QuotaStore>,
     sample_index: consumption::SampleIndexCache,
     attributed_usage: consumption::AttributionCache,

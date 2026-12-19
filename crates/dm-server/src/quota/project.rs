@@ -375,6 +375,7 @@ async fn build_quota_response(
             "hiddenQuotaCards": hidden_quota_cards,
             "hiddenHistoricalQuotaCards": hidden_historical_quota_cards,
             "quotaTools": quota_tools,
+            "ompAccounts": svc.omp_accounts(),
         })
     })
     .await

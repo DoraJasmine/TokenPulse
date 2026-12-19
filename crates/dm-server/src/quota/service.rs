@@ -1,11 +1,11 @@
 use super::collector::{self, CollectContext};
 use super::{
     AppSettings, Arc, AsyncMutex, BTreeMap, CachedSnapshot, CancellationToken, Duration,
-    FETCH_CACHE_TTL, HTTP_TIMEOUT, Instant, MissedTickBehavior, Mutex, PEER_QUOTAS_STALE_SECS,
-    PEER_SAMPLES_STALE_SECS, PathBuf, ProviderQuota, QuotaSample, QuotaService, RemotePeersState,
-    Result, SAMPLE_INTERVAL, SampleStatus, Tool, UsageState, Utc, antigravity, interval,
-    load_disk_cached_providers, load_remote_peers_cache, persist_remote_peers_cache,
-    record_auto_samples, sanitize_sample_error, store,
+    FETCH_CACHE_TTL, HTTP_TIMEOUT, Instant, MissedTickBehavior, Mutex, OmpAccountState,
+    PEER_QUOTAS_STALE_SECS, PEER_SAMPLES_STALE_SECS, PathBuf, ProviderQuota, QuotaSample,
+    QuotaService, RemotePeersState, Result, SAMPLE_INTERVAL, SampleStatus, Tool, UsageState, Utc,
+    antigravity, interval, load_disk_cached_providers, load_remote_peers_cache,
+    persist_remote_peers_cache, record_auto_samples, sanitize_sample_error, store,
 };
 
 impl QuotaService {
@@ -29,6 +29,7 @@ impl QuotaService {
             remote_samples_cache: Mutex::new(BTreeMap::new()),
             kimi_me_cache: Mutex::new(BTreeMap::new()),
             reset_credits_cache: Mutex::new(BTreeMap::new()),
+            omp_accounts: Mutex::new(Vec::new()),
             store,
             sample_index: crate::usage_cache::LoadCache::new(),
             attributed_usage: crate::usage_cache::LoadCache::new(),
@@ -238,6 +239,14 @@ impl QuotaService {
             .clone()
     }
 
+    /// How the readings omp recorded were resolved in the last sampling round.
+    pub(super) fn omp_accounts(&self) -> Vec<OmpAccountState> {
+        self.omp_accounts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     pub(super) fn note_sample_result(&self, result: Result<usize>) {
         let mut status = self
             .sample_status
@@ -299,15 +308,29 @@ impl QuotaService {
             .map(PathBuf::from)
             .collect();
 
+        let omp_roots = snap
+            .source_roots
+            .get(&Tool::Omp)
+            .into_iter()
+            .flatten()
+            .map(PathBuf::from)
+            .collect();
+
         let ctx = Arc::new(CollectContext {
             data_dir: snap.data_dir.clone(),
             codex_roots,
             kimi_roots,
             antigravity_roots,
+            omp_roots,
             app,
             force,
         });
-        let providers = collector::collect(self, &ctx).await;
+        let collection = collector::collect(self, &ctx).await;
+        let providers = collection.cards;
+        *self
+            .omp_accounts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = collection.omp_accounts;
         {
             let mut cache = self
                 .cache
