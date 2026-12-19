@@ -754,16 +754,11 @@ function UsageContent({
     setSyncError(null);
     void (async () => {
       try {
-        const remoteRes = await fetchJson<{ peers?: unknown[] }>(
-          "/api/remote-node/sync-summaries",
-          { method: "POST" },
-        );
-        const hasRemotePeers = (remoteRes?.peers?.length ?? 0) > 0;
-        if (!hasRemotePeers) {
-          await fetchJson("/api/sync", { method: "POST" });
-        } else {
-          await fetchJson("/api/sync", { method: "POST" }).catch(() => null);
-        }
+        await fetchJson<{ peers?: unknown[] }>("/api/remote-node/sync", { method: "POST" });
+        await fetchJson("/api/sync", { method: "POST" }).catch((err: unknown) => {
+          // Disk sync that is off, or already running, leaves nothing to ask for.
+          if (!(err instanceof Error) || !/^(sync_disabled|sync_busy)$/.test(err.message)) throw err;
+        });
         setManualSyncNonce(++syncGeneration);
       } catch (err: unknown) {
         setSyncError(err instanceof Error ? `触发同步失败：${err.message}` : "触发同步失败");
