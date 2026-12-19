@@ -22,7 +22,7 @@ pub(crate) enum SampleBucket {
         provider: Provider,
         slug: AccountSlug,
     },
-    // Kimi uses the same key for a resolved user ID or a shared credential.
+    // A credential fingerprint groups whichever devices hold the same credential.
     Credential {
         provider: Provider,
         fingerprint: CredentialFingerprint,

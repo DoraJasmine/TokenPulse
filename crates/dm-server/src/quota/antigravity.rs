@@ -330,7 +330,7 @@ fn hub_origin(hub: &HubCandidate) -> Origin {
     Origin {
         device: "local".to_owned(),
         lane: super::probe::LaneId {
-            provider: Provider::Antigravity,
+            provider: Provider::ANTIGRAVITY,
             id: format!(
                 "{}:{}:{}",
                 if hub.is_cli { "cli-hub" } else { "ide-hub" },
@@ -885,7 +885,7 @@ async fn fetch_from_hubs(
                     match probe_single_hub(&client, hub).await {
                         ProbeOutcome::Valid(valid) => {
                             debug_assert_eq!(valid.origin.device, "local");
-                            debug_assert_eq!(valid.origin.lane.provider, Provider::Antigravity);
+                            debug_assert_eq!(valid.origin.lane.provider, Provider::ANTIGRAVITY);
                             let is_cli = valid.origin.lane.id.starts_with("cli-hub");
                             let lane_id = valid.origin.lane.id.clone();
                             if let Some(quota) = valid.quota {
@@ -904,10 +904,10 @@ async fn fetch_from_hubs(
                         ProbeOutcome::SignedOut(evidence) => {
                             probe_errors = true;
                             identity_unavailable |=
-                                evidence.origin.lane.provider == Provider::Antigravity;
+                                evidence.origin.lane.provider == Provider::ANTIGRAVITY;
                         }
                         ProbeOutcome::Unavailable(failure) => {
-                            debug_assert_eq!(failure.origin.lane.provider, Provider::Antigravity);
+                            debug_assert_eq!(failure.origin.lane.provider, Provider::ANTIGRAVITY);
                             probe_errors = true;
                             timed_out |= failure.reason == UnavailableReason::Timeout;
                             identity_unavailable |=

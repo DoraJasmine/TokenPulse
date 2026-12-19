@@ -1,30 +1,26 @@
-//! Strong account identities and the only wire `account_key` codec used by Phase 1.
+//! Strong account identities and the wire `account_key` codec.
+//!
+//! A key is `<provider>:<identity>`. The identity shape decides how samples
+//! group across devices; see [`AccountIdentity`].
 
 use std::fmt;
 
+use super::registry;
+
+/// A quota provider known to the registry. Validation happens on lookup, so a
+/// `Provider` always names a registered account system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum Provider {
-    OpenAi,
-    Kimi,
-    Antigravity,
-}
+pub(crate) struct Provider(&'static str);
 
 impl Provider {
+    pub(crate) const ANTIGRAVITY: Self = Self("antigravity");
+
     pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::OpenAi => "openai",
-            Self::Kimi => "kimi",
-            Self::Antigravity => "antigravity",
-        }
+        self.0
     }
 
     fn parse(value: &str) -> Option<Self> {
-        match value {
-            "openai" => Some(Self::OpenAi),
-            "kimi" => Some(Self::Kimi),
-            "antigravity" => Some(Self::Antigravity),
-            _ => None,
-        }
+        registry::provider_def(value).map(|def| Self(def.id))
     }
 }
 
@@ -132,6 +128,10 @@ impl AccountIdentity {
     }
 
     /// The wire key determines identity; capture source only affects ingest validation.
+    ///
+    /// Every provider shares one grammar. A 16-hex suffix is a verified subject,
+    /// `default:<16-hex>` a credential fingerprint and any other slug a named
+    /// account. `default` stays device-local, as does the legacy Antigravity CLI key.
     pub(crate) fn decode(provider: &str, account_key: &str) -> Result<Self, IdentityError> {
         let provider = Provider::parse(provider).ok_or(IdentityError::UnknownProvider)?;
         let suffix = account_key
@@ -148,7 +148,7 @@ impl AccountIdentity {
                 namespace: LocalNamespace::parse(suffix).ok_or(IdentityError::InvalidAccountKey)?,
             });
         }
-        if provider == Provider::Antigravity
+        if provider == Provider::ANTIGRAVITY
             && (suffix == "cli" || suffix.strip_prefix("cli:").is_some_and(valid_hash))
         {
             return Ok(Self::DeviceLocal {
@@ -156,8 +156,7 @@ impl AccountIdentity {
                 namespace: LocalNamespace::parse(suffix).ok_or(IdentityError::InvalidAccountKey)?,
             });
         }
-        if provider == Provider::Kimi
-            && let Some(hash) = suffix.strip_prefix("default:")
+        if let Some(hash) = suffix.strip_prefix("default:")
             && let Some(fingerprint) = CredentialFingerprint::parse(hash)
         {
             return Ok(Self::Credential {
@@ -165,8 +164,10 @@ impl AccountIdentity {
                 fingerprint,
             });
         }
-        if provider == Provider::Kimi
-            && let Some(slug) = AccountSlug::parse(suffix)
+        // `default:` is reserved for fingerprints so a key cannot change meaning
+        // between the two shapes.
+        if let Some(slug) = AccountSlug::parse(suffix)
+            && !slug.as_str().starts_with("default:")
         {
             return Ok(Self::Named { provider, slug });
         }
@@ -287,6 +288,30 @@ mod tests {
                 Some("agy-cli")
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn every_registered_provider_shares_the_key_grammar() {
+        assert!(matches!(
+            AccountIdentity::decode("openai", "openai:default:1111222233334444"),
+            Ok(AccountIdentity::Credential { .. })
+        ));
+        assert!(matches!(
+            AccountIdentity::decode("antigravity", "antigravity:work"),
+            Ok(AccountIdentity::Named { .. })
+        ));
+        assert_eq!(
+            AccountIdentity::decode("unknown-vendor", "unknown-vendor:1111222233334444"),
+            Err(IdentityError::UnknownProvider)
+        );
+        assert_eq!(
+            AccountIdentity::decode("kimi", "openai:1111222233334444"),
+            Err(IdentityError::InvalidAccountKey)
+        );
+        assert_eq!(
+            AccountIdentity::decode("kimi", "kimi:default:not-a-fingerprint"),
+            Err(IdentityError::InvalidAccountKey)
         );
     }
 }
