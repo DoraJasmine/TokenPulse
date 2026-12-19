@@ -103,6 +103,7 @@ pub(crate) fn readings(rows: &[OmpUsageRow], now_ms: i64) -> Vec<OmpReading> {
             label: label.to_owned(),
             used_percent: (row.used_fraction * 100.0).clamp(0.0, 100.0),
             resets_at: iso(row.resets_at),
+            amounts: None,
         };
         let account = accounts
             .entry((vendor.def.id.to_owned(), row.account_hash.clone()))
@@ -290,6 +291,7 @@ mod tests {
                     label: "Weekly".to_owned(),
                     used_percent: used,
                     resets_at: iso(Some(NOW + HOUR)),
+                    amounts: None,
                 }],
                 device: default_local_device(),
                 device_label: default_local_device_label(),

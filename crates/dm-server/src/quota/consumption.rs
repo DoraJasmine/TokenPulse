@@ -901,6 +901,7 @@ mod tests {
                 label: "Session".into(),
                 used_percent: 0.0,
                 resets_at: Some("2026-12-14T06:00:00Z".into()),
+                amounts: None,
             }],
             device: device.into(),
             device_label: device_label(device).into(),

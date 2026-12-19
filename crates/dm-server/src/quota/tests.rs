@@ -13,6 +13,7 @@ fn sampler_separates_accounts_and_preserves_expired_observations() -> Result<()>
         label: "Weekly".into(),
         used_percent: 20.0,
         resets_at: None,
+        amounts: None,
     });
     append_sample(
         data.path(),
@@ -62,6 +63,7 @@ fn disk_cached_named_kimi_and_sample_write_errors_surface_cleanly() -> Result<()
         label: "5-hour".into(),
         used_percent: 33.0,
         resets_at: None,
+        amounts: None,
     });
     let cache_path = named_kimi_cache_path(data.path(), "kimi:work");
     write_cached_provider(&cache_path, &quota);
@@ -117,6 +119,7 @@ fn antigravity_card(account_key: &str, label: &str, device: &str) -> ProviderQuo
             label: "Gemini · 5 小时".into(),
             used_percent: 20.0,
             resets_at: Some("2026-12-14T06:00:00Z".into()),
+            amounts: None,
         }],
         device: device.into(),
         device_label: device.into(),
@@ -682,6 +685,7 @@ fn hiding_a_tool_changes_the_read_endpoints_only() -> Result<()> {
         label: "Weekly".into(),
         used_percent: 20.0,
         resets_at: None,
+        amounts: None,
     });
     AppSettings::update_in_dir(data.path(), |app| {
         app.hidden_quota_tools = vec!["kimi".into()];

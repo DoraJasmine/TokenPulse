@@ -338,6 +338,7 @@ mod tests {
                 label: "Gemini".to_owned(),
                 used_percent: 12.0,
                 resets_at: None,
+                amounts: None,
             }],
             device: "local".to_owned(),
             device_label: "本机".to_owned(),

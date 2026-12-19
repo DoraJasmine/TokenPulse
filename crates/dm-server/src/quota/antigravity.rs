@@ -1144,6 +1144,7 @@ fn parse_window(value: &Value, kind: String, label: String) -> Option<QuotaWindo
         label,
         used_percent: (1.0 - remaining.clamp(0.0, 1.0)) * 100.0,
         resets_at: parse_epoch_iso(value.get("resetTime").or_else(|| value.get("reset_time"))),
+        amounts: None,
     })
 }
 
@@ -1161,6 +1162,7 @@ mod tests {
                 label: "Gemini".into(),
                 used_percent: 12.0,
                 resets_at: None,
+                amounts: None,
             }],
             fetched_at: Utc::now(),
             lane_id: format!("cli-hub:test:{key}"),
@@ -1514,6 +1516,7 @@ mod tests {
                 label: "Gemini · 5 小时".into(),
                 used_percent: pct,
                 resets_at: None,
+                amounts: None,
             }]
         };
         // Same email hash across IDE + CLI -> collapses to IDE only.

@@ -593,6 +593,7 @@ fn parse_codex_window(obj: Option<&Value>, kind: &str, label: &str) -> Option<Qu
         label: label.to_owned(),
         used_percent: used.clamp(0.0, 100.0),
         resets_at,
+        amounts: None,
     })
 }
 
@@ -955,6 +956,7 @@ fn parse_kimi_usage_body(body: &Value) -> Vec<QuotaWindow> {
                     .to_owned(),
                 used_percent: pct,
                 resets_at,
+                amounts: None,
             });
         }
     }
@@ -1018,6 +1020,7 @@ fn parse_kimi_usage_body(body: &Value) -> Vec<QuotaWindow> {
                 label: if is_session { "5-hour" } else { "Weekly" }.to_owned(),
                 used_percent: pct,
                 resets_at,
+                amounts: None,
             });
         }
     }

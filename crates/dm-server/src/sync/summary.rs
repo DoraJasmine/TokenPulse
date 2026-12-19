@@ -1641,6 +1641,9 @@ struct QuotaWindow {
     label: String,
     used_percent: f64,
     resets_at: Option<String>,
+    /// Optional so a peer on an earlier version can still read the summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    amounts: Option<crate::quota::WindowAmounts>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1706,6 +1709,7 @@ impl QuotaSnapshot {
                     label: w.label,
                     used_percent: w.used_percent,
                     resets_at: w.resets_at,
+                    amounts: w.amounts,
                 })
                 .collect(),
         }
@@ -1905,6 +1909,7 @@ impl Summary {
                     label: w.label.clone(),
                     used_percent: w.used_percent,
                     resets_at: w.resets_at.clone(),
+                    amounts: w.amounts.clone(),
                 })
                 .collect();
             out.push(crate::quota::ProviderQuota {
@@ -1958,6 +1963,7 @@ impl Summary {
                             label: w.label.clone(),
                             used_percent: w.used_percent,
                             resets_at: w.resets_at.clone(),
+                            amounts: w.amounts.clone(),
                         })
                         .collect(),
                     device: self.device.clone(),
@@ -2219,12 +2225,14 @@ mod tests {
                         label: "5-hour".into(),
                         used_percent: 20.0,
                         resets_at: None,
+                        amounts: None,
                     },
                     QuotaWindow {
                         kind: "bucket:3p-5h".into(),
                         label: "Claude · 5 小时".into(),
                         used_percent: 0.0,
                         resets_at: None,
+                        amounts: None,
                     },
                 ],
             },

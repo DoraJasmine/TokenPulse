@@ -109,6 +109,20 @@ pub struct QuotaWindow {
     pub label: String,
     pub used_percent: f64,
     pub resets_at: Option<String>,
+    /// What `used_percent` was computed from, when the source reports amounts
+    /// instead of a share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amounts: Option<WindowAmounts>,
+}
+
+/// The amounts behind a window's percentage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowAmounts {
+    pub used: f64,
+    pub total: f64,
+    /// What the amounts count, such as `token`.
+    pub unit: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
