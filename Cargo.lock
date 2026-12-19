@@ -845,11 +845,13 @@ dependencies = [
  "anyhow",
  "chrono",
  "dm-core",
+ "hex",
  "percent-encoding",
  "regex",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "zstd",
 ]

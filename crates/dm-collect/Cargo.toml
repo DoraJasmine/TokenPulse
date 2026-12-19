@@ -10,11 +10,13 @@ publish.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 dm-core.workspace = true
+hex = "0.4"
 percent-encoding = "2"
 regex.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 tempfile = "3"
 zstd = "0.13"
 
