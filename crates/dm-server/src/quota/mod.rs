@@ -19,6 +19,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 mod visibility;
+mod zcode_plan;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -66,6 +67,7 @@ pub(crate) use omp_history::OmpAccountState;
 pub use project::{quota_get, quota_historical_remove_post, quota_refresh_post};
 pub(crate) use samples::{providers_for_sync, samples_for_sync};
 pub use visibility::QuotaVisibility;
+pub(crate) use zcode_plan::ONE_TIME_LABEL;
 
 #[cfg(test)]
 use chrono::Local;

@@ -2103,7 +2103,9 @@ fn shared_window_label(kind: &str, label: &str) -> Option<String> {
         return None;
     }
     if kind == "one_time" || kind.starts_with("one_time:") {
-        return Some(safe_plan_type(Some(label)).unwrap_or_else(|| "One-time".to_owned()));
+        return Some(
+            safe_plan_type(Some(label)).unwrap_or_else(|| crate::quota::ONE_TIME_LABEL.to_owned()),
+        );
     }
     WINDOW_LABELS
         .iter()

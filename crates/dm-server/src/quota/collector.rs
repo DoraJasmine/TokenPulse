@@ -5,8 +5,9 @@
 //! sync keep working unchanged. A failed probe returns an unavailable snapshot
 //! with a reason code instead of an error.
 //!
-//! The readings Oh My Pi recorded are merged once every collector has reported,
-//! because whether a reading is used depends on the account's native card.
+//! Tools that only record what they observed (Oh My Pi, `ZCode`) are read once
+//! every collector has reported, because whether a reading is used depends on
+//! the account's native card.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -15,10 +16,11 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use chrono::Utc;
+use dm_core::Tool;
 use futures_util::{StreamExt, stream};
 
 use super::omp_history::{self, OmpAccountState};
-use super::{AppSettings, ProviderQuota, QuotaService, antigravity, store};
+use super::{AppSettings, ProviderQuota, QuotaService, antigravity, registry, store, zcode_plan};
 
 /// Probes that may be in flight at once. Every probe can open a network request
 /// or start a subprocess, so the count stays small.
@@ -54,6 +56,7 @@ pub(crate) struct CollectContext {
     pub kimi_roots: Vec<PathBuf>,
     pub antigravity_roots: Vec<PathBuf>,
     pub omp_roots: Vec<PathBuf>,
+    pub zcode_roots: Vec<PathBuf>,
     pub app: AppSettings,
     /// Set by an explicit refresh; probes may use it to bypass their own cooldown.
     pub force: bool,
@@ -165,8 +168,34 @@ pub(crate) struct Collection {
     pub omp_accounts: Vec<OmpAccountState>,
 }
 
-/// Run every collector, then merge in the readings omp recorded. The cards come
-/// back in collector order, with accounts only omp reports at the end.
+/// What the tools that only record their quota observed recently.
+#[derive(Default)]
+struct Recorded {
+    /// The most recent reading omp recorded for each account.
+    readings: Vec<omp_history::OmpReading>,
+    /// The cards kept in the quota database, which may hold newer readings.
+    stored: Vec<ProviderQuota>,
+    /// The card of this device's `ZCode` account.
+    zcode: Option<ProviderQuota>,
+}
+
+fn recorded(ctx: &Arc<CollectContext>) -> Recorded {
+    let now_ms = Utc::now().timestamp_millis();
+    let mut rows = Vec::new();
+    for root in &ctx.omp_roots {
+        rows.extend(omp_history::read(root, now_ms));
+    }
+    Recorded {
+        readings: omp_history::readings(&rows, now_ms),
+        stored: store::providers(&ctx.data_dir),
+        zcode: registry::provider_for_tool(Tool::Zcode.id())
+            .map(|def| zcode_plan::card(def, zcode_plan::read(&ctx.zcode_roots, now_ms).as_ref())),
+    }
+}
+
+/// Run every collector, then add what the recording tools observed. The cards
+/// come back in collector order, followed by accounts only omp reports and by
+/// the `ZCode` account.
 pub(super) async fn collect(svc: &Arc<QuotaService>, ctx: &Arc<CollectContext>) -> Collection {
     let probes = collectors(&ctx.app)
         .iter()
@@ -174,21 +203,16 @@ pub(super) async fn collect(svc: &Arc<QuotaService>, ctx: &Arc<CollectContext>) 
         .collect();
     let mut cards: Vec<ProviderQuota> =
         in_probe_order(probes).await.into_iter().flatten().collect();
-    let omp = Arc::clone(ctx);
-    let (readings, stored) = tokio::task::spawn_blocking(move || {
-        let now_ms = Utc::now().timestamp_millis();
-        let mut rows = Vec::new();
-        for root in &omp.omp_roots {
-            rows.extend(omp_history::read(root, now_ms));
-        }
-        (
-            omp_history::readings(&rows, now_ms),
-            store::providers(&omp.data_dir),
-        )
-    })
-    .await
-    .unwrap_or_default();
+    let recorded_ctx = Arc::clone(ctx);
+    let Recorded {
+        readings,
+        stored,
+        zcode,
+    } = tokio::task::spawn_blocking(move || recorded(&recorded_ctx))
+        .await
+        .unwrap_or_default();
     let omp_accounts = omp_history::resolve(&mut cards, readings, &stored);
+    cards.extend(zcode);
     Collection {
         cards,
         omp_accounts,

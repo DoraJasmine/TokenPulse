@@ -300,21 +300,17 @@ impl QuotaService {
             .into_iter()
             .map(PathBuf::from)
             .collect();
-        let antigravity_roots = snap
-            .source_roots
-            .get(&Tool::Antigravity)
-            .into_iter()
-            .flatten()
-            .map(PathBuf::from)
-            .collect();
-
-        let omp_roots = snap
-            .source_roots
-            .get(&Tool::Omp)
-            .into_iter()
-            .flatten()
-            .map(PathBuf::from)
-            .collect();
+        let roots_of = |tool: Tool| -> Vec<PathBuf> {
+            snap.source_roots
+                .get(&tool)
+                .into_iter()
+                .flatten()
+                .map(PathBuf::from)
+                .collect()
+        };
+        let antigravity_roots = roots_of(Tool::Antigravity);
+        let omp_roots = roots_of(Tool::Omp);
+        let zcode_roots = roots_of(Tool::Zcode);
 
         let ctx = Arc::new(CollectContext {
             data_dir: snap.data_dir.clone(),
@@ -322,6 +318,7 @@ impl QuotaService {
             kimi_roots,
             antigravity_roots,
             omp_roots,
+            zcode_roots,
             app,
             force,
         });
