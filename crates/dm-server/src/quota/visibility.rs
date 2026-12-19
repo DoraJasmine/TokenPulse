@@ -164,6 +164,7 @@ mod tests {
                 ("openai", TOOL_ABSENT, 0),
                 ("kimi", TOOL_ABSENT, 0),
                 ("antigravity", TOOL_UNAVAILABLE, 1),
+                ("google", TOOL_ABSENT, 0),
             ]
         );
         assert!(states.iter().all(|state| !state.hidden));

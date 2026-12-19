@@ -31,6 +31,13 @@ const PROVIDERS: &[QuotaProviderDef] = &[
         tool: Some(Tool::Antigravity),
         label: "Antigravity",
     },
+    // No CLI of its own spends this plan on this machine; the cards come from
+    // the readings Oh My Pi records.
+    QuotaProviderDef {
+        id: "google",
+        tool: None,
+        label: "Google AI",
+    },
 ];
 
 pub(crate) fn provider_def(id: &str) -> Option<&'static QuotaProviderDef> {
@@ -56,6 +63,52 @@ pub(crate) fn provider_matches_tool(provider: &str, tool: &str) -> bool {
         return true;
     }
     provider == tool || provider_for_tool(tool).is_some_and(|def| def.id == provider)
+}
+
+/// What the account id that Oh My Pi stores for a vendor is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OmpAccountIdKind {
+    /// The credential itself, as with a Kimi API key. Its digest is the
+    /// fingerprint `TokenPulse` already knows the account by.
+    Credential,
+    /// An id the vendor issues, as with a `ChatGPT` account. Its digest is the
+    /// subject `TokenPulse` already knows the account by.
+    Subject,
+}
+
+/// One vendor as Oh My Pi names it, joined to the quota provider its plan belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OmpVendor {
+    pub def: &'static QuotaProviderDef,
+    pub id_kind: OmpAccountIdKind,
+    /// The plan tier when omp encodes it in the vendor name, such as `google-ai-ultra`.
+    pub plan_type: Option<String>,
+}
+
+/// `name` is the provider name omp records, such as `kimi-code`. A vendor this
+/// build has no verified join for yields `None`, so its readings are not guessed.
+pub(crate) fn omp_vendor(name: &str) -> Option<OmpVendor> {
+    // `(name omp records, provider, what the account id is, plan tier follows the name)`.
+    const RULES: &[(&str, &str, OmpAccountIdKind, bool)] = &[
+        ("kimi-code", "kimi", OmpAccountIdKind::Credential, false),
+        ("openai-codex", "openai", OmpAccountIdKind::Subject, false),
+        ("google-ai-", "google", OmpAccountIdKind::Subject, true),
+    ];
+    let (def, id_kind, plan_type) = RULES.iter().find_map(|(known, provider, id_kind, tier)| {
+        let rest = name.strip_prefix(known)?;
+        let plan_type = match (*tier, rest.is_empty()) {
+            // A tier is either absent from the name or the whole remainder.
+            (true, true) | (false, false) => return None,
+            (true, false) => Some(rest.to_ascii_lowercase()),
+            (false, true) => None,
+        };
+        Some((provider_def(provider)?, *id_kind, plan_type))
+    })?;
+    Some(OmpVendor {
+        def,
+        id_kind,
+        plan_type,
+    })
 }
 
 #[cfg(test)]
@@ -86,5 +139,24 @@ mod tests {
         );
         assert_eq!(provider_def("OpenAI"), None);
         assert_eq!(provider_def(""), None);
+    }
+
+    #[test]
+    fn omp_vendors_join_only_where_the_account_id_is_known_to_match() {
+        let kimi = omp_vendor("kimi-code").expect("kimi-code is joined");
+        assert_eq!(kimi.def.id, "kimi");
+        assert_eq!(kimi.id_kind, OmpAccountIdKind::Credential);
+        assert_eq!(kimi.plan_type, None);
+        let codex = omp_vendor("openai-codex").expect("openai-codex is joined");
+        assert_eq!(codex.def.id, "openai");
+        assert_eq!(codex.id_kind, OmpAccountIdKind::Subject);
+        let google = omp_vendor("google-ai-ultra").expect("google-ai-ultra is joined");
+        assert_eq!(google.def.id, "google");
+        assert_eq!(google.plan_type.as_deref(), Some("ultra"));
+        // Nothing verifies which account id these carry, so they stay unread.
+        assert_eq!(omp_vendor("google-antigravity"), None);
+        assert_eq!(omp_vendor("google-gemini"), None);
+        assert_eq!(omp_vendor("google-ai"), None);
+        assert_eq!(omp_vendor(""), None);
     }
 }

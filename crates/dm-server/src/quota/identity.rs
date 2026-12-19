@@ -19,7 +19,7 @@ impl Provider {
         self.0
     }
 
-    fn parse(value: &str) -> Option<Self> {
+    pub(super) fn parse(value: &str) -> Option<Self> {
         registry::provider_def(value).map(|def| Self(def.id))
     }
 }
@@ -108,6 +108,22 @@ impl AccountIdentity {
                 if namespace.as_str() == "default"
                     || namespace.as_str().starts_with("default@")
         )
+    }
+
+    /// The account a digest of a credential identifies.
+    pub(crate) fn from_credential_hash(provider: &str, hash: &str) -> Option<Self> {
+        Some(Self::Credential {
+            provider: Provider::parse(provider)?,
+            fingerprint: CredentialFingerprint::parse(hash)?,
+        })
+    }
+
+    /// The account a digest of a vendor-issued account id identifies.
+    pub(crate) fn from_subject_hash(provider: &str, hash: &str) -> Option<Self> {
+        Some(Self::Verified {
+            provider: Provider::parse(provider)?,
+            subject: SubjectHash::parse(hash)?,
+        })
     }
 
     /// Encode the existing external representation without changing the JSON contract.
@@ -316,5 +332,29 @@ mod tests {
             AccountIdentity::decode("kimi", "kimi:default:not-a-fingerprint"),
             Err(IdentityError::InvalidAccountKey)
         );
+    }
+
+    #[test]
+    fn hashed_sources_produce_keys_that_decode_back_to_the_same_identity() {
+        let credential = AccountIdentity::from_credential_hash("kimi", "1111222233334444")
+            .expect("a credential digest is accepted");
+        assert_eq!(credential.to_wire(), "kimi:default:1111222233334444");
+        let subject = AccountIdentity::from_subject_hash("google", "aaaabbbbccccdddd")
+            .expect("a subject digest is accepted");
+        assert_eq!(subject.to_wire(), "google:aaaabbbbccccdddd");
+        for identity in [&credential, &subject] {
+            assert_eq!(
+                AccountIdentity::decode(identity.provider().as_str(), &identity.to_wire()),
+                Ok(identity.clone())
+            );
+        }
+        // Only the two digest shapes are accepted, and only for registered providers.
+        assert_eq!(
+            AccountIdentity::from_credential_hash("google", "aaaabbbbccccdddd")
+                .map(|identity| identity.to_wire()),
+            Some("google:default:aaaabbbbccccdddd".to_owned())
+        );
+        assert!(AccountIdentity::from_subject_hash("kimi", "not-a-digest").is_none());
+        assert!(AccountIdentity::from_subject_hash("unknown", "1111222233334444").is_none());
     }
 }
