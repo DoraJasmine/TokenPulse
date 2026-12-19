@@ -84,6 +84,7 @@
 | 用量选「全部」但额度历史较短 | 额度样本读取窗口为最近 90 天；消耗 `all` 也只回看 90 天。自定义消耗包含结束毫秒，用量则不包含。 | 用一致的设备与有效时间范围比较，留意边界点。消耗接口只有 `to` 而无 `from` 会返回 `400 invalid_range`；`500 consumption_unavailable`、`500 samples_unavailable` 分别定位消耗计算和样本查询。 |
 | omp 的额度读数不更新、不显示，或与官方读数并存 | omp 只在使用时记录额度，TokenPulse 只读取最近 24 小时的记录，已过重置时间的窗口不显示。只有 `kimi-code`、`openai-codex` 和 `google-ai-` 开头的记录会对应到账号，其他名称不读取。 | 查看 `GET /api/quota` 的 `ompAccounts`：`merged` 或 `stored_newer` 表示已有更新的读数，`expired` 表示窗口都已重置。一个账号在本机只有一张卡片，不会出现官方与 omp 两张；经 omp 产生的用量目前不计入该账号的区间消耗归因。 |
 | ZCode 卡片显示「无近期记录」「无生效套餐」或数值长时间不变 | ZCode 只在运行时写套餐余额，TokenPulse 只读取最近一天的日志。一次性套餐到期后，若 ZCode 尚未再次请求余额，卡片会保留最后一次读数并标为「已到期」。 | 打开 ZCode 后等待它请求一次余额，再点「刷新额度」。`reason` 为 `no_recent_record`、`no_active_plan` 或 `plan_unrecognised` 时分别对应没有近期记录、没有生效中的套餐、额度周期无法识别；最后一种说明 ZCode 的返回格式有变化。卡片按设备区分，不同设备上的 ZCode 账号不会合并。 |
+| DeepSeek 卡片显示「未配置」「余额不可用」或余额长时间不变 | 卡片只对应 dsh 保存的 DeepSeek 密钥所属的账号。本机没有密钥时 `reason` 为 `no_credentials`，DeepSeek 没有返回余额时为 `balance_unavailable`（例如账号已停用），其余为请求失败的代码。同一密钥的回答在 10 分钟内复用，余额只在有请求或充值后变化。 | 在 dsh 中配置 DeepSeek 密钥后点「刷新额度」。`http_401` 表示密钥已失效，需在 dsh 中更新。dsh 经其他渠道发起的请求不消耗这个余额，也不在这张卡片里。余额没有采样和趋势，也不进入区间消耗。 |
 
 定位入口：[后台采样](../crates/dm-server/src/quota/service.rs)、[消耗与采样接口](../crates/dm-server/src/quota/consumption.rs)、[重置与缺口判定](../crates/dm-server/src/quota/estimator.rs)。
 

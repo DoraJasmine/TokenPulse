@@ -60,7 +60,7 @@ Working across multiple AI coding tools and machines — desktop, WSL, and remot
 | **Antigravity** | ✅ | ✅ (5h / Weekly) | ✅ | ✅ | ✅ |
 | **Oh My Pi (omp)** | ✅ | ✅ (accounts used through it) | ✅ | ✅ | ✅ |
 | **ZCode** | ✅ | ✅ (plan balance) | ✅ | ✅ | ✅ |
-| **dsh** | ✅ | — | ✅ | ✅ | ✅ |
+| **dsh** | ✅ | ✅ (DeepSeek balance) | ✅ | ✅ | ✅ |
 | **Grok Build / Cursor** | ✅ | — | — | ✅ (Global + Project) | ✅ |
 | **Gemini CLI** | — | — | — | ✅ | ✅ |
 
@@ -69,6 +69,8 @@ Working across multiple AI coding tools and machines — desktop, WSL, and remot
 > omp has no plan of its own. It records the quota of the accounts used through it: readings for Kimi Code, Codex and Google AI accounts are merged with the official quota by account, keeping the newer reading when the same account also has an official one on this machine.
 >
 > ZCode's quota comes from the plan balance it logs itself. TokenPulse reads the last day of that log and does not call the endpoint that needs a login token.
+>
+> dsh's quota card is the balance of the DeepSeek account its stored API key belongs to. TokenPulse asks DeepSeek for that balance with the key; requests dsh sends through other channels are not part of the card.
 
 ---
 
