@@ -78,6 +78,7 @@
 3. **查曲线**：展开卡片后，[QuotaDetails.tsx](../frontend/src/components/quota/QuotaDetails.tsx) 按代表设备、账号、窗口和 6 小时／24 小时／7 天／30 天调用 `GET /api/quota/samples`。支持剩余／已用、变化点／全部采样，记录每页 20 条。[quotaTrend.ts](../frontend/src/lib/quotaTrend.ts) 保留首点、重置点和相邻差值绝对值至少 0.05 个百分点的变化点；跨重置或采样间隔大于 `max(15 分钟, 所选时长 / 24)` 时断线。
 4. **对照用量页**：区间消耗来自服务端的样本分段计算，不是曲线终点减起点。它可合并多设备样本并借用区间边界附近的样本。任一窗口 `deltaPercent > 0.05` 的账号归入活跃组；其余可展开查看，包括无采样的窗口。同类窗口共用至少 100% 的量程，超出后按 50 个百分点向上取整。计算及缺样规则见[术语表](./terminology.md)。
 5. **控制显示**：额度配置面板的「额度显示」按提供方开关显示，列出全部已注册的提供方并标明是否有可用卡片。关闭后额度页和用量页的消耗区块都不再显示该提供方。这个开关只作用于当前设备的显示：采样、额度库和跨设备共享不受影响，它与同一面板中控制是否采集的开关相互独立。
+6. **omp 记录的额度**：omp 没有自己的套餐，TokenPulse 读取它最近 24 小时记录的账号额度。Kimi Code、Codex 和 Google AI 账号的记录能对应到已知账号，按「同一账号只保留一张卡片、采用较新的可用读数」处理：本机官方额度可用时显示官方读数；官方额度不可用时改用 omp 的记录；只有 omp 记录到的账号（例如 Google AI）直接显示 omp 的记录。已过重置时间的窗口不显示。来源写作「omp 额度记录」，读数超过 2 小时标为缓存。配置面板的「omp 额度」列出每个账号用了哪份读数，并可按账号隐藏卡片。
 
 若要修改额度逻辑，先区分[快照投影](../crates/dm-server/src/quota/project.rs)、[样本查询与归因](../crates/dm-server/src/quota/consumption.rs)、[区间计算](../crates/dm-server/src/quota/estimator.rs)和[前端分组](../frontend/src/lib/quotaPresentation.ts)。仅修改曲线不会改变用量页消耗。
 

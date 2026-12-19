@@ -120,6 +120,10 @@ Windows 下，启用 `includeWsl` 后，服务端从注册表枚举发行版，�
 - 两种用量都用**外层** `id` 和 `timestamp` 以竖线拼接为签名，以识别分叉复制的记录。即使 ID 段为空，签名仍存在，只是 `nativeId` 为空；同时间且缺 ID 的行可能发生冲突。不要改用短 ID 单独去重。
 - `thinking_level_change` 更新当前等级；单次按载体 `thinkingLevel`、`reasoningEffort`、`effort`、外层 `thinkingLevel` 查找，再回退当前等级。载体 `duration` 是毫秒，正且不超过 3,600,000 时四舍五入写入 `latencyMs` 与 `durationMs`，不由此推算首字。
 
+**omp 记录的额度。** omp 没有自己的套餐，但会在 `agent.db` 的 `usage_history` 表中记录所用账号的额度。[`omp_quota::read_usage_history`](../crates/dm-collect/src/omp_quota.rs) 只读这张表：`account_id` 可能就是凭据本身，因此读取时立即算成 16 位摘要，原始值不离开该模块；没有账号或已用比例不是有限值的行被跳过；表结构与本版本识别的不一致时返回错误而不是猜测。窗口类型按标签文字判断，`limit_id` 不作依据，因为 omp 会把同一个 `limit_id` 用于不同窗口。同一账号同一类窗口有多条记录时取最后一条。
+
+[`omp_history`](../crates/dm-server/src/quota/omp_history.rs) 把记录对应到提供方：`kimi-code` 的账号摘要对应 Kimi 凭据指纹，`openai-codex` 对应 ChatGPT 账号，`google-ai-<套餐>` 对应提供方 `google`（没有对应的命令行工具）。其他名称不做对应，相关记录不读取。合并规则见[页面功能](./features.md)，接口字段见 [HTTP API](./api.md)。
+
 **dsh 与 omp 的模型映射**均通过 [`identity::apply`](../crates/dm-collect/src/identity.rs)：保留 `model`，提供方另存在 `modelProvider`；非空且非 `unknown` 的模型用 `model_display` 查显示名，仅当 `model_pricing_key` 命中才替换 `modelResolved`。例如 `qfmodel` 解析为 `qwen3.8-flash`，`gfmodel` 有计价映射但不要求有显示映射。`normalize_reasoning_effort` 将 `extra_high` 等归为 `xhigh`、`med` 归为 `medium`、`off` 归为 `none`，忽略 `auto`、`default`、`orchestrator`、`worker` 等非等级值。
 
 ### 6. ZCode（`zcode`）

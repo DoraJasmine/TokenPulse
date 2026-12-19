@@ -82,6 +82,7 @@
 | 有快照但趋势空白 | 只读模式不启动自动采样。常规采样周期为 60 秒，不保证每分钟都有新观测；自动采样跳过不可用或带 `reason` 的来源。[样本读取](../crates/dm-server/src/quota/samples.rs)失败也可能得到空列表。 | 用 `GET /api/quota/samples` 对照代表设备、`provider`、`accountKey`、`window` 和 `hours`。核对采集时间和数据目录中 `quota.sqlite3` 的访问权限，不用重复刷新补造旧样本。 |
 | 消耗为「无采样」「采样不足」或超过 100% | `no_samples`、`insufficient` 的 `deltaPercent` 为 `null`，不同于有效零值；跨重置可累计超过 100 个百分点。 | 查看 `sampleCount`、`inRangeSampleCount`、`observedStart`、`observedEnd`、`resetCount`、`hasOfflineGap`。额度页曲线按代表设备读取，用量页消耗可合并样本并延伸到边界附近。不要把前端「无消耗」分组当作零值证明。 |
 | 用量选「全部」但额度历史较短 | 额度样本读取窗口为最近 90 天；消耗 `all` 也只回看 90 天。自定义消耗包含结束毫秒，用量则不包含。 | 用一致的设备与有效时间范围比较，留意边界点。消耗接口只有 `to` 而无 `from` 会返回 `400 invalid_range`；`500 consumption_unavailable`、`500 samples_unavailable` 分别定位消耗计算和样本查询。 |
+| omp 的额度读数不更新、不显示，或与官方读数并存 | omp 只在使用时记录额度，TokenPulse 只读取最近 24 小时的记录，已过重置时间的窗口不显示。只有 `kimi-code`、`openai-codex` 和 `google-ai-` 开头的记录会对应到账号，其他名称不读取。 | 查看 `GET /api/quota` 的 `ompAccounts`：`merged` 或 `stored_newer` 表示已有更新的读数，`expired` 表示窗口都已重置。一个账号在本机只有一张卡片，不会出现官方与 omp 两张；经 omp 产生的用量目前不计入该账号的区间消耗归因。 |
 
 定位入口：[后台采样](../crates/dm-server/src/quota/service.rs)、[消耗与采样接口](../crates/dm-server/src/quota/consumption.rs)、[重置与缺口判定](../crates/dm-server/src/quota/estimator.rs)。
 

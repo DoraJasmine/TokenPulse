@@ -102,8 +102,8 @@ tokenpulse stop
 | `hiddenTools` | 默认 `[]`。本机用工具 ID，指定设备用 `<设备 ID>:<工具 ID>`，从最后一个冒号拆分。清除未知工具、去重；控制默认查询过滤，不停采集 |
 | `workspaceAliases` | 默认 `{}`。原工作区键到显示名的映射；键和值去除首尾空白，删除空项，不改写原始工作区键 |
 | `hiddenDevices` | 默认 `[]`，排除空串、`local`、`all`。不属于应用补丁；用 `PATCH /api/remote-node/peer-state` 提交 `device` 和 `visible`。隐藏与 `enabled` 停用连接不同 |
-| `hiddenQuotaCards`、`hiddenHistoricalQuotaCards` | 默认 `[]`，分别控制账号隐藏和历史卡片关闭；额度库按 `<provider>::<canonicalKey>` 同步标记。沿用界面提供的完整标识，不用显示名拼接 |
-| `hiddenQuotaTools` | 默认 `[]`，值为提供方 ID，例如 `openai`、`kimi`、`antigravity`。只控制显示：`GET /api/quota` 和 `GET /api/quota/consumption` 不再返回这些提供方，采样、额度库与跨设备共享不受影响。保存时丢弃未注册的 ID；数组按字段整体替换 |
+| `hiddenQuotaCards`、`hiddenHistoricalQuotaCards` | 默认 `[]`，分别控制账号隐藏和历史卡片关闭；额度库按 `<provider>::<canonicalKey>` 同步标记。沿用界面提供的完整标识，不用显示名拼接。omp 记录到的账号同样按账号标识隐藏 |
+| `hiddenQuotaTools` | 默认 `[]`，值为提供方 ID，例如 `openai`、`kimi`、`antigravity`、`google`。只控制显示：`GET /api/quota` 和 `GET /api/quota/consumption` 不再返回这些提供方，采样、额度库与跨设备共享不受影响。保存时丢弃未注册的 ID；数组按字段整体替换 |
 | `codexQuotaOauth`、`enableAgyCliQuota` | 默认均为 `false`；分别控制 Codex 额度查询的 OAuth 选项和额外的 Antigravity CLI 额度探测 |
 
 **Kimi 额度凭据**与编辑 Kimi `config.toml` 的提供商密钥是两套配置：

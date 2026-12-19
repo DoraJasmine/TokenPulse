@@ -196,9 +196,11 @@ fi
 | `GET /api/quota/consumption` | `device?, range?, day?, start?, end?, from?, to?` → `{from, to, items}`。默认全部可见设备、`today`。窗口无效 `400 invalid_range`，查询失败 `500 consumption_unavailable` |
 | `GET /api/quota/samples` | `device?, window?, hours?, range?, changesOnly?, limit?, offset?` → `{samples, total}`。默认本机。失败可为 `500 samples_unavailable` |
 
-**快照。** 顶层含 `fetchedAt, lastSampledAt, sampleError, devices:[{id,label,source}], deviceScope, providers, historicalProviders, hiddenQuotaCards, hiddenHistoricalQuotaCards, quotaTools`。每项 `ProviderQuota` 含 `provider, tool, label, available, reason, source, planType, creditsBalance, accountKey, fetchedAt, device, deviceLabel, accountState?, windows:[{kind,label,usedPercent,resetsAt}]`。可选的 `resetCredits` 含 `availableCount, observedAt, detailState, nextExpiryAt?, expiringWithin7d?, expires?`。先检查 `available`、`reason` 和观察时间，不能把缺少窗口或余额当作零。
+**快照。** 顶层含 `fetchedAt, lastSampledAt, sampleError, devices:[{id,label,source}], deviceScope, providers, historicalProviders, hiddenQuotaCards, hiddenHistoricalQuotaCards, quotaTools, ompAccounts`。每项 `ProviderQuota` 含 `provider, tool, label, available, reason, source, planType, creditsBalance, accountKey, fetchedAt, device, deviceLabel, accountState?, windows:[{kind,label,usedPercent,resetsAt}]`。可选的 `resetCredits` 含 `availableCount, observedAt, detailState, nextExpiryAt?, expiringWithin7d?, expires?`。先检查 `available`、`reason` 和观察时间，不能把缺少窗口或余额当作零。
 
 `quotaTools:[{provider,tool,label,hidden,status,accounts}]` 列出全部已注册的提供方，包括被隐藏的。`status` 为 `available`、`unavailable` 或 `absent`；`accounts` 是隐藏前的卡片数。设置 `hiddenQuotaTools` 中的提供方不出现在 `providers`、`historicalProviders` 和消耗接口的 `items` 中，但本机仍对它们采样，跨设备摘要也仍然包含它们。
+
+**omp 记录的额度。** omp 没有自己的套餐，每轮采样会读取它最近 24 小时记录的账号额度。`ompAccounts:[{provider,label,accountKey,recordedAt,windows,status}]` 列出这些账号，`windows` 是尚未过重置时间的窗口数，`status` 说明该账号的卡片用了哪份读数：`merged` 表示本机官方额度可用且不早于 omp 的记录，`stored_newer` 表示额度库中已有更新的读数，`in_use` 表示本机官方额度不可用、改用 omp 的记录，`standalone` 表示只有 omp 记录到这个账号，`expired` 表示记录中的窗口都已重置。一个账号在本机只保留一张卡片。来自 omp 的卡片 `source` 为 `omp-history`，`fetchedAt` 是 omp 记录该读数的时刻；已过重置时间的窗口不会返回。`provider` 为 `google` 的卡片没有对应的命令行工具，其 `tool` 同为 `google`。
 
 历史视图只收录本机归档，`accountState` 可为 `switched`、`signed-out`、`cached`；非空且不是 `all` 或 `local` 的 `device` 筛选使该数组为空。移除操作调用 [独立额度库](../crates/dm-store/src/quota_db/mod.rs) 的 `remove_historical_account`，不是删除旧 JSON 文件。`quota.sqlite3` 中找不到目标、账号仍为活动状态或仍关联采集通道时可返回 `removed:false`。处理器另尝试清理历史卡片隐藏设置；该操作不等同于注销账号或删除凭据。
 
