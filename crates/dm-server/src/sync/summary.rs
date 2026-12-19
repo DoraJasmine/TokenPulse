@@ -1730,6 +1730,7 @@ impl QuotaSnapshot {
                     && valid_text(&window.label, 120)
                     && optional_text(window.resets_at.as_deref(), 40)
                     && valid_value(window.used_percent)
+                    && window.amounts.as_ref().is_none_or(valid_amounts)
             })
     }
 }
@@ -1793,11 +1794,12 @@ impl Summary {
                 .reset_credits
                 .filter(crate::quota::ResetCredits::valid_for_sync);
             quota.windows.retain_mut(|window| {
-                let Some(label) = window_label(&window.kind) else {
+                let Some(label) = shared_window_label(&window.kind, &window.label) else {
                     return false;
                 };
-                window.label = label.to_owned();
+                window.label = label;
                 window.resets_at = safe_time(window.resets_at.as_deref());
+                window.amounts = window.amounts.take().filter(valid_amounts);
                 (0.0..=100.0).contains(&window.used_percent)
             });
             quota.windows.truncate(12);
@@ -1844,7 +1846,7 @@ impl Summary {
                 continue;
             };
             if local.source != "auto"
-                || window_label(&local.window).is_none()
+                || !shareable_window_kind(&local.window)
                 || !(0.0..=100.0).contains(&local.used_percent)
             {
                 continue;
@@ -2064,14 +2066,63 @@ fn safe_plan_type(value: Option<&str>) -> Option<String> {
         .then(|| trimmed.to_owned())
 }
 
-fn window_label(kind: &str) -> Option<&'static str> {
-    match kind {
-        "session" => Some("5-hour"),
-        "weekly" => Some("Weekly"),
-        "bucket:3p-5h" | "bucket:3p_5h" => Some("Claude · 5 小时"),
-        "bucket:3p-weekly" | "bucket:3p_weekly" => Some("Claude · 每周"),
-        _ => None,
+/// The label each fixed window kind is shared under.
+const WINDOW_LABELS: &[(&str, &str)] = &[
+    ("session", "5-hour"),
+    ("weekly", "Weekly"),
+    ("monthly", "Monthly"),
+    ("bucket:3p-5h", "Claude · 5 小时"),
+    ("bucket:3p_5h", "Claude · 5 小时"),
+    ("bucket:3p-weekly", "Claude · 每周"),
+    ("bucket:3p_weekly", "Claude · 每周"),
+];
+
+/// Whether a window kind is shared. A one-time balance is known by its kind
+/// alone; what follows the colon only tells concurrent ones apart.
+fn shareable_window_kind(kind: &str) -> bool {
+    if WINDOW_LABELS.iter().any(|(known, _)| *known == kind) {
+        return true;
     }
+    kind.strip_prefix("one_time").is_some_and(|rest| {
+        rest.is_empty()
+            || rest.strip_prefix(':').is_some_and(|tail| {
+                !tail.is_empty()
+                    && tail.len() <= 40
+                    && tail
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+    })
+}
+
+/// The label a window is shared under. Fixed kinds always get the same label,
+/// so a peer cannot push arbitrary text. The name of a one-time balance is part
+/// of the reading, so it is kept in a restricted character set instead.
+fn shared_window_label(kind: &str, label: &str) -> Option<String> {
+    if !shareable_window_kind(kind) {
+        return None;
+    }
+    if kind == "one_time" || kind.starts_with("one_time:") {
+        return Some(safe_plan_type(Some(label)).unwrap_or_else(|| "One-time".to_owned()));
+    }
+    WINDOW_LABELS
+        .iter()
+        .find(|(known, _)| *known == kind)
+        .map(|(_, label)| (*label).to_owned())
+}
+
+fn valid_amounts(amounts: &crate::quota::WindowAmounts) -> bool {
+    let plain_unit = amounts.unit.is_empty()
+        || (amounts.unit.len() <= 16
+            && amounts
+                .unit
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+    valid_value(amounts.used)
+        && valid_value(amounts.total)
+        && amounts.total > 0.0
+        && amounts.used <= amounts.total
+        && plain_unit
 }
 
 #[cfg(test)]
@@ -2195,11 +2246,13 @@ mod tests {
 
     #[test]
     fn sync_preserves_plan_type_and_3p_windows() {
-        assert_eq!(window_label("bucket:3p-5h"), Some("Claude · 5 小时"));
-        assert_eq!(window_label("bucket:3p-weekly"), Some("Claude · 每周"));
         assert_eq!(
-            safe_plan_type(Some(" Google AI Ultra 5x ")).as_deref(),
-            Some("Google AI Ultra 5x")
+            shared_window_label("bucket:3p-5h", "anything"),
+            Some("Claude · 5 小时".to_owned())
+        );
+        assert_eq!(
+            shared_window_label("bucket:3p-weekly", ""),
+            Some("Claude · 每周".to_owned())
         );
         assert_eq!(safe_plan_type(Some("<script>")), None);
 
@@ -2242,6 +2295,80 @@ mod tests {
         assert_eq!(restored[0].plan_type.as_deref(), Some("Google AI Ultra 5x"));
         assert_eq!(restored[0].windows.len(), 2);
         assert_eq!(restored[0].windows[1].kind, "bucket:3p-5h");
+    }
+
+    #[test]
+    fn sync_shares_monthly_and_one_time_windows_with_their_amounts() {
+        assert_eq!(
+            safe_plan_type(Some(" Google AI Ultra 5x ")).as_deref(),
+            Some("Google AI Ultra 5x")
+        );
+        assert_eq!(
+            shared_window_label("monthly", " Monthly "),
+            Some("Monthly".to_owned())
+        );
+        assert_eq!(
+            shared_window_label("one_time", "GLM-5.4"),
+            Some("GLM-5.4".to_owned())
+        );
+        // Concurrent one-time balances are told apart by a restricted suffix.
+        assert_eq!(
+            shared_window_label("one_time:glm-5-4", "GLM-5.4"),
+            Some("GLM-5.4".to_owned())
+        );
+        assert!(shareable_window_kind("one_time:glm-5-4"));
+        // A name the response left out, and a name that is not plain text.
+        assert_eq!(
+            shared_window_label("one_time", ""),
+            Some("One-time".to_owned())
+        );
+        assert_eq!(
+            shared_window_label("one_time", "<script>"),
+            Some("One-time".to_owned())
+        );
+        for kind in ["", "one_time:", "one_time:GLM", "one_time:a:b", "tokens"] {
+            assert!(!shareable_window_kind(kind), "{kind}");
+        }
+        assert_eq!(shared_window_label("tokens", "x"), None);
+
+        let amounts = crate::quota::WindowAmounts {
+            used: 1.0,
+            total: 10.0,
+            unit: "token".to_owned(),
+        };
+        let valid = |amounts| QuotaSnapshot {
+            source: None,
+            available: true,
+            fetched_at: Some("2026-12-19T10:00:00Z".into()),
+            account_key: Some("zhipu:default".into()),
+            plan_type: Some("ZCODE WEEKEND BUILD".into()),
+            credits_balance: None,
+            reset_credits: None,
+            windows: vec![QuotaWindow {
+                kind: "one_time".into(),
+                label: "GLM-5.4".into(),
+                used_percent: 10.0,
+                resets_at: None,
+                amounts,
+            }],
+        };
+        assert!(valid(Some(amounts.clone())).valid());
+        assert!(
+            !valid(Some(crate::quota::WindowAmounts {
+                used: 11.0,
+                total: 10.0,
+                unit: String::new()
+            }))
+            .valid()
+        );
+        assert!(
+            !valid(Some(crate::quota::WindowAmounts {
+                used: 1.0,
+                total: 10.0,
+                unit: "<script>".into()
+            }))
+            .valid()
+        );
     }
 
     #[test]
