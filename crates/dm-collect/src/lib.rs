@@ -27,6 +27,7 @@ mod dsh;
 mod identity;
 mod kimi;
 mod omp;
+pub mod omp_quota;
 mod source;
 mod sqlite;
 mod transcript;
