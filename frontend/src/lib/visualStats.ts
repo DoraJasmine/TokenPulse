@@ -482,6 +482,7 @@ const SEVEN_DAYS_MS = 7 * 86_400_000;
 function resolveWindowTitle(kind: string, label?: string): string {
   if (label === "5-hour" || (!label && kind === "session")) return "5 小时";
   if (label === "Weekly" || (!label && kind === "weekly")) return "每周";
+  if (label === "Monthly" || (!label && kind === "monthly")) return "每月";
   return label || kind;
 }
 
