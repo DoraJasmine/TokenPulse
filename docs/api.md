@@ -196,7 +196,9 @@ fi
 | `GET /api/quota/consumption` | `device?, range?, day?, start?, end?, from?, to?` → `{from, to, items}`。默认全部可见设备、`today`。窗口无效 `400 invalid_range`，查询失败 `500 consumption_unavailable` |
 | `GET /api/quota/samples` | `device?, window?, hours?, range?, changesOnly?, limit?, offset?` → `{samples, total}`。默认本机。失败可为 `500 samples_unavailable` |
 
-**快照。** 顶层含 `fetchedAt, lastSampledAt, sampleError, devices:[{id,label,source}], deviceScope, providers, historicalProviders, hiddenQuotaCards, hiddenHistoricalQuotaCards`。每项 `ProviderQuota` 含 `provider, tool, label, available, reason, source, planType, creditsBalance, accountKey, fetchedAt, device, deviceLabel, accountState?, windows:[{kind,label,usedPercent,resetsAt}]`。可选的 `resetCredits` 含 `availableCount, observedAt, detailState, nextExpiryAt?, expiringWithin7d?, expires?`。先检查 `available`、`reason` 和观察时间，不能把缺少窗口或余额当作零。
+**快照。** 顶层含 `fetchedAt, lastSampledAt, sampleError, devices:[{id,label,source}], deviceScope, providers, historicalProviders, hiddenQuotaCards, hiddenHistoricalQuotaCards, quotaTools`。每项 `ProviderQuota` 含 `provider, tool, label, available, reason, source, planType, creditsBalance, accountKey, fetchedAt, device, deviceLabel, accountState?, windows:[{kind,label,usedPercent,resetsAt}]`。可选的 `resetCredits` 含 `availableCount, observedAt, detailState, nextExpiryAt?, expiringWithin7d?, expires?`。先检查 `available`、`reason` 和观察时间，不能把缺少窗口或余额当作零。
+
+`quotaTools:[{provider,tool,label,hidden,status,accounts}]` 列出全部已注册的提供方，包括被隐藏的。`status` 为 `available`、`unavailable` 或 `absent`；`accounts` 是隐藏前的卡片数。设置 `hiddenQuotaTools` 中的提供方不出现在 `providers`、`historicalProviders` 和消耗接口的 `items` 中，但本机仍对它们采样，跨设备摘要也仍然包含它们。
 
 历史视图只收录本机归档，`accountState` 可为 `switched`、`signed-out`、`cached`；非空且不是 `all` 或 `local` 的 `device` 筛选使该数组为空。移除操作调用 [独立额度库](../crates/dm-store/src/quota_db/mod.rs) 的 `remove_historical_account`，不是删除旧 JSON 文件。`quota.sqlite3` 中找不到目标、账号仍为活动状态或仍关联采集通道时可返回 `removed:false`。处理器另尝试清理历史卡片隐藏设置；该操作不等同于注销账号或删除凭据。
 
@@ -294,7 +296,7 @@ fi
 | 方法与路径 | 请求与响应 |
 | --- | --- |
 | `GET /api/settings` | `{dataDir, pricingFile, readOnly, includeWsl, wslDistros, skipSyncedDistros, scanIntervalSec, fxRate, customPrices, modelAliases, hiddenTools, workspaceAliases, app, catalog, sources}`；`sources[]` 含 `id, label, overrideEnv, roots, installed` |
-| `PUT /api/settings/app` | 局部补丁，可传 `currency, scanIntervalSec, includeWsl, wslDistros, skipSyncedDistros, hiddenTools, hiddenQuotaCards, hiddenHistoricalQuotaCards, workspaceAliases` 和上述额度配置补丁字段。返回 `{ok, reloaded, app, sources}`。设备显隐用 `PATCH /api/remote-node/peer-state` |
+| `PUT /api/settings/app` | 局部补丁，可传 `currency, scanIntervalSec, includeWsl, wslDistros, skipSyncedDistros, hiddenTools, hiddenQuotaCards, hiddenHistoricalQuotaCards, hiddenQuotaTools, workspaceAliases` 和上述额度配置补丁字段。返回 `{ok, reloaded, app, sources}`。设备显隐用 `PATCH /api/remote-node/peer-state` |
 | `GET /api/wsl/distros` | `{supported, includeWsl, skipSyncedDistros, selectedDistros, distros}`，结合可达性和对端覆盖关系检查重复采集 |
 | `PUT /api/settings/wsl` | `{includeWsl, wslDistros?, skipSyncedDistros?}` → 同应用设置补丁。WSL 开关、发行版选择、跳过已同步来源或扫描间隔改变时 `reloaded` 为真，不表示重扫完毕 |
 | `PUT /api/settings/ui` | `{hiddenTools?, workspaceAliases?}` → `{ok, hiddenTools, workspaceAliases}`。按完整 UI 设置保存，省略集合会使用空默认值，不是局部补丁 |

@@ -37,6 +37,11 @@ pub(crate) fn provider_def(id: &str) -> Option<&'static QuotaProviderDef> {
     PROVIDERS.iter().find(|def| def.id == id)
 }
 
+/// Every registered provider, in registry order.
+pub(crate) fn all_providers() -> &'static [QuotaProviderDef] {
+    PROVIDERS
+}
+
 /// The provider whose plan is spent by `tool_id`, when exactly one is registered.
 pub(crate) fn provider_for_tool(tool_id: &str) -> Option<&'static QuotaProviderDef> {
     PROVIDERS

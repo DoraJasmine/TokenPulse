@@ -17,6 +17,7 @@ mod service;
 mod store;
 #[cfg(test)]
 mod tests;
+mod visibility;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -62,6 +63,7 @@ pub(crate) use consumption::query_local_samples;
 pub use consumption::{SamplesQuery, quota_consumption_get, quota_samples_get};
 pub use project::{quota_get, quota_historical_remove_post, quota_refresh_post};
 pub(crate) use samples::{providers_for_sync, samples_for_sync};
+pub use visibility::QuotaVisibility;
 
 #[cfg(test)]
 use chrono::Local;

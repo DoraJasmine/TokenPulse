@@ -1,4 +1,6 @@
+use super::QuotaVisibility;
 use super::identity::AccountIdentity;
+use super::visibility::apply_tool_visibility;
 use super::{
     AppSettings, AppState, Arc, BTreeMap, BTreeSet, Deserialize, IntoResponse, Json,
     PEER_QUOTAS_CACHE_FILE, Path, PathBuf, ProviderQuota, Query, Response, Serialize, State,
@@ -334,7 +336,7 @@ async fn build_quota_response(
                     .is_none_or(|key| p.account_key == key)
         });
 
-        let historical_providers = collect_historical_providers(
+        let mut historical_providers = collect_historical_providers(
             cached_accounts.unwrap_or_else(|| store::providers(&data_dir)),
             &providers,
             device_filter.as_deref(),
@@ -346,6 +348,13 @@ async fn build_quota_response(
             .filter_map(|p| p.fetched_at.as_deref())
             .max()
             .map(str::to_owned);
+        // The display switch is applied here and nowhere else: sampling, storage
+        // and peer sharing still see every provider.
+        let quota_tools = apply_tool_visibility(
+            &mut providers,
+            &mut historical_providers,
+            &QuotaVisibility::load(&data_dir),
+        );
         let mut devices = Vec::with_capacity(device_map.len());
         if let Some((label, source)) = device_map.remove("local") {
             devices.push(json!({ "id": "local", "label": label, "source": source }));
@@ -365,6 +374,7 @@ async fn build_quota_response(
             "historicalProviders": historical_providers,
             "hiddenQuotaCards": hidden_quota_cards,
             "hiddenHistoricalQuotaCards": hidden_historical_quota_cards,
+            "quotaTools": quota_tools,
         })
     })
     .await

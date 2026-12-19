@@ -669,3 +669,41 @@ fn historical_provider_archive_retains_switched_accounts_and_removes_safely() {
         collect_historical_providers(store::providers(dir), &[ultra], None, None, None);
     assert!(after_remove.is_empty());
 }
+
+#[test]
+fn hiding_a_tool_changes_the_read_endpoints_only() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let mut quota = unavailable_kimi("kimi:alpha".into(), "Kimi".into(), "api-key", "unused");
+    quota.available = true;
+    quota.reason = None;
+    quota.fetched_at = Some(Utc::now().to_rfc3339());
+    quota.windows.push(QuotaWindow {
+        kind: "weekly".into(),
+        label: "Weekly".into(),
+        used_percent: 20.0,
+        resets_at: None,
+    });
+    AppSettings::update_in_dir(data.path(), |app| {
+        app.hidden_quota_tools = vec!["kimi".into()];
+        Ok(())
+    })?;
+
+    // Sampling and storage do not consult the display switch.
+    record_auto_samples(data.path(), std::slice::from_ref(&quota))?;
+    assert_eq!(load_samples(data.path()).len(), 1);
+    // Neither does the export that peers read.
+    assert_eq!(providers_for_sync(data.path()).len(), 1);
+
+    let mut providers = vec![quota];
+    let mut historical = Vec::new();
+    let states = super::visibility::apply_tool_visibility(
+        &mut providers,
+        &mut historical,
+        &QuotaVisibility::load(data.path()),
+    );
+    assert!(providers.is_empty());
+    let kimi = &states[1];
+    assert!(kimi.hidden);
+    assert_eq!(kimi.accounts, 1);
+    Ok(())
+}

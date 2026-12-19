@@ -261,6 +261,9 @@ pub struct AppSettings {
     pub hidden_tools: Vec<String>,
     pub hidden_quota_cards: Vec<String>,
     pub hidden_historical_quota_cards: Vec<String>,
+    /// Providers whose quota cards are not displayed. Sampling, storage and
+    /// peer sharing keep running for them.
+    pub hidden_quota_tools: Vec<String>,
     pub workspace_aliases: BTreeMap<String, String>,
     pub kimi_api_key: String,
     pub kimi_quota_accounts: BTreeMap<String, KimiQuotaAccount>,
@@ -305,6 +308,7 @@ impl Default for AppSettings {
             hidden_tools: Vec::new(),
             hidden_quota_cards: Vec::new(),
             hidden_historical_quota_cards: Vec::new(),
+            hidden_quota_tools: Vec::new(),
             workspace_aliases: BTreeMap::new(),
             kimi_api_key: String::new(),
             kimi_quota_accounts: BTreeMap::new(),
@@ -345,6 +349,7 @@ pub struct AppSettingsPatch {
     pub hidden_tools: Option<Vec<String>>,
     pub hidden_quota_cards: Option<Vec<String>>,
     pub hidden_historical_quota_cards: Option<Vec<String>>,
+    pub hidden_quota_tools: Option<Vec<String>>,
     pub workspace_aliases: Option<BTreeMap<String, String>>,
     pub kimi_api_key: Option<String>,
     pub clear_kimi_api_key: Option<bool>,
@@ -456,6 +461,9 @@ impl AppSettings {
         if let Some(cards) = patch.hidden_historical_quota_cards {
             self.hidden_historical_quota_cards = cards;
         }
+        if let Some(tools) = patch.hidden_quota_tools {
+            self.hidden_quota_tools = tools;
+        }
         if let Some(aliases) = patch.workspace_aliases {
             self.workspace_aliases = aliases;
         }
@@ -505,6 +513,7 @@ impl AppSettings {
         let hidden_quota_cards = sanitize_string_list(&self.hidden_quota_cards);
         let hidden_historical_quota_cards =
             sanitize_string_list(&self.hidden_historical_quota_cards);
+        let hidden_quota_tools = sanitize_hidden_quota_tools(&self.hidden_quota_tools);
 
         let workspace_aliases = self
             .workspace_aliases
@@ -551,6 +560,7 @@ impl AppSettings {
             hidden_tools,
             hidden_quota_cards,
             hidden_historical_quota_cards,
+            hidden_quota_tools,
             workspace_aliases,
             kimi_api_key: self.kimi_api_key.trim().to_owned(),
             kimi_quota_accounts: self
@@ -599,6 +609,7 @@ impl AppSettings {
             "hiddenTools": self.hidden_tools,
             "hiddenQuotaCards": self.hidden_quota_cards,
             "hiddenHistoricalQuotaCards": self.hidden_historical_quota_cards,
+            "hiddenQuotaTools": self.hidden_quota_tools,
             "workspaceAliases": self.workspace_aliases,
             "hasKimiApiKey": !self.kimi_api_key.is_empty(),
             "kimiQuotaAccounts": self.kimi_quota_accounts.iter().map(|(key, account)| json!({
@@ -659,6 +670,20 @@ pub(super) fn valid_webdav_url(raw: &str) -> Option<&str> {
         && url.query().is_none()
         && url.fragment().is_none())
     .then_some(raw)
+}
+
+/// Keep only registered provider ids, so a stale or hand-edited list cannot name
+/// a provider this build does not know.
+#[must_use]
+pub fn sanitize_hidden_quota_tools(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = raw
+        .iter()
+        .map(|id| id.trim().to_owned())
+        .filter(|id| crate::quota::registry::provider_def(id).is_some())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Sanitize `hiddenTools`, accepting both bare `<tool>` and device-scoped `<device>:<tool>`.
@@ -758,6 +783,27 @@ mod tests {
         });
         assert_eq!(settings.kimi_api_key, "");
         assert_eq!(settings.redacted_json(false)["hasKimiApiKey"], false);
+    }
+
+    #[test]
+    fn hidden_quota_tools_keep_registered_providers_only_and_never_stop_collection() {
+        let mut settings = AppSettings::default();
+        settings.apply_patch(AppSettingsPatch {
+            hidden_quota_tools: Some(vec![
+                " kimi ".into(),
+                "openai".into(),
+                "openai".into(),
+                "unknown-vendor".into(),
+                "codex".into(),
+            ]),
+            ..AppSettingsPatch::default()
+        });
+        // Tool ids are not provider ids; the list is keyed by provider.
+        assert_eq!(settings.hidden_quota_tools, ["kimi", "openai"]);
+        assert_eq!(
+            settings.redacted_json(false)["hiddenQuotaTools"],
+            json!(["kimi", "openai"])
+        );
     }
 
     #[test]

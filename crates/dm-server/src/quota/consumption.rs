@@ -23,7 +23,7 @@ use super::index::{ResolvedSampleIndex, SampleBucket};
 #[cfg(test)]
 use super::sample_time;
 use super::{
-    ProviderQuota, QuotaService, RETENTION_MS, load_samples, quota_path_matches,
+    ProviderQuota, QuotaService, QuotaVisibility, RETENTION_MS, load_samples, quota_path_matches,
     spawn_background_peer_quota_refresh, store,
 };
 use crate::app_settings::AppSettings;
@@ -641,6 +641,9 @@ pub async fn quota_consumption_get(
         if selected("local") {
             restore_plans(&mut items, &disk);
         }
+        // Same display switch as `/api/quota`; it hides rows and touches no data.
+        let tool_visibility = QuotaVisibility::from_settings(&app);
+        items.retain(|item| !tool_visibility.is_hidden(&item.provider));
         Ok::<_, anyhow::Error>(json!({
             "from": from_ms,
             "to": to_ms,
