@@ -117,9 +117,9 @@ K3 系列的两档写入价只有记录提供 `inputCacheCreationShort` / `input
 | --- | ---: | ---: | ---: | --- |
 | `gemini-4-carbon` | 0.10 | 2.00 | 10.00 | — |
 | `gemini-4-argon` | 0.10 | 2.00 | 10.00 | — |
-| `gemini-4-neon` | 0.15 | 3.00 | 15.00 | — |
-| `gemini-4-hydrogen` | 0.075 | 1.50 | 7.50 | — |
-| `gemini-4-helium` | 0.075 | 1.50 | 7.50 | — |
+| `gemini-4-neon`（含 `gemini-neon`） | 0.15 | 3.00 | 15.00 | — |
+| `gemini-4-hydrogen`（含 `gemini-hydrogen`） | 0.075 | 1.50 | 7.50 | — |
+| `gemini-4-helium`（含 `gemini-helium`） | 0.075 | 1.50 | 7.50 | — |
 | `gemini-3.1-pro` | 0.20 | 2.00 | 12.00 | >200K：输入 ×2、输出 ×1.5 |
 | `gemini-3.8-flash` | 0.075 | 0.75 | 3.75 | — |
 | `gemini-3.7-flash` | 0.075 | 0.75 | 3.75 | — |

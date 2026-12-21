@@ -727,4 +727,25 @@ mod tests {
             assert!((quote.cost_cny - 0.2325).abs() < 1e-9, "{alias}");
         }
     }
+
+    #[test]
+    fn gemini_4_hydrogen_and_neon_match_shorthand_aliases_without_4() {
+        let settings = PriceSettings {
+            fx_rate: 1.0,
+            ..PriceSettings::default()
+        };
+        let mut pricer = super::Pricer::new(&settings);
+        for (alias, expected_id, expected_cost) in [
+            ("gemini-hydrogen", "gemini-4-hydrogen", 0.2325),
+            ("gemini-4-hydrogen", "gemini-4-hydrogen", 0.2325),
+            ("gemini-neon", "gemini-4-neon", 0.465),
+            ("gemini-4-neon", "gemini-4-neon", 0.465),
+        ] {
+            let quote = pricer.quote(&request(alias));
+            assert_eq!(quote.price_id, expected_id, "{alias}");
+            assert!(!quote.cost_estimated, "{alias}");
+            assert_eq!(quote.unpriced_requests, 0, "{alias}");
+            assert!((quote.cost_cny - expected_cost).abs() < 1e-9, "{alias}");
+        }
+    }
 }
