@@ -200,6 +200,6 @@ node --experimental-strip-types --test "frontend/src/**/*.test.ts"
 | 查询返回 `400 invalid_view`、`invalid_bounds` 或 `conflicting_pagination` | `view` 是否为 `full` 或 `daily`，起止顺序是否正确，`after` 与 `offset` 是否同时存在 | 去掉冲突参数；使用响应的 `nextCursor`，变更筛选或出现 `invalid_cursor` 时从第一页重新查 |
 | 总量与小时趋势、明细不一致 | 完整查询的 `coverage`、`peerHourlyLimited`、时间范围和设备选择 | 先限定本机并统一范围，再逐台加入对端；仅有日汇总的对端不能补出逐笔记录。参见[同步说明](./sync.md) |
 | 页面内跳转正常，刷新深链接却返回 404 | 服务端页面路由和前端解析器是否都注册了路径 | 补齐 `routes.rs` 的入口及 URL 往返测试，重新构建并直接访问该地址 |
-| Windows 更新后没有重新显示窗口 | `GET /api/update/status`，以及数据目录下的 `updates/last-update.log`、`apply-update-<PID>.ps1` | 区分下载校验、安装、重启和窗口激活阶段；核对更新脚本与 NSIS 的重启责任，不要绕过校验重装 |
+| Windows 更新后没有重新显示窗口 | `GET /api/update/status`，以及数据目录下的 `updates/last-update.log` | 区分下载校验、NSIS 静默覆盖与 `.onInstSuccess` 重启阶段；不要绕过校验重装 |
 
 提交排障信息时只提供必要的状态码、脱敏字段、平台和复现步骤。不要粘贴完整设置、凭据、用户主目录或会话正文。

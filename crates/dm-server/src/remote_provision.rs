@@ -720,9 +720,7 @@ fn wrap_posix_sh(script: &str) -> String {
 fn wrap_windows_powershell(script: &str) -> String {
     let utf16le: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let encoded = base64::engine::general_purpose::STANDARD.encode(&utf16le);
-    format!(
-        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}"
-    )
+    format!("powershell -NoProfile -NonInteractive -EncodedCommand {encoded}")
 }
 
 /// Strip ANSI CSI/OSC escape sequences so raw terminal color codes never leak into UI error banners.
@@ -2374,9 +2372,9 @@ if (-not $launched) {
   } catch {}
 }
 
-# 3. Last resort fallback.
+# 3. Last resort fallback (tokenpulse-cli self-detaches with CREATE_NO_WINDOW).
 if (-not $launched) {
-  Start-Process -FilePath $cli -ArgumentList @('web', '-p', "$webPort", '-d', '--no-open') -WindowStyle Hidden
+  Start-Process -FilePath $cli -ArgumentList @('web', '-p', "$webPort", '-d', '--no-open')
   $launched = 'start-process'
 }
 

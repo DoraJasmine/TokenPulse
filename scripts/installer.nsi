@@ -7,6 +7,9 @@ Unicode true
 !ifndef APP_VERSION
   !error "APP_VERSION must be passed via /DAPP_VERSION=<version> (use scripts/build-setup-windows.ps1)"
 !endif
+!ifndef APP_VI_VERSION
+  !define APP_VI_VERSION "${APP_VERSION}.0"
+!endif
 !ifndef STAGE_DIR
   !define STAGE_DIR "..\target\installer-stage"
 !endif
@@ -26,9 +29,16 @@ Unicode true
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUT_FILE}"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
-SetCompressorDictSize 64
+SetCompressor zlib
 BrandingText "TokenPulse · Local AI Usage & Quota Workbench"
+
+VIProductVersion "${APP_VI_VERSION}"
+VIAddVersionKey /LANG=2052 "ProductName" "${APP_NAME}"
+VIAddVersionKey /LANG=2052 "FileDescription" "TokenPulse Windows 安装程序"
+VIAddVersionKey /LANG=2052 "CompanyName" "${APP_PUBLISHER}"
+VIAddVersionKey /LANG=2052 "FileVersion" "${APP_VERSION}"
+VIAddVersionKey /LANG=2052 "ProductVersion" "${APP_VERSION}"
+VIAddVersionKey /LANG=2052 "LegalCopyright" "Copyright (c) ${APP_PUBLISHER}"
 
 ; Default install dir: D:\TokenPulse if D:\ exists, otherwise %LOCALAPPDATA%\TokenPulse
 InstallDir "$LOCALAPPDATA\TokenPulse"
@@ -72,76 +82,15 @@ FunctionEnd
 
 !macro StopRunningTokenPulse ID
   DetailPrint "正在检查并停止运行中的 TokenPulse 进程..."
-  InitPluginsDir
-  ; Write a clean helper script into $PLUGINSDIR (auto-removed on exit) to avoid NSIS/PowerShell quoting issues.
-  FileOpen $9 "$PLUGINSDIR\stop-tokenpulse.ps1" w
-  FileWrite $9 'param([string]$$instDir)$\r$\n'
-  FileWrite $9 '$$instDir = [System.IO.Path]::GetFullPath($$instDir.Trim()).TrimEnd("\")$\r$\n'
-  FileWrite $9 '$$binDir = Join-Path $$instDir "bin"$\r$\n'
-  FileWrite $9 '$$targets = @($\r$\n'
-  FileWrite $9 '  (Join-Path $$binDir "TokenPulse.exe"),$\r$\n'
-  FileWrite $9 '  (Join-Path $$binDir "tokenpulse-cli.exe"),$\r$\n'
-  FileWrite $9 '  (Join-Path $$binDir "TokenPulse.exe.old"),$\r$\n'
-  FileWrite $9 '  (Join-Path $$binDir "tokenpulse-cli.exe.old")$\r$\n'
-  FileWrite $9 ') | ForEach-Object { $$_.ToLowerInvariant() }$\r$\n'
-  FileWrite $9 'function Get-TpPids {$\r$\n'
-  FileWrite $9 '  $$found = New-Object System.Collections.Generic.List[int]$\r$\n'
-  FileWrite $9 '  try {$\r$\n'
-  FileWrite $9 '    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {$\r$\n'
-  FileWrite $9 '      $$_.ExecutablePath -and ($$targets -contains $$_.ExecutablePath.ToLowerInvariant())$\r$\n'
-  FileWrite $9 '    } | ForEach-Object { $$found.Add([int]$$_.ProcessId) }$\r$\n'
-  FileWrite $9 '  } catch {}$\r$\n'
-  FileWrite $9 '  if ($$found.Count -eq 0) {$\r$\n'
-  FileWrite $9 '    Get-Process -Name "TokenPulse","tokenpulse-cli" -ErrorAction SilentlyContinue | ForEach-Object {$\r$\n'
-  FileWrite $9 '      try {$\r$\n'
-  FileWrite $9 '        if ($$_.Path -and ($$targets -contains $$_.Path.ToLowerInvariant())) { $$found.Add([int]$$_.Id) }$\r$\n'
-  FileWrite $9 '      } catch {}$\r$\n'
-  FileWrite $9 '    }$\r$\n'
-  FileWrite $9 '  }$\r$\n'
-  FileWrite $9 '  return @($$found | Select-Object -Unique)$\r$\n'
-  FileWrite $9 '}$\r$\n'
-  FileWrite $9 'function Stop-TpProcesses {$\r$\n'
-  FileWrite $9 '  $$tpPids = @(Get-TpPids)$\r$\n'
-  FileWrite $9 '  if ($$tpPids.Count -gt 0) {$\r$\n'
-  FileWrite $9 '    try {$\r$\n'
-  FileWrite $9 '      Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $$_.Name -eq "ssh.exe" -and $$tpPids -contains [int]$$_.ParentProcessId } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }$\r$\n'
-  FileWrite $9 '    } catch {}$\r$\n'
-  FileWrite $9 '    foreach ($$procId in $$tpPids) {$\r$\n'
-  FileWrite $9 '      try { $$p = Get-Process -Id $$procId -ErrorAction SilentlyContinue; if ($$p) { $$p.CloseMainWindow() | Out-Null } } catch {}$\r$\n'
-  FileWrite $9 '    }$\r$\n'
-  FileWrite $9 '    Start-Sleep -Milliseconds 350$\r$\n'
-  FileWrite $9 '    foreach ($$procId in $$tpPids) {$\r$\n'
-  FileWrite $9 '      Stop-Process -Id $$procId -Force -ErrorAction SilentlyContinue$\r$\n'
-  FileWrite $9 '    }$\r$\n'
-  FileWrite $9 '  }$\r$\n'
-  FileWrite $9 '}$\r$\n'
-  FileWrite $9 'Stop-TpProcesses$\r$\n'
-  FileWrite $9 'for ($$i = 0; $$i -lt 40; $$i++) {$\r$\n'
-  FileWrite $9 '  $$running = @(Get-TpPids)$\r$\n'
-  FileWrite $9 '  if ($$running.Count -gt 0) { Stop-TpProcesses; Start-Sleep -Milliseconds 200; continue }$\r$\n'
-  FileWrite $9 '  $$locked = $$false$\r$\n'
-  FileWrite $9 '  foreach ($$t in @((Join-Path $$binDir "TokenPulse.exe"), (Join-Path $$binDir "tokenpulse-cli.exe"))) {$\r$\n'
-  FileWrite $9 '    if (Test-Path -LiteralPath $$t) {$\r$\n'
-  FileWrite $9 '      try { $$fs = [System.IO.File]::Open($$t, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None); $$fs.Close() } catch { $$locked = $$true; break }$\r$\n'
-  FileWrite $9 '    }$\r$\n'
-  FileWrite $9 '  }$\r$\n'
-  FileWrite $9 '  if (-not $$locked) { break }$\r$\n'
-  FileWrite $9 '  Start-Sleep -Milliseconds 200$\r$\n'
-  FileWrite $9 '}$\r$\n'
-  FileClose $9
-
-  ; Prefer native 64-bit PowerShell under WoW64 so 64-bit process paths are always readable;
-  ; Stop-TpProcesses also uses Win32_Process which works in both 32-bit and 64-bit PowerShell.
-  IfFileExists "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" 0 tp_ps_sysdir_${ID}
-    StrCpy $7 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
-    Goto tp_ps_run_${ID}
-  tp_ps_sysdir_${ID}:
-    StrCpy $7 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
-  tp_ps_run_${ID}:
-  ; Strip any trailing backslash via a safe non-trailing arg format (append \.) so `"$INSTDIR"` never escapes the closing quote.
-  nsExec::ExecToStack '"$7" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-tokenpulse.ps1" -instDir "$INSTDIR\."'
+  ; Terminate running TokenPulse desktop & CLI processes (and child ssh.exe tunnels via /T)
+  ; without dropping PowerShell scripts or invoking ExecutionPolicy Bypass.
+  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /T /IM TokenPulse.exe'
   Pop $0
   Pop $1
+  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /T /IM tokenpulse-cli.exe'
+  Pop $0
+  Pop $1
+  Sleep 450
 
   ; Clean up any leftover .old files from a previous rename-on-lock upgrade
   Delete "$INSTDIR\bin\TokenPulse.exe.old"
@@ -177,11 +126,17 @@ FunctionEnd
 !macroend
 
 Function .onInstSuccess
-  ; In silent (/S) mode, skip relaunch when driven by TokenPulse's in-app updater script
-  ; (which handles interactive shell relaunch after NSIS exits) to avoid SW_HIDE inheritance races.
+  ; In silent (/S) mode, relaunch the updated app unless explicitly suppressed.
   IfSilent 0 done
   ReadEnvStr $0 "TOKENPULSE_UPDATER_RELAUNCH"
   StrCmp $0 "1" done
+  ReadEnvStr $1 "TOKENPULSE_UPDATER_MODE"
+  StrCmp $1 "cli" relaunch_cli relaunch_gui
+relaunch_cli:
+  IfFileExists "$INSTDIR\bin\tokenpulse-cli.exe" 0 done
+  nsExec::Exec '"$INSTDIR\bin\tokenpulse-cli.exe" web -d --no-open'
+  Goto done
+relaunch_gui:
   IfFileExists "$INSTDIR\bin\TokenPulse.exe" 0 done
   ExecShell "open" "$INSTDIR\bin\TokenPulse.exe"
 done:
@@ -226,7 +181,7 @@ Section /o "创建桌面快捷方式" SecDesktop
 SectionEnd
 
 Section "将 tokenpulse CLI 加入用户 PATH" SecPath
-  nsExec::ExecToStack 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$bin = \"$INSTDIR\bin\"; $$cur = [Environment]::GetEnvironmentVariable(\"Path\",\"User\"); $$parts = @(); if ($$cur) { $$parts = $$cur.Split(\";\") | Where-Object { $$_ -and $$_.Trim() -ne \"\" -and $$_.TrimEnd(\"\\\") -ne $$bin.TrimEnd(\"\\\") } }; $$parts += $$bin; [Environment]::SetEnvironmentVariable(\"Path\", ($$parts -join \";\"), \"User\")"'
+  nsExec::ExecToStack '"$INSTDIR\bin\tokenpulse-cli.exe" install-path add "$INSTDIR\bin"'
   Pop $0
   Pop $1
 SectionEnd
@@ -254,10 +209,12 @@ Section "Uninstall"
   ; Remove autostart entry if present
   DeleteRegValue HKCU "${RUN_KEY}" "TokenPulse"
 
-  ; Remove bin from User PATH
-  nsExec::ExecToStack 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$bin = \"$INSTDIR\bin\".TrimEnd(\"\\\"); $$cur = [Environment]::GetEnvironmentVariable(\"Path\",\"User\"); if ($$cur) { $$parts = $$cur.Split(\";\") | Where-Object { $$_ -and $$_.Trim() -ne \"\" -and $$_.TrimEnd(\"\\\") -ne $$bin }; [Environment]::SetEnvironmentVariable(\"Path\", ($$parts -join \";\"), \"User\") }"'
-  Pop $0
-  Pop $1
+  ; Remove bin from User PATH via tokenpulse-cli before removing it (avoids PowerShell & 1024-char truncation)
+  IfFileExists "$INSTDIR\bin\tokenpulse-cli.exe" 0 skip_uninst_path
+    nsExec::ExecToStack '"$INSTDIR\bin\tokenpulse-cli.exe" install-path remove "$INSTDIR\bin"'
+    Pop $0
+    Pop $1
+  skip_uninst_path:
 
   ; Remove installed files (preserves user data in %USERPROFILE%\.tokenpulse)
   Delete "$INSTDIR\bin\TokenPulse.exe"

@@ -64,6 +64,14 @@ enum Command {
         #[command(subcommand)]
         query: UsageCommand,
     },
+    /// Internal installer helper for updating the current user PATH without PowerShell
+    #[command(name = "install-path", hide = true)]
+    InstallPath {
+        /// Action: add or remove
+        action: String,
+        /// Directory to add or remove from user PATH
+        dir: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -269,7 +277,140 @@ async fn run(cmd: Command) -> Result<()> {
             Ok(())
         }
         Command::Usage { query } => usage(query),
+        Command::InstallPath { action, dir } => update_user_path(&action, &dir),
     }
+}
+
+#[cfg(windows)]
+fn update_user_path(action: &str, dir: &std::path::Path) -> Result<()> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use winreg::RegValue;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, RegType};
+
+    let target = dir.to_string_lossy().trim_end_matches('\\').to_owned();
+    if target.is_empty() {
+        anyhow::bail!("empty directory path");
+    }
+
+    let hkcu = winreg::RegKey::predef(HKEY_CURRENT_USER);
+    let env_key = hkcu
+        .open_subkey_with_flags("Environment", KEY_READ | KEY_WRITE)
+        .context("opening HKCU\\Environment")?;
+
+    let (mut parts, reg_type) = match env_key.get_raw_value("Path") {
+        Ok(raw) => {
+            let text = raw_utf16_to_string(&raw.bytes);
+            let list: Vec<String> = text
+                .split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            (list, raw.vtype)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            (Vec::new(), RegType::REG_EXPAND_SZ)
+        }
+        Err(err) => return Err(err).context("reading user Path"),
+    };
+
+    let target_lower = target.to_ascii_lowercase();
+    let changed = match action {
+        "add" => {
+            let exists = parts
+                .iter()
+                .any(|p| p.trim_end_matches('\\').to_ascii_lowercase() == target_lower);
+            if exists {
+                false
+            } else {
+                parts.push(target);
+                true
+            }
+        }
+        "remove" => {
+            let before = parts.len();
+            parts.retain(|p| p.trim_end_matches('\\').to_ascii_lowercase() != target_lower);
+            parts.len() != before
+        }
+        other => anyhow::bail!("unknown install-path action: {other}"),
+    };
+
+    if !changed {
+        return Ok(());
+    }
+
+    let next_type = match reg_type {
+        RegType::REG_SZ => RegType::REG_SZ,
+        _ => RegType::REG_EXPAND_SZ,
+    };
+
+    if parts.is_empty() && action == "remove" {
+        let _ = env_key.delete_value("Path");
+    } else {
+        let joined = parts.join(";");
+        let mut wide: Vec<u16> = OsStr::new(&joined).encode_wide().collect();
+        wide.push(0);
+        let bytes: Vec<u8> = wide.into_iter().flat_map(u16::to_le_bytes).collect();
+        env_key
+            .set_raw_value(
+                "Path",
+                &RegValue {
+                    bytes: bytes.into(),
+                    vtype: next_type,
+                },
+            )
+            .context("writing user Path")?;
+    }
+
+    broadcast_env_change();
+    Ok(())
+}
+
+#[cfg(windows)]
+fn raw_utf16_to_string(bytes: &[u8]) -> String {
+    let mut units = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let unit = u16::from_le_bytes([pair[0], pair[1]]);
+        if unit == 0 {
+            break;
+        }
+        units.push(unit);
+    }
+    String::from_utf16_lossy(&units)
+}
+
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "broadcasts WM_SETTINGCHANGE via Win32 SendMessageTimeoutW after updating HKCU\\Environment\\Path"
+)]
+fn broadcast_env_change() {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+    };
+
+    let param: Vec<u16> = "Environment\0".encode_utf16().collect();
+    let mut result: usize = 0;
+    // SAFETY: Broadcasts WM_SETTINGCHANGE with a valid NUL-terminated UTF-16 string
+    // and bounded timeout; no pointers escape after SendMessageTimeoutW returns.
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST as HWND,
+            WM_SETTINGCHANGE,
+            0 as WPARAM,
+            param.as_ptr() as LPARAM,
+            SMTO_ABORTIFHUNG,
+            2_000,
+            &raw mut result,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn update_user_path(_action: &str, _dir: &std::path::Path) -> Result<()> {
+    anyhow::bail!("install-path is only supported on Windows")
 }
 
 async fn spawn_background(port: u16) -> Result<()> {

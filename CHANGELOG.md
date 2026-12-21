@@ -31,6 +31,7 @@ TokenPulse 版本号遵循语义化版本。
 - 修复 Antigravity 额度消耗卡片在窄屏容器下同时出现 `+1` 与 `+2` 设备芯片的响应式样式覆盖问题。
 - 修复用量页请求日志翻页时自动跳滚页面、以及顶部同步按钮路由不匹配的问题。
 - 修复额度页月度窗口在「即将重置」时间线中缺少名称显示、以及旧版本死代码与冗余封装。
+- **Windows 安装包与更新链路去 PowerShell 加固**：为 `tokenpulse-cli.exe` 与 NSIS 安装包补齐 PE 版本与图标资源，移除安装器与本地自更新链路中的动态 `.ps1`、`ExecutionPolicy Bypass` 及 `WindowStyle Hidden` 调用，改用原生 `winreg` + `WM_SETTINGCHANGE` 维护用户 `PATH`、直接拉起安装包完成静默升级并切换为 `zlib` 压缩，显著降低安全软件启发式误报。
 
 ## [3.0.1] - 2026-12-17
 

@@ -80,9 +80,11 @@ $IconFile = Join-Path $RepoRoot "src-tauri\icons\icon.ico"
 $NsiFile  = Join-Path $RepoRoot "scripts\installer.nsi"
 
 Write-Host "==> Packaging NSIS setup installer via $MakeNsis" -ForegroundColor Cyan
+$ViVersion = if ($Version -match '^\d+\.\d+\.\d+$') { "$Version.0" } else { $Version }
 & $MakeNsis `
     "/INPUTCHARSET" "UTF8" `
     "/DAPP_VERSION=$Version" `
+    "/DAPP_VI_VERSION=$ViVersion" `
     "/DSTAGE_DIR=$StageDir" `
     "/DOUT_FILE=$OutFile" `
     "/DICON_FILE=$IconFile" `

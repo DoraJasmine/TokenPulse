@@ -867,150 +867,16 @@ fn bytes_to_mb(bytes: u64) -> f64 {
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn ps_single_quote(text: &str) -> String {
-    text.replace('\'', "''")
-}
-
-#[cfg(any(target_os = "windows", test))]
-#[allow(clippy::too_many_lines)]
-fn build_windows_update_script(
-    pid: u32,
-    setup_exe: &Path,
-    install_root: &Path,
-    relaunch_exe: &Path,
-    script_path: &Path,
-    log_path: &Path,
-    is_cli: bool,
-) -> String {
-    let setup_str = ps_single_quote(&setup_exe.display().to_string());
-    let root_str = ps_single_quote(&install_root.display().to_string());
-    let relaunch_str = ps_single_quote(&relaunch_exe.display().to_string());
-    let script_str = ps_single_quote(&script_path.display().to_string());
-    let log_str = ps_single_quote(&log_path.display().to_string());
-
-    let process_name = if is_cli {
-        "tokenpulse-cli"
+fn build_nsis_silent_raw_args(install_root: &Path) -> String {
+    // NSIS requires `/D=<dir>` as the final unquoted parameter when using `/S`.
+    let root = install_root.display().to_string();
+    let trimmed = root.trim_end_matches('\\');
+    let root_arg = if trimmed.ends_with(':') {
+        format!(r"{trimmed}\")
     } else {
-        "TokenPulse"
+        trimmed.to_owned()
     };
-    let relaunch_block = if is_cli {
-        format!(
-            "  Start-Process -WindowStyle Hidden -WorkingDirectory '{root_str}' -FilePath '{relaunch_str}' -ArgumentList 'web','--no-open'"
-        )
-    } else {
-        format!(
-            "  # Launch via explorer.exe first so TokenPulse starts inside the interactive desktop shell\n  # with SW_SHOWNORMAL and foreground rights instead of inheriting hidden PowerShell flags.\n  Start-Process -FilePath 'explorer.exe' -ArgumentList '\"{relaunch_str}\"'\n  Start-Sleep -Milliseconds 1800\n  $nowUp = Get-Process -Name 'TokenPulse' -ErrorAction SilentlyContinue\n  if (-not $nowUp) {{\n    Write-UpdateLog 'explorer.exe did not spawn TokenPulse yet; falling back to Start-Process -WindowStyle Normal'\n    Start-Process -WindowStyle Normal -WorkingDirectory '{root_str}' -FilePath '{relaunch_str}'\n  }}"
-        )
-    };
-
-    // Note: NSIS requires `/D=<dir>` as the final unquoted parameter when using `/S`.
-    // Prefix with UTF-8 BOM so Windows PowerShell 5.1 always decodes non-ASCII paths cleanly.
-    format!(
-        "\u{FEFF}$ErrorActionPreference = 'Continue'
-$logPath = '{log_str}'
-function Write-UpdateLog([string]$msg) {{
-  try {{
-    $ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
-    Add-Content -Path $logPath -Value \"[$ts] $msg\" -Encoding UTF8
-  }} catch {{}}
-}}
-
-Write-UpdateLog 'Updater script started (oldPid={pid}, root={root_str})'
-
-$oldPid = {pid}
-for ($i = 0; $i -lt 25; $i++) {{
-  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {{ break }}
-  Start-Sleep -Milliseconds 300
-}}
-if (Get-Process -Id $oldPid -ErrorAction SilentlyContinue) {{
-  Write-UpdateLog \"Old process $oldPid still alive after 7.5s; forcing stop\"
-  Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Milliseconds 600
-}}
-Write-UpdateLog 'Old process exited; waiting for binary lock release'
-Start-Sleep -Milliseconds 400
-
-$targetExe = '{relaunch_str}'
-for ($i = 0; $i -lt 50; $i++) {{
-  if (-not (Test-Path -LiteralPath $targetExe)) {{ break }}
-  try {{
-    $fs = [System.IO.File]::Open($targetExe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-    $fs.Close()
-    break
-  }} catch {{
-    Start-Sleep -Milliseconds 200
-  }}
-}}
-
-$env:TOKENPULSE_UPDATER_RELAUNCH = '1'
-$nsisArgs = '/S /D=' + '{root_str}'
-Write-UpdateLog \"Launching installer: {setup_str} $nsisArgs\"
-$exitCode = -1
-for ($attempt = 1; $attempt -le 2; $attempt++) {{
-  try {{
-    $proc = Start-Process -Wait -PassThru -FilePath '{setup_str}' -ArgumentList $nsisArgs
-    $exitCode = if ($null -ne $proc) {{ $proc.ExitCode }} else {{ -1 }}
-    Write-UpdateLog \"Installer attempt $attempt exited with code $exitCode\"
-    if ($exitCode -eq 0) {{ break }}
-  }} catch {{
-    Write-UpdateLog \"Installer attempt $attempt threw: $($_.Exception.Message)\"
-  }}
-  Start-Sleep -Milliseconds 1500
-}}
-
-Start-Sleep -Milliseconds 800
-if (Test-Path -LiteralPath '{relaunch_str}') {{
-  $alreadyUp = Get-Process -Name '{process_name}' -ErrorAction SilentlyContinue
-  if ($alreadyUp -and '{process_name}' -eq 'tokenpulse-cli') {{
-    Write-UpdateLog 'CLI already running'
-  }} elseif ($alreadyUp) {{
-    Write-UpdateLog \"TokenPulse already running (PID $($alreadyUp[0].Id)); activating main window via explorer.exe\"
-    try {{ Start-Process -FilePath 'explorer.exe' -ArgumentList '\"{relaunch_str}\"' }} catch {{}}
-  }} else {{
-    Write-UpdateLog 'Relaunching {relaunch_str}'
-    try {{
-{relaunch_block}
-    }} catch {{
-      Write-UpdateLog \"Relaunch threw: $($_.Exception.Message)\"
-    }}
-    Start-Sleep -Milliseconds 1500
-    $nowUp = Get-Process -Name '{process_name}' -ErrorAction SilentlyContinue
-    if ($nowUp) {{
-      Write-UpdateLog \"Relaunch confirmed (PID $($nowUp[0].Id), hWnd=$($nowUp[0].MainWindowHandle))\"
-      if ($nowUp[0].MainWindowHandle -eq 0 -and '{relaunch_str}' -like '*TokenPulse.exe') {{
-        Start-Sleep -Milliseconds 1200
-        $recheck = Get-Process -Id $nowUp[0].Id -ErrorAction SilentlyContinue
-        if ($recheck -and $recheck.MainWindowHandle -eq 0) {{
-          Write-UpdateLog 'MainWindowHandle still 0; sending second activation via explorer.exe'
-          try {{ Start-Process -FilePath 'explorer.exe' -ArgumentList '\"{relaunch_str}\"' }} catch {{}}
-        }}
-      }}
-    }} else {{
-      Write-UpdateLog 'Relaunch still not detected; retrying'
-      try {{
-{relaunch_block}
-      }} catch {{}}
-    }}
-  }}
-}} else {{
-  Write-UpdateLog 'Relaunch skipped: binary missing at {relaunch_str}'
-}}
-
-try {{
-  Remove-Item -LiteralPath '{script_str}' -Force -ErrorAction SilentlyContinue
-}} catch {{}}
-Write-UpdateLog 'Updater script finished'
-"
-    )
-}
-
-#[cfg(target_os = "windows")]
-fn resolve_powershell_exe() -> PathBuf {
-    std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .map(|root| root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from("powershell.exe"))
+    format!("/S /D={root_arg}")
 }
 
 #[cfg(target_os = "windows")]
@@ -1055,28 +921,27 @@ fn resolve_windows_install_root() -> (PathBuf, PathBuf) {
 
 #[cfg(target_os = "windows")]
 fn spawn_windows_silent_updater(setup_exe: &Path, updates_dir: &Path) -> Result<()> {
+    use std::io::Write;
     use std::os::windows::process::CommandExt;
 
-    // IMPORTANT: Do NOT combine CREATE_NO_WINDOW with DETACHED_PROCESS —
-    // Windows PowerShell silently exits with code 0 without executing `-File`
-    // when both flags are set simultaneously. CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
-    // detaches cleanly from the parent process and runs hidden reliably.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
     let (install_root, relaunch_exe) = resolve_windows_install_root();
-    let pid = std::process::id();
-    let script_path = updates_dir.join(format!("apply-update-{pid}.ps1"));
     let log_path = updates_dir.join("last-update.log");
+    let raw_args = build_nsis_silent_raw_args(&install_root);
+    let is_cli = relaunch_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.to_ascii_lowercase().contains("cli"));
 
-    // Clean up stale updater scripts from earlier runs.
+    // Clean up any leftover updater scripts from earlier versions.
     if let Ok(entries) = std::fs::read_dir(updates_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p != script_path
-                && p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("ps1"))
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("ps1"))
                 && p.file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.starts_with("apply-update-"))
@@ -1086,40 +951,36 @@ fn spawn_windows_silent_updater(setup_exe: &Path, updates_dir: &Path) -> Result<
         }
     }
 
-    let is_cli = relaunch_exe
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.to_ascii_lowercase().contains("cli"));
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        let _ = writeln!(
+            f,
+            "Launching installer directly (pid={}, mode={}, args={raw_args}): {}",
+            std::process::id(),
+            if is_cli { "cli" } else { "gui" },
+            setup_exe.display()
+        );
+    }
 
-    let script = build_windows_update_script(
-        pid,
-        setup_exe,
-        &install_root,
-        &relaunch_exe,
-        &script_path,
-        &log_path,
-        is_cli,
-    );
-
-    std::fs::write(&script_path, script.as_bytes()).context("写入更新脚本失败")?;
-
-    let powershell_exe = resolve_powershell_exe();
-    std::process::Command::new(&powershell_exe)
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-WindowStyle",
-            "Hidden",
-            "-File",
-        ])
-        .arg(&script_path)
+    // Launch the verified NSIS setup executable directly with no intermediate script host.
+    // The installer handles stopping running processes, replacing binaries, and relaunching
+    // the updated app via `.onInstSuccess`.
+    std::process::Command::new(setup_exe)
+        .raw_arg(&raw_args)
+        .env("TOKENPULSE_UPDATER_RELAUNCH", "0")
+        .env(
+            "TOKENPULSE_UPDATER_MODE",
+            if is_cli { "cli" } else { "gui" },
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()
-        .context("拉起后台 PowerShell 更新器失败")?;
+        .context("拉起安装包更新器失败")?;
 
     Ok(())
 }
@@ -1289,36 +1150,18 @@ mod tests {
     }
 
     #[test]
-    fn builds_windows_update_script_with_bom_logging_and_nsis_args() {
-        let script = build_windows_update_script(
-            4242,
-            Path::new(r"C:\Users\dora's\.tokenpulse\updates\TokenPulse-2.8.4-x64-setup.exe"),
-            Path::new(r"D:\TokenPulse"),
-            Path::new(r"D:\TokenPulse\bin\TokenPulse.exe"),
-            Path::new(r"C:\Users\dora's\.tokenpulse\updates\apply-update-4242.ps1"),
-            Path::new(r"C:\Users\dora's\.tokenpulse\updates\last-update.log"),
-            false,
+    fn builds_nsis_silent_raw_args_without_quotes() {
+        assert_eq!(
+            build_nsis_silent_raw_args(Path::new(r"D:\TokenPulse")),
+            r"/S /D=D:\TokenPulse"
         );
-        assert!(script.starts_with('\u{FEFF}'));
-        assert!(script.contains("$oldPid = 4242"));
-        assert!(
-            script.contains(
-                "C:\\Users\\dora''s\\.tokenpulse\\updates\\TokenPulse-2.8.4-x64-setup.exe"
-            )
+        assert_eq!(
+            build_nsis_silent_raw_args(Path::new(r"D:\TokenPulse\")),
+            r"/S /D=D:\TokenPulse"
         );
-        assert!(script.contains("$nsisArgs = '/S /D=' + 'D:\\TokenPulse'"));
-        assert!(script.contains("Start-Process -WindowStyle Normal"));
-        assert!(script.contains("last-update.log"));
-        let cli = build_windows_update_script(
-            4242,
-            Path::new("setup.exe"),
-            Path::new("."),
-            Path::new("tokenpulse-cli.exe"),
-            Path::new("update.ps1"),
-            Path::new("log"),
-            true,
+        assert_eq!(
+            build_nsis_silent_raw_args(Path::new(r"C:\Program Files\TokenPulse")),
+            r"/S /D=C:\Program Files\TokenPulse"
         );
-        assert!(cli.contains("Get-Process -Name 'tokenpulse-cli'"));
-        assert_eq!(cli.matches("-ArgumentList 'web','--no-open'").count(), 2);
     }
 }

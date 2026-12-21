@@ -835,7 +835,10 @@ dependencies = [
  "clap",
  "dm-server",
  "open",
+ "tauri-winres",
  "tokio",
+ "windows-sys 0.61.2",
+ "winreg",
 ]
 
 [[package]]

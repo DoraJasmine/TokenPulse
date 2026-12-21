@@ -10,12 +10,22 @@ publish.workspace = true
 name = "tokenpulse-cli"
 path = "src/main.rs"
 
+[target.'cfg(windows)'.build-dependencies]
+tauri-winres = "0.3.7"
+
 [dependencies]
 anyhow.workspace = true
 clap = { version = "4.5", features = ["derive"] }
 dm-server.workspace = true
 open = "5"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
+winreg = "0.56"
 
 [lints]
 workspace = true
