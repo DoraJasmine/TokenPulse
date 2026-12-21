@@ -14,7 +14,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use dm_server::LocalServer;
 use dm_server::ops::{self, WindowState};
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, async_runtime};
@@ -74,6 +74,43 @@ fn open_in_browser(url: &str) {
     }
 }
 
+struct AutostartTrayItem(MenuItem<tauri::Wry>);
+
+fn autostart_menu_label(enabled: bool) -> &'static str {
+    if enabled {
+        "✓ 开机自启动"
+    } else {
+        "开机自启动"
+    }
+}
+
+fn sync_autostart_ui(app: &AppHandle, enabled: bool) {
+    if let Some(item) = app.try_state::<AutostartTrayItem>() {
+        let _ = item.0.set_text(autostart_menu_label(enabled));
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let script =
+            format!("window.dispatchEvent(new CustomEvent('dm:autostart',{{detail:{enabled}}}));");
+        let _ = window.eval(&script);
+    }
+}
+
+#[tauri::command]
+fn get_autostart() -> bool {
+    autostart::is_enabled()
+}
+
+#[tauri::command]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command extractor injects AppHandle by value"
+)]
+fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    autostart::set_enabled(enabled).map_err(|err| err.to_string())?;
+    sync_autostart_ui(&app, enabled);
+    Ok(enabled)
+}
+
 #[tauri::command]
 fn open_external_url(url: &str) {
     open_in_browser(url);
@@ -95,12 +132,10 @@ fn setup_tray(
     let sessions_item = MenuItemBuilder::with_id("nav_sessions", "会话历史").build(app)?;
     let refresh_item = MenuItemBuilder::with_id("refresh", "立即刷新用量").build(app)?;
     let open_web_item = MenuItemBuilder::with_id("open_web", "在浏览器中打开").build(app)?;
-    let autostart_label = if autostart::is_enabled() {
-        "✓ 开机自启动"
-    } else {
-        "开机自启动"
-    };
-    let autostart_item = MenuItemBuilder::with_id("autostart", autostart_label).build(app)?;
+    let autostart_item =
+        MenuItemBuilder::with_id("autostart", autostart_menu_label(autostart::is_enabled()))
+            .build(app)?;
+    app.manage(AutostartTrayItem(autostart_item.clone()));
     let quit_item = MenuItemBuilder::with_id("quit", "退出 TokenPulse").build(app)?;
 
     let menu = MenuBuilder::new(app)
@@ -117,7 +152,6 @@ fn setup_tray(
         .item(&quit_item)
         .build()?;
 
-    let autostart_handle = autostart_item.clone();
     let tooltip_server = server_handle.clone();
     let tooltip_quitting = Arc::clone(&quitting);
     let menu_memory = memory.clone();
@@ -141,11 +175,7 @@ fn setup_tray(
             "autostart" => {
                 let next = !autostart::is_enabled();
                 if autostart::set_enabled(next).is_ok() {
-                    let _ = autostart_handle.set_text(if next {
-                        "✓ 开机自启动"
-                    } else {
-                        "开机自启动"
-                    });
+                    sync_autostart_ui(app, next);
                 }
             }
             "quit" => {
@@ -267,7 +297,11 @@ fn main() -> Result<()> {
     );
 
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![open_external_url])
+        .invoke_handler(tauri::generate_handler![
+            open_external_url,
+            get_autostart,
+            set_autostart
+        ])
         .setup(move |app| {
             let exit_handle = app.handle().clone();
             async_runtime::spawn(async move {

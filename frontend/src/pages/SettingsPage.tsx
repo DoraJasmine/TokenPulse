@@ -16,7 +16,12 @@ import {
   saveUiSettings,
   saveWslSettings,
 } from "../lib/api";
-import type { LayoutPreference } from "../lib/desktop";
+import {
+  desktopGetAutostart,
+  desktopSetAutostart,
+  isDesktopRuntime,
+  type LayoutPreference,
+} from "../lib/desktop";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
 import { SegmentedTabs } from "../components/SegmentedControl";
@@ -185,6 +190,43 @@ export function SettingsPage({
   );
 
   const [outdatedRemoteCount, setOutdatedRemoteCount] = useState(0);
+  const desktopMode = isDesktopRuntime();
+  const [autostartEnabled, setAutostartEnabled] = useState<boolean | null>(null);
+  const [autostartSaving, setAutostartSaving] = useState(false);
+
+  useEffect(() => {
+    if (!desktopMode) return;
+    let active = true;
+    void desktopGetAutostart().then((val) => {
+      if (active) setAutostartEnabled(val);
+    });
+    const onAutostartChanged = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      if (typeof detail === "boolean") setAutostartEnabled(detail);
+    };
+    window.addEventListener("dm:autostart", onAutostartChanged);
+    return () => {
+      active = false;
+      window.removeEventListener("dm:autostart", onAutostartChanged);
+    };
+  }, [desktopMode]);
+
+  const handleToggleAutostart = async (next: boolean) => {
+    setAutostartSaving(true);
+    setSaveFeedback(null);
+    try {
+      const saved = await desktopSetAutostart(next);
+      setAutostartEnabled(saved);
+      setSaveFeedback({ kind: "ok", text: saved ? "已开启开机自启动" : "已关闭开机自启动" });
+    } catch (err) {
+      setSaveFeedback({
+        kind: "err",
+        text: err instanceof Error ? err.message : "设置开机自启动失败",
+      });
+    } finally {
+      setAutostartSaving(false);
+    }
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -704,24 +746,42 @@ export function SettingsPage({
                 description="客户端布局、后台巡检频率与本地数据位置。修改后即时生效。"
               />
 
-              {onLayoutPreferenceChange ? (
-                <SettingsCard title="外观">
-                  <SettingRow
-                    title="界面布局"
-                    description="桌面客户端默认使用左侧分组侧边栏，浏览器默认使用顶栏导航。"
-                    control={
-                      <SegmentedTabs<LayoutPreference>
-                        ariaLabel="界面布局"
-                        value={layoutPreference}
-                        onChange={onLayoutPreferenceChange}
-                        options={[
-                          { value: "auto", label: "自动适配" },
-                          { value: "sidebar", label: "桌面侧边栏" },
-                          { value: "topbar", label: "Web 顶栏" },
-                        ]}
+              {onLayoutPreferenceChange || desktopMode ? (
+                <SettingsCard title="外观与启动">
+                  <div className="divide-y divide-border/50">
+                    {onLayoutPreferenceChange ? (
+                      <SettingRow
+                        title="界面布局"
+                        description="桌面客户端默认使用左侧分组侧边栏，浏览器默认使用顶栏导航。"
+                        control={
+                          <SegmentedTabs<LayoutPreference>
+                            ariaLabel="界面布局"
+                            value={layoutPreference}
+                            onChange={onLayoutPreferenceChange}
+                            options={[
+                              { value: "auto", label: "自动适配" },
+                              { value: "sidebar", label: "桌面侧边栏" },
+                              { value: "topbar", label: "Web 顶栏" },
+                            ]}
+                          />
+                        }
                       />
-                    }
-                  />
+                    ) : null}
+                    {desktopMode ? (
+                      <SettingRow
+                        title="开机自启动"
+                        description="登录系统时自动在后台托盘启动 TokenPulse，与系统托盘菜单状态实时同步。"
+                        control={
+                          <Switch
+                            checked={Boolean(autostartEnabled)}
+                            disabled={autostartSaving || autostartEnabled === null}
+                            onCheckedChange={(on) => void handleToggleAutostart(on)}
+                            aria-label="开机自启动"
+                          />
+                        }
+                      />
+                    ) : null}
+                  </div>
                 </SettingsCard>
               ) : null}
 

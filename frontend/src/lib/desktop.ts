@@ -142,3 +142,21 @@ export async function desktopOpenExternal(url: string): Promise<boolean> {
   window.open(url, "_blank", "noopener,noreferrer");
   return true;
 }
+
+export async function desktopGetAutostart(): Promise<boolean | null> {
+  const internals = typeof window !== "undefined" ? window.__TAURI_INTERNALS__ : undefined;
+  if (!internals?.invoke) return null;
+  try {
+    return Boolean(await internals.invoke<boolean>("get_autostart"));
+  } catch {
+    return null;
+  }
+}
+
+export async function desktopSetAutostart(enabled: boolean): Promise<boolean> {
+  const internals = typeof window !== "undefined" ? window.__TAURI_INTERNALS__ : undefined;
+  if (!internals?.invoke) {
+    throw new Error("仅桌面客户端支持开机自启动设置");
+  }
+  return Boolean(await internals.invoke<boolean>("set_autostart", { enabled }));
+}
