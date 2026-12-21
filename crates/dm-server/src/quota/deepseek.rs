@@ -46,6 +46,7 @@ pub(crate) async fn fetch(svc: &QuotaService, key: &str, force: bool) -> Provide
         let cached = answer().lock().await.clone();
         if let Some((cached_key, at, card)) = cached
             && cached_key == account_key
+            && card.available
             && at.elapsed() < REUSE_FOR
         {
             return card;
@@ -55,7 +56,11 @@ pub(crate) async fn fetch(svc: &QuotaService, key: &str, force: bool) -> Provide
         Ok(body) => with_balances(&account_key, parse(&body)),
         Err(reason) => unavailable(&account_key, &reason),
     };
-    *answer().lock().await = Some((account_key, Instant::now(), card.clone()));
+    if card.available {
+        *answer().lock().await = Some((account_key, Instant::now(), card.clone()));
+    } else {
+        *answer().lock().await = None;
+    }
     card
 }
 

@@ -125,6 +125,8 @@ struct Amounts {
     cl: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     c: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    up: Option<i64>,
 }
 
 impl Amounts {
@@ -137,7 +139,7 @@ impl Amounts {
         }
     }
 
-    fn from_record(record: &Record, cost: Option<f64>) -> Self {
+    fn from_record(record: &Record, cost: Option<f64>, unpriced: bool) -> Self {
         Self {
             o: record.tokens.output,
             cr: record.tokens.input_cache_read,
@@ -145,6 +147,7 @@ impl Amounts {
             cs: record.cache_creation_short,
             cl: record.cache_creation_long,
             c: cost,
+            up: unpriced.then_some(record.requests.max(1)),
         }
     }
 
@@ -156,6 +159,7 @@ impl Amounts {
             self.cc,
             self.cs.unwrap_or(0),
             self.cl.unwrap_or(0),
+            self.up.unwrap_or(0),
         ]
         .into_iter()
         .all(valid_count)
@@ -193,7 +197,7 @@ struct Cell {
 }
 
 impl Cell {
-    fn add(&mut self, record: &Record, cost: Option<f64>) {
+    fn add(&mut self, record: &Record, cost: Option<f64>, unpriced: bool) {
         self.i = self.i.saturating_add(record.tokens.input_other);
         self.amounts.o = self.amounts.o.saturating_add(record.tokens.output);
         self.amounts.cr = self
@@ -206,6 +210,9 @@ impl Cell {
             .saturating_add(record.tokens.input_cache_creation);
         add_count(&mut self.amounts.cs, record.cache_creation_short);
         add_count(&mut self.amounts.cl, record.cache_creation_long);
+        if unpriced {
+            add_count(&mut self.amounts.up, Some(record.requests.max(1)));
+        }
         self.amounts.c = if self.req.is_none() {
             cost
         } else {
@@ -326,6 +333,7 @@ pub(super) struct PeerRow {
     pub(super) cost_cny: Option<f64>,
     pub(super) from_detail: bool,
     pub(super) unknown_cost: bool,
+    pub(super) unpriced_requests: i64,
     pub(super) speed: Option<(i64, i64)>,
     pub(super) ttft: Option<(i64, i64, i64)>,
 }
@@ -386,7 +394,11 @@ pub(super) fn build(
             let page = reader.records_with_total(&filter, 1024, position, &pricing, known_total)?;
             known_total = Some(page.total);
             for row in page.rows {
-                builder.add(&row.record, row.quote.cost_cny)?;
+                builder.add(
+                    &row.record,
+                    row.quote.cost_cny,
+                    row.quote.unpriced_requests > 0,
+                )?;
             }
             let Some(cursor) = page.next_cursor else {
                 break;
@@ -452,7 +464,7 @@ struct PublishRows<'a> {
 }
 
 impl PublishRows<'_> {
-    fn add(&mut self, record: &Record, cost: f64) -> Result<()> {
+    fn add(&mut self, record: &Record, cost: f64, unpriced: bool) -> Result<()> {
         let Some(day) = parse_day(&record.day) else {
             return Ok(());
         };
@@ -471,7 +483,7 @@ impl PublishRows<'_> {
         if let Some(index) = Tool::ALL.iter().position(|tool| *tool == record.tool) {
             self.used_tools[index] = true;
         }
-        self.add_daily(record, model, resolved, cost);
+        self.add_daily(record, model, resolved, cost, unpriced);
 
         let slot = if let Some(hmac) = self.ws_key {
             let key = record.workspace_key.as_str();
@@ -512,7 +524,10 @@ impl PublishRows<'_> {
                 .entry(record.tool.id().to_owned())
                 .or_insert_with(|| WorkspaceBuckets::BySlot(BTreeMap::new()));
             if let WorkspaceBuckets::BySlot(level) = level {
-                level.entry(slot.to_owned()).or_default().add(record, cost);
+                level
+                    .entry(slot.to_owned())
+                    .or_default()
+                    .add(record, cost, unpriced);
             }
             Some(slot)
         } else {
@@ -542,11 +557,11 @@ impl PublishRows<'_> {
                         resolved.unwrap_or(model).to_owned(),
                     ))
                     .or_default()
-                    .add(record, cost);
+                    .add(record, cost, unpriced);
             }
         }
         if detailed {
-            self.add_detail(record, model, resolved, cost, slot);
+            self.add_detail(record, model, resolved, cost, unpriced, slot);
         }
         Ok(())
     }
@@ -557,6 +572,7 @@ impl PublishRows<'_> {
         model: &str,
         resolved: Option<&str>,
         cost: Option<f64>,
+        unpriced: bool,
     ) {
         let daily = self
             .summary
@@ -581,7 +597,7 @@ impl PublishRows<'_> {
         let (lat, _, dur) = timing(&record.metadata);
         add_count(&mut daily.lat, lat);
         add_count(&mut daily.dur, dur);
-        daily.add(record, cost);
+        daily.add(record, cost, unpriced);
     }
 
     fn add_detail(
@@ -590,6 +606,7 @@ impl PublishRows<'_> {
         model: &str,
         resolved: Option<&str>,
         cost: Option<f64>,
+        unpriced: bool,
         slot: Option<String>,
     ) {
         let details = self
@@ -614,7 +631,7 @@ impl PublishRows<'_> {
             l: record.tool.id().to_owned(),
             m: model.to_owned(),
             iv: record.tokens.input_other,
-            amounts: Amounts::from_record(record, cost),
+            amounts: Amounts::from_record(record, cost, unpriced),
             w: slot,
             d: Some(record.day.clone()),
             mr: resolved
@@ -1349,6 +1366,7 @@ impl<'a> Workspaces<'a> {
                 cost_cny: peer_cost(request.amounts.c, request.e),
                 from_detail: true,
                 unknown_cost: false,
+                unpriced_requests: i64::from(request.amounts.up.unwrap_or(0) > 0),
                 ttft: dm_core::ttft_contribution(request.ft, 1, 0, ttft_approx),
                 speed: dm_core::speed_contribution(
                     request.amounts.o,
@@ -1417,6 +1435,7 @@ impl<'a> Workspaces<'a> {
             cost_cny,
             from_detail: false,
             unknown_cost,
+            unpriced_requests: cell.amounts.up.unwrap_or(0),
             speed: cell.so.zip(cell.sd).filter(|&(o, d)| o > 0 && d > 0),
             // Older peers sent only the sum. Total requests cannot substitute for sample count.
             ttft: cell
@@ -2660,7 +2679,7 @@ mod tests {
             },
             rate_key: None,
         };
-        publish.add(&record, 1.0)?;
+        publish.add(&record, 1.0, false)?;
         let detail = publish.detail[day].as_ref().context("request detail")?;
         assert_eq!(detail[0].ta, Some(true));
         publish.add(
@@ -2669,6 +2688,7 @@ mod tests {
                 ..record
             },
             2.5,
+            true,
         )?;
         publish.finish();
         let json = serde_json::to_string(&summary)?;
@@ -2679,10 +2699,15 @@ mod tests {
         assert!(decoded.timed_rows(&Filter::default(), "").is_empty());
         let rows = decoded.rows(&Filter::default(), "");
         assert_eq!(rows[0].record.requests, 4);
+        assert_eq!(rows[0].unpriced_requests, 3);
         assert_eq!(rows[0].ttft, Some((123, 1, 1)));
         assert_eq!(
             decoded.workspace_rows(&Filter::default(), "")[0].ttft,
             rows[0].ttft
+        );
+        assert_eq!(
+            decoded.workspace_rows(&Filter::default(), "")[0].unpriced_requests,
+            3
         );
         Ok(())
     }

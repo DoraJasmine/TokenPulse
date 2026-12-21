@@ -126,10 +126,14 @@ impl QuotaCollector for DshCollector {
         let svc = Arc::clone(svc);
         let ctx = Arc::clone(ctx);
         BoxedProbe::new(async move {
-            let key = ctx
-                .dsh_roots
-                .iter()
-                .find_map(|root| dm_collect::dsh_quota::deepseek_api_key(root).unwrap_or_default());
+            let roots = ctx.dsh_roots.clone();
+            let key = tokio::task::spawn_blocking(move || {
+                roots.iter().find_map(|root| {
+                    dm_collect::dsh_quota::deepseek_api_key(root).unwrap_or_default()
+                })
+            })
+            .await
+            .unwrap_or_default();
             vec![match key {
                 Some(key) => deepseek::fetch(&svc, &key, ctx.force).await,
                 None => deepseek::no_credentials(),

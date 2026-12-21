@@ -906,10 +906,15 @@ fn quote(pricer: &mut Pricer<'_>, row: &PeerRow) -> Quote {
             cache_saved_cny: 0.0,
             price_id: String::new(),
             cost_estimated: row.unknown_cost,
+            unpriced_requests: row.unpriced_requests,
         };
     }
     let mut quote = pricer.quote(&row.record);
-    if let Some(cost_cny) = row.cost_cny {
+    // Do not adopt a peer's cost when this device has no price for the model;
+    // older peers may still send a fallback-priced amount.
+    if quote.unpriced_requests == 0
+        && let Some(cost_cny) = row.cost_cny
+    {
         quote.cost_cny = cost_cny;
     }
     quote

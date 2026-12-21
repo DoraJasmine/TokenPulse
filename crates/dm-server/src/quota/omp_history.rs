@@ -84,7 +84,9 @@ pub(crate) fn readings(rows: &[OmpUsageRow], now_ms: i64) -> Vec<OmpReading> {
         let Some(vendor) = registry::omp_vendor(&row.provider) else {
             continue;
         };
-        let Some((place, kind, label)) = window_kind(&row.window_label) else {
+        let Some((place, kind, label)) =
+            window_kind(&row.window_label).or_else(|| window_kind(&row.label))
+        else {
             continue;
         };
         let identity = match vendor.id_kind {

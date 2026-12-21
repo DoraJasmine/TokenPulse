@@ -1,5 +1,6 @@
 import { memo, useMemo } from "react";
 import type { Currency, MetricMode, UsageQueryResponse } from "../../types";
+import { unpricedNote } from "../../lib/format";
 import { SegmentedTabs } from "../SegmentedControl";
 import { TrendAreaChart } from "../TrendAreaChart";
 
@@ -81,7 +82,7 @@ export const UsageTrendAndRanking = memo(function UsageTrendAndRanking({
     };
   }, [data, trendDim]);
 
-  const trendSubtitle =
+  const baseTrendSubtitle =
     trendBundle.granularity === "1h"
       ? "按 1 小时聚合（点击时段筛选下方日志）"
       : trendBundle.granularity === "2h"
@@ -89,6 +90,11 @@ export const UsageTrendAndRanking = memo(function UsageTrendAndRanking({
         : trendBundle.granularity === "3h"
           ? "按 3 小时聚合（点击时段筛选下方日志）"
           : "按日聚合（点击日期筛选下方明细）";
+  const unpricedCount = data?.totals?.unpricedRequests ?? 0;
+  const trendSubtitle =
+    metric === "cost" && unpricedCount > 0
+      ? `${baseTrendSubtitle} · ${unpricedNote(unpricedCount)}`
+      : baseTrendSubtitle;
 
   return (
     <section className="tp-well min-w-0 p-4">

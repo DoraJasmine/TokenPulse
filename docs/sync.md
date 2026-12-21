@@ -111,7 +111,7 @@ TokenPulse 提供两条互补、缓存完全隔离的多设备协同通道：
   - **跨设备全局账号（`SampleBucket::Global`）**：已验证的稳定账号身份（`openai:<hash>`、`antigravity:<hash>`、`google:<hash>`、带真实哈希的 `kimi:default:<hash>` 与 `deepseek:default:<hash>`）支持跨设备合并。在 `/quota` 页面，同 `(provider, accountKey)` 的多设备快照合并为单张代表卡（优先级：`live > cached > expired` → `fetchedAt` 较新 → 本机，绝不将陈旧设备的单窗口拼接到较新快照中），其余设备折叠进 `DeviceChipList`；在 `/api/quota/consumption` 中，同一全局账号的跨设备采样汇入同一时间线并汇总设备标签（如 `本机` / `wsl`）。omp 记录的额度使用相同的账号标识，因此与官方额度落在同一个账号下。
   - **设备级隔离账号（`SampleBucket::Credential`）**：匿名 CLI 身份（如 `antigravity:cli:<hash>`）、无哈希 `kimi:default`、本机的 ZCode 账号 `zhipu:default` 与 Kimi 命名账号严格按 `(设备, accountKey)` 隔离，禁止跨设备混并。
   - **共享的窗口类型**：摘要只携带固定标签的窗口类型（`session`、`weekly`、`monthly` 及 Antigravity 的 `bucket:3p-*`），以及一次性额度 `one_time` 和带名称后缀的 `one_time:<名称>`。一次性额度的标签只保留字母、数字和有限的符号，其余字符被替换为 `One-time`。窗口的 `amounts` 在数值与单位合法时一并共享，旧版本的对端会忽略它。只带余额、不带窗口的卡片（`balances`）在币种与金额合法时一并共享。
-  - **用量归因**：Token 与估算费用归因按 `dm-store/src/quota_usage.rs` 流式按设备、工具与模型维度分别聚合，清晰区分本机与各远端对端贡献。
+  - **用量归因**：Token 与估算费用归因按 `dm-store/src/quota_usage.rs` 流式按设备、工具与模型维度分别聚合，清晰区分本机与各远端对端贡献。摘要金额可选携带 `up`（未定价请求数），旧版本对端会忽略该字段；本机未定价时不采用对端传回的估算费用。
 
 ---
 

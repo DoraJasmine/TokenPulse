@@ -116,6 +116,18 @@ export function fmtMoney(costCny: number | null | undefined, currency: Currency,
   return `${symbol}${amount.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+/** Whether every request in a row or aggregate has no catalog or custom price. */
+export function isUnpriced(item: { requests?: number; unpricedRequests?: number }): boolean {
+  const unpriced = Number(item.unpricedRequests ?? 0);
+  if (!Number.isFinite(unpriced) || unpriced <= 0) return false;
+  return unpriced >= Math.max(Number(item.requests ?? 1), 1);
+}
+
+/** Human-readable note for partial unpriced requests within an aggregate. */
+export function unpricedNote(count: number): string {
+  return `另有 ${fmtInt(count)} 条请求未定价，未计入费用`;
+}
+
 const CURRENCY_SYMBOLS: Record<string, string> = { CNY: "¥", USD: "$", EUR: "€", GBP: "£" };
 
 /** An account balance in its own currency. Currencies without a symbol show their code. */

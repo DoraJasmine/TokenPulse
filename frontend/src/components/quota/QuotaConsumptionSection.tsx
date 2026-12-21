@@ -236,16 +236,16 @@ export function QuotaConsumptionGrid({
             }
             trigger={
               <div>
-                <div className="mb-[9px] flex items-center justify-between gap-2">
+                <div className="mb-[9px] flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                   <div className="flex min-w-0 items-center gap-1.5">
                     <ProviderMark tool={group.tool} label={group.label} size={15} />
-                    <span className="shrink-0 whitespace-nowrap text-xs font-semibold text-foreground">
+                    <span className="min-w-0 truncate text-xs font-semibold text-foreground">
                       {group.label}
                     </span>
                     <PlanTierBadge tool={group.tool} planType={group.planType} compact />
                   </div>
                   {group.devices.length > 0 ? (
-                    <DeviceChipList devices={group.devices} />
+                    <DeviceChipList devices={group.devices} className="max-w-full" />
                   ) : null}
                 </div>
 

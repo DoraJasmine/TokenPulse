@@ -24,9 +24,11 @@ import {
   fmtSpeed,
   fmtTokensCompact,
   formatDeviceLabel,
+  isUnpriced,
   MAX_PLAUSIBLE_SPEED,
   resolveReasoningEffort,
   readCompactTableDensity,
+  unpricedNote,
 } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
 import { ModelMark } from "./ModelMark";
@@ -326,8 +328,8 @@ export function InsightTables({
       r.totalTokens,
       r.latencyMs ?? "",
       r.firstTokenMs ?? "",
-      r.costCny.toFixed(6),
-      r.priceId,
+      (r.unpricedRequests ?? 0) > 0 ? "" : r.costCny.toFixed(6),
+      (r.unpricedRequests ?? 0) > 0 ? "未定价" : r.priceId,
     ]);
     downloadCsv(
       `tokenpulse-logs-p${pageIndex + 1}.csv`,
@@ -344,7 +346,7 @@ export function InsightTables({
     if (tab === "models") {
       downloadCsv(
         `tokenpulse-models-${filter.day || filter.range}.csv`,
-        ["模型", "原始模型", "工具", "请求数", "总Token", "新增输入", "输出", "缓存读取", "缓存写入", "缓存命中率", "费用(CNY)"],
+        ["模型", "原始模型", "工具", "请求数", "总Token", "新增输入", "输出", "缓存读取", "缓存写入", "缓存命中率", "费用(CNY)", "未定价请求数"],
         sortedModels.map((m) => [
           m.modelDisplay || m.model,
           m.model,
@@ -356,7 +358,8 @@ export function InsightTables({
           m.inputCacheRead,
           m.inputCacheCreation,
           (computeCacheHitRate(m) * 100).toFixed(1) + "%",
-          m.costCny.toFixed(4),
+          isUnpriced(m) ? "" : m.costCny.toFixed(4),
+          m.unpricedRequests ?? 0,
         ]),
       );
       return;
@@ -364,7 +367,7 @@ export function InsightTables({
     if (tab === "tools") {
       downloadCsv(
         `tokenpulse-tools-${filter.day || filter.range}.csv`,
-        ["应用", "请求数", "总Token", "新增输入", "输出", "缓存读取", "缓存写入", "缓存命中率", "费用(CNY)"],
+        ["应用", "请求数", "总Token", "新增输入", "输出", "缓存读取", "缓存写入", "缓存命中率", "费用(CNY)", "未定价请求数"],
         sortedTools.map((row) => [
           row.label,
           row.requests,
@@ -374,14 +377,15 @@ export function InsightTables({
           row.inputCacheRead,
           row.inputCacheCreation,
           (computeCacheHitRate(row) * 100).toFixed(1) + "%",
-          row.costCny.toFixed(4),
+          isUnpriced(row) ? "" : row.costCny.toFixed(4),
+          row.unpricedRequests ?? 0,
         ]),
       );
       return;
     }
     downloadCsv(
       `tokenpulse-daily-${filter.range}.csv`,
-      ["日期", "请求数", "新增输入", "缓存读取", "输出", "缓存命中率", "总Token", "费用(CNY)"],
+      ["日期", "请求数", "新增输入", "缓存读取", "输出", "缓存命中率", "总Token", "费用(CNY)", "未定价请求数"],
       sortedDaily.map((d) => [
         d.date,
         d.requests,
@@ -390,7 +394,8 @@ export function InsightTables({
         d.output,
         (computeCacheHitRate(d) * 100).toFixed(1) + "%",
         d.totalTokens,
-        d.costCny.toFixed(4),
+        isUnpriced(d) ? "" : d.costCny.toFixed(4),
+        d.unpricedRequests ?? 0,
       ]),
     );
   };
@@ -587,8 +592,8 @@ export function InsightTables({
                             ) : null}
                           </span>
                         </td>
-                        <td className={`whitespace-nowrap px-3 text-right font-medium text-foreground num ${cellPad}`}>
-                          {fmtMoney(r.costCny, currency, fxRate)}
+                        <td className={`whitespace-nowrap px-3 text-right font-medium num ${cellPad} ${(r.unpricedRequests ?? 0) > 0 ? "text-muted-foreground" : "text-foreground"}`}>
+                          {(r.unpricedRequests ?? 0) > 0 ? "未定价" : fmtMoney(r.costCny, currency, fxRate)}
                         </td>
                         <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
                           {fmtTokensCompact(r.inputOther + r.inputCacheRead + r.inputCacheCreation)}
@@ -656,6 +661,7 @@ export function InsightTables({
             <thead className="sticky top-0 z-10 border-b border-border/70 bg-[hsl(var(--table-head))]">
               <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                 <SortTh label="应用" field="name" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} className="pl-4 pr-3" />
+                <SortTh label="Token 总量" field="tokens" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" />
                 <SortTh label="请求数" field="requests" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" />
                 <SortTh label="费用" field="cost" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" />
                 <th className="py-2.5 px-3 text-right font-medium">占比</th>
@@ -674,9 +680,9 @@ export function InsightTables({
                   active={toolSort}
                   onClick={(f) => toggleSort(setToolSort, f)}
                   align="right"
+                  className="pl-3 pr-4"
                   title="加权平均输出速度（有耗时记录的请求总输出 Token ÷ 总生成耗时，自动排除异常突刺）"
                 />
-                <SortTh label="Token" field="tokens" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" className="pl-3 pr-4" />
               </tr>
             </thead>
             <tbody className="divide-y divide-border/45">
@@ -695,11 +701,14 @@ export function InsightTables({
                         <span>{row.label}</span>
                       </span>
                     </td>
+                    <td className={`px-3 text-right font-medium text-foreground num ${cellPad}`}>
+                      {fmtTokensCompact(row.totalTokens)}
+                    </td>
                     <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
                       {fmtInt(row.requests)}
                     </td>
                     <td className={`px-3 text-right font-medium text-foreground num ${cellPad}`}>
-                      {fmtMoney(row.costCny, currency, fxRate)}
+                      <CostAmount item={row} currency={currency} fxRate={fxRate} />
                     </td>
                     <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
                       {fmtPct(totalTokens > 0 ? row.totalTokens / totalTokens : 0)}
@@ -708,11 +717,8 @@ export function InsightTables({
                       {fmtPct(computeCacheHitRate(row))}
                     </td>
                     <TtftCell row={row} cellPad={cellPad} />
-                    <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
+                    <td className={`whitespace-nowrap pl-3 pr-4 text-right text-muted-foreground num ${cellPad}`}>
                       {fmtSpeed(row.avgSpeed)}
-                    </td>
-                    <td className={`pl-3 pr-4 text-right font-medium text-foreground num ${cellPad}`}>
-                      {fmtTokensCompact(row.totalTokens)}
                     </td>
                   </tr>
                 ))
@@ -727,6 +733,7 @@ export function InsightTables({
               <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
                 <SortTh label="模型" field="name" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} className="pl-4 pr-3" />
                 <th className="py-2.5 px-3 font-medium">使用工具</th>
+                <SortTh label="Token 总量" field="tokens" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} align="right" />
                 <SortTh label="请求数" field="requests" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} align="right" />
                 <SortTh label="费用" field="cost" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} align="right" />
                 <th className="py-2.5 px-3 text-right font-medium">占比</th>
@@ -745,9 +752,9 @@ export function InsightTables({
                   active={modelSort}
                   onClick={(f) => toggleSort(setModelSort, f)}
                   align="right"
+                  className="pl-3 pr-4"
                   title="加权平均输出速度（有耗时记录的请求总输出 Token ÷ 总生成耗时，自动排除异常突刺）"
                 />
-                <SortTh label="Token" field="tokens" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} align="right" className="pl-3 pr-4" />
               </tr>
             </thead>
             <tbody className="divide-y divide-border/45">
@@ -784,11 +791,14 @@ export function InsightTables({
                         ))}
                       </span>
                     </td>
+                    <td className={`px-3 text-right font-medium text-foreground num ${cellPad}`}>
+                      {fmtTokensCompact(m.totalTokens)}
+                    </td>
                     <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
                       {fmtInt(m.requests)}
                     </td>
                     <td className={`px-3 text-right font-medium text-foreground num ${cellPad}`}>
-                      {fmtMoney(m.costCny, currency, fxRate)}
+                      <CostAmount item={m} currency={currency} fxRate={fxRate} />
                     </td>
                     <td className={`px-3 text-right text-muted-foreground num ${cellPad}`}>
                       {fmtPct(totalTokens > 0 ? m.totalTokens / totalTokens : 0)}
@@ -797,11 +807,8 @@ export function InsightTables({
                       {fmtPct(computeCacheHitRate(m))}
                     </td>
                     <TtftCell row={m} cellPad={cellPad} />
-                    <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
+                    <td className={`whitespace-nowrap pl-3 pr-4 text-right text-muted-foreground num ${cellPad}`}>
                       {fmtSpeed(m.avgSpeed)}
-                    </td>
-                    <td className={`pl-3 pr-4 text-right font-medium text-foreground num ${cellPad}`}>
-                      {fmtTokensCompact(m.totalTokens)}
                     </td>
                   </tr>
                 ))
@@ -870,7 +877,7 @@ export function InsightTables({
                       {fmtTokensCompact(d.totalTokens)}
                     </td>
                     <td className={`pl-3 pr-4 text-right font-medium text-foreground num ${cellPad}`}>
-                      {fmtMoney(d.costCny, currency, fxRate)}
+                      <CostAmount item={d} currency={currency} fxRate={fxRate} />
                     </td>
                   </tr>
                 ))
@@ -897,6 +904,31 @@ export function InsightTables({
         </Suspense>
       ) : null}
     </section>
+  );
+}
+
+function CostAmount({
+  item,
+  currency,
+  fxRate,
+}: {
+  item: { costCny: number; requests?: number; unpricedRequests?: number };
+  currency: Currency;
+  fxRate: number;
+}) {
+  const unpriced = item.unpricedRequests ?? 0;
+  if (isUnpriced(item)) {
+    return <span className="font-normal text-muted-foreground">未定价</span>;
+  }
+  return (
+    <span title={unpriced > 0 ? unpricedNote(unpriced) : undefined}>
+      {fmtMoney(item.costCny, currency, fxRate)}
+      {unpriced > 0 ? (
+        <sup className="ml-0.5 text-[9px] font-normal text-muted-foreground">
+          +{fmtInt(unpriced)}
+        </sup>
+      ) : null}
+    </span>
   );
 }
 

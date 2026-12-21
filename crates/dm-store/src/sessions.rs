@@ -118,6 +118,8 @@ pub struct SessionListItem {
     pub tokens: Tokens,
     pub requests: i64,
     pub cost_cny: f64,
+    /// Requests whose model has no price. Their cost is not in `cost_cny`.
+    pub unpriced_requests: i64,
     pub primary_model: Option<String>,
     pub host_linked: bool,
     pub host_only: bool,
@@ -521,6 +523,7 @@ fn query_native_session_page(
                 },
                 requests: 0,
                 cost_cny: 0.0,
+                unpriced_requests: 0,
                 primary_model: None,
                 host_linked: false,
                 host_only: false,
@@ -784,7 +787,11 @@ fn price_session_items(
                     ..RecordMetadata::default()
                 },
             };
-            item.cost_cny += pricer.quote(&record).cost_cny;
+            let quote = pricer.quote(&record);
+            item.cost_cny += quote.cost_cny;
+            item.unpriced_requests = item
+                .unpriced_requests
+                .saturating_add(quote.unpriced_requests);
             *models[idx].entry(record.model_display).or_default() += tokens.total();
         }
         for (item, model_tokens) in batch.iter_mut().zip(models) {

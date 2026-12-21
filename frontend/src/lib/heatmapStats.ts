@@ -5,6 +5,7 @@ export interface HeatDailyInput {
   totalTokens: number;
   requests: number;
   costCny: number;
+  unpricedRequests?: number;
   inputOther?: number;
   inputCacheRead?: number;
   inputCacheCreation?: number;
@@ -17,6 +18,7 @@ export interface HeatDayData {
   totalTokens: number;
   requests: number;
   costCny: number;
+  unpricedRequests?: number;
   cacheHitRate: number;
   level: HeatLevel;
 }
@@ -278,6 +280,7 @@ export function buildHeatGrid(
       totalTokens: row?.totalTokens ?? 0,
       requests: row?.requests ?? 0,
       costCny: row?.costCny ?? 0,
+      unpricedRequests: row?.unpricedRequests ?? 0,
       cacheHitRate: resolveCacheHitRate(row),
     });
   }

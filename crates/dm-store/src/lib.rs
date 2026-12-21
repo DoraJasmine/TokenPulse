@@ -1861,6 +1861,8 @@ pub struct Totals {
     pub cost_cny: f64,
     pub cost: f64,
     pub cache_saved_cny: f64,
+    /// Requests whose model has no price. Their cost is not in `cost_cny`.
+    pub unpriced_requests: i64,
     #[serde(skip)]
     pub speed_output: i64,
     #[serde(skip)]
@@ -1951,6 +1953,9 @@ impl Totals {
         self.cost_cny += quote.cost_cny;
         self.cost = self.cost_cny;
         self.cache_saved_cny += quote.cache_saved_cny;
+        self.unpriced_requests = self
+            .unpriced_requests
+            .saturating_add(quote.unpriced_requests);
         if let Some((out, dur_ms)) = speed
             && out > 0
             && dur_ms > 0

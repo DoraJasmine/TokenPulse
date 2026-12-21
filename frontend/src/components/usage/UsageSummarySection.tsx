@@ -8,7 +8,9 @@ import {
   fmtPct,
   fmtSpeed,
   fmtTokensCompact,
+  isUnpriced,
   toolColor,
+  unpricedNote,
 } from "../../lib/format";
 import { resolveHeatHighlight } from "../../lib/heatmapStats";
 import { resolveModelFamily } from "../../lib/modelIdentity";
@@ -115,6 +117,8 @@ export function UsageSummarySection({
   const totals = data?.totals;
   const totalTokens = totals?.totalTokens ?? 0;
   const costCny = totals?.costCny ?? 0;
+  const unpricedRequests = totals?.unpricedRequests ?? 0;
+  const allUnpriced = totals ? isUnpriced(totals) : false;
   const cacheSavedCny = totals?.cacheSavedCny ?? 0;
   const requests = totals?.requests ?? 0;
   const cacheRate = totals ? computeCacheHitRate(totals) : 0;
@@ -256,20 +260,32 @@ export function UsageSummarySection({
             <dl className="tp-summary-stats">
               <SummaryStat
                 label="估算费用"
-                value={fmtMoney(costCny, currency, fxRate)}
+                value={allUnpriced ? "未定价" : fmtMoney(costCny, currency, fxRate)}
+                suffix={
+                  !allUnpriced && unpricedRequests > 0 ? (
+                    <span className="t-micro ml-1 font-normal text-muted-foreground" title={unpricedNote(unpricedRequests)}>
+                      含未定价
+                    </span>
+                  ) : null
+                }
                 detail={
                   <DetailList>
                     <dt className="text-muted-foreground">估算费用</dt>
                     <dd className="text-right font-medium text-foreground">
-                      {fmtMoney(costCny, currency, fxRate)}
+                      {allUnpriced ? "未定价" : fmtMoney(costCny, currency, fxRate)}
                     </dd>
+                    {unpricedRequests > 0 ? (
+                      <dd className="col-span-2 text-right text-muted-foreground">
+                        {unpricedNote(unpricedRequests)}
+                      </dd>
+                    ) : null}
                     <dt className="text-muted-foreground">缓存节省</dt>
                     <dd className="text-right font-medium text-success">
-                      {fmtMoney(cacheSavedCny, currency, fxRate)}
+                      {allUnpriced ? "—" : fmtMoney(cacheSavedCny, currency, fxRate)}
                     </dd>
                     <dt className="text-muted-foreground">总 Token</dt>
                     <dd className="text-right text-foreground">{fmtInt(totalTokens)}</dd>
-                    {hasPace && pace ? (
+                    {hasPace && pace && !allUnpriced ? (
                       <>
                         <dt className="text-muted-foreground">{pace.unitLabel}费用</dt>
                         <dd className="text-right text-foreground">
@@ -505,7 +521,9 @@ function ToolContribRow({
 }) {
   const color = toolColor(row.tool) ?? "hsl(var(--primary))";
   const cacheHit = computeCacheHitRate(row);
-  const cost = fmtMoney(row.costCny, currency, fxRate);
+  const cost = isUnpriced(row)
+    ? "未定价"
+    : `${fmtMoney(row.costCny, currency, fxRate)}${(row.unpricedRequests ?? 0) > 0 ? `（另有 ${fmtInt(row.unpricedRequests ?? 0)} 条未定价）` : ""}`;
   const fraction = share > 0 ? Math.max(0.02, Math.min(1, share)) : 0;
 
   return (
@@ -589,7 +607,9 @@ function ModelContribRow({
   const display = row.modelDisplay || row.model;
   const family = resolveModelFamily(row.model, row.modelDisplay);
   const cacheHit = computeCacheHitRate(row);
-  const cost = fmtMoney(row.costCny, currency, fxRate);
+  const cost = isUnpriced(row)
+    ? "未定价"
+    : `${fmtMoney(row.costCny, currency, fxRate)}${(row.unpricedRequests ?? 0) > 0 ? `（另有 ${fmtInt(row.unpricedRequests ?? 0)} 条未定价）` : ""}`;
   const fraction = share > 0 ? Math.max(0.02, Math.min(1, share)) : 0;
 
   return (

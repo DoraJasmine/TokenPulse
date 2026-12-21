@@ -30,14 +30,21 @@ pub fn deepseek_api_key(dsh_dir: &Path) -> Result<Option<String>> {
     Ok(api_key_in(&text))
 }
 
-/// Remove the quoting a YAML scalar may carry.
-fn unquote(value: &str) -> &str {
+/// Remove trailing YAML comments (outside quotes) and outer quotes from a scalar.
+fn clean_scalar(value: &str) -> &str {
+    let trimmed = value.trim();
     for quote in ['"', '\''] {
-        if value.len() >= 2 && value.starts_with(quote) && value.ends_with(quote) {
-            return value.get(1..value.len() - 1).unwrap_or(value);
+        if let Some(rest) = trimmed.strip_prefix(quote)
+            && let Some(end) = rest.find(quote)
+        {
+            return rest.get(..end).unwrap_or(rest);
         }
     }
-    value
+    let without_comment = trimmed
+        .find('#')
+        .filter(|&idx| idx == 0 || trimmed.as_bytes()[idx - 1].is_ascii_whitespace())
+        .map_or(trimmed, |idx| trimmed.get(..idx).unwrap_or(trimmed));
+    without_comment.trim()
 }
 
 fn api_key_in(text: &str) -> Option<String> {
@@ -60,7 +67,7 @@ fn api_key_in(text: &str) -> Option<String> {
             let Some(value) = value.strip_prefix(':').map(str::trim) else {
                 continue;
             };
-            let key = unquote(value.trim());
+            let key = clean_scalar(value);
             if !key.is_empty() {
                 return Some(key.to_owned());
             }
@@ -83,6 +90,14 @@ mod tests {
     fn quoted_values_lose_their_quotes() {
         for (line, expected) in [
             ("  DEEPSEEK_API_KEY: \"sk-quoted\"\n", "sk-quoted"),
+            (
+                "  DEEPSEEK_API_KEY: \"sk-commented\" # trailing note\n",
+                "sk-commented",
+            ),
+            (
+                "  DEEPSEEK_API_KEY: sk-inline-note # trailing note\n",
+                "sk-inline-note",
+            ),
             ("  DEEPSEEK_API_KEY: 'sk-single'\n", "sk-single"),
             ("  DEEPSEEK_API_KEY:  sk-spaced  \n", "sk-spaced"),
             ("  DEEPSEEK_API_KEY: \"\"\n", ""),

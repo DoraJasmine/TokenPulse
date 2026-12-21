@@ -41,6 +41,7 @@ curl -fsS "$BASE/api/usage/records?tool=codex&range=all&limit=10"
 - 两者均未配置时进入 `native_locations`。通常先用原生变量，否则用默认值。递归扫描会跳过 `node_modules` 子目录，只处理普通文件；文件名匹配区分大小写。Codex 不要求文件名以 `rollout-` 开头。Grok 全目录枚举最多进入 `sessions` 下一级目录，文件事件分类针对 `<会话>/usage.json` 和同目录 `meta.json`。
 - **omp**：首选 `PI_CODING_AGENT_DIR`，否则从用户目录拼接 `PI_CONFIG_DIR`（缺省 `.omp`）和 `agent`。首选下不存在 `sessions/` 时，依次检查 `$XDG_DATA_HOME/omp`、`~/.pi/agent` 下的 `sessions/`；后者仅在未显式指定 `PI_CODING_AGENT_DIR` 时参与。都不满足时仍返回首选路径。
 - **Antigravity**：`ANTIGRAVITY_HOME`、`ANTIGRAVITY_CLI_HOME` 只要有值，就依次把已设置的路径直接作为会话根。都没有时，使用 `GEMINI_CLI_HOME`（缺省 `~/.gemini`）的 `antigravity`、`antigravity-cli` 子目录，并加入 `~/.orca/agy-sessions`。末级名为 `agy-sessions` 的目录按容器处理，每次发现时枚举其直接子目录作为会话根。指定专用覆盖变量或 `sources.antigravity` 时应指向会话根或该容器，而不是等待展开 `.gemini`。
+- **Kettu 多开沙盒目录**：未显式覆盖工具根时，原生探测还会自动扫描 `~/.kettu/agents/<智能体>/`（启用 WSL 直采时同样扫描对应 WSL 用户目录下的 `.kettu/agents/`）下已存在的对应工具目录（Antigravity 扫描 `.gemini/antigravity` 与 `.gemini/antigravity-cli`，其余工具扫描各自默认目录），跳过符号链接并归入同一设备作用域。
 
 ### WSL 与设备归属
 

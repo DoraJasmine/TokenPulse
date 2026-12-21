@@ -583,9 +583,20 @@ struct RemoteQuotaConfigPatch {
     remove_kimi_quota_account: Option<String>,
     codex_quota_oauth: Option<bool>,
     enable_agy_cli_quota: Option<bool>,
+    hidden_quota_tools: Option<Vec<String>>,
+    hidden_quota_cards: Option<Vec<String>>,
 }
 
-fn redacted_remote_quota_config(app: &AppSettings) -> Value {
+async fn remote_quota_config_json(state: &Arc<RemoteAppState>, app: &AppSettings) -> Value {
+    let mut providers = state.quota.read_cached_providers().await;
+    let mut historical = Vec::new();
+    let visibility = crate::quota::QuotaVisibility::from_settings(app);
+    let quota_tools = crate::quota::visibility::apply_tool_visibility(
+        &mut providers,
+        &mut historical,
+        &visibility,
+    );
+    let omp_accounts = state.quota.omp_accounts();
     json!({
         "codexQuotaOauth": app.codex_quota_oauth,
         "enableAgyCliQuota": app.enable_agy_cli_quota,
@@ -595,13 +606,17 @@ fn redacted_remote_quota_config(app: &AppSettings) -> Value {
             "label": account.label,
             "hasApiKey": !account.api_key.is_empty(),
         })).collect::<Vec<_>>(),
+        "hiddenQuotaTools": app.hidden_quota_tools,
+        "hiddenQuotaCards": app.hidden_quota_cards,
+        "quotaTools": quota_tools,
+        "ompAccounts": omp_accounts,
     })
 }
 
 async fn remote_quota_config_get(State(state): State<Arc<RemoteAppState>>) -> Response {
     let data_dir = state.data_dir.clone();
     match tokio::task::spawn_blocking(move || AppSettings::load_from_dir(&data_dir)).await {
-        Ok(Ok(app)) => Json(redacted_remote_quota_config(&app)).into_response(),
+        Ok(Ok(app)) => Json(remote_quota_config_json(&state, &app).await).into_response(),
         _ => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "remote_quota_config_unavailable" })),
@@ -621,6 +636,8 @@ async fn remote_quota_config_post(
         remove_kimi_quota_account: patch.remove_kimi_quota_account,
         codex_quota_oauth: patch.codex_quota_oauth,
         enable_agy_cli_quota: patch.enable_agy_cli_quota,
+        hidden_quota_tools: patch.hidden_quota_tools,
+        hidden_quota_cards: patch.hidden_quota_cards,
         ..AppSettingsPatch::default()
     };
     if !app_patch.has_valid_quota_account() {
@@ -641,7 +658,7 @@ async fn remote_quota_config_post(
     match updated {
         Ok(Ok(app)) => {
             state.quota.invalidate_cache();
-            Json(redacted_remote_quota_config(&app)).into_response()
+            Json(remote_quota_config_json(&state, &app).await).into_response()
         }
         _ => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2455,6 +2472,25 @@ mod tests {
         let cfg_after: Value = r_cfg_post.json().await?;
         assert_eq!(cfg_after["enableAgyCliQuota"], json!(true));
         assert_eq!(cfg_after["codexQuotaOauth"], json!(true));
+        assert!(cfg_after["quotaTools"].is_array());
+        assert!(cfg_after["ompAccounts"].is_array());
+
+        let r_cfg_vis = client
+            .post(format!("{base}/api/remote/quota/config"))
+            .header(TOKEN_HEADER, &token)
+            .json(&json!({
+                "hiddenQuotaTools": ["kimi", "unknown-vendor"],
+                "hiddenQuotaCards": ["openai:1111222233334444"]
+            }))
+            .send()
+            .await?;
+        assert_eq!(r_cfg_vis.status(), reqwest::StatusCode::OK);
+        let cfg_vis: Value = r_cfg_vis.json().await?;
+        assert_eq!(cfg_vis["hiddenQuotaTools"], json!(["kimi"]));
+        assert_eq!(
+            cfg_vis["hiddenQuotaCards"],
+            json!(["openai:1111222233334444"])
+        );
 
         // Rotate token -> old token immediately rejected with 401
         let token2 = node.rotate_token().await.unwrap();

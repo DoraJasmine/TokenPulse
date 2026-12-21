@@ -453,6 +453,7 @@ fn host_only_row_to_item(
             tokens: Tokens::default(),
             requests: 0,
             cost_cny: 0.0,
+            unpriced_requests: 0,
             primary_model: model,
             host_linked: true,
             host_only: true,

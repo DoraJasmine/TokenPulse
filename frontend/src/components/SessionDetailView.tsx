@@ -13,6 +13,8 @@ import {
   fmtMoney,
   fmtPct,
   fmtTokensCompact,
+  isUnpriced,
+  unpricedNote,
 } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
 import { SegmentedTabs } from "./SegmentedControl";
@@ -325,7 +327,16 @@ export function SessionDetailView({
                   <span>·</span>
                   <span>{fmtTokensCompact(item.totalTokens)} Token</span>
                   <span>·</span>
-                  <span>{fmtMoney(item.costCny, currency, fxRate)}</span>
+                  <span>
+                    {isUnpriced(item)
+                      ? "未定价"
+                      : fmtMoney(item.costCny, currency, fxRate)}
+                    {!isUnpriced(item) && (item.unpricedRequests ?? 0) > 0 ? (
+                      <span className="ml-1 opacity-75">
+                        （{unpricedNote(item.unpricedRequests ?? 0)}）
+                      </span>
+                    ) : null}
+                  </span>
                   <span>·</span>
                   <span>{fmtInt(item.requests)} 请求</span>
                   <span>·</span>

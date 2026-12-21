@@ -1787,6 +1787,7 @@ fn session_item_to_json(item: &dm_store::SessionListItem, ui: &UiSettings) -> Va
         "inputCacheCreation": item.tokens.input_cache_creation,
         "cacheHitRate": cache_hit_rate,
         "costCny": item.cost_cny,
+        "unpricedRequests": item.unpriced_requests,
         "primaryModel": item.primary_model,
         "parentSessionId": item.session.relation.parent_session_id,
         "sessionOrigin": item.session.relation.session_origin,

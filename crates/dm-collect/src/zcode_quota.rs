@@ -81,8 +81,15 @@ pub fn read_latest_plan_balance(logs_dir: &Path, now_ms: i64) -> Result<Option<Z
             continue;
         }
         // The end of the file holds the latest responses; the whole file is read
-        // only when its end holds none.
+        // only when its end holds none and the file actually exceeded the tail.
+        let file_len = std::fs::metadata(&path)
+            .ok()
+            .and_then(|meta| i64::try_from(meta.len()).ok())
+            .unwrap_or(i64::MAX);
         for tail_only in [true, false] {
+            if !tail_only && file_len <= TAIL_BYTES {
+                break;
+            }
             let text = read_log(&path, tail_only)?;
             if let Some(reading) = latest_in(&text) {
                 // Every response further back is older, so there is no reason

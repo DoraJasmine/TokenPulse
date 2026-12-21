@@ -62,6 +62,7 @@ import {
   historicalCardKey,
   isHistoricalProvider,
   isQuotaCardHidden,
+  accountVisibilityKeys,
   providerCardId,
   quotaError,
   quotaMessage,
@@ -224,7 +225,7 @@ function WindowBar({
           title={dateLabel(window.resetsAt)}
         >
           {freshness.expired ? (
-            `已过${verb}时间`
+            isOneTimeWindow(window.kind) ? "已到期" : "已过重置时间"
           ) : Number.isFinite(reset) ? (
             <time dateTime={window.resetsAt ?? undefined}>{formatCompactCountdown(reset, now)}后{verb}</time>
           ) : (
@@ -390,7 +391,7 @@ function QuotaWindowCore({
             {historicalExpired ? (
               "已过重置 · 待切回刷新"
             ) : freshness.expired ? (
-              `已过${verb}时间`
+              isOneTimeWindow(window.kind) ? "已到期" : "已过重置时间"
             ) : Number.isFinite(reset) ? (
               <time dateTime={window.resetsAt ?? undefined}>
                 {formatCompactCountdown(reset, now)}后{verb}
@@ -882,13 +883,14 @@ function ProviderHeading({
               {cardControl}
             </div>
           </div>
-          <div className="flex min-h-[16px] items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-h-[16px] flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <div className="flex min-w-0 max-w-full items-center gap-1.5">
               <DeviceChipList
                 devices={devices}
                 sourceLabel={source}
                 fetchedLabel={fetchedLabel}
                 historical={historical}
+                className="max-w-full"
               />
             </div>
             {row2Right ? (
@@ -1691,7 +1693,11 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
                     : rank === 1 || status.tone === "warning"
                       ? "bg-warning/15 text-warning"
                       : "bg-foreground/[0.07] text-muted-foreground";
-                const isUnconfigured = rank >= 3;
+                const hasConfigSection =
+                  provider.provider === "openai" ||
+                  provider.provider === "kimi" ||
+                  provider.provider === "antigravity";
+                const showConfigure = rank >= 3 && hasConfigSection;
 
                 return (
                   <div
@@ -1735,11 +1741,11 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
                         className="t-caption mt-0.5 truncate pl-[22px]"
                         title={reasonHint}
                       >
-                        {status.hint}
+                        {reasonHint}
                       </p>
                     </div>
                     <div onClick={(e) => e.stopPropagation()}>
-                      {isUnconfigured ? (
+                      {showConfigure ? (
                         <Button
                           size="sm"
                           variant="surface"
@@ -1953,9 +1959,12 @@ function QuotaConfiguration({
   const activeConfig: RemoteQuotaConfig | null = isRemote ? remoteConfig : app;
   const effectiveDisabled = disabled || remoteLoading || remoteSaving || !activeConfig;
   const named = activeConfig?.kimiQuotaAccounts.find((account) => account.accountKey === editing);
-  // The display switch belongs to this device; it never follows the remote target.
-  const hiddenTools = app.hiddenQuotaTools ?? [];
-  const hiddenCards = app.hiddenQuotaCards ?? [];
+  const supportsRemoteDisplay =
+    !isRemote || Array.isArray(remoteConfig?.hiddenQuotaTools);
+  const displayTools = isRemote ? (remoteConfig?.quotaTools ?? []) : quotaTools;
+  const displayOmpAccounts = isRemote ? (remoteConfig?.ompAccounts ?? []) : ompAccounts;
+  const hiddenTools = (isRemote ? remoteConfig?.hiddenQuotaTools : app.hiddenQuotaTools) ?? [];
+  const hiddenCards = (isRemote ? remoteConfig?.hiddenQuotaCards : app.hiddenQuotaCards) ?? [];
 
   const saveForTarget: SaveSettings = useCallback(
     async (patch) => {
@@ -2196,30 +2205,42 @@ spellCheck={false}
               </section>
             </div>
           </div>
-          {!isRemote && quotaTools.length > 0 && (
+          {isRemote && remoteConfig && !supportsRemoteDisplay && (
+            <section className="space-y-1 border-t border-border/50 pt-3.5" aria-label="额度显示">
+              <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
+                额度显示与 omp 额度
+              </h3>
+              <p className="t-caption">
+                该远端设备版本较旧，暂不支持远程修改显示开关。请先在「设置 → 多设备与远程」点击「更新远端」。
+              </p>
+            </section>
+          )}
+          {supportsRemoteDisplay && displayTools.length > 0 && (
             <section className="space-y-1 border-t border-border/50 pt-3.5" aria-label="额度显示">
               <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
                 额度显示
               </h3>
               <p className="t-caption">
-                只影响本机的显示，不影响采集。关闭后仍会照常查询、保存该提供方的额度，并与其他设备共享。
+                {isRemote
+                  ? `只影响「${activeDeviceLabel}」自己的显示，不影响采集。关闭后该设备仍会照常查询、保存并共享该提供方的额度。`
+                  : "只影响本机的显示，不影响采集。关闭后仍会照常查询、保存该提供方的额度，并与其他设备共享。"}
               </p>
               <div className="divide-y divide-border/50">
-                {quotaTools.map((tool) => (
+                {displayTools.map((tool) => (
                   <SettingRow
                     key={tool.provider}
                     title={tool.label}
                     description={quotaToolStatusText(tool)}
                     control={
                       <Switch
-                        aria-label={`显示${tool.label}的额度`}
+                        aria-label={`显示 ${tool.label} 的额度`}
                         checked={!hiddenTools.includes(tool.provider)}
-                        disabled={disabled}
+                        disabled={effectiveDisabled}
                         onCheckedChange={(checked) =>
-                          void save({
+                          void saveForTarget({
                             hiddenQuotaTools: checked
                               ? hiddenTools.filter((id) => id !== tool.provider)
-                              : [...hiddenTools, tool.provider],
+                              : Array.from(new Set([...hiddenTools, tool.provider])),
                           })
                         }
                       />
@@ -2229,20 +2250,22 @@ spellCheck={false}
               </div>
             </section>
           )}
-          {!isRemote && ompAccounts.length > 0 && (
+          {supportsRemoteDisplay && displayOmpAccounts.length > 0 && (
             <section className="space-y-1 border-t border-border/50 pt-3.5" aria-label="omp 额度">
               <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
                 omp 额度
               </h3>
               <p className="t-caption">
-                omp 没有自己的套餐。这里列出它最近一天记录过额度的账号：本机有同一账号的官方额度时采用较新的一份，
+                omp 没有自己的套餐。这里列出它最近一天记录过额度的账号：该设备有同一账号的官方额度时采用较新的一份，
                 否则使用 omp 的记录，每个账号只显示一张卡片。
               </p>
               <div className="divide-y divide-border/50">
-                {ompAccounts.map((account) => {
+                {displayOmpAccounts.map((account) => {
                   const tool =
-                    quotaTools.find((entry) => entry.provider === account.provider)?.tool ??
+                    displayTools.find((entry) => entry.provider === account.provider)?.tool ??
                     account.provider;
+                  const identity = { tool, accountKey: account.accountKey };
+                  const keysToRemove = new Set(accountVisibilityKeys(identity));
                   return (
                     <SettingRow
                       key={`${account.provider}:${account.accountKey}`}
@@ -2251,16 +2274,13 @@ spellCheck={false}
                       control={
                         <Switch
                           aria-label={`显示 ${account.label} 账号的额度`}
-                          checked={!isQuotaCardHidden(app.hiddenQuotaCards, {
-                            tool,
-                            accountKey: account.accountKey,
-                          })}
-                          disabled={disabled}
+                          checked={!isQuotaCardHidden(hiddenCards, identity)}
+                          disabled={effectiveDisabled}
                           onCheckedChange={(checked) =>
-                            void save({
+                            void saveForTarget({
                               hiddenQuotaCards: checked
-                                ? hiddenCards.filter((key) => key !== account.accountKey)
-                                : [...hiddenCards, account.accountKey],
+                                ? hiddenCards.filter((key) => !keysToRemove.has(key))
+                                : Array.from(new Set([...hiddenCards, account.accountKey])),
                             })
                           }
                         />

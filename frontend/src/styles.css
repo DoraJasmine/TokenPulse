@@ -259,13 +259,13 @@
     --secondary: 220 15% 92.5%;
     --secondary-foreground: 220 10% 19%;
     --muted: 220 18% 95%;
-    --muted-foreground: 220 8% 46%;
+    --muted-foreground: 220 10% 41%;
     --accent: 220 80% 95%;
     --accent-foreground: 223 64% 48%;
     --destructive: 359 67% 52%;
     --destructive-foreground: 0 0% 98%;
     --warning: 39 78% 32%;
-    --success: 148 84% 34%;
+    --success: 148 72% 27%;
     --popover: 0 0% 100%;
     --popover-foreground: 220 14% 12%;
     --border: 220 13% 89%;

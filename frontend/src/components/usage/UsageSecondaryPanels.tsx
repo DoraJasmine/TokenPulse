@@ -7,6 +7,8 @@ import {
   fmtPct,
   fmtTokensCompact,
   formatWorkspaceDevices,
+  isUnpriced,
+  unpricedNote,
 } from "../../lib/format";
 import { Button } from "../Button";
 import { HoverCard } from "../HoverCard";
@@ -210,7 +212,16 @@ export const UsageSecondaryPanels = memo(function UsageSecondaryPanels({
                               ))}
                             </div>
                             <div className="num">
-                              {fmtMoney(ws.costCny, currency, fxRate)} · {fmtInt(ws.requests)} 请求
+                              {isUnpriced(ws)
+                                ? "未定价"
+                                : fmtMoney(ws.costCny, currency, fxRate)}
+                              {" · "}
+                              {fmtInt(ws.requests)} 请求
+                              {!isUnpriced(ws) && (ws.unpricedRequests ?? 0) > 0 ? (
+                                <span className="ml-1 text-muted-foreground">
+                                  （{unpricedNote(ws.unpricedRequests ?? 0)}）
+                                </span>
+                              ) : null}
                             </div>
                           </div>
                         }
@@ -226,7 +237,7 @@ export const UsageSecondaryPanels = memo(function UsageSecondaryPanels({
                             setEditingWsKey(ws.workspaceKey);
                             setEditingWsName(ws.workspaceName || "");
                           }}
-                          className="flex h-6 w-6 items-center justify-center rounded-[var(--control-inner-radius)] text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus:opacity-100 group-focus-within/ws:opacity-100 group-hover/ws:opacity-100"
+                          className="flex h-6 w-6 items-center justify-center rounded-[var(--control-inner-radius)] text-muted-foreground opacity-100 transition-opacity hover:text-foreground focus:opacity-100 group-focus-within/ws:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/ws:opacity-100"
                         >
                           <IconEdit size={12} />
                         </button>

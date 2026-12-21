@@ -438,6 +438,9 @@ fn native_locations(
     let mut device_ids = Vec::new();
     let should_skip_wsl =
         |scope: &WslDeviceScope| skip_synced_distros && scope.covered_tools.contains(&source.tool);
+    let push_wsl_kettu = |scope: &WslDeviceScope, h: &mut Vec<PathBuf>, d: &mut Vec<String>| {
+        add_kettu_tool_roots(source, &scope.user_home, &scope.id, h, d);
+    };
     match source.tool {
         Tool::Antigravity => {
             let explicit: Vec<_> = [env("ANTIGRAVITY_HOME"), env("ANTIGRAVITY_CLI_HOME")]
@@ -450,11 +453,9 @@ fn native_locations(
                 for root in local_homes {
                     push_scoped_location(&mut homes, &mut device_ids, root, "");
                 }
+                add_kettu_tool_roots(source, home, "", &mut homes, &mut device_ids);
                 if include_wsl || env_truthy(env, "ANTIGRAVITY_INCLUDE_WSL") {
-                    for scope in wsl_scopes {
-                        if should_skip_wsl(scope) {
-                            continue;
-                        }
+                    for scope in wsl_scopes.iter().filter(|s| !should_skip_wsl(s)) {
                         let mut wsl_roots = Vec::new();
                         add_antigravity(
                             &mut wsl_roots,
@@ -464,6 +465,7 @@ fn native_locations(
                         for root in wsl_roots {
                             push_scoped_location(&mut homes, &mut device_ids, root, &scope.id);
                         }
+                        push_wsl_kettu(scope, &mut homes, &mut device_ids);
                     }
                 }
             } else {
@@ -474,30 +476,29 @@ fn native_locations(
         }
         Tool::Cursor if legacy.is_none() => {
             push_scoped_location(&mut homes, &mut device_ids, default(), "");
+            add_kettu_tool_roots(source, home, "", &mut homes, &mut device_ids);
             if include_wsl || env_truthy(env, "GROK_INCLUDE_WSL") {
-                for scope in wsl_scopes {
-                    if !should_skip_wsl(scope) {
-                        push_scoped_location(
-                            &mut homes,
-                            &mut device_ids,
-                            scope.user_home.join(".grok"),
-                            &scope.id,
-                        );
-                    }
+                for scope in wsl_scopes.iter().filter(|s| !should_skip_wsl(s)) {
+                    push_scoped_location(
+                        &mut homes,
+                        &mut device_ids,
+                        scope.user_home.join(".grok"),
+                        &scope.id,
+                    );
+                    push_wsl_kettu(scope, &mut homes, &mut device_ids);
                 }
             }
         }
         Tool::Omp => {
             push_scoped_location(&mut homes, &mut device_ids, omp_home(home, legacy, env), "");
+            add_kettu_tool_roots(source, home, "", &mut homes, &mut device_ids);
             if include_wsl {
-                for scope in wsl_scopes {
-                    if should_skip_wsl(scope) {
-                        continue;
-                    }
+                for scope in wsl_scopes.iter().filter(|s| !should_skip_wsl(s)) {
                     let cand = scope.user_home.join(".omp/agent");
                     if cand.join("sessions").is_dir() {
                         push_scoped_location(&mut homes, &mut device_ids, cand, &scope.id);
                     }
+                    push_wsl_kettu(scope, &mut homes, &mut device_ids);
                 }
             }
         }
@@ -508,15 +509,14 @@ fn native_locations(
                 legacy.unwrap_or_else(default),
                 "",
             );
+            add_kettu_tool_roots(source, home, "", &mut homes, &mut device_ids);
             if include_wsl {
-                for scope in wsl_scopes {
-                    if should_skip_wsl(scope) {
-                        continue;
-                    }
+                for scope in wsl_scopes.iter().filter(|s| !should_skip_wsl(s)) {
                     let cand = scope.user_home.join(source.default_directory);
                     if cand.is_dir() {
                         push_scoped_location(&mut homes, &mut device_ids, cand, &scope.id);
                     }
+                    push_wsl_kettu(scope, &mut homes, &mut device_ids);
                 }
             }
         }
@@ -568,7 +568,31 @@ fn add_antigravity(out: &mut Vec<PathBuf>, gemini: &Path, home: &Path) {
     ]);
 }
 
-#[cfg(windows)]
+/// Discovers per-agent sandbox homes created by Kettu under `<user_home>/.kettu/agents/<agent>`.
+fn add_kettu_tool_roots(
+    source: &Source,
+    user_home: &Path,
+    device_id: &str,
+    homes: &mut Vec<PathBuf>,
+    device_ids: &mut Vec<String>,
+) {
+    for agent_home in child_directories(&user_home.join(".kettu").join("agents")) {
+        if source.tool == Tool::Antigravity {
+            let gemini = agent_home.join(".gemini");
+            for cand in [gemini.join("antigravity"), gemini.join("antigravity-cli")] {
+                if cand.is_dir() && !homes.contains(&cand) {
+                    push_scoped_location(homes, device_ids, cand, device_id);
+                }
+            }
+        } else {
+            let cand = agent_home.join(source.default_directory);
+            if cand.is_dir() && !homes.contains(&cand) {
+                push_scoped_location(homes, device_ids, cand, device_id);
+            }
+        }
+    }
+}
+
 fn child_directories(parent: &Path) -> Vec<PathBuf> {
     let Ok(entries) = parent.read_dir() else {
         return Vec::new();
@@ -895,6 +919,68 @@ mod tests {
         let diagnostic = format!("{error:#}");
         assert!(diagnostic.contains(&*path.to_string_lossy()));
         assert!(!diagnostic.contains("private-unknown-source"));
+        Ok(())
+    }
+
+    #[test]
+    fn discovers_kettu_sandbox_agent_homes_for_local_and_wsl_scopes() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path();
+        let agy_sandbox = root.join(".kettu/agents/antigravity~agent/.gemini/antigravity-cli");
+        let codex_sandbox = root.join(".kettu/agents/codex~agent/.codex");
+        let wsl_home = root.join("wsl-home");
+        let wsl_agy_sandbox = wsl_home.join(".kettu/agents/agy-wsl/.gemini/antigravity");
+        std::fs::create_dir_all(&agy_sandbox)?;
+        std::fs::create_dir_all(&codex_sandbox)?;
+        std::fs::create_dir_all(&wsl_agy_sandbox)?;
+
+        let wsl_scope = WslDeviceScope {
+            id: "wsl:Ubuntu:test".to_owned(),
+            distro: "Ubuntu".to_owned(),
+            user_home: wsl_home,
+            label: "WSL · Ubuntu".to_owned(),
+            available: true,
+            covered_peer_id: None,
+            covered_peer_label: None,
+            covered_tools: BTreeSet::new(),
+        };
+        let agy = SOURCES
+            .iter()
+            .find(|s| s.tool == Tool::Antigravity)
+            .expect("antigravity source");
+        let codex = SOURCES
+            .iter()
+            .find(|s| s.tool == Tool::Codex)
+            .expect("codex source");
+
+        let agy_locs = native_locations(agy, root, &|_| None, true, &[wsl_scope], true);
+        assert!(agy_locs.homes.contains(&agy_sandbox));
+        assert!(agy_locs.homes.contains(&wsl_agy_sandbox));
+        let local_idx = agy_locs
+            .homes
+            .iter()
+            .position(|p| p == &agy_sandbox)
+            .expect("local kettu antigravity root");
+        assert_eq!(agy_locs.device_ids[local_idx], "");
+        let wsl_idx = agy_locs
+            .homes
+            .iter()
+            .position(|p| p == &wsl_agy_sandbox)
+            .expect("wsl kettu antigravity root");
+        assert_eq!(agy_locs.device_ids[wsl_idx], "wsl:Ubuntu:test");
+        assert!(
+            !agy_locs
+                .homes
+                .contains(&root.join(".kettu/agents/codex~agent/.gemini/antigravity-cli"))
+        );
+
+        let codex_locs = native_locations(codex, root, &|_| None, false, &[], true);
+        assert!(codex_locs.homes.contains(&codex_sandbox));
+        assert!(
+            !codex_locs
+                .homes
+                .contains(&root.join(".kettu/agents/antigravity~agent/.codex"))
+        );
         Ok(())
     }
 }

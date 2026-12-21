@@ -22,6 +22,8 @@ import {
   fmtMoney,
   fmtShortTime,
   fmtTokensCompact,
+  isUnpriced,
+  unpricedNote,
 } from "../lib/format";
 import { FilterDropdown, SingleSelect, type FilterOption } from "../components/FilterDropdown";
 import { HoverCard } from "../components/HoverCard";
@@ -834,7 +836,9 @@ export function SessionsPage({
           <dd className="num text-foreground">
             {row.hostOnly
               ? "暂无可关联用量"
-              : `${fmtInt(row.requests)} 次请求 · ${fmtMoney(row.costCny, currency, fxRate)}`}
+              : isUnpriced(row)
+                ? `${fmtInt(row.requests)} 次请求 · 未定价`
+                : `${fmtInt(row.requests)} 次请求 · ${fmtMoney(row.costCny, currency, fxRate)}${(row.unpricedRequests ?? 0) > 0 ? `（${unpricedNote(row.unpricedRequests ?? 0)}）` : ""}`}
           </dd>
           {!row.hostOnly ? (
             <>
@@ -937,8 +941,15 @@ export function SessionsPage({
                   {row.primaryModel ? (
                     <span className="truncate opacity-75">· {row.primaryModel}</span>
                   ) : null}
-                  {row.costCny > 0 ? (
-                    <span className="num opacity-75">· {fmtMoney(row.costCny, currency, fxRate)}</span>
+                  {isUnpriced(row) ? (
+                    <span className="num opacity-75">· 未定价</span>
+                  ) : row.costCny > 0 ? (
+                    <span
+                      className="num opacity-75"
+                      title={(row.unpricedRequests ?? 0) > 0 ? unpricedNote(row.unpricedRequests ?? 0) : undefined}
+                    >
+                      · {fmtMoney(row.costCny, currency, fxRate)}
+                    </span>
                   ) : null}
                 </div>
               </button>

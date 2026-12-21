@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Currency, DailyRow } from "../types";
-import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact } from "../lib/format";
+import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact, isUnpriced, unpricedNote } from "../lib/format";
 import {
   buildHeatGrid,
   resolveHeatHighlight,
@@ -262,8 +262,15 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
               <dd className="text-right text-foreground">{fmtInt(hover.cell.requests)}</dd>
               <dt>费用</dt>
               <dd className="text-right text-foreground">
-                {fmtMoney(hover.cell.costCny, currency, fxRate)}
+                {isUnpriced(hover.cell)
+                  ? "未定价"
+                  : fmtMoney(hover.cell.costCny, currency, fxRate)}
               </dd>
+              {!isUnpriced(hover.cell) && (hover.cell.unpricedRequests ?? 0) > 0 ? (
+                <dd className="col-span-2 text-right text-[10px] text-muted-foreground">
+                  {unpricedNote(hover.cell.unpricedRequests ?? 0)}
+                </dd>
+              ) : null}
               <dt>缓存命中</dt>
               <dd className="text-right text-foreground">{fmtPct(hover.cell.cacheHitRate)}</dd>
             </dl>

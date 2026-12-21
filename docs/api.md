@@ -71,8 +71,8 @@ fi
 | 方法与路径 | 结果与用途 |
 | --- | --- |
 | `GET /api/usage/meta` | `{storeEnabled, readOnly, scannedAt, revision, fxRate, hiddenTools, sessions:{total,byTool}, tools, devices}`。工具含 `id, tool, label, status, sessions`；设备通常含 `id, label, kind, available, coveredSources?`。读取详情失败时可回退到空计数和简化的本机设备项 |
-| `GET /api/usage/query` | 默认完整聚合；`view=daily` 为仅按日统计的投影。先校验 `view`，再处理筛选条件 |
-| `GET /api/usage/records` | `{rows, total, limit, offset?, nextCursor}`；本机逐笔记录与所选对端摘要内可用的明细，不由日汇总反推缺失的逐笔记录 |
+| `GET /api/usage/query` | 默认完整聚合；`view=daily` 为仅按日统计的投影。先校验 `view`，再处理筛选条件。汇总 `totals` 及各维度行包含 `unpricedRequests`（无价格模型的请求数，其费用不计入 `costCny`） |
+| `GET /api/usage/records` | `{rows, total, limit, offset?, nextCursor}`；本机逐笔记录与所选对端摘要内可用的明细，不由日汇总反推缺失的逐笔记录。每行包含 `unpricedRequests` |
 | `POST /api/usage/refresh` | 无请求体，返回 `{ok:true, queued}`；`queued` 只反映本机刷新命令是否发送成功，另会唤醒对端摘要同步。重新读取 `meta`，不要把排队成功当成采集完成 |
 
 ### 筛选、时间窗与分页
@@ -123,7 +123,7 @@ fi
 | `POST /api/sessions/kimi/delete` | `{workspaceId?, sessionId, status?, confirm:true}` → `{ok, workspaceId, sessionId, deleted:true}`；`status` 仅为查找顺序提示 |
 | `POST /api/sessions/kimi/delete-workspace` | `{workspaceId, force?, confirm:true}` → `{ok, workspaceId, deleted:true}`；`force` 不能跳过两侧的会话目录检查，仅影响活动目录的其他残留项 |
 
-`items[]` 包含标识 `tool, toolLabel, sessionId, sessionScope, kimiWorkspaceId`，来源和展示字段 `isLocal, device, deviceLabel, workspaceKey, workspaceName, title, createdAt, updatedAt, archived`，计量 `requests, totalTokens, inputOther, output, inputCacheRead, inputCacheCreation, cacheHitRate, costCny, primaryModel`，关系 `parentSessionId, sessionOrigin, threadSource, hostLinked, hostOnly, hostSessionId, takeoverLinked`。不含正文或 `lastPrompt`。
+`items[]` 包含标识 `tool, toolLabel, sessionId, sessionScope, kimiWorkspaceId`，来源和展示字段 `isLocal, device, deviceLabel, workspaceKey, workspaceName, title, createdAt, updatedAt, archived`，计量 `requests, totalTokens, inputOther, output, inputCacheRead, inputCacheCreation, cacheHitRate, costCny, unpricedRequests, primaryModel`，关系 `parentSessionId, sessionOrigin, threadSource, hostLinked, hostOnly, hostSessionId, takeoverLinked`。不含正文或 `lastPrompt`。
 
 列表或预览校验错误为 `400 invalid_tool`、`missing_session_id`、`invalid_session_scope`，读取失败为 `500 usage_unavailable`。正常空态看 `available`、`reason` 及 `messageCount`。文件操作另有 `400 confirmation_required`、`invalid_workspace`、`invalid_session`、`path_escape`、`symlink_rejected`，`404 not_found`，`409 exists`、`not_empty`，`500 io_error`。仅将明确选中的本机 Kimi 行提交给写接口；操作结果与索引刷新分开确认。
 
@@ -280,8 +280,8 @@ fi
 | `GET /api/remote/extensions` | 返回清单，处理条目展示路径与授权目录，将 MCP 条目标为不可写、Skill 条目标为只读。可传 `refresh=1`；`500 remote_extensions_failed` |
 | `GET /api/remote/quota` | `{fetchedAt, providers}`，默认读缓存，`refresh=1` 强制读取当前提供方数据。无本机聚合端点的历史账号和设备数组 |
 | `GET /api/remote/quota/samples` | `{samples, total}`，本节点采样；`500 remote_quota_samples_failed` |
-| `GET /api/remote/quota/config` | `{codexQuotaOauth, enableAgyCliQuota, hasKimiApiKey, kimiQuotaAccounts:[{accountKey,label,hasApiKey}]}`；`500 remote_quota_config_unavailable` |
-| `POST /api/remote/quota/config` | 唯一写例外。`{kimiApiKey?, clearKimiApiKey?, kimiQuotaAccount?, removeKimiQuotaAccount?, codexQuotaOauth?, enableAgyCliQuota?}` → 同 GET 的视图。`400 invalid_quota_account`、`500 remote_quota_config_save_failed` |
+| `GET /api/remote/quota/config` | `{codexQuotaOauth, enableAgyCliQuota, hasKimiApiKey, kimiQuotaAccounts:[{accountKey,label,hasApiKey}], hiddenQuotaTools, hiddenQuotaCards, quotaTools, ompAccounts}`；`500 remote_quota_config_unavailable` |
+| `POST /api/remote/quota/config` | 唯一写例外。`{kimiApiKey?, clearKimiApiKey?, kimiQuotaAccount?, removeKimiQuotaAccount?, codexQuotaOauth?, enableAgyCliQuota?, hiddenQuotaTools?, hiddenQuotaCards?}` → 同 GET 的视图。`400 invalid_quota_account`、`500 remote_quota_config_save_failed` |
 
 ### SSH 部署和 WSL 升级
 

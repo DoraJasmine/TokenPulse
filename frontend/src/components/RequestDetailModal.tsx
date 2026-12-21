@@ -143,19 +143,46 @@ export function RequestDetailModal({
           <div>
             <div className="text-[11px] text-muted-foreground">预估费用</div>
             <div className="mt-0.5 flex items-baseline gap-2.5 num">
-              <span className="text-xl font-semibold text-foreground">
-                {fmtMoney(record.costCny, currency, fxRate)}
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {fmtMoney(record.costCny, currency === "CNY" ? "USD" : "CNY", fxRate)}
-              </span>
+              {(record.unpricedRequests ?? 0) > 0 ? (
+                <span className="text-xl font-semibold text-muted-foreground">未定价</span>
+              ) : (
+                <>
+                  <span className="text-xl font-semibold text-foreground">
+                    {fmtMoney(record.costCny, currency, fxRate)}
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    {fmtMoney(record.costCny, currency === "CNY" ? "USD" : "CNY", fxRate)}
+                  </span>
+                </>
+              )}
             </div>
           </div>
           <div className="num break-all text-right text-[11px] text-muted-foreground">
-            <div className="font-mono text-foreground">{record.priceId || "unpriced"}</div>
-            <div className="mt-0.5">
-              {record.costEstimated || record.sourceCostEstimated ? "包含估算定价" : "精确目录匹配"}
-              {record.credits > 0 ? <span className="num"> · {record.credits.toFixed(2)} Credits</span> : null}
+            <div className="font-mono text-foreground">
+              {(record.unpricedRequests ?? 0) > 0 ? "未定价" : record.priceId || "未定价"}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center justify-end gap-2">
+              <span>
+                {(record.unpricedRequests ?? 0) > 0
+                  ? "该模型不在价目表中，费用未计入"
+                  : record.costEstimated || record.sourceCostEstimated
+                    ? "包含估算定价"
+                    : "精确目录匹配"}
+                {record.credits > 0 ? <span className="num"> · {record.credits.toFixed(2)} Credits</span> : null}
+              </span>
+              {(record.unpricedRequests ?? 0) > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    window.history.pushState(null, "", "/settings?section=prices");
+                    window.dispatchEvent(new PopStateEvent("popstate"));
+                  }}
+                  className="font-medium text-primary underline-offset-2 hover:underline focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                >
+                  去设置定价 →
+                </button>
+              ) : null}
             </div>
           </div>
         </div>

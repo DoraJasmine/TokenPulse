@@ -194,6 +194,7 @@ export function isPrimaryQuotaWindow(kind: string): boolean {
     lower === "5h" ||
     lower === "weekly" ||
     lower === "7d" ||
+    lower === "monthly" ||
     isOneTimeWindow(kind)
   );
 }

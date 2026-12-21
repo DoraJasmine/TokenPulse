@@ -1,5 +1,4 @@
 {
-  "fallback": {"id":"kimi-k2.6","cacheHit":1.1,"input":6.5,"output":27,"currency":"CNY","estimated":true},
   "rows": [
     {"id":"kimi-k3.1-pro-highspeed","patterns":["(?i)^kimi-k3[._-]1[_-]?pro[_-]?highspeed$","(?i)k3[._-]1[_-]?pro[_-]?highspeed"],"cacheHit":1.3,"cacheWrite":26,"cacheWriteLong":52,"input":26,"output":136,"context":1048576,"currency":"CNY"},
     {"id":"kimi-k3.1-pro","patterns":["(?i)^kimi-k3[._-]1(?:[-_ ]?pro)?$","(?i)kimi[_-]?k3[._-]1","(?i)k3[._-]1[_-]?pro"],"cacheHit":1.3,"cacheWrite":13,"cacheWriteLong":26,"input":13,"output":68,"context":1048576,"currency":"CNY"},
@@ -14,6 +13,7 @@
     {"id":"gemini-4-argon","patterns":["(?i)gemini[-_ ]?4[-_ ]?argon","(?i)^argon$","(?i)\\(\\s*argon\\s*\\)$"],"cacheHit":0.1,"input":2,"output":10,"context":1048576,"currency":"USD"},
     {"id":"gemini-4-neon","patterns":["(?i)gemini[-_ ]?4[-_ ]?neon","(?i)^neon$","(?i)\\(\\s*neon\\s*\\)$"],"cacheHit":0.15,"input":3,"output":15,"context":1048576,"currency":"USD"},
     {"id":"gemini-4-hydrogen","patterns":["(?i)gemini[-_ ]?4[-_ ]?hydrogen","(?i)^hydrogen$","(?i)\\(\\s*hydrogen\\s*\\)$"],"cacheHit":0.075,"input":1.5,"output":7.5,"context":1048576,"currency":"USD"},
+    {"id":"gemini-4-helium","patterns":["(?i)gemini[-_ ]?(?:4[-_ ]?)?helium(?:[-_ ]?eap)?","(?i)^helium$","(?i)\\(\\s*helium\\s*\\)$"],"cacheHit":0.075,"input":1.5,"output":7.5,"context":1048576,"currency":"USD"},
     {"id":"gemini-3.1-pro","patterns":["(?i)gemini[-_ ]?3\\.1[-_ ]?pro(?:[-_ ]?preview)?"],"cacheHit":0.2,"input":2,"output":12,"context":1048576,"longContextThreshold":200000,"currency":"USD"},
     {"id":"gemini-3.8-flash","patterns":["(?i)gemini[-_ ]?3\\.8[-_ ]?flash"],"cacheHit":0.075,"input":0.75,"output":3.75,"context":1048576,"currency":"USD"},
     {"id":"gemini-3.7-flash","patterns":["(?i)gemini[-_ ]?3\\.7[-_ ]?flash"],"cacheHit":0.075,"input":0.75,"output":3.75,"context":1048576,"currency":"USD"},

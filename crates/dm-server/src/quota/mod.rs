@@ -19,7 +19,7 @@ mod service;
 mod store;
 #[cfg(test)]
 mod tests;
-mod visibility;
+pub(crate) mod visibility;
 mod zcode_plan;
 
 use std::collections::{BTreeMap, BTreeSet};

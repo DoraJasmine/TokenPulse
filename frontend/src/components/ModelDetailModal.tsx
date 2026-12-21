@@ -14,6 +14,8 @@ import {
   fmtPct,
   fmtSpeed,
   fmtTokensCompact,
+  isUnpriced,
+  unpricedNote,
 } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
 import { ModelMark } from "./ModelMark";
@@ -107,11 +109,14 @@ function ModelDetail({
         </div>
 
         <div className="mt-4 grid grid-cols-2 items-start gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
-          <MiniStat label="预估费用" value={fmtMoney(totals.costCny, currency, fxRate)} />
+          <MiniStat
+            label="预估费用"
+            value={isUnpriced(totals) ? "未定价" : fmtMoney(totals.costCny, currency, fxRate)}
+          />
           <MiniStat
             label="缓存节省"
-            value={fmtMoney(totals.cacheSavedCny, currency, fxRate)}
-            accent="text-success"
+            value={isUnpriced(totals) ? "—" : fmtMoney(totals.cacheSavedCny, currency, fxRate)}
+            accent={isUnpriced(totals) ? undefined : "text-success"}
           />
           <MiniStat label="总 Token" value={fmtTokensCompact(totals.totalTokens)} />
           <MiniStat
@@ -124,6 +129,27 @@ function ModelDetail({
           />
           <MiniStat label="平均速度" value={fmtSpeed(totals.avgSpeed ?? model.avgSpeed)} />
         </div>
+
+        {(totals.unpricedRequests ?? 0) > 0 ? (
+          <div className="t-caption num mt-2 flex flex-wrap items-center gap-2">
+            <span>
+              {isUnpriced(totals)
+                ? "该模型不在价目表中，费用未计入"
+                : unpricedNote(totals.unpricedRequests ?? 0)}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                window.history.pushState(null, "", "/settings?section=prices");
+                window.dispatchEvent(new PopStateEvent("popstate"));
+              }}
+              className="font-medium text-primary underline-offset-2 hover:underline focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            >
+              去设置定价 →
+            </button>
+          </div>
+        ) : null}
 
         <div className="mt-4 border-t border-border/60 pt-4">
           <TokenShareBar totals={totals} />

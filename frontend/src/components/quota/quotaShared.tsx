@@ -174,11 +174,13 @@ export function DeviceChipList({
   sourceLabel,
   fetchedLabel,
   historical = false,
+  className = "",
 }: {
   devices: readonly string[];
   sourceLabel?: string | null;
   fetchedLabel?: string | null;
   historical?: boolean;
+  className?: string;
 }) {
   const uniqueDevices = Array.from(new Set(devices.filter(Boolean)));
   const visible = uniqueDevices.slice(0, 2);
@@ -198,7 +200,14 @@ export function DeviceChipList({
         </span>
       ))}
       {overflow > 0 ? (
-        <span className="tp-device-chip num">+{overflow}</span>
+        <>
+          <span className="tp-device-chip num inline-flex [@container_acard_(max-width:320px)]:hidden">
+            +{overflow}
+          </span>
+          <span className="tp-device-chip num hidden [@container_acard_(max-width:320px)]:inline-flex">
+            +{overflow + 1}
+          </span>
+        </>
       ) : uniqueDevices.length === 2 ? (
         <span className="hidden [@container_acard_(max-width:320px)]:inline-flex">
           <span className="tp-device-chip num">+1</span>
@@ -209,7 +218,7 @@ export function DeviceChipList({
 
   return (
     <HoverCard
-      className="relative z-[1] inline-flex min-w-0"
+      className={`relative z-[1] inline-flex shrink-0 ${className}`.trim()}
       widthClassName="w-[260px] max-w-[90vw]"
       trigger={trigger}
       content={

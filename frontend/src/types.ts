@@ -53,6 +53,7 @@ export interface Totals {
   costCny: number;
   cost: number;
   cacheSavedCny?: number;
+  unpricedRequests?: number;
   cacheHitRate?: number;
   avgSpeed?: number | null;
   avgTtftMs?: number | null;
@@ -188,6 +189,7 @@ export interface PricedRequestRecord {
   costCny: number;
   priceId: string;
   costEstimated: boolean;
+  unpricedRequests?: number;
   [extraKey: string]: unknown;
 }
 
@@ -239,6 +241,7 @@ export interface SessionListItem {
   inputCacheCreation: number;
   cacheHitRate: number;
   costCny: number;
+  unpricedRequests?: number;
   primaryModel: string | null;
   parentSessionId?: string | null;
   sessionOrigin?: string | null;

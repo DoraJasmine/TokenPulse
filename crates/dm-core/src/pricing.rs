@@ -122,7 +122,6 @@ struct PriceEntry {
 
 #[derive(Debug, Deserialize)]
 struct CatalogSource {
-    fallback: PriceRow,
     rows: Vec<PriceEntry>,
     displays: BTreeMap<String, String>,
     #[serde(rename = "pricingKeys")]
@@ -314,6 +313,9 @@ pub struct Quote {
     pub cache_saved_cny: f64,
     pub price_id: String,
     pub cost_estimated: bool,
+    /// Requests in this record whose model has no price. Their cost is not in
+    /// `cost_cny`: it is zero for them because nothing was counted.
+    pub unpriced_requests: i64,
 }
 
 /// Resolves current rates and caches model matches within a query.
@@ -352,19 +354,16 @@ impl<'a> Pricer<'a> {
     /// Price the record in CNY without modifying its stored token counts.
     pub fn quote(&mut self, record: &Record) -> Quote {
         let model = &record.model_resolved;
-        let (row, guessed, key, guessed_time) = self.matched_row(model).map_or_else(
-            || (&Catalog::get().source.fallback, true, "std", false),
-            |(row, guessed)| {
-                let (key, guessed_time) = record.rate_key.as_deref().map_or_else(
-                    || classify(row, record),
-                    |key| {
-                        (
-                            key,
-                            key == "peak" && record.time <= 0 && row.off_peak_multiplier.is_some(),
-                        )
-                    },
-                );
-                (row, guessed, key, guessed_time)
+        let Some((row, guessed)) = self.matched_row(model) else {
+            return self.uncatalogued(model, record);
+        };
+        let (key, guessed_time) = record.rate_key.as_deref().map_or_else(
+            || classify(row, record),
+            |key| {
+                (
+                    key,
+                    key == "peak" && record.time <= 0 && row.off_peak_multiplier.is_some(),
+                )
             },
         );
         let (input_mult, output_mult) = match key {
@@ -378,12 +377,7 @@ impl<'a> Pricer<'a> {
             }
             _ => (1.0, 1.0),
         };
-        let fx = self.settings.fx_rate;
-        let fx = if fx.is_finite() && fx > 0.0 {
-            fx
-        } else {
-            FALLBACK_FX
-        };
+        let fx = self.fx();
         let conversion = if row.currency.as_deref() == Some("USD") {
             fx
         } else {
@@ -417,6 +411,60 @@ impl<'a> Pricer<'a> {
             price_id = format!("custom:{}", custom.model);
         }
         cost(record, &rates, price_id, estimated)
+    }
+
+    /// The configured USD → CNY rate, or the built-in one.
+    fn fx(&self) -> f64 {
+        let fx = self.settings.fx_rate;
+        if fx.is_finite() && fx > 0.0 {
+            fx
+        } else {
+            FALLBACK_FX
+        }
+    }
+
+    /// Price a model that no catalog row matches. Only a custom price that
+    /// states the input, output and cache-hit rates can price it. Anything
+    /// else leaves the record unpriced: no price is guessed for it.
+    fn uncatalogued(&self, model: &str, record: &Record) -> Quote {
+        let unpriced = |unpriced_requests| Quote {
+            cost_cny: 0.0,
+            cache_saved_cny: 0.0,
+            price_id: String::new(),
+            cost_estimated: false,
+            unpriced_requests,
+        };
+        // A request paid in credits has no money cost to miss.
+        if record.metadata.credits > 0.0 {
+            return unpriced(0);
+        }
+        let complete = |rate: Option<f64>| positive(rate).is_some();
+        let Some(custom) = best_custom(model, &self.settings.custom_prices).filter(|custom| {
+            complete(custom.input) && complete(custom.output) && complete(custom.cache_hit)
+        }) else {
+            // A record that states no request count still stands for one request.
+            return unpriced(record.requests.max(1));
+        };
+        let factor = if custom.currency == "USD" {
+            self.fx()
+        } else {
+            1.0
+        };
+        let rate = |value: Option<f64>| positive(value).map_or(0.0, |rate| rate * factor);
+        let input = rate(custom.input);
+        let rates = Rates {
+            input,
+            output: rate(custom.output),
+            cache_hit: rate(custom.cache_hit),
+            // Without a write rate, writes cost what input costs, as in a catalog row.
+            cache_write: Some(positive(custom.cache_write).map_or(input, |rate| rate * factor)),
+            cache_write_long: positive(custom.cache_write_long).map(|rate| rate * factor),
+        };
+        let price_id = format!("custom:{}", custom.model);
+        Quote {
+            unpriced_requests: 0,
+            ..cost(record, &rates, price_id, false)
+        }
     }
 }
 
@@ -503,6 +551,7 @@ fn cost(record: &Record, rates: &Rates, price_id: String, mut estimated: bool) -
         cache_saved_cny,
         price_id,
         cost_estimated: estimated || record.metadata.cost_estimated,
+        unpriced_requests: 0,
     }
 }
 
@@ -580,5 +629,102 @@ mod tests {
         assert_eq!(long_quote.price_id, "gpt-6.3-astra");
         // 0.2M * 16 + 0.1M * 0.8 + 0.01M * 60 = 3.2 + 0.08 + 0.6 = 3.88 USD
         assert!((long_quote.cost_cny - 3.88).abs() < 1e-6);
+    }
+
+    fn request(model: &str) -> crate::Record {
+        crate::Record {
+            tool: crate::Tool::Codex,
+            time: 0,
+            day: "2026-12-14".to_owned(),
+            model: model.to_owned(),
+            model_display: model.to_owned(),
+            model_resolved: model.to_owned(),
+            workspace_key: String::new(),
+            workspace_name: String::new(),
+            session: None,
+            native_id: None,
+            tokens: crate::Tokens {
+                input_other: 100_000,
+                input_cache_read: 100_000,
+                output: 10_000,
+                ..crate::Tokens::default()
+            },
+            cache_creation_short: None,
+            cache_creation_long: None,
+            requests: 1,
+            metadata: crate::RecordMetadata::default(),
+            rate_key: None,
+        }
+    }
+
+    #[test]
+    fn a_model_outside_the_catalog_is_unpriced_unless_a_custom_price_is_complete() {
+        let custom = |model: &str, cache_hit: Option<f64>| super::CustomPrice {
+            model: model.to_owned(),
+            currency: "USD".to_owned(),
+            input: Some(2.0),
+            output: Some(10.0),
+            cache_hit,
+            cache_write: None,
+            cache_write_long: None,
+        };
+        let settings = PriceSettings {
+            fx_rate: 2.0,
+            custom_prices: vec![
+                custom("partial-proxy", None),
+                custom("priced-proxy", Some(0.2)),
+            ],
+            ..PriceSettings::default()
+        };
+        let mut pricer = super::Pricer::new(&settings);
+
+        // No price is guessed: the record says so instead of borrowing a rate.
+        let absent = pricer.quote(&request("no-such-model"));
+        assert_eq!(absent.unpriced_requests, 1);
+        assert_eq!(absent.cost_cny, 0.0);
+        assert_eq!(absent.cache_saved_cny, 0.0);
+        assert_eq!(absent.price_id, "");
+        assert!(!absent.cost_estimated);
+
+        // A custom price without a cache-hit rate has nothing to fall back to.
+        let incomplete = pricer.quote(&request("partial-proxy"));
+        assert_eq!(incomplete.unpriced_requests, 1);
+
+        let complete = pricer.quote(&request("priced-proxy"));
+        assert_eq!(complete.unpriced_requests, 0);
+        assert_eq!(complete.price_id, "custom:priced-proxy");
+        assert!(!complete.cost_estimated);
+        // (0.1M * 2 + 0.1M * 0.2 + 0.01M * 10) USD = 0.32 USD, at 2 CNY to the dollar.
+        assert!((complete.cost_cny - 0.64).abs() < 1e-9);
+        // 0.1M * (2 - 0.2) USD = 0.18 USD of cache savings.
+        assert!((complete.cache_saved_cny - 0.36).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_request_paid_in_credits_has_no_price_to_miss() {
+        let settings = PriceSettings::default();
+        let mut pricer = super::Pricer::new(&settings);
+        let mut record = request("no-such-model");
+        record.metadata.credits = 3.0;
+        let quote = pricer.quote(&record);
+        assert_eq!(quote.unpriced_requests, 0);
+        assert_eq!(quote.cost_cny, 0.0);
+    }
+
+    #[test]
+    fn gemini_4_helium_catalog_entry_matches_official_pricing() {
+        let settings = PriceSettings {
+            fx_rate: 1.0,
+            ..PriceSettings::default()
+        };
+        let mut pricer = super::Pricer::new(&settings);
+        for alias in ["gemini-helium", "gemini-4-helium", "gemini-4-helium-eap"] {
+            let quote = pricer.quote(&request(alias));
+            assert_eq!(quote.price_id, "gemini-4-helium", "{alias}");
+            assert!(!quote.cost_estimated, "{alias}");
+            assert_eq!(quote.unpriced_requests, 0, "{alias}");
+            // 0.1M * 1.5 + 0.1M * 0.075 + 0.01M * 7.5 = 0.2325 USD
+            assert!((quote.cost_cny - 0.2325).abs() < 1e-9, "{alias}");
+        }
     }
 }

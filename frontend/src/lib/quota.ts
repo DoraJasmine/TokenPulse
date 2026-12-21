@@ -245,6 +245,10 @@ export interface RemoteQuotaConfig {
   enableAgyCliQuota?: boolean;
   hasKimiApiKey: boolean;
   kimiQuotaAccounts: { accountKey: string; label: string; hasApiKey: boolean }[];
+  hiddenQuotaTools?: string[];
+  hiddenQuotaCards?: string[];
+  quotaTools?: QuotaToolState[];
+  ompAccounts?: OmpAccountState[];
 }
 
 export function fetchRemoteQuotaConfig(
@@ -286,7 +290,7 @@ export async function fetchQuotaSamples(
 
 type QuotaCardIdentity = Pick<ProviderQuota, "tool" | "accountKey">;
 
-function accountVisibilityKeys({ tool, accountKey }: QuotaCardIdentity): string[] {
+export function accountVisibilityKeys({ tool, accountKey }: QuotaCardIdentity): string[] {
   return accountKey.endsWith(":default")
     ? [accountKey, `${tool}:${accountKey}`, `${tool}:default`]
     : [accountKey, `${tool}:${accountKey}`];

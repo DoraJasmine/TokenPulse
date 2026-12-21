@@ -240,7 +240,7 @@ impl QuotaService {
     }
 
     /// How the readings omp recorded were resolved in the last sampling round.
-    pub(super) fn omp_accounts(&self) -> Vec<OmpAccountState> {
+    pub(crate) fn omp_accounts(&self) -> Vec<OmpAccountState> {
         self.omp_accounts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

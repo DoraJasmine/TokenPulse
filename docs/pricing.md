@@ -6,7 +6,7 @@ TokenPulse 的费用计算由 `crates/dm-core/src/pricing.rs` 的定价引擎实
 ## 1. 核心设计：内部 CNY 单一账本
 
 - 采集器不计算费用。用量记录（`dm_core::Record`）只保存 token 数与模型标识，费用在每次查询时由
-  `Pricer::quote` 计算，结果为 `Quote { costCny, cacheSavedCny, priceId, costEstimated }`，内部一律以人民币表示：
+  `Pricer::quote` 计算，结果为 `Quote { costCny, cacheSavedCny, priceId, costEstimated, unpricedRequests }`，内部一律以人民币表示：
   - 人民币计价的价目行直接按原价计算。
   - 美元计价的价目行按 `fxRate`（USD → CNY）乘以换算系数。
 - 前端展示美元时，用接口返回的 `fxRate` 把 `costCny` 换算回美元（`frontend/src/lib/format.ts` 的 `fmtMoney`）。
@@ -60,7 +60,7 @@ TokenPulse 的费用计算由 `crates/dm-core/src/pricing.rs` 的定价引擎实
   尾段是短版本号（如 `4`、`5.1`）或 `model`、`router`、`default`、`auto`、`chat`、`base`、`mini`、`latest`、`preview`
   时停止剥离；尾段是上下文长度（如 `256k`、`1m`）或 4 位 / 8 位数字服务标记时，视为确定匹配。
   其他情况下剥离得到的命中记为推测，`costEstimated` 为 true。
-- 两轮都未命中时使用回退价（见 3.10），同样标记估算。
+- 两轮都未命中时不再套用回退价，而是交由 `uncatalogued` 判定：点数计费记录（`credits > 0`）费用为 0 且不记未定价；若自定义价格同时填齐 `input`、`output`、`cacheHit` 三项则按 `custom:<model>` 计价；其余情况记为未定价（费用与缓存节省为 0、`priceId` 为空、`costEstimated` 为 `false`、`unpricedRequests` 累加请求数）。
 
 ### 峰谷分时
 
@@ -77,7 +77,7 @@ TokenPulse 的费用计算由 `crates/dm-core/src/pricing.rs` 的定价引擎实
 
 ## 3. 内置价目目录（`crates/dm-core/data/prices.json`）
 
-价目目录是一个 JSON 文件，编译期通过 `include_str!` 嵌入 `dm-core`，共 103 行。每行字段：
+价目目录是一个 JSON 文件，编译期通过 `include_str!` 嵌入 `dm-core`，共 104 行。每行字段：
 `id`、`currency`（缺省 `USD`）、`input`、`output`、`cacheHit`、`cacheWrite`（可选）、`cacheWriteLong`（可选）、
 `estimated`（缺省 `false`）、`patterns`，以及可选的 `offPeakMultiplier`、`longContextThreshold`、
 `longContextInputMultiplier`、`longContextOutputMultiplier`。价格单位为每 1M tokens。
@@ -119,6 +119,7 @@ K3 系列的两档写入价只有记录提供 `inputCacheCreationShort` / `input
 | `gemini-4-argon` | 0.10 | 2.00 | 10.00 | — |
 | `gemini-4-neon` | 0.15 | 3.00 | 15.00 | — |
 | `gemini-4-hydrogen` | 0.075 | 1.50 | 7.50 | — |
+| `gemini-4-helium` | 0.075 | 1.50 | 7.50 | — |
 | `gemini-3.1-pro` | 0.20 | 2.00 | 12.00 | >200K：输入 ×2、输出 ×1.5 |
 | `gemini-3.8-flash` | 0.075 | 0.75 | 3.75 | — |
 | `gemini-3.7-flash` | 0.075 | 0.75 | 3.75 | — |
@@ -257,13 +258,9 @@ Codex rollout 的 `cache_write_input_tokens` 没有 TTL 类型，非零写入按
 特定版本行排在泛家族行之前，首个命中即用。Claude Code 采集器提供 `cacheCreationShort` / `cacheCreationLong`，
 两档写入分别精确计价。
 
-### 3.11 回退价
+### 3.11 未定价规则
 
-```json
-{ "id": "kimi-k2.6", "cacheHit": 1.1, "input": 6.5, "output": 27, "currency": "CNY", "estimated": true }
-```
-
-未命中任何价目行的模型按回退价计价，`costEstimated` 为 true。
+目录已移除回退价。两轮都未命中目录行且没有完整自定义价格（须同时填写 `input`、`output`、`cacheHit`）的模型，不再借用其他模型价格估算，而是记为 `unpricedRequests` 并在界面注明「未定价」（费用与缓存节省记为 0，不混入已定价费用汇总）。
 
 ## 4. 自定义价格与模型别名（`pricing.json`）
 
@@ -284,7 +281,7 @@ Codex rollout 的 `cache_write_input_tokens` 没有 TTL 类型，非零写入按
   （`best_custom`）。`currency` 为 `USD`、`CNY` 或空字符串（校验允许三者，界面默认 `USD`）；仅 `USD` 价格乘以 `fxRate`，
   其余按原值使用。只覆盖已填写的分项：`input`、`output`、`cacheHit`、`cacheWrite`、`cacheWriteLong`，未填写的分项
   沿用价目行费率。命中后 `priceId` 为 `custom:<model>`。
-  若 `input`、`output`、`cacheHit` 三项都填写，则清除由推测匹配或回退价带来的估算标记；价目行自身的 `estimated` 不受影响。
+  对于价目表外的模型，必须同时填写 `input`、`output`、`cacheHit` 三项才会按 `custom:<model>` 计价（`cacheWrite` 缺省沿用 `input`）；缺少任何一项仍记为未定价。若命中的是价目表内模型且三项都填写，则清除推测匹配带来的估算标记；价目行自身的 `estimated` 不受影响。
 - **校验**：`fxRate` 须为有限数且在 (0, 1000] 内；`model` 不能为空；各项价格须为不小于 0 的有限数。
   文件以「先写 `.json.tmp` 再重命名」的方式原子写入。
 - **`modelAliases`**：按原始模型名（区分大小写）精确匹配的显示名覆盖，仅在查询展示时生效，不改变存储的模型名与计价键。
