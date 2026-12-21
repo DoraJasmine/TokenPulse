@@ -60,7 +60,7 @@
 |---|---|
 | `avgTtftMs`、`ttftSampleCount` | 仅纳入 `requests == 1`、`estimatedRequests == 0` 且 `1 ≤ firstTokenMs ≤ 600000` 的记录。有效毫秒之和除以有效样本数，四舍五入到整数毫秒。 |
 | `avgTtftApprox` | 有有效样本且**全部**带 `ttftApprox` 时为真；真值显示 `~`。混合样本为假，不代表每条都精确。 |
-| `avgSpeed` | 优先用正 `durationMs`；否则在 `0 < firstTokenMs < latencyMs` 时用差值，再否则用正 `latencyMs`。排除无有效时长、输出不大于零或单条速度超过 10,000 tok/s 的记录。结果为 `1000 × 合格输出 Token 之和 / 合格生成毫秒之和`，接口保留一位小数。 |
+| `avgSpeed` | 优先用正 `durationMs`；否则在 `0 < firstTokenMs < latencyMs` 时用差值，再否则用正 `latencyMs`。仅纳入输出 `≥ 100 Token`、有效生成耗时 `≥ 250 ms` 且单条速度 `≤ 1,000 tok/s` 的记录。结果为 `1000 × 合格输出 Token 之和 / 合格生成毫秒之和`，接口保留一位小数。 |
 
 两种指标独立选样。例：两条记录分别在 1 秒生成 100 Token、3 秒生成 60 Token，整体速度是 `160 / 4 = 40 tok/s`，不是 `(100 + 20) / 2`。没有有效 TTFT 样本时，完整汇总不写入上述三个 TTFT 字段；没有有效速度时不写入 `avgSpeed`。界面用 `—` 表示不可用，不能在聚合前把缺失时长补零。
 

@@ -72,7 +72,7 @@ Windows 下，启用 `includeWsl` 后，服务端从注册表枚举发行版，�
 
 - `latencyMs` 是一次请求的耗时，`firstTokenMs` 是首个输出相对请求起点的时差（TTFT），`durationMs` 是采集器提供的时长。`latencyApprox` 与 `ttftApprox` 分别说明对应值是否由日志推算。缺少首字证据不使用总耗时替代。
 - `ttft_contribution` 只接纳 `requests == 1`、`estimatedRequests == 0` 且 `firstTokenMs` 在 **1–600,000 毫秒**（含端点）的记录，另计近似样本数。超界或缺失不影响 token 和费用。Codex、Claude Code、dsh 推算总耗时的范围是 **100–3,600,000 毫秒**，与首字聚合阈值不同。
-- `speed_contribution` 要求正输出和有效时长。优先用正的 `durationMs`；否则若 `0 < firstTokenMs < latencyMs`，用两者之差；再否则用正的 `latencyMs`。排除超过 10,000 token/s 的样本。合并时用有效输出总量除以有效时长总和，不对每条速率做算术平均。
+- `speed_contribution` 要求输出 `≥ 100 Token` 且有效生成耗时 `≥ 250 ms`。优先用正的 `durationMs`；否则若 `0 < firstTokenMs < latencyMs`，用两者之差；再否则用正的 `latencyMs`。排除单条速度超过 `1,000 token/s` 的样本。合并时用有效输出总量除以有效时长总和，不对每条速率做算术平均。
 
 ## 各工具的解析规则
 

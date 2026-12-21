@@ -176,7 +176,7 @@ tokenpulse stop
 | `cc-switch-bridge-state.db` | 本机桥接记录和元数据，不是目标 `cc-switch.db` |
 | `backups/extensions/`、`backups/kimi/`、`updates/` | 外部配置备份及更新安装包；Windows 软件内更新日志为 `updates/last-update.log` |
 
-桌面开机自启写入系统位置，不随 `dataDir` 切换：Windows 使用 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `TokenPulse` 值；Linux 使用 `$XDG_CONFIG_HOME/autostart/tokenpulse.desktop`，未设置时回退 `~/.config/autostart/tokenpulse.desktop`；macOS 使用 `~/Library/LaunchAgents/io.tokenpulse.app.plist`。
+桌面开机自启可通过桌面端「设置 → 外观与启动」或系统托盘菜单切换（二者实时双向同步），写入系统位置且不随 `dataDir` 切换：Windows 使用 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `TokenPulse` 值；Linux 使用 `$XDG_CONFIG_HOME/autostart/tokenpulse.desktop`，未设置时回退 `~/.config/autostart/tokenpulse.desktop`；macOS 使用 `~/Library/LaunchAgents/io.tokenpulse.app.plist`。
 
 ## 6. 按症状定位
 

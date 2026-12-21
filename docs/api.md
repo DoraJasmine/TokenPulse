@@ -96,6 +96,7 @@ fi
 - 汇总项含 `requests`、`totalTokens`、`inputOther`、`inputCacheRead`、`inputCacheCreation`、`output`、`credits`、`costCny`、`cost`、`cacheSavedCny`、`cacheHitRate`，有有效速度样本时另有 `avgSpeed`（Token/s，保留一位小数）。明细 `rows[]` 将记录、计量和报价字段平铺，常用字段有 `tool, device, time, day, model, modelDisplay, modelResolved, workspaceKey, workspaceName, session, nativeId, requests, totalTokens`、四项 Token、`latencyMs, firstTokenMs, durationMs, latencyApprox, ttftApprox, costCny, cacheSavedCny, priceId, costEstimated, sourceCostEstimated`。部分来源的值可为空。
 - `view=daily` 返回 `view:"daily"` 和 `daily[] {date,totalTokens,requests,costCny,inputOther,inputCacheRead,inputCacheCreation}`。`tools`、`models`、`workspaces`、两组日序列及 `toolEvents` 为空结构，不提供完整 `totals`、趋势、对比或首字延迟字段。完整与日投影在可缓存查询中使用不同缓存键。
 - `trend` 含 `granularity, bucketMs, labels, byTool, byModel`。日粒度 `1d` 另有 `rawDates`，趋势截取最近最多 90 个日期；日内趋势另有 `bucketStarts`，单日或纯 `24h` 预设按小时分桶，其他可用短窗按跨度至多 36、72、120 小时分别使用 `1h`、`2h`、`3h`。纯 `today`、`24h` 预设另有 `hourlyByTool`；纯 `today` 还补 `recentDaily`（含今天的七日序列）、`trend.begunHours`、`hourAverage`、`hourAverageCost` 和 `hourBaselineDays`。
+- `perfTrend` 为性能指标（`Tok/s` / `首字` / `缓存`）专用的自适应高分辨率趋势结构（字段与 `trend` 同构），按有效采样跨度自动选择 `10m / 15m / 30m / 1h / 2h / 6h / 12h / 1d` 分桶（上限 96 桶），并在各系列下附带 `perf` 分位数（`p25 / p50 / p75 / p95`）与缓存构成（读取 / 写入 / 未命中）数据。
 - `coverage` 含 `status, peerTotalTokens, peerTimedTokens, aggregateOnlyTokens, hasUnknownCost, peerGeneration`。日内投影的 `peerHourlyLimited` 在 `partial_requests` 或 `aggregate_only` 时为真。摘要逐笔发布只考虑含今天的最近七个日历日，受共享设置、记录资格和 25000 条上限约束，不完整的日期可能整日省略。总量高于逐笔之和时先看覆盖情况。
 
 ### 平均 TTFT
