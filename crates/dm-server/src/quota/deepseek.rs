@@ -32,6 +32,8 @@ fn def() -> &'static QuotaProviderDef {
 /// ten minutes is reused unless `force` is set, as an explicit refresh does.
 pub(crate) async fn fetch(svc: &QuotaService, key: &str, force: bool) -> ProviderQuota {
     let account_key = private_account_key("deepseek", key.as_bytes());
+    let lane_key = format!("deepseek:{account_key}");
+    let now = Instant::now();
     if !force {
         let cached = svc.deepseek_cache.lock().await.clone();
         if let Some((cached_key, at, card)) = cached
@@ -42,11 +44,17 @@ pub(crate) async fn fetch(svc: &QuotaService, key: &str, force: bool) -> Provide
             return card;
         }
     }
+    if !svc.backoff.can_run(&lane_key, now, force) {
+        return cached_fallback(svc, &account_key, "http_429")
+            .await
+            .unwrap_or_else(|| unavailable(&account_key, "http_429"));
+    }
     let fresh = match fetch_quota_json(svc.http.get(BALANCE_URL).bearer_auth(key)).await {
         Ok(body) => with_balances(&account_key, parse(&body)),
         Err(reason) => unavailable(&account_key, &reason),
     };
     if fresh.available {
+        svc.backoff.record_success(&lane_key);
         *svc.deepseek_cache.lock().await = Some((account_key, Instant::now(), fresh.clone()));
         return fresh;
     }
@@ -54,18 +62,30 @@ pub(crate) async fn fetch(svc: &QuotaService, key: &str, force: bool) -> Provide
         .reason
         .clone()
         .unwrap_or_else(|| "fetch_failed".to_owned());
+    svc.backoff.record_failure(&lane_key, &reason, None, now);
+    if let Some(cached) = cached_fallback(svc, &account_key, &reason).await {
+        return cached;
+    }
+    fresh
+}
+
+async fn cached_fallback(
+    svc: &QuotaService,
+    account_key: &str,
+    reason: &str,
+) -> Option<ProviderQuota> {
     let mem_fallback = svc
         .deepseek_cache
         .lock()
         .await
         .as_ref()
-        .filter(|(k, _, card)| k == &account_key && card.available && card.has_reading())
+        .filter(|(k, _, card)| k == account_key && card.available && card.has_reading())
         .map(|(_, _, card)| card.clone());
     let data_dir = svc.usage.snapshot().data_dir;
     let fallback = if let Some(card) = mem_fallback {
         Some(card)
     } else {
-        let key_clone = account_key.clone();
+        let key_clone = account_key.to_owned();
         tokio::task::spawn_blocking(move || {
             store::read_cached_provider(&data_dir.join("deepseek-quota.json"), &key_clone)
         })
@@ -73,17 +93,16 @@ pub(crate) async fn fetch(svc: &QuotaService, key: &str, force: bool) -> Provide
         .ok()
         .flatten()
     };
-    if let Some(mut cached) = fallback {
+    fallback.map(|mut cached| {
         cached.reason = Some(if reason.starts_with("cached_") {
-            reason.clone()
+            reason.to_owned()
         } else {
             format!("cached_{reason}")
         });
-        cached.last_error = Some(reason);
+        cached.last_error = Some(reason.to_owned());
         cached.freshness = Some("cached".to_owned());
-        return cached;
-    }
-    fresh
+        cached
+    })
 }
 
 /// The card for a device where dsh has stored no `DeepSeek` key.

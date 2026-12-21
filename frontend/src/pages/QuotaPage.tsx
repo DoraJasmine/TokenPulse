@@ -604,15 +604,18 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
   const fetchedMs = provider.fetchedAt ? Date.parse(provider.fetchedAt) : Number.NaN;
   const ageMs = Number.isFinite(fetchedMs) ? Math.max(0, now - fetchedMs) : null;
   const isCachedFallback =
-    provider.reason === "stale" || Boolean(provider.reason?.startsWith("cached"));
+    provider.freshness === "cached" ||
+    provider.reason === "stale" ||
+    Boolean(provider.reason?.startsWith("cached"));
   const resetTimestamps = provider.windows
     .map((w) => (w.resetsAt ? Date.parse(w.resetsAt) : Number.NaN))
     .filter((t) => Number.isFinite(t));
   const hasExpiredWindow = resetTimestamps.some((t) => t <= now);
   const allWindowsExpired =
-    resetTimestamps.length === provider.windows.length &&
-    resetTimestamps.length > 0 &&
-    resetTimestamps.every((t) => t <= now);
+    provider.freshness === "expired" ||
+    (resetTimestamps.length === provider.windows.length &&
+      resetTimestamps.length > 0 &&
+      resetTimestamps.every((t) => t <= now));
   const fetchedLabel = provider.fetchedAt ? dateLabel(provider.fetchedAt) : "未知时间";
 
   if (allWindowsExpired) {
@@ -630,9 +633,10 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
     };
   }
   if (isCachedFallback) {
-    const cachedCause = provider.reason?.startsWith("cached_")
-      ? resolveUnavailableStatus(provider.reason, { tool: provider.tool })
-      : null;
+    const rawError =
+      provider.lastError ??
+      (provider.reason?.startsWith("cached_") ? provider.reason.slice("cached_".length) : null);
+    const cachedCause = rawError ? resolveUnavailableStatus(rawError, { tool: provider.tool }) : null;
     const hint = cachedCause
       ? `缓存于 ${fetchedLabel}（${cachedCause.hint}）`
       : provider.provider === "kimi"
@@ -670,15 +674,16 @@ function resolveQuotaFreshness(provider: ProviderQuota, now: number): QuotaFresh
     };
   }
   const recorded = provider.source ? RECORDED_SOURCES[provider.source] : undefined;
+  const isSyncPeer = provider.transportSource === "sync-peer" || provider.source === "sync-peer";
   const staleThresholdMs =
     provider.source === "rollout" ? 60 * 60_000 : recorded ? RECORDED_STALE_MS : 25 * 60_000;
-  if (ageMs > staleThresholdMs || provider.source === "sync-peer") {
+  if (ageMs > staleThresholdMs || isSyncPeer) {
     const mins = Math.round(ageMs / 60_000);
     const ago = mins >= 120 ? `${Math.round(mins / 60)} 小时前` : `${mins} 分钟前`;
-    if (provider.source === "sync-peer" || ageMs > staleThresholdMs) {
+    if (isSyncPeer || ageMs > staleThresholdMs) {
       return {
         kind: "cached",
-        badge: provider.source === "sync-peer" ? "同步快照" : "缓存",
+        badge: isSyncPeer ? "同步快照" : "缓存",
         dot: "bg-warning",
         textTone: "text-muted-foreground",
         detail: recorded
@@ -1694,10 +1699,12 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
                     : rank === 1 || status.tone === "warning"
                       ? "bg-warning/15 text-warning"
                       : "bg-foreground/[0.07] text-muted-foreground";
+                const toolMeta = data?.quotaTools?.find((t) => t.provider === provider.provider);
                 const hasConfigSection =
-                  provider.provider === "openai" ||
-                  provider.provider === "kimi" ||
-                  provider.provider === "antigravity";
+                  toolMeta?.capabilities?.configurable ??
+                  (provider.provider === "openai" ||
+                    provider.provider === "kimi" ||
+                    provider.provider === "antigravity");
                 const showConfigure = rank >= 3 && hasConfigSection;
 
                 return (

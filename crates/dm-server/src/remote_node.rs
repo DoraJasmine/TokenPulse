@@ -843,11 +843,15 @@ async fn remote_quota(
         params.refresh.as_deref(),
         Some("1" | "true" | "TRUE" | "yes")
     );
-    let providers = if refresh {
+    let mut providers = if refresh {
         state.quota.current_providers(true).await
     } else {
         state.quota.read_cached_providers().await
     };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    for p in &mut providers {
+        crate::quota::projector::annotate_card(p, now_ms);
+    }
     let observed_at = providers
         .iter()
         .filter_map(|p| p.fetched_at.as_deref())

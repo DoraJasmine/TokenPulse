@@ -103,8 +103,8 @@ TokenPulse 提供两条互补、缓存完全隔离的多设备协同通道：
 
 两条通道传递额度数据的方式不同，合并规则如下：
 
-- **RemoteNode 直连**：额度快照经 `GET /api/remote/quota` 拉取后缓存于 `~/.tokenpulse/peer-quotas-cache.json`（冷启动时一次加载，后台按需刷新）；额度样本经 `GET /api/remote/quota/samples` 拉取并按 `(设备, 查询)` 缓存在内存中。
-- **目录同步**：对端 `<device>.json` 的 `quotaSamples` 与 `quotaUsage` 在计算额度消耗时按设备并入本地样本索引。
+- **RemoteNode 直连**：额度快照经 `GET /api/remote/quota` 拉取后缓存于 `~/.tokenpulse/peer-quotas-cache.json`（冷启动时一次加载，后台按需刷新；部分或全部对端临时失败时均保留上次缓存）；拉取结果通过 `transportSource = "remote-node"` 保留对端原始采集来源 `source`。额度样本经 `GET /api/remote/quota/samples` 拉取并按 `(设备, 查询)` 缓存在内存中。
+- **目录同步**：对端 `<device>.json` 的 `quotaSamples` 与 `quotaUsage` 在计算额度消耗时按设备并入本地样本索引；额度快照可选透传 `observedSource`、`reason`、`freshness`、`accountState`，并保留命名账号（按设备作用域隔离）同步。
 - **合并规则**：同一设备只保留一份摘要。目录同步缓存与 RemoteNode 缓存合并时，以 `device` 或 `deviceId` 判定重复，保留 `generatedAt` 较新者；仅出现在一侧的设备直接并入；仅保留仍处于 `sessionPeers` 中的直连对端。合并结果按缓存代数缓存，内容相同的摘要即使时间戳更新也不推进代数。
 - **隔离原则**：`remote-cache/remote-peers-v7.json` 与 `remote-cache/peers-v7.json` 分别落盘、互不覆盖；移除 RemoteNode 对端时仅清理直连缓存。隐藏设备（`hiddenDevices`）只影响查询过滤，缓存始终保留全部设备。
 - **账号合并与隔离口径**：后端由 `crates/dm-server/src/quota/identity.rs` 与 `index.rs` 按身份类型分桶处理：

@@ -1,6 +1,7 @@
 //! Quota monitoring service, shared DTOs, and module wiring.
 
 pub(crate) mod antigravity;
+mod backoff;
 mod collect;
 mod collector;
 mod consumption;
@@ -13,7 +14,7 @@ mod legacy;
 mod omp_history;
 mod probe;
 mod project;
-mod projector;
+pub(crate) mod projector;
 pub(crate) mod registry;
 mod samples;
 mod service;
@@ -267,6 +268,8 @@ pub struct QuotaService {
     reset_credits_cache: Mutex<BTreeMap<String, (Instant, ResetCredits)>>,
     /// Per-instance `DeepSeek` balance cache (replaces process-global static).
     deepseek_cache: AsyncMutex<Option<(String, Instant, ProviderQuota)>>,
+    /// Lightweight in-memory retry backoff per source lane.
+    backoff: backoff::BackoffTable,
     /// How the readings omp recorded were resolved in the last sampling round.
     omp_accounts: Mutex<Vec<OmpAccountState>>,
     store: Arc<dm_store::quota_db::QuotaStore>,

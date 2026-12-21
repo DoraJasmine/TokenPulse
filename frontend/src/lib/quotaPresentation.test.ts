@@ -440,6 +440,43 @@ test("a card is a reading when it has windows or money the account still holds",
   // An account that cannot be asked for its balance says so.
   assert.equal(resolveUnavailableStatus("balance_unavailable").label, "余额不可用");
   assert.equal(resolveUnavailableStatus("balance_unavailable").tone, "warning");
+  assert.equal(resolveUnavailableStatus("log_read_failed").label, "读取失败");
+});
+
+test("groupQuotaConsumption honours provider-prefixed and legacy hiddenQuotaCards keys", () => {
+  const item = (provider: string, tool: string, accountKey: string) => ({
+    provider,
+    tool,
+    label: provider,
+    accountKey,
+    window: "weekly",
+    status: "available" as const,
+    attributionStatus: "no_attribution" as const,
+    deltaPercent: 10,
+    startUsedPercent: 10,
+    endUsedPercent: 20,
+    observedStart: null,
+    observedEnd: null,
+    resetCount: 0,
+    crossedReset: false,
+    sampleCount: 2,
+    hasOfflineGap: false,
+    sampleCoverage: "full" as const,
+    usageTokens: null,
+    usageCostCny: null,
+  });
+  const result = groupQuotaConsumption(
+    [
+      item("openai", "codex", "openai:1111222233334444"),
+      item("kimi", "kimi-code", "kimi:work"),
+      item("google", "google", "google:aaaabbbbccccdddd"),
+    ],
+    ["openai::openai:1111222233334444", "kimi-code:kimi:work"],
+  );
+  assert.deepEqual(
+    result.groups.map((g) => g.accountKey),
+    ["google:aaaabbbbccccdddd"],
+  );
 });
 
 function window(): QuotaWindow {
