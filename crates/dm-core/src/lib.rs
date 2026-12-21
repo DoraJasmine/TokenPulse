@@ -164,9 +164,17 @@ pub fn ttft_contribution(
         .then_some((ft, 1, i64::from(ttft_approx)))
 }
 
+/// Minimum output tokens required for a request to contribute to streaming speed metrics.
+/// Short replies are dominated by framing/timestamp jitter rather than steady-state decode rate.
+pub const MIN_SPEED_OUTPUT_TOKENS: i64 = 100;
+
+/// Minimum effective generation duration (milliseconds) required for speed metrics.
+/// Sub-250ms windows are dominated by buffering bursts and clock granularity.
+pub const MIN_SPEED_DURATION_MS: i64 = 250;
+
 /// Maximum plausible streaming output speed (tokens/sec). Requests exceeding this
 /// threshold usually indicate buffered proxy/relay bursts and are excluded from speed averages.
-pub const MAX_PLAUSIBLE_SPEED_TOK_PER_SEC: i64 = 10_000;
+pub const MAX_PLAUSIBLE_SPEED_TOK_PER_SEC: i64 = 1_000;
 
 /// Compute the effective token-generation duration in milliseconds for a single request.
 ///
@@ -190,7 +198,8 @@ pub fn effective_generation_ms(
 
 /// Return `(output_tokens, generation_ms)` if this request qualifies for weighted speed aggregation.
 ///
-/// Excludes untimed requests, zero-output requests, and relay-burst outliers (`> 10,000 tok/s`).
+/// Excludes untimed requests, short replies (`< 100` output tokens), sub-250ms bursts,
+/// and implausible speeds (`> 1,000 tok/s`).
 #[must_use]
 pub fn speed_contribution(
     output: i64,
@@ -198,10 +207,13 @@ pub fn speed_contribution(
     latency_ms: Option<i64>,
     first_token_ms: Option<i64>,
 ) -> Option<(i64, i64)> {
-    if output <= 0 {
+    if output < MIN_SPEED_OUTPUT_TOKENS {
         return None;
     }
     let gen_ms = effective_generation_ms(duration_ms, latency_ms, first_token_ms)?;
+    if gen_ms < MIN_SPEED_DURATION_MS {
+        return None;
+    }
     // `output / (gen_ms / 1000) <= MAX_PLAUSIBLE_SPEED_TOK_PER_SEC`
     // <=> `output * 1000 <= gen_ms * MAX_PLAUSIBLE_SPEED_TOK_PER_SEC`
     let lhs = i128::from(output) * 1000;
@@ -496,7 +508,23 @@ mod tests {
             speed_contribution(500, None, Some(6000), Some(1000)),
             Some((500, 5000))
         );
-        // Relay burst > 10,000 tok/s: 5000 tok / 10ms = 500,000 tok/s -> excluded.
+        // Short output (< 100 tok) -> excluded.
+        assert_eq!(speed_contribution(99, Some(2000), None, None), None);
+        // Sub-250ms generation window -> excluded.
+        assert_eq!(speed_contribution(200, Some(200), None, None), None);
+        // Long-context prefill (high TTFT%) with normal decode rate must stay included.
+        assert_eq!(
+            speed_contribution(241, Some(848), Some(5_736), Some(4_888)),
+            Some((241, 848))
+        );
+        // Buffered burst with high TTFT and implausible speed (> 1,000 tok/s) -> excluded.
+        assert_eq!(
+            speed_contribution(3237, Some(1793), Some(16_371), Some(14_578)),
+            None
+        );
+        // Implausible speed > 1,000 tok/s -> excluded.
+        assert_eq!(speed_contribution(2500, Some(1000), None, None), None);
+        // Relay burst: 5000 tok / 10ms = 500,000 tok/s -> excluded.
         assert_eq!(speed_contribution(5000, Some(10), None, None), None);
         // Untimed or zero output -> excluded.
         assert_eq!(speed_contribution(500, None, None, None), None);

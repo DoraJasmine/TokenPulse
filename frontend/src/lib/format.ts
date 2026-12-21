@@ -165,7 +165,33 @@ export function fmtLatency(ms: number | null | undefined, approx?: boolean): str
   return `${prefix}${Math.round(ms)}ms`;
 }
 
-export const MAX_PLAUSIBLE_SPEED = 10_000;
+export const MIN_SPEED_OUTPUT_TOKENS = 100;
+export const MIN_SPEED_DURATION_MS = 250;
+export const MAX_PLAUSIBLE_SPEED = 1_000;
+
+export function computeRequestSpeed(record: {
+  output: number;
+  durationMs?: number | null;
+  latencyMs?: number | null;
+  firstTokenMs?: number | null;
+}): number | null {
+  if (!Number.isFinite(record.output) || record.output < MIN_SPEED_OUTPUT_TOKENS) {
+    return null;
+  }
+  const hasDur = record.durationMs != null && Number.isFinite(record.durationMs) && record.durationMs > 0;
+  const hasLat = record.latencyMs != null && Number.isFinite(record.latencyMs) && record.latencyMs > 0;
+  const hasFt = record.firstTokenMs != null && Number.isFinite(record.firstTokenMs) && record.firstTokenMs > 0;
+  const genMs = hasDur
+    ? record.durationMs!
+    : hasLat
+      ? hasFt && record.latencyMs! > record.firstTokenMs!
+        ? record.latencyMs! - record.firstTokenMs!
+        : record.latencyMs!
+      : null;
+  if (genMs == null || genMs < MIN_SPEED_DURATION_MS) return null;
+  const speed = (record.output * 1000) / genMs;
+  return Number.isFinite(speed) && speed > 0 && speed <= MAX_PLAUSIBLE_SPEED ? speed : null;
+}
 
 export function fmtSpeed(
   tokPerSec: number | null | undefined,

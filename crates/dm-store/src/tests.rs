@@ -1099,7 +1099,7 @@ fn v11_read_only_omits_ttft_until_v12_rebuilds_rollups() -> Result<()> {
         "INSERT INTO usage_records (tool,time,day,workspace_key,model,model_display,model_resolved,
             rate_key,i,o,cr,cc,req,record_key,first_token_ms,ttft_approx,duration_ms)
          VALUES ('codex',1000,'2026-12-01','/project','gpt-5.6','gpt-5.6','gpt-5.6',
-            'std',100,20,0,0,1,x'01',125,1,1000)",
+            'std',100,200,0,0,1,x'01',125,1,1000)",
         [],
     )?;
     for sql in &MIGRATIONS[8..11] {
@@ -1112,7 +1112,7 @@ fn v11_read_only_omits_ttft_until_v12_rebuilds_rollups() -> Result<()> {
     let old = Reader::open(temp.path())?;
     let totals = old.usage(&filter, &pricing)?.totals;
     assert_eq!(totals.requests, 1);
-    assert_eq!(totals.avg_speed_tok_s(), Some(20.0));
+    assert_eq!(totals.avg_speed_tok_s(), Some(200.0));
     assert_eq!(totals.avg_ttft_ms(), None);
     assert_eq!(totals.ttft_count, 0);
     assert!(!totals.avg_ttft_approx());
@@ -1128,7 +1128,7 @@ fn v11_read_only_omits_ttft_until_v12_rebuilds_rollups() -> Result<()> {
     );
     let totals = reader.usage(&filter, &pricing)?.totals;
     assert_eq!(totals.requests, 1);
-    assert_eq!(totals.avg_speed_tok_s(), Some(20.0));
+    assert_eq!(totals.avg_speed_tok_s(), Some(200.0));
     assert_eq!(totals.avg_ttft_ms(), Some(125));
     assert_eq!(totals.ttft_count, 1);
     assert!(totals.avg_ttft_approx());

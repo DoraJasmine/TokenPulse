@@ -175,14 +175,25 @@ macro_rules! effective_gen_ms_sql {
     };
 }
 
+// Keep the inclusion predicate in sync with dm_core::speed_contribution.
+macro_rules! speed_predicate_sql {
+    () => {
+        concat!(
+            "o >= 100 AND (",
+            effective_gen_ms_sql!(),
+            ") >= 250 AND o <= (",
+            effective_gen_ms_sql!(),
+            ")"
+        )
+    };
+}
+
 macro_rules! speed_output_sum_sql {
     () => {
         concat!(
-            "COALESCE(SUM(CASE WHEN o > 0 AND (",
-            effective_gen_ms_sql!(),
-            ") > 0 AND o <= (",
-            effective_gen_ms_sql!(),
-            ") * 10 THEN o ELSE 0 END), 0)"
+            "COALESCE(SUM(CASE WHEN ",
+            speed_predicate_sql!(),
+            " THEN o ELSE 0 END), 0)"
         )
     };
 }
@@ -190,11 +201,9 @@ macro_rules! speed_output_sum_sql {
 macro_rules! speed_duration_sum_sql {
     () => {
         concat!(
-            "COALESCE(SUM(CASE WHEN o > 0 AND (",
-            effective_gen_ms_sql!(),
-            ") > 0 AND o <= (",
-            effective_gen_ms_sql!(),
-            ") * 10 THEN (",
+            "COALESCE(SUM(CASE WHEN ",
+            speed_predicate_sql!(),
+            " THEN (",
             effective_gen_ms_sql!(),
             ") ELSE 0 END), 0)"
         )
@@ -316,6 +325,18 @@ CREATE INDEX idx_session_updated ON session_index(
 );
 CREATE INDEX idx_session_links_parent ON session_links(host_session_id);";
 
+const SPEED_ROLLUP_V15: &str = concat!(
+    "DELETE FROM usage_daily_rollups;",
+    insert_rollups_sql!(""),
+    ";"
+);
+
+const SPEED_ROLLUP_V16: &str = concat!(
+    "DELETE FROM usage_daily_rollups;",
+    insert_rollups_sql!(""),
+    ";"
+);
+
 const MIGRATIONS: &[&str] = &[
     SCHEMA_V1,
     COLLECTOR_CACHE_V2,
@@ -331,6 +352,8 @@ const MIGRATIONS: &[&str] = &[
     TTFT_ROLLUP_V12,
     READ_INDEXES_V13,
     sessions::SESSION_LINKS_ARCHIVED_V14,
+    SPEED_ROLLUP_V15,
+    SPEED_ROLLUP_V16,
 ];
 
 const READER_POOL_CAPACITY: usize = 2;
@@ -1209,9 +1232,14 @@ impl Reader {
         let connection = self.connection()?;
         let (clause, values) = filter.sql("model_resolved");
         let credits = if self.has_credits { "credits" } else { "0.0" };
+        let timing = if self.has_timing {
+            "latency_ms, first_token_ms, duration_ms, est_req"
+        } else {
+            "NULL, NULL, NULL, 0"
+        };
         let mut select = connection.prepare_cached(&format!(
             "SELECT tool, time, '', model, model_display, model_resolved, '',
-                    '', NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, {credits}
+                    '', NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, {credits}, {timing}
              FROM usage_records {clause}"
         ))?;
         let mut rows = select.query(params_from_iter(values))?;
@@ -1220,7 +1248,21 @@ impl Reader {
         while let Some(row) = rows.next()? {
             let mut rec = record(row)?;
             rec.metadata.credits = row.get(18)?;
+            rec.metadata.latency_ms = row.get(19)?;
+            rec.metadata.first_token_ms = row.get(20)?;
+            rec.metadata.duration_ms = row.get(21)?;
+            rec.metadata.estimated_requests = row.get(22)?;
             let quote = pricer.quote(&rec);
+            let speed = dm_core::speed_contribution(
+                rec.tokens.output,
+                rec.metadata.duration_ms,
+                rec.metadata.latency_ms,
+                rec.metadata.first_token_ms,
+            );
+            let ttft = record_ttft(&rec);
+            let input_total = rec.tokens.input_other
+                + rec.tokens.input_cache_read
+                + rec.tokens.input_cache_creation;
             points.push(TimedPoint {
                 time: rec.time,
                 tool: rec.tool,
@@ -1228,9 +1270,85 @@ impl Reader {
                 model_display: rec.model_display,
                 tokens: rec.tokens.total(),
                 cost_cny: quote.cost_cny,
+                perf: PerfBucket::from_contributions(
+                    speed,
+                    ttft,
+                    rec.tokens.input_cache_read,
+                    input_total,
+                ),
+                speed,
+                ttft_ms: ttft.map(|(ms, _, _)| ms),
+                cache_read: rec.tokens.input_cache_read.max(0),
+                cache_write: rec.tokens.input_cache_creation.max(0),
+                input_other: rec.tokens.input_other.max(0),
             });
         }
         Ok(points)
+    }
+
+    /// Fetch lightweight per-request timing & cache samples for percentile trend charts.
+    ///
+    /// # Errors
+    ///
+    /// Returns a SQLite error if the read-only query fails.
+    pub fn perf_samples(&self, filter: &Filter, min_day: Option<&str>) -> Result<Vec<PerfSample>> {
+        if filter.empty {
+            return Ok(Vec::new());
+        }
+        let connection = self.connection()?;
+        let (mut clause, mut values) = filter.sql("model_resolved");
+        if let Some(day) = min_day {
+            if clause.is_empty() {
+                clause.push_str(" WHERE day >= ?");
+            } else {
+                clause.push_str(" AND day >= ?");
+            }
+            values.push(Value::from(day.to_owned()));
+        }
+        let timing = if self.has_timing {
+            "latency_ms, first_token_ms, duration_ms, est_req"
+        } else {
+            "NULL, NULL, NULL, 0"
+        };
+        let mut select = connection.prepare_cached(&format!(
+            "SELECT tool, time, day, model_resolved, i, o, cr, cc, req, {timing}
+             FROM usage_records {clause}"
+        ))?;
+        let mut rows = select.query(params_from_iter(values))?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let Some(tool) = Tool::from_id(row.get_ref(0)?.as_str()?) else {
+                continue;
+            };
+            let time: i64 = row.get(1)?;
+            let day: String = row.get(2)?;
+            let model: String = row.get::<_, Option<String>>(3)?.unwrap_or_default();
+            let input_other: i64 = row.get(4)?;
+            let output: i64 = row.get(5)?;
+            let cache_read: i64 = row.get(6)?;
+            let cache_write: i64 = row.get(7)?;
+            let req: i64 = row.get(8)?;
+            let latency_ms: Option<i64> = row.get(9)?;
+            let first_token_ms: Option<i64> = row.get(10)?;
+            let duration_ms: Option<i64> = row.get(11)?;
+            let est_req: i64 = row.get(12)?;
+            let speed =
+                dm_core::speed_contribution(output, duration_ms, latency_ms, first_token_ms);
+            let ttft_ms = dm_core::ttft_contribution(first_token_ms, req, est_req, false)
+                .map(|(ms, _, _)| ms);
+            out.push(PerfSample {
+                tool,
+                time,
+                day,
+                model,
+                speed,
+                ttft_ms,
+                cache_read: cache_read.max(0),
+                cache_write: cache_write.max(0),
+                input_other: input_other.max(0),
+            });
+        }
+        Ok(out)
     }
 
     /// Stream timestamped `(time_ms, day, total_tokens, cost_cny)` tuples without
@@ -1839,6 +1957,113 @@ fn append_list(clause: &mut String, values: &mut Vec<Value>, column: &str, choic
 }
 
 /// A lightweight timestamped record projection for sub-day trend bucketing.
+/// Weighted performance accumulators for a single trend bucket.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PerfBucket {
+    pub speed_output: i64,
+    pub speed_duration_ms: i64,
+    pub ttft_sum_ms: i64,
+    pub ttft_count: i64,
+    pub cache_read: i64,
+    pub input_total: i64,
+}
+
+impl PerfBucket {
+    #[must_use]
+    pub fn from_contributions(
+        speed: Option<(i64, i64)>,
+        ttft: Option<(i64, i64, i64)>,
+        cache_read: i64,
+        input_total: i64,
+    ) -> Self {
+        let mut bucket = Self::default();
+        bucket.add(speed, ttft, cache_read, input_total);
+        bucket
+    }
+
+    pub fn add(
+        &mut self,
+        speed: Option<(i64, i64)>,
+        ttft: Option<(i64, i64, i64)>,
+        cache_read: i64,
+        input_total: i64,
+    ) {
+        if let Some((out, dur_ms)) = speed
+            && out > 0
+            && dur_ms > 0
+        {
+            self.speed_output = self.speed_output.saturating_add(out);
+            self.speed_duration_ms = self.speed_duration_ms.saturating_add(dur_ms);
+        }
+        if let Some((sum_ms, count, _)) = ttft
+            && sum_ms > 0
+            && count > 0
+        {
+            self.ttft_sum_ms = self.ttft_sum_ms.saturating_add(sum_ms);
+            self.ttft_count = self.ttft_count.saturating_add(count);
+        }
+        if input_total > 0 {
+            self.cache_read = self.cache_read.saturating_add(cache_read.max(0));
+            self.input_total = self.input_total.saturating_add(input_total);
+        }
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.speed_output = self.speed_output.saturating_add(other.speed_output);
+        self.speed_duration_ms = self
+            .speed_duration_ms
+            .saturating_add(other.speed_duration_ms);
+        self.ttft_sum_ms = self.ttft_sum_ms.saturating_add(other.ttft_sum_ms);
+        self.ttft_count = self.ttft_count.saturating_add(other.ttft_count);
+        self.cache_read = self.cache_read.saturating_add(other.cache_read);
+        self.input_total = self.input_total.saturating_add(other.input_total);
+    }
+
+    #[must_use]
+    pub fn avg_speed_tok_s(&self) -> Option<f64> {
+        if self.speed_output <= 0 || self.speed_duration_ms <= 0 {
+            return None;
+        }
+        #[expect(clippy::cast_precision_loss, reason = "display ratio")]
+        let speed = (self.speed_output as f64) * 1000.0 / (self.speed_duration_ms as f64);
+        (speed > 0.0 && speed.is_finite()).then_some((speed * 10.0).round() / 10.0)
+    }
+
+    #[must_use]
+    pub fn avg_ttft_ms(&self) -> Option<f64> {
+        if self.ttft_sum_ms <= 0 || self.ttft_count <= 0 {
+            return None;
+        }
+        #[expect(clippy::cast_precision_loss, reason = "display ratio")]
+        let ms = (self.ttft_sum_ms as f64) / (self.ttft_count as f64);
+        (ms > 0.0 && ms.is_finite()).then_some(ms.round())
+    }
+
+    #[must_use]
+    pub fn cache_hit_rate(&self) -> Option<f64> {
+        if self.input_total <= 0 {
+            return None;
+        }
+        #[expect(clippy::cast_precision_loss, reason = "display ratio")]
+        let rate = (self.cache_read as f64) / (self.input_total as f64);
+        rate.is_finite().then_some(rate.clamp(0.0, 1.0))
+    }
+}
+
+/// Lightweight per-request timing and cache sample for percentile trend charts.
+#[derive(Debug, Clone)]
+pub struct PerfSample {
+    pub tool: Tool,
+    pub time: i64,
+    pub day: String,
+    pub model: String,
+    pub speed: Option<(i64, i64)>,
+    pub ttft_ms: Option<i64>,
+    pub cache_read: i64,
+    pub cache_write: i64,
+    pub input_other: i64,
+}
+
 #[derive(Debug)]
 pub struct TimedPoint {
     pub time: i64,
@@ -1847,6 +2072,12 @@ pub struct TimedPoint {
     pub model_display: String,
     pub tokens: i64,
     pub cost_cny: f64,
+    pub perf: PerfBucket,
+    pub speed: Option<(i64, i64)>,
+    pub ttft_ms: Option<i64>,
+    pub cache_read: i64,
+    pub cache_write: i64,
+    pub input_other: i64,
 }
 
 /// A total, denominated internally in CNY.
@@ -1986,6 +2217,8 @@ pub struct Usage {
     pub workspace_meta: BTreeMap<String, (BTreeSet<String>, BTreeSet<Tool>)>,
     pub daily_by_tool: BTreeMap<(String, Tool), (i64, f64)>,
     pub daily_by_model: BTreeMap<(String, String), (i64, f64)>,
+    pub daily_perf_by_tool: BTreeMap<(String, Tool), PerfBucket>,
+    pub daily_perf_by_model: BTreeMap<(String, String), PerfBucket>,
 }
 
 fn record_ttft(record: &Record) -> Option<(i64, i64, i64)> {
@@ -2037,18 +2270,29 @@ impl Usage {
             .or_insert_with(|| (record.model_display.clone(), BTreeSet::new()));
         meta.1.insert(record.tool);
         let tokens_total = record.tokens.total();
+        let input_total = record.tokens.input_other
+            + record.tokens.input_cache_read
+            + record.tokens.input_cache_creation;
         let tool_cell = self
             .daily_by_tool
             .entry((record.day.clone(), record.tool))
             .or_default();
         tool_cell.0 = tool_cell.0.saturating_add(tokens_total);
         tool_cell.1 += quote.cost_cny;
+        self.daily_perf_by_tool
+            .entry((record.day.clone(), record.tool))
+            .or_default()
+            .add(speed, ttft, record.tokens.input_cache_read, input_total);
         let model_cell = self
             .daily_by_model
             .entry((record.day.clone(), record.model_resolved.clone()))
             .or_default();
         model_cell.0 = model_cell.0.saturating_add(tokens_total);
         model_cell.1 += quote.cost_cny;
+        self.daily_perf_by_model
+            .entry((record.day.clone(), record.model_resolved.clone()))
+            .or_default()
+            .add(speed, ttft, record.tokens.input_cache_read, input_total);
         if include_workspace {
             self.add_workspace_record_with_metrics(record, quote, speed, ttft);
         }

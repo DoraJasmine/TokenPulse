@@ -9,7 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Timelike};
 use dm_core::{PriceSettings, Tool};
-use dm_store::{Filter, Reader, RecordPage, SessionListFilter, TimedPoint, Totals};
+use dm_store::{Filter, PerfBucket, Reader, RecordPage, SessionListFilter, TimedPoint, Totals};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -944,6 +944,13 @@ impl LocalUsage {
                 "partial_requests" | "aggregate_only"
             ));
             payload["trend"] = build_subday_trend(&points, window, pricing);
+            if run_sql
+                && let Ok(samples) = self.reader.perf_samples(sql_filter, None)
+                && let Some(perf_trend) =
+                    crate::usage_perf::build_perf_trend(&samples, &result.model_meta, pricing)
+            {
+                payload["perfTrend"] = perf_trend;
+            }
             if include_hourly {
                 payload["hourlyByTool"] =
                     build_hourly_tool_series(&points, ctx.now, filter.from.is_some());
@@ -963,6 +970,17 @@ impl LocalUsage {
             });
             trend["byTool"] = recent_series(&payload["dailyByTool"]["series"], slice_start);
             trend["byModel"] = recent_series(&payload["dailyByModel"]["series"], slice_start);
+            if run_sql && !recent_dates.is_empty() {
+                let min_day = recent_dates.first().map(String::as_str);
+                if let Ok(samples) = self.reader.perf_samples(sql_filter, min_day) {
+                    crate::usage_perf::attach_daily_perf(&mut trend, recent_dates, &samples);
+                    if let Some(perf_trend) =
+                        crate::usage_perf::build_perf_trend(&samples, &result.model_meta, pricing)
+                    {
+                        payload["perfTrend"] = perf_trend;
+                    }
+                }
+            }
             payload["trend"] = trend;
         }
         Ok(payload)
@@ -1337,6 +1355,20 @@ fn extract_scope_device(scope: &str) -> (bool, String, String) {
     (true, "local".to_owned(), "本机".to_owned())
 }
 
+type PerfSeries = (Vec<Option<f64>>, Vec<Option<f64>>, Vec<Option<f64>>);
+
+fn perf_series_arrays(buckets: &[PerfBucket]) -> PerfSeries {
+    let mut speed = Vec::with_capacity(buckets.len());
+    let mut ttft = Vec::with_capacity(buckets.len());
+    let mut cache = Vec::with_capacity(buckets.len());
+    for bucket in buckets {
+        speed.push(bucket.avg_speed_tok_s());
+        ttft.push(bucket.avg_ttft_ms());
+        cache.push(bucket.cache_hit_rate());
+    }
+    (speed, ttft, cache)
+}
+
 fn recent_series(series: &Value, start: usize) -> Value {
     if start == 0 {
         return series.clone();
@@ -1349,12 +1381,18 @@ fn recent_series(series: &Value, start: usize) -> Value {
                     let values = row[key].as_array().expect("daily values are an array");
                     &values[start..]
                 };
-                json!({
+                let mut item = json!({
                     "key": row["key"],
                     "label": row["label"],
                     "values": tail("values"),
                     "valuesCost": tail("valuesCost"),
-                })
+                });
+                for opt_key in ["valuesSpeed", "valuesTtft", "valuesCache"] {
+                    if let Some(arr) = row[opt_key].as_array() {
+                        item[opt_key] = Value::Array(arr[start..].to_vec());
+                    }
+                }
+                item
             })
             .collect(),
     )
@@ -1372,6 +1410,7 @@ fn build_daily_tool_series(dates: &[String], usage: &dm_store::Usage) -> Value {
         .map(|tool| {
             let mut values = Vec::with_capacity(dates.len());
             let mut values_cost = Vec::with_capacity(dates.len());
+            let mut perf_buckets = Vec::with_capacity(dates.len());
             for day in dates {
                 let (tokens, cost) = usage
                     .daily_by_tool
@@ -1380,12 +1419,23 @@ fn build_daily_tool_series(dates: &[String], usage: &dm_store::Usage) -> Value {
                     .unwrap_or((0, 0.0));
                 values.push(tokens);
                 values_cost.push(cost);
+                perf_buckets.push(
+                    usage
+                        .daily_perf_by_tool
+                        .get(&(day.clone(), tool))
+                        .copied()
+                        .unwrap_or_default(),
+                );
             }
+            let (values_speed, values_ttft, values_cache) = perf_series_arrays(&perf_buckets);
             json!({
                 "key": tool.id(),
                 "label": tool.label(),
                 "values": values,
                 "valuesCost": values_cost,
+                "valuesSpeed": values_speed,
+                "valuesTtft": values_ttft,
+                "valuesCache": values_cache,
             })
         })
         .collect();
@@ -1411,6 +1461,7 @@ fn build_daily_model_series(
         .map(|model| {
             let mut values = Vec::with_capacity(dates.len());
             let mut values_cost = Vec::with_capacity(dates.len());
+            let mut perf_buckets = Vec::with_capacity(dates.len());
             for day in dates {
                 let (tokens, cost) = usage
                     .daily_by_model
@@ -1419,7 +1470,15 @@ fn build_daily_model_series(
                     .unwrap_or((0, 0.0));
                 values.push(tokens);
                 values_cost.push(cost);
+                perf_buckets.push(
+                    usage
+                        .daily_perf_by_model
+                        .get(&(day.clone(), model.clone()))
+                        .copied()
+                        .unwrap_or_default(),
+                );
             }
+            let (values_speed, values_ttft, values_cache) = perf_series_arrays(&perf_buckets);
             let display = usage
                 .model_meta
                 .get(&model)
@@ -1430,6 +1489,9 @@ fn build_daily_model_series(
                 "label": label,
                 "values": values,
                 "valuesCost": values_cost,
+                "valuesSpeed": values_speed,
+                "valuesTtft": values_ttft,
+                "valuesCache": values_cache,
             })
         })
         .collect();
@@ -1583,13 +1645,10 @@ fn subday_bucket_labels(bucket_starts: &[i64], fallback_start: i64) -> Vec<Strin
         .collect()
 }
 
-type ModelTrend<'a> = (&'a str, Vec<i64>, Vec<f64>, i64);
+type ToolTrend = (Vec<i64>, Vec<f64>, Vec<PerfBucket>, i64);
+type ModelTrend<'a> = (&'a str, Vec<i64>, Vec<f64>, Vec<PerfBucket>, i64);
 
-fn build_subday_trend(
-    points: &[TimedPoint],
-    window: SubdayWindow,
-    pricing: &PriceSettings,
-) -> Value {
+fn subday_bucket_starts(window: SubdayWindow) -> Vec<i64> {
     let mut bucket_starts = Vec::new();
     let mut cursor = window.start_ms;
     while cursor < window.end_ms && bucket_starts.len() < 96 {
@@ -1599,10 +1658,19 @@ fn build_subday_trend(
     if bucket_starts.is_empty() {
         bucket_starts.push(window.start_ms);
     }
+    bucket_starts
+}
+
+fn build_subday_trend(
+    points: &[TimedPoint],
+    window: SubdayWindow,
+    pricing: &PriceSettings,
+) -> Value {
+    let bucket_starts = subday_bucket_starts(window);
     let count = bucket_starts.len();
     let labels = subday_bucket_labels(&bucket_starts, window.start_ms);
 
-    let mut tool_buckets: BTreeMap<Tool, (Vec<i64>, Vec<f64>, i64)> = BTreeMap::new();
+    let mut tool_buckets: BTreeMap<Tool, ToolTrend> = BTreeMap::new();
     let mut model_buckets: BTreeMap<&str, ModelTrend<'_>> = BTreeMap::new();
 
     for point in points {
@@ -1614,47 +1682,68 @@ fn build_subday_trend(
         if idx >= count {
             continue;
         }
-        let tool_entry = tool_buckets
-            .entry(point.tool)
-            .or_insert_with(|| (vec![0; count], vec![0.0; count], 0));
+        let tool_entry = tool_buckets.entry(point.tool).or_insert_with(|| {
+            (
+                vec![0; count],
+                vec![0.0; count],
+                vec![PerfBucket::default(); count],
+                0,
+            )
+        });
         tool_entry.0[idx] = tool_entry.0[idx].saturating_add(point.tokens);
         tool_entry.1[idx] += point.cost_cny;
-        tool_entry.2 = tool_entry.2.saturating_add(point.tokens);
+        tool_entry.2[idx].merge(point.perf);
+        tool_entry.3 = tool_entry.3.saturating_add(point.tokens);
 
-        let model_entry = model_buckets
-            .entry(&point.model)
-            .or_insert_with(|| (&point.model_display, vec![0; count], vec![0.0; count], 0));
+        let model_entry = model_buckets.entry(&point.model).or_insert_with(|| {
+            (
+                &point.model_display,
+                vec![0; count],
+                vec![0.0; count],
+                vec![PerfBucket::default(); count],
+                0,
+            )
+        });
         model_entry.1[idx] = model_entry.1[idx].saturating_add(point.tokens);
         model_entry.2[idx] += point.cost_cny;
-        model_entry.3 = model_entry.3.saturating_add(point.tokens);
+        model_entry.3[idx].merge(point.perf);
+        model_entry.4 = model_entry.4.saturating_add(point.tokens);
     }
 
     let mut tool_list: Vec<_> = tool_buckets.into_iter().collect();
-    tool_list.sort_by_key(|item| std::cmp::Reverse(item.1.2));
+    tool_list.sort_by_key(|item| std::cmp::Reverse(item.1.3));
     let by_tool: Vec<Value> = tool_list
         .into_iter()
-        .map(|(tool, (values, values_cost, _))| {
+        .map(|(tool, (values, values_cost, perf, _))| {
+            let (values_speed, values_ttft, values_cache) = perf_series_arrays(&perf);
             json!({
                 "key": tool.id(),
                 "label": tool.label(),
                 "values": values,
                 "valuesCost": values_cost,
+                "valuesSpeed": values_speed,
+                "valuesTtft": values_ttft,
+                "valuesCache": values_cache,
             })
         })
         .collect();
 
     let mut model_list: Vec<_> = model_buckets.into_iter().collect();
-    model_list.sort_by_key(|item| std::cmp::Reverse(item.1.3));
+    model_list.sort_by_key(|item| std::cmp::Reverse(item.1.4));
     model_list.truncate(8);
     let by_model: Vec<Value> = model_list
         .into_iter()
-        .map(|(model, (display, values, values_cost, _))| {
+        .map(|(model, (display, values, values_cost, perf, _))| {
+            let (values_speed, values_ttft, values_cache) = perf_series_arrays(&perf);
             let label = pricing.display_alias(model).unwrap_or(display);
             json!({
                 "key": model,
                 "label": label,
                 "values": values,
                 "valuesCost": values_cost,
+                "valuesSpeed": values_speed,
+                "valuesTtft": values_ttft,
+                "valuesCache": values_cache,
             })
         })
         .collect();
@@ -1667,6 +1756,13 @@ fn build_subday_trend(
     });
     out["byTool"] = Value::Array(by_tool);
     out["byModel"] = Value::Array(by_model);
+    crate::usage_perf::attach_subday_perf(
+        &mut out,
+        window.start_ms,
+        window.bucket_ms,
+        count,
+        points,
+    );
     if let Some(begun) = window.begun_hours {
         out["begunHours"] = json!(begun);
     }
@@ -1962,6 +2058,17 @@ mod tests {
                 model_display: "GPT-5".into(),
                 tokens: 1_200,
                 cost_cny: 0.42,
+                perf: PerfBucket::from_contributions(
+                    Some((400, 4000)),
+                    Some((650, 1, 0)),
+                    800,
+                    1000,
+                ),
+                speed: Some((400, 4000)),
+                ttft_ms: Some(650),
+                cache_read: 800,
+                cache_write: 100,
+                input_other: 100,
             },
             TimedPoint {
                 time: w.start_ms + 3_600_000 + 5_000,
@@ -1970,6 +2077,17 @@ mod tests {
                 model_display: "Gemini 2.5 Pro".into(),
                 tokens: 3_400,
                 cost_cny: 1.15,
+                perf: PerfBucket::from_contributions(
+                    Some((600, 3000)),
+                    Some((420, 1, 0)),
+                    1800,
+                    2000,
+                ),
+                speed: Some((600, 3000)),
+                ttft_ms: Some(420),
+                cache_read: 1800,
+                cache_write: 100,
+                input_other: 100,
             },
         ];
         let trend = build_subday_trend(&points, w, &PriceSettings::default());

@@ -14,6 +14,7 @@ import { fetchUsageRecords, requestActivity } from "../lib/api";
 import { nextTableSort, sortInsightRows, type SortField, type TableSort } from "../lib/tableSort";
 import {
   computeCacheHitRate,
+  computeRequestSpeed,
   downloadCsv,
   fmtFullTime,
   fmtInt,
@@ -25,7 +26,6 @@ import {
   fmtTokensCompact,
   formatDeviceLabel,
   isUnpriced,
-  MAX_PLAUSIBLE_SPEED,
   resolveReasoningEffort,
   readCompactTableDensity,
   unpricedNote,
@@ -523,18 +523,7 @@ export function InsightTables({
                     const devLabel = isLocalDevice
                       ? "本机"
                       : formatDeviceLabel(r.device!, deviceLabelMap);
-                    const durSec =
-                      r.durationMs != null && r.durationMs > 0
-                        ? r.durationMs / 1000
-                        : r.latencyMs != null && r.latencyMs > 0
-                          ? (r.firstTokenMs != null && r.firstTokenMs > 0 && r.latencyMs > r.firstTokenMs
-                              ? r.latencyMs - r.firstTokenMs
-                              : r.latencyMs) / 1000
-                          : null;
-                    const rawSpeed =
-                      r.output > 0 && durSec != null && durSec > 0 ? r.output / durSec : null;
-                    const speed =
-                      rawSpeed != null && rawSpeed <= MAX_PLAUSIBLE_SPEED ? rawSpeed : null;
+                    const speed = computeRequestSpeed(r);
                     const effort = resolveReasoningEffort(r.reasoningEffort, r.model);
                     const rowKey = records!.keys[i];
                     const isFresh = visiblePage && freshKeys.has(rowKey);

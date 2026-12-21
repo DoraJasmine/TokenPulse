@@ -1,8 +1,8 @@
 ﻿import { SegmentedTabs } from "./SegmentedControl";
 import { SingleSelect } from "./FilterDropdown";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { Currency, MetricMode, SeriesItem } from "../types";
-import { fmtMoney, fmtTokensCompact, seriesColor, toolColor } from "../lib/format";
+import type { Currency, SeriesItem, TrendMetricMode } from "../types";
+import { fmtLatency, fmtMoney, fmtPct, fmtSpeed, fmtTokensCompact, seriesColor, toolColor } from "../lib/format";
 import {
   computeTrendFooterStats,
   formatLocalYmd,
@@ -24,7 +24,7 @@ interface TrendAreaChartProps {
   dimension?: string;
   granularity?: "1h" | "2h" | "3h" | "1d";
   series: SeriesItem[];
-  metric: MetricMode;
+  metric: TrendMetricMode;
   currency: Currency;
   fxRate: number;
   begunHours?: number;
@@ -134,6 +134,23 @@ function monotoneBand(top: Point[], bottom: Point[]): string {
   return `${topD} L ${lastTop.x.toFixed(2)} ${lastBottom.y.toFixed(2)} ${revD} Z`;
 }
 
+function segmentedRatePath(points: (Point | null)[]): string {
+  let d = "";
+  let segment: Point[] = [];
+  const flush = () => {
+    if (segment.length >= 2) {
+      d += (d ? " " : "") + monotonePath(segment);
+    }
+    segment = [];
+  };
+  for (const pt of points) {
+    if (pt == null) flush();
+    else segment.push(pt);
+  }
+  flush();
+  return d;
+}
+
 export function TrendAreaChart({
   title,
   subtitle,
@@ -220,19 +237,40 @@ export function TrendAreaChart({
     });
   };
 
+  const isRateMetric = metric === "speed" || metric === "ttft" || metric === "cache";
+  const effectiveChartType: ChartType = isRateMetric ? "area" : chartType;
+  const effectiveMode: ChartMode = isRateMetric ? "overlay" : mode;
+
   const enrichedSeries = useMemo(
     () =>
       series.map((item, idx) => {
-        const data = metric === "cost" ? item.valuesCost : item.values;
-        const total = data.reduce((acc, v) => acc + Math.max(0, v ?? 0), 0);
+        const nullableData: (number | null)[] =
+          metric === "cost"
+            ? item.valuesCost
+            : metric === "speed"
+              ? item.valuesSpeed ?? []
+              : metric === "ttft"
+                ? item.valuesTtft ?? []
+                : metric === "cache"
+                  ? item.valuesCache ?? []
+                  : item.values;
+        const data = nullableData.map((v) => (v != null && Number.isFinite(v) ? v : 0));
+        const valid = nullableData.filter((v): v is number => v != null && Number.isFinite(v) && v >= 0);
+        const total = isRateMetric
+          ? valid.length > 0
+            ? valid.reduce((acc, v) => acc + v, 0) / valid.length
+            : 0
+          : data.reduce((acc, v) => acc + Math.max(0, v), 0);
         return {
           ...item,
           color: toolColor(item.key) ?? seriesColor(item.key, idx),
+          nullableData,
           data,
+          validCount: valid.length,
           total,
         };
       }),
-    [series, metric],
+    [series, metric, isRateMetric],
   );
 
   const visibleSeries = useMemo(
@@ -243,25 +281,59 @@ export function TrendAreaChart({
   const count = labels.length;
   const plotW = Math.max(100, width - PAD_LEFT - PAD_RIGHT);
   const plotH = Math.max(80, plotHeight - PAD_TOP - PAD_BOTTOM);
-  const formatVal = (v: number) =>
-    metric === "cost" ? fmtMoney(v, currency, fxRate) : fmtTokensCompact(v);
+  const formatVal = (v: number) => {
+    if (metric === "cost") return fmtMoney(v, currency, fxRate);
+    if (metric === "speed") return fmtSpeed(v);
+    if (metric === "ttft") return fmtLatency(v);
+    if (metric === "cache") return fmtPct(v);
+    return fmtTokensCompact(v);
+  };
+  const formatTick = (v: number) => {
+    if (v === 0) return metric === "cache" ? "0%" : "0";
+    if (metric === "speed") return `${v >= 100 ? v.toFixed(0) : v.toFixed(0)} tok/s`;
+    if (metric === "ttft") return v >= 1000 ? `${(v / 1000).toFixed(1)}s` : `${Math.round(v)}ms`;
+    if (metric === "cache") return `${Math.round(v * 100)}%`;
+    return formatVal(v);
+  };
 
   const activeHourBaseline = useMemo(() => {
-    if (granularity !== "1h" || begunHours == null) return undefined;
+    if (isRateMetric || granularity !== "1h" || begunHours == null) return undefined;
     const raw = metric === "cost" ? hourAverageCost : hourAverage;
     if (!raw || raw.length !== count) return undefined;
     return raw.some((v) => v > 0) ? raw : undefined;
-  }, [granularity, begunHours, metric, hourAverageCost, hourAverage, count]);
+  }, [isRateMetric, granularity, begunHours, metric, hourAverageCost, hourAverage, count]);
 
   const columnTotals = useMemo(() => {
     const sums = new Array<number>(count).fill(0);
+    if (isRateMetric) return sums;
     for (const s of visibleSeries) {
       for (let i = 0; i < count; i++) {
         sums[i] = sums[i]! + Math.max(0, s.data[i] ?? 0);
       }
     }
     return sums;
-  }, [count, visibleSeries]);
+  }, [count, visibleSeries, isRateMetric]);
+
+  const rateSummary = useMemo(() => {
+    if (!isRateMetric) return null;
+    const vals: { value: number; label: string }[] = [];
+    for (const s of visibleSeries) {
+      for (let i = 0; i < count; i++) {
+        const v = s.nullableData[i];
+        if (v != null && Number.isFinite(v) && v >= 0) {
+          vals.push({ value: v, label: labels[i] ?? "" });
+        }
+      }
+    }
+    if (vals.length === 0) return null;
+    let min = vals[0]!;
+    let max = vals[0]!;
+    for (const item of vals) {
+      if (item.value < min.value) min = item;
+      if (item.value > max.value) max = item;
+    }
+    return { min, max, count: vals.length };
+  }, [isRateMetric, visibleSeries, count, labels]);
 
   const footerStats = useMemo(
     () =>
@@ -280,11 +352,11 @@ export function TrendAreaChart({
   const areaPlotCount =
     begunHours != null && begunHours > 0 ? Math.min(count, begunHours) : count;
 
-  const hover = usePlotHover(count, plotW, chartType === "bar", areaPlotCount);
+  const hover = usePlotHover(count, plotW, effectiveChartType === "bar", areaPlotCount);
   const { hoverIdx } = hover;
   const motion = useMemo(() => {
     const buckets = granularity === "1d" ? rawDates : bucketStarts;
-    const shape = [metric, dimension, chartType, mode];
+    const shape = [metric, dimension, effectiveChartType, effectiveMode];
     return {
       intent: JSON.stringify([scopeKey, ...shape, [...hidden]]),
       structure: JSON.stringify([
@@ -294,31 +366,39 @@ export function TrendAreaChart({
       aligned: Boolean(count && buckets?.length === count),
     };
   }, [
-    scopeKey, range, dimension, chartType, mode, metric, hidden, granularity,
+    scopeKey, range, dimension, effectiveChartType, effectiveMode, metric, hidden, granularity,
     labels, rawDates, bucketStarts, areaPlotCount, visibleSeries, count,
   ]);
 
   const { maxVal, ticks, layers } = useMemo(() => {
-    if (chartType === "bar" || count === 0 || visibleSeries.length === 0) {
+    if (effectiveChartType === "bar" || count === 0 || visibleSeries.length === 0) {
       return { maxVal: 1, ticks: [0, 1], layers: [] };
     }
     let peak = 0;
     const layers: PlotSeries[] = [];
     for (const s of visibleSeries) {
-      const previous = mode === "stack" ? layers.at(-1)?.pixels : undefined;
+      const previous = effectiveMode === "stack" ? layers.at(-1)?.pixels : undefined;
       const pixels = Array.from({ length: areaPlotCount }, (_, i) => {
-        const value = Math.max(0, s.data[i] ?? 0) + (previous?.[i] ?? 0);
+        const raw = isRateMetric ? s.nullableData[i] : s.data[i];
+        const value =
+          raw != null && Number.isFinite(raw)
+            ? Math.max(0, raw) + (previous?.[i] ?? 0)
+            : previous?.[i] ?? 0;
         peak = Math.max(peak, value);
         return value;
       });
       layers.push({ key: s.key, color: s.color, pixels });
     }
-    const { top, ticks } = niceChartScale(peak);
+    const scale =
+      metric === "cache"
+        ? { top: 1, ticks: [0, 0.25, 0.5, 0.75, 1] }
+        : niceChartScale(peak);
+    const { top, ticks } = scale;
     for (const layer of layers) {
-      for (let i = 0; i < areaPlotCount; i++) layer.pixels[i] = layer.pixels[i]! / top * plotH;
+      for (let i = 0; i < areaPlotCount; i++) layer.pixels[i] = (layer.pixels[i]! / top) * plotH;
     }
     return { maxVal: top, ticks, layers };
-  }, [chartType, count, areaPlotCount, visibleSeries, mode, plotH]);
+  }, [effectiveChartType, count, areaPlotCount, visibleSeries, effectiveMode, plotH, isRateMetric, metric]);
 
   const xAtLine = (i: number) =>
     count <= 1 ? PAD_LEFT + plotW / 2 : PAD_LEFT + (i / (count - 1)) * plotW;
@@ -348,11 +428,13 @@ export function TrendAreaChart({
         key: s.key,
         label: s.label,
         color: s.color,
-        value: s.data[hoverIdx] ?? 0,
+        value: isRateMetric ? (s.nullableData[hoverIdx] ?? null) : (s.data[hoverIdx] ?? 0),
       }))
-      .filter((item) => item.value > 0)
+      .filter((item): item is { key: string; label: string; color: string; value: number } =>
+        isRateMetric ? item.value != null && Number.isFinite(item.value) : (item.value ?? 0) > 0,
+      )
       .sort((a, b) => b.value - a.value);
-    const total = items.reduce((acc, item) => acc + item.value, 0);
+    const total = isRateMetric ? 0 : items.reduce((acc, item) => acc + item.value, 0);
     const rawDate = rawDates?.[hoverIdx];
     const displayLabel = rawDate
       ? formatShortCnDate(rawDate, todayStr)
@@ -365,7 +447,7 @@ export function TrendAreaChart({
       items,
       baseline: baseline != null && baseline > 0 ? baseline : null,
       isFutureHour,
-      x: chartType === "bar" ? xAtBar(hoverIdx) : xAtLine(hoverIdx),
+      x: effectiveChartType === "bar" ? xAtBar(hoverIdx) : xAtLine(hoverIdx),
     };
   }, [
     hoverIdx,
@@ -376,7 +458,8 @@ export function TrendAreaChart({
     labels,
     activeHourBaseline,
     begunHours,
-    chartType,
+    effectiveChartType,
+    isRateMetric,
     plotW,
   ]);
 
@@ -395,16 +478,18 @@ export function TrendAreaChart({
           </div>
           <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
             {headerActions}
-            <SegmentedTabs<ChartType>
-              ariaLabel="图表形态"
-              value={chartType}
-              onChange={changeChartType}
-              options={[
-                { value: "bar", label: <span className="flex items-center gap-1"><IconBarChart size={11} />柱状</span> },
-                { value: "area", label: <span className="flex items-center gap-1"><IconTrendUp size={11} />曲线</span> },
-              ]}
-            />
-            {chartType === "area" ? (
+            {!isRateMetric ? (
+              <SegmentedTabs<ChartType>
+                ariaLabel="图表形态"
+                value={chartType}
+                onChange={changeChartType}
+                options={[
+                  { value: "bar", label: <span className="flex items-center gap-1"><IconBarChart size={11} />柱状</span> },
+                  { value: "area", label: <span className="flex items-center gap-1"><IconTrendUp size={11} />曲线</span> },
+                ]}
+              />
+            ) : null}
+            {!isRateMetric && effectiveChartType === "area" ? (
               <SingleSelect
                 ariaLabel="曲线模式"
                 className="w-[84px]"
@@ -438,21 +523,25 @@ export function TrendAreaChart({
                   aria-hidden
                 />
                 <span className="max-w-36 truncate text-muted-foreground">{s.label}</span>
-                {s.total > 0 ? (
+                {isRateMetric ? (
+                  s.validCount > 0 ? (
+                    <span className="num font-medium text-foreground">均值 {formatVal(s.total)}</span>
+                  ) : null
+                ) : s.total > 0 ? (
                   <span className="num font-medium text-foreground">{formatVal(s.total)}</span>
                 ) : null}
               </button>
             );
           })}
 
-          {chartType === "bar" && activeHourBaseline ? (
+          {effectiveChartType === "bar" && activeHourBaseline ? (
             <span className="inline-flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground">
               <span className="h-[1.5px] w-3 rounded bg-muted-foreground/75" aria-hidden />
               <span>30 天平均</span>
             </span>
           ) : null}
 
-          {chartType === "bar" && !activeHourBaseline && footerStats.dailyAverageLine != null ? (
+          {effectiveChartType === "bar" && !activeHourBaseline && footerStats.dailyAverageLine != null ? (
             <span className="inline-flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground">
               <span
                 className="w-3.5 border-t-[1.5px] border-dashed border-muted-foreground/70"
@@ -476,7 +565,7 @@ export function TrendAreaChart({
       ) : (
         <>
           <div className="relative">
-            {chartType === "bar" ? (
+            {effectiveChartType === "bar" ? (
               <TrendBarPlot
                 width={width}
                 height={plotHeight}
@@ -537,41 +626,83 @@ export function TrendAreaChart({
                         fill="hsl(var(--muted-foreground))"
                         className="num"
                       >
-                        {tick === 0 ? "0" : formatVal(tick)}
+                        {formatTick(tick)}
                       </text>
                     </g>
                   );
                 })}
 
-                <AnimatedPlot target={layers} motion={motion}>
-                  {(rows) => {
-                    const points = rows.map((row) =>
-                      row.pixels.map((h, i) => ({ x: xAtLine(i), y: PAD_TOP + plotH - h })),
-                    );
-                    const baseline = points[0]?.map(({ x }) => ({ x, y: PAD_TOP + plotH })) ?? [];
+                {isRateMetric ? (
+                  visibleSeries.map((s, sIdx) => {
+                    const layer = layers[sIdx];
+                    if (!layer) return null;
+                    const pts: (Point | null)[] = Array.from({ length: areaPlotCount }, (_, i) => {
+                      const raw = s.nullableData[i];
+                      if (raw == null || !Number.isFinite(raw)) return null;
+                      return { x: xAtLine(i), y: PAD_TOP + plotH - (layer.pixels[i] ?? 0) };
+                    });
+                    const d = segmentedRatePath(pts);
                     return (
-                      <>
-                        {rows.map((row, i) => (
+                      <g key={`rate-${s.key}`}>
+                        {d ? (
                           <path
-                            key={`area-${row.key}`}
-                            d={monotoneBand(points[i]!, mode === "stack" && i > 0 ? points[i - 1]! : baseline)}
-                            fill={row.color}
-                            fillOpacity={mode === "stack" ? 0.24 : 0.08}
-                          />
-                        ))}
-                        {rows.map((row, i) => (
-                          <path
-                            key={`line-${row.key}`}
-                            d={monotonePath(points[i]!)}
+                            d={d}
                             fill="none"
-                            stroke={row.color}
+                            stroke={s.color}
                             strokeWidth={1.85}
+                            strokeLinecap="round"
                           />
-                        ))}
-                      </>
+                        ) : null}
+                        {pts.map((pt, i) => {
+                          if (!pt) return null;
+                          const isolated = pts[i - 1] == null && pts[i + 1] == null;
+                          if (!isolated && hoverIdx !== i) return null;
+                          return (
+                            <circle
+                              key={`dot-${s.key}-${i}`}
+                              cx={pt.x}
+                              cy={pt.y}
+                              r={hoverIdx === i ? 3.5 : 2.5}
+                              fill={s.color}
+                              stroke="hsl(var(--card))"
+                              strokeWidth={1.25}
+                            />
+                          );
+                        })}
+                      </g>
                     );
-                  }}
-                </AnimatedPlot>
+                  })
+                ) : (
+                  <AnimatedPlot target={layers} motion={motion}>
+                    {(rows) => {
+                      const points = rows.map((row) =>
+                        row.pixels.map((h, i) => ({ x: xAtLine(i), y: PAD_TOP + plotH - h })),
+                      );
+                      const baseline = points[0]?.map(({ x }) => ({ x, y: PAD_TOP + plotH })) ?? [];
+                      return (
+                        <>
+                          {rows.map((row, i) => (
+                            <path
+                              key={`area-${row.key}`}
+                              d={monotoneBand(points[i]!, effectiveMode === "stack" && i > 0 ? points[i - 1]! : baseline)}
+                              fill={row.color}
+                              fillOpacity={effectiveMode === "stack" ? 0.24 : 0.08}
+                            />
+                          ))}
+                          {rows.map((row, i) => (
+                            <path
+                              key={`line-${row.key}`}
+                              d={monotonePath(points[i]!)}
+                              fill="none"
+                              stroke={row.color}
+                              strokeWidth={1.85}
+                            />
+                          ))}
+                        </>
+                      );
+                    }}
+                  </AnimatedPlot>
+                )}
 
                 {areaNowX != null ? (
                   <line
@@ -597,21 +728,23 @@ export function TrendAreaChart({
                       strokeOpacity={0.55}
                       strokeDasharray="3 2"
                     />
-                    {layers.map((layer, i) => {
-                      const h = layer.pixels[hoverIdx];
-                      if (h == null || (visibleSeries[i]?.data[hoverIdx] ?? 0) <= 0) return null;
-                      return (
-                        <circle
-                          key={`dot-${layer.key}`}
-                          cx={xAtLine(hoverIdx)}
-                          cy={PAD_TOP + plotH - h}
-                          r={3.5}
-                          fill={layer.color}
-                          stroke="hsl(var(--card))"
-                          strokeWidth={1.5}
-                        />
-                      );
-                    })}
+                    {!isRateMetric
+                      ? layers.map((layer, i) => {
+                          const h = layer.pixels[hoverIdx];
+                          if (h == null || (visibleSeries[i]?.data[hoverIdx] ?? 0) <= 0) return null;
+                          return (
+                            <circle
+                              key={`dot-${layer.key}`}
+                              cx={xAtLine(hoverIdx)}
+                              cy={PAD_TOP + plotH - h}
+                              r={3.5}
+                              fill={layer.color}
+                              stroke="hsl(var(--card))"
+                              strokeWidth={1.5}
+                            />
+                          );
+                        })
+                      : null}
                   </g>
                 ) : null}
 
@@ -649,13 +782,15 @@ export function TrendAreaChart({
               >
                 <div className="mb-1.5 flex items-center justify-between gap-4 border-b border-border/60 pb-1">
                   <span className="font-medium text-foreground num">{hoverDetails.label}</span>
-                  <span className="font-semibold text-foreground num">
-                    {hoverDetails.isFutureHour ? "未到该时段" : formatVal(hoverDetails.total)}
-                  </span>
+                  {hoverDetails.isFutureHour ? (
+                    <span className="font-semibold text-foreground num">未到该时段</span>
+                  ) : !isRateMetric ? (
+                    <span className="font-semibold text-foreground num">{formatVal(hoverDetails.total)}</span>
+                  ) : null}
                 </div>
                 {hoverDetails.items.length === 0 ? (
                   <div className="text-[11px] text-muted-foreground">
-                    {hoverDetails.isFutureHour ? "暂无用量" : "无消耗"}
+                    {hoverDetails.isFutureHour ? "暂无用量" : isRateMetric ? "无有效采样" : "无消耗"}
                   </div>
                 ) : (
                   <div className="space-y-1">
@@ -689,6 +824,31 @@ export function TrendAreaChart({
           </div>
 
           {showSummaryFooter && visibleSeries.length > 0 ? (
+            isRateMetric ? (
+              <div className="mt-2 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] text-muted-foreground num">
+                {rateSummary ? (
+                  <>
+                    <span>
+                      最高{" "}
+                      <strong className="font-medium text-foreground">
+                        {rateSummary.max.label} · {formatVal(rateSummary.max.value)}
+                      </strong>
+                    </span>
+                    <span>
+                      最低{" "}
+                      <strong className="font-medium text-foreground">
+                        {rateSummary.min.label} · {formatVal(rateSummary.min.value)}
+                      </strong>
+                    </span>
+                    <span>
+                      共 <strong className="font-medium text-foreground">{rateSummary.count}</strong> 个有效数据点（空缺时段不插值）
+                    </span>
+                  </>
+                ) : (
+                  <span>所选范围内暂无符合过滤条件的采样点</span>
+                )}
+              </div>
+            ) : (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] text-muted-foreground num">
               <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
                 {footerStats.peakValue > 0 ? (
@@ -723,7 +883,7 @@ export function TrendAreaChart({
                 ) : null}
               </div>
 
-              {chartType === "bar" && footerStats.hasWeekends ? (
+              {effectiveChartType === "bar" && footerStats.hasWeekends ? (
                 <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
                   <span
                     className="h-2.5 w-2.5 rounded-[3px] border border-border/70"
@@ -734,6 +894,7 @@ export function TrendAreaChart({
                 </span>
               ) : null}
             </div>
+            )
           ) : null}
         </>
       )}

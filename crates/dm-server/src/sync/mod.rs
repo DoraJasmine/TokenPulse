@@ -843,6 +843,9 @@ impl PeerView {
                     let tokens = row.record.tokens.total();
                     peer_timed_tokens = peer_timed_tokens.saturating_add(tokens);
                     let cost_cny = quote(&mut pricer, &row).cost_cny;
+                    let input_total = row.record.tokens.input_other
+                        + row.record.tokens.input_cache_read
+                        + row.record.tokens.input_cache_creation;
                     points.push(TimedPoint {
                         time: row.record.time,
                         tool: row.record.tool,
@@ -850,6 +853,17 @@ impl PeerView {
                         model_display: row.record.model_display,
                         tokens,
                         cost_cny,
+                        perf: dm_store::PerfBucket::from_contributions(
+                            row.speed,
+                            row.ttft,
+                            row.record.tokens.input_cache_read,
+                            input_total,
+                        ),
+                        speed: row.speed,
+                        ttft_ms: row.ttft.map(|(ms, _, _)| ms),
+                        cache_read: row.record.tokens.input_cache_read.max(0),
+                        cache_write: row.record.tokens.input_cache_creation.max(0),
+                        input_other: row.record.tokens.input_other.max(0),
                     });
                 }
             }

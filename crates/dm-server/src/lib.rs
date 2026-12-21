@@ -29,6 +29,7 @@ mod updater;
 mod usage;
 mod usage_cache;
 mod usage_paths;
+mod usage_perf;
 pub mod usage_query;
 mod watcher;
 

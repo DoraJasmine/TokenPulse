@@ -2,6 +2,7 @@ import { Modal } from "./Modal";
 import type { Currency, PricedRequestRecord } from "../types";
 import {
   computeCacheHitRate,
+  computeRequestSpeed,
   fmtFullTime,
   fmtInt,
   fmtLatency,
@@ -9,7 +10,6 @@ import {
   fmtPct,
   fmtSpeed,
   fmtTokensCompact,
-  MAX_PLAUSIBLE_SPEED,
   resolveReasoningEffort,
   TOKEN_TYPE_COLORS,
 } from "../lib/format";
@@ -75,18 +75,7 @@ export function RequestDetailModal({
   const isLocalDevice = !record.device || record.device === "local";
   const resolvedDevice = deviceLabel || (isLocalDevice ? "本机" : record.device!);
   const effort = resolveReasoningEffort(record.reasoningEffort, record.model);
-  const durSec =
-    record.durationMs != null && record.durationMs > 0
-      ? record.durationMs / 1000
-      : record.latencyMs != null && record.latencyMs > 0
-        ? (record.firstTokenMs != null &&
-          record.firstTokenMs > 0 &&
-          record.latencyMs > record.firstTokenMs
-            ? record.latencyMs - record.firstTokenMs
-            : record.latencyMs) / 1000
-        : null;
-  const rawSpeed = record.output > 0 && durSec != null && durSec > 0 ? record.output / durSec : null;
-  const speed = rawSpeed != null && rawSpeed <= MAX_PLAUSIBLE_SPEED ? rawSpeed : null;
+  const speed = computeRequestSpeed(record);
 
   return (
     <Modal ariaLabel="请求详情" onClose={onClose} widthClassName="max-w-xl" panelClassName="p-5">

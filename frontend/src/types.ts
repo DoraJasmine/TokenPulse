@@ -1,5 +1,6 @@
 export type Currency = "CNY" | "USD";
 export type MetricMode = "tokens" | "cost";
+export type TrendMetricMode = MetricMode | "speed" | "ttft" | "cache";
 export type RangePreset = "today" | "24h" | "7d" | "14d" | "30d" | "all" | "custom";
 export type AppTab = "usage" | "quota" | "sessions" | "extensions" | "settings";
 export type ThemeMode = "dark" | "light" | "system";
@@ -84,11 +85,55 @@ export interface WorkspaceRow extends Totals {
   resolvedKey?: string | null;
 }
 
+export interface QuantileBucket {
+  avg: number | null;
+  p25: number | null;
+  p50: number | null;
+  p75: number | null;
+  p95: number | null;
+  n: number;
+}
+
+export interface CacheBucket {
+  rate: number;
+  read: number;
+  write: number;
+  other: number;
+}
+
+export interface SeriesPerfData {
+  speed: {
+    avg: number | null;
+    p50: number | null;
+    p95: number | null;
+    count: number;
+    buckets: (QuantileBucket | null)[];
+  };
+  ttft: {
+    avg: number | null;
+    p50: number | null;
+    p95: number | null;
+    count: number;
+    buckets: (QuantileBucket | null)[];
+  };
+  cache: {
+    rate: number | null;
+    read: number;
+    write: number;
+    other: number;
+    buckets: (CacheBucket | null)[];
+  };
+}
+
 export interface SeriesItem {
   key: string;
   label: string;
   values: number[];
   valuesCost: number[];
+  valuesSpeed?: (number | null)[];
+  valuesTtft?: (number | null)[];
+  valuesCache?: (number | null)[];
+  perf?: SeriesPerfData;
 }
 
 export interface DailySeriesBundle {
@@ -107,7 +152,7 @@ export interface ToolEventCount {
 }
 
 export interface TrendBundle {
-  granularity: "1h" | "2h" | "3h" | "1d";
+  granularity: string;
   bucketMs: number;
   labels: string[];
   rawDates?: string[];
@@ -145,6 +190,7 @@ export interface UsageQueryResponse {
   peerHourlyLimited?: boolean;
   coverage?: UsageCoverage;
   trend?: TrendBundle;
+  perfTrend?: TrendBundle;
   sessions?: {
     total: number;
     byTool: Record<string, number>;
