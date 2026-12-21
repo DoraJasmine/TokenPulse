@@ -36,6 +36,7 @@ coverage/
 /.agents/
 /.kimi-code/
 /skills-lock.json
+/AGENTS.md
 
 # Packaging output
 dist-pkg/
