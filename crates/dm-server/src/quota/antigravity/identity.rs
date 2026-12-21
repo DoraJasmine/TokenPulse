@@ -307,10 +307,53 @@ pub(super) struct Context {
 }
 
 impl Context {
-    pub fn current(data: &Path) -> Option<Self> {
-        let home = dirs::home_dir()?;
+    pub fn for_home(home: &Path, data: &Path) -> Self {
         let forced = std::env::var_os(FORCE_FILE).as_deref() == Some(std::ffi::OsStr::new("1"));
-        Some(Self::resolve(home, super::cli_key(data), forced))
+        Self::resolve(home.to_path_buf(), super::cli_key(data), forced)
+    }
+
+    /// Derive the user/sandbox `HOME` from a discovered Antigravity root
+    /// (e.g. `<home>/.gemini/antigravity-cli` -> `<home>`).
+    pub fn home_from_root(root: &Path) -> Option<PathBuf> {
+        if root.to_string_lossy().starts_with(r"\\") {
+            return None;
+        }
+        let name = root.file_name()?.to_str()?;
+        if name.eq_ignore_ascii_case("antigravity-cli") || name.eq_ignore_ascii_case("antigravity")
+        {
+            let parent = root.parent()?;
+            if parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(".gemini"))
+            {
+                return parent.parent().map(Path::to_path_buf);
+            }
+        } else if name.eq_ignore_ascii_case(".gemini") {
+            return root.parent().map(Path::to_path_buf);
+        }
+        None
+    }
+
+    /// Return candidate CLI contexts from the default home plus any discovered sandbox roots.
+    pub fn candidates(data: &Path, roots: &[PathBuf]) -> Vec<Self> {
+        let mut homes = Vec::new();
+        if let Some(home) = dirs::home_dir() {
+            homes.push(home);
+        }
+        for root in roots {
+            if let Some(home) = Self::home_from_root(root)
+                && !homes.contains(&home)
+            {
+                homes.push(home);
+            }
+        }
+        let device = super::cli_key(data);
+        let forced = std::env::var_os(FORCE_FILE).as_deref() == Some(std::ffi::OsStr::new("1"));
+        homes
+            .into_iter()
+            .map(|home| Self::resolve(home, device.clone(), forced))
+            .collect()
     }
 
     fn resolve(home: PathBuf, device: String, forced: bool) -> Self {
@@ -493,5 +536,16 @@ mod tests {
         assert!(!ctx.can_authenticate);
         assert!(ctx.can_read_usage);
         assert_eq!(ctx.account, "antigravity:cli:0123456789abcdef");
+    }
+
+    #[test]
+    fn home_from_root_extracts_kettu_sandbox_home() {
+        let root = Path::new("/home/user/.kettu/agents/antigravity~agent/.gemini/antigravity-cli");
+        assert_eq!(
+            Context::home_from_root(root).as_deref(),
+            Some(Path::new("/home/user/.kettu/agents/antigravity~agent"))
+        );
+        let unc = Path::new(r"\\wsl.localhost\Ubuntu\home\user\.gemini\antigravity-cli");
+        assert_eq!(Context::home_from_root(unc), None);
     }
 }

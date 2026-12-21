@@ -35,9 +35,8 @@ pub(crate) async fn fetch(svc: &QuotaService, key: &str, force: bool) -> Provide
     let lane_key = format!("deepseek:{account_key}");
     let now = Instant::now();
     if !force {
-        let cached = svc.deepseek_cache.lock().await.clone();
-        if let Some((cached_key, at, card)) = cached
-            && cached_key == account_key
+        let cached = svc.deepseek_cache.lock().await.get(&account_key).cloned();
+        if let Some((at, card)) = cached
             && card.available
             && at.elapsed() < REUSE_FOR
         {
@@ -55,7 +54,10 @@ pub(crate) async fn fetch(svc: &QuotaService, key: &str, force: bool) -> Provide
     };
     if fresh.available {
         svc.backoff.record_success(&lane_key);
-        *svc.deepseek_cache.lock().await = Some((account_key, Instant::now(), fresh.clone()));
+        svc.deepseek_cache
+            .lock()
+            .await
+            .insert(account_key, (Instant::now(), fresh.clone()));
         return fresh;
     }
     let reason = fresh
@@ -78,9 +80,9 @@ async fn cached_fallback(
         .deepseek_cache
         .lock()
         .await
-        .as_ref()
-        .filter(|(k, _, card)| k == account_key && card.available && card.has_reading())
-        .map(|(_, _, card)| card.clone());
+        .get(account_key)
+        .filter(|(_, card)| card.available && card.has_reading())
+        .map(|(_, card)| card.clone());
     let data_dir = svc.usage.snapshot().data_dir;
     let fallback = if let Some(card) = mem_fallback {
         Some(card)

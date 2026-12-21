@@ -7,34 +7,104 @@ use super::{
     read_cached_provider, registry, write_cached_provider,
 };
 
+fn unavailable_codex(account_key: String, label: String, reason: String) -> ProviderQuota {
+    ProviderQuota {
+        provider: "openai".to_owned(),
+        tool: "codex".to_owned(),
+        label,
+        available: false,
+        reason: Some(reason),
+        source: None,
+        plan_type: None,
+        credits_balance: None,
+        reset_credits: None,
+        account_key,
+        fetched_at: None,
+        windows: Vec::new(),
+        device: default_local_device(),
+        device_label: default_local_device_label(),
+        balances: None,
+        account_state: None,
+        transport_source: None,
+        freshness: None,
+        last_error: None,
+    }
+}
+
 impl QuotaService {
     pub(super) async fn fetch_codex(
         &self,
         data_dir: &Path,
         roots: &[PathBuf],
         use_oauth: bool,
-    ) -> ProviderQuota {
+    ) -> Vec<ProviderQuota> {
         let roots_owned = roots.to_vec();
-        let auth = tokio::task::spawn_blocking(move || {
-            roots_owned.iter().find_map(|root| read_codex_auth(root))
+        let auths = tokio::task::spawn_blocking(move || {
+            let mut found = Vec::new();
+            let mut seen_keys = std::collections::BTreeSet::new();
+            for root in roots_owned {
+                if let Some(auth) = read_codex_auth(&root) {
+                    let key = codex_account_key(Some(&auth));
+                    if seen_keys.insert(key.clone()) {
+                        found.push((auth, key));
+                    }
+                }
+            }
+            found
         })
         .await
-        .ok()
-        .flatten();
-        let account_key = codex_account_key(auth.as_ref());
+        .unwrap_or_default();
 
-        let oauth_reason = if use_oauth {
-            match self
-                .fetch_codex_wham(data_dir, auth.as_ref(), &account_key)
-                .await
-            {
-                Ok(wham) => return wham,
-                Err(reason) => reason,
+        if use_oauth && !auths.is_empty() {
+            let mut cards = Vec::with_capacity(auths.len());
+            for (idx, (auth, account_key)) in auths.into_iter().enumerate() {
+                let label = if idx == 0 {
+                    "Codex (OpenAI)".to_owned()
+                } else {
+                    format!("Codex · 账号 {}", idx + 1)
+                };
+                match self
+                    .fetch_codex_wham(data_dir, Some(&auth), &account_key)
+                    .await
+                {
+                    Ok(mut wham) => {
+                        if idx > 0 && wham.label == "Codex (OpenAI)" {
+                            wham.label = label;
+                        }
+                        cards.push(wham);
+                    }
+                    Err(reason) => {
+                        let card = read_cached_provider(data_dir, &account_key)
+                            .unwrap_or_else(|| unavailable_codex(account_key, label, reason));
+                        cards.push(card);
+                    }
+                }
             }
-        } else {
-            "oauth_disabled_no_rollout".into()
-        };
+            if cards.iter().any(|c| c.available) {
+                return cards;
+            }
+            let roots_owned = roots.to_vec();
+            let first_key = cards
+                .first()
+                .map_or_else(|| "openai:default".to_owned(), |c| c.account_key.clone());
+            if let Ok(Ok(q)) = tokio::task::spawn_blocking(move || {
+                scan_codex_rollout_quota(&roots_owned, &first_key)
+            })
+            .await
+            {
+                return vec![q];
+            }
+            return cards;
+        }
 
+        let account_key = auths
+            .first()
+            .map_or_else(|| "openai:default".to_owned(), |(_, key)| key.clone());
+        let oauth_reason = if use_oauth {
+            "not_signed_in"
+        } else {
+            "oauth_disabled_no_rollout"
+        };
         let roots_owned = roots.to_vec();
         let account_clone = account_key.clone();
         let rollout = tokio::task::spawn_blocking(move || {
@@ -43,39 +113,21 @@ impl QuotaService {
         .await
         .unwrap_or(Err("rollout_read_failed"));
         let reason = match rollout {
-            Ok(q) => return q,
+            Ok(q) => return vec![q],
             Err("rollout_empty") if !use_oauth || oauth_reason == "not_signed_in" => {
-                "rollout_empty".into()
+                "rollout_empty"
             }
-            Err("rollout_read_failed") => "rollout_read_failed".into(),
+            Err("rollout_read_failed") => "rollout_read_failed",
             Err(_) => oauth_reason,
         };
-
         if let Some(cached) = read_cached_provider(data_dir, &account_key) {
-            return cached;
+            return vec![cached];
         }
-
-        ProviderQuota {
-            provider: "openai".to_owned(),
-            tool: "codex".to_owned(),
-            label: "Codex (OpenAI)".to_owned(),
-            available: false,
-            reason: Some(reason),
-            source: None,
-            plan_type: None,
-            credits_balance: None,
-            reset_credits: None,
+        vec![unavailable_codex(
             account_key,
-            fetched_at: None,
-            windows: Vec::new(),
-            device: default_local_device(),
-            device_label: default_local_device_label(),
-            balances: None,
-            account_state: None,
-            transport_source: None,
-            freshness: None,
-            last_error: None,
-        }
+            "Codex (OpenAI)".to_owned(),
+            reason.to_owned(),
+        )]
     }
 
     async fn fetch_codex_wham(
@@ -218,120 +270,145 @@ impl QuotaService {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "Coordinates OAuth refresh retry, API-key fallback, and canonical alias persistence"
+        reason = "Coordinates multi-root OAuth refresh retry, API-key fallback, and canonical alias persistence"
     )]
     pub(super) async fn fetch_kimi(
         &self,
         data_dir: &Path,
         roots: &[PathBuf],
         api_key: &str,
-    ) -> ProviderQuota {
-        let label = "Kimi Code".to_owned();
-        let mut pending_aliases: Vec<String> = Vec::new();
-        let quota = if api_key.is_empty() {
-            match kimi_auth::access_token(&self.http, roots, false).await {
-                Ok(auth) => {
-                    let jwt_uid = kimi_auth::extract_jwt_user_id(&auth.bearer);
-                    let root_fallback_key =
-                        private_account_key("kimi", auth.root.to_string_lossy().as_bytes());
-                    let fallback_key = match jwt_uid.as_deref() {
-                        Some(uid) => private_account_key("kimi", uid.as_bytes()),
-                        None => root_fallback_key.clone(),
-                    };
-                    pending_aliases.push(root_fallback_key);
-                    pending_aliases.push(fallback_key.clone());
-                    let (mut first, me) = tokio::join!(
-                        self.fetch_kimi_account_at(
-                            &auth.usage_url,
-                            &auth.bearer,
-                            fallback_key,
-                            label.clone(),
-                            "oauth",
-                        ),
-                        self.fetch_kimi_me(&auth.usage_url, &auth.bearer),
-                    );
-                    if let Some(uid) = me.user_id.as_deref() {
-                        first.account_key = private_account_key("kimi", uid.as_bytes());
-                    }
-                    if me.user_level_name.is_some() {
-                        first.plan_type.clone_from(&me.user_level_name);
-                    }
-                    // If the 15-minute access token was rejected with 401 before local `expires_at`,
-                    // force one serialized OAuth refresh and retry once.
-                    if !first.available && first.reason.as_deref() == Some("http_401") {
-                        match kimi_auth::access_token(&self.http, roots, true).await {
-                            Ok(refreshed) => {
-                                let (mut retried, retry_me) = tokio::join!(
-                                    self.fetch_kimi_account_at(
-                                        &refreshed.usage_url,
-                                        &refreshed.bearer,
-                                        first.account_key,
-                                        label,
-                                        "oauth",
-                                    ),
-                                    self.fetch_kimi_me(&refreshed.usage_url, &refreshed.bearer),
-                                );
-                                if let Some(uid) = retry_me.user_id.as_deref() {
-                                    retried.account_key =
-                                        private_account_key("kimi", uid.as_bytes());
-                                }
-                                if retry_me.user_level_name.is_some() {
-                                    retried.plan_type = retry_me.user_level_name;
-                                }
-                                retried
-                            }
-                            Err(reason) => {
-                                first.reason = Some(reason);
-                                first
-                            }
+    ) -> Vec<ProviderQuota> {
+        if api_key.is_empty() {
+            return match kimi_auth::access_tokens(&self.http, roots, false).await {
+                Ok(auths) => {
+                    let mut out = Vec::with_capacity(auths.len());
+                    let mut seen_accounts = std::collections::BTreeSet::new();
+                    for auth in auths {
+                        let idx = out.len();
+                        let label = if idx == 0 {
+                            "Kimi Code".to_owned()
+                        } else {
+                            format!("Kimi Code · 账号 {}", idx + 1)
+                        };
+                        let mut pending_aliases = Vec::new();
+                        let jwt_uid = kimi_auth::extract_jwt_user_id(&auth.bearer);
+                        let root_fallback_key =
+                            private_account_key("kimi", auth.root.to_string_lossy().as_bytes());
+                        let fallback_key = match jwt_uid.as_deref() {
+                            Some(uid) => private_account_key("kimi", uid.as_bytes()),
+                            None => root_fallback_key.clone(),
+                        };
+                        pending_aliases.push(root_fallback_key);
+                        pending_aliases.push(fallback_key.clone());
+                        let (mut first, me) = tokio::join!(
+                            self.fetch_kimi_account_at(
+                                &auth.usage_url,
+                                &auth.bearer,
+                                fallback_key,
+                                label.clone(),
+                                "oauth",
+                            ),
+                            self.fetch_kimi_me(&auth.usage_url, &auth.bearer),
+                        );
+                        if let Some(uid) = me.user_id.as_deref() {
+                            first.account_key = private_account_key("kimi", uid.as_bytes());
                         }
-                    } else {
-                        first
+                        if me.user_level_name.is_some() {
+                            first.plan_type.clone_from(&me.user_level_name);
+                        }
+                        let quota = if !first.available
+                            && first.reason.as_deref() == Some("http_401")
+                        {
+                            let single_root = [auth.root];
+                            match kimi_auth::access_token(&self.http, &single_root, true).await {
+                                Ok(refreshed) => {
+                                    let (mut retried, retry_me) = tokio::join!(
+                                        self.fetch_kimi_account_at(
+                                            &refreshed.usage_url,
+                                            &refreshed.bearer,
+                                            first.account_key,
+                                            label,
+                                            "oauth",
+                                        ),
+                                        self.fetch_kimi_me(&refreshed.usage_url, &refreshed.bearer),
+                                    );
+                                    if let Some(uid) = retry_me.user_id.as_deref() {
+                                        retried.account_key =
+                                            private_account_key("kimi", uid.as_bytes());
+                                    }
+                                    if retry_me.user_level_name.is_some() {
+                                        retried.plan_type = retry_me.user_level_name;
+                                    }
+                                    retried
+                                }
+                                Err(reason) => {
+                                    first.reason = Some(reason);
+                                    first
+                                }
+                            }
+                        } else {
+                            first
+                        };
+                        if !seen_accounts.insert(quota.account_key.clone()) {
+                            continue;
+                        }
+                        if quota.available {
+                            write_cached_provider(data_dir, &quota);
+                            archive_verified_provider(data_dir, &quota);
+                            for alias_key in pending_aliases {
+                                if alias_key != quota.account_key {
+                                    super::store::upsert_alias(
+                                        data_dir,
+                                        "kimi",
+                                        &alias_key,
+                                        &quota.account_key,
+                                    );
+                                }
+                            }
+                            out.push(quota);
+                        } else {
+                            out.push(
+                                read_cached_provider(data_dir, &quota.account_key).unwrap_or(quota),
+                            );
+                        }
                     }
+                    out
                 }
                 Err(reason) => {
                     let key = kimi_auth::peek_jwt_user_id(roots).map_or_else(
                         || "kimi:default".to_owned(),
                         |uid| private_account_key("kimi", uid.as_bytes()),
                     );
-                    unavailable_kimi(key, label, "oauth", &reason)
+                    let quota = unavailable_kimi(key, "Kimi Code".to_owned(), "oauth", &reason);
+                    vec![read_cached_provider(data_dir, &quota.account_key).unwrap_or(quota)]
                 }
-            }
-        } else {
-            let fallback_key = private_account_key("kimi", api_key.as_bytes());
-            pending_aliases.push(fallback_key.clone());
-            let (mut quota, me) = tokio::join!(
-                self.fetch_kimi_account_at(
-                    KIMI_USAGES_URL,
-                    api_key,
-                    fallback_key,
-                    label,
-                    "api-key",
-                ),
-                self.fetch_kimi_me(KIMI_USAGES_URL, api_key),
-            );
-            // Resolve canonical user_id from `/me` so API-key and OAuth devices on the same Kimi
-            // account share the exact same `account_key` and merge seamlessly across devices.
-            if let Some(uid) = me.user_id.as_deref() {
-                quota.account_key = private_account_key("kimi", uid.as_bytes());
-            }
-            if me.user_level_name.is_some() {
-                quota.plan_type = me.user_level_name;
-            }
-            quota
-        };
+            };
+        }
+
+        let label = "Kimi Code".to_owned();
+        let fallback_key = private_account_key("kimi", api_key.as_bytes());
+        let pending_aliases = vec![fallback_key.clone()];
+        let (mut quota, me) = tokio::join!(
+            self.fetch_kimi_account_at(KIMI_USAGES_URL, api_key, fallback_key, label, "api-key"),
+            self.fetch_kimi_me(KIMI_USAGES_URL, api_key),
+        );
+        if let Some(uid) = me.user_id.as_deref() {
+            quota.account_key = private_account_key("kimi", uid.as_bytes());
+        }
+        if me.user_level_name.is_some() {
+            quota.plan_type = me.user_level_name;
+        }
         if quota.available {
             write_cached_provider(data_dir, &quota);
             archive_verified_provider(data_dir, &quota);
-            // Persist fallback -> canonical aliases AFTER `quota_accounts` row exists (FK constraint).
             for alias_key in pending_aliases {
                 if alias_key != quota.account_key {
                     super::store::upsert_alias(data_dir, "kimi", &alias_key, &quota.account_key);
                 }
             }
-            quota
+            vec![quota]
         } else {
-            read_cached_provider(data_dir, &quota.account_key).unwrap_or(quota)
+            vec![read_cached_provider(data_dir, &quota.account_key).unwrap_or(quota)]
         }
     }
 

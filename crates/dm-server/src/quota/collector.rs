@@ -78,10 +78,8 @@ impl QuotaCollector for CodexCollector {
         let svc = Arc::clone(svc);
         let ctx = Arc::clone(ctx);
         BoxedProbe::new(async move {
-            vec![
-                svc.fetch_codex(&ctx.data_dir, &ctx.codex_roots, ctx.app.codex_quota_oauth)
-                    .await,
-            ]
+            svc.fetch_codex(&ctx.data_dir, &ctx.codex_roots, ctx.app.codex_quota_oauth)
+                .await
         })
     }
 }
@@ -93,10 +91,8 @@ impl QuotaCollector for KimiCollector {
         let svc = Arc::clone(svc);
         let ctx = Arc::clone(ctx);
         BoxedProbe::new(async move {
-            vec![
-                svc.fetch_kimi(&ctx.data_dir, &ctx.kimi_roots, &ctx.app.kimi_api_key)
-                    .await,
-            ]
+            svc.fetch_kimi(&ctx.data_dir, &ctx.kimi_roots, &ctx.app.kimi_api_key)
+                .await
         })
     }
 }
@@ -127,17 +123,32 @@ impl QuotaCollector for DshCollector {
         let ctx = Arc::clone(ctx);
         BoxedProbe::new(async move {
             let roots = ctx.dsh_roots.clone();
-            let key = tokio::task::spawn_blocking(move || {
-                roots.iter().find_map(|root| {
-                    dm_collect::dsh_quota::deepseek_api_key(root).unwrap_or_default()
-                })
+            let keys = tokio::task::spawn_blocking(move || {
+                let mut found = Vec::new();
+                let mut seen = std::collections::BTreeSet::new();
+                for root in &roots {
+                    if let Ok(Some(key)) = dm_collect::dsh_quota::deepseek_api_key(root)
+                        && seen.insert(key.clone())
+                    {
+                        found.push(key);
+                    }
+                }
+                found
             })
             .await
             .unwrap_or_default();
-            vec![match key {
-                Some(key) => deepseek::fetch(&svc, &key, ctx.force).await,
-                None => deepseek::no_credentials(),
-            }]
+            if keys.is_empty() {
+                return vec![deepseek::no_credentials()];
+            }
+            let mut cards = Vec::with_capacity(keys.len());
+            for (idx, key) in keys.into_iter().enumerate() {
+                let mut card = deepseek::fetch(&svc, &key, ctx.force).await;
+                if idx > 0 && card.label == "DeepSeek" {
+                    card.label = format!("DeepSeek · 账号 {}", idx + 1);
+                }
+                cards.push(card);
+            }
+            cards
         })
     }
 }

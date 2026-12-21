@@ -266,8 +266,8 @@ pub struct QuotaService {
     remote_samples_cache: Mutex<RemoteSamplesCache>,
     kimi_me_cache: Mutex<KimiMeCache>,
     reset_credits_cache: Mutex<BTreeMap<String, (Instant, ResetCredits)>>,
-    /// Per-instance `DeepSeek` balance cache (replaces process-global static).
-    deepseek_cache: AsyncMutex<Option<(String, Instant, ProviderQuota)>>,
+    /// Per-instance `DeepSeek` balance cache keyed by `account_key`.
+    deepseek_cache: AsyncMutex<BTreeMap<String, (Instant, ProviderQuota)>>,
     /// Lightweight in-memory retry backoff per source lane.
     backoff: backoff::BackoffTable,
     /// How the readings omp recorded were resolved in the last sampling round.

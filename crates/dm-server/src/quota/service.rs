@@ -29,7 +29,7 @@ impl QuotaService {
             remote_samples_cache: Mutex::new(BTreeMap::new()),
             kimi_me_cache: Mutex::new(BTreeMap::new()),
             reset_credits_cache: Mutex::new(BTreeMap::new()),
-            deepseek_cache: AsyncMutex::new(None),
+            deepseek_cache: AsyncMutex::new(BTreeMap::new()),
             backoff: super::backoff::BackoffTable::default(),
             omp_accounts: Mutex::new(Vec::new()),
             store,
@@ -197,7 +197,14 @@ impl QuotaService {
                 }
                 // CLI snapshots must still match the current credential fingerprint.
                 if p.source.as_deref() == Some("agy-cli") && p.available {
-                    let Some(current) = antigravity::cached_cli(&snap.data_dir) else {
+                    let agy_roots: Vec<PathBuf> = snap
+                        .source_roots
+                        .get(&Tool::Antigravity)
+                        .into_iter()
+                        .flatten()
+                        .map(PathBuf::from)
+                        .collect();
+                    let Some(current) = antigravity::cached_cli(&snap.data_dir, &agy_roots) else {
                         return false;
                     };
                     *p = current;

@@ -37,6 +37,8 @@ struct HubFile {
     http_port: u16,
     #[serde(default)]
     https_port: u16,
+    #[serde(default)]
+    subclient_type: String,
     csrf_token: String,
 }
 
@@ -211,7 +213,7 @@ fn hubs(folders: BTreeSet<PathBuf>) -> Vec<HubCandidate> {
                     continue;
                 };
                 parsed
-            } else if name_str.starts_with("ls_")
+            } else if (name_str.starts_with("ls_") || name_str.starts_with("cli_"))
                 && Path::new(name_str)
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
@@ -220,10 +222,11 @@ fn hubs(folders: BTreeSet<PathBuf>) -> Vec<HubCandidate> {
             } else {
                 continue;
             };
+            let is_cli_file = is_cli || name_str.starts_with("cli_");
             if host_language_server(
                 wsl,
                 name_str,
-                is_cli,
+                is_cli_file,
                 wsl && folder.join(format!("{name_str}.host")).is_file(),
             ) {
                 continue;
@@ -245,6 +248,7 @@ fn hubs(folders: BTreeSet<PathBuf>) -> Vec<HubCandidate> {
             if pid == 0 || !is_pid_alive(pid) {
                 continue;
             }
+            let is_cli = is_cli_file || hub.subclient_type.eq_ignore_ascii_case("cli");
             result.push(HubCandidate {
                 http_port: hub.http_port,
                 https_port: hub.https_port,
@@ -300,10 +304,10 @@ impl CliError {
     }
 }
 
-type CliGate = AsyncMutex<Option<(String, Instant, CliError)>>;
+type CliGate = AsyncMutex<BTreeMap<String, (Instant, CliError)>>;
 fn agy_cli_gate() -> &'static CliGate {
     static GATE: OnceLock<CliGate> = OnceLock::new();
-    GATE.get_or_init(|| AsyncMutex::new(None))
+    GATE.get_or_init(|| AsyncMutex::new(BTreeMap::new()))
 }
 
 fn default_unavailable_quota(reason: &str, source: &str, account_key: &str) -> ProviderQuota {
@@ -553,9 +557,10 @@ struct CliSnapshot {
     fingerprint: String,
 }
 
-pub(crate) fn cached_cli(data: &Path) -> Option<ProviderQuota> {
-    let ctx = Context::current(data)?;
-    read_recent_agy_cli_cache(data, &ctx)
+pub(crate) fn cached_cli(data: &Path, roots: &[PathBuf]) -> Option<ProviderQuota> {
+    Context::candidates(data, roots)
+        .into_iter()
+        .find_map(|ctx| read_recent_agy_cli_cache(data, &ctx))
 }
 
 fn read_recent_agy_cli_cache(data: &Path, ctx: &Context) -> Option<ProviderQuota> {
@@ -655,10 +660,18 @@ fn parse_agy_cli_usage_json(stdout: &str) -> Result<Vec<QuotaWindow>, CliError> 
     Ok(windows)
 }
 
-async fn fetch_via_agy_cli(data_dir: &Path, force: bool) -> Result<ProviderQuota, CliError> {
+async fn fetch_via_agy_cli(
+    data_dir: &Path,
+    roots: &[PathBuf],
+    force: bool,
+) -> Result<Vec<ProviderQuota>, CliError> {
     let mut gate = agy_cli_gate().lock().await;
-    let ctx = Context::current(data_dir).ok_or(CliError::NoIdentity)?;
-    if !ctx.can_read_usage {
+    let mut seen_accounts = BTreeSet::new();
+    let contexts: Vec<Context> = Context::candidates(data_dir, roots)
+        .into_iter()
+        .filter(|c| c.can_read_usage && seen_accounts.insert(c.account.clone()))
+        .collect();
+    if contexts.is_empty() {
         return Err(CliError::NoIdentity);
     }
     let min_interval = if force {
@@ -666,22 +679,42 @@ async fn fetch_via_agy_cli(data_dir: &Path, force: bool) -> Result<ProviderQuota
     } else {
         AGY_CLI_COOLDOWN
     };
-    if let Some((key, last, error)) = gate.as_ref()
-        && *key == ctx.fingerprint
-        && last.elapsed() < min_interval
-    {
-        let mut cached = read_recent_agy_cli_cache(data_dir, &ctx).ok_or(*error)?;
-        cached.reason = Some("stale".into());
-        return Ok(cached);
+    let mut cards = Vec::with_capacity(contexts.len());
+    let mut last_err = CliError::Unavailable;
+    for ctx in contexts {
+        if let Some((last, error)) = gate.get(&ctx.fingerprint)
+            && last.elapsed() < min_interval
+        {
+            if let Some(mut cached) = read_recent_agy_cli_cache(data_dir, &ctx) {
+                cached.reason = Some("stale".into());
+                cards.push(cached);
+            } else {
+                last_err = *error;
+            }
+            continue;
+        }
+        let result = probe_agy_cli(data_dir, &ctx, force).await;
+        let reason = result
+            .as_ref()
+            .err()
+            .copied()
+            .unwrap_or(CliError::Unavailable);
+        gate.insert(ctx.fingerprint.clone(), (Instant::now(), reason));
+        match result {
+            Ok(mut card) => {
+                if !cards.is_empty() && card.label == "Antigravity (agy CLI)" {
+                    card.label = format!("Antigravity (agy CLI) · 账号 {}", cards.len() + 1);
+                }
+                cards.push(card);
+            }
+            Err(err) => last_err = err,
+        }
     }
-    let result = probe_agy_cli(data_dir, &ctx, force).await;
-    let reason = result
-        .as_ref()
-        .err()
-        .copied()
-        .unwrap_or(CliError::Unavailable);
-    *gate = Some((ctx.fingerprint, Instant::now(), reason));
-    result
+    if cards.is_empty() {
+        Err(last_err)
+    } else {
+        Ok(cards)
+    }
 }
 
 async fn probe_agy_cli(
@@ -690,7 +723,7 @@ async fn probe_agy_cli(
     force: bool,
 ) -> Result<ProviderQuota, CliError> {
     let result = run_agy_usage_command(ctx).await;
-    if Context::current(data_dir).as_ref() != Some(ctx) {
+    if Context::for_home(&ctx.home, data_dir) != *ctx {
         return Err(CliError::Unavailable);
     }
     let previous = read_recent_agy_cli_cache(data_dir, ctx);
@@ -725,7 +758,7 @@ async fn probe_agy_cli(
     quota.plan_type = acp::membership(data_dir, ctx, force)
         .await?
         .or(quota.plan_type);
-    if Context::current(data_dir).as_ref() != Some(ctx) {
+    if Context::for_home(&ctx.home, data_dir) != *ctx {
         return Err(CliError::Unavailable);
     }
     if quota.reason.is_none() {
@@ -750,16 +783,17 @@ pub(super) async fn fetch_all(
 ) -> Vec<ProviderQuota> {
     let (hubs, cached) = tokio::task::spawn_blocking({
         let data = data_dir.to_owned();
+        let scan_roots = roots.clone();
         move || {
             (
-                hubs(daemon_folders(&roots)),
+                hubs(daemon_folders(&scan_roots)),
                 read_all_antigravity_caches(&data),
             )
         }
     })
     .await
     .unwrap_or_default();
-    fetch_from_hubs(data_dir, &hubs, cached, enable_agy_cli, force).await
+    fetch_from_hubs(data_dir, &hubs, cached, enable_agy_cli, force, &roots).await
 }
 
 pub(crate) fn hub_cache_paths(data: &Path) -> Vec<PathBuf> {
@@ -863,6 +897,7 @@ async fn fetch_from_hubs(
     mut cached: Vec<ProviderQuota>,
     enable_agy_cli: bool,
     force: bool,
+    roots: &[PathBuf],
 ) -> Vec<ProviderQuota> {
     if hubs.is_empty() && !cached.is_empty() {
         for q in &mut cached {
@@ -944,8 +979,8 @@ async fn fetch_from_hubs(
     };
     let mut source = "hub-rpc";
     if enable_agy_cli {
-        match fetch_via_agy_cli(data_dir, force).await {
-            Ok(cli_quota) => return vec![cli_quota],
+        match fetch_via_agy_cli(data_dir, roots, force).await {
+            Ok(cli_quotas) => return cli_quotas,
             Err(CliError::NoIdentity) => {}
             Err(error) => {
                 reason = error.reason();
@@ -1190,6 +1225,7 @@ mod tests {
             read_all_antigravity_caches(dir),
             false,
             false,
+            &[],
         )
         .await;
         assert!(!missing[0].available);
@@ -1205,6 +1241,7 @@ mod tests {
             read_all_antigravity_caches(dir),
             true,
             false,
+            &[],
         )
         .await;
         assert_eq!(cards.len(), 2);
@@ -1303,6 +1340,7 @@ mod tests {
             read_all_antigravity_caches(dir),
             false,
             false,
+            &[],
         )
         .await;
         server.abort();
@@ -1611,5 +1649,25 @@ mod tests {
             extract_antigravity_plan(&pro_trial).as_deref(),
             Some("Google AI Pro · Trial")
         );
+    }
+
+    #[test]
+    fn hubs_discovers_kettu_cli_daemon_json_with_subclient_type() -> std::io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let daemon = tmp.path().join("daemon");
+        fs::create_dir_all(&daemon)?;
+        let pid = std::process::id();
+        fs::write(
+            daemon.join("cli_58104.json"),
+            format!(
+                r#"{{"pid":{pid},"httpsPort":0,"httpPort":58104,"lsVersion":"1.6.1","csrfToken":"tok","subclientType":"cli"}}"#
+            ),
+        )?;
+        let found = hubs(BTreeSet::from([daemon]));
+        assert_eq!(found.len(), 1);
+        assert!(found[0].is_cli);
+        assert_eq!(found[0].http_port, 58104);
+        assert_eq!(found[0].https_port, 0);
+        Ok(())
     }
 }

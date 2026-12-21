@@ -249,7 +249,7 @@ pub(super) async fn membership(
     let mut cache = Membership::load(data, ctx);
     if cache.due(Utc::now().timestamp(), force) {
         let reply = probe(ctx).await;
-        if Context::current(data).as_ref() != Some(ctx) {
+        if Context::for_home(&ctx.home, data) != *ctx {
             return Err(super::CliError::Unavailable);
         }
         let plan = match reply {

@@ -269,14 +269,16 @@ async fn codex_distinguishes_missing_auth_disabled_oauth_and_empty_rollout() -> 
         (true, "not_signed_in"),
         (false, "oauth_disabled_no_rollout"),
     ] {
-        let q = svc.fetch_codex(dir, &roots, oauth).await;
-        assert_eq!(q.reason.as_deref(), Some(reason));
+        let cards = svc.fetch_codex(dir, &roots, oauth).await;
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].reason.as_deref(), Some(reason));
     }
     fs::create_dir_all(dir.join("sessions"))?;
     fs::write(dir.join("sessions/rollout-test.jsonl"), "{}")?;
     for oauth in [true, false] {
-        let q = svc.fetch_codex(dir, &roots, oauth).await;
-        assert_eq!(q.reason.as_deref(), Some("rollout_empty"));
+        let cards = svc.fetch_codex(dir, &roots, oauth).await;
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].reason.as_deref(), Some("rollout_empty"));
     }
     Ok(())
 }
@@ -298,7 +300,9 @@ async fn codex_quota_never_borrows_another_roots_identity_or_cached_balance() ->
         roots[1].join("auth.json"),
         r#"{"tokens":{"access_token":"other","account_id":"other"}}"#,
     )?;
-    let quota = svc.fetch_codex(dir, &roots, false).await;
+    let cards = svc.fetch_codex(dir, &roots, false).await;
+    assert_eq!(cards.len(), 1);
+    let quota = &cards[0];
     assert_eq!(quota.account_key, "openai:default");
 
     let cached =

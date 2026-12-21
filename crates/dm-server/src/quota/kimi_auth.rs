@@ -127,6 +127,55 @@ fn read_kimi_endpoints(root: &Path) -> (String, String) {
     (oauth_host, usage_url)
 }
 
+/// Finds all usable Kimi CLI credentials in root order and renews them if needed.
+/// Serialized with an in-process mutex to prevent concurrent rotating-refresh-token races.
+pub(super) async fn access_tokens(
+    client: &Client,
+    roots: &[PathBuf],
+    force_refresh: bool,
+) -> Result<Vec<ResolvedKimiAuth>, String> {
+    let _guard = refresh_lock().lock().await;
+    let roots = roots.to_vec();
+    let discovered =
+        tokio::task::spawn_blocking(move || find_all_credentials(&roots, force_refresh))
+            .await
+            .map_err(|_| "credentials_read_failed")??;
+    let mut resolved = Vec::with_capacity(discovered.len());
+    let mut last_err = None;
+    for (root, path, credential, oauth_host, usage_url) in discovered {
+        let bearer = match credential {
+            Credential::Access(token) => token,
+            Credential::Refresh(refresh_token) => {
+                match renew(client, &oauth_host, refresh_token).await {
+                    Ok(credentials) => {
+                        tokio::task::spawn_blocking(move || {
+                            // A failed write must not discard the bearer for this request.
+                            let _ = persist(&path, &credentials);
+                            credentials.access_token
+                        })
+                        .await
+                        .map_err(|_| "refresh_persist_failed")?
+                    }
+                    Err(err) => {
+                        last_err = Some(err);
+                        continue;
+                    }
+                }
+            }
+        };
+        resolved.push(ResolvedKimiAuth {
+            bearer,
+            root,
+            usage_url,
+        });
+    }
+    if resolved.is_empty() {
+        Err(last_err.unwrap_or_else(|| "no_credentials".to_owned()))
+    } else {
+        Ok(resolved)
+    }
+}
+
 /// Finds the first usable Kimi CLI credentials in root order and renews them if needed.
 /// Serialized with an in-process mutex to prevent concurrent rotating-refresh-token races.
 pub(super) async fn access_token(
@@ -166,6 +215,58 @@ pub(super) async fn access_token(
 enum Credential {
     Access(String),
     Refresh(String),
+}
+
+type DiscoveredCredential = (PathBuf, PathBuf, Credential, String, String);
+
+fn find_all_credentials(
+    roots: &[PathBuf],
+    force_refresh: bool,
+) -> Result<Vec<DiscoveredCredential>, &'static str> {
+    let mut reason = "no_credentials";
+    let mut found = Vec::new();
+    let mut seen_users = std::collections::BTreeSet::new();
+    let now = unix_time().as_secs_f64();
+    for root in expanded_kimi_roots(roots) {
+        let path = root.join("credentials").join("kimi-code.json");
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                reason = "credentials_read_failed";
+                continue;
+            }
+        };
+        let Ok(mut value) = serde_json::from_slice(&bytes) else {
+            reason = "credentials_corrupted";
+            continue;
+        };
+        let dedup_key = take_text(&mut value, "access_token")
+            .and_then(|t| {
+                // Preserve access_token in `value` for select_credential below.
+                value["access_token"] = Value::String(t.clone());
+                extract_jwt_user_id(&t)
+            })
+            .map_or_else(
+                || path.to_string_lossy().into_owned(),
+                |uid| format!("uid:{uid}"),
+            );
+        match select_credential(&mut value, now, force_refresh) {
+            Ok(credential) => {
+                if seen_users.insert(dedup_key) {
+                    let (oauth_host, usage_url) = read_kimi_endpoints(&root);
+                    found.push((root, path, credential, oauth_host, usage_url));
+                }
+            }
+            Err("no_credentials") => {}
+            Err(error) => reason = error,
+        }
+    }
+    if found.is_empty() {
+        Err(reason)
+    } else {
+        Ok(found)
+    }
 }
 
 fn find_credentials(
