@@ -18,6 +18,14 @@ pub const TOOL_UNAVAILABLE: &str = "unavailable";
 /// The device and its peers have no card for the provider.
 pub const TOOL_ABSENT: &str = "absent";
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaToolCapabilities {
+    pub mode: &'static str,
+    pub configurable: bool,
+    pub supports_attribution: bool,
+}
+
 /// One registered provider as the settings switch list shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +39,7 @@ pub struct QuotaToolState {
     pub status: &'static str,
     /// Cards from this device and its peers, counted before hiding.
     pub accounts: usize,
+    pub capabilities: QuotaToolCapabilities,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -66,6 +75,11 @@ pub(crate) fn apply_tool_visibility(
             hidden: visibility.is_hidden(def.id),
             status: TOOL_ABSENT,
             accounts: 0,
+            capabilities: QuotaToolCapabilities {
+                mode: def.mode_str(),
+                configurable: def.configurable,
+                supports_attribution: def.supports_attribution,
+            },
         })
         .collect();
     for quota in providers.iter().chain(historical.iter()) {

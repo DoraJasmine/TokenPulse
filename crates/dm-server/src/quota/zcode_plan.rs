@@ -34,13 +34,46 @@ const KIND_LABELS: &[(&str, &str)] = &[
     ("monthly", "Monthly"),
 ];
 
-/// Read the most recent plan balance from the first root that logged one.
+/// Read the newest plan balance across every root, surfacing read failures
+/// instead of pretending no recent record exists.
 /// Blocks on file reads, so call it off the async runtime.
-pub(crate) fn read(roots: &[PathBuf], now_ms: i64) -> Option<ZcodePlanReading> {
-    roots.iter().find_map(|root| {
-        zcode_quota::read_latest_plan_balance(&zcode_quota::logs_dir(root), now_ms)
-            .unwrap_or_default()
-    })
+pub(crate) fn read(roots: &[PathBuf], now_ms: i64) -> Result<Option<ZcodePlanReading>, ()> {
+    let mut best: Option<ZcodePlanReading> = None;
+    let mut saw_error = false;
+    for root in roots {
+        match zcode_quota::read_latest_plan_balance(&zcode_quota::logs_dir(root), now_ms) {
+            Ok(Some(reading)) => {
+                if best
+                    .as_ref()
+                    .is_none_or(|prev| reading.observed_at > prev.observed_at)
+                {
+                    best = Some(reading);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => saw_error = true,
+        }
+    }
+    if best.is_some() || !saw_error {
+        Ok(best)
+    } else {
+        Err(())
+    }
+}
+
+/// The card for this device's `ZCode` account. Without a recent reading, or
+/// with a reading that carries no usable balance, the card says why instead.
+pub(crate) fn card_from_result(
+    def: &'static QuotaProviderDef,
+    result: Result<&Option<ZcodePlanReading>, &()>,
+) -> ProviderQuota {
+    if let Ok(reading) = result {
+        card(def, reading.as_ref())
+    } else {
+        let mut out = card(def, None);
+        out.reason = Some("log_read_failed".to_owned());
+        out
+    }
 }
 
 /// The card for this device's `ZCode` account. Without a recent reading, or

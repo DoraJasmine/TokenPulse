@@ -4,17 +4,16 @@
 //! account holds a balance that requests draw from. The card reports the balance
 //! and no windows, so nothing samples it and no trend is drawn for it.
 
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 use super::collect::{fetch_quota_json, private_account_key};
 use super::registry::{self, QuotaProviderDef};
 use super::{
     ProviderQuota, QuotaBalance, QuotaService, default_local_device, default_local_device_label,
+    store,
 };
 
 /// Where `DeepSeek` reports the balance of the account an API key belongs to.
@@ -25,15 +24,6 @@ const REUSE_FOR: Duration = Duration::from_secs(10 * 60);
 /// Source tag on the card.
 const SOURCE: &str = "api-key";
 
-/// The account key an answer was for, when it arrived, and the card made of it.
-type Answer = (String, Instant, ProviderQuota);
-
-static ANSWER: OnceLock<Mutex<Option<Answer>>> = OnceLock::new();
-
-fn answer() -> &'static Mutex<Option<Answer>> {
-    ANSWER.get_or_init(|| Mutex::new(None))
-}
-
 fn def() -> &'static QuotaProviderDef {
     registry::provider_def("deepseek").expect("deepseek is registered")
 }
@@ -43,7 +33,7 @@ fn def() -> &'static QuotaProviderDef {
 pub(crate) async fn fetch(svc: &QuotaService, key: &str, force: bool) -> ProviderQuota {
     let account_key = private_account_key("deepseek", key.as_bytes());
     if !force {
-        let cached = answer().lock().await.clone();
+        let cached = svc.deepseek_cache.lock().await.clone();
         if let Some((cached_key, at, card)) = cached
             && cached_key == account_key
             && card.available
@@ -52,16 +42,48 @@ pub(crate) async fn fetch(svc: &QuotaService, key: &str, force: bool) -> Provide
             return card;
         }
     }
-    let card = match fetch_quota_json(svc.http.get(BALANCE_URL).bearer_auth(key)).await {
+    let fresh = match fetch_quota_json(svc.http.get(BALANCE_URL).bearer_auth(key)).await {
         Ok(body) => with_balances(&account_key, parse(&body)),
         Err(reason) => unavailable(&account_key, &reason),
     };
-    if card.available {
-        *answer().lock().await = Some((account_key, Instant::now(), card.clone()));
-    } else {
-        *answer().lock().await = None;
+    if fresh.available {
+        *svc.deepseek_cache.lock().await = Some((account_key, Instant::now(), fresh.clone()));
+        return fresh;
     }
-    card
+    let reason = fresh
+        .reason
+        .clone()
+        .unwrap_or_else(|| "fetch_failed".to_owned());
+    let mem_fallback = svc
+        .deepseek_cache
+        .lock()
+        .await
+        .as_ref()
+        .filter(|(k, _, card)| k == &account_key && card.available && card.has_reading())
+        .map(|(_, _, card)| card.clone());
+    let data_dir = svc.usage.snapshot().data_dir;
+    let fallback = if let Some(card) = mem_fallback {
+        Some(card)
+    } else {
+        let key_clone = account_key.clone();
+        tokio::task::spawn_blocking(move || {
+            store::read_cached_provider(&data_dir.join("deepseek-quota.json"), &key_clone)
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+    if let Some(mut cached) = fallback {
+        cached.reason = Some(if reason.starts_with("cached_") {
+            reason.clone()
+        } else {
+            format!("cached_{reason}")
+        });
+        cached.last_error = Some(reason);
+        cached.freshness = Some("cached".to_owned());
+        return cached;
+    }
+    fresh
 }
 
 /// The card for a device where dsh has stored no `DeepSeek` key.

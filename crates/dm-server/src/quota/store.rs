@@ -51,25 +51,24 @@ fn for_path(path: &Path) -> Arc<QuotaStore> {
     for_dir(data_dir_for_path(path))
 }
 
-pub(super) fn lane_for_provider(store: &QuotaStore, quota: &ProviderQuota) -> LaneId {
-    let existing = store
-        .query_account(&quota.provider, &quota.account_key)
-        .ok()
-        .flatten()
-        .map(|account| account.origin)
-        .filter(|origin| !origin.is_empty());
-    let lane_id = existing.unwrap_or_else(|| match quota.source.as_deref() {
+/// Derive the lane strictly from the observation source so switching sources
+/// (`wham` -> `rollout` -> `omp-history`) never pollutes another source's lane.
+pub(super) fn lane_for_provider(quota: &ProviderQuota) -> LaneId {
+    let lane_id = match quota.source.as_deref() {
         Some("agy-cli") => "agy-cli".to_owned(),
         Some("cli-hub-rpc") => "cli-hub".to_owned(),
         Some("hub-rpc" | "wsl-ide-hub-rpc") => "ide-hub".to_owned(),
         Some("wham") => "codex-wham".to_owned(),
         Some("rollout") => "codex-rollout".to_owned(),
-        Some("oauth-login") => "kimi-oauth".to_owned(),
+        Some("oauth-login" | "oauth") => "kimi-oauth".to_owned(),
+        Some("omp-history") => "omp-history".to_owned(),
+        Some("zcode-log") => "zcode-log".to_owned(),
+        Some("api-key") if quota.provider == "deepseek" => "deepseek-api-key".to_owned(),
         _ if quota.provider == "kimi" && !quota.account_key.starts_with("kimi:default") => {
             format!("kimi-named:{}", quota.account_key)
         }
         _ => format!("{}-default", quota.provider),
-    });
+    };
     LaneId {
         provider: quota.provider.clone(),
         device_id: "local".to_owned(),
@@ -170,7 +169,9 @@ pub(super) fn apply_provider_with_lane(
         .map(sample_time)
         .filter(|ms| *ms > 0)
         .unwrap_or_else(|| Utc::now().timestamp_millis());
-    if quota.reason.as_deref() == Some("not_signed_in") {
+    let is_signed_out = quota.reason.as_deref() == Some("not_signed_in")
+        || (quota.provider == "deepseek" && quota.reason.as_deref() == Some("no_credentials"));
+    if is_signed_out {
         return store.apply_probe(ProbeUpdate::SignedOut(SignedOutProbe {
             lane,
             observed_at_ms,
@@ -217,8 +218,7 @@ pub(super) fn apply_provider(
     quota: &ProviderQuota,
     samples: &[QuotaSample],
 ) -> Result<()> {
-    let store = try_for_dir(data_dir)?;
-    let lane = lane_for_provider(&store, quota);
+    let lane = lane_for_provider(quota);
     apply_provider_with_lane(data_dir, quota, samples, lane)
 }
 
@@ -238,7 +238,7 @@ pub(super) fn write_cached_provider_with_lane(path: &Path, quota: &ProviderQuota
 
 pub(super) fn archive_provider(data_dir: &Path, quota: &ProviderQuota) {
     let store = for_dir(data_dir);
-    let lane = lane_for_provider(&store, quota);
+    let lane = lane_for_provider(quota);
     let existing = store
         .query_account(&quota.provider, &quota.account_key)
         .ok()
@@ -298,11 +298,14 @@ fn provider_from_account(account: AccountRecord) -> Option<ProviderQuota> {
         AccountLifecycle::Cached => Some("cached".to_owned()),
     };
     if account.probe_health == ProbeHealth::Stale {
-        quota.reason = Some(
-            account
-                .unavailable_message
-                .unwrap_or_else(|| "stale".to_owned()),
-        );
+        let raw = account.unavailable_message.filter(|m| !m.trim().is_empty());
+        quota.last_error = raw.as_deref().filter(|m| *m != "stale").map(str::to_owned);
+        quota.freshness = Some("cached".to_owned());
+        quota.reason = Some(match raw.as_deref() {
+            None | Some("stale") => "stale".to_owned(),
+            Some(code) if code.starts_with("cached_") => code.to_owned(),
+            Some(code) => format!("cached_{code}"),
+        });
     }
     Some(quota)
 }

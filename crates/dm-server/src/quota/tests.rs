@@ -716,3 +716,49 @@ fn hiding_a_tool_changes_the_read_endpoints_only() -> Result<()> {
     assert_eq!(kimi.accounts, 1);
     Ok(())
 }
+
+#[test]
+fn lane_is_derived_from_source_and_stale_maps_to_cached_plus_last_error() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let mut wham = unavailable_kimi(
+        "openai:1111222233334444".into(),
+        "Codex".into(),
+        "wham",
+        "unused",
+    );
+    wham.provider = "openai".into();
+    wham.tool = "codex".into();
+    wham.available = true;
+    wham.reason = None;
+    wham.fetched_at = Some(Utc::now().to_rfc3339());
+    wham.windows.push(QuotaWindow {
+        kind: "session".into(),
+        label: "5-hour".into(),
+        used_percent: 15.0,
+        resets_at: None,
+        amounts: None,
+    });
+    assert_eq!(store::lane_for_provider(&wham).lane_id, "codex-wham");
+    store::apply_provider(data.path(), &wham, &[])?;
+
+    // A reading from omp-history must use its own lane even when the account already exists.
+    let mut omp = wham.clone();
+    omp.source = Some("omp-history".into());
+    assert_eq!(store::lane_for_provider(&omp).lane_id, "omp-history");
+
+    // A failed refresh turns probe health stale and surfaces cached_timeout + orthogonal last_error.
+    let mut failed = wham.clone();
+    failed.available = false;
+    failed.reason = Some("timeout".into());
+    failed.windows.clear();
+    store::apply_provider(data.path(), &failed, &[])?;
+
+    let restored = store::providers(data.path());
+    let [card] = restored.as_slice() else {
+        panic!("expected one stored account");
+    };
+    assert_eq!(card.reason.as_deref(), Some("cached_timeout"));
+    assert_eq!(card.last_error.as_deref(), Some("timeout"));
+    assert_eq!(card.freshness.as_deref(), Some("cached"));
+    Ok(())
+}

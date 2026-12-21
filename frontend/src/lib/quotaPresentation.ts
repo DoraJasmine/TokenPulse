@@ -61,6 +61,7 @@ const unavailableStatuses = {
   rollout_empty: ["无额度记录", "muted", "现有 Codex 会话中没有额度信息。"],
   rollout_read_failed: ["读取失败", "warning", "无法读取 Codex 会话记录。"],
   no_recent_record: ["无近期记录", "muted", "最近一天没有这个工具的额度记录，打开对应工具后会自动更新。"],
+  log_read_failed: ["读取失败", "warning", "无法读取该工具的本地额度日志，请检查文件权限。"],
   no_active_plan: ["无生效套餐", "muted", "ZCode 当前没有生效中的套餐。"],
   plan_unrecognised: ["套餐无法识别", "warning", "ZCode 返回了套餐，但本版本无法识别它的额度周期。"],
   http_401: ["登录失效", "warning", "登录验证失败，请重新登录。"],

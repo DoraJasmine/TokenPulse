@@ -86,6 +86,12 @@ export interface ProviderQuota {
 /** A usable card exists, cards exist but none is usable, or there is no card. */
 export type QuotaToolStatus = "available" | "unavailable" | "absent";
 
+export interface QuotaToolCapabilities {
+  mode: "active_window" | "active_balance" | "passive_window";
+  configurable: boolean;
+  supportsAttribution: boolean;
+}
+
 /** One registered provider as the display switches list it, hidden ones included. */
 export interface QuotaToolState {
   provider: string;
@@ -95,6 +101,7 @@ export interface QuotaToolState {
   status: QuotaToolStatus;
   /** Cards before hiding. */
   accounts: number;
+  capabilities?: QuotaToolCapabilities;
 }
 
 /**
@@ -393,6 +400,7 @@ const MESSAGES: Record<string, string> = {
   rollout_read_failed: "无法读取 Codex 本地会话文件。",
   no_active_plan: "ZCode 当前没有生效中的套餐。",
   no_recent_record: "最近一天没有 ZCode 的额度记录，打开 ZCode 后会自动更新。",
+  log_read_failed: "无法读取该工具的本地额度日志，请检查文件权限。",
   plan_unrecognised: "ZCode 返回了套餐，但本版本无法识别它的额度周期。",
   stale: "暂未获取到最新数据，以下为上次缓存。",
   stale_quota: "官方额度已过期，请刷新后重试。",

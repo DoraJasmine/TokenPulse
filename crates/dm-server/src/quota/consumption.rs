@@ -236,7 +236,9 @@ fn note_provider(
     if quota.available && !quota.windows.is_empty() {
         push_device_label(devices_by_bucket, &bucket, device_label(device));
     }
-    let attribution = !matches!(bucket, SampleBucket::Named { .. });
+    let attribution = !matches!(bucket, SampleBucket::Named { .. })
+        && super::registry::provider_def(&quota.provider)
+            .is_some_and(|def| def.supports_attribution);
     for window in &quota.windows {
         identities
             .entry((bucket.clone(), window.kind.clone()))
@@ -355,11 +357,14 @@ pub(super) fn build_consumption_items<'a>(
             .entry((resolved.bucket.clone(), sample.window.clone()))
             .or_insert_with(|| {
                 let (tool, label) = provider_tool_and_label(&sample.provider, &sample.account_key);
+                let supports = super::registry::provider_def(&sample.provider)
+                    .is_some_and(|def| def.supports_attribution);
                 ConsumptionIdentity {
                     provider: sample.provider.clone(),
                     tool: tool.to_owned(),
                     label,
-                    attribution_supported: !matches!(resolved.bucket, SampleBucket::Named { .. }),
+                    attribution_supported: supports
+                        && !matches!(resolved.bucket, SampleBucket::Named { .. }),
                 }
             });
     }
@@ -383,6 +388,25 @@ pub(super) fn build_consumption_items<'a>(
     }
 
     let records = records.into_iter();
+    // Prevent double-counting usage when multiple distinct accounts share the same
+    // (provider, device) without account-level usage attribution evidence.
+    let mut accounts_per_provider_device: BTreeMap<(String, String), BTreeSet<SampleBucket>> =
+        BTreeMap::new();
+    for (bucket, _window) in identities.keys() {
+        if suppressed_buckets.contains(bucket) {
+            continue;
+        }
+        let provider = bucket.provider().as_str().to_owned();
+        let devices = devices_by_bucket
+            .get(bucket)
+            .map_or(&[][..], Vec::as_slice);
+        for dev in devices {
+            accounts_per_provider_device
+                .entry((provider.clone(), dev.clone()))
+                .or_default()
+                .insert(bucket.clone());
+        }
+    }
     let mut per_bucket: BTreeMap<SampleBucket, Vec<QuotaConsumptionItem>> = BTreeMap::new();
     for ((bucket, window), identity) in identities {
         if suppressed_buckets.contains(&bucket)
@@ -401,6 +425,11 @@ pub(super) fn build_consumption_items<'a>(
         let devices = devices_by_bucket
             .get(&bucket)
             .map_or(&[][..], Vec::as_slice);
+        let ambiguous_multi_account = devices.iter().any(|dev| {
+            accounts_per_provider_device
+                .get(&(identity.provider.clone(), dev.clone()))
+                .is_some_and(|set| set.len() > 1)
+        });
         let mut item = compute_quota_consumption(
             &QuotaConsumptionQuery {
                 provider: &identity.provider,
@@ -411,7 +440,7 @@ pub(super) fn build_consumption_items<'a>(
                 window: &window,
                 from_ms,
                 to_ms,
-                attribution_supported: identity.attribution_supported,
+                attribution_supported: identity.attribution_supported && !ambiguous_multi_account,
             },
             index,
             records
@@ -1251,5 +1280,54 @@ mod tests {
         assert_eq!(items[0].account_key, canonical);
         assert_eq!(items[0].plan_type.as_deref(), Some("Allegretto"));
         assert_eq!(items[0].delta_percent, Some(56.0));
+    }
+
+    #[test]
+    fn unattributable_and_multi_account_same_device_buckets_report_no_attribution() {
+        let mut zhipu = card("zhipu:default", "ZCode", "local");
+        zhipu.provider = "zhipu".into();
+        zhipu.tool = "zcode".into();
+        zhipu.source = Some("zcode-log".into());
+
+        let mut google = card("google:1111222233334444", "Google AI", "local");
+        google.provider = "google".into();
+        google.tool = "google".into();
+        google.source = Some("omp-history".into());
+
+        let ag_one = card("antigravity:aaaa1111aaaa1111", "Antigravity", "local");
+        let ag_two = card("antigravity:bbbb2222bbbb2222", "Antigravity", "local");
+
+        let usage = [super::UsageEntry {
+            device: Some("local".into()),
+            time: sample_time("2026-12-14T01:30:00Z"),
+            tool: Tool::Antigravity,
+            model_resolved: "gemini-3-pro".into(),
+            input_other: 1_000.0,
+            input_cache_read: 0.0,
+            input_cache_creation: 0.0,
+            output: 200.0,
+            cost_cny: 1.5,
+        }];
+        let items = build_consumption_items(
+            &[zhipu, google, ag_one, ag_two],
+            &[],
+            &[],
+            &ResolvedSampleIndex::new(Vec::new()),
+            &usage,
+            sample_time("2026-12-14T00:00:00Z"),
+            sample_time("2026-12-14T23:59:59Z"),
+            None,
+            None,
+        );
+        assert_eq!(items.len(), 4);
+        for item in &items {
+            assert_eq!(
+                item.attribution_status, "no_attribution",
+                "{} {} should not be attributed",
+                item.provider, item.account_key
+            );
+            assert_eq!(item.usage_tokens, None);
+            assert_eq!(item.usage_cost_cny, None);
+        }
     }
 }

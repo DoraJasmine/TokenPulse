@@ -5,6 +5,17 @@
 
 use dm_core::Tool;
 
+/// High-level collection/reading shape for a registered provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProviderMode {
+    /// Active probe reporting time/usage windows (trends supported).
+    ActiveWindow,
+    /// Active probe reporting monetary balances (no window trends).
+    ActiveBalance,
+    /// Passive/external log observer reporting time/usage windows.
+    PassiveWindow,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct QuotaProviderDef {
     /// Stable API and storage identifier.
@@ -13,6 +24,22 @@ pub(crate) struct QuotaProviderDef {
     pub tool: Option<Tool>,
     /// Default card label.
     pub label: &'static str,
+    /// Collection and reading mode.
+    pub mode: ProviderMode,
+    /// Whether interval usage attribution is defined for this provider.
+    pub supports_attribution: bool,
+    /// Whether this build exposes a dedicated configuration section for it.
+    pub configurable: bool,
+}
+
+impl QuotaProviderDef {
+    pub(crate) const fn mode_str(self) -> &'static str {
+        match self.mode {
+            ProviderMode::ActiveWindow => "active_window",
+            ProviderMode::ActiveBalance => "active_balance",
+            ProviderMode::PassiveWindow => "passive_window",
+        }
+    }
 }
 
 const PROVIDERS: &[QuotaProviderDef] = &[
@@ -20,27 +47,42 @@ const PROVIDERS: &[QuotaProviderDef] = &[
         id: "openai",
         tool: Some(Tool::Codex),
         label: "Codex (OpenAI)",
+        mode: ProviderMode::ActiveWindow,
+        supports_attribution: true,
+        configurable: true,
     },
     QuotaProviderDef {
         id: "kimi",
         tool: Some(Tool::KimiCode),
         label: "Kimi Code",
+        mode: ProviderMode::ActiveWindow,
+        supports_attribution: true,
+        configurable: true,
     },
     QuotaProviderDef {
         id: "antigravity",
         tool: Some(Tool::Antigravity),
         label: "Antigravity",
+        mode: ProviderMode::ActiveWindow,
+        supports_attribution: true,
+        configurable: true,
     },
     QuotaProviderDef {
         id: "zhipu",
         tool: Some(Tool::Zcode),
         label: "ZCode",
+        mode: ProviderMode::PassiveWindow,
+        supports_attribution: false,
+        configurable: false,
     },
     // Its quota is a balance rather than a window.
     QuotaProviderDef {
         id: "deepseek",
         tool: Some(Tool::Dsh),
         label: "DeepSeek",
+        mode: ProviderMode::ActiveBalance,
+        supports_attribution: false,
+        configurable: false,
     },
     // No CLI of its own spends this plan on this machine; the cards come from
     // the readings Oh My Pi records.
@@ -48,6 +90,9 @@ const PROVIDERS: &[QuotaProviderDef] = &[
         id: "google",
         tool: None,
         label: "Google AI",
+        mode: ProviderMode::PassiveWindow,
+        supports_attribution: false,
+        configurable: false,
     },
 ];
 

@@ -216,8 +216,10 @@ fn recorded(ctx: &Arc<CollectContext>) -> Recorded {
     Recorded {
         readings: omp_history::readings(&rows, now_ms),
         stored: store::providers(&ctx.data_dir),
-        zcode: registry::provider_for_tool(Tool::Zcode.id())
-            .map(|def| zcode_plan::card(def, zcode_plan::read(&ctx.zcode_roots, now_ms).as_ref())),
+        zcode: registry::provider_for_tool(Tool::Zcode.id()).map(|def| {
+            let result = zcode_plan::read(&ctx.zcode_roots, now_ms);
+            zcode_plan::card_from_result(def, result.as_ref())
+        }),
     }
 }
 

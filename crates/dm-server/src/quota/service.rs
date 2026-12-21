@@ -29,6 +29,7 @@ impl QuotaService {
             remote_samples_cache: Mutex::new(BTreeMap::new()),
             kimi_me_cache: Mutex::new(BTreeMap::new()),
             reset_credits_cache: Mutex::new(BTreeMap::new()),
+            deepseek_cache: AsyncMutex::new(None),
             omp_accounts: Mutex::new(Vec::new()),
             store,
             sample_index: crate::usage_cache::LoadCache::new(),

@@ -226,7 +226,9 @@ pub(crate) fn resolve(
                     .is_some_and(|at| sample_time(at) >= reading.recorded_at)
         };
         let outcome = match cards.iter_mut().find(|card| same_account(card)) {
-            Some(card) if at_least_as_new(card) => OmpReadingStatus::Merged,
+            Some(card) if card.source.as_deref() != Some(SOURCE) && at_least_as_new(card) => {
+                OmpReadingStatus::Merged
+            }
             _ if quota.windows.is_empty() => OmpReadingStatus::Expired,
             // A stored omp snapshot is an earlier delivery of this same reading.
             _ if stored.iter().any(|card| {
