@@ -35,22 +35,6 @@ pub(super) fn for_dir(data_dir: &Path) -> Arc<QuotaStore> {
     try_for_dir(data_dir).expect("failed to initialize the standalone quota database")
 }
 
-fn data_dir_for_path(path: &Path) -> &Path {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    if parent
-        .file_name()
-        .is_some_and(|name| name == "quota-estimator")
-    {
-        parent.parent().unwrap_or(parent)
-    } else {
-        parent
-    }
-}
-
-fn for_path(path: &Path) -> Arc<QuotaStore> {
-    for_dir(data_dir_for_path(path))
-}
-
 /// Derive the lane strictly from the observation source so switching sources
 /// (`wham` -> `rollout` -> `omp-history`) never pollutes another source's lane.
 pub(super) fn lane_for_provider(quota: &ProviderQuota) -> LaneId {
@@ -222,12 +206,11 @@ pub(super) fn apply_provider(
     apply_provider_with_lane(data_dir, quota, samples, lane)
 }
 
-pub(super) fn write_cached_provider(path: &Path, quota: &ProviderQuota) {
-    let _ = apply_provider(data_dir_for_path(path), quota, &[]);
+pub(super) fn write_cached_provider(data_dir: &Path, quota: &ProviderQuota) {
+    let _ = apply_provider(data_dir, quota, &[]);
 }
 
-pub(super) fn write_cached_provider_with_lane(path: &Path, quota: &ProviderQuota, lane: &str) {
-    let data_dir = data_dir_for_path(path);
+pub(super) fn write_cached_provider_with_lane(data_dir: &Path, quota: &ProviderQuota, lane: &str) {
     let lane = LaneId {
         provider: quota.provider.clone(),
         device_id: "local".to_owned(),
@@ -259,8 +242,8 @@ pub(super) fn archive_provider(data_dir: &Path, quota: &ProviderQuota) {
     let _ = store.upsert_account_snapshot(&account, None);
 }
 
-pub(super) fn read_cached_provider(path: &Path, account_key: &str) -> Option<ProviderQuota> {
-    let store = for_path(path);
+pub(super) fn read_cached_provider(data_dir: &Path, account_key: &str) -> Option<ProviderQuota> {
+    let store = for_dir(data_dir);
     let provider = account_key.split(':').next()?;
     let mut account = store.query_account(provider, account_key).ok().flatten();
     if account.is_none() && account_key == "openai:default" {

@@ -4,7 +4,7 @@ use super::{
     QuotaService, QuotaWindow, RESET_CREDITS_TTL, Read, ResetCreditDetailState, ResetCreditExpiry,
     ResetCredits, Result, Seek, SeekFrom, Sha256, URL_SAFE_NO_PAD, Utc, Value,
     archive_verified_provider, default_local_device, default_local_device_label, fs, kimi_auth,
-    named_kimi_cache_path, read_cached_provider, registry, write_cached_provider,
+    read_cached_provider, registry, write_cached_provider,
 };
 
 impl QuotaService {
@@ -51,8 +51,7 @@ impl QuotaService {
             Err(_) => oauth_reason,
         };
 
-        if let Some(cached) = read_cached_provider(&data_dir.join("codex-quota.json"), &account_key)
-        {
+        if let Some(cached) = read_cached_provider(data_dir, &account_key) {
             return cached;
         }
 
@@ -124,7 +123,7 @@ impl QuotaService {
             )
             .await;
         }
-        write_cached_provider(&data_dir.join("codex-quota.json"), &quota);
+        write_cached_provider(data_dir, &quota);
         archive_verified_provider(data_dir, &quota);
         Ok(quota)
     }
@@ -227,7 +226,6 @@ impl QuotaService {
         roots: &[PathBuf],
         api_key: &str,
     ) -> ProviderQuota {
-        let cache = data_dir.join("kimi-quota.json");
         let label = "Kimi Code".to_owned();
         let mut pending_aliases: Vec<String> = Vec::new();
         let quota = if api_key.is_empty() {
@@ -323,7 +321,7 @@ impl QuotaService {
             quota
         };
         if quota.available {
-            write_cached_provider(&cache, &quota);
+            write_cached_provider(data_dir, &quota);
             archive_verified_provider(data_dir, &quota);
             // Persist fallback -> canonical aliases AFTER `quota_accounts` row exists (FK constraint).
             for alias_key in pending_aliases {
@@ -333,7 +331,7 @@ impl QuotaService {
             }
             quota
         } else {
-            read_cached_provider(&cache, &quota.account_key).unwrap_or(quota)
+            read_cached_provider(data_dir, &quota.account_key).unwrap_or(quota)
         }
     }
 
@@ -344,7 +342,6 @@ impl QuotaService {
         account_key: String,
         label: String,
     ) -> ProviderQuota {
-        let cache = named_kimi_cache_path(data_dir, &account_key);
         let (mut quota, me) = tokio::join!(
             self.fetch_kimi_account_at(
                 KIMI_USAGES_URL,
@@ -359,11 +356,11 @@ impl QuotaService {
             quota.plan_type = me.user_level_name;
         }
         if quota.available {
-            write_cached_provider(&cache, &quota);
+            write_cached_provider(data_dir, &quota);
             archive_verified_provider(data_dir, &quota);
             quota
         } else {
-            read_cached_provider(&cache, &account_key).unwrap_or(quota)
+            read_cached_provider(data_dir, &account_key).unwrap_or(quota)
         }
     }
 

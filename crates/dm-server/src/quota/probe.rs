@@ -47,11 +47,6 @@ pub(crate) struct ValidProbe {
     pub(crate) metadata: MetadataPatch,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct SignedOutEvidence {
-    pub(crate) origin: Origin,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UnavailableReason {
     Timeout,
@@ -71,11 +66,6 @@ pub(crate) struct ProbeFailure {
 #[derive(Clone, Debug)]
 pub(crate) enum ProbeOutcome {
     Valid(ValidProbe),
-    #[expect(
-        dead_code,
-        reason = "Authoritative signed-out transitions are consumed by the Phase 2 lane reducer"
-    )]
-    SignedOut(SignedOutEvidence),
     Unavailable(ProbeFailure),
 }
 

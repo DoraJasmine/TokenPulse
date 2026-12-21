@@ -56,13 +56,13 @@ use collect::{parse_epoch_iso, pick_f64, quota_path_matches};
 use identity::{AccountIdentity, ingest_account};
 use project::{
     archive_verified_provider, estimator_dir, load_remote_peers_cache, persist_remote_peers_cache,
-    read_cached_provider, spawn_background_peer_quota_refresh, write_cache, write_cached_provider,
-    write_cached_provider_with_lane,
+    spawn_background_peer_quota_refresh, write_cache,
 };
 use samples::{
-    load_disk_cached_providers, load_samples, named_kimi_cache_path, record_auto_samples,
-    sample_identity, sanitize_sample_error,
+    load_disk_cached_providers, load_samples, record_auto_samples, sample_identity,
+    sanitize_sample_error,
 };
+use store::{read_cached_provider, write_cached_provider, write_cached_provider_with_lane};
 
 pub(crate) use consumption::query_local_samples;
 pub use consumption::{SamplesQuery, quota_consumption_get, quota_samples_get};

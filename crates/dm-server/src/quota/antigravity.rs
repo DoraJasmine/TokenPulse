@@ -736,7 +736,7 @@ async fn probe_agy_cli(
         .map_err(|_| CliError::Unavailable)?;
         super::store::set_setting(data_dir, "agy-cli-snapshot", &snapshot)
             .map_err(|_| CliError::Unavailable)?;
-        super::write_cached_provider(&data_dir.join(AGY_CLI_CACHE_FILE), &quota);
+        super::write_cached_provider(data_dir, &quota);
         super::archive_verified_provider(data_dir, &quota);
     }
     Ok(quota)
@@ -833,12 +833,12 @@ fn cache_probes(
             && let Some(old) = cached.first()
             && old.account_key != quota.account_key
             && matches!(old.source.as_deref(), Some("hub-rpc" | "wsl-ide-hub-rpc"))
-            && let Some(hash) = identity::account_hash(&old.account_key)
+            && identity::account_hash(&old.account_key).is_some()
         {
-            write_cached_provider(&data.join(format!("antigravity-quota-{hash}.json")), old);
+            write_cached_provider(data, old);
             super::archive_verified_provider(data, old);
         }
-        super::write_cached_provider_with_lane(&data.join(cache_file), &quota, &lane_id);
+        super::write_cached_provider_with_lane(data, &quota, &lane_id);
         super::archive_verified_provider(data, &quota);
         out.push(quota);
     }
@@ -857,10 +857,6 @@ fn append_stale_missing_accounts(providers: &mut Vec<ProviderQuota>, cached: Vec
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Coordinates Hub probing, stale account recovery, and agy CLI fallback"
-)]
 async fn fetch_from_hubs(
     data_dir: &Path,
     hubs: &[HubCandidate],
@@ -912,11 +908,6 @@ async fn fetch_from_hubs(
                             } else {
                                 probe_errors = true;
                             }
-                        }
-                        ProbeOutcome::SignedOut(evidence) => {
-                            probe_errors = true;
-                            identity_unavailable |=
-                                evidence.origin.lane.provider == Provider::ANTIGRAVITY;
                         }
                         ProbeOutcome::Unavailable(failure) => {
                             debug_assert_eq!(failure.origin.lane.provider, Provider::ANTIGRAVITY);
@@ -1206,7 +1197,7 @@ mod tests {
 
         let key = "antigravity:1111222233334444";
         let (primary, _) = build_provider_from_probe(trial_probe(key), 0, 0);
-        write_cached_provider(&dir.join("antigravity-quota.json"), &primary);
+        write_cached_provider(dir, &primary);
         cache_probes(dir, vec![trial_probe("antigravity:5555666677778888")], &[]);
         let cards = fetch_from_hubs(
             dir,

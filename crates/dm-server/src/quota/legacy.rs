@@ -196,8 +196,10 @@ fn read_legacy(data_dir: &Path) -> LegacyImport {
         );
     }
     for key in app.kimi_quota_accounts.keys() {
+        use sha2::Digest;
         let account_key = format!("kimi:{key}");
-        let path = super::named_kimi_cache_path(data_dir, &account_key);
+        let hash = hex::encode(sha2::Sha256::digest(account_key.as_bytes()));
+        let path = super::estimator_dir(data_dir).join(format!("kimi-account-{hash:.16}.json"));
         if let Some(quota) = read_snapshot(&path) {
             add_account(
                 &mut accounts,

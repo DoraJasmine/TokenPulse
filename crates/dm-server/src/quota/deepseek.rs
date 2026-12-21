@@ -86,12 +86,10 @@ async fn cached_fallback(
         Some(card)
     } else {
         let key_clone = account_key.to_owned();
-        tokio::task::spawn_blocking(move || {
-            store::read_cached_provider(&data_dir.join("deepseek-quota.json"), &key_clone)
-        })
-        .await
-        .ok()
-        .flatten()
+        tokio::task::spawn_blocking(move || store::read_cached_provider(&data_dir, &key_clone))
+            .await
+            .ok()
+            .flatten()
     };
     fallback.map(|mut cached| {
         cached.reason = Some(if reason.starts_with("cached_") {

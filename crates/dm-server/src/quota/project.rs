@@ -14,18 +14,6 @@ pub(super) fn estimator_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("quota-estimator")
 }
 
-pub(super) fn read_cached_provider(path: &Path, account_key: &str) -> Option<ProviderQuota> {
-    store::read_cached_provider(path, account_key)
-}
-
-pub(super) fn write_cached_provider(path: &Path, quota: &ProviderQuota) {
-    store::write_cached_provider(path, quota);
-}
-
-pub(super) fn write_cached_provider_with_lane(path: &Path, quota: &ProviderQuota, lane: &str) {
-    store::write_cached_provider_with_lane(path, quota, lane);
-}
-
 /// Whether `(provider, account_key)` names an account that keeps a historical card:
 /// a verified subject, a credential fingerprint or a named account of a registered
 /// provider. Device-local defaults are anonymous and are never archived.

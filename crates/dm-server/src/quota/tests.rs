@@ -65,9 +65,8 @@ fn disk_cached_named_kimi_and_sample_write_errors_surface_cleanly() -> Result<()
         resets_at: None,
         amounts: None,
     });
-    let cache_path = named_kimi_cache_path(data.path(), "kimi:work");
-    write_cached_provider(&cache_path, &quota);
-    let loaded = read_cached_provider(&cache_path, "kimi:work").expect("cached named kimi");
+    write_cached_provider(data.path(), &quota);
+    let loaded = read_cached_provider(data.path(), "kimi:work").expect("cached named kimi");
     assert_eq!(loaded.reason.as_deref(), Some("stale"));
     assert_eq!(loaded.windows[0].used_percent, 33.0);
 
@@ -193,7 +192,7 @@ async fn cached_providers_replace_default_placeholder_and_fill_live_plan() -> Re
     let mut disk = antigravity_card(key, "Antigravity", "local");
     disk.source = Some("cli-hub-rpc".into());
     disk.plan_type = Some("Google AI Pro · Trial".into());
-    write_cached_provider(&data.path().join("antigravity-quota.json"), &disk);
+    write_cached_provider(data.path(), &disk);
     let mut placeholder = antigravity_card("antigravity:default", "Antigravity", "local");
     placeholder.available = false;
     placeholder.windows.clear();
@@ -302,11 +301,10 @@ async fn codex_quota_never_borrows_another_roots_identity_or_cached_balance() ->
     let quota = svc.fetch_codex(dir, &roots, false).await;
     assert_eq!(quota.account_key, "openai:default");
 
-    let path = dir.join("codex-quota.json");
     let cached =
         parse_codex_wham_at(&usage_body(2), "openai:1111222233334444", Utc::now()).unwrap();
-    write_cached_provider(&path, &cached);
-    let fallback = read_cached_provider(&path, &quota.account_key).unwrap();
+    write_cached_provider(dir, &cached);
+    let fallback = read_cached_provider(dir, &quota.account_key).unwrap();
     assert!(fallback.reset_credits.is_none());
     assert!(fallback.credits_balance.is_none());
     Ok(())
@@ -400,7 +398,6 @@ async fn mock_wham(
         .map_err(anyhow::Error::msg)?;
     server.abort();
     assert_eq!(probes.load(Ordering::SeqCst), expected_probes);
-    let path = dir.join("codex-quota.json");
     let disk = store::for_dir(&dir)
         .query_account("openai", account_key)?
         .and_then(|account| account.snapshot_json)
@@ -408,7 +405,7 @@ async fn mock_wham(
     for secret in ["mock-id", "mock-account", "mock-token", "@example.com"] {
         assert!(!disk.contains(secret));
     }
-    let cached = read_cached_provider(&path, account_key).unwrap();
+    let cached = read_cached_provider(&dir, account_key).unwrap();
     assert_eq!(quota.reset_credits, cached.reset_credits);
     let credits = quota.reset_credits.unwrap();
     assert_eq!(credits.available_count, count);
@@ -634,8 +631,8 @@ fn historical_provider_archive_retains_switched_accounts_and_removes_safely() {
     ultra.fetched_at = Some("2026-12-16T08:00:00Z".into());
 
     // Legacy displaced cache file (existing disk format) + unified archive.
-    write_cached_provider(&dir.join("antigravity-quota-1111222233334444.json"), &pro);
-    write_cached_provider(&dir.join("antigravity-quota-aaaa222233334444.json"), &ultra);
+    write_cached_provider(dir, &pro);
+    write_cached_provider(dir, &ultra);
     archive_verified_provider(dir, &pro);
     archive_verified_provider(dir, &ultra);
 

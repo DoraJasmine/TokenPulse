@@ -1255,7 +1255,7 @@ mod tests {
         card_kimi.tool = "kimi-code".into();
         card_kimi.plan_type = Some("Allegretto".into());
         card_kimi.windows[0].kind = "weekly".into();
-        store::write_cached_provider(&dir.path().join("kimi-quota.json"), &card_kimi);
+        store::write_cached_provider(dir.path(), &card_kimi);
 
         store::upsert_alias(dir.path(), "kimi", old, canonical);
 

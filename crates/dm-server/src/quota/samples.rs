@@ -1,6 +1,6 @@
 use super::{
-    AccountIdentity, Digest, Path, PathBuf, ProviderQuota, QuotaSample, RETENTION_MS, Result,
-    Sha256, Utc, antigravity, estimator_dir, identity, ingest_account, sample_time, store,
+    AccountIdentity, Digest, Path, ProviderQuota, QuotaSample, RETENTION_MS, Result, Sha256, Utc,
+    antigravity, identity, ingest_account, sample_time, store,
 };
 
 pub(super) fn load_samples(data_dir: &Path) -> Vec<QuotaSample> {
@@ -11,11 +11,6 @@ pub(super) fn load_samples(data_dir: &Path) -> Vec<QuotaSample> {
 #[cfg(test)]
 pub(crate) fn append_sample(data_dir: &Path, sample: &QuotaSample) -> Result<()> {
     store::append_sample(data_dir, sample).map(|_| ())
-}
-
-pub(super) fn named_kimi_cache_path(data_dir: &Path, account_key: &str) -> PathBuf {
-    let hash = hex::encode(Sha256::digest(account_key.as_bytes()));
-    estimator_dir(data_dir).join(format!("kimi-account-{hash:.16}.json"))
 }
 
 pub(super) fn load_disk_cached_providers(data_dir: &Path) -> Vec<ProviderQuota> {
