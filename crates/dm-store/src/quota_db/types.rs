@@ -166,6 +166,61 @@ pub struct AliasRecord {
     pub canonical_key: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObservationStatus {
+    Ok,
+    SignedOut,
+    Unavailable,
+}
+
+impl ObservationStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::SignedOut => "signed_out",
+            Self::Unavailable => "unavailable",
+        }
+    }
+
+    fn from_text(value: &str) -> Option<Self> {
+        match value {
+            "ok" => Some(Self::Ok),
+            "signed_out" => Some(Self::SignedOut),
+            "unavailable" => Some(Self::Unavailable),
+            _ => None,
+        }
+    }
+}
+
+impl ToSql for ObservationStatus {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::from(self.as_str()))
+    }
+}
+
+impl FromSql for ObservationStatus {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        Self::from_text(value.as_str()?).ok_or(FromSqlError::InvalidType)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObservationRecord {
+    pub provider: String,
+    pub device_id: String,
+    pub source_id: String,
+    pub source_instance_id: String,
+    pub current_account_key: Option<String>,
+    pub last_success_json: Option<String>,
+    pub last_success_at_ms: Option<i64>,
+    pub last_attempt_status: ObservationStatus,
+    pub last_attempt_error: Option<String>,
+    pub last_attempt_at_ms: i64,
+    pub content_hash: Option<String>,
+    pub suppressed: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuarantineRecord {
     pub sample: SampleRecord,

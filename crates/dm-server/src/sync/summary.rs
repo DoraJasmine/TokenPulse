@@ -2143,9 +2143,9 @@ fn safe_account(provider: &str, key: &str) -> Option<String> {
             let ns = namespace.as_str();
             (ns == "default"
                 || (provider == "antigravity"
-                    && ns
-                        .strip_prefix("cli:")
-                        .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))))
+                    && ns.strip_prefix("cli:").is_some_and(|hex| {
+                        hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                    })))
             .then(|| identity.to_wire())
         }
     }

@@ -13,6 +13,7 @@ mod legacy;
 mod omp_history;
 mod probe;
 mod project;
+mod projector;
 pub(crate) mod registry;
 mod samples;
 mod service;
@@ -209,11 +210,7 @@ impl ProviderQuota {
     /// Whether this card carries any readable quota data (windows or balances).
     #[must_use]
     pub fn has_reading(&self) -> bool {
-        !self.windows.is_empty()
-            || self
-                .balances
-                .as_ref()
-                .is_some_and(|list| !list.is_empty())
+        !self.windows.is_empty() || self.balances.as_ref().is_some_and(|list| !list.is_empty())
     }
 }
 

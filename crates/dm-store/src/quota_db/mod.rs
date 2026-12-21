@@ -12,12 +12,13 @@ mod types;
 
 pub use types::{
     AccountLifecycle, AccountRecord, AliasRecord, FreshProbe, LaneId, LaneRecord, LegacyImport,
-    ProbeHealth, ProbeSample, ProbeUpdate, QuarantineRecord, SampleRecord, SignedOutProbe,
-    TransitionKind, TransitionRecord, UnavailableProbe, UnavailableReason, ValidProbe,
+    ObservationRecord, ObservationStatus, ProbeHealth, ProbeSample, ProbeUpdate, QuarantineRecord,
+    SampleRecord, SignedOutProbe, TransitionKind, TransitionRecord, UnavailableProbe,
+    UnavailableReason, ValidProbe,
 };
 
 const DATABASE_FILENAME: &str = "quota.sqlite3";
-const CURRENT_SCHEMA_VERSION: u32 = 1;
+const CURRENT_SCHEMA_VERSION: u32 = 2;
 const LEGACY_IMPORT_MARKER: &str = "legacy_import_v1";
 const DATA_REVISION_KEY: &str = "data_revision";
 
@@ -124,6 +125,26 @@ CREATE TABLE IF NOT EXISTS quota_settings (
     value_json TEXT NOT NULL
 );";
 
+const SCHEMA_V2: &str = "
+CREATE TABLE IF NOT EXISTS quota_observations (
+    provider TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    source_instance_id TEXT NOT NULL,
+    current_account_key TEXT,
+    last_success_json TEXT,
+    last_success_at_ms INTEGER,
+    last_attempt_status TEXT NOT NULL CHECK (last_attempt_status IN ('ok', 'signed_out', 'unavailable')),
+    last_attempt_error TEXT,
+    last_attempt_at_ms INTEGER NOT NULL,
+    content_hash TEXT,
+    suppressed INTEGER NOT NULL DEFAULT 0 CHECK (suppressed IN (0, 1)),
+    PRIMARY KEY (provider, device_id, source_id, source_instance_id)
+);
+CREATE INDEX IF NOT EXISTS idx_quota_observations_account
+    ON quota_observations(provider, current_account_key)
+    WHERE current_account_key IS NOT NULL;";
+
 const INSERT_SAMPLE: &str = "INSERT OR IGNORE INTO quota_samples (
     provider, canonical_key, device_id, window_key, used_percent, resets_at, plan_type,
     capture_source, sampled_at_ms, source, identity_kind
@@ -172,7 +193,11 @@ impl QuotaStore {
         );
         if stored_version == 0 {
             transaction.execute_batch(SCHEMA)?;
-            transaction.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+            transaction.pragma_update(None, "user_version", 1_u32)?;
+        }
+        if stored_version < 2 {
+            migrate_v1_to_v2(&transaction)?;
+            transaction.pragma_update(None, "user_version", 2_u32)?;
         }
         transaction.commit()?;
         Ok(Self {
@@ -305,8 +330,107 @@ impl QuotaStore {
             "DELETE FROM quota_accounts WHERE provider = ?1 AND canonical_key = ?2",
             params![provider, canonical_key],
         )?;
+        transaction.execute(
+            "UPDATE quota_observations SET suppressed = 1
+             WHERE provider = ?1 AND current_account_key = ?2",
+            params![provider, canonical_key],
+        )?;
         transaction.commit()?;
         Ok(true)
+    }
+
+    /// Persist a source lane observation, skipping the write when account pointer,
+    /// status, error, and content hash are unchanged. Returns `true` if written.
+    ///
+    /// # Errors
+    ///
+    /// Returns SQLite errors.
+    pub fn upsert_observation(&self, record: &ObservationRecord) -> Result<bool> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if observation_unchanged(&transaction, record)? {
+            return Ok(false);
+        }
+        let keep_previous_success = record.last_attempt_status != ObservationStatus::Ok
+            && record.last_success_json.is_none();
+        if keep_previous_success {
+            transaction.execute(
+                "INSERT INTO quota_observations (
+                    provider, device_id, source_id, source_instance_id, current_account_key,
+                    last_success_json, last_success_at_ms, last_attempt_status,
+                    last_attempt_error, last_attempt_at_ms, content_hash, suppressed
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(provider, device_id, source_id, source_instance_id) DO UPDATE SET
+                    current_account_key = COALESCE(excluded.current_account_key, quota_observations.current_account_key),
+                    last_attempt_status = excluded.last_attempt_status,
+                    last_attempt_error = excluded.last_attempt_error,
+                    last_attempt_at_ms = excluded.last_attempt_at_ms,
+                    suppressed = excluded.suppressed",
+                params![
+                    record.provider,
+                    record.device_id,
+                    record.source_id,
+                    record.source_instance_id,
+                    record.current_account_key,
+                    record.last_attempt_status,
+                    record.last_attempt_error,
+                    record.last_attempt_at_ms,
+                    record.content_hash,
+                    record.suppressed,
+                ],
+            )?;
+        } else {
+            transaction.execute(
+                "INSERT INTO quota_observations (
+                    provider, device_id, source_id, source_instance_id, current_account_key,
+                    last_success_json, last_success_at_ms, last_attempt_status,
+                    last_attempt_error, last_attempt_at_ms, content_hash, suppressed
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(provider, device_id, source_id, source_instance_id) DO UPDATE SET
+                    current_account_key = excluded.current_account_key,
+                    last_success_json = COALESCE(excluded.last_success_json, quota_observations.last_success_json),
+                    last_success_at_ms = COALESCE(excluded.last_success_at_ms, quota_observations.last_success_at_ms),
+                    last_attempt_status = excluded.last_attempt_status,
+                    last_attempt_error = excluded.last_attempt_error,
+                    last_attempt_at_ms = excluded.last_attempt_at_ms,
+                    content_hash = COALESCE(excluded.content_hash, quota_observations.content_hash),
+                    suppressed = excluded.suppressed",
+                params![
+                    record.provider,
+                    record.device_id,
+                    record.source_id,
+                    record.source_instance_id,
+                    record.current_account_key,
+                    record.last_success_json,
+                    record.last_success_at_ms,
+                    record.last_attempt_status,
+                    record.last_attempt_error,
+                    record.last_attempt_at_ms,
+                    record.content_hash,
+                    record.suppressed,
+                ],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    /// Returns all persisted source lane observations ordered deterministically.
+    ///
+    /// # Errors
+    ///
+    /// Returns SQLite errors.
+    pub fn query_observations(&self) -> Result<Vec<ObservationRecord>> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT provider, device_id, source_id, source_instance_id, current_account_key,
+                    last_success_json, last_success_at_ms, last_attempt_status,
+                    last_attempt_error, last_attempt_at_ms, content_hash, suppressed
+             FROM quota_observations
+             ORDER BY provider, device_id, source_id, source_instance_id",
+        )?;
+        let rows = statement.query_map([], observation_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Sets the persistent hidden flag without changing account state.
@@ -716,6 +840,103 @@ fn configure_writer(connection: &Connection) -> rusqlite::Result<()> {
          PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;",
     )
+}
+
+fn migrate_v1_to_v2(transaction: &Transaction<'_>) -> Result<()> {
+    transaction.execute_batch(SCHEMA_V2)?;
+    // Preserve existing lane rows without guessing uncertain origins.
+    transaction.execute_batch(
+        "INSERT OR IGNORE INTO quota_observations (
+            provider, device_id, source_id, source_instance_id, current_account_key,
+            last_success_json, last_success_at_ms, last_attempt_status,
+            last_attempt_error, last_attempt_at_ms, content_hash, suppressed
+         )
+         SELECT
+            l.provider,
+            l.device_id,
+            CASE WHEN l.lane_id IN ('codex-wham', 'codex-rollout', 'kimi-oauth', 'ide-hub', 'cli-hub', 'agy-cli', 'omp-history', 'zcode-log', 'deepseek-api-key')
+                 THEN l.lane_id
+                 ELSE 'legacy-unknown'
+            END,
+            l.lane_id,
+            l.canonical_key,
+            a.snapshot_json,
+            a.last_fresh_at,
+            CASE
+                WHEN l.canonical_key IS NULL AND l.last_error_reason = 'signed_out' THEN 'signed_out'
+                WHEN l.last_error_reason IS NOT NULL THEN 'unavailable'
+                ELSE 'ok'
+            END,
+            l.last_error_message,
+            l.updated_at_ms,
+            NULL,
+            0
+         FROM quota_lanes l
+         LEFT JOIN quota_accounts a
+           ON a.provider = l.provider AND a.canonical_key = l.canonical_key;",
+    )?;
+    Ok(())
+}
+
+fn observation_unchanged(
+    transaction: &Transaction<'_>,
+    record: &ObservationRecord,
+) -> Result<bool> {
+    struct ExistingObservation {
+        account_key: Option<String>,
+        status: ObservationStatus,
+        error: Option<String>,
+        hash: Option<String>,
+        suppressed: bool,
+    }
+    let existing = transaction
+        .query_row(
+            "SELECT current_account_key, last_attempt_status, last_attempt_error,
+                    content_hash, suppressed
+             FROM quota_observations
+             WHERE provider = ?1 AND device_id = ?2 AND source_id = ?3
+               AND source_instance_id = ?4",
+            params![
+                record.provider,
+                record.device_id,
+                record.source_id,
+                record.source_instance_id,
+            ],
+            |row| {
+                Ok(ExistingObservation {
+                    account_key: row.get(0)?,
+                    status: row.get(1)?,
+                    error: row.get(2)?,
+                    hash: row.get(3)?,
+                    suppressed: row.get(4)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(existing.is_some_and(|prev| {
+        prev.account_key == record.current_account_key
+            && prev.status == record.last_attempt_status
+            && prev.error == record.last_attempt_error
+            && prev.hash == record.content_hash
+            && prev.suppressed == record.suppressed
+    }))
+}
+
+fn observation_from_row(row: &Row<'_>) -> rusqlite::Result<ObservationRecord> {
+    Ok(ObservationRecord {
+        provider: row.get(0)?,
+        device_id: row.get(1)?,
+        source_id: row.get(2)?,
+        source_instance_id: row.get(3)?,
+        current_account_key: row.get(4)?,
+        last_success_json: row.get(5)?,
+        last_success_at_ms: row.get(6)?,
+        last_attempt_status: row.get(7)?,
+        last_attempt_error: row.get(8)?,
+        last_attempt_at_ms: row.get(9)?,
+        content_hash: row.get(10)?,
+        suppressed: row.get(11)?,
+    })
 }
 
 fn bump_data_revision(transaction: &Transaction<'_>) -> Result<()> {

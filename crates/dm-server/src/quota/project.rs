@@ -349,7 +349,12 @@ async fn build_quota_response(
             .filter_map(|p| p.fetched_at.as_deref())
             .max()
             .map(str::to_owned);
-        // Single source of truth for per-device display switches and hidden cards.
+        // Single source of truth for field-level merging and orthogonal freshness/last_error.
+        let now_ms = Utc::now().timestamp_millis();
+        let mut providers = super::projector::merge_device_accounts(providers, now_ms);
+        for card in &mut historical_providers {
+            super::projector::annotate_card(card, now_ms);
+        }
         let app = AppSettings::load_from_dir(&data_dir).unwrap_or_default();
         let quota_tools = apply_tool_visibility(
             &mut providers,

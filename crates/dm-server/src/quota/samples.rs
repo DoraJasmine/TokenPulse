@@ -56,6 +56,72 @@ pub(super) fn sample_identity(identity: &AccountIdentity, source: Option<&str>) 
     }
 }
 
+fn observation_hash(quota: &ProviderQuota) -> String {
+    let payload = serde_json::json!({
+        "available": quota.available,
+        "reason": quota.reason,
+        "planType": quota.plan_type,
+        "creditsBalance": quota.credits_balance,
+        "resetCredits": quota.reset_credits,
+        "windows": quota.windows,
+        "balances": quota.balances,
+        "fetchedAt": quota.fetched_at,
+    });
+    let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+    hex::encode(Sha256::digest(&bytes))
+}
+
+fn record_observation_row(data_dir: &Path, quota: &ProviderQuota) -> bool {
+    let Ok(db) = store::try_for_dir(data_dir) else {
+        return true;
+    };
+    let lane = store::lane_for_provider(quota);
+    let is_signed_out = quota.reason.as_deref() == Some("not_signed_in")
+        || (quota.provider == "deepseek" && quota.reason.as_deref() == Some("no_credentials"));
+    let (status, error, last_success_json, last_success_at_ms) = if is_signed_out {
+        (
+            dm_store::quota_db::ObservationStatus::SignedOut,
+            None,
+            None,
+            None,
+        )
+    } else if quota.available && quota.reason.is_none() && quota.fetched_at.is_some() {
+        (
+            dm_store::quota_db::ObservationStatus::Ok,
+            None,
+            serde_json::to_string(quota).ok(),
+            quota
+                .fetched_at
+                .as_deref()
+                .map(sample_time)
+                .filter(|ms| *ms > 0),
+        )
+    } else {
+        (
+            dm_store::quota_db::ObservationStatus::Unavailable,
+            quota.reason.clone(),
+            None,
+            None,
+        )
+    };
+    let now_ms = Utc::now().timestamp_millis();
+    let record = dm_store::quota_db::ObservationRecord {
+        provider: quota.provider.clone(),
+        device_id: "local".to_owned(),
+        source_id: quota.source.clone().unwrap_or_else(|| "unknown".to_owned()),
+        source_instance_id: lane.lane_id,
+        current_account_key: (!is_signed_out).then(|| quota.account_key.clone()),
+        last_success_json,
+        last_success_at_ms,
+        last_attempt_status: status,
+        last_attempt_error: error,
+        last_attempt_at_ms: last_success_at_ms.unwrap_or(now_ms),
+        content_hash: Some(observation_hash(quota)),
+        suppressed: false,
+    };
+    db.upsert_observation(&record).unwrap_or(true)
+}
+
 pub(super) fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) -> Result<usize> {
     let db = store::try_for_dir(data_dir)?;
     let cutoff = Utc::now().timestamp_millis() - RETENTION_MS;
@@ -72,12 +138,17 @@ pub(super) fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) 
         else {
             continue;
         };
+        let obs_changed = record_observation_row(data_dir, p);
         if !p.available || p.reason.is_some() {
-            store::apply_provider(data_dir, p, &[])?;
+            if obs_changed {
+                store::apply_provider(data_dir, p, &[])?;
+            }
             continue;
         }
         let Some(observed_at) = p.fetched_at.as_ref() else {
-            store::apply_provider(data_dir, p, &[])?;
+            if obs_changed {
+                store::apply_provider(data_dir, p, &[])?;
+            }
             continue;
         };
         let observed_ms = sample_time(observed_at);
@@ -121,7 +192,9 @@ pub(super) fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) 
                 pending.push(sample);
             }
         }
-        store::apply_provider(data_dir, p, &pending)?;
+        if obs_changed || !pending.is_empty() {
+            store::apply_provider(data_dir, p, &pending)?;
+        }
     }
     Ok(written)
 }

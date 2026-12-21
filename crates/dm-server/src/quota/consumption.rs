@@ -397,9 +397,7 @@ pub(super) fn build_consumption_items<'a>(
             continue;
         }
         let provider = bucket.provider().as_str().to_owned();
-        let devices = devices_by_bucket
-            .get(bucket)
-            .map_or(&[][..], Vec::as_slice);
+        let devices = devices_by_bucket.get(bucket).map_or(&[][..], Vec::as_slice);
         for dev in devices {
             accounts_per_provider_device
                 .entry((provider.clone(), dev.clone()))

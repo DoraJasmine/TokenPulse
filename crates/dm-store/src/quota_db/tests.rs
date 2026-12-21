@@ -462,3 +462,91 @@ fn alias_value_change_bumps_revision_and_newer_schema_version_is_rejected() -> R
     assert_eq!(still_version, 99);
     Ok(())
 }
+
+#[test]
+fn observations_skip_unchanged_writes_and_suppress_on_historical_delete() -> Result<()> {
+    let (_directory, store) = open_store()?;
+    let hist = account("kimi:old", AccountLifecycle::Switched);
+    store.upsert_account_snapshot(&hist, None)?;
+
+    let ok_obs = ObservationRecord {
+        provider: "kimi".into(),
+        device_id: "local".into(),
+        source_id: "omp-history".into(),
+        source_instance_id: "default".into(),
+        current_account_key: Some("kimi:old".into()),
+        last_success_json: Some("{\"ok\":true}".into()),
+        last_success_at_ms: Some(1_000),
+        last_attempt_status: ObservationStatus::Ok,
+        last_attempt_error: None,
+        last_attempt_at_ms: 1_000,
+        content_hash: Some("hash-1".into()),
+        suppressed: false,
+    };
+    assert!(store.upsert_observation(&ok_obs)?);
+    // Identical content/status skips the SQLite write completely.
+    assert!(!store.upsert_observation(&ok_obs)?);
+
+    // An unavailable attempt preserves the last success snapshot while updating status/error.
+    let fail_obs = ObservationRecord {
+        last_success_json: None,
+        last_success_at_ms: None,
+        last_attempt_status: ObservationStatus::Unavailable,
+        last_attempt_error: Some("timeout".into()),
+        last_attempt_at_ms: 2_000,
+        ..ok_obs.clone()
+    };
+    assert!(store.upsert_observation(&fail_obs)?);
+    let rows = store.query_observations()?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].last_success_json.as_deref(), Some("{\"ok\":true}"));
+    assert_eq!(rows[0].last_attempt_error.as_deref(), Some("timeout"));
+
+    // Deleting the historical account marks matching observations suppressed to stop resurrection.
+    assert!(store.remove_historical_account("kimi", "kimi:old")?);
+    let rows = store.query_observations()?;
+    assert!(rows[0].suppressed);
+    Ok(())
+}
+
+#[test]
+fn v1_database_migrates_to_v2_without_guessing_unknown_lane_origins() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join(DATABASE_FILENAME);
+    let conn = Connection::open(&db_path)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.execute_batch(SCHEMA)?;
+    conn.execute(
+        "INSERT INTO quota_accounts (
+            provider, canonical_key, identity_kind, origin, display_label,
+            lifecycle, probe_health, last_fresh_at, last_seen_at, snapshot_json, hidden, dismissed
+         ) VALUES ('openai', 'openai:1111222233334444', 'verified-account', 'custom-legacy', 'Codex',
+                   'active', 'fresh', 1000, 1000, '{\"available\":true}', 0, 0)",
+        [],
+    )?;
+    conn.execute(
+        "INSERT INTO quota_lanes (
+            provider, device_id, lane_id, canonical_key, updated_at_ms
+         ) VALUES ('openai', 'local', 'custom-legacy', 'openai:1111222233334444', 1000)",
+        [],
+    )?;
+    conn.pragma_update(None, "user_version", 1_u32)?;
+    drop(conn);
+
+    let store = QuotaStore::open(dir.path())?;
+    let obs = store.query_observations()?;
+    assert_eq!(obs.len(), 1);
+    assert_eq!(obs[0].source_id, "legacy-unknown");
+    assert_eq!(obs[0].source_instance_id, "custom-legacy");
+    assert_eq!(
+        obs[0].current_account_key.as_deref(),
+        Some("openai:1111222233334444")
+    );
+    assert_eq!(obs[0].last_attempt_status, ObservationStatus::Ok);
+    drop(store);
+
+    let conn = Connection::open(&db_path)?;
+    let ver: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    assert_eq!(ver, 2);
+    Ok(())
+}
