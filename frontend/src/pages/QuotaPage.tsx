@@ -1000,6 +1000,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
   const [selectedWindowKind, setSelectedWindowKind] = useState<string | null>(null);
   const [expandedSecondaryCards, setExpandedSecondaryCards] = useState<Record<string, boolean>>({});
   const [showDuplicateAccounts, setShowDuplicateAccounts] = useState(false);
+  const [showUnavailable, setShowUnavailable] = useState(false);
   const [showAllUnconfigured, setShowAllUnconfigured] = useState(false);
   const [confirmRemoveHistorical, setConfirmRemoveHistorical] = useState<ProviderQuota | null>(null);
   const [pending, setPending] = useState(false);
@@ -1665,31 +1666,63 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
           ...(hiddenUnconfiguredCount > 0 ? unconfiguredRows.slice(0, 3) : unconfiguredRows),
         ];
 
+        const previewTools = Array.from(
+          new Map(ranked.map((r) => [r.provider.tool, r.provider.label])).entries(),
+        ).slice(0, 5);
+
         return (
           <section
             className="tp-well px-4 py-1"
             aria-label="未就绪的额度来源"
           >
-            <div className="flex flex-wrap items-baseline justify-between gap-2 pb-1.5 pt-2.5">
-              <div className="flex flex-wrap items-baseline gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+              <button
+                type="button"
+                aria-expanded={showUnavailable}
+                onClick={() => setShowUnavailable((prev) => !prev)}
+                className="group flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              >
+                {showUnavailable ? (
+                  <IconChevronDown size={13} className="shrink-0 text-muted-foreground" />
+                ) : (
+                  <IconChevronRight size={13} className="shrink-0 text-muted-foreground" />
+                )}
                 <h2 className="t-label">未就绪的额度来源</h2>
                 <span className="t-caption num">
                   {ranked.length} 项 · 按紧迫度排序
                 </span>
-              </div>
-              {unconfiguredRows.length > 3 && showAllUnconfigured ? (
-                <button
-                  type="button"
-                  onClick={() => setShowAllUnconfigured(false)}
-                  className="text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                {!showUnavailable && previewTools.length > 0 ? (
+                  <span className="ml-1 inline-flex items-center gap-1" aria-hidden="true">
+                    {previewTools.map(([tool, label]) => (
+                      <ProviderMark key={tool} tool={tool} label={label} size={13} />
+                    ))}
+                  </span>
+                ) : null}
+              </button>
+              <div className="flex items-center gap-2">
+                {showUnavailable && unconfiguredRows.length > 3 && showAllUnconfigured ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllUnconfigured(false)}
+                    className="text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                  >
+                    收起未配置项
+                  </button>
+                ) : null}
+                <Button
+                  size="sm"
+                  onClick={() => setShowUnavailable((prev) => !prev)}
+                  className="text-muted-foreground hover:text-foreground"
                 >
-                  收起未配置项
-                </button>
-              ) : null}
+                  {showUnavailable ? "收起" : "展开"}
+                </Button>
+              </div>
             </div>
 
-            <div className="divide-y divide-border/50">
-              {visibleRows.map(({ provider, status, rank }) => {
+            {showUnavailable ? (
+              <>
+                <div className="divide-y divide-border/50 border-t border-border/50">
+                  {visibleRows.map(({ provider, status, rank }) => {
                 const cardId = providerCardId(provider);
                 const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
                 const reasonHint = provider.reason ? quotaMessage(provider.reason) : status.hint;
@@ -1782,16 +1815,18 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
               })}
             </div>
 
-            {hiddenUnconfiguredCount > 0 ? (
-              <div className="border-t border-border/50 py-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAllUnconfigured(true)}
-                  className="num text-[11px] font-medium text-primary hover:underline"
-                >
-                  展开其余 {hiddenUnconfiguredCount} 个未配置来源
-                </button>
-              </div>
+                {hiddenUnconfiguredCount > 0 ? (
+                  <div className="border-t border-border/50 py-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllUnconfigured(true)}
+                      className="num text-[11px] font-medium text-primary hover:underline"
+                    >
+                      展开其余 {hiddenUnconfiguredCount} 个未配置来源
+                    </button>
+                  </div>
+                ) : null}
+              </>
             ) : null}
           </section>
         );
@@ -2224,25 +2259,40 @@ spellCheck={false}
             </section>
           )}
           {supportsRemoteDisplay && displayTools.length > 0 && (
-            <section className="space-y-1 border-t border-border/50 pt-3.5" aria-label="额度显示">
-              <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
-                额度显示
-              </h3>
-              <p className="t-caption">
-                {isRemote
-                  ? `只影响「${activeDeviceLabel}」自己的显示，不影响采集。关闭后该设备仍会照常查询、保存并共享该提供方的额度。`
-                  : "只影响本机的显示，不影响采集。关闭后仍会照常查询、保存该提供方的额度，并与其他设备共享。"}
-              </p>
-              <div className="divide-y divide-border/50">
-                {displayTools.map((tool) => (
-                  <SettingRow
-                    key={tool.provider}
-                    title={tool.label}
-                    description={quotaToolStatusText(tool)}
-                    control={
+            <section className="space-y-2 border-t border-border/50 pt-3.5" aria-label="额度显示">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
+                  额度显示
+                </h3>
+                <p className="t-caption">
+                  {isRemote
+                    ? `仅影响「${activeDeviceLabel}」的显示，不影响采集与共享。`
+                    : "仅影响本机的显示，不影响采集与多端共享。"}
+                </p>
+              </div>
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-x-6 gap-y-0.5">
+                {displayTools.map((tool) => {
+                  const statusText = quotaToolStatusText(tool);
+                  const enabled = !hiddenTools.includes(tool.provider);
+                  return (
+                    <div
+                      key={tool.provider}
+                      className="flex min-w-0 items-center justify-between gap-3 border-b border-border/45 py-2.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <ProviderMark tool={tool.tool} label={tool.label} size={16} />
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium text-foreground">
+                            {tool.label}
+                          </div>
+                          <p className="t-caption truncate" title={statusText}>
+                            {statusText}
+                          </p>
+                        </div>
+                      </div>
                       <Switch
                         aria-label={`显示 ${tool.label} 的额度`}
-                        checked={!hiddenTools.includes(tool.provider)}
+                        checked={enabled}
                         disabled={effectiveDisabled}
                         onCheckedChange={(checked) =>
                           void saveForTarget(
@@ -2255,22 +2305,23 @@ spellCheck={false}
                           )
                         }
                       />
-                    }
-                  />
-                ))}
+                    </div>
+                  );
+                })}
               </div>
             </section>
           )}
           {supportsRemoteDisplay && displayOmpAccounts.length > 0 && (
-            <section className="space-y-1 border-t border-border/50 pt-3.5" aria-label="omp 额度">
-              <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
-                omp 额度
-              </h3>
-              <p className="t-caption">
-                omp 没有自己的套餐。这里列出它最近一天记录过额度的账号：该设备有同一账号的官方额度时采用较新的一份，
-                否则使用 omp 的记录，每个账号只显示一张卡片。
-              </p>
-              <div className="divide-y divide-border/50">
+            <section className="space-y-2 border-t border-border/50 pt-3.5" aria-label="omp 额度">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
+                  omp 额度
+                </h3>
+                <p className="t-caption">
+                  与官方额度同账号时自动取较新的一份，每账号仅显示一张卡片。
+                </p>
+              </div>
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-x-6 gap-y-0.5">
                 {displayOmpAccounts.map((account) => {
                   const tool =
                     displayTools.find((entry) => entry.provider === account.provider)?.tool ??
@@ -2282,29 +2333,39 @@ spellCheck={false}
                   };
                   const canonicalKey = canonicalCardVisibilityKey(identity);
                   const keysToRemove = new Set(accountVisibilityKeys(identity));
+                  const summaryText = ompReadingSummary(account.status, dateLabel(account.recordedAt));
                   return (
-                    <SettingRow
+                    <div
                       key={`${account.provider}:${account.accountKey}`}
-                      title={account.label}
-                      description={ompReadingSummary(account.status, dateLabel(account.recordedAt))}
-                      control={
-                        <Switch
-                          aria-label={`显示 ${account.label} 账号的额度`}
-                          checked={!isQuotaCardHidden(hiddenCards, identity)}
-                          disabled={effectiveDisabled}
-                          onCheckedChange={(checked) =>
-                            void saveForTarget(
-                              {
-                                hiddenQuotaCards: checked
-                                  ? hiddenCards.filter((key) => !keysToRemove.has(key))
-                                  : Array.from(new Set([...hiddenCards, canonicalKey])),
-                              },
-                              !isRemote,
-                            )
-                          }
-                        />
-                      }
-                    />
+                      className="flex min-w-0 items-center justify-between gap-3 border-b border-border/45 py-2.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <ProviderMark tool={tool} label={account.label} size={16} />
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium text-foreground">
+                            {account.label}
+                          </div>
+                          <p className="t-caption num truncate" title={summaryText}>
+                            {summaryText}
+                          </p>
+                        </div>
+                      </div>
+                      <Switch
+                        aria-label={`显示 ${account.label} 账号的额度`}
+                        checked={!isQuotaCardHidden(hiddenCards, identity)}
+                        disabled={effectiveDisabled}
+                        onCheckedChange={(checked) =>
+                          void saveForTarget(
+                            {
+                              hiddenQuotaCards: checked
+                                ? hiddenCards.filter((key) => !keysToRemove.has(key))
+                                : Array.from(new Set([...hiddenCards, canonicalKey])),
+                            },
+                            !isRemote,
+                          )
+                        }
+                      />
+                    </div>
                   );
                 })}
               </div>

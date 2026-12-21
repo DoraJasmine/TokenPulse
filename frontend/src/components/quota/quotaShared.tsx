@@ -194,22 +194,26 @@ export function DeviceChipList({
       {visible.map((dev, idx) => (
         <span
           key={dev}
-          className={idx === 1 ? "inline-flex [@container_acard_(max-width:320px)]:hidden" : "inline-flex"}
+          className={
+            idx === 1
+              ? "inline-flex [@container_acard_(max-width:320px)]:hidden [@container_qcard_(max-width:220px)]:hidden"
+              : "inline-flex"
+          }
         >
           <DeviceChip label={dev} offline={historical} />
         </span>
       ))}
       {overflow > 0 ? (
         <>
-          <span className="tp-device-chip num inline-flex [@container_acard_(max-width:320px)]:hidden">
-            +{overflow}
+          <span className="inline-flex [@container_acard_(max-width:320px)]:hidden [@container_qcard_(max-width:220px)]:hidden">
+            <span className="tp-device-chip num">+{overflow}</span>
           </span>
-          <span className="tp-device-chip num hidden [@container_acard_(max-width:320px)]:inline-flex">
-            +{overflow + 1}
+          <span className="hidden [@container_acard_(max-width:320px)]:inline-flex [@container_qcard_(max-width:220px)]:inline-flex">
+            <span className="tp-device-chip num">+{overflow + 1}</span>
           </span>
         </>
       ) : uniqueDevices.length === 2 ? (
-        <span className="hidden [@container_acard_(max-width:320px)]:inline-flex">
+        <span className="hidden [@container_acard_(max-width:320px)]:inline-flex [@container_qcard_(max-width:220px)]:inline-flex">
           <span className="tp-device-chip num">+1</span>
         </span>
       ) : null}
@@ -224,15 +228,15 @@ export function DeviceChipList({
       content={
         <div className="num space-y-1.5 text-[11px]">
           <p className="leading-relaxed text-foreground">
-            {devices.length > 1
-              ? `同一官方账号在 ${devices.length} 台设备登录，共享此额度池。`
+            {uniqueDevices.length > 1
+              ? `同一官方账号在 ${uniqueDevices.length} 台设备登录，共享此额度池。`
               : historical
                 ? "历史切换账号的本机离线快照。"
                 : "当前账号在此设备采集。"}
           </p>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-border/50 pt-1.5">
             <dt className="text-muted-foreground">设备</dt>
-            <dd className="break-words text-right text-foreground">{devices.join(" / ")}</dd>
+            <dd className="break-words text-right text-foreground">{uniqueDevices.join(" / ")}</dd>
             {sourceLabel ? (
               <>
                 <dt className="text-muted-foreground">来源</dt>
