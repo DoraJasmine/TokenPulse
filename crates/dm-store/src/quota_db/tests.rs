@@ -424,3 +424,41 @@ fn range_queries_and_settings_round_trip() -> Result<()> {
     assert_eq!(store.get_setting("missing")?, None);
     Ok(())
 }
+
+#[test]
+fn alias_value_change_bumps_revision_and_newer_schema_version_is_rejected() -> Result<()> {
+    let (directory, store) = open_store()?;
+    let target_a = account("kimi:a", AccountLifecycle::Active);
+    let target_b = account("kimi:b", AccountLifecycle::Active);
+    store.upsert_account_snapshot(&target_a, None)?;
+    store.upsert_account_snapshot(&target_b, None)?;
+
+    let (rev0, _) = store.sample_span(0)?;
+    store.upsert_alias("kimi", "kimi:old", "kimi:a")?;
+    let (rev1, _) = store.sample_span(0)?;
+    assert!(rev1 > rev0);
+
+    // Repeating the same alias mapping must not bump the revision unnecessarily.
+    store.upsert_alias("kimi", "kimi:old", "kimi:a")?;
+    assert_eq!(store.sample_span(0)?.0, rev1);
+
+    // Changing the alias target without changing row count MUST bump the revision.
+    store.upsert_alias("kimi", "kimi:old", "kimi:b")?;
+    let (rev2, _) = store.sample_span(0)?;
+    assert!(rev2 > rev1);
+
+    drop(store);
+
+    // Reopening a database created by a newer schema version must fail instead of downgrading.
+    let db_path = directory.path().join(DATABASE_FILENAME);
+    let conn = Connection::open(&db_path)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "user_version", 99_u32)?;
+    drop(conn);
+
+    assert!(QuotaStore::open(directory.path()).is_err());
+    let conn = Connection::open(&db_path)?;
+    let still_version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    assert_eq!(still_version, 99);
+    Ok(())
+}

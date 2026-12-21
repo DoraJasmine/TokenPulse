@@ -17,7 +17,9 @@ pub use types::{
 };
 
 const DATABASE_FILENAME: &str = "quota.sqlite3";
+const CURRENT_SCHEMA_VERSION: u32 = 1;
 const LEGACY_IMPORT_MARKER: &str = "legacy_import_v1";
+const DATA_REVISION_KEY: &str = "data_revision";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS quota_accounts (
@@ -162,8 +164,16 @@ impl QuotaStore {
             .with_context(|| format!("failed to open quota database {}", path.display()))?;
         configure_writer(&connection)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute_batch(SCHEMA)?;
-        transaction.pragma_update(None, "user_version", 1)?;
+        let stored_version: u32 =
+            transaction.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        ensure!(
+            stored_version <= CURRENT_SCHEMA_VERSION,
+            "quota database schema version {stored_version} is newer than supported version {CURRENT_SCHEMA_VERSION}"
+        );
+        if stored_version == 0 {
+            transaction.execute_batch(SCHEMA)?;
+            transaction.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+        }
         transaction.commit()?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
@@ -259,6 +269,9 @@ impl QuotaStore {
         let mut inserted = 0_usize;
         for sample in samples {
             inserted += insert_sample(&transaction, sample)?;
+        }
+        if inserted > 0 {
+            bump_data_revision(&transaction)?;
         }
         transaction.commit()?;
         Ok(inserted)
@@ -433,23 +446,24 @@ impl QuotaStore {
             .optional()?)
     }
 
-    /// Append-only sample revision (including alias table cardinality) and first retained
-    /// timestamp. Either end can change independently (late writes, new identity aliases, or
-    /// observations aging out).
+    /// Monotonic data revision (advancing on any sample insertion or alias mutation)
+    /// and first retained sample timestamp.
     ///
     /// # Errors
     ///
     /// Returns SQLite errors.
     pub fn sample_span(&self, cutoff: i64) -> Result<(u64, Option<i64>)> {
         let connection = self.connection()?;
-        let (max_id, first_ts, alias_count): (u64, Option<i64>, u64) = connection.query_row(
-            "SELECT (SELECT COALESCE(MAX(id), 0) FROM quota_samples),
-                    (SELECT MIN(sampled_at_ms) FROM quota_samples WHERE sampled_at_ms >= ?1),
-                    (SELECT COUNT(*) FROM quota_aliases)",
-            [cutoff],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        let (revision, first_ts): (u64, Option<i64>) = connection.query_row(
+            "SELECT
+                COALESCE((SELECT CAST(value_json AS INTEGER) FROM quota_settings WHERE key = ?1), 0),
+                (SELECT MIN(sampled_at_ms) FROM quota_samples WHERE sampled_at_ms >= ?2)",
+            params![DATA_REVISION_KEY, cutoff],
+            |row| {
+                let raw = row.get::<_, i64>(0)?.max(0);
+                Ok((u64::try_from(raw).unwrap_or(0), row.get(1)?))
+            },
         )?;
-        let revision = max_id ^ alias_count.rotate_left(32);
         Ok((revision, first_ts))
     }
 
@@ -470,14 +484,20 @@ impl QuotaStore {
         {
             return Ok(());
         }
-        let connection = self.connection()?;
-        connection.execute(
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = transaction.execute(
             "INSERT INTO quota_aliases (provider, alias_key, canonical_key)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(provider, alias_key) DO UPDATE
-             SET canonical_key = excluded.canonical_key",
+             SET canonical_key = excluded.canonical_key
+             WHERE quota_aliases.canonical_key != excluded.canonical_key",
             params![provider, alias_key, canonical_key],
         )?;
+        if changed > 0 {
+            bump_data_revision(&transaction)?;
+        }
+        transaction.commit()?;
         Ok(())
     }
 
@@ -642,6 +662,9 @@ impl QuotaStore {
         for quarantined in &batch.quarantine {
             insert_quarantine(&transaction, quarantined)?;
         }
+        if !batch.samples.is_empty() || !batch.aliases.is_empty() {
+            bump_data_revision(&transaction)?;
+        }
         transaction.execute(
             "INSERT INTO quota_migrations (name) VALUES (?1)",
             [LEGACY_IMPORT_MARKER],
@@ -693,6 +716,55 @@ fn configure_writer(connection: &Connection) -> rusqlite::Result<()> {
          PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;",
     )
+}
+
+fn bump_data_revision(transaction: &Transaction<'_>) -> Result<()> {
+    transaction.execute(
+        "INSERT INTO quota_settings (key, value_json) VALUES (?1, '1')
+         ON CONFLICT(key) DO UPDATE
+         SET value_json = CAST(COALESCE(CAST(value_json AS INTEGER), 0) + 1 AS TEXT)",
+        [DATA_REVISION_KEY],
+    )?;
+    Ok(())
+}
+
+fn insert_fresh_samples(
+    transaction: &Transaction<'_>,
+    valid: &ValidProbe,
+    fresh: &FreshProbe,
+) -> Result<()> {
+    if fresh.samples.is_empty() {
+        return Ok(());
+    }
+    let merged_plan: Option<String> = transaction.query_row(
+        "SELECT plan_type FROM quota_accounts
+         WHERE provider = ?1 AND canonical_key = ?2",
+        params![valid.lane.provider, valid.canonical_key],
+        |row| row.get(0),
+    )?;
+    let mut inserted = 0_usize;
+    for sample in &fresh.samples {
+        inserted += transaction.execute(
+            INSERT_SAMPLE,
+            params![
+                valid.lane.provider,
+                valid.canonical_key,
+                valid.lane.device_id,
+                sample.window_key,
+                sample.used_percent,
+                sample.resets_at,
+                merged_plan,
+                sample.capture_source,
+                sample.sampled_at_ms,
+                sample.source,
+                valid.identity_kind,
+            ],
+        )?;
+    }
+    if inserted > 0 {
+        bump_data_revision(transaction)?;
+    }
+    Ok(())
 }
 
 fn lane_account(transaction: &Transaction<'_>, lane: &LaneId) -> Result<Option<String>> {
@@ -849,34 +921,7 @@ fn apply_valid(transaction: &Transaction<'_>, valid: &ValidProbe) -> Result<()> 
         ],
     )?;
     if let Some(fresh) = &valid.fresh {
-        let merged_plan: Option<String> = if fresh.samples.is_empty() {
-            None
-        } else {
-            transaction.query_row(
-                "SELECT plan_type FROM quota_accounts
-                 WHERE provider = ?1 AND canonical_key = ?2",
-                params![valid.lane.provider, valid.canonical_key],
-                |row| row.get(0),
-            )?
-        };
-        for sample in &fresh.samples {
-            transaction.execute(
-                INSERT_SAMPLE,
-                params![
-                    valid.lane.provider,
-                    valid.canonical_key,
-                    valid.lane.device_id,
-                    sample.window_key,
-                    sample.used_percent,
-                    sample.resets_at,
-                    merged_plan,
-                    sample.capture_source,
-                    sample.sampled_at_ms,
-                    sample.source,
-                    valid.identity_kind,
-                ],
-            )?;
-        }
+        insert_fresh_samples(transaction, valid, fresh)?;
     }
     upsert_lane(
         transaction,
