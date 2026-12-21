@@ -907,6 +907,9 @@ mod tests {
             device_label: device_label(device).into(),
             balances: None,
             account_state: None,
+            transport_source: None,
+            freshness: None,
+            last_error: None,
         }
     }
 

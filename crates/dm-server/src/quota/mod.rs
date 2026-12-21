@@ -6,7 +6,7 @@ mod collector;
 mod consumption;
 mod deepseek;
 pub mod estimator;
-mod identity;
+pub(crate) mod identity;
 pub mod index;
 mod kimi_auth;
 mod legacy;
@@ -193,6 +193,28 @@ pub struct ProviderQuota {
     pub device_label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_state: Option<String>,
+    /// How this card arrived (`local`, `remote-node`, `sync-peer`), distinct from
+    /// the collection `source` (`wham`, `omp-history`, `zcode-log`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport_source: Option<String>,
+    /// Unified health badge computed by the backend projector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freshness: Option<String>,
+    /// Latest probe/refresh error code, orthogonal to any cached reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl ProviderQuota {
+    /// Whether this card carries any readable quota data (windows or balances).
+    #[must_use]
+    pub fn has_reading(&self) -> bool {
+        !self.windows.is_empty()
+            || self
+                .balances
+                .as_ref()
+                .is_some_and(|list| !list.is_empty())
+    }
 }
 
 /// What an account still holds, in one currency.

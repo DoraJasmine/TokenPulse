@@ -75,6 +75,9 @@ pub(crate) fn card(
         device_label: default_local_device_label(),
         balances: None,
         account_state: None,
+        transport_source: None,
+        freshness: None,
+        last_error: None,
     }
 }
 

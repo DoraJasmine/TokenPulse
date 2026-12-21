@@ -1670,7 +1670,17 @@ struct QuotaWindow {
 struct QuotaSnapshot {
     #[serde(default, skip_serializing)]
     source: Option<String>,
+    /// Preserves the peer's collection source (`wham`, `omp-history`, `zcode-log`, etc.)
+    /// separately from the transport (`sync-peer`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed_source: Option<String>,
     available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    freshness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account_state: Option<String>,
     fetched_at: Option<String>,
     account_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1715,9 +1725,14 @@ struct QuotaSample {
 
 impl QuotaSnapshot {
     fn from_provider(cli_q: crate::quota::ProviderQuota) -> Self {
+        let observed_source = cli_q.source.clone();
         Self {
             source: cli_q.source,
+            observed_source,
             available: cli_q.available,
+            reason: cli_q.reason,
+            freshness: cli_q.freshness,
+            account_state: cli_q.account_state,
             fetched_at: cli_q.fetched_at,
             account_key: Some(cli_q.account_key),
             plan_type: cli_q.plan_type,
@@ -1739,7 +1754,11 @@ impl QuotaSnapshot {
     }
 
     fn valid(&self) -> bool {
-        optional_text(self.fetched_at.as_deref(), 40)
+        optional_text(self.observed_source.as_deref(), 64)
+            && optional_text(self.reason.as_deref(), 64)
+            && optional_text(self.freshness.as_deref(), 32)
+            && optional_text(self.account_state.as_deref(), 32)
+            && optional_text(self.fetched_at.as_deref(), 40)
             && optional_text(self.account_key.as_deref(), 120)
             && optional_text(self.plan_type.as_deref(), 64)
             && self.credits_balance.is_none_or(valid_value)
@@ -1948,28 +1967,20 @@ impl Summary {
                     amounts: w.amounts.clone(),
                 })
                 .collect();
-            out.push(crate::quota::ProviderQuota {
-                provider: provider.to_owned(),
-                tool: entry.tool.clone(),
-                label: entry
+            out.push(peer_quota_from_snapshot(
+                provider,
+                &entry.tool,
+                entry
                     .label
-                    .clone()
+                    .as_deref()
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| default_label.to_owned()),
-                available: true,
-                reason: None,
-                source: Some("sync-peer".to_owned()),
-                plan_type: safe_plan_type(entry.snapshot.plan_type.as_deref()),
-                credits_balance: entry.snapshot.credits_balance,
-                reset_credits: entry.snapshot.reset_credits.clone(),
+                    .unwrap_or(default_label),
                 account_key,
-                fetched_at: entry.snapshot.fetched_at.clone(),
+                &self.device,
+                &entry.snapshot,
                 windows,
-                device: self.device.clone(),
-                device_label: self.device.clone(),
-                balances: entry.snapshot.balances.clone(),
-                account_state: None,
-            });
+                entry.snapshot.balances.clone(),
+            ));
         }
         if let Some(codex) = self.codex_quota.as_ref() {
             let account_key = codex
@@ -1980,34 +1991,27 @@ impl Summary {
                 && !codex.windows.is_empty()
                 && seen.insert(("openai".to_owned(), account_key.clone()))
             {
-                out.push(crate::quota::ProviderQuota {
-                    provider: "openai".to_owned(),
-                    tool: "codex".to_owned(),
-                    label: "Codex (OpenAI)".to_owned(),
-                    available: true,
-                    reason: None,
-                    source: Some("sync-peer".to_owned()),
-                    plan_type: safe_plan_type(codex.plan_type.as_deref()),
-                    credits_balance: codex.credits_balance,
-                    reset_credits: codex.reset_credits.clone(),
+                let windows = codex
+                    .windows
+                    .iter()
+                    .map(|w| crate::quota::QuotaWindow {
+                        kind: w.kind.clone(),
+                        label: w.label.clone(),
+                        used_percent: w.used_percent,
+                        resets_at: w.resets_at.clone(),
+                        amounts: w.amounts.clone(),
+                    })
+                    .collect();
+                out.push(peer_quota_from_snapshot(
+                    "openai",
+                    "codex",
+                    "Codex (OpenAI)",
                     account_key,
-                    fetched_at: codex.fetched_at.clone(),
-                    windows: codex
-                        .windows
-                        .iter()
-                        .map(|w| crate::quota::QuotaWindow {
-                            kind: w.kind.clone(),
-                            label: w.label.clone(),
-                            used_percent: w.used_percent,
-                            resets_at: w.resets_at.clone(),
-                            amounts: w.amounts.clone(),
-                        })
-                        .collect(),
-                    device: self.device.clone(),
-                    device_label: self.device.clone(),
-                    balances: None,
-                    account_state: None,
-                });
+                    &self.device,
+                    codex,
+                    windows,
+                    None,
+                ));
             }
         }
         out
@@ -2073,22 +2077,78 @@ impl Summary {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Builds a peer ProviderQuota projection without losing transport/observed provenance"
+)]
+fn peer_quota_from_snapshot(
+    provider: &str,
+    tool: &str,
+    label: &str,
+    account_key: String,
+    device: &str,
+    snapshot: &QuotaSnapshot,
+    windows: Vec<crate::quota::QuotaWindow>,
+    balances: Option<Vec<crate::quota::QuotaBalance>>,
+) -> crate::quota::ProviderQuota {
+    let reason = snapshot.reason.clone();
+    let observed_source = snapshot
+        .observed_source
+        .clone()
+        .or_else(|| snapshot.source.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "sync-peer".to_owned());
+    crate::quota::ProviderQuota {
+        provider: provider.to_owned(),
+        tool: tool.to_owned(),
+        label: label.to_owned(),
+        available: true,
+        reason: reason.clone(),
+        source: Some(observed_source),
+        plan_type: safe_plan_type(snapshot.plan_type.as_deref()),
+        credits_balance: snapshot.credits_balance,
+        reset_credits: snapshot.reset_credits.clone(),
+        account_key,
+        fetched_at: snapshot.fetched_at.clone(),
+        windows,
+        device: device.to_owned(),
+        device_label: device.to_owned(),
+        balances,
+        account_state: snapshot.account_state.clone(),
+        transport_source: Some("sync-peer".to_owned()),
+        freshness: snapshot.freshness.clone(),
+        last_error: reason.filter(|r| r != "stale"),
+    }
+}
+
 fn safe_time(value: Option<&str>) -> Option<String> {
     let time = DateTime::parse_from_rfc3339(value?).ok()?;
     Some(iso(time.to_utc()))
 }
 
 fn safe_account(provider: &str, key: &str) -> Option<String> {
-    let suffix = key.strip_prefix(provider)?.strip_prefix(':')?;
-    // Antigravity keeps its legacy anonymous CLI prefix; every other provider may
-    // carry a credential fingerprint.
-    let hex = if provider == "antigravity" {
-        suffix.strip_prefix("cli:").unwrap_or(suffix)
-    } else {
-        suffix.strip_prefix("default:").unwrap_or(suffix)
-    };
-    (suffix == "default" || (hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit())))
-        .then(|| key.to_owned())
+    let identity = crate::quota::identity::AccountIdentity::decode(provider, key).ok()?;
+    match identity {
+        crate::quota::identity::AccountIdentity::Verified { .. }
+        | crate::quota::identity::AccountIdentity::Credential { .. } => Some(identity.to_wire()),
+        crate::quota::identity::AccountIdentity::Named { ref slug, .. } => {
+            // Reject reserved unhashed CLI/default prefixes that must never sync as named accounts.
+            if slug.as_str().starts_with("cli:") || slug.as_str().starts_with("default:") {
+                None
+            } else {
+                Some(identity.to_wire())
+            }
+        }
+        crate::quota::identity::AccountIdentity::DeviceLocal { ref namespace, .. } => {
+            let ns = namespace.as_str();
+            (ns == "default"
+                || (provider == "antigravity"
+                    && ns
+                        .strip_prefix("cli:")
+                        .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))))
+            .then(|| identity.to_wire())
+        }
+    }
 }
 
 fn safe_plan_type(value: Option<&str>) -> Option<String> {
@@ -2313,7 +2373,11 @@ mod tests {
             label: Some("Antigravity".into()),
             snapshot: QuotaSnapshot {
                 source: Some("agy-cli".into()),
+                observed_source: Some("agy-cli".into()),
                 available: true,
+                reason: None,
+                freshness: None,
+                account_state: None,
                 fetched_at: Some("2026-12-15T10:00:00Z".into()),
                 account_key: Some("antigravity:2b4f892c984933f1".into()),
                 plan_type: Some("Google AI Ultra 5x".into()),
@@ -2386,7 +2450,11 @@ mod tests {
         };
         let valid = |amounts| QuotaSnapshot {
             source: None,
+            observed_source: None,
             available: true,
+            reason: None,
+            freshness: None,
+            account_state: None,
             fetched_at: Some("2026-12-19T10:00:00Z".into()),
             account_key: Some("zhipu:default".into()),
             plan_type: Some("ZCODE WEEKEND BUILD".into()),
@@ -2430,7 +2498,11 @@ mod tests {
         };
         let snapshot = |balances| QuotaSnapshot {
             source: None,
+            observed_source: None,
             available: true,
+            reason: None,
+            freshness: None,
+            account_state: None,
             fetched_at: Some("2026-12-19T10:00:00Z".into()),
             account_key: Some("deepseek:default:1111222233334444".into()),
             plan_type: None,
@@ -2466,11 +2538,66 @@ mod tests {
         assert_eq!(card.tool, "dsh");
         assert_eq!(card.label, "DeepSeek");
         assert_eq!(card.balances.as_ref().map(Vec::len), Some(1));
+        assert_eq!(card.source.as_deref(), Some("sync-peer"));
+        assert_eq!(card.transport_source.as_deref(), Some("sync-peer"));
         assert!(card.windows.is_empty());
 
         // With neither a window nor a balance there is nothing to show.
         summary.quotas[0].snapshot.balances = None;
         assert!(summary.peer_provider_quotas().is_empty());
+    }
+
+    #[test]
+    fn sync_preserves_named_accounts_and_observed_source_fields() {
+        assert_eq!(
+            safe_account("kimi", "kimi:work").as_deref(),
+            Some("kimi:work")
+        );
+        assert_eq!(safe_account("kimi", "kimi:../bad"), None);
+        assert_eq!(
+            safe_account("antigravity", "antigravity:cli:1111222233334444").as_deref(),
+            Some("antigravity:cli:1111222233334444")
+        );
+        assert_eq!(safe_account("openai", "openai:default@wsl"), None);
+
+        let mut summary = Summary {
+            device: "peer-a".into(),
+            ..Summary::default()
+        };
+        summary.quotas.push(QuotaEntry {
+            tool: "kimi-code".into(),
+            account_key: Some("kimi:work".into()),
+            label: Some("Kimi · Work".into()),
+            snapshot: QuotaSnapshot {
+                source: None,
+                observed_source: Some("omp-history".into()),
+                available: true,
+                reason: Some("stale".into()),
+                freshness: Some("recorded".into()),
+                account_state: None,
+                fetched_at: Some("2026-12-20T10:00:00Z".into()),
+                account_key: Some("kimi:work".into()),
+                plan_type: None,
+                credits_balance: None,
+                reset_credits: None,
+                windows: vec![QuotaWindow {
+                    kind: "weekly".into(),
+                    label: "Weekly".into(),
+                    used_percent: 30.0,
+                    resets_at: None,
+                    amounts: None,
+                }],
+                balances: None,
+            },
+        });
+        let cards = summary.peer_provider_quotas();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].account_key, "kimi:work");
+        assert_eq!(cards[0].source.as_deref(), Some("omp-history"));
+        assert_eq!(cards[0].transport_source.as_deref(), Some("sync-peer"));
+        assert_eq!(cards[0].reason.as_deref(), Some("stale"));
+        assert_eq!(cards[0].freshness.as_deref(), Some("recorded"));
+        assert_eq!(cards[0].last_error, None);
     }
 
     #[test]

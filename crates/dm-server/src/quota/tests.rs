@@ -125,6 +125,9 @@ fn antigravity_card(account_key: &str, label: &str, device: &str) -> ProviderQuo
         device_label: device.into(),
         balances: None,
         account_state: None,
+        transport_source: None,
+        freshness: None,
+        last_error: None,
     }
 }
 
@@ -701,10 +704,11 @@ fn hiding_a_tool_changes_the_read_endpoints_only() -> Result<()> {
 
     let mut providers = vec![quota];
     let mut historical = Vec::new();
+    let app = AppSettings::load_from_dir(data.path())?;
     let states = super::visibility::apply_tool_visibility(
         &mut providers,
         &mut historical,
-        &QuotaVisibility::load(data.path()),
+        &QuotaVisibility::from_settings(&app),
     );
     assert!(providers.is_empty());
     let kimi = &states[1];

@@ -78,14 +78,9 @@ pub(super) fn collect_historical_providers(
 
     for mut candidate in candidates {
         // A card shows windows, a balance, or both; one with neither has nothing to keep.
-        let has_reading = !candidate.windows.is_empty()
-            || candidate
-                .balances
-                .as_ref()
-                .is_some_and(|list| !list.is_empty());
         if verified_archive_slot(&candidate.provider, &candidate.account_key).is_none()
             || !candidate.available
-            || !has_reading
+            || !candidate.has_reading()
         {
             continue;
         }
@@ -354,12 +349,12 @@ async fn build_quota_response(
             .filter_map(|p| p.fetched_at.as_deref())
             .max()
             .map(str::to_owned);
-        // The display switch is applied here and nowhere else: sampling, storage
-        // and peer sharing still see every provider.
+        // Single source of truth for per-device display switches and hidden cards.
+        let app = AppSettings::load_from_dir(&data_dir).unwrap_or_default();
         let quota_tools = apply_tool_visibility(
             &mut providers,
             &mut historical_providers,
-            &QuotaVisibility::load(&data_dir),
+            &QuotaVisibility::from_settings(&app),
         );
         let mut devices = Vec::with_capacity(device_map.len());
         if let Some((label, source)) = device_map.remove("local") {
@@ -368,8 +363,6 @@ async fn build_quota_response(
         for (id, (label, source)) in device_map {
             devices.push(json!({ "id": id, "label": label, "source": source }));
         }
-        let (hidden_quota_cards, hidden_historical_quota_cards) =
-            store::hidden_cards(&data_dir).unwrap_or_default();
         json!({
             "fetchedAt": observed_at.unwrap_or_else(|| Utc::now().to_rfc3339()),
             "lastSampledAt": sample_status.last_sampled_at,
@@ -378,8 +371,8 @@ async fn build_quota_response(
             "deviceScope": device_scope,
             "providers": providers,
             "historicalProviders": historical_providers,
-            "hiddenQuotaCards": hidden_quota_cards,
-            "hiddenHistoricalQuotaCards": hidden_historical_quota_cards,
+            "hiddenQuotaCards": app.hidden_quota_cards,
+            "hiddenHistoricalQuotaCards": app.hidden_historical_quota_cards,
             "quotaTools": quota_tools,
             "ompAccounts": svc.omp_accounts(),
         })

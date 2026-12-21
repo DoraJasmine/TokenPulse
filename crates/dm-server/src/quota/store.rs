@@ -276,7 +276,7 @@ pub(super) fn read_cached_provider(path: &Path, account_key: &str) -> Option<Pro
     }
     let account = account?;
     let mut quota: ProviderQuota = serde_json::from_str(&account.snapshot_json?).ok()?;
-    if !quota.available || quota.windows.is_empty() {
+    if !quota.available || !quota.has_reading() {
         return None;
     }
     if quota.provider == "openai" && quota.account_key != account_key {
@@ -410,37 +410,4 @@ pub(super) fn get_setting(data_dir: &Path, key: &str) -> Option<String> {
 
 pub(super) fn set_setting(data_dir: &Path, key: &str, value: &str) -> Result<()> {
     try_for_dir(data_dir)?.set_setting(key, value)
-}
-
-pub(super) fn hidden_cards(data_dir: &Path) -> Result<(Vec<String>, Vec<String>)> {
-    let mut active = Vec::new();
-    let mut historical = Vec::new();
-    for account in for_dir(data_dir).query_accounts()? {
-        let card = format!("{}::{}", account.provider, account.canonical_key);
-        if account.hidden {
-            active.push(card.clone());
-        }
-        if account.dismissed {
-            historical.push(card);
-        }
-    }
-    Ok((active, historical))
-}
-
-pub(super) fn sync_hidden(data_dir: &Path, active: &[String], historical: &[String]) -> Result<()> {
-    let store = for_dir(data_dir);
-    for account in store.query_accounts()? {
-        let card = format!("{}::{}", account.provider, account.canonical_key);
-        store.set_hidden(
-            &account.provider,
-            &account.canonical_key,
-            active.contains(&card),
-        )?;
-        store.set_dismissed(
-            &account.provider,
-            &account.canonical_key,
-            historical.contains(&card),
-        )?;
-    }
-    Ok(())
 }

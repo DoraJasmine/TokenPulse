@@ -75,6 +75,12 @@ export interface ProviderQuota {
   device?: string;
   deviceLabel?: string;
   accountState?: QuotaAccountState | null;
+  /** How this card arrived (`local`, `remote-node`, `sync-peer`), distinct from `source`. */
+  transportSource?: string | null;
+  /** Unified health state computed by the backend projector. */
+  freshness?: "live" | "recorded" | "cached" | "expired" | "unavailable" | null;
+  /** Latest probe/refresh error code, orthogonal to any cached reading. */
+  lastError?: string | null;
 }
 
 /** A usable card exists, cards exist but none is usable, or there is no card. */
@@ -288,12 +294,21 @@ export async function fetchQuotaSamples(
   return result.samples;
 }
 
-type QuotaCardIdentity = Pick<ProviderQuota, "tool" | "accountKey">;
+type QuotaCardIdentity = Pick<ProviderQuota, "tool" | "accountKey"> & { provider?: string };
 
-export function accountVisibilityKeys({ tool, accountKey }: QuotaCardIdentity): string[] {
-  return accountKey.endsWith(":default")
-    ? [accountKey, `${tool}:${accountKey}`, `${tool}:default`]
+export function canonicalCardVisibilityKey(provider: QuotaCardIdentity): string {
+  return provider.provider ? `${provider.provider}::${provider.accountKey}` : provider.accountKey;
+}
+
+export function accountVisibilityKeys({ provider, tool, accountKey }: QuotaCardIdentity): string[] {
+  const keys = provider
+    ? [`${provider}::${accountKey}`, accountKey, `${tool}:${accountKey}`]
     : [accountKey, `${tool}:${accountKey}`];
+  if (accountKey.endsWith(":default")) {
+    keys.push(`${tool}:default`);
+    if (provider) keys.push(`${provider}:default`);
+  }
+  return Array.from(new Set(keys));
 }
 
 export function isQuotaCardHidden(hidden: readonly string[], provider: QuotaCardIdentity): boolean {
@@ -312,12 +327,12 @@ export function setQuotaCardVisible(
     if (next.delete(provider.tool)) {
       for (const sibling of providers) {
         if (sibling.tool === provider.tool && sibling.accountKey !== provider.accountKey) {
-          next.add(sibling.accountKey);
+          next.add(canonicalCardVisibilityKey(sibling));
         }
       }
     }
   } else {
-    next.add(provider.accountKey);
+    next.add(canonicalCardVisibilityKey(provider));
   }
   return [...next];
 }

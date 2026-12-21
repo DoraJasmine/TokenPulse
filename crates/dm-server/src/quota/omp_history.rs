@@ -156,6 +156,9 @@ pub(crate) fn readings(rows: &[OmpUsageRow], now_ms: i64) -> Vec<OmpReading> {
                 device_label: default_local_device_label(),
                 balances: None,
                 account_state: None,
+                transport_source: None,
+                freshness: None,
+                last_error: None,
             };
             Some(OmpReading { quota, recorded_at })
         })
@@ -300,6 +303,9 @@ mod tests {
                 device_label: default_local_device_label(),
                 balances: None,
                 account_state: None,
+                transport_source: None,
+                freshness: None,
+                last_error: None,
             },
             recorded_at,
         }

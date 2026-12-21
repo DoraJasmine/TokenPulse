@@ -89,6 +89,9 @@ fn base(account_key: &str, fetched_at: Option<String>) -> ProviderQuota {
         device: default_local_device(),
         device_label: default_local_device_label(),
         account_state: None,
+        transport_source: None,
+        freshness: None,
+        last_error: None,
     }
 }
 

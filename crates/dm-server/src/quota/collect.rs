@@ -73,6 +73,9 @@ impl QuotaService {
             device_label: default_local_device_label(),
             balances: None,
             account_state: None,
+            transport_source: None,
+            freshness: None,
+            last_error: None,
         }
     }
 
@@ -433,6 +436,9 @@ pub(super) fn unavailable_kimi(
         device_label: default_local_device_label(),
         balances: None,
         account_state: None,
+        transport_source: None,
+        freshness: None,
+        last_error: None,
     }
 }
 
@@ -753,6 +759,9 @@ pub(super) fn parse_codex_wham_at(
         device_label: default_local_device_label(),
         balances: None,
         account_state: None,
+        transport_source: None,
+        freshness: None,
+        last_error: None,
     })
 }
 
@@ -790,6 +799,9 @@ fn scan_codex_rollout_quota(
                 device_label: default_local_device_label(),
                 balances: None,
                 account_state: None,
+                transport_source: None,
+                freshness: None,
+                last_error: None,
             });
         }
     }

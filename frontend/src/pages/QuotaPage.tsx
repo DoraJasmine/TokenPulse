@@ -57,6 +57,7 @@ import {
 import { collectResetsAhead, formatCompactCountdown } from "../lib/visualStats";
 import {
   clampQuotaPercent,
+  canonicalCardVisibilityKey,
   fetchQuota,
   fetchRemoteQuotaConfig,
   historicalCardKey,
@@ -1967,16 +1968,16 @@ function QuotaConfiguration({
   const hiddenCards = (isRemote ? remoteConfig?.hiddenQuotaCards : app.hiddenQuotaCards) ?? [];
 
   const saveForTarget: SaveSettings = useCallback(
-    async (patch) => {
+    async (patch, refresh = true) => {
       if (!isRemote) {
-        return save(patch);
+        return save(patch, refresh);
       }
       setRemoteSaving(true);
       setRemoteError(null);
       try {
         const updated = await saveRemoteQuotaConfig(targetDevice, patch as Record<string, unknown>);
         setRemoteConfig(updated);
-        onRemoteUpdated();
+        if (refresh) onRemoteUpdated();
         return true;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : "";
@@ -2237,11 +2238,14 @@ spellCheck={false}
                         checked={!hiddenTools.includes(tool.provider)}
                         disabled={effectiveDisabled}
                         onCheckedChange={(checked) =>
-                          void saveForTarget({
-                            hiddenQuotaTools: checked
-                              ? hiddenTools.filter((id) => id !== tool.provider)
-                              : Array.from(new Set([...hiddenTools, tool.provider])),
-                          })
+                          void saveForTarget(
+                            {
+                              hiddenQuotaTools: checked
+                                ? hiddenTools.filter((id) => id !== tool.provider)
+                                : Array.from(new Set([...hiddenTools, tool.provider])),
+                            },
+                            !isRemote,
+                          )
                         }
                       />
                     }
@@ -2264,7 +2268,12 @@ spellCheck={false}
                   const tool =
                     displayTools.find((entry) => entry.provider === account.provider)?.tool ??
                     account.provider;
-                  const identity = { tool, accountKey: account.accountKey };
+                  const identity = {
+                    provider: account.provider,
+                    tool,
+                    accountKey: account.accountKey,
+                  };
+                  const canonicalKey = canonicalCardVisibilityKey(identity);
                   const keysToRemove = new Set(accountVisibilityKeys(identity));
                   return (
                     <SettingRow
@@ -2277,11 +2286,14 @@ spellCheck={false}
                           checked={!isQuotaCardHidden(hiddenCards, identity)}
                           disabled={effectiveDisabled}
                           onCheckedChange={(checked) =>
-                            void saveForTarget({
-                              hiddenQuotaCards: checked
-                                ? hiddenCards.filter((key) => !keysToRemove.has(key))
-                                : Array.from(new Set([...hiddenCards, account.accountKey])),
-                            })
+                            void saveForTarget(
+                              {
+                                hiddenQuotaCards: checked
+                                  ? hiddenCards.filter((key) => !keysToRemove.has(key))
+                                  : Array.from(new Set([...hiddenCards, canonicalKey])),
+                              },
+                              !isRemote,
+                            )
                           }
                         />
                       }

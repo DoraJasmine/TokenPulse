@@ -4,7 +4,6 @@
 //! storage and peer sharing never consult this module.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use dm_core::Tool;
 use serde::Serialize;
@@ -44,10 +43,6 @@ impl QuotaVisibility {
         Self {
             hidden: app.hidden_quota_tools.iter().cloned().collect(),
         }
-    }
-
-    pub(crate) fn load(data_dir: &Path) -> Self {
-        Self::from_settings(&AppSettings::load_from_dir(data_dir).unwrap_or_default())
     }
 
     pub(crate) fn is_hidden(&self, provider: &str) -> bool {
@@ -114,6 +109,9 @@ mod tests {
             device_label: "本机".to_owned(),
             balances: None,
             account_state: None,
+            transport_source: None,
+            freshness: None,
+            last_error: None,
         }
     }
 

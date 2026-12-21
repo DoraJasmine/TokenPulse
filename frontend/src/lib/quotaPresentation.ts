@@ -101,12 +101,22 @@ function clampPercent(value: number): number {
   return Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 0;
 }
 
-function isAccountHidden(hidden: readonly string[], tool: string, accountKey: string): boolean {
+function isAccountHidden(
+  hidden: readonly string[],
+  provider: string,
+  tool: string,
+  accountKey: string,
+): boolean {
   if (hidden.length === 0) return false;
-  if (hidden.includes(tool) || hidden.includes(accountKey) || hidden.includes(`${tool}:${accountKey}`)) {
+  if (
+    hidden.includes(tool) ||
+    hidden.includes(`${provider}::${accountKey}`) ||
+    hidden.includes(accountKey) ||
+    hidden.includes(`${tool}:${accountKey}`)
+  ) {
     return true;
   }
-  return accountKey.endsWith(":default") && hidden.includes(`${tool}:default`);
+  return accountKey.endsWith(":default") && (hidden.includes(`${tool}:default`) || hidden.includes(`${provider}:default`));
 }
 
 export type QuotaSeverity = "ok" | "warn" | "bad";
@@ -427,10 +437,10 @@ export function groupQuotaConsumption(
 } {
   const map = new Map<string, ConsumptionAccountGroup>();
   for (const item of items) {
-    if (isAccountHidden(hiddenQuotaCards, item.tool, item.accountKey)) {
+    if (isAccountHidden(hiddenQuotaCards, item.provider, item.tool, item.accountKey)) {
       continue;
     }
-    const gKey = `${item.tool}::${item.accountKey}`;
+    const gKey = `${item.provider}::${item.accountKey}`;
     let grp = map.get(gKey);
     if (!grp) {
       grp = {

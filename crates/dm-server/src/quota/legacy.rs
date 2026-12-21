@@ -344,6 +344,9 @@ mod tests {
             device_label: "本机".to_owned(),
             balances: None,
             account_state: None,
+            transport_source: None,
+            freshness: None,
+            last_error: None,
         }
     }
 

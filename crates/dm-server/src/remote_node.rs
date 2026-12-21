@@ -1656,7 +1656,10 @@ impl RemoteNodeService {
                 for p in &mut providers {
                     p.device.clone_from(&device);
                     p.device_label.clone_from(&device);
-                    p.source = Some("remote-node".to_owned());
+                    p.transport_source = Some("remote-node".to_owned());
+                    if p.source.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                        p.source = Some("remote-node".to_owned());
+                    }
                     p.reset_credits = p
                         .reset_credits
                         .take()
@@ -1672,7 +1675,8 @@ impl RemoteNodeService {
         for (device, _) in &fetched {
             missing.remove(device);
         }
-        if !fetched.is_empty() && !missing.is_empty() {
+        // Retain cached cards for any peer that failed, including when every peer failed.
+        if !missing.is_empty() {
             retain_missing_peer_quotas(
                 &mut fetched,
                 &missing,

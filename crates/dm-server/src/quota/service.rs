@@ -36,10 +36,6 @@ impl QuotaService {
         })
     }
 
-    pub(crate) fn sync_hidden_cards(&self, active: &[String], historical: &[String]) -> Result<()> {
-        store::sync_hidden(&self.usage.snapshot().data_dir, active, historical)
-    }
-
     pub fn invalidate_cache(&self) {
         let mut cache = self
             .cache

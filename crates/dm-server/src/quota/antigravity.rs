@@ -324,6 +324,9 @@ fn default_unavailable_quota(reason: &str, source: &str, account_key: &str) -> P
         device_label: "本机".to_owned(),
         balances: None,
         account_state: None,
+        transport_source: None,
+        freshness: None,
+        last_error: None,
     }
 }
 
@@ -535,6 +538,9 @@ fn build_provider_from_probe(
         device_label: "本机".to_owned(),
         balances: None,
         account_state: None,
+        transport_source: None,
+        freshness: None,
+        last_error: None,
     };
     (quota, cache_file)
 }
@@ -711,6 +717,9 @@ async fn probe_agy_cli(
             device_label: "本机".to_owned(),
             balances: None,
             account_state: None,
+            transport_source: None,
+            freshness: None,
+            last_error: None,
         },
     };
     quota.plan_type = acp::membership(data_dir, ctx, force)
