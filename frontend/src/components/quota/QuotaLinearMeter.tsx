@@ -8,7 +8,7 @@ interface QuotaRemainingBarProps {
   ariaLabel: string;
 }
 
-/** Direction A Luminous Smooth Tactile Bar: 6px capsule + soft specular sheen + diamond pace marker. */
+/** Crisp 4px linear meter showing remaining capacity with a 1.5×8px expected-pace tick. */
 export function QuotaRemainingBar({
   usedPercent,
   expired = false,

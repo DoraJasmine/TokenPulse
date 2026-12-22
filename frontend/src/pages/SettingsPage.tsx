@@ -793,37 +793,51 @@ export function SettingsPage({
                     htmlFor="dm-scan-interval"
                     description="日常依靠文件监听实时增量采集；此间隔只用于周期性兜底校验，范围 15–3600 秒。"
                     control={
-                      <>
-                        <div className="relative">
-                          <Input
-                            inputSize="lg"
-                            {...fieldProps("dm-scan-interval")}
-                            type="number"
-                            inputMode="numeric"
-                            step="15"
-                            min="15"
-                            max="3600"
-                            value={scanIntervalInput}
-                            disabled={locked}
-                            onChange={(e) => setScanIntervalInput(e.target.value)}
-                            className="w-28 pr-8"
-                          />
-                          <span
-                            aria-hidden="true"
-                            className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-muted-foreground"
-                          >
-                            秒
-                          </span>
-                        </div>
-                        <Button
-                          variant="primary"
-                          size="lg"
-                          disabled={saving || locked}
-                          onClick={() => void handleSaveGeneral()}
-                        >
-                          <span>{saving ? "保存中…" : "保存"}</span>
-                        </Button>
-                      </>
+                      (() => {
+                        const baselineScan = String(
+                          settings?.scanIntervalSec ?? settings?.app?.scanIntervalSec ?? 300,
+                        );
+                        const scanDirty = scanIntervalInput.trim() !== baselineScan;
+                        return (
+                          <>
+                            <div className="relative">
+                              <Input
+                                inputSize="lg"
+                                {...fieldProps("dm-scan-interval")}
+                                type="number"
+                                inputMode="numeric"
+                                step="15"
+                                min="15"
+                                max="3600"
+                                value={scanIntervalInput}
+                                disabled={locked}
+                                onChange={(e) => setScanIntervalInput(e.target.value)}
+                                className="num w-24 pr-7 text-right"
+                              />
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-muted-foreground"
+                              >
+                                秒
+                              </span>
+                            </div>
+                            {scanDirty ? (
+                              <Button
+                                variant="primary"
+                                size="lg"
+                                disabled={saving || locked}
+                                onClick={() => void handleSaveGeneral()}
+                              >
+                                <span>{saving ? "保存中…" : "保存更改"}</span>
+                              </Button>
+                            ) : (
+                              <span className="px-1 text-[11px] text-muted-foreground">
+                                已同步
+                              </span>
+                            )}
+                          </>
+                        );
+                      })()
                     }
                   />
                   <SettingRow

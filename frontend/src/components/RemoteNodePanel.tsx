@@ -1536,15 +1536,16 @@ export function RemoteNodePanel({
                 />
               </div>
               {!composerOpen ? (
-                <button
-                  type="button"
+                <Button
+                  variant={status?.peers?.length ? "primary" : "surface"}
+                  size="lg"
                   disabled={busy}
                   onClick={() => openAddComposer("ssh")}
-                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground shadow-sm hover:opacity-90 disabled:opacity-45"
+                  className="shrink-0"
                 >
                   <IconPlus size={13} />
                   <span>添加远程设备</span>
-                </button>
+                </Button>
               ) : null}
             </div>
           ) : null}
@@ -2984,7 +2985,7 @@ aria-label="远程节点访问令牌（Token）"
               />
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[128px_minmax(0,1fr)]">
               {listenMode === "custom" ? (
                 <label className="flex flex-col gap-1 sm:col-span-2">
                   <span className="text-[11.5px] font-medium text-muted-foreground">监听地址</span>
@@ -2996,12 +2997,12 @@ aria-label="远程节点访问令牌（Token）"
                     value={bindHost}
                     onChange={(e) => setBindHost(e.target.value)}
                     placeholder="127.0.0.1"
-                    className={`${inputClass} font-mono`}
+                    className={`${inputClass} max-w-[260px] font-mono`}
                   />
                 </label>
               ) : null}
               <label className="flex flex-col gap-1">
-                <span className="text-[11.5px] font-medium text-muted-foreground">监听端口（推荐 3849）</span>
+                <span className="text-[11.5px] font-medium text-muted-foreground">监听端口</span>
                 <input
                   type="number"
                   spellCheck={false}
@@ -3012,7 +3013,7 @@ aria-label="远程节点访问令牌（Token）"
                   id="remote-listen-port"
                   value={portInput}
                   onChange={(e) => setPortInput(e.target.value)}
-                  className={`${inputClass} num font-mono`}
+                  className={`${inputClass} num w-full font-mono`}
                 />
               </label>
               <label className="flex flex-col gap-1">
@@ -3034,7 +3035,7 @@ aria-label="远程节点访问令牌（Token）"
 
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <Button
-                variant="primary"
+                variant="surface"
                 size="lg"
                 disabled={readOnly || busy}
                 onClick={() => void handleSaveNode(true)}

@@ -661,7 +661,7 @@ export function SessionDetailView({
           <div className="flex flex-wrap items-center gap-1.5">
             {preview?.resumeCommand ? (
               <Button
-                variant="surface"
+                variant="primary"
                 size="md"
                 onClick={handleCopyResume}
                 title={preview.resumeCommand}
@@ -689,7 +689,7 @@ export function SessionDetailView({
               </>
             ) : null}
             <Button
-              variant="primary"
+              variant="surface"
               size="md"
               onClick={() =>
                 onInspectRequests({
@@ -1107,11 +1107,19 @@ export function SessionDetailView({
                             if (node) msgRefs.current.set(msgKey, node);
                             else msgRefs.current.delete(msgKey);
                           }}
-                          className="space-y-1.5"
+                          className={
+                            isUser
+                              ? "space-y-2 border-l-2 border-primary/70 pl-3.5"
+                              : "space-y-2"
+                          }
                         >
                           <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                             <span
-                              className={`font-medium ${isUser ? "text-primary" : "text-foreground/75"}`}
+                              className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10.5px] font-semibold leading-4 ${
+                                isUser
+                                  ? "bg-primary/10 text-primary"
+                                  : "bg-foreground/[0.06] text-foreground/80"
+                              }`}
                             >
                               {roleLabel(msg.role)}
                             </span>
@@ -1138,15 +1146,17 @@ export function SessionDetailView({
           )}
         </div>
 
-        {/* Transparent sticky prompt outline (cleaned user questions only) */}
+        {/* High-contrast sticky prompt outline well (cleaned user questions only) */}
         {hasTranscript && showToc && outlinePrompts.length > 0 ? (
           <aside className="hidden lg:block" aria-label="提问大纲">
-            <div className="sticky top-[calc(3.5rem+var(--transcript-toolbar,44px)+0.75rem)] [.shell-sidebar_&]:top-[calc(var(--transcript-toolbar,44px)+0.75rem)]">
-              <div className="mb-2 flex items-center justify-between px-2 text-[11px] font-medium text-muted-foreground">
+            <div className="tp-well sticky top-[calc(3.5rem+var(--transcript-toolbar,44px)+0.75rem)] p-3 [.shell-sidebar_&]:top-[calc(var(--transcript-toolbar,44px)+0.75rem)]">
+              <div className="mb-2 flex items-center justify-between border-b border-border/50 px-1 pb-2 text-[11.5px] font-semibold text-foreground">
                 <h2>提问大纲</h2>
-                <span className="num">{fmtInt(outlinePrompts.length)}</span>
+                <span className="num rounded bg-foreground/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {fmtInt(outlinePrompts.length)} 轮
+                </span>
               </div>
-              <nav className="thin-scroll max-h-[calc(100dvh-var(--transcript-toolbar,44px)-8rem)] space-y-0.5 overflow-y-auto overscroll-contain">
+              <nav className="thin-scroll max-h-[calc(100dvh-var(--transcript-toolbar,44px)-9rem)] space-y-1 overflow-y-auto overscroll-contain">
                 {outlinePrompts.map(({ key, label, promptIndex }) => (
                   <button
                     key={key}
@@ -1155,10 +1165,10 @@ export function SessionDetailView({
                       if (roleFilter !== "user" && roleFilter !== "all") setRoleFilter("all");
                       scrollToMessage(key);
                     }}
-                    className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-[11px] leading-4 text-muted-foreground transition-colors hover:bg-foreground/[0.045] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                    className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-[11.5px] leading-4 text-foreground/80 transition-colors hover:bg-accent/60 hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                   >
-                    <span className="num shrink-0 font-mono text-[10px] opacity-60">
-                      {promptIndex}
+                    <span className="num mt-0.5 shrink-0 font-mono text-[10px] font-medium text-muted-foreground">
+                      #{promptIndex}
                     </span>
                     <span className="line-clamp-2 min-w-0 flex-1">{label}</span>
                   </button>
