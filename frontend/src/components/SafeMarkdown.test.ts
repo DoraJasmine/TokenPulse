@@ -97,3 +97,35 @@ test("strips HTML comments, folds wrapped list continuations, and reflows soft b
   assert.match(html, /Line one of a wrapped paragraph\./);
   assert.match(html, /stores context across multiple lines cleanly\./);
 });
+
+test("preserves text on the same line after single-line and multi-line HTML comments while keeping code literal", () => {
+  const md = [
+    "<!-- generated -->保留这段说明",
+    "",
+    "<!-- multi-line",
+    "     comment -->后续正文",
+    "",
+    "前文<!-- inline -->后文",
+    "",
+    "保留 `<!-- inline-code -->` 示例",
+    "",
+    "```html",
+    "<!-- keep-in-fence -->",
+    "```",
+  ].join("\n");
+  const blocks = parseBlocks(md);
+  assert.deepEqual(blocks, [
+    { kind: "paragraph", lines: ["保留这段说明"] },
+    { kind: "paragraph", lines: ["后续正文"] },
+    { kind: "paragraph", lines: ["前文后文"] },
+    { kind: "paragraph", lines: ["保留 `<!-- inline-code -->` 示例"] },
+    { kind: "code", lang: "html", content: "<!-- keep-in-fence -->" },
+  ]);
+  const html = renderToStaticMarkup(createElement(SafeMarkdown, { text: md }));
+  assert.match(html, /保留这段说明/);
+  assert.match(html, /后续正文/);
+  assert.match(html, /前文后文/);
+  assert.match(html, /&lt;!-- inline-code --&gt;/);
+  assert.match(html, /&lt;!-- keep-in-fence --&gt;/);
+  assert.doesNotMatch(html, /generated/);
+});

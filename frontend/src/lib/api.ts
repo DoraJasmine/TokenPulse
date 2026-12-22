@@ -108,6 +108,7 @@ export function fetchSessions(
     tool?: string;
     workspace?: string;
     parentSessionId?: string;
+    hierarchy?: "all" | "with-subs" | "sub-only";
     archived?: boolean;
     q?: string;
     sortBy?: "updatedAt" | "createdAt" | "tokens";
@@ -124,6 +125,9 @@ export function fetchSessions(
   if (params.workspace && params.workspace !== "all") sp.set("workspace", params.workspace);
   if (params.parentSessionId && params.parentSessionId.trim()) {
     sp.set("parentSessionId", params.parentSessionId.trim());
+  }
+  if (params.hierarchy && params.hierarchy !== "all") {
+    sp.set("hierarchy", params.hierarchy);
   }
   if (typeof params.archived === "boolean") sp.set("archived", String(params.archived));
   if (params.q && params.q.trim()) sp.set("q", params.q.trim());

@@ -9,7 +9,10 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Timelike};
 use dm_core::{PriceSettings, Tool};
-use dm_store::{Filter, PerfBucket, Reader, RecordPage, SessionListFilter, TimedPoint, Totals};
+use dm_store::{
+    Filter, PerfBucket, Reader, RecordPage, SessionHierarchyFilter, SessionListFilter, TimedPoint,
+    Totals,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -57,6 +60,7 @@ pub struct SessionQuery {
     pub tool: Option<String>,
     pub workspace: Option<String>,
     pub parent_session_id: Option<String>,
+    pub hierarchy: Option<String>,
     pub archived: Option<bool>,
     pub q: Option<String>,
     pub sort_by: Option<String>,
@@ -846,6 +850,12 @@ impl LocalUsage {
                 }
             }
         }
+        let hierarchy = match params.hierarchy.as_deref().map(str::trim) {
+            None | Some("" | "all") => None,
+            Some("with-subs") => Some(SessionHierarchyFilter::WithSubs),
+            Some("sub-only") => Some(SessionHierarchyFilter::SubOnly),
+            Some(_) => return Err(InvalidQuery("invalid_hierarchy").into()),
+        };
         let limit = usize::try_from(params.limit.unwrap_or(50)).unwrap_or(50);
         let offset = usize::try_from(params.offset.unwrap_or(0)).unwrap_or(0);
         let pricing = self.pricing()?;
@@ -857,6 +867,7 @@ impl LocalUsage {
             tools: &tools,
             workspace: params.workspace.as_deref(),
             parent_session_id: params.parent_session_id.as_deref(),
+            hierarchy,
             archived: params.archived,
             search: params.q.as_deref(),
             sort_by: params.sort_by.as_deref(),

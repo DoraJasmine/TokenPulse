@@ -2563,3 +2563,123 @@ fn list_sessions_reports_subsession_counts_and_filters_by_parent_session_id() ->
     );
     Ok(())
 }
+
+#[test]
+fn list_sessions_filters_hierarchy_before_pagination() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(dir.path())?;
+
+    // Three newer root sessions sit ahead of any sub-agent / parent-with-subs row.
+    let mut newer = Vec::new();
+    for (idx, ts) in [(1, 9_000_i64), (2, 8_000), (3, 7_000)] {
+        let mut root = indexed(b"local", &format!("root-new-{idx}"));
+        root.title = Some(format!("Newer root {idx}"));
+        root.created_at = Some(ts - 100);
+        root.updated_at = Some(ts);
+        root.relation = dm_core::SessionRelation {
+            parent_session_id: None,
+            session_origin: Some("user".to_owned()),
+            thread_source: None,
+        };
+        newer.push(root);
+    }
+
+    let mut parent = indexed(b"local", "parent-page-2");
+    parent.title = Some("Older parent with subagent".to_owned());
+    parent.created_at = Some(5_000);
+    parent.updated_at = Some(6_000);
+    parent.relation = dm_core::SessionRelation {
+        parent_session_id: None,
+        session_origin: Some("user".to_owned()),
+        thread_source: None,
+    };
+
+    let mut subagent = indexed(b"local", "sub-page-2");
+    subagent.title = Some("Subagent on page 2".to_owned());
+    subagent.created_at = Some(4_000);
+    subagent.updated_at = Some(5_000);
+    subagent.relation = dm_core::SessionRelation {
+        parent_session_id: Some("parent-page-2".to_owned()),
+        session_origin: Some("subagent".to_owned()),
+        thread_source: Some("thread_spawn".to_owned()),
+    };
+
+    let mut fork = indexed(b"local", "fork-page-2");
+    fork.title = Some("Standalone fork session".to_owned());
+    fork.created_at = Some(3_000);
+    fork.updated_at = Some(4_000);
+    fork.relation = dm_core::SessionRelation {
+        parent_session_id: None,
+        session_origin: Some("fork".to_owned()),
+        thread_source: None,
+    };
+
+    let mut all = newer;
+    all.push(parent);
+    all.push(subagent);
+    all.push(fork);
+    writer.sync(Tool::Codex, &[], &[], &all, &checkpoint())?;
+
+    let pricing = PriceSettings::default();
+
+    // Unfiltered page 1 (limit=2) only contains newer roots; matching sub-sessions are past page 1.
+    let page1_all = reader.list_sessions(
+        &super::SessionListFilter {
+            limit: 2,
+            offset: 0,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(page1_all.total, 6);
+    assert_eq!(page1_all.items[0].session.key.id, "root-new-1");
+    assert_eq!(page1_all.items[1].session.key.id, "root-new-2");
+
+    // SubOnly must filter BEFORE pagination so page 1 returns the subagent & fork with exact total=2.
+    let sub_page1 = reader.list_sessions(
+        &super::SessionListFilter {
+            hierarchy: Some(super::SessionHierarchyFilter::SubOnly),
+            limit: 2,
+            offset: 0,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(sub_page1.total, 2);
+    assert_eq!(sub_page1.tool_counts.get("codex").copied(), Some(2));
+    assert_eq!(sub_page1.items.len(), 2);
+    assert_eq!(sub_page1.items[0].session.key.id, "sub-page-2");
+    assert_eq!(sub_page1.items[1].session.key.id, "fork-page-2");
+
+    // Second page slice of SubOnly (limit=1, offset=1) returns fork-page-2 with exact total=2.
+    let sub_page2 = reader.list_sessions(
+        &super::SessionListFilter {
+            hierarchy: Some(super::SessionHierarchyFilter::SubOnly),
+            limit: 1,
+            offset: 1,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(sub_page2.total, 2);
+    assert_eq!(sub_page2.items.len(), 1);
+    assert_eq!(sub_page2.items[0].session.key.id, "fork-page-2");
+
+    // WithSubs must filter BEFORE pagination and surface parent-page-2 right on page 1 with total=1.
+    let with_subs = reader.list_sessions(
+        &super::SessionListFilter {
+            hierarchy: Some(super::SessionHierarchyFilter::WithSubs),
+            limit: 2,
+            offset: 0,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(with_subs.total, 1);
+    assert_eq!(with_subs.tool_counts.get("codex").copied(), Some(1));
+    assert_eq!(with_subs.items.len(), 1);
+    assert_eq!(with_subs.items[0].session.key.id, "parent-page-2");
+    assert_eq!(with_subs.items[0].subsession_count, 1);
+
+    Ok(())
+}

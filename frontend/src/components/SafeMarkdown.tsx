@@ -32,7 +32,6 @@ function splitTableRow(line: string): string[] {
 function isBlockBoundary(lines: string[], idx: number): boolean {
   const line = lines[idx];
   if (!line || line.trim() === "") return true;
-  if (line.trimStart().startsWith("<!--")) return true;
   if (line.startsWith("```")) return true;
   if (/^#{1,4}\s+/.test(line)) return true;
   if (/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(line)) return true;
@@ -43,10 +42,78 @@ function isBlockBoundary(lines: string[], idx: number): boolean {
   return false;
 }
 
+/**
+ * Strip `<!-- ... -->` HTML comments outside fenced and inline code spans while preserving
+ * any surrounding or trailing non-comment text on the same line.
+ */
+function stripHtmlCommentsOutsideCode(rawLines: string[]): string[] {
+  const out: string[] = [];
+  let inFence = false;
+  let inComment = false;
+
+  for (const line of rawLines) {
+    if (!inComment && line.startsWith("```")) {
+      inFence = !inFence;
+      out.push(line);
+      continue;
+    }
+    if (inFence) {
+      out.push(line);
+      continue;
+    }
+
+    const strippedLeading = inComment || line.trimStart().startsWith("<!--");
+    let pos = 0;
+    let inInlineCode = false;
+    let buf = "";
+    let sawComment = inComment;
+
+    while (pos < line.length) {
+      if (inComment) {
+        const close = line.indexOf("-->", pos);
+        if (close === -1) {
+          pos = line.length;
+        } else {
+          inComment = false;
+          pos = close + 3;
+        }
+        continue;
+      }
+
+      const ch = line[pos];
+      if (ch === "`") {
+        inInlineCode = !inInlineCode;
+        buf += ch;
+        pos += 1;
+        continue;
+      }
+
+      if (!inInlineCode && line.startsWith("<!--", pos)) {
+        sawComment = true;
+        inComment = true;
+        pos += 4;
+        continue;
+      }
+
+      buf += ch;
+      pos += 1;
+    }
+
+    if (sawComment) {
+      const cleaned = strippedLeading ? buf.trimStart() : buf;
+      out.push(cleaned.trim() ? cleaned : "");
+    } else {
+      out.push(buf);
+    }
+  }
+
+  return out;
+}
+
 const headingTags = ["h3", "h4", "h5", "h6"] as const;
 
 export function parseBlocks(text: string): Block[] {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const lines = stripHtmlCommentsOutsideCode(text.replace(/\r\n/g, "\n").split("\n"));
   const blocks: Block[] = [];
   let i = 0;
 
@@ -54,16 +121,6 @@ export function parseBlocks(text: string): Block[] {
     // Consume the first line even if no block matcher recognizes it.
     const line = lines[i++];
     if (!line.trim()) continue;
-
-    if (line.trimStart().startsWith("<!--")) {
-      if (!line.includes("-->")) {
-        while (i < lines.length && !lines[i].includes("-->")) {
-          i += 1;
-        }
-        if (i < lines.length) i += 1;
-      }
-      continue;
-    }
 
     const fence = line.match(/^```([^\n]*)$/);
     if (fence) {

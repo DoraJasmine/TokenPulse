@@ -85,6 +85,15 @@ pub struct SessionUsage {
     pub requests: i64,
 }
 
+/// Hierarchy filter for browsing parent vs sub-session/sub-agent rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionHierarchyFilter {
+    /// Only sessions that have at least one child sub-session/sub-agent.
+    WithSubs,
+    /// Only sub-sessions / sub-agents / review threads / forks.
+    SubOnly,
+}
+
 /// Filter parameters for browsing indexed sessions across all tools.
 #[derive(Debug, Default)]
 pub struct SessionListFilter<'a> {
@@ -93,6 +102,7 @@ pub struct SessionListFilter<'a> {
     pub excluded_distros: &'a [String],
     pub workspace: Option<&'a str>,
     pub parent_session_id: Option<&'a str>,
+    pub hierarchy: Option<SessionHierarchyFilter>,
     pub archived: Option<bool>,
     pub search: Option<&'a str>,
     pub sort_by: Option<&'a str>,
@@ -424,7 +434,8 @@ impl Reader {
         let native_offset = filter.offset.saturating_sub(host_only_items.len());
         let skip = filter.offset - native_offset;
         let mut items = if native_offset < native_total {
-            let (where_sql, bound) = build_session_where(filter, has_links, has_link_archived);
+            let (where_sql, bound) =
+                build_session_where(filter, table, has_links, has_link_archived);
             query_native_session_page(
                 &connection,
                 filter,
@@ -607,6 +618,7 @@ fn query_tool_counts(
         excluded_distros: filter.excluded_distros,
         workspace: filter.workspace,
         parent_session_id: filter.parent_session_id,
+        hierarchy: filter.hierarchy,
         archived: filter.archived,
         search: filter.search,
         sort_by: None,
@@ -614,7 +626,8 @@ fn query_tool_counts(
         limit: 0,
         offset: 0,
     };
-    let (tc_where, tc_bound) = build_session_where(&count_filter, has_links, has_link_archived);
+    let (tc_where, tc_bound) =
+        build_session_where(&count_filter, table, has_links, has_link_archived);
     let tc_sql = format!("SELECT s.tool, COUNT(*) FROM {table} s{tc_where} GROUP BY s.tool");
     let mut tc_stmt = connection.prepare_cached(&tc_sql)?;
     let tc_rows = tc_stmt.query_map(params_from_iter(&tc_bound), |row| {
@@ -630,6 +643,7 @@ fn query_tool_counts(
 
 pub(super) fn build_session_where(
     filter: &SessionListFilter<'_>,
+    table: &str,
     has_links: bool,
     has_link_archived: bool,
 ) -> (String, Vec<Value>) {
@@ -671,6 +685,48 @@ pub(super) fn build_session_where(
         } else {
             clauses.push("s.parent_session_id = ?".to_owned());
             bound.push(Value::Text(parent_id.to_owned()));
+        }
+    }
+    if let Some(hierarchy) = filter.hierarchy {
+        match hierarchy {
+            SessionHierarchyFilter::SubOnly => {
+                let mut sub_clause = String::from(
+                    "((s.parent_session_id IS NOT NULL AND TRIM(s.parent_session_id) != '') \
+                     OR LOWER(COALESCE(s.session_origin, '')) IN ('subagent', 'guardian', 'fork') \
+                     OR LOWER(COALESCE(s.thread_source, '')) LIKE '%subagent%' \
+                     OR LOWER(COALESCE(s.thread_source, '')) LIKE '%guardian%' \
+                     OR LOWER(COALESCE(s.thread_source, '')) LIKE '%thread_spawn%'",
+                );
+                if has_links {
+                    sub_clause.push_str(
+                        " OR EXISTS (SELECT 1 FROM session_links l \
+                         WHERE l.tool = s.tool AND l.acp_session_id = s.session_id \
+                           AND (l.native_scope IS NULL OR l.native_scope = s.scope) \
+                           AND ((l.parent_host_session_id IS NOT NULL AND TRIM(l.parent_host_session_id) != '') \
+                             OR LOWER(COALESCE(l.origin, '')) IN ('subagent', 'guardian', 'fork')))",
+                    );
+                }
+                sub_clause.push(')');
+                clauses.push(sub_clause);
+            }
+            SessionHierarchyFilter::WithSubs => {
+                let mut parent_clause = format!(
+                    "(EXISTS (SELECT 1 FROM {table} c \
+                      WHERE c.parent_session_id = s.session_id AND c.session_id != s.session_id)"
+                );
+                if has_links {
+                    parent_clause.push_str(
+                        " OR EXISTS (SELECT 1 FROM session_links l \
+                          WHERE l.parent_host_session_id IS NOT NULL \
+                            AND l.acp_session_id != s.session_id \
+                            AND COALESCE((SELECT p.acp_session_id FROM session_links p \
+                                          WHERE p.host_session_id = l.parent_host_session_id LIMIT 1), \
+                                         l.parent_host_session_id) = s.session_id)",
+                    );
+                }
+                parent_clause.push(')');
+                clauses.push(parent_clause);
+            }
         }
     }
     if let Some(archived) = filter.archived {

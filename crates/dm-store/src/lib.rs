@@ -28,7 +28,9 @@ pub mod quota_db;
 mod quota_usage;
 mod sessions;
 pub use desktop_host::{HostPreviewEntry, HostPreviewPage, HostPreviewTarget, HostSessionLink};
-pub use sessions::{SessionListFilter, SessionListItem, SessionListPage, SessionUsage};
+pub use sessions::{
+    SessionHierarchyFilter, SessionListFilter, SessionListItem, SessionListPage, SessionUsage,
+};
 
 #[cfg(test)]
 mod tests;
@@ -1195,6 +1197,7 @@ impl Reader {
                 excluded_distros,
                 ..Default::default()
             },
+            table,
             false,
             false,
         );

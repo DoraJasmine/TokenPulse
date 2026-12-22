@@ -7,6 +7,13 @@ import type {
   UsageFilterParams,
 } from "../types";
 import { fetchSessionPreview, fetchSessions } from "../lib/api";
+import { sessionOriginMeta, shortSessionId } from "../lib/sessionsTree";
+import {
+  fetchChildSessionsBatch,
+  mergeUniqueSessions,
+  type SubsessionBucket,
+} from "../lib/subsessionLoader";
+import { Button } from "./Button";
 import {
   fmtFullTime,
   fmtInt,
@@ -42,6 +49,7 @@ interface SessionDetailViewProps {
   target: SessionDetailTarget;
   currency: Currency;
   fxRate: number;
+  revision?: string;
   readOnly: boolean;
   embedded?: boolean;
   knownSessions?: SessionListItem[];
@@ -51,28 +59,13 @@ interface SessionDetailViewProps {
   onKimiAction?: (action: "archive" | "unarchive" | "delete", item: SessionListItem) => void;
 }
 
-function detailOriginLabel(origin?: string | null, threadSource?: string | null, hasParent?: boolean): string | null {
-  const src = (threadSource ?? "").toLowerCase();
-  if (src.includes("guardian")) return "复核子线程";
-  const org = (origin ?? "").toLowerCase();
-  if (org === "subagent") return "子代理";
-  if (org === "fork") return "分支会话";
-  if (org === "routine") return "定时任务";
-  if (hasParent) return "子会话";
-  return null;
-}
-
-function detailShortId(id: string): string {
-  const cleaned = id.replace(/^(session_|sess_|agent-)/i, "");
-  return `#${cleaned.slice(0, 7)}`;
-}
-
 const PAGE_LIMIT = 80;
 
 export function SessionDetailView({
   target,
   currency,
   fxRate,
+  revision,
   readOnly,
   embedded = false,
   knownSessions = [],
@@ -89,7 +82,11 @@ export function SessionDetailView({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [olderError, setOlderError] = useState<string | null>(null);
-  const [childSessions, setChildSessions] = useState<SessionListItem[]>([]);
+  const [childBucket, setChildBucket] = useState<SubsessionBucket | null>(null);
+  const [childrenLoading, setChildrenLoading] = useState(false);
+  const [childrenLoadingMore, setChildrenLoadingMore] = useState(false);
+  const [childrenError, setChildrenError] = useState<string | null>(null);
+  const [childrenRetrySeq, setChildrenRetrySeq] = useState(0);
   const [childrenOpen, setChildrenOpen] = useState(true);
   const toolbarRef = useRef<HTMLDivElement>(null);
 
@@ -283,55 +280,93 @@ export function SessionDetailView({
     );
   }, [item?.parentSessionId, knownSessions, target.peerDevice]);
 
+  const knownChildren = useMemo(
+    () =>
+      knownSessions.filter(
+        (s) =>
+          s.parentSessionId === target.sessionId &&
+          (s.peerDevice ?? undefined) === (target.peerDevice ?? undefined),
+      ),
+    [knownSessions, target.sessionId, target.peerDevice],
+  );
+
+  const hasItemMeta = Boolean(item);
+  const expectedSubCount = item?.subsessionCount ?? 0;
+
   useEffect(() => {
-    const fromKnown = knownSessions.filter(
-      (s) =>
-        s.parentSessionId === target.sessionId &&
-        (s.peerDevice ?? undefined) === (target.peerDevice ?? undefined),
-    );
-    const expectedCount = item?.subsessionCount ?? 0;
-    if (fromKnown.length > 0 && fromKnown.length >= expectedCount) {
-      setChildSessions(fromKnown);
-      return;
-    }
-    if (expectedCount === 0 && fromKnown.length === 0) {
-      setChildSessions([]);
+    if (hasItemMeta && expectedSubCount === 0 && knownChildren.length === 0) {
+      setChildBucket(null);
+      setChildrenLoading(false);
+      setChildrenError(null);
       return;
     }
     const controller = new AbortController();
-    fetchSessions(
-      {
-        parentSessionId: target.sessionId,
-        peerDevice: target.peerDevice,
-        sortBy: "updatedAt",
-        order: "desc",
-        limit: 100,
-      },
-      controller.signal,
-    )
-      .then((res) => {
+    setChildrenLoading(true);
+    setChildrenError(null);
+    fetchChildSessionsBatch({
+      parentSessionId: target.sessionId,
+      peerDevice: target.peerDevice,
+      pageSize: 100,
+      maxPages: 5,
+      fetcher: fetchSessions,
+      signal: controller.signal,
+    })
+      .then((bucket) => {
         if (controller.signal.aborted) return;
-        const fetched = target.peerDevice
-          ? res.items.map((s) => ({
-              ...s,
-              peerDevice: target.peerDevice,
-              deviceLabel: target.peerDevice,
-              isLocal: false,
-            }))
-          : res.items;
-        setChildSessions(fetched.length >= fromKnown.length ? fetched : fromKnown);
+        setChildBucket(bucket);
+        setChildrenLoading(false);
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setChildSessions(fromKnown);
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setChildrenError(err instanceof Error && err.message ? err.message : "加载子会话失败");
+        setChildrenLoading(false);
       });
     return () => controller.abort();
-  }, [target.sessionId, target.peerDevice, item?.subsessionCount, knownSessions]);
+  }, [
+    target.sessionId,
+    target.peerDevice,
+    hasItemMeta,
+    expectedSubCount,
+    knownChildren.length,
+    revision,
+    childrenRetrySeq,
+  ]);
 
-  const originTag = detailOriginLabel(
-    item?.sessionOrigin,
-    item?.threadSource,
-    Boolean(item?.parentSessionId),
+  const handleLoadMoreChildren = useCallback(() => {
+    if (!childBucket?.hasMore || childrenLoadingMore) return;
+    setChildrenLoadingMore(true);
+    setChildrenError(null);
+    fetchChildSessionsBatch({
+      parentSessionId: target.sessionId,
+      peerDevice: target.peerDevice,
+      startOffset: childBucket.nextOffset,
+      existingItems: childBucket.items,
+      pageSize: 100,
+      maxPages: 5,
+      fetcher: fetchSessions,
+    })
+      .then((nextBucket) => {
+        setChildBucket(nextBucket);
+      })
+      .catch((err: unknown) => {
+        setChildrenError(err instanceof Error && err.message ? err.message : "加载更多子会话失败");
+      })
+      .finally(() => {
+        setChildrenLoadingMore(false);
+      });
+  }, [childBucket, childrenLoadingMore, target.sessionId, target.peerDevice]);
+
+  const childSessions = useMemo(
+    () => mergeUniqueSessions(childBucket?.items ?? [], knownChildren),
+    [childBucket, knownChildren],
   );
+  const childTotal = Math.max(
+    childSessions.length,
+    childBucket?.total ?? 0,
+    item?.subsessionCount ?? 0,
+  );
+
+  const originMeta = item ? sessionOriginMeta(item) : null;
   const totalCount = preview?.totalMessages ?? preview?.messageCount ?? messages.length;
   const hasTranscript = Boolean(preview?.available && messages.length > 0);
   const Title = embedded ? "h2" : "h1";
@@ -393,10 +428,18 @@ export function SessionDetailView({
                 </span>
               );
             })()}
-            {originTag ? (
-              <span className="tp-tag tp-tag-primary">
+            {originMeta ? (
+              <span
+                className={`tp-tag ${
+                  originMeta.tone === "amber"
+                    ? "tp-tag-amber"
+                    : originMeta.tone === "primary"
+                      ? "tp-tag-primary"
+                      : "tp-tag-soft"
+                }`}
+              >
                 <IconGitBranch size={10} />
-                <span>{originTag}</span>
+                <span>{originMeta.label}</span>
               </span>
             ) : null}
             {item?.archived ? (
@@ -420,10 +463,10 @@ export function SessionDetailView({
             >
               <IconGitBranch size={11} className="shrink-0" />
               <span className="truncate">
-                隶属于父会话：{knownParent?.title || detailShortId(item.parentSessionId)}
+                隶属于父会话：{knownParent?.title || shortSessionId(item.parentSessionId)}
               </span>
               <span className="shrink-0 font-mono text-[10px] opacity-80">
-                {detailShortId(item.parentSessionId)}
+                {shortSessionId(item.parentSessionId)}
               </span>
             </button>
           ) : null}
@@ -529,7 +572,7 @@ export function SessionDetailView({
       </div>
 
       {/* Sub-Sessions / Sub-Agents Strip */}
-      {childSessions.length > 0 ? (
+      {childTotal > 0 || childrenLoading || childrenError ? (
         <section className="tp-well overflow-hidden" aria-label="子会话与子代理">
           <button
             type="button"
@@ -541,20 +584,51 @@ export function SessionDetailView({
               {childrenOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
               <IconGitBranch size={13} className="text-primary" />
               <span>子会话 / 子代理</span>
-              <span className="tp-tag tp-tag-primary num">{childSessions.length}</span>
+              <span className="tp-tag tp-tag-primary num">
+                {childBucket?.hasMore
+                  ? `${fmtInt(childSessions.length)} / ${fmtInt(childTotal)}`
+                  : fmtInt(childTotal)}
+              </span>
             </span>
-            <span className="num text-[11px] text-muted-foreground">
-              子代理合计{" "}
-              <strong className="font-semibold text-foreground">
-                {fmtTokensCompact(childSessions.reduce((sum, c) => sum + c.totalTokens, 0))}
-              </strong>{" "}
-              Token
-            </span>
+            {childSessions.length > 0 ? (
+              <span className="num text-[11px] text-muted-foreground">
+                子代理合计{" "}
+                <strong className="font-semibold text-foreground">
+                  {fmtTokensCompact(childSessions.reduce((sum, c) => sum + c.totalTokens, 0))}
+                </strong>{" "}
+                Token
+              </span>
+            ) : null}
           </button>
           {childrenOpen ? (
             <div className="divide-y divide-border/45 border-t border-border/50">
+              {childrenError ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 bg-destructive/10 px-4 py-2.5 text-xs text-destructive"
+                >
+                  <span>加载子会话失败：{childrenError}</span>
+                  <Button
+                    variant="surface"
+                    size="sm"
+                    disabled={childrenLoading || childrenLoadingMore}
+                    onClick={() => setChildrenRetrySeq((n) => n + 1)}
+                  >
+                    重试
+                  </Button>
+                </div>
+              ) : null}
+              {childrenLoading && childSessions.length === 0 ? (
+                <div className="p-3" role="status" aria-busy="true">
+                  <div className="skeleton h-9 w-full rounded-lg" />
+                </div>
+              ) : null}
               {childSessions.map((child) => {
-                const tag = detailOriginLabel(child.sessionOrigin, child.threadSource, true) ?? "子代理";
+                const origin = sessionOriginMeta(child) ?? {
+                  label: "子代理",
+                  tone: "primary" as const,
+                  isSub: true,
+                };
                 const stamp = child.updatedAt ?? child.createdAt ?? 0;
                 return (
                   <button
@@ -576,16 +650,20 @@ export function SessionDetailView({
                       <ProviderMark tool={child.tool} label={child.toolLabel} size={14} />
                       <span
                         className={`tp-tag ${
-                          tag === "复核子线程" ? "tp-tag-amber" : "tp-tag-primary"
+                          origin.tone === "amber"
+                            ? "tp-tag-amber"
+                            : origin.tone === "primary"
+                              ? "tp-tag-primary"
+                              : "tp-tag-soft"
                         }`}
                       >
-                        {tag}
+                        {origin.label}
                       </span>
                       <span className="truncate font-medium text-foreground">
                         {child.title || child.threadSource || child.sessionId}
                       </span>
                       <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
-                        {detailShortId(child.sessionId)}
+                        {shortSessionId(child.sessionId)}
                       </span>
                     </div>
                     <span className="num hidden text-right text-muted-foreground sm:inline">
@@ -600,6 +678,21 @@ export function SessionDetailView({
                   </button>
                 );
               })}
+              {childBucket?.hasMore ? (
+                <div className="num flex items-center justify-between gap-2 px-4 py-2.5 text-[11px] text-muted-foreground">
+                  <span>
+                    已加载 {fmtInt(childSessions.length)} / {fmtInt(childTotal)} 个子代理
+                  </span>
+                  <Button
+                    variant="surface"
+                    size="sm"
+                    disabled={childrenLoadingMore}
+                    onClick={handleLoadMoreChildren}
+                  >
+                    {childrenLoadingMore ? "加载中…" : "加载更多子会话"}
+                  </Button>
+                </div>
+              ) : null}
             </div>
           ) : null}
         </section>

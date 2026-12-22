@@ -142,6 +142,9 @@ export function AboutPanel({
               复制失败，请手动选中复制。
             </p>
           ) : null}
+          <span role="status" aria-live="polite" className="sr-only">
+            {dirCopied ? "已复制本地数据目录路径" : verCopied ? "已复制诊断信息" : ""}
+          </span>
         </section>
       </div>
     </div>

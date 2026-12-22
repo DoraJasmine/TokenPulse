@@ -47,9 +47,6 @@ import {
   normalizeDeviceLabels,
   ompReadingSummary,
   partitionProviderWindows,
-  planQuotaGrid,
-  quotaGridUnitsForWidth,
-  quotaPrimaryLayout,
   resolveQuotaLevel,
   resolveUnavailableStatus,
   resolveWindowFreshness,
@@ -987,26 +984,6 @@ function ProviderStatus({
   );
 }
 
-function useAccountsGridUnits(containerRef: React.RefObject<HTMLDivElement | null>): 2 | 4 | 6 | 8 {
-  const [units, setUnits] = useState<2 | 4 | 6 | 8>(4);
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const sync = (width: number) => {
-      const next = quotaGridUnitsForWidth(width);
-      setUnits((prev) => (prev === next ? prev : next));
-    };
-    sync(el.getBoundingClientRect().width);
-    const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width;
-      if (typeof width === "number" && width > 0) sync(width);
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [containerRef]);
-  return units;
-}
-
 function activateQuotaCard(event: KeyboardEvent<HTMLElement>) {
   if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
   event.preventDefault();
@@ -1196,9 +1173,6 @@ export function QuotaPage({ readOnly }: QuotaProps) {
     return quotaDetailWindows(activeProvider)[0]?.value ?? null;
   }, [selectedWindowKind, activeProvider]);
 
-  const accountsContainerRef = useRef<HTMLDivElement>(null);
-  const accountsUnitsPerRow = useAccountsGridUnits(accountsContainerRef);
-
   // Timeline strictly tracks active accounts — switched historical accounts never enter resets ahead.
   const resetsAheadItems = useMemo(
     () => collectResetsAhead(primaryConfigured, now),
@@ -1252,12 +1226,6 @@ export function QuotaPage({ readOnly }: QuotaProps) {
     }
     return { twinActiveEntries: twin, groupedActiveEntries: grouped };
   }, [primaryConfigured, expandedSecondaryCards]);
-
-  // Keep layout helpers referenced cleanly for responsive metrics compatibility.
-  void accountsUnitsPerRow;
-  void planQuotaGrid;
-  void quotaPrimaryLayout;
-
 
   async function mutate(operation: () => Promise<void>, success: string, fallback: string) {
     if (locked || pendingRef.current) return false;
@@ -1788,7 +1756,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                 resetsAheadItems.length > 0 ? "xl:grid-cols-[minmax(0,1fr)_316px]" : ""
               }`}
             >
-              <div ref={accountsContainerRef} className="flex min-w-0 flex-col gap-4">
+              <div className="flex min-w-0 flex-col gap-4">
                 {/* Equal-Width Twin Sculpted Cards (Codex, Kimi, DeepSeek, ZCode, etc.) */}
                 {twinActiveEntries.length > 0 ? (
                   <div

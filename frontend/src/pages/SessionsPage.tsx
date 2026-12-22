@@ -34,6 +34,12 @@ import {
   shortSessionId,
   type ThreadedSessionEntry,
 } from "../lib/sessionsTree";
+import {
+  SubsessionCache,
+  fetchChildSessionsBatch,
+  mergeUniqueSessions,
+  type SubsessionBucket,
+} from "../lib/subsessionLoader";
 import { Button } from "../components/Button";
 import { FilterDropdown, SingleSelect, type FilterOption } from "../components/FilterDropdown";
 import { Modal } from "../components/Modal";
@@ -171,13 +177,13 @@ const sessionsPageStore: {
   lastSig: string | null;
   data: SessionListResponse | null;
   previewCache: Map<string, SessionPreviewResponse>;
-  childrenCache: Map<string, SessionListItem[]>;
+  childrenCache: SubsessionCache;
 } = {
   remotePeers: [],
   lastSig: null,
   data: null,
   previewCache: new Map(),
-  childrenCache: new Map(),
+  childrenCache: new SubsessionCache(),
 };
 let sessionsPageMounted = 0;
 
@@ -218,7 +224,17 @@ export function SessionsPage({
     () => (selectedDevices.length ? selectedDevices : ["local", ...remotePeers.map((dev) => `peer:${dev}`)]),
     [selectedDevices, remotePeers],
   );
-  const filterSig = JSON.stringify([targets, selectedTools, statusFilter, debouncedSearch, sortBy, order, limit, viewMode]);
+  const filterSig = JSON.stringify([
+    targets,
+    selectedTools,
+    statusFilter,
+    hierarchyFilter,
+    debouncedSearch,
+    sortBy,
+    order,
+    limit,
+    viewMode,
+  ]);
   const [pageState, setPageState] = useState<{ key: string; page: number }>({
     key: filterSig,
     page: 0,
@@ -233,12 +249,15 @@ export function SessionsPage({
   };
   const [refreshNonce, setRefreshNonce] = useState(0);
   const forceRefreshRef = useRef(false);
+  const childCacheVersion = `${revision}:${refreshNonce}`;
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [toggledParents, setToggledParents] = useState<Record<string, boolean>>({});
   const [groupVisibleCounts, setGroupVisibleCounts] = useState<Record<string, number>>({});
-  const [fetchedChildrenMap, setFetchedChildrenMap] = useState<Record<string, SessionListItem[]>>({});
+  const [fetchedChildrenMap, setFetchedChildrenMap] = useState<Record<string, SubsessionBucket>>({});
   const [loadingChildrenMap, setLoadingChildrenMap] = useState<Record<string, boolean>>({});
+  const [childrenErrorMap, setChildrenErrorMap] = useState<Record<string, string>>({});
+  const inFlightChildrenRef = useRef<Map<string, AbortController>>(new Map());
 
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
   const [previewData, setPreviewData] = useState<SessionPreviewResponse | null>(null);
@@ -264,10 +283,24 @@ export function SessionsPage({
 
   useEffect(() => {
     sessionsPageMounted += 1;
+    const inflight = inFlightChildrenRef.current;
     return () => {
       sessionsPageMounted = Math.max(0, sessionsPageMounted - 1);
+      for (const ctrl of inflight.values()) ctrl.abort();
+      inflight.clear();
     };
   }, []);
+
+  // Invalidate both module-level and component-level sub-session caches when live revision advances.
+  useEffect(() => {
+    if (!sessionsPageStore.childrenCache.syncVersion(childCacheVersion)) return;
+    for (const ctrl of inFlightChildrenRef.current.values()) ctrl.abort();
+    inFlightChildrenRef.current.clear();
+    sessionsPageStore.previewCache.clear();
+    setFetchedChildrenMap({});
+    setLoadingChildrenMap({});
+    setChildrenErrorMap({});
+  }, [childCacheVersion]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -340,10 +373,17 @@ export function SessionsPage({
       offset = 0,
     ): Promise<SessionListResponse> => {
       const peerDevice = target.startsWith("peer:") ? target.slice(5) : undefined;
-      const fetchPage = (start: number, size: number, tool?: string) =>
+      const hierarchyParam = hierarchyFilter !== "all" ? hierarchyFilter : undefined;
+      const fetchPage = (
+        start: number,
+        size: number,
+        tool?: string,
+        hierarchy?: "with-subs" | "sub-only",
+      ) =>
         fetchSessions(
           {
             tool,
+            hierarchy,
             archived,
             q: debouncedSearch || undefined,
             sortBy,
@@ -359,19 +399,31 @@ export function SessionsPage({
       let page: SessionListResponse;
       let legacy = false;
       try {
-        page = await fetchPage(offset, count, toolParam);
+        page = await fetchPage(offset, count, toolParam, hierarchyParam);
       } catch (err) {
-        if (!peerDevice || selectedTools.length < 2 || controller.signal.aborted) throw err;
+        if (
+          !peerDevice ||
+          (selectedTools.length < 2 && !hierarchyParam) ||
+          controller.signal.aborted
+        ) {
+          throw err;
+        }
         legacy = true;
         page = await fetchPage(0, 200);
       }
       const items: SessionListItem[] = [];
       let cursor = legacy ? 0 : offset;
       let matches = 0;
+      const matchesLegacy = (item: SessionListItem) => {
+        if (selectedTools.length > 0 && !selectedTools.includes(item.tool)) return false;
+        if (hierarchyParam === "sub-only") return isSubSessionRow(item);
+        if (hierarchyParam === "with-subs") return (item.subsessionCount ?? 0) > 0;
+        return true;
+      };
       while (true) {
         controller.signal.throwIfAborted();
         for (const item of page.items) {
-          if (legacy && (!selectedTools.includes(item.tool) || matches++ < offset)) continue;
+          if (legacy && (!matchesLegacy(item) || matches++ < offset)) continue;
           if (items.length < count) {
             items.push(
               peerDevice ? { ...item, peerDevice, deviceLabel: peerDevice, isLocal: false } : item,
@@ -383,7 +435,7 @@ export function SessionsPage({
         if (!page.items.length) throw new Error("设备返回的会话分页不完整");
         page = legacy
           ? await fetchPage(cursor, 200)
-          : await fetchPage(cursor, count - items.length, toolParam);
+          : await fetchPage(cursor, count - items.length, toolParam, hierarchyParam);
       }
       return { ...page, items, total: legacy ? matches : page.total, offset, limit: count };
     };
@@ -518,7 +570,7 @@ export function SessionsPage({
     }
 
     return () => controller.abort();
-  }, [cacheKey, targets, selectedTools, statusFilter, debouncedSearch, viewMode, sortBy, order, limit, pageIndex, revision, refreshNonce]);
+  }, [cacheKey, targets, selectedTools, statusFilter, hierarchyFilter, debouncedSearch, viewMode, sortBy, order, limit, pageIndex, revision, refreshNonce]);
 
   const items = useMemo(() => data?.items ?? [], [data]);
   const total = data?.total ?? 0;
@@ -530,8 +582,8 @@ export function SessionsPage({
   const allKnownItems = useMemo(() => {
     const map = new Map<string, SessionListItem>();
     for (const row of items) map.set(sessionRowKey(row), row);
-    for (const list of Object.values(fetchedChildrenMap)) {
-      for (const child of list) {
+    for (const bucket of Object.values(fetchedChildrenMap)) {
+      for (const child of bucket.items) {
         const k = sessionRowKey(child);
         if (!map.has(k)) map.set(k, child);
       }
@@ -566,63 +618,80 @@ export function SessionsPage({
     return { subRows, parentsWithSubs };
   }, [items]);
 
-  const loadMissingChildren = useCallback((parent: SessionListItem) => {
-    const pKey = `${parent.peerDevice ?? "local"}:${parent.sessionId}`;
-    const cached = sessionsPageStore.childrenCache.get(pKey);
-    if (cached) {
-      setFetchedChildrenMap((prev) => (prev[pKey] ? prev : { ...prev, [pKey]: cached }));
-      return;
-    }
-    setLoadingChildrenMap((prev) => {
-      if (prev[pKey]) return prev;
-      return { ...prev, [pKey]: true };
-    });
-    fetchSessions({
-      parentSessionId: parent.sessionId,
-      peerDevice: parent.peerDevice || undefined,
-      sortBy: "updatedAt",
-      order: "desc",
-      limit: 100,
-    })
-      .then((res) => {
-        const normalized = parent.peerDevice
-          ? res.items.map((item) => ({
-              ...item,
-              peerDevice: parent.peerDevice,
-              deviceLabel: parent.peerDevice,
-              isLocal: false,
-            }))
-          : res.items;
-        sessionsPageStore.childrenCache.set(pKey, normalized);
-        setFetchedChildrenMap((prev) => ({ ...prev, [pKey]: normalized }));
-      })
-      .catch(() => {
-        /* Keep already-loaded inline children */
-      })
-      .finally(() => {
-        setLoadingChildrenMap((prev) => {
-          const next = { ...prev };
-          delete next[pKey];
-          return next;
-        });
+  const loadMissingChildren = useCallback(
+    (parent: SessionListItem, opts?: { force?: boolean; loadMore?: boolean }) => {
+      const pKey = `${parent.peerDevice ?? "local"}:${parent.sessionId}`;
+      sessionsPageStore.childrenCache.syncVersion(childCacheVersion);
+      const cached = sessionsPageStore.childrenCache.get(pKey);
+      if (!opts?.force && !opts?.loadMore && cached) {
+        setFetchedChildrenMap((prev) => (prev[pKey] === cached ? prev : { ...prev, [pKey]: cached }));
+        return;
+      }
+      if (opts?.loadMore && cached && !cached.hasMore) {
+        return;
+      }
+      const existingCtrl = inFlightChildrenRef.current.get(pKey);
+      if (existingCtrl) {
+        if (!opts?.force) return;
+        existingCtrl.abort();
+      }
+      const controller = new AbortController();
+      inFlightChildrenRef.current.set(pKey, controller);
+      const requestVersion = childCacheVersion;
+      setChildrenErrorMap((prev) => {
+        if (!(pKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[pKey];
+        return next;
       });
-  }, []);
+      setLoadingChildrenMap((prev) => ({ ...prev, [pKey]: true }));
+
+      fetchChildSessionsBatch({
+        parentSessionId: parent.sessionId,
+        peerDevice: parent.peerDevice || undefined,
+        startOffset: opts?.loadMore && cached ? cached.nextOffset : 0,
+        existingItems: opts?.loadMore && cached ? cached.items : [],
+        pageSize: 100,
+        maxPages: 5,
+        fetcher: fetchSessions,
+        signal: controller.signal,
+      })
+        .then((bucket) => {
+          if (
+            controller.signal.aborted ||
+            sessionsPageStore.childrenCache.currentVersion() !== requestVersion
+          ) {
+            return;
+          }
+          sessionsPageStore.childrenCache.set(pKey, bucket);
+          setFetchedChildrenMap((prev) => ({ ...prev, [pKey]: bucket }));
+        })
+        .catch((err: unknown) => {
+          if (controller.signal.aborted) return;
+          const msg = err instanceof Error && err.message ? err.message : "加载子会话失败";
+          setChildrenErrorMap((prev) => ({ ...prev, [pKey]: msg }));
+        })
+        .finally(() => {
+          if (inFlightChildrenRef.current.get(pKey) === controller) {
+            inFlightChildrenRef.current.delete(pKey);
+          }
+          setLoadingChildrenMap((prev) => {
+            if (!prev[pKey]) return prev;
+            const next = { ...prev };
+            delete next[pKey];
+            return next;
+          });
+        });
+    },
+    [childCacheVersion],
+  );
 
   const mergeChildrenForParent = useCallback(
     (parent: SessionListItem, inlineChildren: SessionListItem[]): SessionListItem[] => {
       const pKey = `${parent.peerDevice ?? "local"}:${parent.sessionId}`;
-      const extra = fetchedChildrenMap[pKey] ?? sessionsPageStore.childrenCache.get(pKey) ?? [];
+      const extra = fetchedChildrenMap[pKey]?.items ?? sessionsPageStore.childrenCache.get(pKey)?.items ?? [];
       if (extra.length === 0) return inlineChildren;
-      const seen = new Set(inlineChildren.map((c) => sessionRowKey(c)));
-      const merged = [...inlineChildren];
-      for (const c of extra) {
-        const ck = sessionRowKey(c);
-        if (!seen.has(ck)) {
-          seen.add(ck);
-          merged.push(c);
-        }
-      }
-      return merged;
+      return mergeUniqueSessions(inlineChildren, extra);
     },
     [fetchedChildrenMap],
   );
@@ -750,10 +819,57 @@ export function SessionsPage({
   useEffect(() => {
     if (!selectedSession) return;
     const expected = selectedSession.subsessionCount ?? 0;
-    if (expected > selectedChildren.length) {
+    const pKey = `${selectedSession.peerDevice ?? "local"}:${selectedSession.sessionId}`;
+    if (
+      expected > selectedChildren.length &&
+      !fetchedChildrenMap[pKey] &&
+      !loadingChildrenMap[pKey] &&
+      !childrenErrorMap[pKey]
+    ) {
       loadMissingChildren(selectedSession);
     }
-  }, [selectedSession, selectedChildren.length, loadMissingChildren]);
+  }, [
+    selectedSession,
+    selectedChildren.length,
+    fetchedChildrenMap,
+    loadingChildrenMap,
+    childrenErrorMap,
+    loadMissingChildren,
+    childCacheVersion,
+  ]);
+
+  // Keep expanded parent branches hydrated on initial auto-expand and after live revision invalidation.
+  useEffect(() => {
+    const entries =
+      viewMode === "project"
+        ? projectGroups.flatMap((g) => g.entries)
+        : timeEntries;
+    for (const entry of entries) {
+      const rowKey = sessionRowKey(entry.row);
+      const expected = entry.row.subsessionCount ?? 0;
+      if (expected <= entry.children.length) continue;
+      const open =
+        rowKey in toggledParents
+          ? Boolean(toggledParents[rowKey])
+          : rowKey === firstParentWithSubsKey;
+      if (!open) continue;
+      const pKey = `${entry.row.peerDevice ?? "local"}:${entry.row.sessionId}`;
+      if (!fetchedChildrenMap[pKey] && !loadingChildrenMap[pKey] && !childrenErrorMap[pKey]) {
+        loadMissingChildren(entry.row);
+      }
+    }
+  }, [
+    viewMode,
+    projectGroups,
+    timeEntries,
+    toggledParents,
+    firstParentWithSubsKey,
+    fetchedChildrenMap,
+    loadingChildrenMap,
+    childrenErrorMap,
+    loadMissingChildren,
+    childCacheVersion,
+  ]);
 
   // Fetch compact 4-message preview for the selected session.
   useEffect(() => {
@@ -843,14 +959,12 @@ export function SessionsPage({
     }
   };
 
-  const isParentExpanded = (rowKey: string, hasChildren: boolean) => {
+  const isParentExpanded = (rowKey: string, hasChildren: boolean, hasInlineChildren: boolean) => {
     if (!hasChildren) return false;
     if (rowKey in toggledParents) return Boolean(toggledParents[rowKey]);
     return (
-      statusFilter === "archived" ||
-      debouncedSearch.trim().length > 0 ||
-      hierarchyFilter !== "all" ||
-      rowKey === firstParentWithSubsKey
+      rowKey === firstParentWithSubsKey ||
+      (hasInlineChildren && (statusFilter === "archived" || debouncedSearch.trim().length > 0))
     );
   };
 
@@ -1040,6 +1154,7 @@ export function SessionsPage({
             target={enrichedDetail}
             currency={currency}
             fxRate={fxRate}
+            revision={childCacheVersion}
             readOnly={readOnly || Boolean(enrichedDetail.peerDevice)}
             knownSessions={allKnownItems}
             onBack={onCloseDetail}
@@ -1056,16 +1171,22 @@ export function SessionsPage({
   const renderThreadedRow = (entry: ThreadedSessionEntry, hideWorkspace = false) => {
     const { row } = entry;
     const rowKey = sessionRowKey(row);
+    const pKey = `${row.peerDevice ?? "local"}:${row.sessionId}`;
+    const childBucket = fetchedChildrenMap[pKey] ?? sessionsPageStore.childrenCache.get(pKey);
     const mergedChildren = mergeChildrenForParent(row, entry.children);
-    const totalSubCount = Math.max(mergedChildren.length, row.subsessionCount ?? 0);
+    const totalSubCount = Math.max(
+      mergedChildren.length,
+      childBucket?.total ?? 0,
+      row.subsessionCount ?? 0,
+    );
     const hasSubs = totalSubCount > 0;
-    const expanded = isParentExpanded(rowKey, hasSubs);
+    const expanded = isParentExpanded(rowKey, hasSubs, entry.children.length > 0);
     const isSelected = selectedSession ? sessionRowKey(selectedSession) === rowKey : false;
     const origin = sessionOriginMeta(row);
     const stamp = row.updatedAt ?? row.createdAt ?? 0;
     const devLabel = row.peerDevice || row.deviceLabel || (row.isLocal === false ? "WSL" : "本机");
-    const pKey = `${row.peerDevice ?? "local"}:${row.sessionId}`;
     const loadingKids = Boolean(loadingChildrenMap[pKey]);
+    const childError = childrenErrorMap[pKey];
 
     return (
       <div key={rowKey} className="border-b border-border/45 last:border-b-0">
@@ -1184,11 +1305,27 @@ export function SessionsPage({
         {/* Indented Sub-Sessions / Sub-Agents Tree Branch */}
         {expanded ? (
           <div className="tp-subsession-branch" role="group" aria-label={`${row.title || row.sessionId} 的子会话`}>
+            {childError ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-[11px] text-destructive"
+              >
+                <span>加载子会话失败：{childError}</span>
+                <Button
+                  variant="surface"
+                  size="sm"
+                  disabled={loadingKids}
+                  onClick={() => loadMissingChildren(row, { force: true })}
+                >
+                  重试
+                </Button>
+              </div>
+            ) : null}
             {loadingKids && mergedChildren.length === 0 ? (
               <div className="py-1.5" role="status" aria-busy="true">
                 <div className="skeleton h-8 w-full rounded-lg" />
               </div>
-            ) : mergedChildren.length === 0 ? (
+            ) : !childError && mergedChildren.length === 0 ? (
               <div className="px-2 py-1.5 text-[11px] text-muted-foreground">
                 子会话在当前筛选范围外，点击右侧速览或刷新查看全部。
               </div>
@@ -1265,6 +1402,21 @@ export function SessionsPage({
                 );
               })
             )}
+            {childBucket?.hasMore ? (
+              <div className="num flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] text-muted-foreground">
+                <span>
+                  已加载 {fmtInt(mergedChildren.length)} / {fmtInt(totalSubCount)} 个子代理
+                </span>
+                <Button
+                  variant="surface"
+                  size="sm"
+                  disabled={loadingKids}
+                  onClick={() => loadMissingChildren(row, { loadMore: true })}
+                >
+                  {loadingKids ? "加载中…" : "加载更多"}
+                </Button>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -1298,8 +1450,17 @@ export function SessionsPage({
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-1">
           <h1 className="tp-page-h1">会话历史</h1>
           <span className="num text-xs text-muted-foreground">
-            {fmtInt(total)} 个会话
-            {subsessionStats.subRows > 0 ? ` · 含 ${fmtInt(subsessionStats.subRows)} 个子代理会话` : ""}
+            {hierarchyFilter === "sub-only"
+              ? `${fmtInt(total)} 个子代理会话`
+              : hierarchyFilter === "with-subs"
+                ? `${fmtInt(total)} 个含子会话的会话`
+                : `${fmtInt(total)} 个会话${
+                    subsessionStats.subRows > 0
+                      ? total > items.length
+                        ? ` · 本页含 ${fmtInt(subsessionStats.subRows)} 个子代理`
+                        : ` · 含 ${fmtInt(subsessionStats.subRows)} 个子代理会话`
+                      : ""
+                  }`}
             {" · "}
             {deviceSummaryText}
           </span>
@@ -1771,57 +1932,112 @@ export function SessionsPage({
 
               {/* Scrollable Body: Sub-Sessions (Sub-Agents) + Recent Message Excerpts */}
               <div className="thin-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain pr-0.5">
-                {selectedChildren.length > 0 ? (
-                  <div className="space-y-1.5 border-t border-border/45 pt-2.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
-                        <IconGitBranch size={11} className="text-primary" />
-                        <span>子会话 / 子代理（{selectedChildren.length}）</span>
-                      </span>
-                      <span className="num text-[10.5px] text-muted-foreground">
-                        +{fmtTokensCompact(selectedChildren.reduce((s, c) => s + c.totalTokens, 0))} Token
-                      </span>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      {selectedChildren.map((child) => {
-                        const cOrigin = sessionOriginMeta(child) ?? {
-                          label: "子代理",
-                          tone: "primary" as const,
-                          isSub: true,
-                        };
-                        return (
-                          <button
-                            key={sessionRowKey(child)}
-                            type="button"
-                            onClick={() => handleSelectRow(child)}
-                            onDoubleClick={() => openFullDetail(child)}
-                            className="flex w-full items-center justify-between gap-2 rounded-lg bg-foreground/[0.03] px-2.5 py-1.5 text-left text-[11.5px] transition-colors hover:bg-foreground/[0.065] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                {(() => {
+                  const selPKey = `${selectedSession.peerDevice ?? "local"}:${selectedSession.sessionId}`;
+                  const selBucket =
+                    fetchedChildrenMap[selPKey] ?? sessionsPageStore.childrenCache.get(selPKey);
+                  const selLoading = Boolean(loadingChildrenMap[selPKey]);
+                  const selError = childrenErrorMap[selPKey];
+                  const selTotal = Math.max(
+                    selectedChildren.length,
+                    selBucket?.total ?? 0,
+                    selectedSession.subsessionCount ?? 0,
+                  );
+                  if (selTotal === 0 && !selLoading && !selError) return null;
+                  return (
+                    <div className="space-y-1.5 border-t border-border/45 pt-2.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                          <IconGitBranch size={11} className="text-primary" />
+                          <span>
+                            子会话 / 子代理（
+                            {selBucket?.hasMore
+                              ? `${fmtInt(selectedChildren.length)} / ${fmtInt(selTotal)}`
+                              : fmtInt(selTotal)}
+                            ）
+                          </span>
+                        </span>
+                        {selectedChildren.length > 0 ? (
+                          <span className="num text-[10.5px] text-muted-foreground">
+                            +{fmtTokensCompact(selectedChildren.reduce((s, c) => s + c.totalTokens, 0))} Token
+                          </span>
+                        ) : null}
+                      </div>
+                      {selError ? (
+                        <div
+                          role="alert"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-[11px] text-destructive"
+                        >
+                          <span>加载子会话失败：{selError}</span>
+                          <Button
+                            variant="surface"
+                            size="sm"
+                            disabled={selLoading}
+                            onClick={() => loadMissingChildren(selectedSession, { force: true })}
                           >
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <span
-                                className={`tp-tag ${
-                                  cOrigin.tone === "amber"
-                                    ? "tp-tag-amber"
-                                    : cOrigin.tone === "primary"
-                                      ? "tp-tag-primary"
-                                      : "tp-tag-soft"
-                                }`}
+                            重试
+                          </Button>
+                        </div>
+                      ) : null}
+                      {selLoading && selectedChildren.length === 0 ? (
+                        <div className="space-y-1.5" role="status" aria-busy="true">
+                          <div className="skeleton h-8 w-full rounded-lg" />
+                        </div>
+                      ) : selectedChildren.length > 0 ? (
+                        <div className="flex flex-col gap-1">
+                          {selectedChildren.map((child) => {
+                            const cOrigin = sessionOriginMeta(child) ?? {
+                              label: "子代理",
+                              tone: "primary" as const,
+                              isSub: true,
+                            };
+                            return (
+                              <button
+                                key={sessionRowKey(child)}
+                                type="button"
+                                onClick={() => handleSelectRow(child)}
+                                onDoubleClick={() => openFullDetail(child)}
+                                className="flex w-full items-center justify-between gap-2 rounded-lg bg-foreground/[0.03] px-2.5 py-1.5 text-left text-[11.5px] transition-colors hover:bg-foreground/[0.065] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                               >
-                                {cOrigin.label}
-                              </span>
-                              <span className="truncate font-medium text-foreground">
-                                {child.title || child.threadSource || shortSessionId(child.sessionId)}
-                              </span>
-                            </div>
-                            <span className="num shrink-0 font-semibold text-muted-foreground">
-                              {fmtTokensCompact(child.totalTokens)}
-                            </span>
-                          </button>
-                        );
-                      })}
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <span
+                                    className={`tp-tag ${
+                                      cOrigin.tone === "amber"
+                                        ? "tp-tag-amber"
+                                        : cOrigin.tone === "primary"
+                                          ? "tp-tag-primary"
+                                          : "tp-tag-soft"
+                                    }`}
+                                  >
+                                    {cOrigin.label}
+                                  </span>
+                                  <span className="truncate font-medium text-foreground">
+                                    {child.title || child.threadSource || shortSessionId(child.sessionId)}
+                                  </span>
+                                </div>
+                                <span className="num shrink-0 font-semibold text-muted-foreground">
+                                  {fmtTokensCompact(child.totalTokens)}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                      {selBucket?.hasMore ? (
+                        <div className="flex justify-end pt-0.5">
+                          <Button
+                            variant="surface"
+                            size="sm"
+                            disabled={selLoading}
+                            onClick={() => loadMissingChildren(selectedSession, { loadMore: true })}
+                          >
+                            {selLoading ? "加载中…" : `加载更多（剩余 ${fmtInt(selTotal - selectedChildren.length)}）`}
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
-                  </div>
-                ) : null}
+                  );
+                })()}
 
                 {/* Recent Sanitized Message Excerpts */}
                 <div className="space-y-2 border-t border-border/45 pt-2.5">
